@@ -308,6 +308,51 @@ fn a_page_scrolled_away_is_hidden_and_comes_back_as_it_was() {
     assert!(running(&s).is_empty());
 }
 
+/// A page kept out of sight, its picture taken.
+fn kept(name: &str) -> (Temp, State) {
+    let (t, mut s) = loaded(name);
+    s.prompt_rail.viewport_rect = AWAY;
+    look_once(&mut s);
+    land(&mut s, 1);
+    frames(&mut s);
+    assert!(hidden(&s));
+    (t, s)
+}
+
+#[test]
+fn a_kept_page_that_has_ended_or_failed_starts_again() {
+    for failed in [false, true] {
+        let (_t, mut s) = kept(if failed { "still-failed" } else { "still-ended" });
+        let ran = running(&s);
+        {
+            let mut host = crate::invariants::lock(s.page_cards.host.as_ref().unwrap());
+            if failed { host.cannot_show(ran[0], "Not loaded."); } else { assert!(!host.page_ended(ran[0]), "not loaded again out of sight"); }
+        }
+        look_once(&mut s);
+        look_once(&mut s);
+        assert!(running(&s).is_empty() && s.page_cards.cards.is_empty());
+        s.prompt_rail.viewport_rect = VIEW;
+        look_once(&mut s);
+        assert!(running(&s).len() == 1 && running(&s) != ran);
+        assert_eq!(view(&s), None, "behind its picture");
+        // One that ends in sight is loaded again where it stands, once.
+        let mut host = crate::invariants::lock(s.page_cards.host.as_ref().unwrap());
+        let id = host.tabs[0].id;
+        assert_eq!((host.page_ended(id), host.page_ended(id), host.tabs[0].lost), (true, false, false));
+    }
+}
+
+#[test]
+fn a_kept_page_does_not_come_back_past_a_refusal() {
+    let (_t, mut s) = kept("still-refused");
+    let policy = serde_json::json!({ "browser": false }).as_object().unwrap().clone();
+    locust_core::org_policy::use_policy_on_this_thread(Some(locust_core::org_policy::PolicyState { path: "/test/policy.json".into(), present: true, policy, error: None }));
+    s.prompt_rail.viewport_rect = VIEW;
+    look_once(&mut s);
+    locust_core::org_policy::use_policy_on_this_thread(None);
+    assert!(running(&s).is_empty() && matches!(s.page_cards.cards[KEY].shown, Shown::Refused(_)));
+}
+
 #[test]
 fn the_last_three_pages_out_of_sight_are_kept() {
     let (_t, mut s) = loaded("still-three");
@@ -376,6 +421,9 @@ fn the_window_takes_and_draws_the_pictures() {
     // A page with no place is hidden, and one that reads a file is followed.
     assert!(mac.contains("Some(place)=>place.is_some()") && mac.contains("frame.setHidden(!visible);") && mac.contains("p.view.setHidden(!visible);"));
     assert!(mac.contains("h.page_reads(self.ivars().id, &address);\n                h.read_preview(&address)"));
+    // Only a page in a card answers for its process; WebKit goes on seeing to every other view's by itself.
+    assert!(mac.contains("(self.ivars().in_card || selector != sel!(webViewWebContentProcessDidTerminate:))"));
+    assert!(mac.contains(".page_ended(self.ivars().id);"));
     assert!(mac.contains("card::picture(page.as_deref(), move |taken|"));
     assert!(mac.contains(r#"if value["kind"] == "scrolled" { host.page_scrolled(self.ivars().id); }"#));
     assert!(include_str!("../browser_wheel.js").contains("handler.postMessage(JSON.stringify({ kind: 'scrolled' }))"));

@@ -61,6 +61,10 @@ pub struct Tab {
     pub scrolled: bool,
     /// The files a page in its turn's card has asked for, each as it was when it last did.
     pub read: std::collections::HashMap<String, Option<crate::page_preview::Stamp>>,
+    /// WebKit's process for the page ended while it was hidden: there is nothing left to come back to.
+    pub lost: bool,
+    /// It ended in sight, and the page was loaded once more for it.
+    pub reloaded: bool,
 }
 /// A page that asks for more files than this is not followed: it counts as changed.
 const MOST_READ: usize = 256;
@@ -178,6 +182,17 @@ impl Host {
         }
     }
 
+    /// WebKit's process for the page in tab `id` ended. Says whether to load the page again where it stands: once, as
+    /// WebKit does by itself. A hidden page is not worth that; it starts again when it is back in sight.
+    pub fn page_ended(&mut self, id: u64) -> bool {
+        let hidden = self.places.as_ref().is_some_and(|places| !places.contains_key(&id));
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return false };
+        if !hidden { return !std::mem::replace(&mut tab.reloaded, true); }
+        tab.lost = true;
+        if let Some(wake) = &self.wake_first_tab { wake(); }
+        false
+    }
+
     /// Whether any file the page in tab `id` was made from is no longer as it was read.
     pub fn page_changed(&self, id: u64) -> bool {
         self.tabs.iter().find(|t| t.id == id).is_some_and(|tab| {
@@ -231,6 +246,8 @@ impl Host {
             watched: false,
             scrolled: false,
             read: Default::default(),
+            lost: false,
+            reloaded: false,
         });
         self.active = Some(self.next);
         self.open = true;

@@ -324,10 +324,13 @@ fn wanted(s: &State, key: &str, card: &Card, now: f64) -> Gives {
     }
 }
 
+/// The organization's own word against running a page.
+fn refused() -> Option<String> {
+    locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "browser")
+}
+
 fn start(s: &mut State, drawn: &Drawn) -> Result<u64, String> {
-    if let Some(why) = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "browser") {
-        return Err(why);
-    }
+    if let Some(why) = refused() { return Err(why); }
     let folder = drawn.owner.folder.clone().ok_or(NO_FOLDER)?;
     let wake = crate::invariants::lock(&s.browser.host).wake_first_tab.clone();
     let host = s.page_cards.host.get_or_insert_with(|| Arc::new(Mutex::new(Host { places: Some(HashMap::new()), ..Default::default() })));
@@ -366,7 +369,8 @@ fn hear(s: &mut State) -> bool {
         let Some(why) = host.tabs.iter_mut().find(|t| t.id == id).and_then(|t| t.failed.take()) else { continue };
         host.close(id);
         if said.as_ref() == Some(&why) { said = None; }
-        card.shown = Shown::Refused(why);
+        // Out of sight there is nobody to tell, and the line is shorter than the page: it is tried again once it is back.
+        if card.away.is_none() { card.shown = Shown::Refused(why); }
         changed = true;
     }
     if let Some(said) = said {
@@ -500,8 +504,9 @@ fn look(s: &mut State, now: f64) -> (Vec<Take>, Option<f64>) {
     (takes, soonest)
 }
 
-/// Notes which pages have gone out of sight and which are back. Says which are to be closed: one that comes back to files
-/// that have changed, so that it starts again from them, and the one unused the longest once there are too many.
+/// Notes which pages have gone out of sight and which are back. Says which are to be closed: one whose process has ended;
+/// one that comes back to files that have changed, or to a refusal, so that it is started, or not, as a new one is; and
+/// the one unused the longest once there are too many.
 fn away(s: &mut State, now: f64) -> Vec<String> {
     let sight: Vec<(String, bool)> = s.page_cards.cards.keys().map(|key| (key.clone(), seen(s, key).is_some())).collect();
     let PageCards { host: Some(host), cards, .. } = &mut s.page_cards else { return Vec::new() };
@@ -510,9 +515,11 @@ fn away(s: &mut State, now: f64) -> Vec<String> {
     for (key, in_sight) in sight {
         let Some(card) = cards.get_mut(&key) else { continue };
         let Shown::Running(tab) = card.shown else { continue };
-        if !in_sight {
+        if host.tabs.iter().any(|t| t.id == tab && t.lost) {
+            close.push(key);
+        } else if !in_sight {
             out.push((*card.away.get_or_insert(now), key));
-        } else if card.away.take().is_some() && host.page_changed(tab) {
+        } else if card.away.take().is_some() && (refused().is_some() || host.page_changed(tab)) {
             close.push(key);
         }
     }

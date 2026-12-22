@@ -690,7 +690,7 @@ fn a_page_is_told_from_one_whose_files_have_changed() {
     h.page_reads(page, &url);
     std::fs::remove_file(folder.join("index.html")).unwrap();
     assert!(h.page_changed(page), "gone");
-    // Nothing outside the page's folder is looked at, whatever it asks for.
+    // Whatever it asks for, there is no climbing out of its folder. Nothing is read or served here either way.
     assert_eq!(h.preview.stamp(&url.replace("index.html", "..%2F..%2Fetc%2Fhosts")), None);
     h.page_reads(page, &url);
     for n in 0..300 { h.page_reads(page, &url.replace("index.html", &format!("{n}.js"))); }

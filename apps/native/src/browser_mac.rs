@@ -30,6 +30,7 @@ pub struct Ivars {
     host: Shared,
     id: u64,
     preview: bool,
+    in_card: bool,
     downloads: RefCell<Vec<Coming>>,
 }
 /// Something a page made, on its way to the file the person chose.
@@ -73,7 +74,21 @@ define_class!(
             }
         }
     }
+    impl BrowserDelegate {
+        // Only a page in its turn's card answers for the end of its process. Everywhere else WebKit is told there is no
+        // answer, and goes on loading the page again by itself.
+        #[unsafe(method(respondsToSelector:))]
+        fn responds(&self, selector: objc2::runtime::Sel) -> bool {
+            (self.ivars().in_card || selector != sel!(webViewWebContentProcessDidTerminate:))
+                && unsafe { msg_send![super(self), respondsToSelector: selector] }
+        }
+    }
     unsafe impl WKNavigationDelegate for BrowserDelegate {
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        unsafe fn ended(&self, view: &WKWebView) {
+            let again = crate::invariants::lock(&self.ivars().host).page_ended(self.ivars().id);
+            if again { unsafe { view.reload() }; }
+        }
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
         unsafe fn policy(
             &self,
@@ -374,8 +389,8 @@ define_class!(
     }
 );
 impl BrowserDelegate {
-    fn new(mtm: MainThreadMarker, host: Shared, id: u64, preview: bool) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(Ivars { host, id, preview, downloads: RefCell::default() });
+    fn new(mtm: MainThreadMarker, host: Shared, id: u64, preview: bool, in_card: bool) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Ivars { host, id, preview, in_card, downloads: RefCell::default() });
         unsafe { msg_send![super(this), init] }
     }
     /// A download ended: kept where the person chose, or forgotten.
@@ -536,9 +551,9 @@ fn page(
     preview: bool,
     mtm: MainThreadMarker,
 ) -> Result<Page, String> {
-    let delegate = BrowserDelegate::new(mtm, shared.clone(), id, preview);
     let config = unsafe { WKWebViewConfiguration::new(mtm) };
     let in_card = crate::invariants::lock(shared).places.is_some();
+    let delegate = BrowserDelegate::new(mtm, shared.clone(), id, preview, in_card);
     if let Some(tab) = crate::invariants::lock(shared).tabs.iter_mut().find(|t| t.id == id) {
         tab.failed = None;
     }
