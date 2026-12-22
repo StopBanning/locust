@@ -294,3 +294,269 @@ fn omitted_mode_resolves_the_current_selection_in_the_host() {
     );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
+
+/// The first fake HTTP call is already past settings/key lookup when it waits.
+struct FirstHeld {
+    calls: AtomicUsize,
+    entered: SyncSender<String>,
+    release: Mutex<Receiver<()>>,
+}
+
+impl TranscriptionTransport for FirstHeld {
+    fn send(&self, request: TranscriptionRequest<'_>) -> Result<(u16, Vec<u8>), ()> {
+        self.entered.send(request.authorization.clone()).unwrap();
+        if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            lock(&self.release).recv().unwrap();
+        }
+        Ok((200, br#"{"text":"fixture words"}"#.to_vec()))
+    }
+}
+
+fn configured_host(f: &Fixture, http: impl TranscriptionTransport + 'static) -> VoiceHost {
+    fs::create_dir(f.store.root()).unwrap();
+    let host = f.host(http);
+    host.save(&json!({"key": KEY})).unwrap();
+    host.consent().unwrap();
+    host
+}
+
+#[test]
+fn window_cancel_returns_before_http_and_accepts_new_recording_only_after_drain() {
+    // Electron voice-host.ts:139–151: abort now, busy until finally clears active.
+    let f = Fixture::new();
+    let (entered, saw_start) = sync_channel(2);
+    let (release, can_return) = sync_channel(1);
+    let host = configured_host(
+        &f,
+        FirstHeld {
+            calls: AtomicUsize::new(0),
+            entered,
+            release: Mutex::new(can_return),
+        },
+    );
+    std::thread::scope(|scope| {
+        let work = scope.spawn(|| host.transcribe(&short_wav(), Mode::OpenAi));
+        assert_eq!(
+            saw_start.recv_timeout(WAIT).unwrap(),
+            format!("Bearer {KEY}")
+        );
+        let (returned, saw_return) = sync_channel(1);
+        let host = &host;
+        scope.spawn(move || {
+            host.cancel_now();
+            let _ = returned.send(());
+        });
+        let before_release = saw_return.recv_timeout(WAIT);
+        let racing = if before_release.is_ok() {
+            Some(host.transcribe(&short_wav(), Mode::OpenAi))
+        } else {
+            None
+        };
+        release.send(()).unwrap();
+        before_release.expect("cancel must return while HTTP is held");
+        assert_eq!(racing.unwrap().unwrap_err(), BUSY);
+        assert_eq!(work.join().unwrap().unwrap_err(), CANCELLED);
+        assert_eq!(
+            host.transcribe(&short_wav(), Mode::OpenAi).unwrap(),
+            "fixture words"
+        );
+        assert_eq!(
+            saw_start.recv_timeout(WAIT).unwrap(),
+            format!("Bearer {KEY}")
+        );
+    });
+}
+
+#[test]
+fn window_save_finishes_before_http_and_never_uses_the_new_key_for_old_audio() {
+    // Electron main/index.ts:4791–4795 orders abort before replacing auth.
+    let f = Fixture::new();
+    let (entered, saw_start) = sync_channel(2);
+    let (release, can_return) = sync_channel(1);
+    let host = Arc::new(configured_host(
+        &f,
+        FirstHeld {
+            calls: AtomicUsize::new(0),
+            entered,
+            release: Mutex::new(can_return),
+        },
+    ));
+    std::thread::scope(|scope| {
+        let work = scope.spawn(|| host.transcribe(&short_wav(), Mode::OpenAi));
+        assert_eq!(
+            saw_start.recv_timeout(WAIT).unwrap(),
+            format!("Bearer {KEY}")
+        );
+        let (returned, saw_return) = sync_channel(1);
+        let host = &host;
+        scope.spawn(move || {
+            let first = host.save_async(json!({"key": "replacement-fixture-key"}));
+            let last = host.save_async(json!({"key": "last-fixture-key"}));
+            let _ = returned.send((first, last));
+        });
+        let answers = saw_return.recv_timeout(WAIT);
+        let saved_while_held = answers
+            .ok()
+            .map(|(first, last)| (first.recv_timeout(WAIT), last.recv_timeout(WAIT)));
+        let racing = host.transcribe(&short_wav(), Mode::OpenAi);
+        release.send(()).unwrap();
+        let (first, last) = saved_while_held.expect("window save must return before HTTP");
+        assert!(
+            !first
+                .expect("settings write must not wait on HTTP")
+                .unwrap()
+                .openai_consent
+        );
+        assert!(
+            !last
+                .expect("subsequent settings write must also finish")
+                .unwrap()
+                .openai_consent
+        );
+        assert_eq!(racing.unwrap_err(), BUSY);
+        assert_eq!(work.join().unwrap().unwrap_err(), CANCELLED);
+        assert!(
+            saw_start.try_recv().is_err(),
+            "old audio is never sent again"
+        );
+        host.consent().unwrap();
+        assert_eq!(
+            host.transcribe(&short_wav(), Mode::OpenAi).unwrap(),
+            "fixture words"
+        );
+        assert_eq!(
+            saw_start.recv_timeout(WAIT).unwrap(),
+            "Bearer last-fixture-key"
+        );
+    });
+}
+
+#[test]
+fn window_dispose_returns_before_http_and_closes_admission() {
+    // Electron voice-host.ts:210 closes admission before aborting.
+    let f = Fixture::new();
+    let (entered, saw_start) = sync_channel(2);
+    let (release, can_return) = sync_channel(1);
+    let host = Arc::new(configured_host(
+        &f,
+        FirstHeld {
+            calls: AtomicUsize::new(0),
+            entered,
+            release: Mutex::new(can_return),
+        },
+    ));
+    std::thread::scope(|scope| {
+        let work = scope.spawn(|| host.transcribe(&short_wav(), Mode::OpenAi));
+        assert_eq!(
+            saw_start.recv_timeout(WAIT).unwrap(),
+            format!("Bearer {KEY}")
+        );
+        let (returned, saw_return) = sync_channel(1);
+        let host = &host;
+        scope.spawn(move || {
+            host.dispose_now();
+            let _ = returned.send(());
+        });
+        let disposed = saw_return.recv_timeout(WAIT);
+        let ready = host.ready(Mode::OpenAi);
+        let new_work = host.transcribe(&short_wav(), Mode::OpenAi);
+        let save = host.save_async(json!({"key": ""})).recv_timeout(WAIT);
+        release.send(()).unwrap();
+        disposed.expect("dispose must return while HTTP is held");
+        assert_eq!(save.unwrap().unwrap_err(), CLOSED);
+        assert!(!ready);
+        assert_eq!(new_work.unwrap_err(), CLOSED);
+        assert_eq!(work.join().unwrap().unwrap_err(), CANCELLED);
+    });
+    let reopened = f.host(NoRequest);
+    assert!(
+        reopened.ready(Mode::OpenAi),
+        "after-close write must not change the saved key"
+    );
+}
+
+#[test]
+fn window_stop_and_save_schedule_do_not_wait_on_the_keychain() {
+    struct HeldBox {
+        entered: SyncSender<()>,
+        release: Mutex<Receiver<()>>,
+    }
+    impl SecretBox for HeldBox {
+        fn available(&self) -> bool {
+            true
+        }
+        fn seal(&self, _: &str) -> Result<String, String> {
+            self.entered.send(()).unwrap();
+            lock(&self.release).recv().unwrap();
+            Ok("fixture-seal".into())
+        }
+        fn open(&self, _: &str) -> Result<String, String> {
+            unreachable!()
+        }
+    }
+
+    let f = Fixture::new();
+    fs::create_dir(f.store.root()).unwrap();
+    let (entered, saw_keychain) = sync_channel(1);
+    let (release, allow_keychain) = sync_channel(1);
+    let host = Arc::new(VoiceHost::new(
+        f.store.clone(),
+        Arc::new(HeldBox {
+            entered,
+            release: Mutex::new(allow_keychain),
+        }),
+        "darwin",
+        Arc::new(NoRequest),
+    ));
+    let started = host.save_async(json!({"key": KEY}));
+    std::thread::scope(|scope| {
+        saw_keychain.recv_timeout(WAIT).unwrap();
+        let (returned, saw_return) = sync_channel(1);
+        let host = &host;
+        scope.spawn(move || {
+            host.cancel_now();
+            let later = host.save_async(json!({"key": ""}));
+            host.dispose_now();
+            let _ = returned.send(later);
+        });
+        let later = saw_return.recv_timeout(WAIT);
+        release.send(()).unwrap();
+        assert_eq!(
+            later.unwrap().recv_timeout(WAIT).unwrap().unwrap_err(),
+            CLOSED
+        );
+        assert!(started.recv_timeout(WAIT).unwrap().unwrap().has_key);
+    });
+}
+
+#[test]
+fn a_worker_cancelled_before_its_snapshot_does_not_open_the_replacement_key() {
+    let f = Fixture::new();
+    let configured = Arc::new(configured_host(&f, NoRequest));
+    configured
+        .save_async(json!({"key": "replacement-fixture-key"}))
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap();
+    configured.consent().unwrap();
+    let resume_old = VoiceHost::new(
+        f.store.clone(),
+        Arc::new(UnusedBox),
+        "darwin",
+        Arc::new(NoRequest),
+    );
+    // At the post-admission boundary with the old capture's latch already set.
+    // The nearest available key is the newly consented one. Do not open it.
+    assert_eq!(
+        resume_old
+            .voice()
+            .transcribe_for_host(
+                &short_wav(),
+                Some(Mode::OpenAi),
+                &AtomicBool::new(true),
+                &NoRequest,
+            )
+            .unwrap_err(),
+        CANCELLED
+    );
+}

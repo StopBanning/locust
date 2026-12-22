@@ -109,6 +109,15 @@ impl<'a> VoiceSettings<'a> {
     }
 
     pub fn save(&self, change: &Value) -> Result<Settings, String> {
+        self.save_with_guard(change, || Ok(()))
+    }
+
+    /// The host checks its lifetime after acquiring the actual settings lock.
+    pub(crate) fn save_with_guard(
+        &self,
+        change: &Value,
+        guard: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Settings, String> {
         let change = change.as_object().ok_or(SAVE_FAILED)?;
         let mode = change
             .get("mode")
@@ -126,6 +135,7 @@ impl<'a> VoiceSettings<'a> {
             .transpose()?;
 
         let _write = lock(&SETTINGS_WRITES);
+        guard()?;
         let mut stored = self.read();
         let previous = stored.sealed.clone();
         if let Some(mode) = mode {
@@ -255,6 +265,12 @@ impl<'a> VoiceSettings<'a> {
         }
         let key = {
             let _read = lock(&SETTINGS_WRITES);
+            // Window save marks the old capture before it queues a write. A
+            // cancelled capture that had not yet snapshotted its settings
+            // must not read the replacement key, even if the mode is unchanged.
+            if cancel.load(Ordering::Acquire) {
+                return Err(CANCELLED.into());
+            }
             let stored = self.read();
             let settings = stored.public(self.platform);
             let captured_as = captured_as.unwrap_or(settings.mode);

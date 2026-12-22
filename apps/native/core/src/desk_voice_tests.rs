@@ -26,11 +26,16 @@ impl DeskVoice for Port {
         // Settings are read on the computer, not according to the browser OS.
         mode.unwrap_or(Mode::OpenAi) == Mode::OpenAi
     }
+    fn capture_generation(&self) -> u64 {
+        0
+    }
+
     fn transcribe(
         &self,
         wav: &[u8],
         mode: Option<Mode>,
         cancel: Arc<AtomicBool>,
+        _generation: u64,
     ) -> Result<String, String> {
         assert_eq!(wav, voice_typing::wav(&[0, 16, -16]).unwrap());
         self.entered
@@ -415,4 +420,57 @@ fn the_actual_computer_voice_host_requires_local_consent_before_any_upload() {
     );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert!(!format!("{:?}", f.told.lock().unwrap()).contains(KEY));
+
+    // Pause the real Desk request between scheduling its worker and host
+    // admission. A local key replacement (same mode) must invalidate it.
+    let window = f.host.deps.window.clone();
+    let first_worker_call = AtomicBool::new(true);
+    let (entered, paused) = mpsc::sync_channel(1);
+    let (release, resume) = mpsc::channel();
+    let resume = Mutex::new(resume);
+    f.host.deps.window = Arc::new(move || {
+        if std::thread::current().name() == Some("locust-desk-voice")
+            && first_worker_call.swap(false, Ordering::AcqRel)
+        {
+            entered.send(()).unwrap();
+            resume.lock().unwrap().recv_timeout(WAIT).unwrap();
+        }
+        window()
+    });
+    f.ask(
+        "browser",
+        "before-save",
+        voice_desk::TRANSCRIBE,
+        &[recording()],
+    );
+    paused.recv_timeout(WAIT).unwrap();
+    voice
+        .save_async(json!({"key": KEY}))
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap();
+    voice.consent().unwrap();
+    release.send(()).unwrap();
+    f.wake.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        f.value("before-save").to_json_lossy()["message"],
+        voice_desk::CANCELLED
+    );
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "the delayed worker must not upload old audio"
+    );
+    f.ask(
+        "browser",
+        "after-save",
+        voice_desk::TRANSCRIBE,
+        &[recording()],
+    );
+    f.wake.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        f.value("after-save").to_json_lossy(),
+        json!({"ok":true,"text":"Words."})
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
 }

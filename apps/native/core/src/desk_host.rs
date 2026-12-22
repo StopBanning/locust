@@ -528,6 +528,7 @@ impl DeskHost {
                     Ok(capture) => capture,
                     Err(answer) => { self.answer(device, id, &answer); return; }
                 };
+                let generation = voice.host.capture_generation();
                 let cancel = Arc::new(AtomicBool::new(false));
                 {
                     let mut st = self.state.lock().unwrap();
@@ -562,17 +563,18 @@ impl DeskHost {
                     } else {
                         // A panicking injected port cannot strand the single work slot.
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            host.transcribe(&wav, mode, worker_cancel.clone())
+                            host.transcribe(&wav, mode, worker_cancel.clone(), generation)
                         })).unwrap_or_else(|_| Err(
                             "Voice typing could not finish. Your message is unchanged.".into()
                         ))
                     };
                     let window_still_here = current_window().as_ref() == Some(&window);
+                    let capture_still_current = host.capture_generation() == generation;
                     let mut st = state.lock().unwrap();
                     if st.voice_job.as_ref().is_some_and(|job| Arc::ptr_eq(&job.cancel, &worker_cancel)) {
                         let job = st.voice_job.take().expect("matched job");
                         if st.active.as_deref() == Some(owner.as_str()) {
-                            let answer = if window_still_here && !worker_cancel.load(Ordering::Acquire) {
+                            let answer = if window_still_here && capture_still_current && !worker_cancel.load(Ordering::Acquire) {
                                 transcription_result(result)
                             } else {
                                 transcription_result(Err(voice_desk::CANCELLED.into()))

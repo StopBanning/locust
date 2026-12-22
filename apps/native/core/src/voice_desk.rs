@@ -30,11 +30,13 @@ pub(crate) fn handles(channel: &str) -> bool {
 pub(crate) trait DeskVoice: Send + Sync {
     fn settings(&self) -> Result<Settings, String>;
     fn ready(&self, mode: Option<Mode>) -> bool;
+    fn capture_generation(&self) -> u64;
     fn transcribe(
         &self,
         wav: &[u8],
         mode: Option<Mode>,
         cancel: Arc<AtomicBool>,
+        generation: u64,
     ) -> Result<String, String>;
 }
 
@@ -47,13 +49,18 @@ impl DeskVoice for VoiceHost {
         self.ready_selected(mode)
     }
 
+    fn capture_generation(&self) -> u64 {
+        VoiceHost::capture_generation(self)
+    }
+
     fn transcribe(
         &self,
         wav: &[u8],
         mode: Option<Mode>,
         cancel: Arc<AtomicBool>,
+        generation: u64,
     ) -> Result<String, String> {
-        self.transcribe_selected_with_cancel(wav, mode, cancel)
+        self.transcribe_at_generation(wav, mode, cancel, generation)
     }
 }
 
