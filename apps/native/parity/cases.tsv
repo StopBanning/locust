@@ -438,6 +438,9 @@ apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws a burst in one
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws again in a fresh view when one stalls, and gives up when that one stalls too	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	opens a view afresh, once, when its page did not load	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	passes on Mermaid's reason for text it cannot read, keeping the view	no
+apps/desktop/src/main/a-dialog-fits-the-window.test.ts	is capped at the window height, as a column	yes
+apps/desktop/src/main/a-dialog-fits-the-window.test.ts	starts below the title bar, which is a drag region	yes
+apps/desktop/src/main/a-dialog-fits-the-window.test.ts	keeps its name and its buttons on screen, and scrolls what is between	yes
 apps/desktop/src/main/a-dying-server-says-why.test.ts	is drained, and its end kept	yes
 apps/desktop/src/main/a-dying-server-says-why.test.ts	is empty, not missing, for a child that has none	yes
 apps/desktop/src/main/a-failed-connector-reading-is-not-kept.test.ts	is not kept: the next run asks again	yes
@@ -4700,9 +4703,9 @@ apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-con
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	comes back into the box while the box is still on its conversation, a new one included	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	never writes over what was typed in its conversation since	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of another conversation that is starting, and is there when A is again	yes
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of a later send from the same place	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	is not taken for the box of a later send from the same place	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	gives its files and reason back once, and only to its own conversation	yes
-apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	counts a starting row as the conversation it replaced, however often the box comes back to it	no
+apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	counts a starting row as the conversation it replaced, however often the box comes back to it	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	leaves each conversation its own unsent words, as before	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	asks where a refused send belongs before it puts the words back in the box	yes
 apps/desktop/src/renderer/src/a-send-that-did-not-start-goes-back-to-its-own-conversation.test.ts	moves the box between conversations through the drafts, giving back what waited there	yes
@@ -5913,7 +5916,7 @@ apps/desktop/src/renderer/src/missionView.test.ts	reads as what it did, not the 
 apps/desktop/src/renderer/src/missionView.test.ts	says the git a run with no shell ran, as a shell’s git reads	yes
 apps/desktop/src/renderer/src/missionView.test.ts	says a tool call OpenCode could not run, never "used invalid"	yes
 apps/desktop/src/renderer/src/missionView.test.ts	folds projected targets, prefers a known command, and describes a targetless call in words	no
-apps/desktop/src/renderer/src/missionView.test.ts	does not claim a file was produced based on a display-only argument	no
+apps/desktop/src/renderer/src/missionView.test.ts	does not claim a file was produced based on a display-only argument	yes
 apps/desktop/src/renderer/src/missionView.test.ts	does not treat a fallback shell label as a reported command	no
 apps/desktop/src/renderer/src/missionView.test.ts	uses readable words for an unknown tool with no target	no
 apps/desktop/src/renderer/src/missions-lists-conversations.test.tsx	is one row per conversation, where its newest turn stood	yes
