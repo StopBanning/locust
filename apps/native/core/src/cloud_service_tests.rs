@@ -554,3 +554,25 @@ fn repeated_confirmed_setup_joins_one_successful_create_and_returns_the_same_com
     );
     assert_eq!(ports.makes.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn different_folders_for_the_same_repository_do_not_send_two_creates() {
+    let f = Fixture::new(EMPTY);
+    let (entered, observed) = sync_channel(1);
+    let (proceed, release) = sync_channel(1);
+    let ports = Arc::new(FakePorts {
+        blocked_make: Some((entered, Mutex::new(release))),
+        ..FakePorts::default()
+    });
+    let service = CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    let first = service.request(setup(&f.root, SetupConsent::Confirmed)).unwrap();
+    observed.recv_timeout(Duration::from_secs(5)).expect("first create reached fake");
+    assert!(service.0.as_ref().unwrap().scopes.held.lock().unwrap()
+        .contains(&Scope::Repository("acme/hearth".into())));
+    let second = service.request(setup(&f.root.join("linked-worktree"), SetupConsent::Confirmed)).unwrap();
+    assert!(!first.joins(&second));
+    proceed.send(()).unwrap();
+    assert!(wait(first).is_err());
+    assert!(matches!(wait(second), Err(words) if words.contains("earlier cloud computer start")));
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 1);
+}

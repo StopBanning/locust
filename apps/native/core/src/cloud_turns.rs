@@ -1094,6 +1094,15 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         input: PrepareInput<'_>,
         say: &mut dyn FnMut(CloudStartPhase),
     ) -> CloudPrepared {
+        self.prepare_scoped(input, say, |_| Ok(()))
+    }
+
+    pub(crate) fn prepare_scoped(
+        &self,
+        input: PrepareInput<'_>,
+        say: &mut dyn FnMut(CloudStartPhase),
+        before_publish: impl FnOnce(&str) -> Result<(), String>,
+    ) -> CloudPrepared {
         let began = (self.now)();
         let (agent_rt, version_opt) = match input.agent {
             Some((rt, v)) => (Some(rt), v),
@@ -1315,6 +1324,9 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             }
         };
 
+        if let Err(message) = before_publish(&task.task_id) {
+            return CloudPrepared::Err { message, setup: None, sign_in: None };
+        }
         {
             let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut current = self.read_store();
@@ -1458,6 +1470,15 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         input: CloudComputerSetupInput<'_>,
         open_sign_in: impl FnOnce(&C, &str, CloudAgent, &mut CloudSignInHooks<'_>) -> Result<(), CloudComputerError>,
     ) -> Result<CloudFolder, CloudComputerError> {
+        self.set_up_scoped(input, open_sign_in, |_| Ok(()))
+    }
+
+    pub(crate) fn set_up_scoped<G>(
+        &self,
+        input: CloudComputerSetupInput<'_>,
+        open_sign_in: impl FnOnce(&C, &str, CloudAgent, &mut CloudSignInHooks<'_>) -> Result<(), CloudComputerError>,
+        hold_computer: impl FnOnce(&str) -> Result<G, CloudComputerError>,
+    ) -> Result<CloudFolder, CloudComputerError> {
         let CloudComputerSetupInput { folder, open_code_version, agent, open, step, cancelled } = input;
         let (runtime, version) = agent.map_or((None, open_code_version), |(rt, v)| (Some(rt), v));
         let who = runtime.map_or("OpenCode", CloudAgent::display_name);
@@ -1489,6 +1510,8 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 }
             }
         };
+        check()?;
+        let _computer = hold_computer(&computer.name)?;
         check()?;
         step(CloudSetupStep::Readying, false);
         check()?;
@@ -1535,10 +1558,24 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
     }
 
     pub fn settle_leftover_until(&self, cancelled: &dyn Fn() -> bool) {
+        self.settle_leftover_scoped(cancelled, |_, _| Some(()));
+    }
+
+    pub(crate) fn settle_leftover_scoped<G>(
+        &self,
+        cancelled: &dyn Fn() -> bool,
+        hold: impl Fn(&str, &str) -> Option<G>,
+    ) {
         let stored = self.read_store();
         for turn in stored.turns.values().filter(|t| t.state == CloudTurnState::Working) {
             if cancelled() { break; }
             let Some(task) = stored.tasks.get(&turn.task_id) else { continue };
+            let Some(_scope) = hold(&turn.mission_id, &turn.task_id) else { continue };
+            if !self.read_store().turns.get(&turn.mission_id).is_some_and(|latest|
+                latest.state == CloudTurnState::Working && latest.task_id == turn.task_id && latest.at == turn.at)
+            {
+                continue;
+            }
             let Ok(files) = self.computers.counts(&task.codespace, &task.task_id, &task.base) else { continue };
             if cancelled() { break; }
             let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());

@@ -30,9 +30,11 @@ use crate::cloud_turns::{
     PublicCloudTurn,
 };
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Condvar, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -227,16 +229,58 @@ impl Ticket {
     }
 }
 
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Scope {
+    Repository(String),
+    Computer(String),
+    Task(String),
+    Mission(String),
+}
+
+#[derive(Default)]
+struct Scopes {
+    held: Mutex<BTreeSet<Scope>>,
+    changed: Condvar,
+}
+
+struct Scoped<'a> {
+    owner: &'a Scopes,
+    key: Scope,
+}
+
+impl Scopes {
+    fn hold(&self, key: Scope, cancelled: &dyn Fn() -> bool) -> Result<Scoped<'_>, CloudComputerError> {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if cancelled() {
+                return Err(other(CLOSED));
+            }
+            if held.insert(key.clone()) {
+                return Ok(Scoped { owner: self, key });
+            }
+            held = self.changed.wait_timeout(held, Duration::from_millis(25))
+                .unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+impl Drop for Scoped<'_> {
+    fn drop(&mut self) {
+        self.owner.held.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+        self.owner.changed.notify_all();
+    }
+}
+
 struct Inner {
     paths: CloudServicePaths,
     hooks: CloudServiceHooks,
     ports: Arc<dyn Ports>,
     jobs: Mutex<Vec<(Request, Weak<Job>)>>,
     closed: AtomicBool,
-    // Workers share one readiness cache and a single store writer; serialize
-    // side-effecting operations so different requests cannot race on one task.
+    // The ledger has its own short write lock. A remote wait only owns its
+    // task, computer, or creation repository, not unrelated work.
     memory: Arc<CloudTurnMemory>,
-    mutation: Mutex<()>,
+    scopes: Scopes,
 }
 
 pub struct CloudService(Option<Arc<Inner>>);
@@ -265,7 +309,7 @@ impl CloudService {
                 jobs: Default::default(),
                 closed: AtomicBool::new(false),
                 memory: Default::default(),
-                mutation: Mutex::new(()),
+                scopes: Scopes::default(),
             })
         }))
     }
@@ -401,19 +445,30 @@ impl Inner {
         }
         let progress =
             |stage| *job.progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(stage);
-        let _mutation = (!matches!(
-            request,
-            Request::Of(_)
-                | Request::Dispatch(_)
-                | Request::Turns(_)
-                | Request::ForFolder(_)
-                | Request::Computers
-                | Request::Patch(_)
-        ))
-        .then(|| self.mutation.lock().unwrap_or_else(|e| e.into_inner()));
-        if cancelled() {
-            return Err(other(CLOSED));
-        }
+        // Mission first, then its stable task key: even a request queued
+        // before an admission resolves the newly written receipt.
+        let mission = match &request {
+            Request::Prepare(req) => Some(req.mission_id.as_str()),
+            Request::Dispatch(input) => Some(input.mission_id.as_str()),
+            Request::Patch(id) | Request::Apply(id) | Request::Discard(id)
+                | Request::Carry { mission_id: id, .. } | Request::Settled(id)
+                | Request::PullRequest { mission_id: id, .. } => Some(id.as_str()),
+            _ => None,
+        };
+        let _mission = mission.map(|id| self.scopes.hold(Scope::Mission(id.into()), &cancelled)).transpose()?;
+        let target = match &request {
+            Request::Prepare(req) => req.follows.as_deref().or(mission),
+            Request::Dispatch(input) => input.follows.as_deref().or(mission),
+            _ => mission,
+        };
+        let existing = target.and_then(|id| crate::cloud_turns::recorded_of(&self.paths.native_turns, id));
+        let _task = existing.as_ref().map(|(task, _)| self.scopes.hold(Scope::Task(task.clone()), &cancelled)).transpose()?;
+        let _computer = match &request {
+            Request::SignIn { name, .. } | Request::SignOut { name, .. }
+                | Request::Stop(name) | Request::Remove(name) =>
+                Some(self.scopes.hold(Scope::Computer(name.to_ascii_lowercase()), &cancelled)?),
+            _ => None,
+        };
         let git = |req: GitRequest<'_>| self.ports.git(req);
         let turn_git = |args: &[&str], folder: &Path| {
             let args: Vec<_> = args.iter().map(|a| a.to_string()).collect();
@@ -429,6 +484,16 @@ impl Inner {
                 "",
             ))
         };
+        let repository = match &request {
+            Request::Setup { folder, .. } => Some(folder.as_path()),
+            Request::Prepare(req) => Some(Path::new(&req.folder)),
+            _ => None,
+        };
+        let _repo = repository.and_then(|folder| repository_scope(folder, &turn_git))
+            .map(|key| self.scopes.hold(key, &cancelled)).transpose()?;
+        if cancelled() {
+            return Err(other(CLOSED));
+        }
         // Reading attribution needs no gh binary and must not import receipts.
         let local = matches!(request, Request::Of(_) | Request::Turns(_));
         let gh_exe = if local {
@@ -501,7 +566,11 @@ impl Inner {
         };
         match request {
             Request::Startup => {
-                turns.settle_leftover_until(&cancelled);
+                turns.settle_leftover_scoped(&cancelled, |mission, task| {
+                    let held = self.scopes.hold(Scope::Mission(mission.into()), &cancelled).ok()?;
+                    let task = self.scopes.hold(Scope::Task(task.into()), &cancelled).ok()?;
+                    Some((held, task))
+                });
                 Ok(Reply::Done)
             }
             Request::Computers => turns
@@ -529,6 +598,7 @@ impl Inner {
                 &turns,
                 req,
                 &mut |phase| progress(Progress::Prepare(phase)),
+                |_| if cancelled() { Err(CLOSED.into()) } else { Ok(()) },
             ))),
             Request::Carry {
                 mission_id,
@@ -553,7 +623,10 @@ impl Inner {
                     turns: &turns,
                     runtime: runtime.as_ref(),
                     cancelled: &cancelled,
-                    mutation: &self.mutation,
+                    scopes: &self.scopes,
+                    git: &turn_git,
+                    held_task: existing.as_ref().map(|(task, _)| task.as_str()),
+                    new_task: std::cell::RefCell::new(None),
                     ended: std::cell::Cell::new(false),
                 };
                 let result = dispatch_cloud_turn(
@@ -584,7 +657,7 @@ impl Inner {
                 agent,
                 consent: _,
             } => turns
-                .set_up(
+                .set_up_scoped(
                     CloudComputerSetupInput {
                         folder: &folder,
                         open_code_version: version.as_deref(),
@@ -594,6 +667,11 @@ impl Inner {
                         cancelled: &cancelled,
                     },
                     open_sign_in,
+                    |name| {
+                        let guard = self.scopes.hold(Scope::Computer(name.to_ascii_lowercase()), &cancelled)?;
+                        host.reload_receipts().map_err(other)?;
+                        Ok(guard)
+                    },
                 )
                 .map(Reply::Folder),
             Request::SignIn {
@@ -621,6 +699,14 @@ impl Inner {
     }
 }
 
+fn repository_scope(folder: &Path, git: crate::cloud_tasks::Runner<'_>) -> Option<Scope> {
+    let output = git(&["remote", "get-url", "origin"], folder).ok()?;
+    if output.code != 0 {
+        return None;
+    }
+    crate::cloud_tasks::github_repo_of(&output.stdout).map(|repo| Scope::Repository(repo.to_ascii_lowercase()))
+}
+
 fn strs(values: &[String]) -> Vec<&str> {
     values.iter().map(String::as_str).collect()
 }
@@ -629,8 +715,9 @@ fn prepare_without_purchase(
     turns: &CloudTurns<'_, CloudComputerHost<'_>>,
     req: CloudPrepareRequest,
     say: &mut dyn FnMut(CloudStartPhase),
+    before_publish: impl FnOnce(&str) -> Result<(), String>,
 ) -> CloudPrepared {
-    turns.prepare(
+    turns.prepare_scoped(
         PrepareInput {
             mission_id: &req.mission_id,
             folder: Path::new(&req.folder),
@@ -643,6 +730,7 @@ fn prepare_without_purchase(
             set_up: false,
         },
         say,
+        before_publish,
     )
 }
 
@@ -652,7 +740,10 @@ struct ServiceDispatch<'a, 'host> {
     runtime: &'a dyn DispatchRuntime,
     cancelled: &'a dyn Fn() -> bool,
     ended: std::cell::Cell<bool>,
-    mutation: &'a Mutex<()>,
+    scopes: &'a Scopes,
+    git: crate::cloud_tasks::Runner<'a>,
+    held_task: Option<&'a str>,
+    new_task: std::cell::RefCell<Option<Scoped<'a>>>,
 }
 
 impl CloudTurnHooks for ServiceDispatch<'_, '_> {
@@ -661,26 +752,43 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
         req: CloudPrepareRequest,
         say: &mut dyn FnMut(CloudStartPhase),
     ) -> CloudPrepared {
-        let _step = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
-        if (self.cancelled)() {
+        let repo = repository_scope(Path::new(&req.folder), self.git);
+        let repo = repo.map(|key| self.scopes.hold(key, self.cancelled)).transpose();
+        if repo.is_err() || (self.cancelled)() {
             return CloudPrepared::Err {
                 message: CLOSED.into(),
                 setup: None,
                 sign_in: None,
             };
         }
-        prepare_without_purchase(self.turns, req, say)
+        if self.host.reload_receipts().is_err() {
+            return CloudPrepared::Err {
+                message: "The cloud computer receipts could not be read. No new computer was started.".into(),
+                setup: None,
+                sign_in: None,
+            };
+        }
+        prepare_without_purchase(self.turns, req, say, |task| {
+            if (self.cancelled)() {
+                return Err(CLOSED.into());
+            }
+            // Claim a fresh task before publishing its receipt. An existing
+            // follow-up already held its task before the repository scope.
+            if self.held_task != Some(task) {
+                *self.new_task.borrow_mut() = Some(self.scopes.hold(Scope::Task(task.into()), self.cancelled)
+                    .map_err(|_| CLOSED.to_owned())?);
+            }
+            Ok(())
+        })
     }
     fn carry(&self, id: &str, folder: &Path, files: &[String]) {
-        let _step = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
         if !(self.cancelled)() {
             self.turns.carry(id, folder, &strs(files))
         }
     }
     fn settled(&self, id: &str) {
         if self.ended.get() {
-            let _step = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
-            self.turns.settled(id)
+                self.turns.settled(id)
         }
     }
     fn record_mission(&self, prompt: &str) {

@@ -336,3 +336,140 @@ fn opted_in_service_runs_the_discovered_local_program_only_on_request() {
         assert!(run.status.success() && out.contains("1 passed"), "{out}");
     }
 }
+
+struct HeldSignIn {
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+impl SignInIo for HeldSignIn {
+    fn start(&mut self, _argv: &[String]) -> Result<u64, ()> {
+        Ok(1)
+    }
+    fn next_event(&mut self, _max_wait: Duration) -> crate::cloud_computer::SignInEvent {
+        let _ = self.entered.try_send(());
+        let _ = self.release.recv_timeout(Duration::from_secs(30));
+        crate::cloud_computer::SignInEvent::Cancelled
+    }
+    fn port_free(&mut self, _: u16) -> bool { panic!("no forwarding") }
+    fn reaches(&mut self, _: u64, _: u64, _: u16, _: Duration) -> bool { panic!("no forwarding") }
+    fn stop(&mut self, _: u64) {}
+}
+
+struct Interleaved {
+    sign_in: Mutex<Option<HeldSignIn>>,
+    stopped: Mutex<Vec<String>>,
+}
+
+impl Ports for Interleaved {
+    fn gh_path(&self) -> Option<PathBuf> { Some("/fake/gh".into()) }
+    fn gh(&self, _: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        if req.args.first().is_some_and(|arg| arg == "api") {
+            // Existing migration receipt is unbound, but list shows the exact
+            // owned machine. No account proof is needed for this test.
+            return CommandAnswer { code: 1, stdout: vec![], stderr: vec![] };
+        }
+        match req.args[1].as_str() {
+            "list" => output(r#"[
+                {"name":"owned-space","repository":"acme/hearth","displayName":"locust-hearth","state":"Available"},
+                {"name":"other-space","repository":"acme/other","displayName":"locust-other","state":"Available"}
+            ]"#),
+            "stop" => {
+                self.stopped.lock().unwrap().push(req.args[3].clone());
+                output("")
+            }
+            "ssh" => {
+                let script = req.args.last().unwrap();
+                if script.contains("creation.log") {
+                    output("Finished configuring codespace")
+                } else if script.contains("opencode-ai@1.2.3") {
+                    output("1.2.3\n")
+                } else if script.contains("codex@0.40.0") || script.contains("codex --version") {
+                    output("codex-cli 0.40.0\nLOCUST_HOME=/home/fixture\n")
+                } else if script.contains("login status") {
+                    output("Not logged in\nLOCUST_STATUS=1\n")
+                } else if script.contains("--numstat") {
+                    output("1\t0\thello.txt\n")
+                } else {
+                    panic!("unexpected fake shell step")
+                }
+            }
+            _ => panic!("unexpected fake operation"),
+        }
+    }
+    fn git(&self, req: GitRequest<'_>) -> CommandAnswer {
+        match req.args[0].as_str() {
+            "remote" => output("https://github.com/acme/other.git\n"),
+            "rev-parse" => output("main\n"),
+            "rev-list" => output("0\n"),
+            "status" => output(""),
+            _ => panic!("fixture never mutates its checkout"),
+        }
+    }
+    fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> {
+        Box::new(self.sign_in.lock().unwrap().take().expect("one fake sign-in"))
+    }
+}
+
+fn held_operations_fixture(files: &Files) {
+    let time = "2026-01-01T00:00:00.000Z";
+    let data = json!({
+        "tasks": {
+          "t_abcdef": {"taskId":"t_abcdef","codespace":"owned-space","repo":"acme/hearth","folder":files.root,"base":"a".repeat(40),"createdAt":time},
+          "t_abcdea": {"taskId":"t_abcdea","codespace":"other-space","repo":"acme/other","folder":files.root,"base":"a".repeat(40),"createdAt":time}
+        },
+        "turns": {
+          "mission_held": {"missionId":"mission_held","taskId":"t_abcdef","state":"working","at":time},
+          "mission_prior": {"missionId":"mission_prior","taskId":"t_abcdea","state":"none","at":time}
+        }
+    });
+    let paths = files.paths();
+    fs::write(paths.electron_turns, data.to_string()).unwrap();
+    fs::write(paths.native_turns, data.to_string()).unwrap();
+}
+
+#[test]
+fn a_waiting_sign_in_does_not_hold_other_tasks_computers_or_repositories() {
+    use std::sync::mpsc::sync_channel;
+    let files = Files::new();
+    held_operations_fixture(&files);
+    let (entered, observed) = sync_channel(1);
+    let (resume, release) = sync_channel(1);
+    let ports = Arc::new(Interleaved {
+        sign_in: Mutex::new(Some(HeldSignIn { entered, release })),
+        stopped: Mutex::new(Vec::new()),
+    });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+    let held = service.request(Request::SignIn {
+        name: "owned-space".into(), version: Some("0.40.0".into()), agent: CloudAgent::Codex,
+    }).unwrap();
+    observed.recv_timeout(Duration::from_secs(5)).expect("sign-in must wait at its injected relay");
+    assert!(service.0.as_ref().unwrap().scopes.held.lock().unwrap()
+        .contains(&Scope::Computer("owned-space".into())));
+    let other_stop = service.request(Request::Stop("other-space".into())).unwrap();
+    let this_stop = service.request(Request::Stop("owned-space".into())).unwrap();
+    let settle = service.request(Request::Settled("mission_held".into())).unwrap();
+    let prepare = service.request(Request::Prepare(CloudPrepareRequest {
+        mission_id: "mission_next".into(), folder: files.root.to_string_lossy().into_owned(),
+        follows: Some("mission_prior".into()), open_code_version: Some("1.2.3".into()),
+        agent: None, set_up: false,
+    })).unwrap();
+    // A bounded channel/poll witness, no timing assumption about how long an
+    // independent action takes. Keep the held sign-in asleep until all answer.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while [ &other_stop, &settle, &prepare ].into_iter().any(|job| job.poll().is_none()) {
+        assert!(Instant::now() < deadline, "independent work was blocked by sign-in");
+        std::thread::yield_now();
+    }
+    assert!(matches!(other_stop.poll(), Some(Ok(Reply::Done))));
+    assert!(matches!(settle.poll(), Some(Ok(Reply::Done))));
+    assert!(matches!(prepare.poll(), Some(Ok(Reply::Prepared(CloudPrepared::Ok { .. })))));
+    assert_eq!(*ports.stopped.lock().unwrap(), ["other-space"]);
+    assert!(this_stop.poll().is_none());
+    let turns = service.request(Request::Turns(vec!["mission_held".into()])).unwrap();
+    assert!(matches!(completed(turns), Ok(Reply::Turns(t)) if t[0].state == CloudTurnState::There));
+    resume.send(()).unwrap();
+    assert!(completed(held).is_err());
+    assert!(matches!(completed(this_stop), Ok(Reply::Done)));
+    assert_eq!(*ports.stopped.lock().unwrap(), ["other-space", "owned-space"]);
+}
