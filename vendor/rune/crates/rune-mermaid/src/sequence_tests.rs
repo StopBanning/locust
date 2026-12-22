@@ -189,3 +189,51 @@ fn compact_sequence_still_honors_the_existing_event_limit() {
     assert!(crate::supported(&near));
     assert!(!crate::supported(&over));
 }
+
+#[test]
+fn an_unmatched_delimiter_keeps_the_next_message_and_drops_the_trailing_separator() {
+    for text in ["a 5\" nail", "`unfinished code", "(unfinished", "[unfinished", "{unfinished"] {
+        let s = seq(&format!("sequenceDiagram\nA->>B: {text}; B->>A: ok;"));
+        let messages: Vec<_> = s.events.iter().filter_map(|event| match event {
+            Event::Message(m) => Some(m.text.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(messages, [text, "ok"], "{text}");
+        let only = seq(&format!("sequenceDiagram\nA->>B: {text};"));
+        assert!(matches!(only.events.as_slice(), [Event::Message(m)] if m.text == text), "{text}");
+    }
+}
+
+#[test]
+fn apostrophes_in_contractions_possessives_and_elisions_do_not_start_a_span() {
+    for text in ["it's", "the users' list", "'tis"] {
+        let s = seq(&format!("sequenceDiagram\nA->>B: {text}; B->>A: ok"));
+        assert!(matches!(
+            s.events.as_slice(), [Event::Message(first), Event::Message(second)]
+                if first.text == text && second.text == "ok"
+        ), "{text}: {s:?}");
+    }
+    assert_eq!(sequence_statements("'tis; ok"), ["'tis", "ok"]);
+    assert_eq!(sequence_statements("the users' list;"), ["the users' list"]);
+}
+
+#[test]
+fn a_possessive_cannot_take_the_next_quoted_message() {
+    assert_eq!(
+        sequence_statements("A->>B: the users' list; B->>A: 'a;b'"),
+        ["A->>B: the users' list", "B->>A: 'a;b'"],
+    );
+}
+
+#[test]
+fn matched_pairs_keep_protecting_their_text_inside_an_unmatched_delimiter() {
+    let line = r#"A->>B: ( unfinished ["a;b";c] and `d;e`; B->>A: ok; %% C->>D: ignored"#;
+    assert_eq!(sequence_statements(line), [
+        r#"A->>B: ( unfinished ["a;b";c] and `d;e`"#,
+        "B->>A: ok",
+    ]);
+    assert_eq!(
+        sequence_statements("A->>B: (unfinished [ with semicolon; still inside); B->>A: ok"),
+        ["A->>B: (unfinished [ with semicolon; still inside)", "B->>A: ok"],
+    );
+}
