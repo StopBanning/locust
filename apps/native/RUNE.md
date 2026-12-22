@@ -162,10 +162,14 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - `56bf9b4cd` (27 Nov, Speed 2 row 1): a moving face moves with no rebuild.
 
 - rune-kit, 29 Nov (Type 1): copied in unchanged at the pin (`b21daf760`) and added to the `[patch]` table (`bc0a35683`), so the
-  Markdown renderer is built from `vendor/rune/crates/rune-kit` too (its manifest still names rune-mermaid from git). Then one
+  Markdown renderer is built from `vendor/rune/crates/rune-kit` too. Then one
   change on top (`ac8af631a`): `MarkdownStyle::block_flow` and `list_font`, so a reply's blocks sit 8 apart as Electron's
   body sets them and a list item keeps the body size. Additive like the rest; to drop it, remove the copy and its patch line
   and go back to rune-kit's own margins.
+
+- rune-mermaid: copied byte-for-byte from `crates/rune-mermaid` at the same pin; the local patch and rune-kit
+  both use that copy. Its MIT terms still come from `vendor/rune/LICENSE`, identical to the upstream root licence.
+  The app licence generator uses Cargo’s linked package list and reads those shared terms, as it does for rune-kit.
 
 - Reply look follow-up (29 Nov): optional fenced code cards and unwrapped table scrollers,
   opt-in prose line breaks in the saved and streaming parser, flex gaps for all outer Markdown
