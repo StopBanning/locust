@@ -491,7 +491,8 @@ pub fn start_background_with(
             .lines()
             .map(str::trim)
             .find(|part| !part.is_empty())
-            .map(|part| &part[..part.len().min(300)]);
+            // The first 300 characters, as JavaScript's `slice` counts them: never mid-letter.
+            .map(|part| crate::groups::utf16_prefix(part, 300));
         let message = match line {
             Some(l) => format!("Claude Code did not start it in the background: {l}"),
             None => "Claude Code did not start it in the background.".to_string(),

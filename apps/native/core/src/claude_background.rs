@@ -820,7 +820,8 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
                 .lines()
                 .map(str::trim)
                 .find(|part| !part.is_empty())
-                .map(|part| &part[..part.len().min(300)]);
+                // The first 300 characters, as JavaScript's `slice` counts them: never mid-letter.
+                .map(|part| crate::groups::utf16_prefix(part, 300));
             let message = match line {
                 Some(l) => format!("Claude Code did not start it in the background: {l}"),
                 None => "Claude Code did not start it in the background.".to_string(),
@@ -1079,6 +1080,10 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
 #[cfg(test)]
 #[path = "claude_background_split_tests.rs"]
 mod split_tests;
+
+#[cfg(test)]
+#[path = "claude_background_refusal_line_tests.rs"]
+mod refusal_line_tests;
 
 #[cfg(test)]
 mod tests {
