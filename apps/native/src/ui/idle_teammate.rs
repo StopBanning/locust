@@ -183,7 +183,7 @@ pub(super) fn blocked_sentence(s: &State, mate: &Teammate) -> Option<String> {
 }
 
 pub(super) fn view(s: &State, mate: &Teammate, p: &Palette, max_width: f32) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let entry = s.people_panel.team["teammates"]
         .as_array()
         .and_then(|a| {

@@ -133,7 +133,7 @@ fn diagnostic(l: &controls::Look, saved: bool) -> El {
 
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let (key, name) = active_interview_instructions(s)?;
-    let l = controls::Look::new(p.dark);
+    let l = controls::Look::of(p);
     let current = current_teammate_instructions(s, &key.teammate_id);
     let state_matches = s.instructions_card.key.as_ref() == Some(&key);
     let saved = if state_matches {

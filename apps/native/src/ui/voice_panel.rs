@@ -139,7 +139,7 @@ impl HomeCallWords {
 
     fn draw(&self, ended: Option<&EndedCall>, s: &State, p: &Palette) -> impl Iterator<Item = El> {
         // VoiceCall.tsx:303,354–359; shell.css:23691–23696,23705.
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         let mut parts = Vec::new();
         if !self.started.is_empty() {
             let label = if ended.is_some() { "What the call handed out" } else { "Handed out on this call" };
@@ -856,7 +856,7 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
         Some(CaptureState::Recording(_, _, clock)) => Some(format!("{}:{:02}", clock.seconds / 60, clock.seconds % 60)),
         None => None,
     };
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mic_look = if recording { VoiceLook::Recording } else if disabled { VoiceLook::Disabled } else { VoiceLook::Rest };
     let mic_button = voice_control(&l, &crate::look::icons::MIC, mic_word.as_deref(), mic_label, mic_help, mic_look)
         .key("voice-typing")
@@ -1001,7 +1001,7 @@ fn call_teammate_face(s: &State, l: &crate::look::controls::Look) -> Option<El> 
 }
 
 fn call_strip(s: &State, p: &Palette) -> Option<El> {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let target = conversation_draft_key(s);
     // Reserving the strip in the stack keeps the same room above the composer that Electron's
     // --lc-call-room supplies to its absolutely positioned strip (shell.css:23672–23680).
@@ -1153,7 +1153,7 @@ pub(super) fn mic_notice_key(s: &State) -> Option<&'static str> {
 }
 
 pub(super) fn mic_notice(s: &State, p: &Palette) -> Option<El> {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     if s.voice.consent_for.is_some() {
         Some(mic_popover(&l,
             col().key("voice-consent").role("dialog").label("Allow OpenAI voice typing")
@@ -1208,7 +1208,7 @@ fn home_voice_orb(p: &Palette, frame: OrbFrame) -> El {
     let center = SIZE / 2.;
     let breath = if frame.moving { 0.04 * (frame.time * 1.6).sin() } else { 0.0 };
     let reach = center * (0.8 + 0.2 * frame.shown + breath);
-    let ink = if frame.speaking { crate::look::controls::Look::new(p.dark).c("lime") } else { p.secondary };
+    let ink = if frame.speaking { crate::look::controls::Look::of(p).c("lime") } else { p.secondary };
     let mut orb = el().size(SIZE, SIZE).shrink_weight(0.0).key("voice-chatgpt-orb").label("Voice")
         .a11y_hidden().instant_changes();
     for row in 0..11 {
@@ -1286,7 +1286,7 @@ pub(super) fn connector_cards(s: &State, p: &Palette, name: Option<&str>) -> Vec
         }
         let allow = id.clone();
         let deny = id.clone();
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         card.child(facts("Data sent", "The input above, to the service the connector reaches. It acts there, not on this machine."))
             .child(facts("Reversible", "Unknown — a connector acts on the service it reaches, and Locust cannot undo what happens there."))
             .child(row().gap(12.0)

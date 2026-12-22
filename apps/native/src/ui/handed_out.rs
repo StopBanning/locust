@@ -67,7 +67,7 @@ fn chip(word: &str, tone: Tone, l: &crate::look::controls::Look) -> El {
 pub(super) fn card(s: &State, mission_id: &str, messages: &[locust_core::peer_thread::Message], p: &Palette) -> Option<El> {
     let handed = handed(s, messages);
     let label = call_todos::handed_out_label(&handed)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut card = col()
         .key(format!("handed-out-{mission_id}"))
         .w_full()

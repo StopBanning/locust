@@ -36,7 +36,7 @@ pub(super) fn is_chord(hint: &str) -> bool {
 /// sit at the end (`justify-content: flex-end`), 8 apart across and 4 between lines; a chord's caps 3 apart, its "or"
 /// first with 5 after it.
 pub(super) fn caps(keys: &str, mac: bool, at: String, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // `.lc-keycaps__or` (:25269): `font-size: var(--lc-text-mono-caption)` in the face around it, muted.
     let or_face = rune::TextStyle { size: l.t.px("text-mono-caption"), weight: 400.0, line_height: 0.0, ..l.ty.body };
     // `.lc-keycaps kbd` (:25270-25285): the computer's own face (`system-ui, -apple-system, 'Segoe UI'`, then the
@@ -99,7 +99,7 @@ fn heading_style(l: &crate::look::controls::Look) -> rune::TextStyle {
 pub(super) fn view_on(s: &State, p: &Palette, platform: &str) -> El {
     use crate::look::controls::{Look, glyph};
 
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let generation = s.keyboard_sheet.generation;
     // shell.css:10753–10783 and tokens.css:600. Hover changes the ground and X ink on the same ease.
     let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
@@ -181,8 +181,9 @@ pub(super) fn view_on(s: &State, p: &Palette, platform: &str) -> El {
     for shadow in l.t.shadows("shadow-palette") {
         frame = frame.box_shadow(shadow);
     }
-    // Keep focus and outside dismissal on the inner frame, not on this sizing box.
-    col().w_full().h_full().padding(l.t.px("space-8") / 2.0).center().child(frame
+    // Keep focus, outside dismissal and the entrance on the inner frame, not on this sizing box.
+    col().w_full().h_full().padding(l.t.px("space-8") / 2.0).center().transition(rune::Transition::none())
+        .child(crate::look::motion::rises_in(crate::window_glass::frosted_surface(s, p.dark, frame), s.reduced_motion.get())
         .modal(false, move |s: &mut State| close(s, generation))
         .child(header)
         .child(col().key("keyboard-scroll").w_full().min_h(0.0).shrink()

@@ -25,7 +25,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     if reading.is_none() && !settings_possible {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut shape = rune::Shape::new();
     if let Some(reading) = reading
         && let Some(path) = locust_core::context_usage::pie_slice_path(reading.percent as f64, 7.0, 4.5)

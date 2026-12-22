@@ -119,6 +119,19 @@ fn slug(label: &str) -> String {
         .collect()
 }
 
+/// Each row's name within its menu, no two alike: its label's slug, with the row's place after a point where the slug is
+/// empty or a row above has it (ContextMenu.tsx:159,343,381 key a row by its whole label; a slug keeps only the Latin
+/// letters of one, and holds no point of its own).
+fn row_names(items: &[Item]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let plain = slug(&item.label);
+        let taken = plain.is_empty() || names.contains(&plain);
+        names.push(if taken { format!("{plain}.{i}") } else { plain });
+    }
+    names
+}
+
 fn row_height(item: &Item) -> f32 {
     if item.disabled_reason.is_some() { ROW_H + WHY_H } else { ROW_H }
 }
@@ -276,6 +289,31 @@ pub(super) fn toggle_add_menu(s: &mut State, anchor: &str, box_rect: [f32; 4]) {
     });
 }
 
+/// The Memory page's "Tidy up…" (App.tsx:7956-7974 `openTidyMenu`): who reads the memories, 4px under the button's left
+/// edge. Pressing the button again closes it.
+pub(super) fn toggle_tidy_menu(s: &mut State, anchor: &str, box_rect: [f32; 4]) {
+    if is_anchored_to(s, anchor) {
+        s.row_menu = None;
+        return;
+    }
+    let mut items: Vec<Item> = crate::people_panel::tidy_teammates(s)
+        .map(|t| Item::new(&format!("Ask {}", t.name), &format!("tidy:{}", t.id)))
+        .collect();
+    if items.is_empty() {
+        items.push(Item::new("Add a teammate first", "").refused(Some("A tidy pass is a teammate reading the memories.")));
+    }
+    s.row_menu = Some(MenuState {
+        x: box_rect[0],
+        y: box_rect[1] + box_rect[3] + 4.0,
+        title: "Tidy up with".into(),
+        target: String::new(),
+        anchor: Some(anchor.to_owned()),
+        items,
+        armed: None,
+        open_sub: None,
+    });
+}
+
 /// Does what `item` says (ContextMenu.tsx `choose`): a refused row or a list does nothing; a destructive row arms
 /// on its first press and acts on its second.
 pub(super) fn choose(s: &mut State, item: &Item, tx: &mut Tx) {
@@ -318,6 +356,9 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
         }
         action if action.starts_with("assign:") => {
             assign_conversation(s, target, &action["assign:".len()..]);
+        }
+        action if action.starts_with("tidy:") => {
+            crate::people_panel::ask_to_tidy(s, &action["tidy:".len()..], tx);
         }
         "add:new-teammate" => crate::people_panel::open_new(s),
         "add:new-room" => crate::room_screen::open_new(s),
@@ -410,7 +451,7 @@ fn close(s: &mut State) {
 
 /// The list behind a row, its left edge at `at.0` (a pixel over the menu's right edge) and its top at `at.1`; `menu_left`
 /// is the menu's own left edge, for the side it opens on when the right has no room.
-fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, parent: &Item, at: (f32, f32), menu_left: f32, win: (f32, f32)) -> El {
+fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, name: &str, parent: &Item, at: (f32, f32), menu_left: f32, win: (f32, f32)) -> El {
     let entries = parent.submenu.clone().unwrap_or_default();
     let h = (PAD * 2.0 + 2.0 + entries.len() as f32 * ROW_H).min(SUB_MAX_HEIGHT);
     // To the right of its row, to the left when the right would cross the window's edge (`.is-left`, its right edge a
@@ -418,15 +459,15 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, parent: &Item, a
     let to_left = at.0 + SUB_MIN_WIDTH > win.0 - EDGE;
     let below = at.1 + h - (win.1 - EDGE);
     let top = if below > 0.0 { at.1 - below.min((at.1 - EDGE).max(0.0)) } else { at.1 };
-    let mut panel = sub_surface(l, col().key(format!("row-menu-sub-{}", slug(&parent.label))).role("menu").label(parent.label.clone()))
+    let mut panel = sub_surface(l, col().key(format!("row-menu-sub-{name}")).role("menu").label(parent.label.clone()))
         .min_w(SUB_MIN_WIDTH)
         .max_h(SUB_MAX_HEIGHT)
         .scroll(ScrollSpec { stick_bottom: false });
     panel = if to_left { panel.pin(None, Some(top), Some(win.0 - (menu_left + 1.0)), None) } else { panel.absolute(at.0, top) };
     let _ = menu;
-    for entry in entries {
+    for (name, entry) in row_names(&entries).into_iter().zip(entries) {
         let pick = entry.clone();
-        let mut r = item_row(l, &format!("row-menu-sub-item-{}", slug(&entry.label)), &entry.label, false)
+        let mut r = item_row(l, &format!("row-menu-sub-item-{name}"), &entry.label, false)
             .role("menuitemradio")
             .checked(entry.checked)
             .on_press_tx(move |s: &mut State, tx| {
@@ -435,7 +476,7 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, parent: &Item, a
             });
         if entry.checked {
             // `.lc-context__tick` (shell.css:20821-20824): lime, at the row's own size.
-            r = r.child(text("✓").key(format!("row-menu-tick-{}", slug(&entry.label))).font(row_face(l)).color(l.c("lime")).a11y_hidden());
+            r = r.child(text("✓").key(format!("row-menu-tick-{name}")).font(row_face(l)).color(l.c("lime")).a11y_hidden());
         }
         panel = panel.child(r);
     }
@@ -500,7 +541,7 @@ fn item_row(l: &crate::look::controls::Look, key: &str, label: &str, danger: boo
 /// `place_menu` puts a menu of `measured` size (or its estimate, before it has been laid out) in a window `win` big.
 pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f32, f32)>) -> Option<El> {
     let menu = s.row_menu.as_ref()?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let size = measured.unwrap_or_else(|| estimated_size(&menu.items));
     let (left, top) = place_menu((menu.x, menu.y), size, win);
     let mut list = crate::window_glass::frosted_surface(s, p.dark, surface(&l, col().key("row-menu").role("menu").label(menu.title.clone())))
@@ -510,13 +551,13 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
         .on_key(on_key);
     let width = size.0;
     let mut sub = None;
-    for (i, item) in menu.items.iter().enumerate() {
+    for ((i, item), name) in menu.items.iter().enumerate().zip(row_names(&menu.items)) {
         if item.divider_above && i > 0 {
             list = list.child(
                 el().key(format!("row-menu-sep-{i}")).role("separator").h(1.0).mx(6.0).my(4.0).fill(l.c("border-hairline")),
             );
         }
-        let key = format!("row-menu-item-{}", slug(&item.label));
+        let key = format!("row-menu-item-{name}");
         let chosen = item.clone();
         if item.submenu.is_some() && item.disabled_reason.is_none() {
             // A row that opens a list rather than doing something: on hover as on press, as a submenu does everywhere.
@@ -534,7 +575,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .on_press_tx(move |s: &mut State, tx| choose(s, &chosen, tx));
             if open {
                 r = r.fill(l.c("bg-selected"));
-                sub = Some(crate::window_glass::frosted_surface(s, p.dark, sub_panel(&l, menu, item, (left + width - 1.0, top + row_top(&menu.items, i) - PAD - 1.0), left, win)));
+                sub = Some(crate::window_glass::frosted_surface(s, p.dark, sub_panel(&l, menu, &name, item, (left + width - 1.0, top + row_top(&menu.items, i) - PAD - 1.0), left, win)));
             }
             list = list.child(r);
             continue;

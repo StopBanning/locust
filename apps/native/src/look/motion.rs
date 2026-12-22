@@ -184,11 +184,6 @@ pub const CHAT_APPS_MORE_DISCLOSURE_SECONDS: f32 = 0.12;
 #[path = "motion_tests.rs"]
 mod motion_tests;
 
-/// shell.css:10670–10676: the scrim fades in over 160ms, no exit animation.
-pub const WHATS_NEW_SCRIM_IN: rune::SpringPair = rune::SpringPair::new(rune::Spring::smooth(0.160, 0.0), rune::Spring::NONE);
-/// shell.css:10678–10681,10716: the dialog enters over 220ms, no exit animation.
-pub const WHATS_NEW_DIALOG_IN: rune::SpringPair = rune::SpringPair::new(rune::Spring::smooth(0.220, 0.0), rune::Spring::NONE);
-
 /// StarterList's reveals, shell.css:6577,6624,25589–25591 and tokens.css:600.
 pub(crate) const HOME_STARTER_HOVER_SECONDS: f32 = 0.140;
 
@@ -205,8 +200,34 @@ pub(crate) const COMMAND_PALETTE_ENTRY_Y: f32 = 8.0;
 pub(crate) const COMMAND_PALETTE_ENTRY_SCALE: f32 = 0.98;
 
 // .lc-dialog mounts with lcDialogIn, shell.css:10678–10682,10716.
-pub(crate) const ROUTINE_DIALOG_ENTRY: rune::Curve =
+pub(crate) const DIALOG_ENTRY: rune::Curve =
     rune::Curve::tween(0.220, COMMAND_PALETTE_HEIGHT_EASE);
+
+/// How the dim, a dialog and the palette come and go: `effect` played in on `curve`, and nothing on the way out, since a
+/// CSS `animation` plays once on mounting and React takes the element away at once. With Reduce Motion they "are simply
+/// there" (shell.css:10684-10691).
+pub(crate) fn entry(effect: rune::Transition, curve: rune::Curve, reduced: bool) -> rune::Transition {
+    if reduced {
+        return rune::Transition::none();
+    }
+    rune::Transition::asymmetric(effect, rune::Transition::none()).springs(rune::SpringPair::NONE).entry_curve(curve)
+}
+
+/// `.lc-scrim`'s `lcScrimIn 160ms var(--lc-ease-out)` (shell.css:10670,10673-10676): the dim fades in.
+pub(crate) fn dims_in(scrim: rune::El, reduced: bool) -> rune::El {
+    scrim.transition(entry(rune::Transition::opacity(), COMMAND_PALETTE_SCRIM_ENTRY, reduced))
+}
+
+/// `.lc-dialog`'s `lcDialogIn 220ms var(--lc-ease-out)` (shell.css:10678-10682,10716): it fades in over the fading dim,
+/// rising 8 points and growing from .98, and is still with Reduce Motion. What is in it moves with it and plays no
+/// entrance of its own: the animation is the dialog's alone, where Rune would fade each new element in it by itself
+/// (`El::transition`'s default), a second fade over the dialog's.
+pub(crate) fn rises_in(dialog: rune::El, reduced: bool) -> rune::El {
+    let from = rune::Transition::opacity()
+        .combined(rune::Transition::offset(0.0, COMMAND_PALETTE_ENTRY_Y))
+        .combined(rune::Transition::scale(COMMAND_PALETTE_ENTRY_SCALE));
+    dialog.transition(entry(from, DIALOG_ENTRY, reduced)).instant_changes()
+}
 
 /// VoicePlay.tsx:32–37 receives an audio completion callback; the Native Playback lease
 /// exposes a completion flag. Only a playing preview asks the window to observe it.

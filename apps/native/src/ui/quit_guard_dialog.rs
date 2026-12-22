@@ -90,7 +90,7 @@ pub(super) fn handle_key(s: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> 
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     col()
         .w(480.0)
         .gap(12.0)
@@ -140,7 +140,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 
 /// Screens.tsx:23–28,3563–3631. Startup follows the platform of this window, not the login item's availability.
 pub(super) fn startup_section(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let platform = s.settings_panel.voice.platform.unwrap_or_else(locust_core::machine_words::this_platform);
     let mac = platform == "darwin";
     let login = &s.settings_panel.login_item;

@@ -18,7 +18,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 /// The actual screen and the preview use the same order, including the clock passed to shortAgo.
 fn draw(s: &State, p: &Palette, entries: &[BenchmarkEntry], now_ms: i64) -> El {
     use crate::conversation_board::{SCREEN_META, SCREEN_TITLE};
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let ordered = ordered_benchmarks(entries);
     let total_runs: usize = entries.iter().map(|e| e.runs).sum();
     let meta = match entries.len() {

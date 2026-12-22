@@ -158,7 +158,7 @@ pub(super) fn go_home(s: &mut State) {
 
 /// `.lc-shell.is-compact .lc-sidebar`: the 64-point rail.
 pub(super) fn rail(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::sidebar_look(s, p.dark);
     // The mark, the way home, and the `+` under it (`.lc-sidebar__brand`, stacked).
     let mark_w = 26.0_f32;
     let brand = col()
@@ -238,7 +238,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
             .child(
                 row()
                     .absolute(8.0, 6.0)
-                    .w(RAIL_WIDTH - 16.0)
+                    .w(crate::window_glass::rail_width(s) - crate::window_glass::sidebar_inset(s) - 16.0)
                     .h(48.0)
                     .center()
                     .radius(crate::look::shape::RAIL_CORNER)
@@ -308,8 +308,11 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
 
     col()
         .key("rail")
-        .w(RAIL_WIDTH)
+        .w(crate::window_glass::rail_width(s))
         .h_full()
+        // Inside the panel, not against its edge (shell.css:25484-25486): nothing in any other look.
+        .pl(crate::window_glass::sidebar_inset(s))
+        .pb(crate::window_glass::sidebar_inset(s))
         .fill(crate::window_glass::sidebar_ground(s, p))
         .border_sides([0.0, 1.0, 0.0, 0.0], crate::window_glass::edge(s, p.hairline))
         .child(brand)
@@ -397,7 +400,8 @@ fn rename_row(s: &State, mission: &SidebarMission, rename_id: &str, l: &crate::l
 pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
     let id = s.rail_open.as_deref()?;
     let teammate = s.teammates.iter().find(|t| t.id == id)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    // Drawn inside the sidebar's own element (Sidebar.tsx:1869), so its quiet words are the sidebar's.
+    let l = crate::window_glass::sidebar_look(s, p.dark);
     // The flyout uses the same live, per-teammate status as the faces. It does not answer anything.
     let states = crate::teammate_faces::views(s);
     let (status, status_tone) = states.get(&teammate.id)
@@ -466,6 +470,8 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         let now = chrono::Utc::now().timestamp_millis();
         let open_id = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
         let mut list = col().w_full().px(6.0).pb(6.0).gap(1.0);
+        // An unpicked row paints nothing (shell.css:18631 `background: transparent`), so the frosted card shows through.
+        let row_ground = if crate::window_glass::liquid(s) { Color::TRANSPARENT } else { l.c("bg-raised-2") };
         for mission in shown {
             let live = mission.phase == "running";
             let active = open_id.as_ref().is_some_and(|o| &mission.mission_id == o || mission.member_ids.contains(o));
@@ -494,7 +500,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 .gap(8.0)
                 .center_y()
                 .radius(crate::look::shape::RAIL_FLYOUT_CONVERSATION_ROW)
-                .fill(if live || active { l.c("bg-selected") } else { l.c("bg-raised-2") })
+                .fill(if live || active { l.c("bg-selected") } else { row_ground })
                 .hover(l.c("hover-surface"))
                 .child(mark);
             if mission.app_started {
@@ -588,7 +594,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
     });
     let card = if s.rail_pinned { card.modal(true, close) } else { card };
     // Beside the rail, or beside the wide sidebar's faces row.
-    let left = if s.layout_compact.get() { RAIL_WIDTH } else { crate::window_glass::sidebar_width(s) };
+    let left = if s.layout_compact.get() { crate::window_glass::rail_width(s) } else { crate::window_glass::sidebar_width(s) };
     Some(el().absolute(left + 8.0, (top - 6.0).max(8.0)).child(crate::window_glass::frosted_surface(s, p.dark, card)))
 }
 
@@ -728,7 +734,7 @@ pub(super) fn open_needs_you_menu(s: &mut State) {
     }
     s.row_menu = Some(crate::context_menu::MenuState {
         x: 680.0,
-        y: TITLEBAR_HEIGHT + 4.0,
+        y: crate::window_glass::titlebar_height(s) + 4.0,
         title: "Waiting for you".to_owned(),
         target: String::new(),
         anchor: None,
@@ -795,7 +801,7 @@ pub(super) fn title_bar_with_needs_you(
 fn build_title_bar(
     s: &State, p: &Palette, (browser, terminal): (bool, bool), running: usize, needs_you: usize, has_list: bool,
 ) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // Electron's title reads the window workspace (App.tsx:3602–3603,7471–7473,9372–9381;
     // main/index.ts:9488 at 3f8b2e0b2). A page covering the workroom does not make its hidden
     // conversation the workspace. While the conversation is visible, preserve Native's
@@ -870,7 +876,7 @@ fn build_title_bar(
     row()
         .key("titlebar")
         .w_full()
-        .h(TITLEBAR_HEIGHT)
+        .h(crate::window_glass::titlebar_height(s))
         .px(12.0)
         .center_y()
         .fill(crate::window_glass::title_bar_ground(s, p, &l))

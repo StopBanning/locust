@@ -264,12 +264,14 @@ pub(super) fn load_composer_store(s: &mut State) {
 }
 
 // The app and its first-frame tests enter through the same persisted preference path.
-fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) {
+pub(super) fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) {
     let prefs = crate::workspace_settings::load_appearance_for_platform(store, platform);
     s.appearance = prefs.theme.to_appearance();
     s.settings_panel.theme = prefs.theme;
     s.settings_panel.look = prefs.look;
     s.settings_panel.glass_ground = prefs.glass_ground;
+    // Put behind the page before the window is first shown (main/index.ts:1606).
+    crate::window_glass::attach_glass(s);
 }
 
 pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str, hold: bool) {

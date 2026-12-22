@@ -1838,7 +1838,7 @@ pub(super) fn last_worked_at(s: &State, teammate: &str) -> Option<String> {
 /// Home's AI agents: the whole list, or, once they are all ready (`agents_fold`), one line -- "Connected accounts",
 /// how many are ready, their marks and Show all -- so a returning Home fits its team on one screen (FirstLaunch.tsx).
 fn home_agents(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let shown = shown_home_agents(s);
     let folded = home_agents_folded(s, &shown);
     let head = if folded { folded_home_accounts(s, &l, &shown) } else { crate::agents_section::home_section(s, p) };
@@ -2234,7 +2234,7 @@ fn home_team_card(
     let raised = l.c("bg-raised");
     let (edge, ground) = match tone {
         Some("live") => (l.c("border-strong"), raised),
-        Some("amber") => (l.c("border-card").mix(l.c("amber-text"), 0.45), raised.mix(l.c("amber-text").alpha(1.0), 0.05)),
+        Some("amber") => (l.c("border-card").mix(l.c("amber-text"), 0.45), crate::look::controls::mix_in(raised, l.c("amber-text").alpha(1.0), 0.05)),
         _ => (l.c("border-card"), raised),
     };
     let id = mate.id.clone();
@@ -2462,7 +2462,7 @@ fn away_card(s: &State, summary: &AwaySummary, l: &crate::look::controls::Look, 
 }
 
 pub(super) fn home_view(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // Home's spacing: normal, or tight when even the smallest cover does not fit (FirstLaunch.tsx `homeIsShort`).
     let (pad, gap) = locust_core::home_cover::home_spacing(s.home.fit.tight);
     // The sections in an inner column that is only as tall as they are: in the window, the scroll pane stretches its
@@ -2734,7 +2734,7 @@ pub(super) fn board_view(s: &State, p: &Palette) -> El {
 }
 
 pub(super) fn board_view_with_viewport(s: &State, p: &Palette, viewport_height: f32) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // The runs Electron never lists: Scout's own, a judge's, a question on the side, a panel's run (App.tsx:2016
     // `isHiddenRun`).
     let mut missions = conversation_board::without_hidden_runs(&recent_as_missions(s), |id| {
@@ -3103,7 +3103,7 @@ const AWAY_SHOWN: usize = 6;
 
 /// Screens.tsx:3810–3815, shell.css:25628–25637,25727–25733,25743–25759.
 pub(super) fn changelog_section(s: &State, p: &Palette, key: &str) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let version = if s.home.current_version.is_empty() { "the one running" } else { &s.home.current_version };
     let lede = format!("Every version of Locust, newest first. This is {version}.");
     // The lede's bottom margin and its next block's top margin collapse in CSS.
@@ -3117,7 +3117,7 @@ pub(super) fn changelog_section(s: &State, p: &Palette, key: &str) -> El {
 }
 
 fn whats_new_settings(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     if !s.home.changelog_read && s.home.changelog.is_empty() {
         return changelog_note(&l, changelog::READING);
     }
@@ -3164,7 +3164,7 @@ fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
 
 /// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.
 fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool, reply_size: &str) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let version = entry.version.clone();
     let heading = entry
         .date
@@ -3218,32 +3218,24 @@ fn release_notes(entry: &ChangelogEntry, p: &Palette, first: bool, reply_size: &
 
 /// shell.css:10661–10670,10705–10717: the titlebar stays outside the blurred scrim.
 pub(super) fn splash_layer(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let clearance = l.t.px("space-8") / 2.0;
-    col().key("dialog-scrim-splash")
-        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+    let scrim = col().key("dialog-scrim-splash")
+        .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .padding(clearance).fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur")).center()
-        .transition(rune::Transition::asymmetric(
-            rune::Transition::opacity().springs(crate::look::motion::WHATS_NEW_SCRIM_IN),
-            rune::Transition::none(),
-        ))
-        .child(splash_view(s, p).modal(true, close_whats_new))
+        .child(crate::look::motion::rises_in(splash_view(s, p), s.reduced_motion.get()).modal(true, close_whats_new));
+    crate::look::motion::dims_in(scrim, s.reduced_motion.get())
 }
 
 fn splash_view(s: &State, p: &Palette) -> El {
-    use crate::look::controls::{self, Look};
-    let l = Look::new(p.dark);
+    use crate::look::controls;
+    let l = crate::window_glass::dialog_look(s, p.dark);
     // The later .lc-dialog wins the width over .lc-whatsnew__splash at equal specificity
     // (shell.css:6112–6114,10705–10717). The 1px edge consumes layout space in CSS.
     let radius = crate::look::shape::HOME_PANEL_SPLASH_WHATS_NEW_SPLASH;
     let mut panel = col().key("whats-new-splash").role("dialog").label(changelog::SPLASH_TITLE)
         .w_full().max_w(560.0).shrink().min_h(0.0).padding(1.0).radius(radius)
-        .transition(rune::Transition::asymmetric(
-            rune::Transition::scale(0.98).combined(rune::Transition::offset(0.0, 8.0))
-                .springs(crate::look::motion::WHATS_NEW_DIALOG_IN),
-            rune::Transition::none(),
-        ))
         .fill(l.c("bg-raised-2")).border(1.0, l.c("dialog-edge"))
         .box_shadow(rune::Shadow { y: 1.0, color: l.c("dialog-highlight"), inset: true, ..Default::default() });
     for shadow in l.t.shadows("shadow-palette") {
@@ -3280,7 +3272,7 @@ fn splash_view(s: &State, p: &Palette) -> El {
                 s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::WhatsNew);
             }))
         .child(controls::primary_button(&l, changelog::GOT_IT, false).key("whats-new-got-it").on_press(close_whats_new));
-    panel.child(col().w_full().shrink().min_h(0.0).clip_rounded(radius)
+    crate::window_glass::frosted_surface(s, p.dark, panel).child(col().w_full().shrink().min_h(0.0).clip_rounded(radius)
         .child(head).child(body).child(foot))
 }
 

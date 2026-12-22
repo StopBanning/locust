@@ -4,6 +4,7 @@
 //! are. The page lets the glass through the sidebar and the title bar under a light wash of its own ground, and every
 //! other pane keeps a ground of its own. Off a Mac, and in a headless run, nothing changes.
 use super::*;
+use crate::look::{Glass, controls::Look};
 use locust_core::workspace_settings::{GlassGround, LookChoice};
 use rune::{MaterialImage, SystemMaterial};
 
@@ -99,6 +100,35 @@ pub(crate) fn sidebar_inset(s: &State) -> f32 {
     if liquid(s) { GLASS_INSET } else { 0.0 }
 }
 
+/// The compact rail's width: in Liquid glass wide enough that the traffic lights sit inside its panel, not across its
+/// edge (shell.css:25436-25438 `--lc-sidebar-rail-width: 82px`), else Standard's 64 (tokens.css:611).
+pub(crate) fn rail_width(s: &State) -> f32 {
+    if liquid(s) { LIQUID_RAIL_WIDTH } else { crate::rail::RAIL_WIDTH }
+}
+
+/// The title bar's height: in Liquid glass as tall as macOS 26's own, so the lights sit inside the panel's corner
+/// (shell.css:25395-25396 `--lc-titlebar-height: 50px`), else Standard's 38 (tokens.css:607).
+pub(crate) fn titlebar_height(s: &State) -> f32 {
+    if liquid(s) { LIQUID_TITLEBAR_HEIGHT } else { crate::rail::TITLEBAR_HEIGHT }
+}
+
+/// The title bar the window takes while it is drawn in Liquid glass, its lights moved into the panel (mac-glass.ts:33
+/// `LIQUID_LIGHTS`). None in any other look: the window's own, `standard_titlebar`, comes back with its lights where
+/// the window was made with them (mac-glass.ts `apply`, `STANDARD_LIGHTS`).
+pub(crate) fn liquid_titlebar(s: &State) -> Option<rune::Titlebar> {
+    liquid(s).then(|| rune::Titlebar::new(LIQUID_TITLEBAR_HEIGHT).traffic_lights(LIQUID_LIGHTS.0, LIQUID_LIGHTS.1))
+}
+
+/// The title bar the main window is made with. It names no lights, so they stay where `WINDOW_CHROME` puts them; it is
+/// there because Rune only moves the lights of a window that has one (`Cx::set_titlebar`).
+pub(crate) fn standard_titlebar() -> rune::Titlebar {
+    rune::Titlebar::new(crate::rail::TITLEBAR_HEIGHT)
+}
+
+pub(crate) const LIQUID_LIGHTS: (f32, f32) = (20.0, 18.0);
+pub(crate) const LIQUID_TITLEBAR_HEIGHT: f32 = 50.0;
+pub(crate) const LIQUID_RAIL_WIDTH: f32 = 82.0;
+
 /// The sidebar's Standard width (tokens.css `--lc-sidebar-width: 268px`). Liquid glass draws it the inset wider, 276
 /// (shell.css `[data-look='liquid'] { --lc-sidebar-width: 276px }`), in `sidebar_width`.
 pub(crate) const SIDEBAR_WIDTH: f32 = 268.0;
@@ -132,7 +162,9 @@ pub(crate) struct GlassPanel {
 pub(crate) fn glass_panel_for(sidebar_width: Option<f32>, window_height: f32) -> Option<GlassPanel> {
     let width = panel_width(sidebar_width?)?;
     let height = (window_height - 2.0 * GLASS_INSET).round();
-    if window_height < 4.0 * GLASS_INSET || !(2.0 * GLASS_INSET..=PANEL_DIMENSION_MAX).contains(&height) {
+    if window_height < 4.0 * GLASS_INSET || height < 2.0 * GLASS_INSET
+        || !panel_is_sane(GLASS_INSET, GLASS_INSET, width, Some(height), GLASS_RADIUS)
+    {
         return None;
     }
     Some(GlassPanel {
@@ -144,8 +176,20 @@ pub(crate) fn glass_panel_for(sidebar_width: Option<f32>, window_height: f32) ->
     })
 }
 
-// mac-glass.ts readGlassPanel rejects dimensions above 20,000 points.
+// mac-glass.ts readGlassPanel rejects dimensions above 20,000 points and a radius above 200.
 const PANEL_DIMENSION_MAX: f32 = 20_000.0;
+const PANEL_RADIUS_MAX: f32 = 200.0;
+
+/// Whether a panel may be asked of macOS (mac-glass.ts `readGlassPanel`): every number finite, none negative or huge,
+/// and a size to draw. `height` is None where the panel is laid out as tall as its window. Its last row, a number sent
+/// as a string, cannot be written here: these are numbers by type.
+fn panel_is_sane(x: f32, y: f32, width: f32, height: Option<f32>, radius: f32) -> bool {
+    // A range holds neither NaN nor an infinity.
+    let within = |value: f32, most: f32| (0.0..=most).contains(&value);
+    let size = |value: f32| within(value, PANEL_DIMENSION_MAX) && value != 0.0;
+    within(x, PANEL_DIMENSION_MAX) && within(y, PANEL_DIMENSION_MAX) && size(width) && height.is_none_or(size)
+        && within(radius, PANEL_RADIUS_MAX)
+}
 
 fn panel_width(sidebar_width: f32) -> Option<f32> {
     if sidebar_width < 2.0 * GLASS_INSET {
@@ -173,14 +217,62 @@ pub(crate) fn mac_has_glass_view() -> bool {
     }
 }
 
+/// Asks macOS for the glass when Liquid is chosen. A refusal leaves the window as it was made, on the sidebar material
+/// with its lights where they were, until the look is chosen again or the window is made again (mac-glass.ts:74-91
+/// `apply`: an `attach` that fails or throws puts `setVibrancy('sidebar')` back and answers false).
+pub(crate) fn attach_glass(s: &mut State) {
+    s.glass_refused = s.mac_glass
+        && draws_liquid(s.settings_panel.look, s.settings_panel.liquid_offered)
+        && !glass_attaches();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// macOS's answer in a test, on any computer and any thread: set it to refuse the glass view.
+    pub(crate) static REFUSE_GLASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn glass_attaches() -> bool {
+    !REFUSE_GLASS.get()
+}
+
+/// Whether macOS makes its glass view now: mac-glass.mm:69-70, the one way `attach` fails in a live window. The view is
+/// only a question; the ones the window shows are Rune's.
+#[cfg(not(test))]
+fn glass_attaches() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::{AnyClass, AnyObject}};
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        // AppKit makes views on the main thread only, where the window's setup and presses run: no answer elsewhere.
+        if MainThreadMarker::new().is_none() {
+            return true;
+        }
+        let Some(class) = AnyClass::get(c"NSGlassEffectView") else { return false };
+        let nowhere = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0));
+        // SAFETY: NSView's own alloc and initWithFrame: on the main thread; `Retained` owns the view and drops it.
+        unsafe {
+            let alloc: *mut AnyObject = msg_send![class, alloc];
+            let view: *mut AnyObject = msg_send![alloc, initWithFrame: nowhere];
+            Retained::from_raw(view).is_some()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// A window is drawn in Liquid glass only when it is chosen and offered (shared/appearance.ts drawsLiquid).
 pub(crate) fn draws_liquid(look: LookChoice, offered: bool) -> bool {
     look == LookChoice::Liquid && offered
 }
 
-/// This window is drawn in Liquid glass now: it is on a Mac's glass, and the look is chosen and offered.
+/// This window is drawn in Liquid glass now: it is on a Mac's glass, the look is chosen and offered, and macOS did not
+/// refuse the glass.
 pub(crate) fn liquid(s: &State) -> bool {
-    s.mac_glass && draws_liquid(s.settings_panel.look, s.settings_panel.liquid_offered)
+    s.mac_glass && !s.glass_refused && draws_liquid(s.settings_panel.look, s.settings_panel.liquid_offered)
 }
 
 /// The washes over the glass: the smoked ground all round the panel, the panel's own wash, and its rim
@@ -193,23 +285,68 @@ pub(crate) fn liquid_washes(dark: bool) -> (Color, Color, Color) {
     }
 }
 
+/// `--lc-liquid-blur: blur(26px) saturate(1.7)` (shell.css:25403): the blur's radius in points and its saturation.
+pub(crate) const LIQUID_BLUR: (f32, f32) = (26.0, 1.7);
+
+/// `--lc-liquid-float` (shell.css:25402,25423): the tint over the blur of whatever floats.
+pub(crate) fn liquid_float(dark: bool) -> Color {
+    if dark { color("#1e2122").alpha(0.68) } else { color("#fcfbf9").alpha(0.74) }
+}
+
 /// The in-window glass of raised surfaces, not a blur of the desktop.
 pub(crate) fn frosted_surface(s: &State, dark: bool, surface: El) -> El {
     if !liquid(s) { return surface; }
-    // shell.css:25402–25403,25423,25493–25509 at af9822642.
-    let tint = if dark { color("#1e2122").alpha(0.68) } else { color("#fcfbf9").alpha(0.74) };
-    surface.fill(tint).border(1.0, liquid_washes(dark).2).backdrop_blur_saturated(26.0, 1.7)
+    // shell.css:25494–25509. The rule outweighs each float's own `:hover` and `:focus-within` ground and edge.
+    surface.fill(liquid_float(dark)).border(1.0, liquid_washes(dark).2).backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
+}
+
+/// The look a dialog is drawn in: in Liquid glass its strips, fields and buttons let the frost through
+/// (shell.css:25407-25415,25425-25433); in any other look, the ordinary one.
+pub(crate) fn dialog_look(s: &State, dark: bool) -> Look {
+    if liquid(s) { Look::on_glass(dark, Glass::Page) } else { Look::new(dark) }
+}
+
+/// The look the sidebar, the rail and its card are drawn in: in Liquid glass their quiet words and icons are a step
+/// stronger (shell.css:25478-25482); in any other look, the ordinary one.
+pub(crate) fn sidebar_look(s: &State, dark: bool) -> Look {
+    if liquid(s) { Look::on_glass(dark, Glass::Sidebar) } else { Look::new(dark) }
+}
+
+/// The palette of this window's page: in Liquid glass its grounds are washes over the glass, and every screen that asks
+/// `Look::of` it reads the sheet's Liquid tokens; in any other look, the ordinary one.
+pub(crate) fn page_palette(s: &State, dark: bool) -> Palette {
+    let p = Palette::new(dark);
+    if liquid(s) { p.on_glass() } else { p }
+}
+
+/// The sidebar's palette, its quiet words as `sidebar_look`'s (shell.css:25481 `--lc-text-muted: var(--lc-text-secondary)`).
+pub(crate) fn sidebar_palette(s: &State, dark: bool) -> Palette {
+    let p = page_palette(s, dark);
+    if liquid(s) { Palette { muted: p.secondary, ..p } } else { p }
 }
 
 /// The message box in Liquid glass (shell.css `:root[data-look='liquid'] .lc-composer__box`): a half-point rim in
 /// `--lc-liquid-rim`, a one-point inset shine along its top in `--lc-liquid-rim-top`, and `0 10px 30px` of shadow at
-/// 22% black under it. Any other look leaves the box as it is.
+/// 22% black under it, and the thread blurred behind it (shell.css:25513-25517 `backdrop-filter: var(--lc-liquid-blur)`).
+/// Its own see-through colour stays as it is. Under the pointer the rim is `--lc-border-hover` (25519-25521), and that
+/// rule's shadow takes the place of Standard's hairline (8710-8712). Any other look leaves the box as it is.
+///
+/// A KNOWN DIFFERENCE: the focus ring stays here and is lost in Electron. There it is a `box-shadow` of
+/// `.lc-composer__box:focus-within` (8714-8733, weight 0,2,0), and `:root[data-look='liquid'] .lc-composer__box`
+/// (25513-25517, weight 0,3,0) and its `:hover` (25519-25521, 0,4,0) set `box-shadow` too, so they win over it; the field
+/// itself has `outline: none` (8772). Only forced colours still draw one (22195-22199, an outline). Nothing would then
+/// tell a person on the keyboard that the box has the keys, which 8718-8720 says the ring is there for. So
+/// `composer_box`'s ring is kept over the glass.
 pub(crate) fn liquid_composer(s: &State, dark: bool, composer: El) -> El {
     if !liquid(s) {
         return composer;
     }
     let (_, _, rim) = liquid_washes(dark);
+    let rim = if s.composer_hover { Look::new(dark).c("border-hover") } else { rim };
     composer
+        .hover_outline(1.0, Color::TRANSPARENT)
+        .on_hover_change(|s: &mut State, over, _| s.composer_hover = over)
+        .backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
         .box_shadow(rune::Shadow { spread: LIQUID_COMPOSER_RIM, color: rim, inset: true, ..Default::default() })
         .box_shadow(rune::Shadow { y: 1.0, color: liquid_rim_top(dark), inset: true, ..Default::default() })
         .box_shadow(rune::Shadow { y: 10.0, blur: 30.0, color: Color::BLACK.alpha(0.22), ..Default::default() })
@@ -230,6 +367,9 @@ pub(crate) fn liquid_panel(s: &State, p: &Palette, sidebar_width: f32) -> Option
         return None;
     }
     let width = panel_width(sidebar_width)?;
+    if !panel_is_sane(GLASS_INSET, GLASS_INSET, width, None, GLASS_RADIUS) {
+        return None;
+    }
     let (ground, wash, rim) = liquid_washes(p.dark);
     let top_rim = liquid_rim_top(p.dark);
     Some(

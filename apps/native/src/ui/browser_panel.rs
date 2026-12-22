@@ -53,7 +53,7 @@ fn add(s: &mut State, profile: Profile) {
 }
 /// BrowserToggle.tsx: the globe in the toolbar.
 pub(super) fn toggle(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let refusal = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "browser");
     let open = crate::invariants::lock(&s.browser.host).open && refusal.is_none();
     let label = match refusal {
@@ -541,7 +541,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if !h.open {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let active = h.tabs.iter().find(|t| Some(t.id) == h.active).or(h.tabs.first());
     let own = active.and_then(|t| t.profile.0.as_ref()).and_then(|id| h.profiles.iter().find(|(p, _)| p == id));
 

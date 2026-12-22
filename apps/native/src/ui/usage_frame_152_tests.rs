@@ -127,6 +127,9 @@ fn a_reopened_usage_dialog_keeps_no_range_read_in_the_last_visit() {
     assert!(!rt.state.usage_panel.open);
     rt.update(|s, _| open(s));
     rt.frame(0.0);
+    // It rises in over 220 ms (shell.css:10716 `animation: lcDialogIn 220ms`), clear at its first frame, where a press
+    // misses it and lands on the dim; a person presses it once it is there.
+    for _ in 0..5 { rt.frame(0.05); }
     click(&mut rt, "usage-range-7d");
     click(&mut rt, "usage-range-30d");
     assert!(rt.find("usage-activity-facts").is_none(), "the 30-day result of the last visit is not this visit's");

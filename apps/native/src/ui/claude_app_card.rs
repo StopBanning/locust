@@ -216,7 +216,7 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
     if matches!(connection, Connection::NoApp) || (managed && !added) {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     Some(claude_app_line(s, &l, connection, added, managed))
 }
 

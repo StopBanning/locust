@@ -355,7 +355,7 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
     Some(col().key("settings-select-layer").absolute(0.0, 0.0).w_full().h_full()
         .child(el().key("settings-select-scrim").absolute(0.0, 0.0).w_full().h_full()
             .role("presentation").on_press(|s: &mut State| s.settings_panel.select.open = None))
-        .child(surface))
+        .child(crate::window_glass::frosted_surface(s, l.dark, surface)))
 }
 
 #[cfg(test)]

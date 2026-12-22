@@ -34,7 +34,7 @@ pub(super) fn aria_label(marker: &ThreadMarker) -> String {
 /// and below (`--lc-space-3`); the words muted in the interface's 12, a sentence about the conversation, not machine
 /// output (the later rule at :26075-26080).
 pub(super) fn view(marker: &ThreadMarker, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let line = || el().grow(1.0).h(1.0).fill(l.c("border-hairline"));
     row()
         .w_full()

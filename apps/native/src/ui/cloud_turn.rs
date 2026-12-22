@@ -287,7 +287,7 @@ fn icon_button(l: &Look, icon: &'static rune::Icon, label: &str, disabled: bool)
 /// The card for one ended cloud turn, or None where Electron draws nothing (`carried`, :73).
 pub(crate) fn card<S: 'static>(turn: &PublicCloudTurn, around: &Around<'_, S>, p: &Palette) -> Option<El> {
     land();
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let key = format!("cloud-turn-{}", turn.mission_id);
     let note = |words: &str| super::thread_note(words, p).key(format!("{key}-note"));
     let files = turn.files.clone().unwrap_or_default();

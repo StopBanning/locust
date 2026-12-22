@@ -335,7 +335,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         return None;
     }
 
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let client_h = s.prompt_rail.viewport_rect[3];
     let scroll_h = s.prompt_rail.column_rect[3];
     // shell.css:728,764–782: the zero-height nav sticks inside the
@@ -384,7 +384,9 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
                 jump(s, index, &key_owned, tx);
             });
         if s.prompt_rail.hovered == Some(index) {
-            mark = mark.child(
+            mark = mark.child(crate::window_glass::frosted_surface(
+                s,
+                p.dark,
                 col()
                     .key("prompt-rail-tip")
                     .anchored_fit(
@@ -411,7 +413,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
                             .font(l.ty.body)
                             .color(l.c("text-muted")),
                     ),
-            );
+            ));
         }
         track = track.child(mark);
     }

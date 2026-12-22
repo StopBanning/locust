@@ -125,7 +125,7 @@ pub(super) fn typing_menu(s: &State, l: &Look) -> Option<El> {
 }
 
 pub(super) fn typing_section(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let line = &s.settings_panel.voice;
     let options = mode_options(s);
     let picker = components::select(&l, s, mode_spec(s, &options));
@@ -179,7 +179,7 @@ pub(super) fn section(s: &State, p: &Palette, _first: bool) -> El {
     if !show_talk(s) {
         return typing;
     }
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     col().w_full().child(typing).child(talk_section(s, &l))
 }
 

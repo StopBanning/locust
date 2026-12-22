@@ -235,7 +235,7 @@ fn keep_request(s: &mut State, at: &(String, String), request: &KeyRequest, turn
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let (teammate, requests) = asked(s)?;
     let turn = current_turn(s)?;
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let name = teammate.name.clone();
     let ink = l.c("text-muted");
     // In Chromium an alert adds normal flow height in the same layout, not on a spring.
@@ -347,7 +347,7 @@ fn remove_key(s: &mut State, id: &str, key: &str) {
 
 /// Keys, in a teammate's edit form: its keys by name with Remove, and a new one added masked.
 pub(super) fn field(s: &State, p: &Palette, teammate: &str, name: &str) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let disabled = busy(s);
     // KeyCard.tsx:137–147; shell.css:10815–10819,25073–25076.
     let mut out = col().key("team-keys").instant_changes().w_full().mt(l.t.px("space-5")).gap(l.t.px("space-3"))

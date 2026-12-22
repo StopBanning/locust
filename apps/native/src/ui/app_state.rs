@@ -13,8 +13,11 @@ pub(super) enum StatusTone {
     Red,
 }
 
+/// The window's colours by name. `glass` says the page they are for is drawn in Liquid glass (`on_glass`).
+#[derive(Clone, Copy)]
 pub(super) struct Palette {
     pub(super) dark: bool,
+    pub(super) glass: bool,
     pub(super) bg: Color,
     pub(super) sidebar: Color,
     pub(super) raised: Color,
@@ -60,6 +63,7 @@ impl Palette {
 
         Self {
             dark,
+            glass: false,
             bg,
             sidebar,
             raised,
@@ -77,6 +81,22 @@ impl Palette {
             green,
             amber,
             red,
+        }
+    }
+
+    /// The same colours for a page drawn in Liquid glass: the window's ground is clear, and the raised, chosen, field
+    /// and bubble grounds are washes over the glass (shell.css:25404,25407,25409,25410,25412 and, light,
+    /// 25425,25427,25428,25430). `Look::of` reads the rest from `glass`.
+    pub(super) fn on_glass(self) -> Self {
+        let t = crate::look::glass_tokens(self.dark, crate::look::Glass::Page);
+        Self {
+            glass: true,
+            bg: t.color("bg-window"),
+            your_bubble: t.color("bg-bubble-user"),
+            raised: t.color("bg-raised"),
+            selected: t.color("bg-selected"),
+            field: t.color("bg-field"),
+            ..self
         }
     }
 
@@ -299,6 +319,8 @@ pub(super) struct State {
     pub(super) picker_reset_wake: Option<(i64, std::time::Instant)>,
     /// The pointer is on the model chip.
     pub(super) chip_hover: bool,
+    /// The pointer is on the message box: its rim in Liquid glass is lighter (`window_glass::liquid_composer`).
+    pub(super) composer_hover: bool,
     pub(super) mode_chip_hover: bool,
     pub(super) folder_chip_hover: bool,
     pub(super) chat_mode_chip_hover: bool,
@@ -473,6 +495,8 @@ pub(super) struct State {
     pub(super) appearance: Option<bool>,
     /// The window is on a Mac's glass (window_glass.rs): set once by the real window, never in a headless run.
     pub(super) mac_glass: bool,
+    /// macOS would not make the glass view when Liquid was last asked for (window_glass.rs `attach_glass`).
+    pub(super) glass_refused: bool,
     /// The kit gallery scene (look::gallery) instead of the app.
     pub(super) gallery: bool,
     /// Each teammate's look (hue, seeded parts, picked bot, pet), read beside the roster (native::load_looks).
@@ -790,6 +814,7 @@ impl Default for State {
             picker_usage_job: Latest::default(),
             picker_reset_wake: None,
             chip_hover: false,
+            composer_hover: false,
             mode_chip_hover: false,
             folder_chip_hover: false,
             chat_mode_chip_hover: false,
@@ -893,6 +918,7 @@ impl Default for State {
             demo: false,
             appearance: None,
             mac_glass: false,
+            glass_refused: false,
             gallery: false,
             looks: std::collections::HashMap::new(),
             bot_stage: crate::look::bot_stage::BotStage::default(),

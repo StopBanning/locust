@@ -316,7 +316,7 @@ pub(super) fn has_shown_run(s: &State) -> bool {
 /// ink; under the pointer the hover surface and primary ink; open, the strong hover surface and primary ink; refused,
 /// at 40% and not pressable; on keyboard focus a 2-point ring in the strong border, 1 out.
 pub(super) fn toggle(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let refusal = locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "terminal");
     let open = s.terminal.open && refusal.is_none();
     let label = match refusal {
@@ -548,7 +548,7 @@ pub(super) fn read_command_cap(s: &State, cx: &mut Cx<State>) {
 }
 
 pub(super) fn commands(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let mut out = col()
         .key("command-log")
         .w_full()
@@ -881,7 +881,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 /// for the panel's share of it; in the compact layout the panel floats over the right edge with the drawer's shadow
 /// (shell.css:9834-9841 at 3f8b2e0b2).
 pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let opening = s.terminal.open_job.is_some();
     let cannot_create = opening || s.terminal.tabs.len() >= MOST_TABS;
     let shells = if s.terminal.shells.is_empty() { login_shells() } else { s.terminal.shells.clone() };

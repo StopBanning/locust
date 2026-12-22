@@ -124,7 +124,7 @@ fn limit_offer(s: &State, p: &Palette, now_ms: i64) -> Option<El> {
     let tip = turn.mission_id.clone();
     let (prompt, attachments) = locust_core::attachments::split_attachments(&turn.prompt);
     let label = format!("Switch to {}", connectors_off::opencode_model_display_name(&next));
-    let look = crate::look::controls::Look::new(p.dark);
+    let look = crate::look::controls::Look::of(p);
     Some(row().key("limit-model-offer").w_full().max_w(720.0).px(24.0).pb(12.0)
         .gap(10.0).center_y()
         .child(text(connectors_off::limit_model_offer_sentence(Some(why)))

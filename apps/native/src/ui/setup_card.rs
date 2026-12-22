@@ -180,13 +180,14 @@ fn facts(l: &crate::look::controls::Look, key: &str, rows: impl IntoIterator<Ite
 /// stays below the titlebar; its own width rule leaves 24px on either side.
 pub(super) fn layer(s: &State, p: &Palette) -> Option<El> {
     let frame = view(s, p)?;
-    let l = crate::look::controls::Look::new(p.dark);
-    Some(col().key("dialog-scrim-setup")
-        .pin(Some(0.0), Some(l.t.px("titlebar-height")), Some(0.0), Some(0.0))
+    let l = crate::look::controls::Look::of(p);
+    let still = s.reduced_motion.get();
+    Some(crate::look::motion::dims_in(col().key("dialog-scrim-setup"), still)
+        .pin(Some(0.0), Some(crate::window_glass::titlebar_height(s)), Some(0.0), Some(0.0))
         .px(24.0).py(l.t.px("space-8") / 2.0)
         .fill(l.c("overlay-scrim")).backdrop_blur(l.t.px("scrim-blur"))
         .center()
-        .child(frame))
+        .child(crate::look::motion::rises_in(frame, still)))
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
@@ -194,7 +195,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     // App.tsx:11614–11621 reads the roster on each render, not the answer's old name.
     let teammate = s.teammates.iter().find(|mate| mate.id == card.teammate_id)?;
     let (runtime_display, model_line) = setup_route(s, teammate);
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::dialog_look(s, p.dark);
     // .lc-dialog__body padding at 10784–10793; .lc-setup__body supplies its own gap at 25079.
     let mut body = col().key("setup-body").w_full().gap(l.t.px("space-5"))
         .child(facts(&l, "setup-model", [("Model".to_owned(), model_line)]));
@@ -264,7 +265,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     for shadow in l.t.shadows("shadow-palette") {
         frame = frame.box_shadow(shadow);
     }
-    Some(frame.role("dialog").label(format!("{}’s setup", teammate.name))
+    Some(crate::window_glass::frosted_surface(s, p.dark, frame).role("dialog").label(format!("{}’s setup", teammate.name))
         .child(col().w_full().shrink().min_h(0.0).clip_rounded(radius)
             .child(head)
             .child(col().key("setup-scroll").w_full().shrink().min_h(0.0).padding(18.0)

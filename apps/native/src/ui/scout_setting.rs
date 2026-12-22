@@ -464,7 +464,7 @@ pub(super) fn section_at(
     check_command: Option<&str>,
     now: chrono::DateTime<FixedOffset>,
 ) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let st = s.scout.state.as_ref();
     let on = st.is_some_and(|st| st.settings.on);
     let busy = s.scout.setting_busy;

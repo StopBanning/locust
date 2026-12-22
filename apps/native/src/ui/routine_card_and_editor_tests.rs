@@ -571,3 +571,26 @@ fn a_scheduled_routine_in_approve_each_says_on_its_card_that_it_waits_for_you() 
     r["route"]["mode"] = json!("accept-edits");
     assert!(shown(&draw(screen(vec![r], None)), "routine-waits-rt_1").is_none());
 }
+
+// NOT ELECTRON'S OWN RULE FOR THESE BUTTONS. There they are a `.lc-segmented` control (RoutineDialog.tsx:282-294), on
+// `--lc-segment-track` and `--lc-segment-thumb` (shell.css:3608-3615,3640-3644), which Liquid glass leaves alone. Here
+// they are still plain buttons on the raised and the selected ground, and those two are washes in Liquid glass (25407,
+// 25409; light 25425,25427): they follow their page, not stay solid on it, until the control itself is ported.
+#[test]
+fn the_editors_choices_are_washes_only_in_liquid() {
+    use locust_core::workspace_settings::LookChoice;
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let mut s = file_routine("ask");
+            s.appearance = Some(dark);
+            s.mac_glass = true;
+            s.settings_panel.liquid_offered = true;
+            s.settings_panel.look = if liquid { LookChoice::Liquid } else { LookChoice::Standard };
+            let all = draw(s);
+            let fill = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).fill;
+            let p = if liquid { Palette::new(dark).on_glass() } else { Palette::new(dark) };
+            assert_eq!((fill("routine-may-read"), fill("routine-may-change")), (p.selected, p.raised), "dark {dark}, Liquid {liquid}");
+            assert_eq!(p.raised.a < 1.0, liquid);
+        }
+    }
+}

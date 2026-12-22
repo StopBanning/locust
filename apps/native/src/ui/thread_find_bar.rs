@@ -7,7 +7,7 @@ pub(super) fn thread_find_bar(s: &State, p: &Palette) -> Option<El> {
     if !s.find_open {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let current = find_pieces_now(s);
     let pieces: Vec<&str> = current.iter().map(String::as_str).collect();
     let hits = find_in(&pieces, &s.find_query.text, MAX_FIND_HITS);
@@ -84,7 +84,8 @@ pub(super) fn thread_find_bar(s: &State, p: &Palette) -> Option<El> {
             })
         }));
     // `.lc-threadfind__box` (shell.css:7064): the bar, and under it at its right edge the button for earlier turns.
-    let mut boxed = col().key("find-box").items_end().gap(l.t.px("space-2")).mt(l.t.px("space-3")).raise().child(bar);
+    let mut boxed = col().key("find-box").items_end().gap(l.t.px("space-2")).mt(l.t.px("space-3")).raise()
+        .child(crate::window_glass::frosted_surface(s, p.dark, bar));
     if s.find_earlier_turns > 0 && !s.find_query.text.trim().is_empty() {
         let n = s.find_earlier_turns;
         let label = if n == 1 {

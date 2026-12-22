@@ -35,11 +35,24 @@ fn thinking_dots(color: Color) -> El {
         .child(dot(crate::look::motion::THINKING_THIRD_DOT_DELAY_SECONDS))
 }
 
+/// The button as this window draws it. In Liquid glass it is frosted (shell.css:25495) and its halo, the window's
+/// ground, is gone: `--lc-bg-window: transparent` (shell.css:25404).
+pub(super) fn offered(s: &State, p: &Palette) -> Option<El> {
+    let liquid = crate::window_glass::liquid(s);
+    button(s.thread_away, crate::turn_running(s), s.jump_hover, !liquid, p)
+        .map(|jump| crate::window_glass::frosted_surface(s, p.dark, jump))
+}
+
+#[cfg(test)]
 pub(super) fn view(shown: bool, working: bool, hovered: bool, p: &Palette) -> Option<El> {
+    button(shown, working, hovered, true, p)
+}
+
+fn button(shown: bool, working: bool, hovered: bool, halo: bool, p: &Palette) -> Option<El> {
     if !shown {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let icon_color = l.c(if hovered { "text-primary" } else { "text-muted" });
     let border_color = l.c(if hovered { "border-hover" } else { "border-button" });
     // Electron's shell.css draws both while a run works and lets `:hover` and `:focus-visible` swap them: the chevron
@@ -57,8 +70,10 @@ pub(super) fn view(shown: bool, working: bool, hovered: bool, p: &Palette) -> Op
     // `.lc-jumpdown` (shell.css:19140-19165): `bottom: var(--lc-space-4)` over the end of the conversation, ringed by a
     // 4 halo of the window's ground and the window's shadow, so it reads as above the text.
     let mut jump = el().key("jump-to-bottom")
-        .pin(None, None, None, Some(l.t.px("space-4")))
-        .box_shadow(rune::Shadow { spread: 4.0, color: l.c("bg-window"), ..rune::Shadow::default() });
+        .pin(None, None, None, Some(l.t.px("space-4")));
+    if halo {
+        jump = jump.box_shadow(rune::Shadow { spread: 4.0, color: l.c("bg-window"), ..rune::Shadow::default() });
+    }
     for shadow in l.t.shadows("shadow-window") {
         jump = jump.box_shadow(shadow);
     }
@@ -90,7 +105,7 @@ pub(super) fn view(shown: bool, working: bool, hovered: bool, p: &Palette) -> Op
 /// scroller. Native puts it over the scroller, so the overlay anchor must
 /// include the viewport's end padding (shell.css:728) as well as :19142.
 pub(super) fn in_thread(jump: El, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let inset = l.t.px("space-7") + l.t.px("space-4");
     jump.pin(None, None, None, Some(inset))
 }

@@ -111,7 +111,7 @@ pub(super) fn view_in(s: &State, p: &Palette, cx: Option<&Cx<State>>) -> Option<
 
 fn strip(s: &State, p: &Palette, exchange: &ExchangeOverview, cap: u32, tip_key: &str, width: f32) -> El {
     use crate::look::{controls::{glyph, button, Look, Tone}, icons};
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let muted = l.c("text-muted");
     let faint = l.c("text-faint");
     let primary = l.c("text-primary");

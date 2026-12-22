@@ -327,7 +327,7 @@ fn check_row(s: &State, l: &Look, folder: &str) -> El {
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let folder = active_project_folder(s);
     let mut card = col().w_full().child(folder_row(s, &l, folder.clone()));
     if let Some(note) = &s.settings_panel.project_folder.notice {

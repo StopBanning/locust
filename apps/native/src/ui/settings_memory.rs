@@ -33,7 +33,7 @@ fn is_showing(s: &State) -> bool {
 }
 
 pub(super) fn section(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let mode = &s.settings_panel.settings.memory_mode;
     let profile = s.data.as_ref().map(|store| store.root().to_path_buf());
     // Screens.tsx:3018–3065, shell.css:25627–25636,25727–25754,25788–25812.

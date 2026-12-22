@@ -3205,7 +3205,7 @@ pub(super) fn judge_badge_style(l: &crate::look::controls::Look) -> rune::TextSt
 }
 
 pub(super) fn view(s: &State, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let Some(active_id) = s.compare.active_id.as_deref() else {
         return col().grow(1.0).h_full();
     };
@@ -4248,7 +4248,7 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
     let mission = slot.mission_ids.get(at);
     let snapshot = mission.and_then(|id| s.compare.snapshots.get(id));
     if let Some(snap) = snapshot {
-        let mut reply = col().w_full().min_w(0.0).gap(crate::look::controls::Look::new(p.dark).t.px("space-4"));
+        let mut reply = col().w_full().min_w(0.0).gap(crate::look::controls::Look::of(p).t.px("space-4"));
         let mut any = false;
         use locust_core::steps_fold::{Piece, thread_pieces};
         let items = compare_own_turn(snap);
@@ -4311,7 +4311,7 @@ fn column_answer(s: &State, p: &Palette, cmp: &Compare, slot: &locust_core::comp
     } else {
         "No answer was recorded."
     };
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     text(words).key(key).font(l.ty.body).color(l.c("text-muted")).w_full().wrap()
 }
 
@@ -4514,7 +4514,7 @@ fn compare_model_picker(s: &State, l: &crate::look::controls::Look, choices: &[M
         menus.push(col().key("compare-judge-menu-layer").absolute(0.0, 0.0).w_full().h_full()
             .child(el().key("compare-judge-menu-scrim").absolute(0.0, 0.0).w_full().h_full()
                 .role("presentation").on_press(|s: &mut State| s.compare.judge_menu = None))
-            .child(surface));
+            .child(crate::window_glass::frosted_surface(s, l.dark, surface)));
     }
     Some(face)
 }
@@ -5143,7 +5143,7 @@ where F: Fn(&mut State, Option<&ThreadKeptScope>) + 'static
 /// The conversation band sits outside the thread scroller, like App.tsx:10517–10535.
 pub(super) fn kept_in_conversation(s: &State, p: &Palette) -> Option<El> {
     let (conversation, cmp) = shown_kept_tune(s)?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // App.tsx:10500–10515: the comparison recap is the band before the offer.
     let words = kept_tune_banner(cmp)?;
     let id = cmp.compare_id.clone();
@@ -5723,7 +5723,7 @@ mod tests {
         let mut rt = rune::Runtime::with_text(s, |s, cx| {
             let p = Palette::new(cx.system_dark());
             col().w_full().child(render_kept_tune_strip(s, &s.compare.compares[0], &p,
-                &crate::look::controls::Look::new(p.dark)))
+                &crate::look::controls::Look::of(p)))
         }, (width, 480.0), rune::Env::new(dark, 1.0), fonts);
         rt.frame(0.0);
         rt

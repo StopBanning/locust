@@ -220,7 +220,7 @@ pub(super) fn pages(s: &State, path: &str, p: &Palette) -> Option<El> {
     const WAITING_RATIO: f32 = 8.5 / 11.0;
     const NOTE_MEASURE: f32 = 46.0;
     let name = crate::file_menu::file_base_name(path);
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let caption_size = l.t.px("text-mono-caption");
     let caption = rune::TextStyle { size: caption_size, ..type_::SIDEBAR_MONO_CAPTION }
         .features("'tnum' 1").lh(caption_size * type_::LEADING);

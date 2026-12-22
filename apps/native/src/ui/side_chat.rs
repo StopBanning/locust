@@ -524,10 +524,15 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
     if ask.text.trim().is_empty() {
         return None;
     }
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let selected_text = ask.text.clone();
+    let mut chip = el().key("selection-ask");
+    // In Liquid glass the frosted ground holds under the pointer (shell.css:25494 outweighs `.lc-selectionask:hover`).
+    if !crate::window_glass::liquid(s) {
+        chip = chip.hover(l.c("bg-selected"));
+    }
     Some(crate::window_glass::frosted_surface(s, p.dark,
-        el().key("selection-ask")
+        chip
             // A button floating over a selection: pressing it must not clear the selection it quotes. Without this the
             // press-down cleared the selection, the next frame dropped the chip (`selection_ask = None` in messages.rs
             // `on_selection_change`) and the release found nothing to press: a person's click did nothing.
@@ -538,7 +543,6 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
             .radius(crate::look::shape::SIDE_CHAT_SELECTION_ASK_CHIP_SELECTION_ASK)
             .fill(l.c("bg-raised-2"))
             .border(1.0, l.c("border-strong"))
-            .hover(l.c("bg-selected"))
             .child(
                 text("Ask about this")
                     .font(l.ty.label)
@@ -568,7 +572,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
 }
 
 fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let latest = side.turns.last();
     let answering = latest.is_some_and(|t| is_going(&t.phase));
 

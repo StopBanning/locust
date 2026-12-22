@@ -233,3 +233,32 @@ fn a_menu_opened_low_in_a_short_window_stays_inside_it() {
     assert!(top + h <= win.1 - 8.0 + 0.5, "all of it inside the window: {top} + {h} in {}", win.1);
     assert!(top >= 8.0 - 0.5);
 }
+
+// ContextMenu.tsx:381 keys a menu's rows by their whole labels: "Ask Юлия" and "Ask 晓明" are two rows, though what is left
+// of each in plain Latin letters is the same. A row whose name is Latin keeps the key it always had.
+#[test]
+fn the_tidy_menus_rows_for_two_non_latin_names_are_two_rows() {
+    let mut s = State::default();
+    s.teammates = [("tm_1", "Юлия"), ("tm_2", "晓明"), ("tm_3", "Wren")].into_iter().map(|(id, name)| Teammate {
+        id: id.into(), name: name.into(), role: "Custom".into(), runtime: None, model: None, account: None,
+        busy: false, runs_in: "local".into(), folder: None,
+    }).collect();
+    toggle_tidy_menu(&mut s, "memory-tidy", [10.0, 10.0, 80.0, 30.0]);
+    let mut rt = Runtime::new(s, |s, _| col().w_full().h_full().children(view(s, &Palette::new(true), VIEW, None)), VIEW, Env::new(true, 1.0));
+    rt.frame(0.016);
+    let rows: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "menuitem").collect();
+    assert_eq!(rows.iter().filter_map(|e| e.label.as_deref()).collect::<Vec<_>>(), ["Ask Юлия", "Ask 晓明", "Ask Wren"]);
+    let keys: std::collections::BTreeSet<_> = rows.iter().map(|e| e.key.clone().unwrap()).collect();
+    assert_eq!(keys.len(), 3, "{keys:?}");
+    assert!(keys.contains("row-menu-item-ask-wren"));
+    // Each is pressed where it is drawn, not where the last of its key is.
+    let places: Vec<_> = rows.iter().map(|e| rt.find(e.key.as_deref().unwrap()).unwrap().1).collect();
+    assert!(places.windows(2).all(|pair| pair[0] < pair[1]), "{places:?}");
+}
+
+#[test]
+fn a_row_with_no_latin_letters_at_all_takes_its_place_for_a_name_and_no_label_can_spell_it() {
+    let names = |labels: &[&str]| row_names(&labels.iter().map(|l| Item::new(l, "")).collect::<Vec<_>>());
+    assert_eq!(names(&["晓明", "Юлия", "Wren", "wren"]), [".0", ".1", "wren", "wren.3"]);
+    assert_eq!(names(&["Ask 晓明", "Ask Юлия", "Ask .1"]), ["ask-", "ask-.1", "ask-1"]);
+}

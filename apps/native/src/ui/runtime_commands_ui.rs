@@ -274,7 +274,7 @@ pub(super) fn menu(s: &State, p: &Palette) -> Option<El> {
         return None;
     }
     let compact = offer(s);
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let reading = s.ledger.as_ref()?.snapshot.context.as_ref();
     let setting = auto_compact_section(s, &l);
     if compact.is_none() && setting.is_none() && !compact_settings_possible(s) {

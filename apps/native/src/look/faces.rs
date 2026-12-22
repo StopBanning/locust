@@ -221,7 +221,7 @@ pub fn tile(
         .h(46.0)
         .center()
         .radius(crate::look::shape::FACES_TILE_CORNER)
-        .fill(l.c("bg-raised").mix(tint, 0.11))
+        .fill(super::controls::mix_in(l.c("bg-raised"), tint, 0.11))
         .border(1.0, tint.alpha(0.2))
         .child(face)
 }

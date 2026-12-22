@@ -93,7 +93,7 @@ pub(super) fn with_rooms_folded<'a>(conversations: &'a [SidebarMission], rooms: 
 /// the owner's face footprint (`.lc-conv__room`, 20 wide) so its name starts where every title does, the name
 /// shimmering while one of its answers works, "Release: a room with Wren and Booty" on hover, and a press opens it.
 pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&SidebarMission]) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::window_glass::sidebar_look(s, p.dark);
     let running = answers.iter().any(|mission| mission.phase == "running");
     let members: Vec<&str> = room
         .teammate_ids

@@ -144,7 +144,7 @@ fn header_icon_button(
 
 /// Every conversation offers Normal or Verbose, so knowing whether to draw More needs no menu contents.
 pub(super) fn control(p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // App.tsx:10431-10453 at 3f8b2e0b2: aria-label="More actions", title="More actions", 15px dots glyph in .lc-headicon.
     header_icon_button(&l, "thread-header-more", &crate::look::icons::DOTS, "More actions".into(), "More actions".into())
         .on_press(|s: &mut State| {
@@ -224,7 +224,7 @@ fn file_manager(dir: &std::path::Path) -> Result<(), String> {
 /// tooltip; the window says it on the line over the message box, where its other notes are.
 pub(super) fn folder_control(s: &State, p: &Palette) -> Option<El> {
     let path = s.home.folder_path.clone()?;
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // App.tsx:10419-10429 at 3f8b2e0b2: .lc-headicon with 15px folder glyph.
     Some(
         header_icon_button(&l, "thread-header-folder", &crate::look::icons::FOLDER, folder_label(&path), format!("Open the folder: {path}"))

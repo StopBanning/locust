@@ -156,7 +156,7 @@ pub(super) fn diff_view(
     copy: Option<El>,
     p: &Palette,
 ) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let mut out = col().w_full().key("diff-view")
         .py(1.0).fill(l.c("diff-surface")).border_sides([1.0, 0.0, 1.0, 0.0], l.c("border-hairline"));
     // DiffView.tsx:53 labels each file's region. The Activity fold reserves the
@@ -281,7 +281,7 @@ fn painted_code_row(
     diff_width: Option<f32>,
 ) -> El {
     use rune_kit::syntax::{Paint, Syntax};
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let style = diff_font(&l);
     let ink = l.c(if r.kind == ' ' { "text-secondary" } else { "diff-code" });
     // diff.ts `pairedSpans`: the bytes of `line` that changed from the line it replaced, drawn on Electron's word

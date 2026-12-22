@@ -285,7 +285,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             if let Some(rail) = prompt_rail::view(s, items, p) {
                 transcript_box = transcript_box.child(rail);
             }
-            if let Some(jump) = jump_to_bottom::view(s.thread_away, turn_running(s), s.jump_hover, p) {
+            if let Some(jump) = jump_to_bottom::offered(s, p) {
                 transcript_box = transcript_box.child(jump_to_bottom::in_thread(jump, p));
             }
         }
@@ -354,7 +354,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 // An oversized clipboard file was handled even when not attached.
                 !files.is_empty()
             });
-        let l = crate::look::controls::Look::new(p.dark);
+        let l = crate::look::controls::Look::of(p);
         let composer = rune::auto_grow(
             field,
             composer::COMPOSER_MIN_LINES,
@@ -618,6 +618,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         }
 
         // Slash / @ popups
+        // `.lc-slash` is one of the frosted floats (shell.css:25494): its unpicked rows let the glass through.
+        let completion_ground = if crate::window_glass::liquid(s) { Color::TRANSPARENT } else { p.raised };
         let slash = slash_choices_now(s);
         let at = at_choices_now(s);
         if !slash.is_empty() {
@@ -655,7 +657,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     el().w_full()
                         .padding(6.0)
                         .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
-                        .fill(if active { p.selected } else { p.raised })
+                        .fill(if active { p.selected } else { completion_ground })
                         .child(
                             col()
                                 .w_full()
@@ -676,7 +678,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         .on_press(move |s: &mut State| run_slash_command(s, &cmd)),
                 );
             }
-            composer_stack = composer_stack.child(menu);
+            composer_stack = composer_stack.child(crate::window_glass::frosted_surface(s, p.dark, menu));
         } else if !at.is_empty()
             || (composer::at_query(&s.draft.text).is_some_and(|q| !q.is_empty())
                 && s.files_partial
@@ -733,7 +735,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             el().w_full()
                                 .padding(6.0)
                                 .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
-                                .fill(if active { p.selected } else { p.raised })
+                                .fill(if active { p.selected } else { completion_ground })
                                 .child(
                                     col()
                                         .gap(2.0)
@@ -777,7 +779,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             el().w_full()
                                 .padding(6.0)
                                 .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
-                                .fill(if active { p.selected } else { p.raised })
+                                .fill(if active { p.selected } else { completion_ground })
                                 .child(
                                     col()
                                         .gap(2.0)
@@ -789,7 +791,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     }
                 }
             }
-            composer_stack = composer_stack.child(menu);
+            composer_stack = composer_stack.child(crate::window_glass::frosted_surface(s, p.dark, menu));
         }
 
         // Queued follow-up strip
@@ -819,7 +821,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             // Where the run takes it at its next step, Send now gives it there without stopping it, first; Stop and
             // send now stays beside it (Composer.tsx@3dd0bca:1949-1961).
             if queue_on_screen_running(s) && !s.steering.is_pending() && steerable_now(s).is_some() {
-                let look = crate::look::controls::Look::new(p.dark);
+                let look = crate::look::controls::Look::of(p);
                 let send_now = el()
                     .key("queued-steer-now")
                     .padding(6.0)

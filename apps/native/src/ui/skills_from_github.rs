@@ -269,7 +269,7 @@ fn open(s: &mut State, url: String) {
 }
 
 fn card_rule(p: &Palette) -> Color {
-    crate::look::tokens(p.dark).color("border-card")
+    crate::look::controls::Look::of(p).c("border-card")
 }
 fn amber_text(p: &Palette) -> Color {
     crate::look::tokens(p.dark).color("amber-text")
@@ -281,7 +281,7 @@ const fn reading(style: TextStyle) -> TextStyle {
 }
 
 fn button(label: &str, key: String, primary: bool, disabled: bool, p: &Palette) -> El {
-    let tokens = crate::look::tokens(p.dark);
+    let tokens = crate::look::controls::Look::of(p).t;
     let (h, px, radius, font, ink, fill, edge, hover, opacity) = if primary {
         (32.0, tokens.px("space-6"), tokens.px("radius-button"), reading(type_::REPLY_HEADING_2),
             tokens.color("primary-fg"), tokens.color("primary-bg"), Color::TRANSPARENT,

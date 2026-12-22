@@ -24,7 +24,7 @@ enum Kind {
 /// the control fill and secondary words on hover, Undo wears the control fill in primary and an outline on hover, and
 /// a working Undo or Keep them fades to 0.6 and takes no focus (a press still reaches the guards that refuse it).
 fn button(label: &str, kind: Kind, disabled: bool, p: &Palette) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let ink = l.c(if kind == Kind::Go { "text-primary" } else { "text-muted" });
     let mut words = text(label.to_owned()).font(words_style()).color(ink).no_wrap();
     let mut b = row()
@@ -191,7 +191,7 @@ pub(super) fn put_back(s: &State, mission: &str) -> bool {
 
 /// TurnUndo's view for one finished turn, keyed under `scope`.
 pub(super) fn view(s: &State, mission: &str, scope: &str, p: &Palette) -> Option<El> {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     match s.turn_undo.states.get(mission)? {
         UndoState::None | UndoState::Shared => None,
         UndoState::Undone { restored, left_alone } => {

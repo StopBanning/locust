@@ -46,7 +46,7 @@ pub(crate) fn window_controls_bar(in_browser: bool, platform: &str, p: &Palette)
     if !show_window_controls(in_browser, platform) {
         return None;
     }
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     Some(
         row()
             .key("window-controls")
@@ -96,7 +96,7 @@ pub(crate) fn take_back(s: &mut State) {
 #[cfg(test)]
 /// Full-window cover shown on this computer while a browser has the window (ElsewhereApp.tsx:17–26).
 pub(crate) fn view(s: &State, p: &Palette) -> El {
-    let l = Look::new(p.dark);
+    let l = Look::of(p);
     let body = cover_body(s.elsewhere_cover.device.as_deref());
     let disabled = s.elsewhere_cover.busy;
     let hovered = !disabled && s.elsewhere_cover.hovered;

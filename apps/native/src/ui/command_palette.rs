@@ -162,7 +162,7 @@ pub(super) fn command_palette(s: &State, p: &Palette) -> El {
 
 /// The palette drawn on `platform`: a shortcut hint is keycaps, in a Mac's marks on a Mac (CommandPalette.tsx:167-169).
 pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     // shell.css:24–36 (3f8b2e0b2): the body defines 1.55, and inputs/buttons inherit it.
     // Neither .lc-palette nor its head, group, label and hint rules change the leading.
     let face = |size: f32, weight: f32| rune::TextStyle {
@@ -259,7 +259,8 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
     let mut palette = col()
         .key("command-palette")
         .role("dialog")
-        .transition(palette_entry(
+        // CommandPalette.tsx:91–103,127–129: dismissal unmounts immediately; CSS only animates entry.
+        .transition(crate::look::motion::entry(
             rune::Transition::scale(crate::look::motion::COMMAND_PALETTE_ENTRY_SCALE)
                 .combined(rune::Transition::offset(0.0, crate::look::motion::COMMAND_PALETTE_ENTRY_Y)),
             crate::look::motion::COMMAND_PALETTE_ENTRY,
@@ -277,7 +278,7 @@ pub(super) fn command_palette_on(s: &State, p: &Palette, platform: &str) -> El {
     for shadow in l.t.shadows("shadow-palette") {
         palette = palette.box_shadow(shadow);
     }
-    palette
+    crate::window_glass::frosted_surface(s, p.dark, palette)
         .child(
             col()
                 .key("palette-head")
@@ -349,11 +350,11 @@ pub(super) fn palette_scrim(p: &Palette) -> El {
 }
 
 pub(super) fn palette_scrim_for(p: &Palette, reduce: bool) -> El {
-    let l = crate::look::controls::Look::new(p.dark);
+    let l = crate::look::controls::Look::of(p);
     let bar = l.t.px("titlebar-height");
     col()
         .key("dialog-scrim-palette")
-        .transition(palette_entry(rune::Transition::opacity(), crate::look::motion::COMMAND_PALETTE_SCRIM_ENTRY, reduce))
+        .transition(crate::look::motion::entry(rune::Transition::opacity(), crate::look::motion::COMMAND_PALETTE_SCRIM_ENTRY, reduce))
         .pin(Some(0.0), Some(bar), Some(0.0), Some(0.0))
         .fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur"))
@@ -363,14 +364,14 @@ pub(super) fn palette_scrim_for(p: &Palette, reduce: bool) -> El {
         .pt(120.0 - bar)
 }
 
-// CommandPalette.tsx:91–103,127–129: dismissal unmounts immediately; CSS only animates entry.
-fn palette_entry(effect: rune::Transition, curve: rune::Curve, reduce: bool) -> rune::Transition {
-    if reduce {
-        return rune::Transition::none();
+/// The scrim under the window's title bar as it is drawn now: Liquid glass's is taller (shell.css:25396), and the box
+/// still sits 120 from the window's top (shell.css:10663,13272).
+pub(super) fn palette_scrim_below(s: &State, scrim: El) -> El {
+    if !crate::window_glass::liquid(s) {
+        return scrim;
     }
-    rune::Transition::asymmetric(effect, rune::Transition::none())
-        .springs(rune::SpringPair::NONE)
-        .entry_curve(curve)
+    let bar = crate::window_glass::titlebar_height(s);
+    scrim.pin(Some(0.0), Some(bar), Some(0.0), Some(0.0)).pt(120.0 - bar)
 }
 
 pub(super) fn run_palette_action(s: &mut State, id: &str, tx: &mut Tx) {
