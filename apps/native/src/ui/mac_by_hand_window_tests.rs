@@ -40,7 +40,7 @@ fn window(ask: impl Fn() -> Option<MacRelease> + Send + Sync + 'static) -> Runti
         }],
     );
     s.settings_panel.by_hand.start(None, ask);
-    let mut rt = Runtime::new(s, view, (1100.0, 780.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(s, crate::view, (1100.0, 780.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt
 }
@@ -92,8 +92,8 @@ fn says_a_newer_locust_is_out_in_electrons_words_and_download_opens_it() {
     let (x, y) = rt.find("update-banner-download").expect("Download");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    assert_eq!(rt.take_url_requests(), [URL]);
     draw(&mut rt);
+    assert_eq!(rt.take_url_requests(), [URL]);
     assert!(line(&rt).is_some(), "the line stays: nothing was installed");
 }
 
