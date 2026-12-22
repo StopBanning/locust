@@ -40,7 +40,11 @@ pub(crate) struct Flowchart {
 }
 
 /// `header` is what follows `graph`/`flowchart` on its line; `body` the remaining lines.
-pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Flowchart> {
+pub(crate) fn parse<'a>(
+    header: &'a str,
+    body: &[&'a str],
+    failure: &mut Option<crate::Rejected<'a>>,
+) -> Option<Flowchart> {
     let (dir, rest) = header.trim_start().split_once(|c: char| c.is_whitespace() || c == ';').unwrap_or((header.trim(), ""));
     // A direction it doesn't know reads top-down.
     let dir = Dir::parse(dir).unwrap_or(Dir::Down);
@@ -57,8 +61,12 @@ pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Flowchart> {
     // A statement that doesn't read is skipped; one past the bounds leaves the whole diagram as source.
     for line in std::iter::once(rest).chain(body.iter().copied()) {
         for stmt in statements(line) {
-            if p.statement(stmt).is_none() && p.over {
-                return None;
+            if p.statement(stmt).is_none() {
+                if p.over {
+                    *failure = Some(crate::Rejected::Limit(stmt));
+                    return None;
+                }
+                failure.get_or_insert(crate::Rejected::Statement(stmt));
             }
         }
     }

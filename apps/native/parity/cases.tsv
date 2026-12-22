@@ -472,7 +472,7 @@ apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	keeps only the most 
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws a burst in one view, one at a time, and closes it once it has had nothing to draw	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws again in a fresh view when one stalls, and gives up when that one stalls too	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	opens a view afresh, once, when its page did not load	no
-apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	passes on Mermaid's reason for text it cannot read, keeping the view	no
+apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	passes on Mermaid's reason for text it cannot read, keeping the view	yes
 apps/desktop/src/main/a-driven-copy-never-updates-the-installed-app.test.ts	is never done by a launch a script drives	yes
 apps/desktop/src/main/a-driven-copy-never-updates-the-installed-app.test.ts	is done by a person’s launch, as before (control)	yes
 apps/desktop/src/main/a-driven-copy-never-updates-the-installed-app.test.ts	is still done by the update smokes, which say so, and by a drive that asks	yes

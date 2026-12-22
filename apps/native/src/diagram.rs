@@ -3,7 +3,7 @@
 //! Drawing uses Rune's `rune-mermaid` via `rune-kit`'s `mermaid` feature (no WebView, no network).
 //! Types `rune-mermaid` does not know (kanban, packet, architecture, radar, treemap, …), empty
 //! sources, or sources past its size bounds fall back to the source fence; this module adds
-//! Electron's failure caption when that happens.
+//! the failure caption when that happens, with Rune's own reason for known diagrams.
 
 use std::collections::HashMap;
 
@@ -129,16 +129,18 @@ pub fn prepare_reply_markdown(body: &str) -> String {
                     out.push('\n');
                     out.push_str(code);
                     out.push_str(&after[..close_line_end]);
+                    let reason = is_diagram(code, Some("mermaid"))
+                        .then(|| rune_kit::mermaid::unreadable_reason(code))
+                        .flatten();
                     let message = if code.trim().is_empty() {
-                        "it is not a diagram Locust draws"
+                        "it is not a diagram Locust draws".into()
                     } else {
-                        // reason_of keeps Mermaid-shaped errors as one short line.
-                        &reason_of(DIAGRAM_UNDRAWN)
+                        reason_of(reason.as_deref().unwrap_or(DIAGRAM_UNDRAWN))
                     };
                     // Marker the reply renderer turns into ReplyDiagram's figcaption chrome.
                     out.push('\n');
                     out.push_str("<!--locust-diagram-undrawn:");
-                    out.push_str(message);
+                    out.push_str(&message);
                     out.push_str("-->\n");
                 }
                 rest = after_fence;
@@ -354,6 +356,14 @@ mod tests {
             not_drawn_caption(DIAGRAM_UNDRAWN),
             "Not drawn as a diagram (Locust could not draw it). Its text is above, as written."
         );
+    }
+
+    #[test]
+    fn a_rejected_known_diagram_preserves_source_and_reports_its_line() {
+        let body = "```mermaid\n%% comment\ngraph TD\n  A -->> ??\n```\n";
+        let (clean, markers) = take_undrawn_markers(&prepare_reply_markdown(body));
+        assert!(clean.contains("%% comment\ngraph TD\n  A -->> ??\n"));
+        assert_eq!(markers.get(&0).map(String::as_str), Some("Line 3: could not read ‘A --›› ??’"));
     }
 
     #[test]

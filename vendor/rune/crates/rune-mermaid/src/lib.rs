@@ -262,6 +262,54 @@ pub fn supported(src: &str) -> bool {
     parse(src).is_some()
 }
 
+/// Give a short, plain reason when a known diagram does not parse. A diagram that draws
+/// (even if it skips an unreadable statement), or an unsupported kind, has no parse reason.
+pub fn unreadable_reason(src: &str) -> Option<String> {
+    let mut rejected = None;
+    if parse_recording(src, &mut rejected).is_some() {
+        return None;
+    }
+    let (_, mut lines) = cleaned(src);
+    let (_, header) = lines.next()?;
+    if !KINDS.contains(&header_parts(header).0) {
+        return None;
+    }
+    let source_line = |part: &str| {
+        // Every statement is a subslice of the original source, even when the
+        // reader skips directives, front matter, whitespace and comments.
+        let offset = part.as_ptr() as usize - src.as_ptr() as usize;
+        src.as_bytes()[..offset].iter().filter(|&&b| b == b'\n').count() + 1
+    };
+    Some(match rejected {
+        Some(Rejected::Statement(part)) => {
+            format!("Line {}: could not read ‘{}’", source_line(part), reason_piece(part))
+        }
+        Some(Rejected::Limit(part)) => format!("Line {}: the diagram exceeds Rune’s layout limits", source_line(part)),
+        None => format!("Line {}: could not read the {} diagram", source_line(header), header_parts(header).0),
+    })
+}
+
+/// At most 24 source characters, plus an ellipsis. The caption is plain text;
+/// do not let the excerpt introduce control characters or markup delimiters.
+fn reason_piece(part: &str) -> String {
+    let mut chars = part.chars();
+    let mut snippet: String = chars.by_ref().take(24).map(|c| match c {
+        '<' => '‹',
+        '>' => '›',
+        c if c.is_whitespace() || c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') => ' ',
+        c => c,
+    }).collect();
+    if chars.next().is_some() {
+        snippet.push('…');
+    }
+    snippet
+}
+
+pub(crate) enum Rejected<'a> {
+    Statement(&'a str),
+    Limit(&'a str),
+}
+
 pub(crate) enum Diagram {
     Flowchart(flowchart::Flowchart),
     Sequence(sequence::Sequence),
@@ -298,7 +346,7 @@ pub(crate) const MAX_DEPTH: usize = 8;
 /// this crate draws.
 pub fn may_draw(src: &str) -> bool {
     let (_, mut lines) = cleaned(src);
-    lines.next().is_none_or(|(_, header)| KINDS.contains(&header.split_once(|c: char| c.is_whitespace() || c == ';').map_or(header, |h| h.0)))
+    lines.next().is_none_or(|(_, header)| KINDS.contains(&header_parts(header).0))
 }
 
 /// Every diagram type [`parse`] reads, by its header's first word.
@@ -362,13 +410,21 @@ fn cleaned(src: &str) -> (Option<String>, std::iter::Peekable<std::vec::IntoIter
     (fm_title, lines)
 }
 
+fn header_parts(header: &str) -> (&str, &str) {
+    header.split_once(|c: char| c.is_whitespace() || c == ';').unwrap_or((header, ""))
+}
+
 pub(crate) fn parse(src: &str) -> Option<Parsed> {
+    parse_recording(src, &mut None)
+}
+
+fn parse_recording<'a>(src: &'a str, rejected: &mut Option<Rejected<'a>>) -> Option<Parsed> {
     let (fm_title, mut lines) = cleaned(src);
     let (_, header) = lines.next()?;
-    let (kind, rest) = header.split_once(|c: char| c.is_whitespace() || c == ';').unwrap_or((header, ""));
+    let (kind, rest) = header_parts(header);
     let (indents, body): (Vec<usize>, Vec<&str>) = lines.unzip();
     let (body_title, diagram) = match kind {
-        "graph" | "flowchart" => flowchart::parse(rest, &body).map(|f| (f.title.clone(), Diagram::Flowchart(f)))?,
+        "graph" | "flowchart" => flowchart::parse(rest, &body, rejected).map(|f| (f.title.clone(), Diagram::Flowchart(f)))?,
         "sequenceDiagram" => sequence::parse(rest, &body).map(|s| (s.title.clone(), Diagram::Sequence(s)))?,
         "stateDiagram" | "stateDiagram-v2" => state::parse(rest, &body).map(|s| (s.title.clone(), Diagram::State(s)))?,
         "classDiagram" => class::parse(rest, &body).map(|c| (c.title.clone(), Diagram::Class(c)))?,

@@ -181,3 +181,29 @@ fn min_scale_zero_fits_any_width() {
     let roomy = DiagramStyle { max_width: 4000.0, ..narrow }.min_scale(0.0);
     assert_eq!(scene(WIDE_SEQUENCE, &roomy, None).expect("draws").scale, 1.0, "never grows past full size");
 }
+
+#[test]
+fn reason_names_the_original_line_after_front_matter_and_comments() {
+    let src = "---\ntitle: Test\n---\n%% comment\ngraph TD\n  A -->> ??";
+    assert_eq!(unreadable_reason(src).as_deref(), Some("Line 6: could not read ‘A --›› ??’"));
+    assert!(unreadable_reason("graph TD\n  A -->> ??\n  A --> B").is_none());
+    assert!(unreadable_reason("kanban\n  Todo").is_none());
+}
+
+#[test]
+fn reason_excerpt_is_short_plain_and_keeps_the_source_outside_it() {
+    let src = format!("flowchart TD\n  ?<-->{}\u{202e}extra marker", "🟦".repeat(40));
+    let reason = unreadable_reason(&src).unwrap();
+    assert!(reason.starts_with("Line 2: could not read ‘?‹--›"));
+    assert!(reason.ends_with("…’"));
+    assert!(reason.len() <= 160);
+    assert!(!reason.contains(['<', '>', '\n', '\u{202e}']));
+    assert!(!reason.contains("extra marker"));
+}
+
+#[test]
+fn reason_explains_a_flowchart_limit_instead_of_blaming_a_statement() {
+    let source = format!("graph TD\n{}", (0..=MAX_ITEMS).map(|i| format!("N{i}\n")).collect::<String>());
+    assert_eq!(unreadable_reason(&source).as_deref(),
+        Some("Line 402: the diagram exceeds Rune’s layout limits"));
+}

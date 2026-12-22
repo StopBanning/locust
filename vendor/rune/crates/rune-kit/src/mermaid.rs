@@ -24,7 +24,7 @@ use rune::{Color, El};
 
 use crate::markdown::{DiagramPaint, MarkdownStyle};
 
-pub use rune_mermaid::{DiagramStyle, Hover, may_draw, supported};
+pub use rune_mermaid::{DiagramStyle, Hover, may_draw, supported, unreadable_reason};
 
 /// `src` drawn as a diagram card with `style`'s diagram colours, or `None` when it is outside
 /// the supported subset.

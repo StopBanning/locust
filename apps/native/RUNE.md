@@ -43,8 +43,8 @@ To refresh the copy before moving the pin: `git -C ~/Archive/rune-mirror-2026-11
 
 Since 23 Nov 2026 the app builds `rune`, `rune-motion`, `rune-staging` and `rune-taffy` from a copy of the pinned
 commit at `vendor/rune` (repository root), through a `[patch."https://github.com/anomalyco/rune"]` table at the end of
-`Cargo.toml`; `rune-mermaid` still comes from git at the pin (rune-kit is in the copy since 29 Nov, below), and the patch points its `rune` at the copy
-too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the patch reads on its own:
+`Cargo.toml`; rune-kit and rune-mermaid are in the copy as well (below). The original copy is in two commits,
+so the patch reads on its own:
 
 1. `Vendor Rune 39301f67 for a local patch (unpatched)`: the archive of the pinned commit, those crates and `procwatch`,
    Rune's `Cargo.lock` and `LICENSE`, its root `Cargo.toml` with the members cut to the five. Its only edit: eight
