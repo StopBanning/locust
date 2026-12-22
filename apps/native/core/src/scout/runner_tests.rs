@@ -234,6 +234,11 @@ impl ScoutDeps for MockDeps {
         .find(|id| !tried.iter().any(|t| t == id))
         .map(str::to_owned)
     }
+    fn look_status(&self, mission_id: &str) -> super::LookStatus {
+        if self.0.lock().unwrap().answers.contains_key(mission_id) {
+            super::LookStatus::Ended
+        } else { super::LookStatus::Unsupported }
+    }
     fn answer_of(&self, mission_id: &str) -> AnswerResult {
         self.0
             .lock()
@@ -1464,4 +1469,29 @@ fn folder_mark_is_none_outside_a_git_checkout() {
         folder_mark_of(&dir.0, |_, _| Err("fatal: not a git repository".into())),
         None
     );
+}
+
+// The engine can announce an end while ask is still returning its admitted receipt.
+// The turn's ledger already has its words; do not wait for a second end or ask again.
+#[test]
+fn a_look_that_ends_inside_ask_uses_its_answer_once() {
+    let h = Harness::new("answer-before-receipt", local_dt(2026, 10, 22, 14, 0, 0));
+    let scout = h.scout.clone();
+    let st = h.st.clone();
+    h.st.lock().unwrap().ask_hook = Some(Box::new(move |_, _, _| {
+        st.lock().unwrap().answers.insert("early_look".into(), AnswerResult::Text(
+            "ITEM 1\nTAKE: The earlier answer.".into()
+        ));
+        scout.on_run_ended("early_look");
+        AskResult::Started { mission_id: "early_look".into(), run_id: "early_look".into() }
+    }));
+    h.set_github(vec![pr_failing()], vec![]);
+    h.scout.turn_on(Some(&route()));
+    assert!(!h.scout.state().cards.iter().any(|c| c.reading), "the end before the send receipt was lost");
+    let settled = h.scout.state();
+    assert!(settled.cards.iter().any(|c| c.take.as_deref() == Some("The earlier answer.")));
+    h.scout.on_run_ended("early_look");
+    assert_eq!(h.scout.state(), settled);
+    h.tick(super::ANSWER_WAIT_MS as i64 + 1);
+    assert!(h.stopped().is_empty(), "an already settled look was timed out");
 }

@@ -154,7 +154,7 @@ pub mod hooks {
     pub(super) static ON_BEFORE_CHECKPOINT: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// Fired once on the turn's thread after the start is timed as starting the runtime, before the runtime is run.
     #[cfg(test)]
-    pub(super) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    pub(crate) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// Fired once with the new turn's ledger, after its record is made and before the messages it was shown are linked.
     #[cfg(test)]
     pub(super) static BEFORE_PEER_LINKS: Mutex<Option<Box<dyn FnOnce(&Path) + std::marker::Send>>> = Mutex::new(None);
@@ -5387,15 +5387,18 @@ fn drive_loop(
         }
         match event {
             Ok(Some(event)) => {
-                if event.kind == "adapter.diagnostic" {
-                    crate::scout::host::on_diagnostic(store, mission_id, &event.payload);
-                }
+                // A Scout refusal is visible to a reconnecting window before it is announced.
+                let scout_diagnostic = (event.kind == "adapter.diagnostic"
+                    && crate::scout::host::provider_refusal(&event.payload).is_some()).then(|| event.payload.clone());
                 let done = terminal(&event.kind);
                 let now = std::time::Instant::now();
                 let written = written.and_then(|()| text.push_on(vec![event], now, disk)).and_then(|()| {
                     // The run's end, and the bound (codex-mission.ts:1233): everything waiting lands before more is read.
-                    if done || text.pending_count() >= max_waiting { text.flush_on(disk) } else { Ok(()) }
+                    if done || scout_diagnostic.is_some() || text.pending_count() >= max_waiting { text.flush_on(disk) } else { Ok(()) }
                 });
+                if written.is_ok() && let Some(payload) = scout_diagnostic {
+                    crate::scout::host::on_diagnostic(store, mission_id, &payload);
+                }
                 // A record that cannot be written stops the run (returning drops the runtime, which ends its process),
                 // and the thread says so in ledgerFailure.ts's words: the run was stopped, never held.
                 if let Err(error) = &written {

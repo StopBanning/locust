@@ -25,7 +25,7 @@ base = scenario[len('resume-'):] if scenario.startswith('resume-') else ('succes
 # `rewind`: an edited earlier message starts again COLD from the turn before it (thread/start, never thread/resume),
 # told what was said up to there.
 rewinding = scenario == 'rewind'
-sealed_mode = scenario in ('sealed', 'sealed-asking')
+sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
 # `no-model`: the account default, so no model is named on the turn.
 no_model = scenario == 'no-model'
 if approving or scenario == 'resume-undone' or rewinding or sealed_mode or no_model or scenario == 'auto':
@@ -138,6 +138,12 @@ for line in sys.stdin:
         send(dict(id=msg['id'], result={'turn':{'id':'turn_fake'}}))
         notify('turn/started', turn={'id':'turn_fake'})
         send(dict(method='turn/completed', params={'threadId':'other_thread'}))
+        if scenario == 'sealed-scout-look':
+            reply = 'ITEM 1\nTAKE: The answer from the engine.'
+            notify('item/agentMessage/delta', itemId='answer', operation='replace', delta=reply)
+            item(True, id='answer', type='agentMessage', text=reply)
+            notify('turn/completed', turn={'id':'turn_fake','status':'completed'})
+            continue
         if room_mode:
             with open(os.path.join(os.path.dirname(os.getcwd()), 'room-prompts.jsonl'), 'a') as f:
                 f.write(json.dumps(words) + '\n')

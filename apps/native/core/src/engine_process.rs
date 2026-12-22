@@ -41,7 +41,7 @@ use std::{
 
 #[path = "engine_conversation_starts.rs"]
 mod conversation_starts;
-pub(crate) use conversation_starts::announce as announce_conversation_started;
+pub(crate) use conversation_starts::{announce as announce_conversation_started, ended as announce_run_ended, refused as announce_provider_refused};
 const WATCH_STARTS: &str = "watch-conversation-starts";
 
 pub const SOCKET: &str = "engine.sock";
@@ -507,7 +507,7 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(request) if request["op"] == WATCH_STARTS => {
-                conversation_starts::serve(root, id, stream, &mut reader);
+                conversation_starts::serve(root, id, stream, &mut reader, request["runEvents"] == true);
                 return;
             }
             Ok(request) => answer(engine, &request),
@@ -856,6 +856,11 @@ impl Client {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn resting_for_test(socket: PathBuf) -> Self {
+        Self::with(socket, None, Duration::from_secs(3600))
+    }
+
     /// Does an engine answer on this socket?
     pub fn answers(&self) -> bool {
         self.inner.call(json!({"op": "ping"})).ok().and_then(|v| v.as_str().map(|s| s == "engine")).unwrap_or(false)
@@ -1019,7 +1024,7 @@ impl Inner {
         let Ok(mut stream) = UnixStream::connect(&self.socket) else { return };
         let Ok(keep) = stream.try_clone() else { return };
         let _ = stream.set_write_timeout(Some(REPLY_WAIT));
-        if writeln!(stream, "{}", json!({"op": WATCH_STARTS})).is_err() {
+        if writeln!(stream, "{}", json!({"op": WATCH_STARTS, "runEvents":true})).is_err() {
             return;
         }
         *held = Some(conversation_starts::Subscription(keep));
@@ -1029,6 +1034,10 @@ impl Inner {
                 if weak.upgrade().is_some_and(|client| !client.shut.load(Ordering::Relaxed)) {
                     crate::engine_api::conversation_starts_changed();
                 }
+            }, |notice| {
+                let Some(client) = weak.upgrade().filter(|c| !c.shut.load(Ordering::Relaxed)) else { return };
+                let Some(root) = client.socket.parent() else { return };
+                deliver_run_notice(root, notice);
             });
             if let Some(client) = weak.upgrade() {
                 crate::invariants::lock(&client.conversation_starts).take();
@@ -1063,6 +1072,30 @@ impl Inner {
             }
         }
     }
+}
+
+fn deliver_run_notice(root: &Path, notice: conversation_starts::RunNotice) {
+    match notice {
+        conversation_starts::RunNotice::Ready => crate::scout::host::reconcile_at(root),
+        conversation_starts::RunNotice::Ended(mission) => crate::scout::host::ended_at(root, &mission),
+        conversation_starts::RunNotice::Refused(mission, why) => crate::scout::host::refused_at(root, &mission, &why),
+    }
+    crate::engine_api::changed();
+}
+
+// Linux's isolated builder cannot create AF_UNIX sockets. Its tests use the same notice
+// writer/parser/dispatcher over a private loopback stream; the real Server/Client test uses Unix.
+#[cfg(test)]
+pub(crate) fn scout_notice_stream_for_test(root: &Path, run_events: bool) -> std::io::BufReader<std::net::TcpStream> {
+    conversation_starts::test_stream(root, run_events)
+}
+#[cfg(test)]
+pub(crate) fn scout_notice_line_for_test(root: &Path, line: &str) {
+    conversation_starts::read(line.as_bytes(), || {}, |notice| deliver_run_notice(root, notice));
+}
+#[cfg(test)]
+pub(crate) fn close_notice_streams_for_test(root: &Path) {
+    conversation_starts::close(root);
 }
 
 fn handoff_request(route: native::live_handoff::Request) -> Value {
