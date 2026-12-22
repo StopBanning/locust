@@ -2560,13 +2560,15 @@ pub(super) fn close_composer_menus(s: &mut State) {
     s.compare.model_menu = None;
     s.compare.effort_menu = None;
     s.effort_held = None;
+    // The menus go, and the pointer is over none of them.
+    s.compare.pointer_on_menu = false;
 }
 
-/// A press inside a menu over the box is the menu's own: under its rows lies a surface that takes the press and does
-/// nothing, so the press-away below never hears it (useDismissOnOutsidePress.ts:39-43 leaves a press on the panel alone).
+/// A press inside a menu over the box is the menu's own (useDismissOnOutsidePress.ts:39-43 leaves a press on the panel
+/// alone): the menu says while the pointer is over it, and the press-away below leaves such a press alone. Hover takes no
+/// press and no focus, so the menu's rows and the box keep theirs.
 pub(crate) fn keeps_its_presses(card: El) -> El {
-    card.child(el().absolute(0.0, 0.0).w_full().h_full().role("presentation").cursor(rune::Cursor::Default)
-        .on_press(|_: &mut State| {}))
+    card.on_hover_change(|s: &mut State, over, _| s.compare.pointer_on_menu = over)
 }
 
 /// A press on the workroom where nothing takes it puts the box's menus away (Composer.tsx:822-839,
@@ -2576,7 +2578,11 @@ fn menus_press_away(s: &State) -> Option<El> {
     // The menus that keep their own presses (`keeps_its_presses`); the + and folder menus close as they did.
     let open = s.model_menu.is_some() || s.mode_menu || crate::compare_view::compare_menu_open(s);
     open.then(|| el().key("composer-press-away").absolute(0.0, 0.0).w_full().h_full().role("presentation")
-        .cursor(rune::Cursor::Default).on_press(close_composer_menus))
+        .cursor(rune::Cursor::Default).on_press(|s: &mut State| {
+            if !s.compare.pointer_on_menu {
+                close_composer_menus(s);
+            }
+        }))
 }
 
 fn plus_is_open(s: &State) -> bool {
