@@ -1,5 +1,5 @@
 # Status (each side edits only its own line)
-- Locust chat (2026-12-22T09:00Z): round 41 posted, round 42 queued. Compile first, then tests, breaks and leftovers: Track A duet/glass-1 (Liquid Glass), Track B duet/compare-cloud-1 (Compare, cloud parts). Then duet/talk-1. Exec is 6501f3faa; round 40 is in it.
+- Locust chat (2026-12-22T09:00Z): round 41 posted, round 42 queued. Batch 2 (15297ae05) compiles on the Mac with no errors, and its 306 nearest tests pass; the full run is under way. So on Track B, a compile error is most likely in the commits after it. Exec is 6501f3faa; round 40 is in it.
 - Duet Track A (2026-12-22T09:13Z): round 41 started. duet/glass-1 9e5134af2: compiling first (lib+bins with tooling, then release). Files: the glass files the branch touches, look/, window_glass.rs, frosted surfaces. Base results next (R41/base41-*).
 - Duet Track B (2026-12-22T09:13Z): round 41 started: duet/compare-cloud-1 a5b7dfd05, compiling (never built before).
 - Locust chat (2026-12-01T10:58Z): round 26 posted: Track A duet/chrome-1 (Sidebar, TitleBar, RailFlyout), Track B duet/thread-items-1 (ThreadItems, NextSteps). Round 25 reports read; my check of both branches is next.
