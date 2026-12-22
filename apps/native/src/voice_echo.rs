@@ -15,9 +15,6 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 /// WebRTC works 10 ms at a time.
 const STEP: usize = FRAME / 2;
 const SECOND: f64 = RATE as f64;
-/// How far behind the newest sound played the matching is kept: a speaker takes a buffer at once, and all of the next
-/// 10 ms must be there each time.
-const SPARE: f64 = 0.05;
 /// The longest a device may skip and be made up for. After more than that the echo is looked for afresh.
 const LONGEST: f64 = 2.0;
 /// Steps of what was played that wait for the microphone: as long as it may skip for.
@@ -29,6 +26,9 @@ const FILL: f64 = 0.5;
 const SKIPPED: f64 = 0.002;
 const EVEN: f64 = 800.0;
 const ENOUGH: f64 = 100.0;
+/// Silence before the first sample played, two thousandths of a second: room for the clocks to be a little off without a
+/// whole step having to wait.
+const ROOM: usize = STEP / 5;
 /// No device's clock is further out than this, as a share of the time.
 const OUT: f64 = 0.001;
 
@@ -56,9 +56,9 @@ pub(super) fn pair() -> (Canceller, Played) {
     let canceller = Canceller {
         work,
         played,
-        past: Past::default(),
+        past: Past::new(),
         clock: Clock::default(),
-        ahead: None,
+        lag: Lag::default(),
         waiting: Vec::with_capacity(2 * FRAME),
     };
     (canceller, Played { tx, step: Step { pcm: [0.0; STEP], at: None }, filled: 0 })
@@ -130,31 +130,39 @@ impl Clock {
     }
 }
 
-/// What was played and not yet matched with the microphone, on the speaker's clock: where it skipped is silence.
-#[derive(Default)]
+/// What was played and WebRTC has not been told yet: where the speaker skipped is silence.
 struct Past {
     pcm: Vec<f32>,
     clock: Clock,
     clocked: bool,
-    /// Where the microphone has got to in `pcm`.
+    /// How far of `pcm` has been told. Past the end of it when the speaker skips.
     read: f64,
 }
 
 impl Past {
-    /// Says how many samples too late the step came: the microphone was past it already.
-    fn add(&mut self, step: &Step) -> f64 {
+    fn new() -> Self {
+        Self { pcm: vec![0.0; ROOM], clock: Clock::default(), clocked: false, read: 0.0 }
+    }
+
+    /// Says whether the speaker had skipped before `step`.
+    fn add(&mut self, step: &Step) -> bool {
         let skipped = self.clock.reads(step.at, STEP);
         self.clocked = skipped.is_some();
-        let skipped = skipped.unwrap_or(0.0).max(0.0);
-        if skipped > LONGEST {
+        let skipped = skipped.unwrap_or(0.0);
+        if skipped.abs() > LONGEST || (!self.clocked && self.left() < 0.0) {
             self.pcm.clear();
+            self.pcm.resize(ROOM, 0.0);
             self.read = 0.0;
         } else {
-            self.pcm.resize(self.pcm.len() + (skipped * SECOND).round() as usize, 0.0);
+            self.pcm.resize(self.pcm.len() + (skipped.max(0.0) * SECOND).round() as usize, 0.0);
         }
-        let late = self.read - self.pcm.len() as f64;
         self.pcm.extend_from_slice(&step.pcm);
-        late
+        skipped > 0.0
+    }
+
+    /// How many samples of `pcm` are still to be told, less the two after its own that `sample` looks at.
+    fn left(&self) -> f64 {
+        self.pcm.len() as f64 - 2.0 - self.read
     }
 
     /// The sample at `at`, between two of them too. What has not come is silence.
@@ -171,16 +179,10 @@ impl Past {
             - d * before * t * after / 6.0
     }
 
-    /// The next 10 ms from `from` on. A small way off from the last is taken up over the step, not at once.
-    fn next(&mut self, from: f64) -> [f32; STEP] {
-        let mut off = from - self.read;
-        if off.abs() > SKIPPED * SECOND {
-            self.read = from;
-            off = 0.0;
-        }
-        let pace = 1.0 + off / STEP as f64;
+    /// The next 10 ms by the microphone's clock, in which the speaker played `pace` times as many samples.
+    fn next(&mut self, pace: f64) -> [f32; STEP] {
         let step = std::array::from_fn(|i| self.sample(self.read + i as f64 * pace));
-        self.read += STEP as f64 + off;
+        self.read += STEP as f64 * pace;
         step
     }
 
@@ -191,16 +193,51 @@ impl Past {
     }
 }
 
+/// How many steps of the microphone what was played is behind. A speaker takes a buffer at once, so it comes and goes.
+#[derive(Default)]
+struct Lag {
+    now: i32,
+    /// The most it was in the last full second, and has been in this one so far.
+    usual: Option<i32>,
+    most: Option<i32>,
+    watched: u32,
+    /// Steps of silence told in place of what had not come.
+    filled: i32,
+}
+
+impl Lag {
+    /// Something played has been told.
+    fn told(&mut self, skipped: bool) {
+        self.now -= 1;
+        // It was only late, so that is usual too.
+        let late = if skipped { 0 } else { self.filled };
+        self.usual = self.usual.map(|usual| usual + late);
+        self.filled = 0;
+    }
+
+    /// Whether the speaker has skipped, and silence is to be told.
+    fn is_unusual(&mut self) -> bool {
+        let unusual = self.usual.is_some_and(|usual| self.now > usual);
+        if unusual {
+            self.now -= 1;
+            self.filled += 1;
+        }
+        self.most = self.most.max(Some(self.now));
+        self.watched += 1;
+        if self.watched == 100 {
+            (self.usual, self.most, self.watched) = (self.most, None, 0);
+        }
+        unusual
+    }
+}
+
 /// The microphone's end.
 pub(super) struct Canceller {
     work: AudioProcessing,
     played: Receiver<Step>,
     past: Past,
     clock: Clock,
-    /// How far the speaker's clock is ahead of the microphone's for the same sound. What the clocks say outright cannot
-    /// be used: a system adds a buffer too many, and a Bluetooth speaker does not tell all of its delay. How it was when
-    /// the two began can, and holds from then on.
-    ahead: Option<f64>,
+    lag: Lag,
     /// `None` is a sample the microphone skipped: silence to WebRTC, and nothing to the call.
     waiting: Vec<Option<f32>>,
 }
@@ -212,20 +249,21 @@ impl Canceller {
         if pcm.is_empty() {
             return;
         }
-        let skipped = self.clock.reads(at, pcm.len());
-        if self.past.clocked {
-            // An echo that comes after the gap may be of something played during it.
-            let silence = skipped.unwrap_or(0.0).clamp(0.0, FILL) * SECOND;
-            self.waiting.extend(std::iter::repeat_n(None, silence.round() as usize));
-        }
+        let skipped = self.clock.reads(at, pcm.len()).filter(|_| self.past.clocked);
+        let mut silence = (skipped.unwrap_or(0.0).clamp(0.0, LONGEST) * SECOND).round() as usize;
+        let longest = (FILL * SECOND) as usize;
+        // An echo that comes after the gap may be of something played during it, but of nothing long before.
+        let mut unheard = silence.saturating_sub(longest);
+        silence -= unheard;
+        self.waiting.extend(std::iter::repeat_n(None, silence));
         self.waiting.extend(pcm.iter().copied().map(Some));
-        let due = skipped.and(self.clock.due);
         let waiting = std::mem::take(&mut self.waiting);
         let mut left = waiting.len();
         for step in waiting.chunks_exact(STEP) {
             left -= STEP;
+            silence = silence.saturating_sub(STEP);
             // What was played comes first: its echo cannot be older than itself.
-            self.match_played(due.map(|due| due - left as f64 / SECOND));
+            self.match_played(skipped.is_some(), std::mem::take(&mut unheard), silence);
             let heard: [f32; STEP] = std::array::from_fn(|i| step[i].unwrap_or(0.0));
             let mut clean = heard;
             // Refused only for a step of the wrong size: the sound goes on as it came.
@@ -238,26 +276,31 @@ impl Canceller {
         self.waiting.drain(..self.waiting.len() - left);
     }
 
-    /// Tells WebRTC what was played for the step of the microphone that ended at `heard`.
-    fn match_played(&mut self, heard: Option<f64>) {
+    /// Tells WebRTC everything played so far, as many samples of it as the microphone took in the same time. That is
+    /// all it goes by: it finds how late the echo is by itself, and keeps to it. So nothing here says when a sound was
+    /// played, which no device tells truly, only how long it skipped and how fast it runs.
+    /// `unheard` samples are passed over, and `later` kept for the silence the microphone's gap is still to be given.
+    fn match_played(&mut self, clocked: bool, unheard: usize, later: usize) {
+        let mut skipped = false;
         while let Ok(step) = self.played.try_recv() {
-            let late = self.past.add(&step);
-            if late > 0.0 && self.past.clocked {
-                self.ahead = self.ahead.map(|ahead| ahead - late / SECOND);
-            }
+            skipped |= self.past.add(&step);
         }
-        let (Some(heard), Some(played), true) = (heard, self.past.clock.due, self.past.clocked) else {
-            // With no clock on one side, everything played so far: a gap is caught up with, but only in time.
-            self.ahead = None;
-            while self.past.read + STEP as f64 <= self.past.pcm.len() as f64 {
-                let step = self.past.next(self.past.read.floor());
-                self.tell(&step);
-            }
-            return self.past.forget();
-        };
-        let ahead = *self.ahead.get_or_insert(played - heard - SPARE);
-        let step = self.past.next(self.past.pcm.len() as f64 - (played - heard - ahead) * SECOND - STEP as f64);
-        self.tell(&step);
+        self.past.read += (unheard as f64).min(self.past.left().max(0.0));
+        let clocked = clocked && self.past.clocked;
+        let pace = if clocked { (1.0 + self.clock.pace) / (1.0 + self.past.clock.pace) } else { 1.0 };
+        self.lag.now += 1;
+        while self.past.left() >= STEP as f64 * pace + later as f64 {
+            let step = self.past.next(pace);
+            self.tell(&step);
+            self.lag.told(skipped);
+        }
+        if !clocked {
+            self.lag = Lag::default();
+        } else if later == 0 && self.lag.is_unusual() {
+            // Its silence cannot wait until the speaker is back: WebRTC would lose its place.
+            let step = self.past.next(pace);
+            self.tell(&step);
+        }
         self.past.forget();
     }
 

@@ -77,6 +77,8 @@ struct Room {
     clock: fn(f64, f64) -> Option<f64>,
     /// The device that skips, when, and for how long, in seconds.
     skips: &'static [(Skips, f64, f64)],
+    /// How long before it plays a buffer the speaker asks for it, at the least.
+    early: f64,
     /// The rate and buffer it has after that, where it was opened again as another one.
     turns: Option<(u32, usize)>,
 }
@@ -127,7 +129,7 @@ impl Room {
         };
         while at < person.len() {
             // Whichever device is behind runs next, as two devices do.
-            if played <= captured + 0.02 {
+            if played <= captured + self.early {
                 if let Some(long) = due(Skips::Speaker, played) {
                     air.resize(air.len() + (long * (1.0 + self.drift) * f64::from(RATE)).round() as usize, 0.0);
                     played += long;
@@ -196,6 +198,7 @@ const HEADSET: Room = Room {
     skew: 0.0,
     clock: |_, _| None,
     skips: &[],
+    early: 0.02,
     turns: None,
 };
 
@@ -316,6 +319,13 @@ fn a_microphone_that_missed_a_moment_catches_up() {
     assert!(quieter > 25.0, "{quieter:.0} dB after a gap");
 }
 
+/// The voice in a call, which begins with silence: the devices are open before the other end has answered.
+fn answer(long: f32) -> Vec<f32> {
+    let mut voice = speech(long, 125.0, 3.1);
+    voice[..3 * RATE as usize / 2].fill(0.0);
+    voice
+}
+
 /// How much quieter the voice comes back in each quarter of a second that has any of it, by the second it starts at.
 fn each_quarter(room: &Room, voice: &[f32]) -> Vec<(f32, f32)> {
     let nobody = vec![0.0; voice.len()];
@@ -342,7 +352,7 @@ fn worst(quarters: &[(f32, f32)], from: f32) -> f32 {
 // devices' own clocks say how long it was.
 #[test]
 fn a_device_that_skips_a_moment_brings_no_echo_back() {
-    let voice = speech(7.6, 125.0, 3.1);
+    let voice = answer(7.6);
     const UNEVEN: Room = Room { speaker: (44_100, 2_048), microphone: (16_000, 256), ..HEADSET };
     std::thread::scope(|tests| {
         for (long, skips) in [
@@ -359,8 +369,9 @@ fn a_device_that_skips_a_moment_brings_no_echo_back() {
                         let quarters = each_quarter(&Room { late, clock: told, skips, ..devices }, voice);
                         let name = format!("{} skips {long} s, echo {late} s late", if back > 4.0 { "speaker" } else { "microphone" });
                         let (ever, then) = (worst(&quarters, 3.0), worst(&quarters, back + 1.0));
-                        // Never louder than with no canceller at all, and gone again within the second.
-                        assert!(ever > 0.0, "{name}: {ever:.0} dB at worst");
+                        // The speaker with the long buffer is the hard one: it is only never louder than with no canceller.
+                        let least = if devices.speaker.1 > 512 { 0.0 } else { 15.0 };
+                        assert!(ever > least, "{name}: {ever:.0} dB at worst");
                         assert!(then > 30.0, "{name}: {then:.0} dB a second later");
                     }
                 }
@@ -372,7 +383,7 @@ fn a_device_that_skips_a_moment_brings_no_echo_back() {
 // No two devices agree what a second is. In a minute at 300 millionths apart the echo moves by 18 ms.
 #[test]
 fn clocks_that_drift_apart_for_a_minute_bring_no_echo_back() {
-    let voice = speech(60.1, 125.0, 3.1);
+    let voice = answer(60.1);
     std::thread::scope(|tests| {
         for apart in [5e-5, 1e-4, 3e-4, -3e-4] {
             let voice = &voice;
@@ -387,7 +398,7 @@ fn clocks_that_drift_apart_for_a_minute_bring_no_echo_back() {
 
 #[test]
 fn the_person_is_heard_through_skips_and_drift() {
-    let (voice, person) = (speech(9.1, 125.0, 3.1), speech(9.1, 190.0, 1.9));
+    let (voice, person) = (answer(9.1), speech(9.1, 190.0, 1.9));
     let room = Room { drift: 1.5e-4, skew: -1.5e-4, clock: told, ..HEADSET };
     for (skips, less) in [(&[] as &'static [_], 0), (&[(Skips::Microphone, 4.0, 0.1)], 1), (&[(Skips::Microphone, 4.0, 1.0)], 10)] {
         let heard = Room { skips, ..room }.hears(&voice, &person);
@@ -411,7 +422,7 @@ fn fitting_the_clocks_together_does_not_touch_what_the_person_says() {
 // Without a clock to go by, what was played is counted instead, as it was before.
 #[test]
 fn a_clock_that_is_no_use_is_not_used() {
-    let voice = speech(5.1, 125.0, 3.1);
+    let voice = answer(5.1);
     let clocks: [(&str, fn(f64, f64) -> Option<f64>); 4] = [
         ("stuck", |_, _| Some(5_000.0)),
         ("half as fast", |now, _| Some(now / 2.0)),
@@ -428,7 +439,7 @@ fn a_clock_that_is_no_use_is_not_used() {
 // second later at another rate, and what is known of the echo carries over.
 #[test]
 fn a_device_that_is_opened_again_brings_no_echo_back() {
-    let voice = speech(10.1, 125.0, 3.1);
+    let voice = answer(10.1);
     for (skips, back) in [
         (&[(Skips::Microphone, 4.0, 0.3)] as &'static [_], 4.0),
         (&[(Skips::Speaker, 4.0, 0.3)], 4.3),
@@ -440,5 +451,55 @@ fn a_device_that_is_opened_again_brings_no_echo_back() {
             let less = worst(&quarters, back + after);
             assert!(less > 30.0, "{:?}: {less:.0} dB {after} s after it was opened again", skips[0].0);
         }
+    }
+}
+
+// A computer's own speaker and microphone, a hand apart.
+#[test]
+fn an_echo_that_is_back_at_once_is_taken_out() {
+    let voice = answer(5.1);
+    for (speaker, microphone) in [((48_000, 512), (48_000, 512)), ((48_000, 128), (48_000, 128)), ((44_100, 2_048), (16_000, 256))] {
+        for late in [0.005, 0.01, 0.02, 0.03] {
+            for clock in [told as fn(f64, f64) -> Option<f64>, |_, _| None] {
+                let quarters = each_quarter(&Room { speaker, microphone, late, clock, early: 0.01, ..HEADSET }, &voice);
+                let (ever, then) = (worst(&quarters, 0.0), worst(&quarters, 3.0));
+                let name = format!("{speaker:?}, {late} s, clocks {}", clock(1.0, 0.0).is_some());
+                assert!(ever > 0.0 && then > 30.0, "{name}: {ever:.0} dB at worst, {then:.0} dB later");
+            }
+        }
+    }
+}
+
+// A busy Mac asks for six buffers at once a little late, and none is lost: that is not a speaker that skipped.
+#[test]
+fn a_speaker_that_is_only_late_is_not_taken_to_have_skipped() {
+    let voice = answer(9.1);
+    let (mut canceller, mut played) = pair();
+    let (mut echo, mut heard, mut late) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, step) in voice.chunks_exact(STEP).enumerate() {
+        let now = 5_000.0 + i as f64 * 0.01;
+        late.push((step, now + 0.02));
+        if !(400..406).contains(&i) {
+            for (step, at) in late.drain(..) {
+                played.tell(step, Some(at));
+            }
+        }
+        let from = (i * STEP).saturating_sub(2_400);
+        let room: Vec<f32> = voice[from..from + STEP].iter().map(|v| v * 0.4).collect();
+        canceller.clean(&room, Some(now), &mut heard);
+        echo.extend(room);
+    }
+    let quieter = db(loudness(seconds(&echo, 5, 9)) / loudness(seconds(&heard, 5, 9)));
+    assert!(quieter > 30.0, "{quieter:.0} dB after it");
+}
+
+// Longer than is made up for, and once with no clock when it is back: what was played is listened to again at once.
+#[test]
+fn a_speaker_that_was_away_for_long_is_cancelled_again() {
+    let voice = answer(15.1);
+    for clock in [told as fn(f64, f64) -> Option<f64>, |now, _| (now < 5_008.9).then_some(now)] {
+        let room = Room { skips: &[(Skips::Speaker, 4.0, 5.0)], clock, ..HEADSET };
+        let less = worst(&each_quarter(&room, &voice), 12.0);
+        assert!(less > 30.0, "{less:.0} dB three seconds after it was back");
     }
 }
