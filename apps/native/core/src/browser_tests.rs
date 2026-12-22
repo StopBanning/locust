@@ -626,3 +626,79 @@ fn a_browser_tool_exposes_its_actual_lifetime_without_changing_approval() {
     assert_eq!(h.activity_revision, 2, "both activity changes invalidate once");
     assert!(h.tabs[0].url.is_empty());
 }
+
+#[test]
+fn a_page_that_cannot_be_shown_says_so_in_its_own_tab_and_wakes_the_window() {
+    let woken = Arc::new(AtomicUsize::new(0));
+    let mut h = Host::default();
+    let (page, other) = (h.add(Profile(None)).unwrap(), h.add(Profile(None)).unwrap());
+    let count = woken.clone();
+    h.wake_first_tab = Some(Arc::new(move || { count.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }));
+    h.cannot_show(page, "Not loaded.");
+    assert_eq!(h.error.as_deref(), Some("Not loaded."));
+    let failed = |h: &Host, id| h.tabs.iter().find(|t| t.id == id).unwrap().failed.clone();
+    assert_eq!((failed(&h, page).as_deref(), failed(&h, other)), (Some("Not loaded."), None));
+    // Trouble in a page that runs is said without calling the page a failure.
+    h.say("That file was not saved: no room".into());
+    assert_eq!((h.error.as_deref(), failed(&h, other)), (Some("That file was not saved: no room"), None));
+    assert_eq!(woken.load(std::sync::atomic::Ordering::Relaxed), 2);
+    // An answer about a page already closed is about nothing on screen.
+    h.close(page);
+    h.error = None;
+    h.cannot_show(page, "Not loaded.");
+    assert_eq!((h.error.as_deref(), failed(&h, other)), (None, None));
+}
+
+#[test]
+fn a_scrolling_page_wakes_the_window_once_and_only_while_it_is_watched() {
+    let woken = Arc::new(AtomicUsize::new(0));
+    let mut h = Host::default();
+    let page = h.add(Profile(None)).unwrap();
+    let count = woken.clone();
+    h.wake_first_tab = Some(Arc::new(move || { count.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }));
+    let said = || woken.load(std::sync::atomic::Ordering::Relaxed);
+    h.page_scrolled(page);
+    assert_eq!((h.tabs[0].scrolled, said()), (false, 0), "none of it is seen in a picture");
+    h.tabs[0].watched = true;
+    for _ in 0..5 { h.page_scrolled(page); }
+    assert_eq!((h.tabs[0].scrolled, said()), (true, 1));
+    h.tabs[0].scrolled = false;
+    h.page_scrolled(page);
+    assert_eq!(said(), 2, "looked at since");
+}
+
+#[test]
+fn a_page_is_told_from_one_whose_files_have_changed() {
+    let folder = std::env::temp_dir().join(format!("locust-page-changed-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    std::fs::write(folder.join("index.html"), "one").unwrap();
+    let mut h = Host { places: Some(Default::default()), workspace: Some(folder.clone()), ..Default::default() };
+    let page = h.add(Profile(None)).unwrap();
+    h.open_page(page, std::path::Path::new("index.html"), &folder).unwrap();
+    let Some(Command::Load(url)) = h.tabs[0].commands.pop_front() else { panic!("its address") };
+    let style = url.replace("index.html", "style.css?v=1");
+    h.page_reads(page, &url);
+    h.page_reads(page, &style);
+    assert!(!h.page_changed(page));
+    std::fs::write(folder.join("style.css"), "p{}").unwrap();
+    assert!(h.page_changed(page), "one that was not there when it asked");
+    h.page_reads(page, &style);
+    assert!(!h.page_changed(page), "read again since");
+    std::fs::write(folder.join("index.html"), "three").unwrap();
+    assert!(h.page_changed(page));
+    h.page_reads(page, &url);
+    std::fs::remove_file(folder.join("index.html")).unwrap();
+    assert!(h.page_changed(page), "gone");
+    // Whatever it asks for, there is no climbing out of its folder. Nothing is read or served here either way.
+    assert_eq!(h.preview.stamp(&url.replace("index.html", "..%2F..%2Fetc%2Fhosts")), None);
+    h.page_reads(page, &url);
+    for n in 0..300 { h.page_reads(page, &url.replace("index.html", &format!("{n}.js"))); }
+    assert!(h.page_changed(page), "too many to follow");
+    // The browser's own tabs are not followed.
+    h.places = None;
+    h.tabs[0].read.clear();
+    h.page_reads(page, &url);
+    assert!(h.tabs[0].read.is_empty());
+    std::fs::remove_dir_all(&folder).unwrap();
+}

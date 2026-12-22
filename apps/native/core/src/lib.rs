@@ -220,6 +220,8 @@ pub mod own_commands;
 /// Conversations Electron starts while this app runs, told to the window like its own starts (ask 78).
 mod other_app_starts;
 pub mod page_preview;
+pub mod page_still;
+pub mod page_wheel;
 pub mod pdf;
 pub mod pdf_text;
 pub mod people;
@@ -304,6 +306,7 @@ pub mod provider_error;
 pub mod failure_words;
 pub mod brief_sessions;
 pub mod memory_file;
+pub mod memory_recall;
 pub mod memory_tidy;
 pub mod codex_failure;
 pub mod side_question;

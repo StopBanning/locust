@@ -46,6 +46,8 @@ pub(super) struct FilePage {
     picking: Option<mpsc::Receiver<PointAnswer>>,
     positioned_hint: Option<PointHint>,
     said: Option<String>,
+    /// What this page put on the viewer's own refusal line, so that only its own words are taken off it again.
+    told: Option<String>,
     #[cfg(target_os = "macos")]
     sync_pending: bool,
 }
@@ -74,15 +76,47 @@ fn available(s: &State) -> bool {
         && locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "browser").is_none()
 }
 
+/// Says why a page is not shown, or what went wrong in one that is, on the viewer's refusal line under its heading.
+/// App.tsx:2341–2343 swallows the reason and stays on the source; its words are the ones DocPreview.tsx:57,64 and
+/// ReplyPage.tsx:38,70 do show, in `.lc-viewer__refusal`'s amber (shell.css:21690–21695).
+fn tell(s: &mut State, why: String) {
+    s.handed_file_refusal = Some(("file-reader".into(), why.clone()));
+    s.file_view_page.told = Some(why);
+}
+
+fn untell(s: &mut State) {
+    let Some(told) = s.file_view_page.told.take() else { return };
+    if s.handed_file_refusal.as_ref().is_some_and(|(scope, said)| scope == "file-reader" && *said == told) {
+        s.handed_file_refusal = None;
+    }
+}
+
+/// Reads what the page's own host has to say. A page that cannot be shown gives way to its source, as Electron's viewer
+/// does, with the reason above it; any smaller trouble is said over the page, which goes on running.
+fn hear(s: &mut State) -> bool {
+    let Some(place) = s.file_view_page.owner.clone().filter(|place| visible(s, place)) else { return false };
+    let Some(host) = &s.file_view_page.host else { return false };
+    let mut held = crate::invariants::lock(host);
+    let failed = held.tabs.iter_mut().find(|t| Some(t.id) == s.file_view_page.tab).and_then(|t| t.failed.take());
+    let said = held.error.take();
+    drop(held);
+    if failed.is_some() { select(s, &place, false); }
+    let Some(why) = failed.or(said) else { return false };
+    tell(s, why);
+    true
+}
+
 pub(super) fn opened(s: &mut State) {
     close(s);
     if available(s) && let Some(place) = owner(s) {
         // App.tsx:2336–2341: when the host grants a local page address the current file opens running.
         let prior = s.file_view_page.host.as_ref().map_or(0, |host| crate::invariants::lock(host).next);
-        let mut fresh = Host { workspace: Some(place.folder.clone()), next: prior, ..Default::default() };
+        let wake = crate::invariants::lock(&s.browser.host).wake_first_tab.clone();
+        let mut fresh = Host { workspace: Some(place.folder.clone()), next: prior, wake_first_tab: wake, ..Default::default() };
         let absolute = crate::file_menu::rooted_path(&place.path, place.folder.to_str());
         let Ok(tab) = fresh.add(Profile(None)) else { return };
-        if fresh.open_page(tab, Path::new(&absolute), &place.folder).is_err() {
+        if let Err(why) = fresh.open_page(tab, Path::new(&absolute), &place.folder) {
+            tell(s, why);
             return;
         }
         let host = s.file_view_page.host.get_or_insert_with(|| Arc::new(Mutex::new(Host::default())));
@@ -95,6 +129,7 @@ pub(super) fn opened(s: &mut State) {
 }
 
 pub(super) fn close(s: &mut State) {
+    untell(s);
     if let Some(host) = &s.file_view_page.host {
         let mut host = crate::invariants::lock(host);
         if let Some(id) = s.file_view_page.tab.take() {
@@ -126,6 +161,7 @@ fn select(s: &mut State, expected: &Owner, page: bool) {
     if !current(s, expected) || s.file_view_page.tab.is_some() == page { return; }
     let Some(host) = &s.file_view_page.host else { return };
     let mut host = crate::invariants::lock(host);
+    let mut refused = None;
     if let Some(tab) = s.file_view_page.tab.take() {
         host.close(tab);
         host.rect = [0.; 4];
@@ -139,15 +175,20 @@ fn select(s: &mut State, expected: &Owner, page: bool) {
             Err(why) => {
                 host.close(tab);
                 host.open = false;
-                s.file_view_page.said = Some(why);
+                refused = Some(why);
             }
         }
     }
+    drop(host);
     #[cfg(target_os = "macos")]
     { s.file_view_page.sync_pending = true; }
     s.file_view_page.positioned_hint = None;
     s.file_view_page.picking = None;
-    if s.file_view_page.tab.is_some() { s.file_view_page.said = None; }
+    if s.file_view_page.tab.is_some() {
+        s.file_view_page.said = None;
+        untell(s);
+    }
+    if let Some(why) = refused { tell(s, why); }
 }
 
 fn reload(s: &mut State, expected: &Owner) {
@@ -263,7 +304,14 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         if s.file_view_page.tab.is_some() || std::mem::take(&mut s.file_view_page.sync_pending) {
             let shown = s.file_view_page.owner.as_ref().is_some_and(|place| visible(s, place));
             crate::invariants::lock(host).occluded = !shown || crate::browser_panel::occluded(s);
-            changed |= crate::browser_mac::sync_file_preview(host, s.file_view_page.positioned_hint.as_ref()).unwrap_or(false);
+            match crate::browser_mac::sync_file_preview(host, s.file_view_page.positioned_hint.as_ref()) {
+                Ok(moved) => changed |= moved,
+                // A test has no window for a view to live in, and no page fails there for want of one.
+                Err(why) if crate::browser_mac::is_attached() => {
+                    if let Some(tab) = s.file_view_page.tab { crate::invariants::lock(host).cannot_show(tab, &why); }
+                }
+                Err(_) => {}
+            }
             if shown {
                 // The existing browser host cadence while a WebKit request or pointer action is live; never wakes an idle window.
                 if let Some(tab) = crate::invariants::lock(host).tabs.first() && (tab.loading || !tab.commands.is_empty() || s.file_view_page.picking.is_some()) {
@@ -272,6 +320,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
         }
     }
+    changed |= hear(s);
     let _ = tx;
     changed
 }

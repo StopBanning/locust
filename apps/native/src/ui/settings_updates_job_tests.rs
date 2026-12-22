@@ -201,6 +201,39 @@ fn settings_beta_builds_keeps_responsive_during_a_check_and_changes_the_host_lan
     assert!(rt.state.settings_panel.update.every_build);
 }
 
+/// main/index.ts:9719-9727: the lane is kept for the next launch before anything else, then taken, then looked at.
+#[test]
+fn choosing_beta_builds_keeps_the_choice_and_looks_at_the_new_lane_at_once() {
+    let root = std::env::temp_dir().join(format!("locust-lane-press-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let store = locust_core::store::Store::new(root.join("data"), root.join("electron")).unwrap();
+    let file = store.root().join(UPDATE_LANE_FILE);
+    let (svc, host) = fake(false, false);
+    let mut rt = window(svc.clone());
+    rt.state.data = Some(store);
+    assert!(!file.exists());
+
+    press(&mut rt, "settings-update-beta-builds");
+    rt.frame(0.016);
+    host.active.recv_timeout(Duration::from_secs(20)).expect("the new lane is looked at without another press");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"everyBuild":true}"#);
+    assert!(svc.state().every_build, "the look is on the new lane");
+    finish_check(&mut rt, &host);
+    assert_eq!(svc.state().phase, AppUpdatePhase::Available);
+    assert!(rt.state.settings_panel.update.every_build);
+
+    // Off again, chosen while a check runs: the queued choice is kept too.
+    press(&mut rt, "settings-update-check");
+    rt.frame(0.016);
+    press(&mut rt, "settings-update-beta-builds");
+    rt.frame(0.016);
+    rt.update(wait_for_work);
+    frame(&mut rt);
+    assert!(!svc.state().every_build);
+    assert_eq!(locust_core::updates::read_update_lane(&file), locust_core::updates::TESTER_LANE);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // Screens.tsx:1341–1352: the download link is only available for the advertised package.
 #[test]
 fn settings_package_link_passes_only_the_current_package_to_the_local_host() {

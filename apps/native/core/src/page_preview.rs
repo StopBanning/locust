@@ -6,6 +6,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 use url::Url;
+#[path = "page_preview_rules.rs"]
+pub mod rules;
 pub const PAGE_SCHEME: &str = "locust-page";
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 struct Root {
@@ -21,6 +23,8 @@ pub struct Response {
     pub body: Vec<u8>,
     pub mime: String,
 }
+/// A file's length and when it was last written: enough to tell that it has changed.
+pub type Stamp = (u64, std::time::SystemTime);
 fn refused(status: u16, words: &str) -> Response {
     Response {
         status,
@@ -67,6 +71,8 @@ pub fn never_served(path: &Path) -> bool {
                 None
             }
         })
+        // Electron splits a name on `\` too, on every system: a Mac file really called `x\.env` is still refused.
+        .flat_map(|p| p.split('\\').filter(|p| !p.is_empty()).map(str::to_owned).collect::<Vec<_>>())
         .collect();
     parts.iter().enumerate().any(|(i, p)| {
         p.starts_with('.')
@@ -187,6 +193,23 @@ impl Pages {
             Some(w) => self.read_in(address, &[w]),
             None => self.read_in(address, &[]),
         }
+    }
+    /// The stamp of the file an address names, or None where there is none. It is only looked at: nothing of it is read,
+    /// and what a page may have stays `read_in`'s to say.
+    pub fn stamp(&self, address: &str) -> Option<Stamp> {
+        let u = Url::parse(address).ok()?;
+        let root = self.roots.get(u.host_str()?)?;
+        let decoded = decode(u.path()).ok()?;
+        let inside = Path::new(decoded.trim_start_matches('/'));
+        if inside.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
+            return None;
+        }
+        let mut file = root.path.join(inside);
+        if file.is_dir() {
+            file.push("index.html");
+        }
+        let meta = std::fs::metadata(file).ok()?;
+        Some((meta.len(), meta.modified().ok()?))
     }
     pub fn read_in(&self, address: &str, allowed_roots: &[&Path]) -> Response {
         let Ok(u) = Url::parse(address) else {

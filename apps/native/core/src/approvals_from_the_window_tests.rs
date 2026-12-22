@@ -9,7 +9,27 @@
 
 use std::path::{Path, PathBuf};
 
-/// Every `.rs` file under `dir`, with its text before any `#[cfg(test)]` module, test files left out.
+/// `text` without its inline test modules. Only a module that opens at the margin is left out, to its closing brace: a
+/// line gated for tests in the middle of a file (door.rs's `before_accept`) once hid everything after it from this check.
+fn live(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let (mut kept, mut at) = (String::new(), 0);
+    while at < lines.len() {
+        if lines[at].starts_with("#[cfg(test)]") || lines[at].starts_with("#[cfg(all(test") {
+            let item = (at + 1..lines.len()).find(|n| !lines[*n].starts_with("#[")).unwrap_or(at);
+            if lines[item].contains("mod ") && lines[item].ends_with('{') {
+                at = (item..lines.len()).find(|n| lines[*n] == "}").expect("the test module's end") + 1;
+                continue;
+            }
+        }
+        kept.push_str(lines[at]);
+        kept.push('\n');
+        at += 1;
+    }
+    kept
+}
+
+/// Every `.rs` file under `dir`, with its text outside any inline test module, test files left out.
 fn sources(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         let path = entry.path();
@@ -22,9 +42,7 @@ fn sources(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        let cut = ["#[cfg(test)]\nmod ", "#[cfg(all(test"].iter().filter_map(|gate| text.find(gate)).min().unwrap_or(text.len());
-        let live = text[..cut].to_owned();
-        out.push((path, live));
+        out.push((path, live(&text)));
     }
 }
 
@@ -75,4 +93,11 @@ fn only_the_channel_the_windows_funnels_and_a_persons_press_answer_an_approval()
         })
         .collect();
     assert_eq!(funnels, ["answer_approval", "decide_approval"]);
+}
+
+#[test]
+fn a_gate_in_the_middle_of_a_file_hides_nothing_after_it() {
+    let text = "struct Door {\n    #[cfg(all(test, unix))]\n    hook: (),\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        ch.decide(1);\n    }\n}\nfn later() {\n    api().decide(2);\n}\n#[cfg(test)]\n#[path = \"x_tests.rs\"]\nmod x_tests;\n";
+    let live = live(text);
+    assert!(live.contains("api().decide(2);") && !live.contains("ch.decide(1);"), "{live}");
 }

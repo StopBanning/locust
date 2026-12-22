@@ -4044,6 +4044,10 @@ mod todo_setting;
 mod approve_each_reaches_every_start;
 #[path = "an_unanswered_steer_is_never_queued_tests.rs"]
 mod an_unanswered_steer_is_never_queued;
+#[path = "memory_recall_send_tests.rs"]
+mod memory_recall_send;
+#[path = "a_teammates_memory_is_chosen_by_what_was_asked_tests.rs"]
+mod a_teammates_memory_is_chosen_by_what_was_asked;
 
 /// a-reply-is-shown-the-message-it-answers.test.ts, case 2 through the engine: a run the relay starts to answer a
 /// message (Origin.include_messages, from the relay's `answering`) is sent that message, though six older ones wait

@@ -5,7 +5,25 @@ use super::*;
 use serde_json::Value;
 use std::process::Command;
 
-fn run_phone_answer_js(expr: &str) -> Option<Value> {
+/// What node says to `script`. These tests run the pages' own scripts, so without node they have checked nothing: they
+/// fail, and say what is missing.
+fn node(script: &str) -> std::process::Output {
+    node_with(script, &[])
+}
+
+fn node_with(script: &str, environment: &[(&str, &str)]) -> std::process::Output {
+    let out = match Command::new("node").arg("-e").arg(script).envs(environment.iter().copied()).output() {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            panic!("node is not on this computer's PATH, and the phone page's scripts are checked by running them with it")
+        }
+        Err(e) => panic!("node failed: {e}"),
+    };
+    assert!(out.status.success(), "node exited with {:?}: {}", out.status.code(), String::from_utf8_lossy(&out.stderr));
+    out
+}
+
+fn run_phone_answer_js(expr: &str) -> Value {
     let script = format!(
         r#"
 function el(tag, attrs, children) {{
@@ -29,29 +47,16 @@ const out = (() => {{ {expr} }})();
 process.stdout.write(JSON.stringify(out));
 "#
     );
-    let output = match Command::new("node").arg("-e").arg(&script).output() {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => panic!("node failed: {e}"),
-    };
-    assert!(
-        output.status.success(),
-        "node exited with {:?}: {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).expect("valid JSON from node"))
+    serde_json::from_slice(&node(&script).stdout).expect("valid JSON from node")
 }
 
 #[test]
 fn draws_the_bullets_kit_sent_the_phone_as_a_list_with_bold_names() {
     let kit = "- **Plan header**: The weekend name and proposed dates set by the host.\n- **Availability grid**: A day-by-day time grid.\n- **Share prompt**: An \"Invite friends\" button.";
-    let Some(res) = run_phone_answer_js(&format!(
+    let res = run_phone_answer_js(&format!(
         "return shape(answerOf({}));",
         serde_json::to_string(kit).unwrap()
-    )) else {
-        return;
-    };
+    ));
     assert_eq!(
         res,
         "<div.answer><ul><li><strong>Plan header</strong>: The weekend name and proposed dates set by the host.</li><li><strong>Availability grid</strong>: A day-by-day time grid.</li><li><strong>Share prompt</strong>: An \"Invite friends\" button.</li></ul></div>"
@@ -61,12 +66,10 @@ fn draws_the_bullets_kit_sent_the_phone_as_a_list_with_bold_names() {
 #[test]
 fn draws_paragraphs_a_heading_a_numbered_list_code_and_emphasis() {
     let source = "## Steps\nFirst, run `npm test`\nand read it.\n\n1. Open *it*\n2. Close __it__\n\n```js\nnpm run build\n  --watch\n```\nDone.";
-    let Some(res) = run_phone_answer_js(&format!(
+    let res = run_phone_answer_js(&format!(
         "return shape(answerOf({}));",
         serde_json::to_string(source).unwrap()
-    )) else {
-        return;
-    };
+    ));
     assert_eq!(
         res,
         "<div.answer><p.h>Steps</p><p>First, run <code>npm test</code>\nand read it.</p><ol><li>Open <em>it</em></li><li>Close <strong>it</strong></li></ol><pre><code>npm run build\n  --watch</code></pre><p>Done.</p></div>"
@@ -75,11 +78,9 @@ fn draws_paragraphs_a_heading_a_numbered_list_code_and_emphasis() {
 
 #[test]
 fn carries_an_item_on_over_a_line_indented_under_it_and_shows_an_unclosed_fence_as_code() {
-    let Some(res) = run_phone_answer_js(
+    let res = run_phone_answer_js(
         r#"return [shape(answerOf("- one\n  more of one\n- two")), shape(answerOf("Run this:\n```\nls -la"))];"#,
-    ) else {
-        return;
-    };
+    );
     assert_eq!(res[0], "<div.answer><ul><li>one more of one</li><li>two</li></ul></div>");
     assert_eq!(res[1], "<div.answer><p>Run this:</p><pre><code>ls -la</code></pre></div>");
 }
@@ -87,12 +88,10 @@ fn carries_an_item_on_over_a_line_indented_under_it_and_shows_an_unclosed_fence_
 #[test]
 fn keeps_every_word_from_a_run_as_text_never_as_html_and_a_link_as_its_words() {
     let source = "<img src=x onerror=alert(1)> **<b>bold</b>** [click](javascript:alert(1)) 2 * 3 * 4";
-    let Some(res) = run_phone_answer_js(&format!(
+    let res = run_phone_answer_js(&format!(
         "const made = answerOf({}); return {{ tags: tags(made), shape: shape(made) }};",
         serde_json::to_string(source).unwrap()
-    )) else {
-        return;
-    };
+    ));
     assert_eq!(
         res["tags"],
         serde_json::json!(["div", "p", "#text", "strong", "#text", "#text", "#text"])
@@ -106,12 +105,10 @@ fn keeps_every_word_from_a_run_as_text_never_as_html_and_a_link_as_its_words() {
 #[test]
 fn gives_the_list_of_conversations_the_words_without_the_marks() {
     let source = "- **Plan header**: The `weekend` name\n## Next\n```\ncode\n```\n[docs](https://example.com) __done__";
-    let Some(res) = run_phone_answer_js(&format!(
+    let res = run_phone_answer_js(&format!(
         "return plainOf({});",
         serde_json::to_string(source).unwrap()
-    )) else {
-        return;
-    };
+    ));
     assert_eq!(res, "Plan header: The weekend name Next code docs done");
 }
 
@@ -133,7 +130,7 @@ fn is_in_the_page_both_ways_drawing_the_thread_and_the_snippets() {
 
 // THE PAGES A BROWSER RUNS ARE WHOLE (`main/the-pages-a-browser-runs-are-whole.test.ts`, 0.830). Electron's pages are
 // scripts inside template strings, where `\/` came out as `/`; Rust's raw strings keep every character, but the page
-// must still parse as the browser receives it. Run with node, as the tests above are; skipped where node is missing.
+// must still parse as the browser receives it. Run with node, as the tests above are.
 
 fn script_of(html: &str) -> &str {
     let start = html.find("<script>").expect("the page has a script");
@@ -142,16 +139,10 @@ fn script_of(html: &str) -> &str {
     &html[start + "<script>".len()..end]
 }
 
-/// Whether node parses `script` as a function body, as `new Function` does; `None` without node.
-fn parses(script: &str) -> Option<bool> {
+/// Whether node parses `script` as a function body, as `new Function` does.
+fn parses(script: &str) -> bool {
     let probe = format!("try {{ new Function({}); process.stdout.write('true') }} catch (e) {{ process.stdout.write('false') }}", serde_json::to_string(script).unwrap());
-    let out = match Command::new("node").arg("-e").arg(&probe).output() {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => panic!("node failed: {e}"),
-    };
-    assert!(out.status.success(), "node: {}", String::from_utf8_lossy(&out.stderr));
-    Some(out.stdout == b"true")
+    node(&probe).stdout == b"true"
 }
 
 // case: parses as the browser receives it: the phone page both ways, its service worker, and the way in
@@ -165,11 +156,10 @@ fn parses_as_the_browser_receives_it_the_phone_page_both_ways_its_service_worker
         ("the way in", script_of(&crate::desk_page::desk_page(false)).to_owned()),
         ("the way in, with GitHub", script_of(&crate::desk_page::desk_page(true)).to_owned()),
     ] {
-        let Some(ok) = parses(&script) else { return };
-        assert!(ok, "{name} does not parse as the browser receives it");
+        assert!(parses(&script), "{name} does not parse as the browser receives it");
     }
     // And a page that does not parse is caught, so the check is not always yes.
-    assert_eq!(parses("var a = /Edg//; }"), Some(false));
+    assert!(!parses("var a = /Edg//; }"));
 }
 
 // case: names a computer’s browser by its name and system, as Settings lists it
@@ -191,41 +181,47 @@ fn names_a_computers_browser_by_its_name_and_system_as_settings_lists_it() {
         "const named = new Function('navigator', {} + '; return deviceName();'); process.stdout.write(JSON.stringify({uas}.map((userAgent) => named({{ userAgent }}))));",
         serde_json::to_string(named).unwrap()
     );
-    let out = match Command::new("node").arg("-e").arg(&probe).output() {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(e) => panic!("node failed: {e}"),
-    };
-    assert!(out.status.success(), "node: {}", String::from_utf8_lossy(&out.stderr));
-    let names: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+    let names: Vec<String> = serde_json::from_slice(&node(&probe).stdout).unwrap();
     assert_eq!(names, agents.iter().map(|(_, n)| n.to_string()).collect::<Vec<_>>());
 }
 
-#[test]
-fn the_phone_conversation_uses_am_and_pm_despite_a_twenty_four_hour_setting() {
-    // Exercise the clock from the app's actual phone page, with the computer's locale clock
-    // configured to yield a 24-hour result. No process-global environment settings in Rust.
+/// What the page's own clock says at each of `times` (UTC), on a phone set to `language` in New York at 5 AM on 22
+/// November. The language and the time zone are given to node alone, never to this process, and node says which it took.
+fn phone_clock_says(language: &str, times: &[&str]) -> Vec<String> {
     let script = format!(
         r#"
-Date.prototype.toLocaleTimeString = function () {{ return '17:34'; }};
-function FakeDate(at) {{ return at === undefined ? new Date(2026, 10, 22, 1, 0) : new Date(at); }}
+const Real = Date;
+class Now extends Real {{ constructor(...at) {{ super(...(at.length ? at : ['2026-11-22T10:00:00Z'])); }} }}
 const clock = (function (Date) {{
 {}
   return clock;
-}})(FakeDate);
-const cases = [[17, 34], [9, 5], [0, 0], [12, 0]];
-process.stdout.write(JSON.stringify(cases.map(([h, m]) => clock(new Date(2026, 10, 22, h, m)))));
+}})(Now);
+const set = Intl.DateTimeFormat().resolvedOptions();
+process.stdout.write(JSON.stringify([set.locale, set.timeZone, ...{}.map((at) => clock(at))]));
 "#,
         phone_clock_script(),
+        serde_json::to_string(times).unwrap(),
     );
-    let output = match Command::new("node").arg("-e").arg(script).output() {
-        Ok(out) => out,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(e) => panic!("node failed: {e}"),
-    };
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let words: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(words, ["5:34 PM", "9:05 AM", "12:00 AM", "12:00 PM"]);
+    let out = node_with(&script, &[("LC_ALL", &format!("{}.UTF-8", language.replace('-', "_"))), ("TZ", "America/New_York")]);
+    let mut said: Vec<String> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said[..2], [language, "America/New_York"], "node took the language and time zone it was given");
+    // Newer language data puts a narrow no-break space before AM and PM.
+    said.drain(2..).map(|words| words.replace(['\u{202f}', '\u{a0}'], " ")).collect()
+}
+
+/// Electron's clock is `then.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true })`
+/// (phone-page.ts:917). German writes 17:34 when it is not asked for AM and PM, so it shows that the page asks.
+#[test]
+fn the_phone_conversation_uses_am_and_pm_despite_a_twenty_four_hour_setting() {
+    let times = ["2026-11-22T22:34:00Z", "2026-11-22T14:05:00Z", "2026-11-22T05:00:00Z", "2026-11-22T17:00:00Z"];
+    assert_eq!(phone_clock_says("de-DE", &times), ["5:34 PM", "9:05 AM", "12:00 AM", "12:00 PM"]);
+}
+
+#[test]
+fn the_phone_clock_is_in_the_phones_own_language() {
+    let times = ["2026-11-22T22:34:00Z", "2026-11-22T14:05:00Z"];
+    assert_eq!(phone_clock_says("en-GB", &times), ["5:34 pm", "9:05 am"]);
+    assert_eq!(phone_clock_says("ja-JP", &times), ["午後5:34", "午前9:05"]);
 }
 
 fn phone_clock_script() -> String {
@@ -252,4 +248,95 @@ fn the_rendered_phone_page_mounts_scout_cards_and_the_relay_away_receipt() {
     assert!(relay.contains("var seen = transport.away ? transport.away() : null;"));
     assert!(relay.contains("seen.found.forEach(function (one)"));
     assert!(relay.contains("el('div', { class: 'what', text: one.said })"));
+}
+
+// THE SAME PAGES AS ELECTRON'S. The relay serves the TypeScript pages and this app the Rust ones, so each Rust page is
+// the text `phone-page.ts` and `desk-page.ts` in this repository produce, letter for letter. When a page changes there,
+// the same change is made here.
+
+/// What `phone-page.ts` and `desk-page.ts` produce: each page by its name.
+fn electrons_pages() -> serde_json::Map<String, Value> {
+    let main = concat!(env!("CARGO_MANIFEST_DIR"), "/../../desktop/src/main/");
+    // Node runs TypeScript by leaving its types out, from 22.18; `./phone-page.js`, as Electron's build names it, is
+    // the .ts file here.
+    let script = format!(
+        r#"
+if (!process.features.typescript) {{
+  console.error('node ' + process.version + ' does not run TypeScript; the phone pages are compared with 22.18 or later');
+  process.exit(1);
+}}
+const {{ registerHooks }} = require('node:module');
+const {{ pathToFileURL }} = require('node:url');
+registerHooks({{ resolve: (name, from, next) => next(name === './phone-page.js' ? './phone-page.ts' : name, from) }});
+const main = {};
+(async () => {{
+  const {{ phonePage, phoneManifest, PHONE_SERVICE_WORKER }} = await import(pathToFileURL(main + 'phone-page.ts'));
+  const {{ deskPage, deskNotePage }} = await import(pathToFileURL(main + 'desk-page.ts'));
+  process.stdout.write(JSON.stringify({{
+    'the home Wi-Fi page': phonePage({{ via: 'lan' }}),
+    'the relay page': phonePage({{ via: 'relay' }}),
+    'the relay page with the alerts key': phonePage({{ via: 'relay', alertsKey: 'k'.repeat(87) }}),
+    'the relay page with a key that is not one': phonePage({{ via: 'relay', alertsKey: "k'" }}),
+    'the service worker': PHONE_SERVICE_WORKER,
+    'the manifest': phoneManifest(),
+    'the way in': deskPage(),
+    'the way in, with GitHub': deskPage({{ github: true }}),
+    'a note page': deskNotePage({{ title: `A & <b> "q" 'a'`, words: 'w’s <x>', links: [{{ label: 'One & two', href: '/a?b="c"&d' }}, {{ label: 'T', href: '/t' }}] }}),
+    'a note page with no links': deskNotePage({{ title: 't', words: 'w' }}),
+  }}));
+}})().catch((why) => {{ console.error(why); process.exit(1); }});
+"#,
+        serde_json::to_string(main).unwrap(),
+    );
+    serde_json::from_slice(&node(&script).stdout).expect("the pages, from node")
+}
+
+/// The first line at which two texts differ, said with both; None when they are the same.
+fn first_difference(ours: &str, electrons: &str) -> Option<String> {
+    if ours == electrons {
+        return None;
+    }
+    let (mut a, mut b) = (ours.split('\n'), electrons.split('\n'));
+    let mut line = 1;
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) if x == y => line += 1,
+            (x, y) => {
+                let shown = |text: Option<&str>| text.map_or("(the page has ended)".to_owned(), |text| format!("{:?}", text.chars().take(300).collect::<String>()));
+                return Some(format!("line {line}\n  Rust's:     {}\n  Electron's: {}", shown(x), shown(y)));
+            }
+        }
+    }
+}
+
+#[test]
+fn each_page_is_the_same_text_as_electrons() {
+    use crate::desk_page::{DeskNoteLink, desk_note_page, desk_page};
+    let link = |label: &str, href: &str| DeskNoteLink { label: label.into(), href: href.into() };
+    let ours = [
+        ("the home Wi-Fi page", phone_page(PhonePageVia::Lan, None)),
+        ("the relay page", phone_page(PhonePageVia::Relay, None)),
+        ("the relay page with the alerts key", phone_page(PhonePageVia::Relay, Some(&"k".repeat(87)))),
+        ("the relay page with a key that is not one", phone_page(PhonePageVia::Relay, Some("k'"))),
+        ("the service worker", PHONE_SERVICE_WORKER.to_owned()),
+        ("the manifest", phone_manifest()),
+        ("the way in", desk_page(false)),
+        ("the way in, with GitHub", desk_page(true)),
+        ("a note page", desk_note_page("A & <b> \"q\" 'a'", "w’s <x>", &[link("One & two", "/a?b=\"c\"&d"), link("T", "/t")])),
+        ("a note page with no links", desk_note_page("t", "w", &[])),
+    ];
+    let electrons = electrons_pages();
+    assert_eq!(electrons.len(), ours.len());
+    let differ: Vec<String> = ours
+        .iter()
+        .filter_map(|(name, page)| first_difference(page, electrons[*name].as_str().expect(name)).map(|at| format!("{name}, {at}")))
+        .collect();
+    assert!(differ.is_empty(), "not the same text as apps/desktop/src/main/phone-page.ts and desk-page.ts:\n{}", differ.join("\n"));
+}
+
+#[test]
+fn a_difference_between_two_pages_is_said_by_its_line() {
+    assert_eq!(first_difference("a\nb", "a\nb"), None);
+    assert_eq!(first_difference("a\nb\nc", "a\nB\nc").unwrap(), "line 2\n  Rust's:     \"b\"\n  Electron's: \"B\"");
+    assert_eq!(first_difference("a", "a\n").unwrap(), "line 2\n  Rust's:     (the page has ended)\n  Electron's: \"\"");
 }

@@ -303,7 +303,10 @@ fn handle(mut stream: TcpStream, token: &Mutex<Option<String>>, call: &(dyn Fn(&
 
 struct Listening {
     stop: Arc<AtomicBool>,
-    /// The listener's port, which `stop` connects to once to wake its waiting `accept`.
+    /// Linux can shut down the listening socket even while its accept worker is parked.
+    #[cfg(target_os = "linux")]
+    socket: TcpListener,
+    /// The listener's port, used to wake its waiting `accept` when socket shutdown is unavailable.
     port: u16,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -323,6 +326,9 @@ pub struct Door {
     protect_file: Option<Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>>,
     /// Once disposed, the door never reopens.
     disposed: AtomicBool,
+    // Pause one listener at startup to exercise a shutdown while its worker is descheduled.
+    #[cfg(all(test, target_os = "linux"))]
+    before_accept: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The editors' sessions on this door, closed with it.
     editors: Option<Arc<crate::cli_sessions::CliSessions>>,
 }
@@ -457,6 +463,8 @@ impl Door {
             settings,
             token: Arc::new(Mutex::new(None)),
             listening: Mutex::new(None),
+            #[cfg(all(test, target_os = "linux"))]
+            before_accept: None,
             call,
             refusal: Arc::new(|| crate::org_policy::feature_refusal(Some(&crate::org_policy::current()), "otherApps")),
             protect_file: None,
@@ -509,7 +517,22 @@ impl Door {
         *self.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(mut listening) = self.listening.lock().unwrap_or_else(|e| e.into_inner()).take() {
             listening.stop.store(true, Ordering::SeqCst);
-            crate::quiet_listener::wake_tcp(listening.port);
+            // Electron waits for listener.close (locust-mcp-host.ts:129–137).
+            // Shut down the *socket*, not just the worker: join_woken may leave the
+            // worker behind on a busy machine. Otherwise a client's handshake can
+            // succeed after the switch is off, only to be reset when the fd closes.
+            #[cfg(target_os = "linux")]
+            let closed = {
+                use std::os::fd::AsRawFd;
+                // SAFETY: Listening owns this duplicate for the duration of shutdown.
+                // On Linux SHUT_RDWR disables handshakes on the listener and wakes accept.
+                (unsafe { libc::shutdown(listening.socket.as_raw_fd(), libc::SHUT_RDWR) }) == 0
+            };
+            #[cfg(not(target_os = "linux"))]
+            let closed = false;
+            if !closed {
+                crate::quiet_listener::wake_tcp(listening.port);
+            }
             if let Some(thread) = listening.thread.take() {
                 crate::quiet_listener::join_woken(thread);
             }
@@ -548,6 +571,8 @@ impl Door {
         std::fs::create_dir_all(&self.dir).map_err(|_| failed())?;
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| failed())?;
         let port = listener.local_addr().map_err(|_| failed())?.port();
+        #[cfg(target_os = "linux")]
+        let socket = listener.try_clone().map_err(|_| failed())?;
         let next = random_hex(32).map_err(|_| failed())?;
         let connection = json!({"url": format!("http://127.0.0.1:{port}/tools/call"), "token": next});
         if write_private_with(&self.connection_path(), &connection.to_string(), self.protect_file.as_deref()).is_err() {
@@ -557,9 +582,15 @@ impl Door {
         *self.token.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
         let stop = Arc::new(AtomicBool::new(false));
         let (stopping, token, call) = (stop.clone(), self.token.clone(), self.call.clone());
+        #[cfg(all(test, target_os = "linux"))]
+        let before_accept = self.before_accept.clone();
         let thread = std::thread::Builder::new()
             .name("locust-door".into())
             .spawn(move || {
+                #[cfg(all(test, target_os = "linux"))]
+                if let Some(before_accept) = before_accept {
+                    before_accept();
+                }
                 // Waits in `accept` until a connection comes; `stop` wakes it with one of its own (speed-3 row 5: a
                 // 25 ms poll woke the Mac about 40 times a second with nobody connecting).
                 crate::quiet_listener::accept_until_stopped(
@@ -576,7 +607,13 @@ impl Door {
                 );
             })
             .map_err(|_| failed())?;
-        *self.listening.lock().unwrap_or_else(|e| e.into_inner()) = Some(Listening { stop, port, thread: Some(thread) });
+        *self.listening.lock().unwrap_or_else(|e| e.into_inner()) = Some(Listening {
+            stop,
+            #[cfg(target_os = "linux")]
+            socket,
+            port,
+            thread: Some(thread),
+        });
         Ok(())
     }
 

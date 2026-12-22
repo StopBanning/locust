@@ -1,18 +1,19 @@
 //! A Mac Locust updates itself (Electron `main/mac-self-update.ts`).
 //!
 //! `MacUpdater` does every outside thing through `MacUpdaterOptions` seams: the releases list, the download, the commands
-//! that open the disk image and copy its app, the swap script's launch and the quit. Unit tests provide stand-ins;
+//! that open the disk image, ask its app what it is and copy it, the swap script's launch and the quit. It takes only
+//! the Rust app's own images (`RUST_APP`), never Electron's, which are signed with the same key. Unit tests provide stand-ins;
 //! `this_mac` fills them with the real ones (`download_release`, `run_command`, `start_swap`), and it is itself reached
 //! only once the self-update switch is on with a feed set (`updates::this_copys_update_service`). The end-to-end test
 //! is `mac_self_update_live_tests.rs`: a file server on this machine, a temp app, nothing from the network or in
 //! `/Applications`.
 
 use crate::updates::{
-    CheckForUpdatesResult, EventListener, EventPayload, NO_FEED_MESSAGE, UpdateCheck, UpdateInfo, UpdaterLike,
+    CheckForUpdatesResult, EventListener, EventPayload, NO_FEED_MESSAGE, RUST_APP, UpdateCheck, UpdateInfo, UpdaterLike,
     newer_mac_release,
 };
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -161,6 +162,13 @@ pub fn remove_installed_images(folder: &Path, current_version: &str) {
 /// Why a release not signed with Locust's own key is refused (Electron mac-self-update.ts:204, a `NotLocustsOwn`).
 const NOT_SIGNED: &str = "The release is not signed with Locust's own key, so it was not downloaded or installed.";
 
+/// Why a release that does not say it is the Rust app is refused before it is downloaded, and why an image whose app does
+/// not say so is refused before anything of it is copied. Electron has no such check: its images are the ones refused.
+const ENTRY_NOT_RUST: &str = "The release does not say it is the Rust Locust, so it was not downloaded or installed.";
+const IMAGE_NOT_RUST: &str = "The disk image does not hold the Rust Locust, so it was not installed.";
+/// The Info.plist key scripts/bundle-mac.sh gives the Rust app's release, holding `RUST_APP`.
+const APP_KEY: &str = "LocustApp";
+
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn unique_temp_path(prefix: &str, suffix: &str) -> PathBuf {
@@ -181,6 +189,9 @@ struct MacUpdaterInner {
     listeners: HashMap<String, Vec<EventListener>>,
     found: Option<crate::updates::MacRelease>,
     ready: Option<String>,
+    /// The version and SHA-256 of each image opened in this launch and refused as not the Rust app: an hourly look
+    /// says so again without downloading it again, and a look the person asks for starts afresh.
+    refused: HashSet<(String, String)>,
 }
 
 #[derive(Clone)]
@@ -209,6 +220,7 @@ pub fn create_mac_updater(options: MacUpdaterOptions) -> MacUpdater {
             listeners: HashMap::new(),
             found: None,
             ready: None,
+            refused: HashSet::new(),
         })),
     }
 }
@@ -240,8 +252,18 @@ impl MacUpdater {
 
     fn download_release(&self, release: &crate::updates::MacRelease) -> Result<(), String> {
         if let Err(err) = self.prepare(release) {
+            if err == IMAGE_NOT_RUST
+                && let Some(sha256) = &release.sha256
+            {
+                let refused = (release.version.clone(), sha256.clone());
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).refused.insert(refused);
+            }
             // Refused for its signature: the window says so in its own words (Electron `NotLocustsOwn`, 1e1b39a78).
-            let payload = if err == NOT_SIGNED { EventPayload::not_locusts_own(err.clone()) } else { EventPayload::error(err.clone()) };
+            let payload = match err.as_str() {
+                NOT_SIGNED => EventPayload::not_locusts_own(err.clone()),
+                ENTRY_NOT_RUST | IMAGE_NOT_RUST => EventPayload::not_the_rust_app(err.clone()),
+                _ => EventPayload::error(err.clone()),
+            };
             self.emit("error", Some(payload));
             return Err(err);
         }
@@ -274,6 +296,15 @@ impl MacUpdater {
             };
             if !signed {
                 return Err(NOT_SIGNED.into());
+            }
+            // Signed, but maybe Electron's: both apps' images carry the same name and key. The entry's word is not under
+            // the signature, so it only saves a download; the image's own word, below, is what is relied on.
+            if release.app.as_deref() != Some(RUST_APP) {
+                return Err(ENTRY_NOT_RUST.into());
+            }
+            let image = (release.version.clone(), expected_sha256.clone());
+            if self.inner.lock().unwrap_or_else(|e| e.into_inner()).refused.contains(&image) {
+                return Err(IMAGE_NOT_RUST.into());
             }
             std::fs::create_dir_all(&self.options.cache_folder).map_err(|e| e.to_string())?;
             let img = self.options.cache_folder.join(format!(
@@ -331,6 +362,13 @@ impl MacUpdater {
             let source = mount.join("Locust.app");
             if !source.exists() {
                 return Err("The disk image holds no Locust.app.".into());
+            }
+            // The image is the one Locust's key signed (its SHA-256 is in what was signed), so its Info.plist is as the
+            // release step wrote it. Asked before the copy: an app that is not the Rust one never lands beside this one.
+            let plist = source.join("Contents/Info.plist").to_string_lossy().into_owned();
+            let says = self.run_cmd("plutil", &["-extract", APP_KEY, "raw", "-o", "-", &plist]);
+            if says.code != Some(0) || says.output.trim() != RUST_APP {
+                return Err(IMAGE_NOT_RUST.into());
             }
             let _ = std::fs::remove_dir_all(&self.staged);
             let source_str = source.to_string_lossy().into_owned();
@@ -427,6 +465,10 @@ impl UpdaterLike for MacUpdater {
         Ok(result)
     }
 
+    fn forget_refused_images(&mut self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).refused.clear();
+    }
+
     fn check_for_updates_deferred(&mut self) -> Result<UpdateCheck, String> {
         let release = if let Some(test_image) = &self.options.test_image {
             Some(crate::updates::MacRelease {
@@ -436,6 +478,7 @@ impl UpdaterLike for MacUpdater {
                 sha256: None,
                 name: None,
                 signature: None,
+                app: None,
             })
         } else {
             let fetch = self
@@ -641,7 +684,8 @@ fn start_swap(script: &Path, args: &[String]) {
 /// Only `updates::app_updater` asks for it (via `updates::this_copys_update_service`), and only once the self-update
 /// switch is on with a feed set. Every seam is the real one: the releases list from `feed`, the disk image from the
 /// release's own address, `hdiutil`/`ditto`/`xattr` for the image, the swap script started apart from the app, and the
-/// quit, which ends this process once the swap is handed over (the service has already flushed what it keeps).
+/// quit, which ends this process once the swap is handed over: the window runs the install as the last step of its own
+/// quit (src/ui/quit_to_install.rs), with every turn's ending written.
 pub fn this_mac(feed: &str, current_version: &str) -> Option<MacUpdater> {
     let exec = std::env::current_exe().ok()?;
     let bundle = mac_self_update_target(&exec.to_string_lossy(), |folder| {
@@ -701,6 +745,7 @@ mod tests {
                 "browser_download_url": format!("{BASE}/{NAME}"),
                 "size": IMAGE.len(),
                 "digest": format!("sha256:{sha256}"),
+                "locust_app": RUST_APP,
             }]
         }]);
         if let Some(signature) = signature {
@@ -782,7 +827,7 @@ mod tests {
                 }
                 CommandOutput {
                     code: Some(0),
-                    output: String::new(),
+                    output: if command == "plutil" { format!("{RUST_APP}\n") } else { String::new() },
                 }
             })),
             start_swap: Some(Arc::new(move |script, args| {

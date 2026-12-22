@@ -37,6 +37,10 @@ url = "2"
 calamine = "0.38"
 # Zip parts for .docx/.pptx text extraction (Electron office-text.ts approach).
 zip = { version = "2", default-features = false, features = ["deflate", "deflate-flate2"] }
+# Memory recall by meaning (memory_recall.rs): runs the int8 all-MiniLM-L6-v2 graph Electron ships through onnxruntime,
+# in this process and with no shared library beside the app. MIT or Apache-2.0.
+tract-onnx = { version = "0.23.12", default-features = false }
+unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 # Terminate app-server's process group when the turn ends, including its child programs.

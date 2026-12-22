@@ -2,6 +2,15 @@
 
 Locust includes work from the projects below, under their licences.
 
+## Rust libraries
+
+The Rust app for the Mac (`apps/native`) is built from several hundred Rust
+libraries. Each one's name, version and licence is in
+`THIRD_PARTY_NOTICES_RUST.md`, beside this file here and in the app; the app's
+copy holds every licence text too. That file is written by
+`apps/native/scripts/rust-notices.py`. The notices of Rust's own standard
+library are beside it in the app, in `COPYRIGHT-library.html`.
+
 ## Terminal
 
 - xterm.js (`@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0, `@xterm/addon-web-links` 0.12.0), MIT.
@@ -65,6 +74,32 @@ the installer. Their MIT notices are kept alongside the downloaded files in
   Chevrotain (Apache-2.0), built into `@mermaid-js/parser` (MIT); KaTeX (MIT),
   which Locust already carries; and DOMPurify (Apache-2.0, of its Apache-2.0
   or MPL-2.0 choice).
+
+## all-MiniLM-L6-v2
+
+- Project: https://huggingface.co/Xenova/all-MiniLM-L6-v2
+- Licence: Apache License, Version 2.0.
+  https://www.apache.org/licenses/LICENSE-2.0
+- Revision: `751bff37182d3f1213fa05d7196b954e230abad9`, the int8 ONNX weights
+  (`onnx/model_quantized.onnx`), unmodified, and its word pieces, written one
+  per line from the same revision's `tokenizer.json`.
+- What Locust uses: the model, carried in the app's `recall` folder. It ranks
+  a teammate's memories by how close each is in meaning to what was asked
+  (`apps/desktop/src/main/memory-recall.ts`, and the Rust app's
+  `apps/native/core/src/memory_recall.rs`), on this machine; nothing is
+  fetched.
+
+## ONNX Runtime Web
+
+- Project: https://github.com/microsoft/onnxruntime
+- Licence: MIT, Copyright (c) Microsoft Corporation.
+  https://github.com/microsoft/onnxruntime/blob/main/README.md#license
+- Version: `onnxruntime-web` 1.30.0, unmodified.
+- What Locust uses: the library, bundled into the Electron app, and its
+  WebAssembly build and that build's loader (`ort-wasm-simd-threaded.wasm`,
+  `ort-wasm-simd-threaded.mjs`), carried in the app's `recall` folder. They
+  run the all-MiniLM-L6-v2 model above
+  (`apps/desktop/src/main/memory-recall.ts`). The Rust app has none of it.
 
 ## OpenPets
 

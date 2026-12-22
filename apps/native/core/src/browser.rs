@@ -51,6 +51,38 @@ pub struct Tab {
     pub console: VecDeque<Value>,
     pub network: VecDeque<Value>,
     pub commands: VecDeque<Command>,
+    /// Why the page this tab was asked for cannot be shown. `Host::error` also holds smaller troubles of a page that runs.
+    pub failed: Option<String>,
+    /// Whether the part of the page under the pointer can still scroll up, and down (browser_wheel.js; `page_wheel`).
+    pub room: [bool; 2],
+    /// Part of the page is seen in a still picture (`page_still`), so the window is told when it scrolls.
+    pub watched: bool,
+    /// It has scrolled since that was last looked at.
+    pub scrolled: bool,
+    /// The files a page in its turn's card has asked for, each as it was when it last did.
+    pub read: std::collections::HashMap<String, Option<crate::page_preview::Stamp>>,
+    /// WebKit's process for the page ended while it was hidden: there is nothing left to come back to.
+    pub lost: bool,
+    /// It ended in sight, and the page was loaded once more for it.
+    pub reloaded: bool,
+}
+/// A page that asks for more files than this is not followed: it counts as changed.
+const MOST_READ: usize = 256;
+/// Where one of several pages shown at once sits in the window, and what part of the window it may be seen through.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    pub rect: [f32; 4],
+    pub through: [f32; 4],
+}
+impl Place {
+    /// The part of the window the page shows in, and the whole page measured from that part's top left. None when
+    /// nothing of it shows.
+    pub fn cut(&self) -> Option<([f32; 4], [f32; 4])> {
+        let ([x, y, w, h], [tx, ty, tw, th]) = (self.rect, self.through);
+        let (left, top) = (x.max(tx), y.max(ty));
+        let (wide, tall) = ((x + w).min(tx + tw) - left, (y + h).min(ty + th) - top);
+        (wide >= 1. && tall >= 1.).then_some(([left, top, wide, tall], [x - left, y - top, w, h]))
+    }
 }
 /// One teammate tool while the browser host is answering it (browser-host.ts:789–805).
 pub struct Activity {
@@ -68,6 +100,9 @@ pub struct Host {
     pub next: u64,
     pub open: bool,
     pub rect: [f32; 4],
+    /// Each tab's own place, where several show at once (the pages in a conversation's turns). None: the active tab, in
+    /// `rect`.
+    pub places: Option<std::collections::HashMap<u64, Place>>,
     pub error: Option<String>,
     pub workspace: Option<PathBuf>,
     pub data_root: Option<PathBuf>,
@@ -91,6 +126,7 @@ impl Default for Host {
             next: 0,
             open: false,
             rect: [0.; 4],
+            places: None,
             error: None,
             workspace: None,
             data_root: None,
@@ -114,6 +150,54 @@ impl Host {
         self.activities.insert(ticket, activity);
         if let Some(wake) = &self.wake_first_tab { wake(); }
         ticket
+    }
+
+    /// Something a person should read about a page, said at once though the window is resting.
+    pub fn say(&mut self, why: String) {
+        self.error = Some(why);
+        if let Some(wake) = &self.wake_first_tab { wake(); }
+    }
+
+    /// The page in tab `id` cannot be shown. A tab already closed has nothing to say about the one after it.
+    pub fn cannot_show(&mut self, id: u64, why: &str) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return };
+        tab.failed = Some(why.to_owned());
+        self.say(why.to_owned());
+    }
+
+    /// The page in tab `id` scrolled. Said once until it is looked at, so a page cannot keep the window awake with it.
+    pub fn page_scrolled(&mut self, id: u64) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.watched && !t.scrolled) else { return };
+        tab.scrolled = true;
+        if let Some(wake) = &self.wake_first_tab { wake(); }
+    }
+
+    /// The page in tab `id` is about to read `address`. Asked before the file is, so that no change slips in between.
+    pub fn page_reads(&mut self, id: u64, address: &str) {
+        if self.places.is_none() { return; }
+        let file = address.split(['?', '#']).next().unwrap_or(address);
+        let stamp = self.preview.stamp(file);
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) && tab.read.len() <= MOST_READ {
+            tab.read.insert(file.to_owned(), stamp);
+        }
+    }
+
+    /// WebKit's process for the page in tab `id` ended. Says whether to load the page again where it stands: once, as
+    /// WebKit does by itself. A hidden page is not worth that; it starts again when it is back in sight.
+    pub fn page_ended(&mut self, id: u64) -> bool {
+        let hidden = self.places.as_ref().is_some_and(|places| !places.contains_key(&id));
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return false };
+        if !hidden { return !std::mem::replace(&mut tab.reloaded, true); }
+        tab.lost = true;
+        if let Some(wake) = &self.wake_first_tab { wake(); }
+        false
+    }
+
+    /// Whether any file the page in tab `id` was made from is no longer as it was read.
+    pub fn page_changed(&self, id: u64) -> bool {
+        self.tabs.iter().find(|t| t.id == id).is_some_and(|tab| {
+            tab.read.len() > MOST_READ || tab.read.iter().any(|(file, stamp)| self.preview.stamp(file) != *stamp)
+        })
     }
 
     pub fn end_activity(&mut self, ticket: u64) {
@@ -157,6 +241,13 @@ impl Host {
             console: VecDeque::new(),
             network: VecDeque::new(),
             commands: VecDeque::new(),
+            failed: None,
+            room: [false; 2],
+            watched: false,
+            scrolled: false,
+            read: Default::default(),
+            lost: false,
+            reloaded: false,
         });
         self.active = Some(self.next);
         self.open = true;
@@ -179,6 +270,9 @@ impl Host {
     pub fn close(&mut self, id: u64) {
         let index = self.tabs.iter().position(|t| t.id == id);
         self.tabs.retain(|t| t.id != id);
+        if let Some(places) = &mut self.places {
+            places.remove(&id);
+        }
         if self.active == Some(id) {
             self.active = index
                 .and_then(|i| self.tabs.get(i.min(self.tabs.len().saturating_sub(1))))

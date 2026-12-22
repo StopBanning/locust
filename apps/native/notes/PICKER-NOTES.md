@@ -384,7 +384,7 @@ Branch `exec/native-memory-1`, tests in `core/src/memory_round_tests.rs` (new), 
 - **Left after round 1:**
   - The Memory screen's notice has nothing to set it: Electron's memory-changed update has no Rust channel, which
     keeps `a-tidy-answered-leaves-no-banner` and `a-tidy-pass-only-suggests` partial.
-  - Recall needs an embedding runtime decided (`memory-recall`, partial).
+  - Recall by meaning is in since 21 Dec (`core/src/memory_recall.rs`): Electron's own model, run by tract-onnx.
   - Row `main/a-memory-nobody-is-given-says-so` (145) still names none of its cases, though `note_briefed` now does
     its work.
 - `window_drive_tests::group_standing_instructions_brief_turns_after_folder_and_render_join_note_in_window` checks

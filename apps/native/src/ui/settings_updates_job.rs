@@ -1,7 +1,9 @@
 //! Settings' UpdateControl: the host owns the result; the frame never waits for the feed.
 use super::{SettingsPageId, State, shown_page};
-use locust_core::updates::{AppUpdatePhase, AppUpdateState, UpdateService, UpdaterLike};
+use locust_core::store::Store;
+use locust_core::updates::{AppUpdatePhase, AppUpdateState, UPDATE_LANE_FILE, UpdateLane, UpdateService, UpdaterLike, write_update_lane};
 use rune::Tx;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -47,6 +49,23 @@ pub(super) fn check(s: &mut State, tx: &mut Tx) {
     tx.wake_after(Duration::from_millis(16));
 }
 
+/// Where this copy keeps its chosen lane; None with no data folder, when a choice lasts until the window closes.
+pub(super) fn lane_file(data: Option<&Store>) -> Option<PathBuf> {
+    data.map(|store| store.root().join(UPDATE_LANE_FILE))
+}
+
+/// Beta builds, on or off, as main/index.ts:9719-9727 does it: kept for the next launch (a write that fails is let go),
+/// taken by the updater, and the new lane looked at once, so the switch says what it did.
+fn take_lane(service: Service, file: Option<PathBuf>, every_build: bool) -> Receiver<()> {
+    work(service, move |svc| {
+        if let Some(file) = file {
+            let _ = write_update_lane(&file, UpdateLane { every_build });
+        }
+        svc.set_every_build(every_build);
+        let _ = svc.check();
+    })
+}
+
 /// Beta builds remains selectable (Screens.tsx:3663–3675); don't block the frame on the updater's
 /// lock while a check owns it. Replacing a previously queued lane keeps the latest desired value.
 pub(super) fn choose_lane(s: &mut State, tx: &mut Tx) {
@@ -63,7 +82,7 @@ pub(super) fn choose_lane(s: &mut State, tx: &mut Tx) {
     if p.update_jobs.checking() || p.update_jobs.lane.is_some() {
         p.update_jobs.next_lane = Some(next);
     } else {
-        p.update_jobs.lane = Some(work(service, move |svc| { svc.set_every_build(next); }));
+        p.update_jobs.lane = Some(take_lane(service, lane_file(s.data.as_ref()), next));
     }
     tx.wake_after(Duration::from_millis(16));
 }
@@ -125,7 +144,7 @@ pub(super) fn tick(s: &mut State, tx: &mut Tx) -> bool {
         if jobs.check.is_none() && jobs.lane.is_none()
             && let Some(next) = jobs.next_lane.take()
         {
-            jobs.lane = Some(work(svc.clone(), move |svc| { svc.set_every_build(next); }));
+            jobs.lane = Some(take_lane(svc.clone(), lane_file(s.data.as_ref()), next));
         }
     }
     if jobs.check.is_some() || jobs.lane.is_some() {

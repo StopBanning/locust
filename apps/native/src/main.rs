@@ -54,6 +54,8 @@ mod free_offer;
 mod busy_continue;
 #[path = "ui/update_banner.rs"]
 mod update_banner;
+#[path = "ui/quit_to_install.rs"]
+mod quit_to_install;
 #[path = "ui/failure_offers.rs"]
 mod failure_offers;
 #[cfg(target_os = "macos")]
@@ -340,6 +342,8 @@ mod folder_line_pick;
 mod reply_page_ui;
 #[path = "ui/file_view_page.rs"]
 mod file_view_page;
+#[path = "ui/page_card_ui.rs"]
+mod page_card_ui;
 #[path = "ui/page_points_ui.rs"]
 mod page_points_ui;
 #[path = "ui/remote_control_card.rs"]
@@ -3088,6 +3092,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= browser_panel::poll(s, tx);
     changed |= page_points_ui::poll(s);
     changed |= file_view_page::poll(s, tx);
+    changed |= page_card_ui::poll(s, tx);
     changed |= step_pictures::poll_changed(s, now);
     changed |= pdf_pages_ui::poll_changed(s, now);
     changed |= changes_panel::poll(s);
@@ -3106,6 +3111,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= tune_teammate::poll(s);
     changed |= setup_card::poll(s);
     changed |= room_screen::poll(s, tx);
+    settings_panel::launch_update_service(s, tx);
     changed |= update_banner::poll(s);
     changed |= chat_apps_section::poll_copy(s, tx);
     changed |= chat_apps_section::poll(s, tx);
@@ -4011,6 +4017,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             command_palette::palette_scrim_for(&p, s.reduced_motion.get()).child(command_palette(s, &p).modal(true, |s: &mut State| s.palette_open = false)),
         );
     }
+    // A folded card, another conversation, a menu: a page's web view goes the moment its card does.
+    page_card_ui::built(s, |key| cx.layout(key));
     app
         // Locust taps you on the shoulder only while its window is elsewhere (attention.ts shouldNotify).
         .on_window_focus(|s: &mut State, focused: bool, _tx: &mut Tx| {
@@ -5021,8 +5029,10 @@ fn main() {
         door.dispose();
     }
     // The window is gone: let cancelled records land (bounded; an unresponsive server is killed by its watchdog).
-    locust_core::engine_api::api().wait_for_shutdown();
-    if let Some(why) = locust_core::native::shutdown_failed() {
+    // Then whatever the quit was asked for: an update's install (index.ts:11590-11598). A quit that could not write its
+    // checkpoint exits 1 and installs nothing (index.ts:11610-11613).
+    let waited = || locust_core::engine_api::api().wait_for_shutdown();
+    if let Err(why) = quit_to_install::LAST_STEP.end(waited, locust_core::native::shutdown_failed) {
         eprintln!("{why}");
         std::process::exit(1);
     }
