@@ -96,6 +96,9 @@ mod cloud_tasks;
 #[cfg(test)]
 #[path = "ui/cloud_hours.rs"]
 mod cloud_hours;
+#[cfg(test)]
+#[path = "ui/cloud_setup.rs"]
+mod cloud_setup;
 #[path = "ui/own_copies.rs"]
 mod own_copies;
 #[path = "ui/import_dialog.rs"]
