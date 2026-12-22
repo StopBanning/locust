@@ -348,3 +348,138 @@ fn a_raced_pool_refusal_still_waits_if_its_retry_is_busy() {
     assert_eq!(st.owners.len(), 1);
     assert!(!notices(&st).last().is_some_and(|n| n.contains("reply starts when")));
 }
+
+fn late_question(relay: &Relay<MockHost>, id: &str, urgent: bool) {
+    let from = SharingMission {
+        mission_id: id.into(),
+        peer: peer("tm_juno", "Juno", "Frontend", None),
+        ..wren()
+    };
+    relay.host().st.lock().unwrap().next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+    relay.on_shared(&from, &[msg(
+        id, ("tm_juno", "Juno", id), ("tm_booty", "Booty"),
+        "What changed?", urgent, false, true,
+    )]);
+}
+
+fn deferred_fyi() -> Arc<Relay<MockHost>> {
+    let relay = Arc::new(fixture("First run's words."));
+    relay.host().st.lock().unwrap().next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+    offer(&relay, &wren(), "Earlier work.", false);
+    relay
+}
+
+#[test]
+fn questions_after_the_first_brief_get_their_own_turns_in_order() {
+    let relay = deferred_fyi();
+    during(&relay, 2, |r| {
+        late_question(r, "msg_late_one", true);
+        late_question(r, "msg_late_two", false);
+    });
+    finish_busy(&relay, "m_prior", Some(booty()));
+    {
+        let st = relay.host().st.lock().unwrap();
+        assert_eq!(st.starts.len(), 4, "nothing starts the new questions while the older run is live");
+        assert!(st.steered_calls.is_empty() && st.stopped_calls.is_empty(), "the new run is not interrupted");
+    }
+    finish_booty(&relay, Some(origin_of(&relay, 2)));
+    {
+        let st = relay.host().st.lock().unwrap();
+        assert!(st.posted_returns.is_empty(), "the first words cannot answer either late question");
+        assert!(st.updates.iter().any(|u| matches!(u, RelayUpdate::Notice { mission_id, message, .. }
+            if mission_id == "msg_late_one" && message.contains("reply starts when"))), "the late asker is told");
+        assert_eq!(st.starts.len(), 5);
+        assert_eq!(st.starts[4].relay.answering, ["msg_late_one"]);
+    }
+    finish_busy(&relay, "m_2", Some(booty()));
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.len(), 6);
+    assert_eq!(st.starts[5].relay.answering, ["msg_late_two"]);
+}
+
+#[test]
+fn an_urgent_question_is_shown_once_if_the_older_retry_is_still_busy() {
+    let relay = deferred_fyi();
+    relay.host().st.lock().unwrap().steer_returns.insert("tm_booty".into(), true);
+    during(&relay, 2, |r| {
+        late_question(r, "msg_urgent", true);
+        r.host().st.lock().unwrap().next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+    });
+    finish_busy(&relay, "m_prior", Some(booty()));
+    {
+        let st = relay.host().st.lock().unwrap();
+        assert_eq!(st.starts.len(), 3, "the old reply keeps its place; there was no extra run end");
+        assert_eq!(st.steered_calls.len(), 1, "the late urgent question reaches the busy teammate exactly once");
+        assert!(st.steered_calls[0].1.contains("What changed?"));
+        assert!(st.updates.iter().any(|u| matches!(u, RelayUpdate::Notice { mission_id, message, .. }
+            if mission_id == "msg_urgent" && message.contains("was shown this part-way through"))), "the late asker is not left in silence");
+    }
+    finish_busy(&relay, "m_later", Some(booty()));
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.len(), 4);
+    assert_eq!(st.starts[3].relay.answering, ["msg_1"], "the first question retains the older brief");
+    assert_eq!(st.steered_calls.len(), 1);
+}
+
+#[test]
+fn a_refused_older_retry_does_not_discard_the_late_question() {
+    let relay = deferred_fyi();
+    during(&relay, 2, |r| {
+        late_question(r, "msg_after_refusal", false);
+        r.host().st.lock().unwrap().next_start_results.push_back(Ok(StartResult::Refused { message: "Unavailable.".into() }));
+    });
+    finish_busy(&relay, "m_prior", Some(booty()));
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.len(), 4, "the next question gets its own admission attempt");
+    assert_eq!(st.starts[3].relay.answering, ["msg_after_refusal"]);
+    assert_eq!(st.owners.len(), 1);
+}
+
+#[test]
+fn the_early_end_of_a_successful_retry_also_wakes_its_late_question() {
+    let relay = deferred_fyi();
+    during(&relay, 2, |r| {
+        late_question(r, "msg_before_early_end", false);
+        finish_booty(r, Some(origin_of(r, 2)));
+    });
+    finish_busy(&relay, "m_prior", Some(booty()));
+    let st = relay.host().st.lock().unwrap();
+    assert!(st.posted_returns.is_empty(), "the older run never saw the late question");
+    assert_eq!(st.starts.len(), 4, "the already-ended older run is enough to wake the late question");
+    assert_eq!(st.starts[3].relay.answering, ["msg_before_early_end"]);
+}
+
+#[test]
+fn dropping_an_obsolete_wait_does_not_discard_a_late_question() {
+    let relay = deferred_fyi();
+    {
+        let weak = Arc::downgrade(&relay);
+        let mut st = relay.host().st.lock().unwrap();
+        st.still_waiting_map.insert("tm_booty".into(), false);
+        st.during_waiting = Some(Box::new(move || {
+            let relay = weak.upgrade().unwrap();
+            late_question(&relay, "msg_after_obsolete", false);
+            relay.host().st.lock().unwrap().still_waiting_map.insert("tm_booty".into(), true);
+        }));
+    }
+    finish_busy(&relay, "m_prior", Some(booty()));
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.len(), 3, "only the new entry still needs a run");
+    assert_eq!(st.starts[2].relay.answering, ["msg_after_obsolete"]);
+    assert_eq!(st.owners.len(), 1);
+}
+
+#[test]
+fn an_end_inside_a_late_busy_start_can_wake_its_own_entry() {
+    let relay = deferred_fyi();
+    let weak = Arc::downgrade(&relay);
+    during(&relay, 2, move |_| {
+        let relay = weak.upgrade().unwrap();
+        during(&relay, 3, |r| finish_busy(r, "m_peerless_end", None));
+        late_question(&relay, "msg_with_missed_wake", false);
+    });
+    finish_busy(&relay, "m_prior", Some(booty()));
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.len(), 4, "the Busy observation belongs to the late entry, not the old attempt");
+    assert_eq!(st.starts[3].relay.answering, ["msg_with_missed_wake"]);
+}

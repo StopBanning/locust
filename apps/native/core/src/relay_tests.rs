@@ -74,6 +74,7 @@ struct MockState {
     /// Run once while the given numbered start (1 = the first) is under way, with nothing held: something that
     /// happens on another thread between the relay asking to start a run and hearing back.
     during_start: Option<(usize, Box<dyn FnOnce() + Send>)>,
+    during_waiting: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Default for MockState {
@@ -105,6 +106,7 @@ impl Default for MockState {
             notes: Vec::new(),
             seq: 0,
             during_start: None,
+            during_waiting: None,
         }
     }
 }
@@ -261,12 +263,14 @@ impl RelayHost for MockHost {
     }
 
     fn still_waiting(&self, teammate_id: &str) -> Option<bool> {
-        self.st
-            .lock()
-            .unwrap()
-            .still_waiting_map
-            .get(teammate_id)
-            .copied()
+        let (waiting, hook) = {
+            let mut st = self.st.lock().unwrap();
+            (st.still_waiting_map.get(teammate_id).copied(), st.during_waiting.take())
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+        waiting
     }
 
     fn may_interrupt(&self) -> bool {
