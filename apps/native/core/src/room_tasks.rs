@@ -682,6 +682,53 @@ mod tests {
         }
     }
 
+    #[test]
+    fn side_slot_wake_starts_waiters_without_finishing_any_room_mission() {
+        // Electron room-tasks.ts:75–100: every end drains the shared queue
+        // before reading an ended room mission. A side has no room mission.
+        let room = make_room(
+            &["tm_wren", "tm_booty"],
+            vec![make_post("post_old", &[("tm_wren", "m_private")], &[]),
+                 make_post("post_waiting", &[], &["tm_booty"])],
+        );
+        let host = FakeHost::new(vec![room]);
+        host.missions.borrow_mut().insert("m_private".into(), Some(MissionOutcomeRecord {
+            phase: "completed".into(),
+            final_text: Some("<locust-task>
+new :: Hidden task
+</locust-task>".into()),
+        }));
+        on_slot_released(&host);
+        assert_eq!(host.started.borrow().as_slice(), &["tm_booty"]);
+        assert_eq!(host.start_writes.borrow().len(), 1);
+        assert!(host.ops_calls.borrow().is_empty(), "the wake is not a named room ending");
+        assert!(host.notices.borrow().iter().all(|notice| notice.message.is_empty()));
+    }
+
+    #[test]
+    fn a_side_frees_the_slot_during_an_in_flight_room_admission() {
+        let room = make_room(&["tm_wren"], vec![make_post("post_waiting", &[], &["tm_wren"])]);
+        let host = FakeHost::new(vec![room]);
+        let mut attempts = 0;
+        let scope = host.claim_scope();
+        let answer = start_claimed(&scope, "post_waiting", "tm_wren", false, || {
+            attempts += 1;
+            if attempts == 1 {
+                // The side's end overlaps the admission's NoSlot answer.
+                // The claimed waiter gets one wake, not another concurrent start.
+                on_slot_released(&host);
+                Ok::<_, ()>(Some(StartMemberOutcome::NoSlot))
+            } else {
+                host.mark_start_queued("room_release", "post_waiting", "tm_wren", "m_wren").unwrap();
+                Ok(Some(StartMemberOutcome::Started { mission_id: "m_wren".into() }))
+            }
+        }, |_| panic!("a side wake must not supply an ended mission")).unwrap();
+        assert_eq!(answer, Some(StartMemberOutcome::Started { mission_id: "m_wren".into() }));
+        assert_eq!(attempts, 2);
+        assert!(host.started.borrow().is_empty(), "the side's drain sees the claimed waiter, not a free one");
+        assert_eq!(host.start_writes.borrow().len(), 1);
+    }
+
     // ---- main/room-tasks.test.ts (6 cases) ----
 
     #[test]
