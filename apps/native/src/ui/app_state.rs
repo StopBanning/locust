@@ -623,6 +623,7 @@ pub(super) struct State {
     pub(super) file_view_draft: Option<String>,
     pub(super) file_view_folder: Option<std::path::PathBuf>,
     pub(super) file_view_page: crate::file_view_page::FilePage,
+    pub(super) page_cards: crate::page_card_ui::PageCards,
     pub(super) file_view_history: reply_actions::history::History,
     pub(super) viewer_image_view: Option<crate::step_pictures::ImageView>,
     /// The picture pane's size as it was last laid out (ZoomableImage.tsx `size`, which a ResizeObserver keeps).
@@ -1006,6 +1007,7 @@ impl Default for State {
             file_view_draft: None,
             file_view_folder: None,
             file_view_page: Default::default(),
+            page_cards: Default::default(),
             file_view_history: Default::default(),
             viewer_image_view: None,
             viewer_pane: None,

@@ -626,3 +626,43 @@ fn a_browser_tool_exposes_its_actual_lifetime_without_changing_approval() {
     assert_eq!(h.activity_revision, 2, "both activity changes invalidate once");
     assert!(h.tabs[0].url.is_empty());
 }
+
+#[test]
+fn a_page_that_cannot_be_shown_says_so_in_its_own_tab_and_wakes_the_window() {
+    let woken = Arc::new(AtomicUsize::new(0));
+    let mut h = Host::default();
+    let (page, other) = (h.add(Profile(None)).unwrap(), h.add(Profile(None)).unwrap());
+    let count = woken.clone();
+    h.wake_first_tab = Some(Arc::new(move || { count.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }));
+    h.cannot_show(page, "Not loaded.");
+    assert_eq!(h.error.as_deref(), Some("Not loaded."));
+    let failed = |h: &Host, id| h.tabs.iter().find(|t| t.id == id).unwrap().failed.clone();
+    assert_eq!((failed(&h, page).as_deref(), failed(&h, other)), (Some("Not loaded."), None));
+    // Trouble in a page that runs is said without calling the page a failure.
+    h.say("That file was not saved: no room".into());
+    assert_eq!((h.error.as_deref(), failed(&h, other)), (Some("That file was not saved: no room"), None));
+    assert_eq!(woken.load(std::sync::atomic::Ordering::Relaxed), 2);
+    // An answer about a page already closed is about nothing on screen.
+    h.close(page);
+    h.error = None;
+    h.cannot_show(page, "Not loaded.");
+    assert_eq!((h.error.as_deref(), failed(&h, other)), (None, None));
+}
+
+#[test]
+fn a_scrolling_page_wakes_the_window_once_and_only_while_it_is_watched() {
+    let woken = Arc::new(AtomicUsize::new(0));
+    let mut h = Host::default();
+    let page = h.add(Profile(None)).unwrap();
+    let count = woken.clone();
+    h.wake_first_tab = Some(Arc::new(move || { count.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }));
+    let said = || woken.load(std::sync::atomic::Ordering::Relaxed);
+    h.page_scrolled(page);
+    assert_eq!((h.tabs[0].scrolled, said()), (false, 0), "none of it is seen in a picture");
+    h.tabs[0].watched = true;
+    for _ in 0..5 { h.page_scrolled(page); }
+    assert_eq!((h.tabs[0].scrolled, said()), (true, 1));
+    h.tabs[0].scrolled = false;
+    h.page_scrolled(page);
+    assert_eq!(said(), 2, "looked at since");
+}

@@ -192,3 +192,12 @@ fn gives_no_address_to_a_page_outside_the_folder_or_to_a_file_that_is_not_a_page
     assert!(s.pages.url_for(&s.root.join("site/css/style.css"), Some(&s.root)).is_err());
     assert!(is_page_path(Path::new("a/b/INDEX.HTM")));
 }
+
+// page-preview.ts `neverServed` splits on both slashes, so a backslash in a Mac file's name hides nothing.
+#[test]
+fn a_backslash_in_a_name_does_not_hide_a_secret() {
+    for name in ["x\\.env", "secrets\\token.txt", "site\\server.pem"] {
+        assert!(never_served(Path::new(name)), "{name}");
+    }
+    assert!(!never_served(Path::new("notes\\prices.json")));
+}

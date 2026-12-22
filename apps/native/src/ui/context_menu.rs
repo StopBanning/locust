@@ -105,6 +105,13 @@ pub(super) struct MenuState {
     pub(super) open_sub: Option<String>,
 }
 
+impl MenuState {
+    /// The key of the list open beside one of its rows.
+    pub(super) fn sub_key(&self) -> Option<String> {
+        self.open_sub.as_ref().map(|label| format!("row-menu-sub-{}", slug(label)))
+    }
+}
+
 fn slug(label: &str) -> String {
     label
         .chars()

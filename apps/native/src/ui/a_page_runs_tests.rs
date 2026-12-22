@@ -1,20 +1,21 @@
 //! A page a teammate made runs (Electron `renderer/src/a-page-opens-running.test.tsx`, 0.425, and
 //! `a-page-a-teammate-made-runs-in-its-turn.test.tsx`, 0.580), drawn headless.
 //!
-//! The FileViewer now owns its isolated local HTML surface (FileViewer.tsx:319–335). A page in a turn's card
-//! still runs in Native's Browser beside the thread and its "Show the change" is source.
+//! The FileViewer now owns its isolated local HTML surface (FileViewer.tsx:319–335), and so does a page in a turn's
+//! card on a Mac (page_card_ui_tests.rs). Where there is no web view for the card, which is what these draw unless they
+//! say otherwise, its page still runs in Native's Browser beside the thread; its "Show the change" is source.
 use super::*;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-struct Temp(PathBuf);
+pub(crate) struct Temp(PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-fn temp(name: &str) -> (Temp, PathBuf) {
+pub(crate) fn temp(name: &str) -> (Temp, PathBuf) {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!("locust-page-runs-{name}-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::create_dir_all(&root).unwrap();
@@ -22,12 +23,12 @@ fn temp(name: &str) -> (Temp, PathBuf) {
     (Temp(root), real)
 }
 
-const PAGE: &str = "--- /dev/null\n+++ b/index.html\n@@ -0,0 +1,2 @@\n+<!doctype html>\n+<h1>Cozy Corner Coffee</h1>\n";
+pub(crate) const PAGE: &str = "--- /dev/null\n+++ b/index.html\n@@ -0,0 +1,2 @@\n+<!doctype html>\n+<h1>Cozy Corner Coffee</h1>\n";
 const CHANGED_PAGE: &str = "--- a/index.html\n+++ b/index.html\n@@ -1,2 +1,2 @@\n <!doctype html>\n-<h1>Old</h1>\n+<h1>New</h1>\n";
-const SCRIPT: &str = "--- /dev/null\n+++ b/build.ts\n@@ -0,0 +1,1 @@\n+export const x = 1\n";
+pub(crate) const SCRIPT: &str = "--- /dev/null\n+++ b/build.ts\n@@ -0,0 +1,1 @@\n+export const x = 1\n";
 
 /// A finished turn that wrote each `(path, patch)`, through Electron's events.
-fn turn(writes: &[(&str, &str)]) -> Vec<ledger::Item> {
+pub(crate) fn turn(writes: &[(&str, &str)]) -> Vec<ledger::Item> {
     let mut rows: Vec<(&str, Value)> = vec![("run.started", json!({}))];
     for (i, (path, patch)) in writes.iter().enumerate() {
         let id = format!("w{i}");
@@ -47,7 +48,7 @@ fn turn(writes: &[(&str, &str)]) -> Vec<ledger::Item> {
     t.items
 }
 
-fn state(folder: &Path) -> State {
+pub(crate) fn state(folder: &Path) -> State {
     let mut s = State::default();
     s.teammates.push(crate::Teammate { id: "tm".into(), name: "Codec".into(), role: "Custom".into(), model: None, runtime: Some("opencode".into()), folder: Some(folder.to_string_lossy().into_owned()), runs_in: "ask".into(), account: None, busy: false });
     s.conversations.insert("tm".into(), Default::default());
@@ -57,21 +58,7 @@ fn state(folder: &Path) -> State {
 /// The thread of a conversation in `folder` with `items`, drawn as the window draws an open conversation.
 fn thread(folder: &Path, items: Vec<ledger::Item>) -> rune::Runtime<State> {
     let mut s = state(folder);
-    let header = s.teammates[0].clone();
-    s.ledger = Some(LedgerPane {
-        cold_tip: None,
-        header,
-        conversation: Conversation { conversation_id: Some("mission_page".into()), turns: Vec::new() },
-        items,
-        dir: PathBuf::new(),
-        worker: None,
-        snapshot: ledger::Snapshot { turn_metas: vec![ledger::Metadata { mission_id: "mission_page".into(), ..Default::default() }], ..Default::default() },
-        due: 0.0,
-        loading: false,
-        after_tip: None,
-        after_tip_deadline: None,
-        backoff: 0.0,
-    });
+    s.ledger = Some(pane(&s, "mission_page", items));
     let mut rt = rune::Runtime::new(s, |s, _| message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s), (800.0, 2400.0), rune::Env::new(true, 1.0));
     for _ in 0..4 {
         rt.frame(0.05);
@@ -79,17 +66,35 @@ fn thread(folder: &Path, items: Vec<ledger::Item>) -> rune::Runtime<State> {
     rt
 }
 
-fn texts<T>(rt: &rune::Runtime<T>) -> String {
+/// Conversation `id` of the state's teammate, holding `items`.
+pub(crate) fn pane(s: &State, id: &str, items: Vec<ledger::Item>) -> LedgerPane {
+    LedgerPane {
+        cold_tip: None,
+        header: s.teammates[0].clone(),
+        conversation: Conversation { conversation_id: Some(id.into()), turns: Vec::new() },
+        items,
+        dir: PathBuf::new(),
+        worker: None,
+        snapshot: ledger::Snapshot { turn_metas: vec![ledger::Metadata { mission_id: id.into(), ..Default::default() }], ..Default::default() },
+        due: 0.0,
+        loading: false,
+        after_tip: None,
+        after_tip_deadline: None,
+        backoff: 0.0,
+    }
+}
+
+pub(crate) fn texts<T>(rt: &rune::Runtime<T>) -> String {
     rt.elements().iter().filter_map(|e| e.text.clone().or(e.label.clone())).collect::<Vec<_>>().join("\n")
 }
 
-fn keys<T>(rt: &rune::Runtime<T>) -> Vec<String> {
+pub(crate) fn keys<T>(rt: &rune::Runtime<T>) -> Vec<String> {
     rt.elements().into_iter().filter_map(|e| e.key).collect()
 }
 
 /// A row's change, drawn open: the diff heads itself with the file's state in lower case (review_changes::file_diff).
 /// Its code lines are drawn token by token, so a line's words are never one text; the state is what can be read.
-fn a_diff_is_open(said: &str) -> bool {
+pub(crate) fn a_diff_is_open(said: &str) -> bool {
     said.lines().any(|l| l == "added" || l == "modified")
 }
 
@@ -100,7 +105,7 @@ fn running(keys: &[String]) -> bool {
 
 // a-page-a-teammate-made-runs-in-its-turn.test.tsx
 
-// case: opens a new web page, so it runs
+/// Without a web view for the card: page_card_ui_tests.rs has Electron's case, where the page runs in it.
 #[test]
 fn opens_a_new_web_page_so_it_runs() {
     let (_t, work) = temp("new");
@@ -167,15 +172,21 @@ fn stays_folded_in_a_comparisons_cell_whose_page_runs_above_it() {
         ledger::Snapshot { tip: "m_b".into(), items: vec![ledger::Item::Assistant { item_id: "mb".into(), text: "Done.".into(), r#final: true }], ..Default::default() },
     );
 
+    s.page_cards.here = true;
     let mut rt = rune::Runtime::new(
         s,
-        |s, _| crate::compare_view::view(s, &Palette::new(true)),
+        |s, _| {
+            let _memo = s.view_memo.open();
+            crate::compare_view::view(s, &Palette::new(true))
+        },
         (1200.0, 1200.0),
         rune::Env::new(true, 1.0),
     );
+    rt.poll = Some(|s, _, tx| crate::page_card_ui::poll(s, tx));
     for _ in 0..3 {
         rt.frame(0.05);
     }
+    assert!(rt.state.view_memo.drawn_pages().is_empty(), "no page runs in a comparison's cell");
     let all_keys = keys(&rt);
     // The comparison cell exposes its single column preview button and never opens a second turn-files page card.
     assert!(all_keys.iter().any(|k| k == "compare-preview-a-index.html"), "{all_keys:?}");
