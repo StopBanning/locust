@@ -717,9 +717,11 @@ fn owner_processes(test_name: &str, tcp: bool) {
             Client::chat_loopback(ready.split_whitespace().nth(1).unwrap().parse().unwrap())
         } else { Client::new(root.join("native").join(SOCKET)) });
         assert!(client.answers());
-        engine_api::install(client).unwrap();
+        engine_api::install(client.clone()).unwrap();
         let shown = settings(ChatAppId::Telegram);
         assert!(shown.chat.is_some(), "opening Settings reads the kept pairing");
+        let _ = client.running();
+        assert_ne!(client.chat_changes(), 0, "the owner, not opening Settings, supplies a revision");
         let refused = request(ChatAppId::Telegram, ChatChange::Token(TokenInput::Single("stand-in-rejected".into()))).unwrap();
         assert!(refused.message.as_deref().unwrap().contains("Provider refused"));
         assert!(!refused.message.unwrap().contains("stand-in-rejected"));
@@ -766,4 +768,12 @@ fn owner_processes(test_name: &str, tcp: bool) {
     for word in ["start", "card", "reply"] {
         assert_eq!(counts.lines().filter(|l| *l == word).count(), 1);
     }
+}
+
+#[test]
+fn no_chat_owner_reports_no_change_to_the_window() {
+    // Ordinary core tests never install a host. Just asking about a revision
+    // must not invent an epoch and invalidate a window's unchanged settings.
+    assert_eq!(local_changes(), 0);
+    assert!(OWNER_EPOCH.get().is_none());
 }

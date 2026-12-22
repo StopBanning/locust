@@ -79,6 +79,7 @@ static MUTATION: Mutex<()> = Mutex::new(());
 /// Electron's `onChanged` pushes it to the Settings row (ChatAppRow.tsx:16-18). The open App section reads again
 /// when this moves.
 static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static OWNER_EPOCH: OnceLock<u64> = OnceLock::new();
 
 /// How many changes the chat app links have reported so far.
 pub fn changes() -> u64 { crate::engine_api::api().chat_changes() }
@@ -86,12 +87,15 @@ pub fn changes() -> u64 { crate::engine_api::api().chat_changes() }
 pub(crate) fn local_changes() -> u64 {
     // A restarted engine must be a different revision, even when no callback has
     // yet fired. The existing bundled reader compares this scalar, never a token.
-    static EPOCH: OnceLock<u64> = OnceLock::new();
-    let epoch = EPOCH.get_or_init(|| {
+    OWNER_EPOCH.get().copied().unwrap_or_default().wrapping_add(CHANGES.load(Ordering::Relaxed))
+}
+
+fn owner_started() {
+    OWNER_EPOCH.get_or_init(|| {
         let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        (at.as_nanos() as u64).rotate_left(17) ^ u64::from(std::process::id())
+        ((at.as_nanos() as u64).rotate_left(17) ^ u64::from(std::process::id())).max(1)
     });
-    epoch.wrapping_add(CHANGES.load(Ordering::Relaxed))
+    crate::engine_api::changed();
 }
 
 fn build_options(dir: std::path::PathBuf) -> ChatLinkOptions {
@@ -255,6 +259,7 @@ fn host() -> Option<Arc<ChatHost>> {
     #[cfg(test)]
     if let Some(h) = tests::process_test_host() {
         *guard = Some(h.clone());
+        owner_started();
         return Some(h);
     }
     if cfg!(test) { return None; }
@@ -299,6 +304,7 @@ fn host() -> Option<Arc<ChatHost>> {
     let h = Arc::new(ChatHost { discord, slack, telegram, stop_watch: Arc::new(AtomicBool::new(false)),
         watcher: Mutex::new(None), _lease: Some(lease) });
     *guard = Some(h.clone());
+    owner_started();
     watch_cards(&h, store_ledger_dir());
     Some(h)
 }
