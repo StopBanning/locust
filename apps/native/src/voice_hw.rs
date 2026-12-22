@@ -4,7 +4,7 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use locust_core::{
-    voice_audio::{Audio, AudioPeer, Playback, Recording},
+    voice_audio::{Audio, AudioPeer, Playback, Recording, talk_runs_on},
     voice_capture::{Capture, Graph, Level, pcm},
     voice_typing::{MAX_PCM_SAMPLES, SAMPLE_RATE},
 };
@@ -23,6 +23,17 @@ use std::thread::{self, JoinHandle};
 
 #[path = "voice_peer.rs"]
 mod peer;
+#[path = "voice_rtc.rs"]
+mod rtc;
+
+/// This computer, in the words `talk_runs_on` takes.
+const PLATFORM: &str = if cfg!(target_os = "macos") {
+    "darwin"
+} else if cfg!(windows) {
+    "win32"
+} else {
+    "linux"
+};
 
 const RESAMPLE_CHUNK: usize = 1024;
 const INPUT_CHANNEL_BOUND: usize = 64;
@@ -411,7 +422,7 @@ impl NativeAudio {
         Self {
             access: Box::new(system_access),
             device: Box::new(cpal_device),
-            peer: None, // No deployed SDP/media transport yet: never ask Codex to place a fake call.
+            peer: call_peer(PLATFORM),
             call_devices: Box::new(peer::CpalDevices),
         }
     }
@@ -421,6 +432,17 @@ impl NativeAudio {
     fn with(access: AccessCheck, device: Device) -> Self {
         Self { access, device, ..Self::new() }
     }
+
+    /// The app's own audio where no call can be placed (Linux): it records and plays, and has nothing to call with.
+    #[cfg(test)]
+    pub(crate) fn without_calls() -> Self {
+        Self { peer: None, ..Self::new() }
+    }
+}
+
+/// What a call is placed with, on the platforms Electron places one from (shared/voice-call.ts:73-78 `talkRunsOn`).
+fn call_peer(platform: &str) -> Option<peer::Factory> {
+    talk_runs_on(platform).then(|| Box::new(rtc::open) as peer::Factory)
 }
 
 impl Audio for NativeAudio {
@@ -664,11 +686,21 @@ mod tests {
 
     #[test]
     fn talk_call_returns_plain_not_here_yet_error() {
-        let audio = NativeAudio::new();
+        let audio = NativeAudio::without_calls();
         let cancel = AtomicBool::new(false);
         let err = audio.call(&cancel).err().unwrap();
         assert_eq!(err, "Talk is not here yet.");
         assert!(!audio.can_call(), "so it does not say it can");
+    }
+
+    // case: runs on Windows and a Mac, and not yet on Linux
+    // Asks only; no microphone, socket or call is opened.
+    #[test]
+    fn the_apps_own_audio_can_place_a_call_where_electrons_can() {
+        for (platform, can) in [("darwin", true), ("win32", true), ("linux", false), ("", false)] {
+            assert_eq!(call_peer(platform).is_some(), can, "{platform}");
+        }
+        assert_eq!(NativeAudio::new().can_call(), cfg!(any(target_os = "macos", windows)));
     }
 }
 

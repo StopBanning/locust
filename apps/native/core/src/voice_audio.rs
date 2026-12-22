@@ -12,10 +12,23 @@ pub trait Playback: Send {
     fn finished(&self) -> bool;
 }
 
+/// How a call's connection stands: what the window needs of `RTCPeerConnection.connectionState` once voiceCall.ts's
+/// two waits have been applied to it (voiceCall.ts:147-187).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallLink {
+    /// The answer is in and the connection is coming up.
+    Connecting,
+    Connected,
+    /// It never came up, or dropped and did not come back; why, in a person's words.
+    Ended(&'static str),
+}
+
 pub trait AudioPeer: Send {
     /// The media peer starts with a local offer and owns its microphone and output.
     fn offer(&self) -> &str;
     fn accept(&mut self, answer: &str) -> Result<(), String>;
+    /// Asked after `accept`, which does not wait. A peer that has no connection to wait for is connected.
+    fn link(&self) -> CallLink { CallLink::Connected }
     fn set_muted(&mut self, muted: bool);
     /// Recent RMS-only signal from each direction, in the order [you, the voice].
     /// Implementations without meters (including silent fixtures) return zero.

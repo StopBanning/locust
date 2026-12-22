@@ -3,18 +3,18 @@
 
 use std::{
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
     thread::{self, JoinHandle},
     time::Duration,
 };
 
-use locust_core::voice_audio::AudioPeer;
+use locust_core::{invariants::lock, voice_audio::{AudioPeer, CallLink}};
 
 pub(super) const RATE: u32 = 48_000;
-const FRAME: usize = 960; // 20 ms at 48 kHz.
+pub(super) const FRAME: usize = 960; // 20 ms at 48 kHz.
 const QUEUE: usize = 8;
 pub(super) const CANCELLED: &str = "The call was ended.";
 pub(super) const CANNOT_START: &str = "The call could not start. Try again.";
@@ -28,7 +28,10 @@ pub(super) trait Transport: Send {
     fn offer(&self) -> &str;
     fn accept(&mut self, answer: &str) -> Result<(), String>;
     fn send(&mut self, samples: &[f32]) -> Result<(), String>;
+    /// At most `FRAME` samples, asked for only when the speaker runs low.
     fn receive(&mut self) -> Result<Option<Vec<f32>>, String>;
+    /// A transport with no connection of its own is connected once it has accepted the answer.
+    fn link(&self) -> CallLink { CallLink::Connected }
 }
 
 pub(super) trait Devices: Send + Sync {
@@ -62,9 +65,31 @@ pub(super) struct Output {
     pending: std::vec::IntoIter<f32>,
     connected: Arc<AtomicBool>,
     faulted: Arc<AtomicBool>,
+    speaker: Arc<SpeakerQueue>,
+}
+
+/// What waits for the speaker, so the relay fetches the voice as fast as it is played and no faster.
+#[derive(Default)]
+struct SpeakerQueue {
+    samples: AtomicUsize,
+    /// The most a device has taken at once.
+    gulp: AtomicUsize,
+}
+
+impl SpeakerQueue {
+    /// Two frames, or one more than the device takes at a time: enough that a late relay is not heard as a click.
+    fn wants_more(&self) -> bool {
+        let enough = (2 * FRAME).max(self.gulp.load(Ordering::Relaxed) + FRAME).min((QUEUE - 1) * FRAME);
+        self.samples.load(Ordering::Acquire) < enough
+    }
 }
 
 impl Output {
+    /// The device is about to take `frames` samples.
+    fn asked(&self, frames: usize) {
+        self.speaker.gulp.fetch_max(frames, Ordering::Relaxed);
+    }
+
     pub(super) fn next(&mut self) -> f32 {
         if !self.connected.load(Ordering::Acquire) {
             return 0.0;
@@ -75,6 +100,7 @@ impl Output {
         let Ok(chunk) = self.rx.try_recv() else {
             return 0.0;
         };
+        self.speaker.samples.fetch_sub(chunk.len(), Ordering::AcqRel);
         self.pending = chunk.into_iter();
         self.pending.next().unwrap_or(0.0)
     }
@@ -110,17 +136,20 @@ pub(super) fn open(
     check_cancel(cancel)?;
 
     let (output_tx, output_rx) = mpsc::sync_channel(QUEUE);
+    let queue = Arc::new(SpeakerQueue::default());
     let speaker = devices
         .speaker(Output {
             rx: output_rx,
             pending: Vec::new().into_iter(),
             connected: connected.clone(),
             faulted: faulted.clone(),
+            speaker: queue.clone(),
         })
         .map_err(|_| CANNOT_START.to_owned())?;
     check_cancel(cancel)?;
 
     let levels = Arc::new([AtomicU32::new(0), AtomicU32::new(0)]);
+    let link = Arc::new(Mutex::new(CallLink::Connecting));
     Ok(Box::new(Peer {
         offer,
         opening: Some(Opening {
@@ -128,6 +157,8 @@ pub(super) fn open(
             input_rx,
             output_tx,
             faulted,
+            queue,
+            link: link.clone(),
             levels: levels.clone(),
         }),
         worker: None,
@@ -136,6 +167,7 @@ pub(super) fn open(
         connected,
         muted,
         levels,
+        link,
         stop: Arc::new(AtomicBool::new(false)),
     }))
 }
@@ -145,6 +177,8 @@ struct Opening {
     input_rx: Receiver<Vec<f32>>,
     output_tx: SyncSender<Vec<f32>>,
     faulted: Arc<AtomicBool>,
+    queue: Arc<SpeakerQueue>,
+    link: Arc<Mutex<CallLink>>,
     levels: Arc<[AtomicU32; 2]>,
 }
 
@@ -157,10 +191,15 @@ struct Peer {
     connected: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    link: Arc<Mutex<CallLink>>,
     levels: Arc<[AtomicU32; 2]>,
 }
 
 impl AudioPeer for Peer {
+    fn link(&self) -> CallLink {
+        *lock(&self.link)
+    }
+
     fn set_muted(&mut self, muted: bool) {
         self.muted.store(muted, Ordering::Release);
     }
@@ -189,14 +228,15 @@ impl AudioPeer for Peer {
         let stop = self.stop.clone();
         let muted = self.muted.clone();
         let connected = self.connected.clone();
+        *lock(&opening.link) = opening.transport.link();
         // Signal only after the remote answer was accepted. A microphone callback before this drops its samples.
         self.connected.store(true, Ordering::Release);
         let streams = (self.microphone.take(), self.speaker.take());
         let worker = thread::Builder::new()
             .name("talk-audio".into())
             .spawn(move || {
+                let _over = Over { link: opening.link.clone(), connected };
                 relay(&mut opening, &stop, &muted);
-                connected.store(false, Ordering::Release);
                 drop(streams);
             });
         match worker {
@@ -225,8 +265,27 @@ fn measure_level(slot: &AtomicU32, pcm: &[f32]) {
     slot.fetch_max(pcm_loudness(pcm).to_bits(), Ordering::Relaxed);
 }
 
+/// Whatever ended the relay, a panic too: a call that no longer carries sound is over, and the window is told.
+struct Over {
+    link: Arc<Mutex<CallLink>>,
+    connected: Arc<AtomicBool>,
+}
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.connected.store(false, Ordering::Release);
+        let mut link = lock(&self.link);
+        if !matches!(*link, CallLink::Ended(_)) {
+            *link = CallLink::Ended(super::rtc::DROPPED);
+        }
+    }
+}
+
 fn relay(wire: &mut Opening, stop: &AtomicBool, muted: &AtomicBool) {
     while !stop.load(Ordering::Acquire) && !wire.faulted.load(Ordering::Acquire) {
+        let link = wire.transport.link();
+        *lock(&wire.link) = link;
+        if matches!(link, CallLink::Ended(_)) { return; }
         for _ in 0..QUEUE {
             match wire.input_rx.try_recv() {
                 Ok(pcm) => {
@@ -239,13 +298,18 @@ fn relay(wire: &mut Opening, stop: &AtomicBool, muted: &AtomicBool) {
                 Err(TryRecvError::Disconnected) => return,
             }
         }
-        for _ in 0..QUEUE {
+        while wire.queue.wants_more() {
             match wire.transport.receive() {
                 Ok(Some(mut pcm)) => {
                     pcm.truncate(FRAME);
                     if !pcm.is_empty() {
-                        let loudness = pcm_loudness(&pcm);
-                        if wire.output_tx.try_send(pcm).is_err() { break; }
+                        let (loudness, samples) = (pcm_loudness(&pcm), pcm.len());
+                        // Counted before the speaker can take it away again.
+                        wire.queue.samples.fetch_add(samples, Ordering::AcqRel);
+                        if wire.output_tx.try_send(pcm).is_err() {
+                            wire.queue.samples.fetch_sub(samples, Ordering::AcqRel);
+                            break;
+                        }
                         wire.levels[1].fetch_max(loudness.to_bits(), Ordering::Relaxed);
                     }
                 }
@@ -278,7 +342,7 @@ impl Drop for Peer {
 }
 
 /// The first slice negotiates 48 kHz. A device that does not advertise it is refused rather than played at the
-/// wrong speed. Resampling, echo cancellation and a deployed WebRTC transport are separate work.
+/// wrong speed. Resampling and echo cancellation (Electron's microphone has it, voiceCall.ts:95) are separate work.
 pub(super) struct CpalDevices;
 
 impl Devices for CpalDevices {
@@ -372,6 +436,7 @@ fn output_stream<T: cpal::SizedSample>(
     device.build_output_stream(
         cfg.into(),
         move |data: &mut [T], _| {
+            output.asked(data.len() / ch);
             for frame in data.chunks_mut(ch) {
                 let pcm = output.next();
                 frame.fill(sample(if pcm.is_finite() {
