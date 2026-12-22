@@ -155,8 +155,21 @@ if [ "$MODE" = release ]; then
     rm -rf "$STAGE" "$IMAGE"
     exit 1
   fi
+  # This script built the Rust app above. Bind its release receipt to the
+  # finished image bytes, not to a publish flag or an image's shared name.
+  if ! CHECKSUM="$(shasum -a 256 < "$IMAGE")"; then
+    echo "bundle-mac.sh: the disk image's app receipt could not be made" >&2
+    rm -rf "$STAGE" "$IMAGE"
+    exit 1
+  fi
+  SHA256="${CHECKSUM%% *}"
+  printf '{"locust_app":"rust","name":"%s","sha256":"%s"}\n' "${DMG##*/}" "$SHA256" > "$STAGE/locust-app.json"
+  # Publish the receipt first: an interrupted replacement cannot validate
+  # against the previous image unless its bytes are identical.
+  mv "$STAGE/locust-app.json" "$DMG.locust-app.json"
   rm -rf "$STAGE"
   rm -f "$DMG"
   mv "$IMAGE" "$DMG"
   echo "$DMG ($(du -sh "$DMG" | cut -f1))"
+  echo "$DMG.locust-app.json (keep beside the image when publishing)"
 fi
