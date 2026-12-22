@@ -193,6 +193,15 @@ pub fn requeued_rows(rows: &[QueuedRow], from_key: &str, to_key: &str) -> Vec<Qu
         .collect()
 }
 
+/// A queue whose start receipt is inconclusive stays held even if a later,
+/// unrelated start consumes its old origin address. Never send it on a guess.
+pub(crate) fn rekey_start_rows(rows: &mut [QueuedRow], from: &str, to: &str, hold: bool) {
+    for row in rows.iter_mut().filter(|row| row.key == from) {
+        row.key = to.to_owned();
+        row.restored |= hold;
+    }
+}
+
 /// Note shown under the queued bubble (Composer.tsx).
 pub fn queue_note(verdict: &QueuedVerdict, working_name: &str, count: usize) -> String {
     let base = match verdict {

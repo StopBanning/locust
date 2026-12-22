@@ -158,7 +158,11 @@ const SAVE_RUNNING: &str = "This is still running. It can be saved when it finis
 const NO_STEPS: &str = "Nothing here was typed by you, so there are no steps to replay.";
 
 fn mission_active(s: &State, id: &str) -> bool {
+    // App.tsx:1166–1168,1299–1321: an admitted run is already live,
+    // even if the history row has not come back yet.
     s.recent.iter().any(|m| m.id == id && m.state == "running")
+        || s.send_admitted_rows.iter().any(|row| (row.conversation == id || row.turn == id)
+            && !row.listed_in(&s.recent))
         || s.ledger_summaries.get(id).is_some_and(|m| m.running)
         || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == Some(id))
         || s.ledger.as_ref().is_some_and(|p| p.snapshot.tip == id && p.snapshot.running)

@@ -95,6 +95,12 @@ mod restored_folders_card;
 mod claude_cloud_panel;
 #[path = "ui/cloud_tasks.rs"]
 mod cloud_tasks;
+#[cfg(test)]
+#[path = "ui/cloud_hours.rs"]
+mod cloud_hours;
+#[cfg(test)]
+#[path = "ui/cloud_setup.rs"]
+mod cloud_setup;
 #[path = "ui/own_copies.rs"]
 mod own_copies;
 #[path = "ui/import_dialog.rs"]
@@ -1581,7 +1587,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         message: Some(message.clone()),
     });
 
-    let window_send_id = (from_page && s.engine == Some(Kind::Native)).then(|| {
+    let window_send_id = (conversation_id.is_none() && s.engine == Some(Kind::Native)).then(|| {
         format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())
     });
     s.window_send_id = window_send_id.clone();
@@ -1869,10 +1875,11 @@ fn stop(s: &mut State) {
         return;
     }
     send_away::stop_pressed_again(s);
-    s.stopping_turn = send_away::turn_to_stop(s);
+    let stop_turn = send_away::turn_to_stop(s);
     // A stop seen in this window: its receipt says "You stopped this run".
     s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
     if let Some(key) = native_stop_key(s) {
+        s.stopping_turn = stop_turn.or_else(|| Some(key.clone()));
         s.stopping.request(key, |id| {
             let result = locust_core::engine_api::api().stop(&id);
             (id, result)
@@ -1880,6 +1887,7 @@ fn stop(s: &mut State) {
         return;
     }
     if let Some(own) = &s.own_turn {
+        s.stopping_turn = stop_turn.or_else(|| Some(own.conversation.clone()));
         s.stopping.request(own.conversation.clone(), |id| {
             let result = stop_press_ui::stop_by_id(false, &id);
             (id, result)
@@ -2061,6 +2069,7 @@ fn detach(s: &mut State) {
     s.exchange_stopping = false;
     s.find_show_earlier = false;
     s.find_pieces.clear();
+    send_away::park_stop(s);
     let awaiting_host = send_away::detach(s);
     if !awaiting_host { s.sending.cancel(); }
     s.window_send_id = None;
@@ -3292,7 +3301,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if !send_covered && let Some(result) = s.sending.take() {
         changed = true;
         let origin = s.send_origin.take();
-        s.window_send_id = None;
+        let window_send_id = s.window_send_id.take();
         // Drop a landed send result if its flight tag no longer matches the active conversation.
         let matches_active = s
             .flight
@@ -3329,7 +3338,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     edit_message::sent(s, &started.conversation_id);
                     s.queue_in_flight = None;
                     s.queue_originals.clear();
-                    // A start that owns no queue leaves what waits under the shared key to the one that does.
+                    // The acknowledged start replaces only its own temporary queue address.
                     let from = match &origin {
                         Some(origin) => origin.queue_key.clone(),
                         None => queue_key_now(s),
@@ -3415,8 +3424,11 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 Err(error) => {
                     // A refused send may be the runner finding the conversation's folder gone: the chip looks again.
                     thread_view::forget_run_folders();
+                    if let Some(origin) = &origin { send_away::queue_refused(s, origin, send_away::unconfirmed(&error)); }
                     s.scout.in_flight_comment_card = None;
+                    let stop_pressed = s.stop_when_named.take().is_some();
                     if origin.is_some() && send_away::unconfirmed(&error) {
+                        send_away::remember_unconfirmed_stop(s, window_send_id, stop_pressed);
                         if let Some(row) = s.queue_in_flight.take() {
                             let originals = std::mem::take(&mut s.queue_originals);
                             composer_wiring::keep_unacknowledged(s, row, originals);
@@ -3469,6 +3481,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
 
     changed |= land_recent(s, tx, now);
+    changed |= send_away::reconcile_unconfirmed_stops(s);
 
     if let Some(result) = s.opening.take() {
         changed = true;
