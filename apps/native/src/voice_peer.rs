@@ -85,8 +85,14 @@ impl SpeakerQueue {
 }
 
 impl Output {
+    /// What a device does when it stops working, for a test that has none.
+    #[cfg(test)]
+    pub(super) fn fail(&self) {
+        self.faulted.store(true, Ordering::Release);
+    }
+
     /// The device is about to take `frames` samples.
-    fn asked(&self, frames: usize) {
+    pub(super) fn asked(&self, frames: usize) {
         self.speaker.gulp.fetch_max(frames, Ordering::Relaxed);
     }
 

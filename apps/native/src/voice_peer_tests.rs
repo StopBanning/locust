@@ -1,4 +1,5 @@
 use super::*;
+use locust_core::voice_audio::CallLink;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -434,4 +435,100 @@ fn talk_peer_measures_recent_outgoing_and_incoming_pcm_and_consumes_the_levels()
     assert!((you - expected).abs() < 0.001);
     assert!((voice - expected).abs() < 0.001);
     assert_eq!(call.take_levels(), [0.0, 0.0], "old samples cannot hold the orb on");
+}
+
+/// A far end that always has more to say, on a line that can be ended.
+struct Talker {
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+    link: Arc<Mutex<CallLink>>,
+}
+
+impl peer::Transport for Talker {
+    fn offer(&self) -> &str {
+        "talker offer"
+    }
+
+    fn accept(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn send(&mut self, _: &[f32]) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn receive(&mut self) -> Result<Option<Vec<f32>>, String> {
+        self.asked.fetch_add(1, Ordering::AcqRel);
+        Ok(Some(vec![0.5; peer::FRAME]))
+    }
+
+    fn link(&self) -> CallLink {
+        *self.link.lock().unwrap()
+    }
+}
+
+fn talker() -> (NativeAudio, Shared, Arc<std::sync::atomic::AtomicUsize>, Arc<Mutex<CallLink>>) {
+    let (audio, shared) = fixture(false, None);
+    let asked = Arc::<std::sync::atomic::AtomicUsize>::default();
+    let link = Arc::new(Mutex::new(CallLink::Connecting));
+    let line = (asked.clone(), link.clone());
+    let peer: peer::Factory = Box::new(move |_| Ok(Box::new(Talker { asked: line.0.clone(), link: line.1.clone() })));
+    (NativeAudio { peer: Some(peer), ..audio }, shared, asked, link)
+}
+
+fn wait_for(why: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(Instant::now() < deadline, "{why}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+// What waits between the voice and the speaker is delay in the conversation, so the speaker's pace sets it.
+#[test]
+fn talk_peer_fetches_the_voice_as_fast_as_the_speaker_plays_it() {
+    let (audio, shared, asked, _link) = talker();
+    let mut call = audio.call(&AtomicBool::new(false)).unwrap();
+    call.accept("answer").unwrap();
+    wait_for("the voice was never fetched", || asked.load(Ordering::Acquire) >= 2);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(asked.load(Ordering::Acquire), 2, "a speaker that has not started needs 40 ms and no more");
+    for _ in 0..peer::FRAME * 3 {
+        while next_sample(&shared) == 0.0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let fetched = asked.load(Ordering::Acquire);
+    assert!((5..=6).contains(&fetched), "three frames played, two waiting and one begun: {fetched}");
+}
+
+// Electron voiceCall.ts:147–187: the window is told how the connection stands, and a lost one frees both devices.
+// case: says a dropped call dropped, after a disconnection that does not come back (#10)
+#[test]
+fn talk_peer_passes_on_the_connection_and_shuts_both_devices_when_it_is_lost() {
+    let (audio, shared, _asked, link) = talker();
+    let mut call = audio.call(&AtomicBool::new(false)).unwrap();
+    call.accept("answer").unwrap();
+    assert_eq!(call.link(), CallLink::Connecting, "an accepted answer is not a connection");
+    *link.lock().unwrap() = CallLink::Connected;
+    wait_for("the connection was not passed on", || call.link() == CallLink::Connected);
+    let why = "The connection to the voice service dropped.";
+    *link.lock().unwrap() = CallLink::Ended(why);
+    wait_for("the devices stayed open", || {
+        let shared = shared.lock().unwrap();
+        shared.input.is_none() && shared.output.is_none()
+    });
+    assert_eq!(call.link(), CallLink::Ended(why));
+}
+
+// Electron has no words of its own for a lost sound device; the call is over all the same.
+#[test]
+fn talk_peer_a_failed_sound_device_ends_the_call_rather_than_leaving_it_silent() {
+    let (audio, shared, _asked, link) = talker();
+    *link.lock().unwrap() = CallLink::Connected;
+    let mut call = audio.call(&AtomicBool::new(false)).unwrap();
+    call.accept("answer").unwrap();
+    wait_for("the call never connected", || call.link() == CallLink::Connected);
+    shared.lock().unwrap().output.as_ref().unwrap().fail();
+    wait_for("the call went on without a speaker", || matches!(call.link(), CallLink::Ended(_)));
 }

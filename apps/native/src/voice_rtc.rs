@@ -22,7 +22,7 @@ use std::{
 use locust_core::voice_audio::CallLink;
 use mio::{Events, Interest, Poll, Token, Waker, net::UdpSocket};
 use str0m::{
-    Candidate, Event, IceConnectionState, Input, Output, Rtc,
+    Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcError,
     change::{SdpAnswer, SdpPendingOffer},
     format::Codec,
     media::{Direction, MediaKind, Mid, Pt},
@@ -276,6 +276,7 @@ impl RtcTransport {
             ice: true,
             connected: false,
             failed: false,
+            leaving: false,
             heard: now,
             timings,
             shared: shared.clone(),
@@ -367,6 +368,8 @@ struct Line {
     ice: bool,
     connected: bool,
     failed: bool,
+    /// The other end has said goodbye.
+    leaving: bool,
     /// When anything last came from the other end.
     heard: Instant,
     timings: Timings,
@@ -455,7 +458,16 @@ impl Line {
     }
 
     fn step(&mut self, input: Input) {
-        self.failed |= self.rtc.handle_input(input).is_err();
+        if let Err(why) = self.rtc.handle_input(input) {
+            self.trouble(&why);
+        }
+    }
+
+    /// A connection that breaks has failed. One whose other end is saying goodbye has not, nor has one that only lost
+    /// its data channel: str0m reports both as errors, and a browser goes on (see `hear`).
+    fn trouble(&mut self, why: &RtcError) {
+        self.leaving |= matches!(why, RtcError::Sctp(_));
+        self.failed |= !self.leaving;
     }
 
     /// Everything str0m has to say or send, until it names the time it next wants to be asked.
@@ -469,8 +481,8 @@ impl Line {
                     }
                 }
                 Ok(Output::Event(event)) => self.hear(event),
-                Err(_) => {
-                    self.failed = true;
+                Err(why) => {
+                    self.trouble(&why);
                     return Instant::now() + FRAME_TIME;
                 }
             }
@@ -500,9 +512,9 @@ impl Line {
                     at: packet.timestamp,
                 });
             }
-            // The other end's goodbye (`Event::Closed`) changes nothing in Chromium either: Codex says that a call ended,
-            // and if it does not, the silence that follows ends it here. Saying "dropped" at once would beat Codex to it.
-            //
+            // The other end's goodbye. Chromium says nothing at it either: Codex says that a call ended, and if it does
+            // not, the silence that follows ends it here. Saying "dropped" at once would beat Codex to it.
+            Event::Closed => self.leaving = true,
             // `oai-events` is opened and not listened to, as in voiceCall.ts:121. Codex tells the call's story.
             _ => {}
         }

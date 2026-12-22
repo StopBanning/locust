@@ -498,6 +498,24 @@ mod playout {
         assert!(quietest > 0.35, "{quietest}");
     }
 
+    /// Opus carries sound far past full scale if it is told to, and there may be headphones on.
+    #[test]
+    fn nothing_is_played_louder_than_full_scale() {
+        let mut from = Sender::new();
+        let packets = (0..60).map(|number| {
+            let mut packet = from.packet(number, Duration::ZERO);
+            let loud: Vec<f32> = tone(440.0, number as usize * FRAME).iter().map(|sample| sample * 10.0).collect();
+            let mut opus = vec![0; opus_pure::MAX_PACKET_BYTES];
+            let length = from.voice.encode(&loud, FRAME, &mut opus).unwrap();
+            opus.truncate(length);
+            packet.opus = opus.into();
+            packet
+        }).collect();
+        let sound: Vec<f32> = play_all(packets, from.began, 60).into_iter().flatten().flatten().collect();
+        let loudest = sound.iter().fold(0.0_f32, |most, sample| most.max(sample.abs()));
+        assert_eq!(loudest, 1.0);
+    }
+
     #[test]
     fn rubbish_in_a_packet_is_a_lost_packet() {
         let mut from = Sender::new();
