@@ -506,6 +506,17 @@ impl CloudComputers for CloudComputerHost<'_> {
             if held.pending {
                 return Err(CloudComputerError::Other(receipts::PENDING.into()));
             }
+            if held
+                .owned
+                .values()
+                .any(|known| known.eq_ignore_ascii_case(repo))
+            {
+                // A delayed or incomplete GitHub listing cannot authorize a second
+                // purchase. Only confirmed removal clears the earlier receipt.
+                return Err(CloudComputerError::Other(
+                    "Locust has a receipt for this repository’s cloud computer, but GitHub did not list it. No new computer was started.".into(),
+                ));
+            }
             held.save(true).map_err(CloudComputerError::Other)?;
         }
         let answer = self.gh(args, None, 300);

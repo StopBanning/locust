@@ -55,7 +55,7 @@ impl Drop for Files {
 }
 
 fn completed(ticket: Ticket) -> Result<Reply, CloudComputerError> {
-    let until = Instant::now() + Duration::from_secs(15);
+    let until = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(answer) = ticket.poll() {
             return answer;

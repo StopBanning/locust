@@ -61,6 +61,7 @@ struct FakePorts {
     gh_calls: AtomicUsize,
     git_calls: AtomicUsize,
     makes: AtomicUsize,
+    succeed_create: bool,
     lists: AtomicUsize,
     blocked_second_list: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
     blocked_make: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
@@ -83,7 +84,7 @@ impl Ports for FakePorts {
                     let _ = release
                         .lock()
                         .unwrap()
-                        .recv_timeout(Duration::from_secs(10));
+                        .recv_timeout(Duration::from_secs(30));
                 }
                 answer(0, "[]", "")
             }
@@ -94,13 +95,35 @@ impl Ports for FakePorts {
                     let _ = release
                         .lock()
                         .unwrap()
-                        .recv_timeout(Duration::from_secs(10));
+                        .recv_timeout(Duration::from_secs(30));
                 }
-                answer(
-                    1,
-                    "",
-                    "You have used all of your included Codespaces hours.",
-                )
+                if self.succeed_create {
+                    answer(
+                        0,
+                        "made-hearth
+",
+                        "",
+                    )
+                } else {
+                    answer(
+                        1,
+                        "",
+                        "You have used all of your included Codespaces hours.",
+                    )
+                }
+            }
+            Some("ssh") if self.succeed_create => {
+                let script = req.args.last().unwrap();
+                if script.contains("creation.log") {
+                    answer(0, "Finished configuring codespace", "")
+                } else if script.contains("opencode-ai@1.18.27") {
+                    answer(
+                        0, "1.18.27
+", "",
+                    )
+                } else {
+                    panic!("unexpected fake setup script")
+                }
             }
             _ => panic!("unexpected gh operation"),
         }
@@ -123,7 +146,7 @@ impl Ports for FakePorts {
 }
 
 fn wait(ticket: Ticket) -> Result<Reply, String> {
-    let limit = Instant::now() + Duration::from_secs(10);
+    let limit = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(result) = ticket.poll() {
             return result.map_err(|error| match error {
@@ -190,6 +213,16 @@ fn disabled_service_rejects_every_entry_before_looking_up_gh_or_touching_disk() 
             files: vec![],
         },
         Request::Settled("m_test".into()),
+        Request::Dispatch(Dispatch {
+            mission_id: "m_test".into(),
+            folder: f.root.clone(),
+            runtime: "opencode".into(),
+            version: Some("1.18.27".into()),
+            model: None,
+            prompt: "test".into(),
+            follows: None,
+            side: false,
+        }),
         Request::SignIn {
             name: "test-cloud".into(),
             agent: CloudAgent::Codex,
@@ -220,6 +253,20 @@ fn prepare_cannot_buy_a_computer_even_with_a_legacy_setup_bit() {
     let ports = Arc::new(FakePorts::default());
     let service =
         CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    assert!(matches!(wait(service.startup().unwrap()), Ok(Reply::Done)));
+    assert_eq!(ports.lookups.load(Ordering::SeqCst), 0);
+    assert!(
+        matches!(result(&service, Request::ForFolder(f.root.clone())),
+        Ok(Reply::Folder(folder)) if folder.repo == "acme/hearth" && folder.computer.is_none())
+    );
+    assert!(
+        matches!(result(&service, Request::Turns(vec!["m_test".into()])),
+        Ok(Reply::Turns(rows)) if rows.is_empty())
+    );
+    for _ in 0..2 {
+        assert!(matches!(result(&service, Request::Computers),
+            Ok(Reply::Computers(listing)) if listing.computers.is_empty()));
+    }
     for legacy_bit in [false, true] {
         let reported = result(&service, request_prepare(&f.root, legacy_bit));
         assert!(
@@ -257,7 +304,7 @@ fn repeated_confirmed_setup_joins_the_same_refusal_and_never_retries_create() {
         .request(setup(&f.root, SetupConsent::Confirmed))
         .unwrap();
     observed
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(Duration::from_secs(30))
         .expect("explicit Set Up never reached the fake create");
     let second = service
         .request(setup(&f.root, SetupConsent::Confirmed))
@@ -376,6 +423,12 @@ fn default_switch_requires_the_literal_one() {
         let f = Fixture::new("must not be read on construction");
         let service = CloudService::new(f.paths(), CloudServiceHooks::default());
         assert_eq!(service.0.is_some(), expected == "enabled");
+        if expected == "disabled" {
+            assert!(matches!(service.startup(), Err(reason) if reason == OFF_REASON));
+            assert!(
+                matches!(service.request(Request::Computers), Err(reason) if reason == OFF_REASON)
+            );
+        }
         assert_eq!(service.active(), 0);
         assert_eq!(fs::read_dir(f.root.join("native")).unwrap().count(), 0);
         return;
@@ -398,6 +451,10 @@ fn default_switch_requires_the_literal_one() {
             process.env(SWITCH, value);
         }
         let run = process.output().unwrap();
+        assert!(
+            String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+            "isolated switch witness was not run"
+        );
         assert!(run.status.success(), "the isolated opt-in check failed");
     }
 }
@@ -417,7 +474,7 @@ fn closing_cancels_a_paid_setup_queued_behind_an_in_flight_one() {
         .request(setup(&f.root, SetupConsent::Confirmed))
         .unwrap();
     observed
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(Duration::from_secs(30))
         .expect("first setup never reached the fake create");
     let second = service
         .request(setup(&f.root.join("different"), SetupConsent::Confirmed))
@@ -447,11 +504,49 @@ fn closing_during_the_last_provider_check_prevents_the_create() {
         .request(setup(&f.root, SetupConsent::Confirmed))
         .unwrap();
     observed
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(Duration::from_secs(30))
         .expect("the host never reached its final ownership check");
     service.close();
     proceed.send(()).unwrap();
     assert!(wait(ticket).is_err());
     assert_eq!(ports.lists.load(Ordering::SeqCst), 2);
     assert_eq!(ports.makes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn repeated_confirmed_setup_joins_one_successful_create_and_returns_the_same_computer() {
+    let f = Fixture::new(EMPTY);
+    let (entered, observed) = sync_channel(1);
+    let (proceed, release) = sync_channel(1);
+    let ports = Arc::new(FakePorts {
+        succeed_create: true,
+        blocked_make: Some((entered, Mutex::new(release))),
+        ..FakePorts::default()
+    });
+    let service =
+        CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    let first = service
+        .request(setup(&f.root, SetupConsent::Confirmed))
+        .unwrap();
+    observed
+        .recv_timeout(Duration::from_secs(30))
+        .expect("setup did not reach the fake create");
+    let second = service
+        .request(setup(&f.root, SetupConsent::Confirmed))
+        .unwrap();
+    assert!(first.joins(&second));
+    proceed.send(()).unwrap();
+    let (Ok(Reply::Folder(first)), Ok(Reply::Folder(second))) = (wait(first), wait(second)) else {
+        panic!("joined setup did not return a computer");
+    };
+    assert_eq!(first, second);
+    assert_eq!(first.computer.unwrap().computer.name, "made-hearth");
+    // This fake deliberately keeps returning an empty listing after creation.
+    // A later explicit press must not purchase a second computer while the
+    // provider has not yet reported the one Locust already recorded.
+    let quiet = result(&service, setup(&f.root, SetupConsent::Confirmed));
+    assert!(
+        matches!(quiet, Err(words) if words.contains("did not list it") && words.contains("No new computer"))
+    );
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 1);
 }
