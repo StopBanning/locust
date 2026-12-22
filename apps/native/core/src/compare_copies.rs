@@ -682,7 +682,11 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     run_git_text(&["add", "-A"], &target)?;
     let mut changed = vec!["diff", "--cached", "--name-only", "-z", base, "--"];
     changed.extend_from_slice(&NOT_BYPRODUCTS);
-    let (_, out, _) = run_git_output(&changed, &target)?;
+    // A diff git could not make is a refusal, never "nothing changed": Keep would remove the column's work.
+    let (code, out, stderr) = run_git_output(&changed, &target)?;
+    if code != 0 {
+        return Err(if stderr.trim().is_empty() { format!("git exited with {code}") } else { stderr.trim().to_owned() });
+    }
     let files: Vec<String> = out.split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
     if files.is_empty() {
         return Ok(BringIn::Nothing);
@@ -1242,3 +1246,7 @@ mod compare_branches_126_cases;
 #[cfg(test)]
 #[path = "compare_copies_127_cases.rs"]
 mod compare_copies_127_cases;
+
+#[cfg(test)]
+#[path = "compare_keep_git_fails_tests.rs"]
+mod compare_keep_git_fails_tests;
