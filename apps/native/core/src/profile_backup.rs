@@ -69,8 +69,11 @@ pub const BACKED_UP_FOLDERS: &[&str] = &[
     "teammate-skills",
 ];
 
-/// Never copied out of a folder a backup carries: the ledger's write probe and machine-local undo checkpoints.
-const NEVER_COPIED: &[&str] = &[".writable", "checkpoints"];
+/// Never copied out of a folder a backup carries: the ledger's write probe (profile-backup.ts NEVER_COPIED).
+const NEVER_COPIED: &[&str] = &[".writable"];
+/// Undo copies an older native build kept inside the ledger folder: machine-local, and they can hold a `.env`. Only
+/// that one folder is left out; a person's own folder of the same name elsewhere (a skill's) is carried.
+const OLD_UNDO_COPIES: &str = "mission-ledger/checkpoints";
 
 /// What a backup never carries, and why — in the manifest, so a backup says what it is not.
 pub const LEFT_OUT: &[(&str, &str)] = &[
@@ -339,6 +342,9 @@ pub fn files_under(folder: &Path, base: &str) -> Vec<String> {
         } else {
             format!("{base}/{name}")
         };
+        if rel == OLD_UNDO_COPIES {
+            continue;
+        }
         let Ok(ft) = entry.file_type() else {
             continue;
         };
@@ -1001,6 +1007,26 @@ mod tests {
             .unwrap()
             .iter()
             .any(|v| v == "own-models.json"));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn a_skill_folder_named_checkpoints_is_backed_up() {
+        // profile-backup.ts NEVER_COPIED holds only the write probe: a person's own folder of that name is carried.
+        let root = make_profile(&["Wren"]);
+        fs::create_dir_all(root.join("skill-library/skills/checkpoints")).unwrap();
+        fs::write(root.join("skill-library/skills/checkpoints/SKILL.md"), "# Checkpoints\n").unwrap();
+        fs::create_dir_all(root.join("teammate-skills/tm_1/review/checkpoints")).unwrap();
+        fs::write(root.join("teammate-skills/tm_1/review/checkpoints/notes.md"), "notes\n").unwrap();
+        let parent = temp_dir("locust-backup-to");
+        let written = write_backup(&root, &parent, "0.614.0", at()).unwrap();
+        let reading = read_backup(&written.folder, "0.614.0").unwrap();
+        let paths: Vec<&str> = reading.manifest.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"skill-library/skills/checkpoints/SKILL.md"), "{paths:?}");
+        assert!(paths.contains(&"teammate-skills/tm_1/review/checkpoints/notes.md"), "{paths:?}");
+        // The undo copies that once lived in the ledger folder still stay out.
+        assert!(!paths.iter().any(|p| p.starts_with("mission-ledger/checkpoints")), "{paths:?}");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&parent);
     }
