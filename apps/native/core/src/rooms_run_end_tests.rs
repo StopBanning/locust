@@ -74,3 +74,22 @@ fn a_turn_that_ends_inside_its_start_still_moves_the_rooms_task() {
     assert_eq!(outcome.post.missions.get("tm_wren").map(String::as_str), Some("m_quick"));
     assert_eq!(owner(&t.1).as_deref(), Some("tm_wren"));
 }
+
+/// A turn the person stopped, or one that failed, is not told as an answer: Electron tells only a run that completed
+/// (index.ts finishedAnswerOf, `tracker.completed`). A stopped run can still hold a finished message from before the stop.
+#[test]
+fn a_turn_that_was_stopped_or_failed_is_not_told_as_an_answer() {
+    let t = temp();
+    let room = room_store::create(&t.1, "Release", &ids(&["tm_wren", "tm_booty", "tm_gem"])).unwrap();
+    let started = |_: &Store, _: &PublicRoom, who: &str, _: &RoomPost| {
+        (StartMemberOutcome::Started { mission_id: format!("m_{who}") }, who.to_owned())
+    };
+    post_and_start(&t.1, &room.room_id, "Is it ready?", None, started).unwrap();
+    ledger(&t.1, "m_tm_wren", "The notes are ready.", Some("run.completed"));
+    ledger(&t.1, "m_tm_booty", "Let me look at the files first.", Some("run.cancelled"));
+    ledger(&t.1, "m_tm_gem", "Reading the changelog.", Some("run.failed"));
+    let room = room_store::get(&t.1, &room.room_id).unwrap().unwrap();
+    let history = room_history_of(&t.1, &room, "a later post", &[]);
+    let answers: Vec<_> = history.posts[0].answers.iter().map(|a| (a.teammate_id.as_str(), a.text.as_str())).collect();
+    assert_eq!(answers, [("tm_wren", "The notes are ready.")]);
+}

@@ -100,7 +100,8 @@ pub fn room_history_of(
                 let Some(rec) = mission_record(store, mission_id) else {
                     continue;
                 };
-                if !matches!(rec.phase.as_str(), "completed" | "failed" | "cancelled") {
+                // Only a turn that completed is told: a stopped or failed one did not answer (`finishedAnswerOf`).
+                if rec.phase != "completed" {
                     continue;
                 }
                 let Some(text) = rec.final_text else {
