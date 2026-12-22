@@ -320,6 +320,19 @@ fn the_other_end_hanging_up_is_not_called_a_dropped_call_before_electron_would()
     assert_eq!(near.link(), CallLink::Ended("The connection to the voice service dropped."));
 }
 
+/// str0m carries no sound after a goodbye, and the other computer may go on answering all the same.
+#[test]
+fn a_goodbye_counts_as_silence_however_much_the_other_computer_still_sends() {
+    let (mut line, _end) = RtcTransport::unconnected(&[HERE], TIMINGS).unwrap();
+    let left = Instant::now();
+    let after = |ms| left + Duration::from_millis(ms);
+    (line.connected, line.heard) = (true, after(6_990));
+    assert_eq!(line.wire(after(7_000)), super::Wire::Connected);
+    line.leaving = Some(left);
+    assert_eq!(line.wire(after(6_999)), super::Wire::Connected);
+    assert_eq!(line.wire(after(7_000)), super::Wire::Disconnected);
+}
+
 /// The answer a voice service gives is not a browser's: ICE-lite, a public address, TCP and IPv6 beside it, and an end
 /// that waits to be spoken to. Nothing is sent to the addresses: they are the documentation's.
 #[test]

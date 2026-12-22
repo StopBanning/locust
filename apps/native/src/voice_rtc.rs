@@ -276,7 +276,7 @@ impl RtcTransport {
             ice: true,
             connected: false,
             failed: false,
-            leaving: false,
+            leaving: None,
             heard: now,
             timings,
             shared: shared.clone(),
@@ -368,8 +368,8 @@ struct Line {
     ice: bool,
     connected: bool,
     failed: bool,
-    /// The other end has said goodbye.
-    leaving: bool,
+    /// When the other end said goodbye. No sound comes or goes after that, whatever else may.
+    leaving: Option<Instant>,
     /// When anything last came from the other end.
     heard: Instant,
     timings: Timings,
@@ -397,7 +397,7 @@ impl Line {
             let mut until = next;
             if self.connected {
                 until = until.min(self.quiet_from());
-                let silent = self.heard + self.timings.silent;
+                let silent = self.silent_from();
                 if silent > now {
                     until = until.min(silent);
                 }
@@ -422,13 +422,19 @@ impl Line {
             Wire::Failed
         } else if !self.connected {
             Wire::Connecting
-        } else if !self.ice || now.saturating_duration_since(self.heard) >= self.timings.silent {
+        } else if !self.ice || now >= self.silent_from() {
             // Asked of the packets, not of str0m: by the time it gives up on a path (18 s) it has let go of it, and
             // nothing could come back.
             Wire::Disconnected
         } else {
             Wire::Connected
         }
+    }
+
+    /// When the other end will have been silent for too long. After its goodbye, packets that say only that its
+    /// computer is there do not count, or a call with no sound in it would stay on the screen.
+    fn silent_from(&self) -> Instant {
+        self.leaving.map_or(self.heard, |left| left.min(self.heard)) + self.timings.silent
     }
 
     /// Everything the sockets have. An error is a network that is away for now, which `heard` will show.
@@ -463,11 +469,13 @@ impl Line {
         }
     }
 
-    /// A connection that breaks has failed. One whose other end is saying goodbye has not, nor has one that only lost
-    /// its data channel: str0m reports both as errors, and a browser goes on (see `hear`).
+    /// A connection that breaks has failed. One whose other end is saying goodbye has not (see `hear`), though str0m
+    /// can report that as an error: the data channel closes first, and then has nothing left to close.
     fn trouble(&mut self, why: &RtcError) {
-        self.leaving |= matches!(why, RtcError::Sctp(_));
-        self.failed |= !self.leaving;
+        if matches!(why, RtcError::Sctp(_)) {
+            self.leaving.get_or_insert_with(Instant::now);
+        }
+        self.failed |= self.leaving.is_none();
     }
 
     /// Everything str0m has to say or send, until it names the time it next wants to be asked.
@@ -514,7 +522,7 @@ impl Line {
             }
             // The other end's goodbye. Chromium says nothing at it either: Codex says that a call ended, and if it does
             // not, the silence that follows ends it here. Saying "dropped" at once would beat Codex to it.
-            Event::Closed => self.leaving = true,
+            Event::Closed => _ = self.leaving.get_or_insert_with(Instant::now),
             // `oai-events` is opened and not listened to, as in voiceCall.ts:121. Codex tells the call's story.
             _ => {}
         }
