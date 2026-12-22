@@ -10,6 +10,9 @@
 //! ledger/receipt writes within the app's bounded quit budget, not a long remote
 //! call. An interrupted create leaves the pre-create pending receipt; a working
 //! turn remains for the startup sweep. No closing path sends stop or remove.
+//! A bounded gh/git call already running is not interrupted by close itself;
+//! if the application process exits before its runner returns, it cannot promise
+//! that the child exited with it. Normal runner cleanup applies while Locust lives.
 
 use crate::cloud_computer::{
     CloudComputerHost, CommandAnswer, GhRequest, GitRequest, SignInIo,
