@@ -4630,11 +4630,12 @@ fn side_slot_waiter(room_waiter: bool) {
     store.save_json("teammates.json", &json!({
         "schemaVersion":1,
         "teammates":[
-            teammate_json("tm_codec","Codec","Code",route.clone()),
-            teammate_json("tm_pip","Pip","Writing",route)
+            teammate_json("tm_codec","Codec","Code & Migrations",route.clone()),
+            teammate_json("tm_pip","Pip","Docs & QA",route)
         ],
         "missionOwners":{}, "settings":{"relay":true,"relayHopCap":2}
     })).unwrap();
+    assert_eq!(roster_in(&store).unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["tm_codec", "tm_pip"], "the actual start host must accept both fixture teammates");
     let _guard = hooks::install(store.clone(), fake("room-side-wake"));
     set_open_folder(&store, &t.0.join("work")).unwrap();
     let parent = send(job(&t, None, "Parent question")).unwrap().conversation_id;
@@ -4706,7 +4707,7 @@ fn side_slot_waiter(room_waiter: bool) {
         assert!(!post.missions.values().any(|id| id == &side));
         assert!(room.tasks.is_empty(), "the side's task blocks are not room work");
     } else {
-        assert!(crate::people::hub_of(&store, "tm_pip").is_some(), "the side's freed slot must admit the deferred reply");
+        assert!(crate::people::hub_of(&store, "tm_pip").is_some(), "the side's freed slot must admit the deferred reply: {}", relay_debug());
     }
     // A side's owner, shares and task blocks are not forwarded with a
     // slot release. Its own answer remains in its ledger.
