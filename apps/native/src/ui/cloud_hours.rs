@@ -3,7 +3,8 @@
 //! host's short local date format; this component cannot contact GitHub.
 use chrono::{DateTime, Local};
 use locust_core::cloud_turns::CloudUsage;
-use rune::{El, Span, TextStyle, col, el, rich, row, text};
+use rune::{El, Span, col, el, rich, row, text};
+use crate::look::type_;
 
 const FREE_HOURS: f64 = 60.0; // shared/cloud-computer.ts:145.
 const PRO_HOURS: u32 = 90; // shared/cloud-computer.ts:146.
@@ -28,9 +29,9 @@ pub(super) fn view<S: 'static>(
     let body = t.px("text-body");
     let mono = t.px("text-mono-label");
     let tracking: f32 = t.raw("tracking-label").trim_end_matches("em").parse().expect("label tracking in em");
-    let normal = TextStyle::new(description, 400.0).lh(description * leading);
-    let label = TextStyle::new(mono, 400.0).mono().lh(mono * leading).tracking(mono * tracking);
-    // shell.css:11272–11288 ghost button with .lc-cloudhours__exact description override (:22940).
+    let normal = type_::BODY.lh(description * leading);
+    let label = type_::ROSTER_AGE.lh(mono * leading).tracking(mono * tracking);
+    // shell.css:11272–11288 ghost button and :22940 description override; tokens.css:1007–1022 focus ring.
     let hover = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
     let exact = row().key("cloud-hours-exact").role("button").label(EXACT).focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring")).cursor(rune::Cursor::Pointer)
