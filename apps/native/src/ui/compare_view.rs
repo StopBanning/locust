@@ -2802,7 +2802,7 @@ pub(super) fn comparison_mode_words(s: &State) -> Option<(&'static str, String)>
 /// greys Auto only on a refusal main has not given since 0.555 (main/index.ts:8486), so neither row is ever greyed.
 pub(super) fn comparison_mode_menu(s: &State, l: &crate::look::controls::Look) -> El {
     let mut menu = crate::window_glass::frosted_surface(s, l.dark,
-        crate::thread_view::menu_card(l, "comparison-mode-menu", crate::thread_view::MENU_W, "mode-chip"))
+        crate::thread_view::keeps_its_presses(crate::thread_view::menu_card(l, "comparison-mode-menu", crate::thread_view::MENU_W, "mode-chip")))
         .label("What the comparison does");
     for (edits, key, name, consequence) in [
         (false, "comparison-mode-ask", "Ask", ASK_COMPARE_CONSEQUENCE),
@@ -2939,7 +2939,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
         (CompareComposerMode::Compare, "compare-mode-compare", "Compare", "Two or three models of your choice, side by side", &COLUMNS),
         (CompareComposerMode::Blind, "compare-mode-blind", "Blind", "Compare with the names hidden until you keep one", &EYE_OFF),
     ];
-    let mut menu = crate::window_glass::frosted_surface(s, l.dark, crate::thread_view::menu_card(l, "compare-mode-menu", crate::thread_view::MENU_W, "compare-mode-chip"))
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark, crate::thread_view::keeps_its_presses(crate::thread_view::menu_card(l, "compare-mode-menu", crate::thread_view::MENU_W, "compare-mode-chip")))
         .label("Direct or compare");
     for (mode, key, title, desc, icon) in options {
         let chosen = !cloud_on && !background_on && s.compare.composer_mode == mode;
@@ -3162,7 +3162,7 @@ pub(super) fn comparison_effort_menu(s: &State, l: &crate::look::controls::Look)
     let panel = crate::effort_slider::standalone_effort_panel(s, l, &levels, Some(level.as_str()), &runtime, choose);
     let chip = format!("compare-slot-{idx}");
     Some(crate::window_glass::frosted_surface(s, l.dark,
-        crate::thread_view::menu_card(l, "compare-effort-menu", EFFORT_MENU_W, &chip))
+        crate::thread_view::keeps_its_presses(crate::thread_view::menu_card(l, "compare-effort-menu", EFFORT_MENU_W, &chip)))
         .role("group").label(format!("Reasoning effort for model {}", slot_letter(idx)))
         .padding(l.t.px("space-5"))
         .anchored(chip, rune::Side::Top, rune::Align::End, l.t.px("space-4"))

@@ -644,3 +644,67 @@ fn the_mode_chips_cannot_be_pressed_while_a_turn_runs() {
     click(&mut rt, "mode-chip");
     assert!(rt.state.mode_menu, "once the turn is over it opens again");
 }
+
+/// A point that no control and no menu covers: a press there is a press outside every menu.
+fn a_bare_spot(rt: &Runtime<State>) -> (f32, f32) {
+    let elements = rt.elements();
+    let covers = |e: &rune::ElementInfo, x: f32, y: f32|
+        x >= e.rect[0] && x <= e.rect[0] + e.rect[2] && y >= e.rect[1] && y <= e.rect[1] + e.rect[3];
+    // Under the workroom's header (its 60 points drag the window, thread_view.rs), above the message box.
+    for y in (160..700).step_by(20) {
+        for x in (340..1240).step_by(20) {
+            let (x, y) = (x as f32, y as f32);
+            if !elements.iter().any(|e| !e.exiting && covers(e, x, y) && (e.focusable || e.role == "button"
+                || e.role == "textbox" || e.key.as_deref().is_some_and(|k| k.contains("menu") || k.contains("picker"))))
+            {
+                return (x, y);
+            }
+        }
+    }
+    panic!("no bare spot in the window");
+}
+
+fn press_outside(rt: &mut Runtime<State>) {
+    let (x, y) = a_bare_spot(rt);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+// Composer.tsx:822-839 and useDismissOnOutsidePress.ts:29-70: a press anywhere else puts away each menu over the box
+// while a comparison is set up: a model's picker, its effort, the comparison's mode, and the chat mode.
+#[test]
+fn a_press_outside_puts_the_comparisons_menus_away() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    with_levels(&mut rt);
+    click(&mut rt, "compare-pick-0");
+    assert!(shown(&rt, "compare-model-picker"));
+    press_outside(&mut rt);
+    assert!(!shown(&rt, "compare-model-picker") && rt.state.compare.model_menu.is_none(), "the model's picker");
+    click(&mut rt, "compare-effort-0");
+    assert!(shown(&rt, "compare-effort-menu"));
+    press_outside(&mut rt);
+    assert!(!shown(&rt, "compare-effort-menu") && rt.state.compare.effort_menu.is_none(), "its effort");
+    click(&mut rt, "mode-chip");
+    assert!(shown(&rt, "comparison-mode-menu"));
+    press_outside(&mut rt);
+    assert!(!shown(&rt, "comparison-mode-menu") && !rt.state.mode_menu, "the comparison's mode");
+    click(&mut rt, "compare-mode-chip");
+    assert!(rt.state.compare.mode_menu);
+    press_outside(&mut rt);
+    assert!(!rt.state.compare.mode_menu, "the chat mode");
+    assert_eq!(picks(&rt), ["synthetic-model", "synthetic-model-beta"], "a press outside picks nothing");
+}
+
+// useDismissOnOutsidePress(pickerOpen, ...) (Composer.tsx:839): the box's own picker goes the same way.
+#[test]
+fn a_press_outside_puts_the_ordinary_picker_away_too() {
+    let (_dirs, _store, mut rt) = window();
+    click(&mut rt, "model-chip");
+    rt.update(|s, _| { s.models.insert("tm_codec".into(), vec![listed("codex", &["synthetic-model", "m2"])]); });
+    settle(&mut rt);
+    assert!(rt.state.model_menu.is_some());
+    press_outside(&mut rt);
+    assert!(rt.state.model_menu.is_none(), "a press outside puts the picker away");
+}

@@ -1339,6 +1339,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .grow(1.0)
                 .shrink()
                 .h_full()
+                .children(menus_press_away(s))
                 .child(crate::home_panel::home_view(s, p))
                 // App.tsx:10758,10837–10838: full main-column diagnostic, then the composer.
                 .children(keychain_note())
@@ -1350,6 +1351,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .grow(1.0)
             .shrink()
             .h_full()
+            .children(menus_press_away(s))
             // App.tsx:10088-10144: the start screen takes the whole workroom, with no header; its browser and
             // terminal buttons move to the title bar (main.rs, TitleBar.tsx:36-38).
             .children((!start_screen_shown(s)).then(|| {
@@ -2015,13 +2017,13 @@ fn picker_card(l: &crate::look::controls::Look, list: El, foot: Option<El>) -> E
 
 fn picker_card_with(l: &crate::look::controls::Look, head: Option<El>, list: El, foot: Option<El>) -> El {
     // `.lc-picker` (shell.css:14080): 420 wide, 11 round and clipped, as `.lc-menu` is.
-    let mut card = col()
+    let mut card = keeps_its_presses(col()
         .w(PICKER_W)
         .radius(MENU_RADIUS)
         .clip_rounded(MENU_RADIUS)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
-        .border_layout();
+        .border_layout());
     for shadow in l.t.shadows("shadow-menu") {
         card = card.box_shadow(shadow);
     }
@@ -2192,7 +2194,7 @@ pub(crate) fn menu_item(l: &crate::look::controls::Look, key: &str, name: &str, 
 /// Settings first.
 fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, current: &str) -> El {
     let runtime = mode_menu_runtime(s, teammate);
-    let mut menu = crate::window_glass::frosted_surface(s, l.dark, menu_card(l, "mode-menu", MENU_W, "mode-chip")).label("Permission mode");
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark, keeps_its_presses(menu_card(l, "mode-menu", MENU_W, "mode-chip"))).label("Permission mode");
     // Your own agent's modes in its own words, in place of Locust's five, once it has offered some at a session
     // (session/new `modes.availableModes`); the pick is set with session/set_mode at its next turn (row 50).
     let own = locust_core::mode_facts::own_agent_modes(&runtime);
@@ -2531,6 +2533,23 @@ pub(super) fn close_composer_menus(s: &mut State) {
     s.compare.model_menu = None;
     s.compare.effort_menu = None;
     s.effort_held = None;
+}
+
+/// A press inside a menu over the box is the menu's own: under its rows lies a surface that takes the press and does
+/// nothing, so the press-away below never hears it (useDismissOnOutsidePress.ts:39-43 leaves a press on the panel alone).
+pub(crate) fn keeps_its_presses(card: El) -> El {
+    card.child(el().absolute(0.0, 0.0).w_full().h_full().role("presentation").cursor(rune::Cursor::Default)
+        .on_press(|_: &mut State| {}))
+}
+
+/// A press on the workroom where nothing takes it puts the box's menus away (Composer.tsx:822-839,
+/// useDismissOnOutsidePress.ts:29-70). It lies under everything else in the column, so a press on a control is still that
+/// control's, and it is there only while a menu is open.
+fn menus_press_away(s: &State) -> Option<El> {
+    // The menus that keep their own presses (`keeps_its_presses`); the + and folder menus close as they did.
+    let open = s.model_menu.is_some() || s.mode_menu || crate::compare_view::compare_menu_open(s);
+    open.then(|| el().key("composer-press-away").absolute(0.0, 0.0).w_full().h_full().role("presentation")
+        .cursor(rune::Cursor::Default).on_press(close_composer_menus))
 }
 
 fn plus_is_open(s: &State) -> bool {
