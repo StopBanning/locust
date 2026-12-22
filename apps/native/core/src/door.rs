@@ -829,6 +829,7 @@ pub fn tools_from_anywhere(store: Store) -> impl Fn(&str, &Value) -> crate::door
 }
 
 /// The saved routines, only when the window offered its runner: the door with no window offers none.
+#[cfg(test)]
 fn routines_if_offered(store: &Store, offered: bool) -> Option<Vec<Value>> {
     if !offered {
         return None;
@@ -1081,24 +1082,21 @@ impl Locust for Engine {
 
     /// The routines, only where the window offered its runner (door_routines): the door with no window has none.
     fn routines(&self) -> Option<Vec<Value>> {
-        routines_if_offered(&self.store, crate::door_routines::runner().is_some())
+        crate::door_routines::list(&self.store)
     }
 
     /// The routine card's own Run (index.ts `runRoutine`): the runner checks the values against the routine's inputs,
     /// and its refusal is passed on word for word.
     fn run_routine(&self, routine_id: &str, values: Option<&Value>) -> Result<String, String> {
-        let runner = crate::door_routines::runner().ok_or("This Locust does not offer routines to other apps. Nothing was started.")?;
-        runner.run_with_inputs(routine_id, None, values, None)?.map(|begun| begun.mission_id)
+        crate::door_routines::run(&self.store, routine_id, values)
     }
 
     fn routine_steps(&self) -> Vec<(String, u64, u64, String)> {
-        crate::door_routines::runner()
-            .map(|runner| runner.running().into_iter().map(|p| (p.routine_id, p.step, p.of, p.mission_id)).collect())
-            .unwrap_or_default()
+        crate::door_routines::steps(&self.store)
     }
 
     fn routine_last_step(&self, routine_id: &str) -> Option<String> {
-        crate::door_routines::last_step(routine_id)
+        crate::door_routines::last(&self.store, routine_id)
     }
 
     fn usage(&self) -> Result<(std::collections::HashMap<String, String>, std::collections::HashMap<String, String>), String> {
