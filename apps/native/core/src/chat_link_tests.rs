@@ -844,7 +844,7 @@ fn a_linked_chat_card_posting_at_the_turn_end_is_closed_when_it_lands() {
 }
 
 #[test]
-fn an_unknown_linked_card_post_is_not_retried_by_a_later_alert_or_waiting_list() {
+fn an_unknown_linked_card_post_is_not_retried_by_itself_but_is_shown_when_asked_for() {
     let h = make_harness("card-no-receipt", two_mates());
     pair_chat(&h);
     let now = h.clock.load(Ordering::SeqCst);
@@ -861,7 +861,6 @@ fn an_unknown_linked_card_post_is_not_retried_by_a_later_alert_or_waiting_list()
     h.link.card_raised(&req, Some("Ada"));
     h.link.set_alerts(true);
     h.link.alert(ChatAlert { cards: vec![(req.clone(), Some("Ada".into()))], lines: vec![] });
-    h.link.handle_message(incoming("user_1", "chat_1", "75", Some("/waiting"), now));
     assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("needs your approval")).count(), 1);
     let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(h.dir.join("fake-chat.json")).unwrap()).unwrap();
     assert!(kept["cardPosts"].as_array().unwrap().iter().any(|id| id == "appr_uncertain"));
@@ -870,6 +869,13 @@ fn an_unknown_linked_card_post_is_not_retried_by_a_later_alert_or_waiting_list()
     h.link.load();
     h.link.card_raised(&req, Some("Ada"));
     assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("needs your approval")).count(), 1);
+    // The person asks what waits: the card they never got is shown (chat-link.ts:707), and only once.
+    h.app.transport.lose_receipt.store(false, Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "75", Some("/waiting"), now));
+    h.link.handle_message(incoming("user_1", "chat_1", "76", Some("/waiting"), now));
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("needs your approval")).count(), 2);
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    assert_eq!(kept["cards"].as_array().unwrap().iter().filter(|c| c["approvalId"] == "appr_uncertain").count(), 1);
 }
 
 #[test]

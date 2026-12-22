@@ -1196,7 +1196,7 @@ impl ChatLink {
         }
         let _guard = crate::invariants::lock(&self.turn_lock);
         for (req, name) in &said.cards {
-            self.post_card(req, name.as_deref());
+            self.post_card(req, name.as_deref(), false);
         }
         if said.lines.is_empty() {
             return;
@@ -1220,7 +1220,7 @@ impl ChatLink {
         if self.from_here(&request.mission_id).is_none() {
             return;
         }
-        self.post_card(request, name);
+        self.post_card(request, name, false);
     }
 
     pub fn card_settled(&self, approval_id: &str, how: SettledHow) {
@@ -1677,7 +1677,9 @@ impl ChatLink {
         }
     }
 
-    fn post_card(&self, request: &Request, name: Option<&str>) {
+    /// `asked`: the person asked to see what waits (chat-link.ts:707). A post nobody heard back from is never repeated
+    /// by itself, but a card they ask for is shown, unless one with its buttons is known to be there already.
+    fn post_card(&self, request: &Request, name: Option<&str>, asked: bool) {
         let (place, transport, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
             // A turn ending and a post starting share this lock; neither waits
@@ -1688,7 +1690,9 @@ impl ChatLink {
             let Some(transport) = s.transport.clone() else { return };
             let Some(sv) = s.saved.as_mut() else { return };
             let Some(place) = sv.chat.as_ref().map(|c| c.place.clone()) else { return };
-            if !sv.card_posts.insert(request.approval_id.clone()) {
+            let there = sv.cards.iter().any(|c| c.approval_id == request.approval_id);
+            let claimed = !sv.card_posts.insert(request.approval_id.clone());
+            if there || (claimed && !asked) {
                 return;
             }
             s.posting.insert(request.approval_id.clone(), PostingCard {
@@ -2122,7 +2126,7 @@ impl ChatLink {
                 }
                 for (req, tid) in waiting.iter().take(5) {
                     let name = tid.as_deref().and_then(|id| team.iter().find(|m| m.teammate_id == id)).map(|m| m.name.as_str());
-                    self.post_card(req, name);
+                    self.post_card(req, name, true);
                 }
                 if waiting.len() > 5 {
                     let _ = reply.say(&format!("{} more are waiting in Locust.", waiting.len() - 5), false, None);
