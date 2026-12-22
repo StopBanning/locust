@@ -2717,7 +2717,7 @@ pub(super) fn pick_check(l: &crate::look::controls::Look, ticked: bool) -> El {
         .border(1.0, l.c(if ticked { "text-primary" } else { "border-strong" })).a11y_hidden();
     if ticked {
         check = check.fill(l.c("text-primary"))
-            .child(text("✓").font(rune::TextStyle { size, line_height: size, ..l.ty.body }).color(l.c("bg-window")));
+            .child(text("✓").font(rune::TextStyle { size, line_height: size, ..l.ty.body }).color(l.tick_ink()));
     }
     check
 }
@@ -3467,12 +3467,11 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .then(|| crate::look::controls::runtime_mark(&l, &slot.route.runtime, 13.0, l.c("text-primary"), None, false))
             .flatten()
             .map(|m| m.key(format!("compare-mark-{letter}")));
-        let mut head = row()
+        let mut head = crate::window_glass::kept_over_the_scroll(s, &l, row())
             .key(format!("compare-head-{letter}"))
             .w(column_width).shrink_weight(0.0)
             .h(COLUMN_HEAD_HEIGHT)
             .live_offset(&layout.head_shift)
-            .fill(l.c("bg-window"))
             .gap(l.t.px("space-3"))
             .center_y()
             .px(grid_padding).pl(grid_padding + left_rule)
@@ -3485,10 +3484,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             let title = format!("{}: {}. Focus on it.", col_names[idx], compare_cell_state(slot, running, failed, interrupted, ans));
             let id = cmp.compare_id.clone();
             let slot_id = slot.slot;
-            let mut rail = row().key(format!("compare-rail-{letter}")).role("button").label(col_names[idx].clone())
+            let mut rail = crate::window_glass::kept_over_the_scroll(s, &l, row()).key(format!("compare-rail-{letter}")).role("button").label(col_names[idx].clone())
                 .help(title).focusable(true).w(column_width).shrink_weight(0.0)
                 .h(COLUMN_HEAD_HEIGHT).live_offset(&layout.head_shift).px(grid_padding).pl(grid_padding + left_rule).pt(12.0).pb(10.0)
-                .gap(l.t.px("space-3")).center_y().fill(l.c("bg-window"))
+                .gap(l.t.px("space-3")).center_y()
                 .border_sides([0.0, 0.0, 1.0, 0.0], l.c(if is_kept { "lime-border" } else { "border-card" }))
                 .children((left_rule > 0.0).then(|| el().pin(Some(0.0), Some(0.0), None, Some(0.0)).w(left_rule).fill(column_edge)));
             if !veiled {
@@ -5723,7 +5722,7 @@ mod tests {
         let mut rt = rune::Runtime::with_text(s, |s, cx| {
             let p = Palette::new(cx.system_dark());
             col().w_full().child(render_kept_tune_strip(s, &s.compare.compares[0], &p,
-                &crate::look::controls::Look::of(p)))
+                &crate::look::controls::Look::of(&p)))
         }, (width, 480.0), rune::Env::new(dark, 1.0), fonts);
         rt.frame(0.0);
         rt

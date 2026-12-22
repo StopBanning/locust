@@ -883,9 +883,10 @@ fn what_liquid_glass_says_differently_is_what_the_sheet_says() {
     use crate::look::glass_overrides;
     for dark in [true, false] {
         let page = glass_overrides(dark, Glass::Page);
+        let all = ["bg-window", "bg-chrome", "bg-sidebar", "bg-raised", "bg-raised-2", "bg-selected", "bg-bubble-user",
+            "bg-bubble-peer", "bg-field", "bg-control", "chat-bg", "border-card"];
         assert_eq!(page.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-            ["bg-window", "bg-chrome", "bg-sidebar", "bg-raised", "bg-raised-2", "bg-selected", "bg-bubble-user",
-                "bg-bubble-peer", "bg-field", "bg-control", "chat-bg", "border-card"]);
+            all.into_iter().filter(|name| !dark || !crate::look::DARK_KEEPS.contains(name)).collect::<Vec<_>>(), "dark {dark}");
         for (name, value) in page {
             assert_eq!(*value, liquid_sheet_value(dark, name), "--lc-{name}, dark {dark}");
             assert_eq!(Look::on_glass(dark, Glass::Page).c(name), crate::look::parse_color(value).unwrap());
@@ -1168,7 +1169,7 @@ fn liquid_sheet_value(dark: bool, name: &str) -> &'static str {
 // shell.css:25404-25415 (light 25424-25433): Liquid glass clears the window's and the sidebar's own grounds
 // (`--lc-bg-window: transparent`, `--lc-bg-sidebar: transparent`) and makes every surface inside the page a wash, the
 // chrome's strips (`--lc-bg-chrome`), both bubbles and the message box's ground (`--lc-chat-bg`) included. A page, a
-// dialog and the sidebar each read every one of them so.
+// dialog and the sidebar each read every one of them so, but for the three dark keeps as they are in Standard.
 #[test]
 fn every_ground_the_sheet_gives_the_page_in_liquid_is_the_one_it_reads() {
     let dark_block = GLASS_CSS.split_once(":root[data-look='liquid'] {").unwrap().1.split_once('}').unwrap().0;
@@ -1179,7 +1180,8 @@ fn every_ground_the_sheet_gives_the_page_in_liquid_is_the_one_it_reads() {
         "bg-bubble-peer", "bg-field", "bg-control", "chat-bg", "border-card"]);
     for dark in [true, false] {
         for name in &grounds {
-            let want = crate::look::parse_color(liquid_sheet_value(dark, name)).unwrap();
+            let kept = dark && crate::look::DARK_KEEPS.contains(name);
+            let want = if kept { Look::new(dark).c(name) } else { crate::look::parse_color(liquid_sheet_value(dark, name)).unwrap() };
             for place in [Glass::Page, Glass::Sidebar] {
                 assert_eq!(Look::on_glass(dark, place).c(name), want, "--lc-{name}, dark {dark}, {place:?}");
             }
@@ -1221,13 +1223,57 @@ fn settings_rooms_and_benchmarks_paint_no_ground_of_their_own_in_liquid() {
 }
 
 // shell.css:949-956 `.lc-bubble { background: var(--lc-bg-bubble-user) }`, a wash in Liquid glass
-// (25410, light 25428), and `--lc-bg-window` clear (25404): the page's palette says both. Standard's are tokens.css's.
+// (25410, light 25428), and `--lc-bg-window` clear (25404). The page's palette has the clear window, and light's wash;
+// dark keeps the bubble's own ground, a known difference. Standard's are tokens.css's.
 #[test]
-fn the_pages_palette_has_the_bubbles_wash_and_no_window_ground_only_in_liquid() {
+fn the_pages_palette_has_no_window_ground_in_liquid_and_only_light_washes_the_bubble() {
     for dark in [true, false] {
         let (plain, glass) = (Palette::new(dark), Palette::new(dark).on_glass());
         assert_eq!((plain.bg, plain.your_bubble), (Look::new(dark).c("bg-window"), Look::new(dark).c("bg-bubble-user")), "dark {dark}");
         assert_eq!(glass.bg, Color::TRANSPARENT, "dark {dark}");
-        assert_eq!(glass.your_bubble, crate::look::parse_color(liquid_sheet_value(dark, "bg-bubble-user")).unwrap(), "dark {dark}");
+        let bubble = if dark { plain.your_bubble } else { crate::look::parse_color(liquid_sheet_value(dark, "bg-bubble-user")).unwrap() };
+        assert_eq!(glass.your_bubble, bubble, "dark {dark}");
+    }
+}
+
+// shell.css:14377 (`.lc-picker__check`) and 11053 (`.lc-pettile__tick`) ink their marks with `--lc-bg-window`, clear in
+// Liquid glass (25404), so Electron's picked box is a plain square there. Here the mark is drawn in every look.
+#[test]
+fn a_ticked_box_shows_its_tick_in_every_look() {
+    fn box_drawn(s: &State, _: &mut Cx<State>) -> El {
+        let l = Look::of(&page_palette(s, s.appearance.unwrap()));
+        el().w_full().h_full().child(crate::compare_view::pick_check(&l, true).key("picked"))
+    }
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let rt = shown(&alone("picked", raised, nothing, box_drawn), dark, liquid);
+            let ink = rt.elements().into_iter().find_map(|e| e.text_color).expect("the tick is drawn");
+            let ground = info(&rt, "picked").unwrap().fill;
+            assert_eq!((ink, ground), (Look::new(dark).c("bg-window"), Look::new(dark).c("text-primary")), "dark {dark}, Liquid {liquid}");
+            assert_eq!(ink.a, 1.0, "dark {dark}, Liquid {liquid}");
+        }
+    }
+}
+
+// shell.css:14880-14889 `.lc-compare__head { position: sticky; background: var(--lc-bg-window) }`: the answers scroll
+// under the columns' names. In Liquid glass that ground is clear (25404), so here the names are on frost instead.
+#[test]
+fn compares_column_names_are_never_over_bare_answers() {
+    fn compare(s: &State, _: &mut Cx<State>) -> El {
+        crate::compare_view::view(s, &page_palette(s, s.appearance.unwrap()))
+    }
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let rt = shown(&alone("compare-head-a", raised, a_judged_comparison, compare), dark, liquid);
+            let head = rt.elements().into_iter()
+                .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("compare-head-"))).expect("a column's head");
+            let key = head.key.clone().unwrap();
+            if liquid {
+                assert_eq!(head.fill, liquid_float(dark), "dark {dark}");
+                assert_blur(&rt, &key);
+            } else {
+                assert_eq!(head.fill, Look::new(dark).c("bg-window"), "dark {dark}");
+            }
+        }
     }
 }

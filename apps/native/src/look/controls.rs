@@ -36,6 +36,13 @@ impl Look {
         self.t.color(name)
     }
 
+    /// The ink of a tick or a cross on a filled mark: the window's own ground, solid in every look. Electron writes
+    /// `color: var(--lc-bg-window)` (shell.css:11053,14377), which Liquid glass makes transparent (25404), so its ticks
+    /// are not drawn there. A KNOWN DIFFERENCE: these are.
+    pub(crate) fn tick_ink(&self) -> Color {
+        Look::new(self.dark).c("bg-window")
+    }
+
     /// The standalone window error uses these roles from Electron's window fallback in shell.css.
     pub(crate) fn window_fallback_type(&self) -> (TextStyle, TextStyle, TextStyle) {
         let body = self.t.px("text-body");

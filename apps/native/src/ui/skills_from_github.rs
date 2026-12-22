@@ -393,7 +393,7 @@ fn skill_row(skill: &PreviewSkill, sha: &str, picked: bool, p: &Palette) -> El {
     let held = skill.held.is_some();
     let mut check = row().w(13.0).h(13.0).radius(crate::look::shape::SKILLS_FROM_GITHUB_SKILL_ROW_CHECK).border(1.0, p.muted).center();
     if picked && !held {
-        check = check.fill(p.text).child(rune::icon(&crate::look::icons::CHECK, 11.0).color(p.bg).a11y_hidden());
+        check = check.fill(p.text).child(rune::icon(&crate::look::icons::CHECK, 11.0).color(crate::look::controls::Look::of(p).tick_ink()).a11y_hidden());
     }
     let mut name = row().gap(4.0).center_y().child(
         text(skill.name.clone()).font(reading(type_::REPLY_HEADING_2)).color(if held { p.muted } else { p.text }).wrap(),

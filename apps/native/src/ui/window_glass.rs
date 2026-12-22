@@ -300,6 +300,14 @@ pub(crate) fn frosted_surface(s: &State, dark: bool, surface: El) -> El {
     surface.fill(liquid_float(dark)).border(1.0, liquid_washes(dark).2).backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
 }
 
+/// A strip that stays put while the page scrolls beneath it: the window's own ground, and in Liquid glass, where that is
+/// clear, the frost of whatever floats, so nothing under it reads through its words. A KNOWN DIFFERENCE: Electron's
+/// `.lc-compare__head` is `background: var(--lc-bg-window)` (shell.css:14880-14889), transparent in Liquid (25404).
+pub(crate) fn kept_over_the_scroll(s: &State, l: &Look, strip: El) -> El {
+    if !liquid(s) { return strip.fill(l.c("bg-window")); }
+    strip.fill(liquid_float(l.dark)).backdrop_blur_saturated(LIQUID_BLUR.0, LIQUID_BLUR.1)
+}
+
 /// The look a dialog is drawn in: in Liquid glass its strips, fields and buttons let the frost through
 /// (shell.css:25407-25415,25425-25433); in any other look, the ordinary one.
 pub(crate) fn dialog_look(s: &State, dark: bool) -> Look {

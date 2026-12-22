@@ -119,8 +119,15 @@ pub(crate) enum Glass {
     Sidebar,
 }
 
+/// What dark Liquid glass leaves as it is in Standard, and Electron does not.
+#[cfg(test)]
+pub(crate) const DARK_KEEPS: [&str; 3] = ["bg-bubble-user", "bg-bubble-peer", "chat-bg"];
+
 /// What Liquid glass says differently at `place`: each token's name and value, as shell.css writes them (dark
 /// 25404-25415, light 25424-25433; light keeps dark's clear window and sidebar, which its block does not say again).
+///
+/// A KNOWN DIFFERENCE: in dark the message bubbles and the message box keep their own grounds (`DARK_KEEPS`), where
+/// Electron makes them washes too (25410-25411,25414).
 pub(crate) fn glass_overrides(dark: bool, place: Glass) -> &'static [(&'static str, &'static str)] {
     match (place, dark) {
         (Glass::Page, true) => &[
@@ -130,11 +137,8 @@ pub(crate) fn glass_overrides(dark: bool, place: Glass) -> &'static [(&'static s
             ("bg-raised", "rgba(255, 255, 255, 0.045)"),
             ("bg-raised-2", "rgba(255, 255, 255, 0.06)"),
             ("bg-selected", "rgba(255, 255, 255, 0.09)"),
-            ("bg-bubble-user", "rgba(255, 255, 255, 0.085)"),
-            ("bg-bubble-peer", "rgba(255, 255, 255, 0.055)"),
             ("bg-field", "rgba(255, 255, 255, 0.05)"),
             ("bg-control", "rgba(255, 255, 255, 0.065)"),
-            ("chat-bg", "rgba(255, 255, 255, 0.06)"),
             ("border-card", "rgba(255, 255, 255, 0.09)"),
         ],
         (Glass::Page, false) => &[
