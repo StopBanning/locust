@@ -39,3 +39,12 @@ fn the_persons_browser_after_another_kill_is_refused() {
         assert!(reason.contains("process 50 is Chrome, which no teammate started"), "{command:?}: {reason:?}");
     }
 }
+
+// A loop's variable written `${p}` is that variable too: its ids are looked up.
+#[test]
+fn a_loop_ending_its_braced_variable_is_read() {
+    assert_eq!(ended_ids("for p in 100 200; do kill -9 ${p}; done"), vec![100, 200]);
+    assert_eq!(ended_ids("for p in 100 200; do taskkill //F //PID ${p}; done"), vec![100, 200]);
+    let reason = stopped_because_with("for p in 100 50; do kill -9 ${p}; done", &ctx(), Some(&look)).unwrap_or_default();
+    assert!(reason.contains("process 50 is Chrome, which no teammate started"), "{reason:?}");
+}
