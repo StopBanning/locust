@@ -937,8 +937,8 @@ fn refusal(answer: &CommandAnswer, what: &str) -> CloudComputerError {
 }
 
 /// Select the last useful line, as Electron's lastWord does (cloud-computer.ts:568–571).
-/// Do not display unknown free-form provider text: the shared scrubber handles known
-/// secret shapes, but cannot identify an arbitrary unlabelled credential.
+/// Keep unfamiliar prose only where the shared scrubber and the additional
+/// provider-specific credential checks find nothing to remove.
 fn explained_refusal(answer: &CommandAnswer, what: &str, text_stdout: bool) -> String {
     let last = [
         if text_stdout {
