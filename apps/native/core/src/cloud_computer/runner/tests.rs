@@ -28,14 +28,16 @@ fn gh_passes_the_input_without_a_terminal_or_prompts() {
 }
 #[test]
 fn git_keeps_bytes_the_working_folder_and_index_override() {
-    let cwd = Path::new("/tmp");
+    // By its own name: on a Mac /tmp is a link, and the shell says where it leads.
+    let cwd = std::fs::canonicalize("/tmp").unwrap();
+    let here = format!("0:/tmp/fixture-index:{}", cwd.display());
     let answer = run_git(
         Path::new(SH),
         GitRequest {
-            args: &args(
-                r#"test "$GIT_TERMINAL_PROMPT:$GIT_INDEX_FILE:$PWD" = "0:/tmp/fixture-index:/tmp" || exit 9; printf '\377\000'"#,
-            ),
-            folder: cwd,
+            args: &args(&format!(
+                r#"test "$GIT_TERMINAL_PROMPT:$GIT_INDEX_FILE:$PWD" = "{here}" || exit 9; printf '\377\000'"#
+            )),
+            folder: &cwd,
             env: &[("GIT_INDEX_FILE", Path::new("/tmp/fixture-index"))],
         },
     );
