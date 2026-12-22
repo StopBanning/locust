@@ -583,17 +583,17 @@ pub(super) fn view<S: 'static>(
         .backdrop_blur(l.t.px("scrim-blur"))
         .transition(entry(
             rune::Transition::opacity(),
-            motion::COMMAND_PALETTE_SCRIM_ENTRY,
+            crate::look::motion::COMMAND_PALETTE_SCRIM_ENTRY,
         ))
         .child(
             frame.transition(entry(
                 rune::Transition::opacity()
                     .combined(rune::Transition::offset(
                         0.,
-                        motion::COMMAND_PALETTE_ENTRY_Y,
+                        crate::look::motion::COMMAND_PALETTE_ENTRY_Y,
                     ))
                     .combined(rune::Transition::scale(motion::COMMAND_PALETTE_ENTRY_SCALE)),
-                motion::ROUTINE_DIALOG_ENTRY,
+                crate::look::motion::ROUTINE_DIALOG_ENTRY,
             )),
         )
         .modal(false, move |s: &mut S| {
