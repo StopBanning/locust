@@ -208,13 +208,42 @@ impl<'a> VoiceSettings<'a> {
         cancel: &AtomicBool,
         http: &dyn TranscriptionTransport,
     ) -> Result<String, String> {
+        self.transcribe_selected(wav, captured_as, cancel, http, None)
+    }
+
+    /// The desktop host reports a stale selection before considering the
+    /// selected adapter (Electron voice-host.ts:122–125,187–195).
+    pub(crate) fn transcribe_for_host(
+        &self,
+        wav: &[u8],
+        captured_as: Mode,
+        cancel: &AtomicBool,
+        http: &dyn TranscriptionTransport,
+    ) -> Result<String, String> {
+        self.transcribe_selected(
+            wav,
+            captured_as,
+            cancel,
+            http,
+            Some("Voice typing changed in Settings. Your message is unchanged; press the microphone again."),
+        )
+    }
+
+    fn transcribe_selected(
+        &self,
+        wav: &[u8],
+        captured_as: Mode,
+        cancel: &AtomicBool,
+        http: &dyn TranscriptionTransport,
+        host_stale: Option<&str>,
+    ) -> Result<String, String> {
         if !valid_wav(wav) {
             return Err(
                 "Voice typing needs a recording of at most one minute. Your message is unchanged."
                     .into(),
             );
         }
-        if captured_as != Mode::OpenAi && self.platform != "win32" {
+        if host_stale.is_none() && captured_as != Mode::OpenAi && self.platform != "win32" {
             return Err(local_only(self.platform));
         }
         let key = {
@@ -222,7 +251,7 @@ impl<'a> VoiceSettings<'a> {
             let stored = self.read();
             let settings = stored.public(self.platform);
             if captured_as != settings.mode {
-                return Err("Voice typing changed in Settings. Your message is unchanged. Press the microphone again.".into());
+                return Err(host_stale.unwrap_or("Voice typing changed in Settings. Your message is unchanged. Press the microphone again.").into());
             }
             if captured_as != Mode::OpenAi {
                 return Err(
