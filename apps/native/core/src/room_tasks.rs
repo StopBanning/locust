@@ -13,25 +13,81 @@ use crate::room_task::{
 /// Never start more than this many waiting room members on one run ending (`MAX_DRAIN_PER_RUN`).
 pub const MAX_DRAIN_PER_RUN: usize = 8;
 
-/// The waiting members a start is being made for right now, by (scope, post, member). A post starts its members on the
-/// window's job while a run ending drains the queue on that run's own thread; Electron's single JS thread never ran the
-/// two at once, but here the second could read a member still queued and start it again (an irreversible act, twice).
-static STARTING: std::sync::Mutex<std::collections::BTreeSet<(String, String, String)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+/// The waiting members being started, by (scope, post, member). An end that
+/// visits a held claim leaves a wake for its owner instead of starting twice.
+type ClaimKey = (String, String, String);
+static STARTING: std::sync::Mutex<std::collections::BTreeMap<ClaimKey, bool>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-/// One start of one waiting member, held until it is marked started (or refused, or left queued).
-pub struct QueuedClaim((String, String, String));
+/// One waiting member, claimed until its start is recorded or it is left queued.
+struct QueuedClaim(Option<ClaimKey>);
 
-impl Drop for QueuedClaim {
-    fn drop(&mut self) {
-        crate::invariants::lock(&STARTING).remove(&self.0);
+impl QueuedClaim {
+    /// Retry a Busy/NoSlot only if an end overlapped this attempt. Deciding
+    /// to stop and releasing the claim are atomic with a drain leaving a wake.
+    fn retry_or_release(&mut self) -> bool {
+        let mut starting = crate::invariants::lock(&STARTING);
+        let key = self.0.as_ref().expect("active room claim");
+        if std::mem::take(starting.get_mut(key).expect("held room claim")) {
+            return true;
+        }
+        starting.remove(key);
+        self.0 = None;
+        false
     }
 }
 
-/// claim_queued: the right to start this member for this post, or None while another path is starting it. `scope` is
-/// the data folder (or a test host's own id), so two folders never wait on each other.
-pub fn claim_queued(scope: &str, post_id: &str, teammate_id: &str) -> Option<QueuedClaim> {
+impl Drop for QueuedClaim {
+    fn drop(&mut self) {
+        if let Some(key) = &self.0 {
+            crate::invariants::lock(&STARTING).remove(key);
+        }
+    }
+}
+
+#[cfg(test)]
+fn claim_queued(scope: &str, post_id: &str, teammate_id: &str) -> Option<QueuedClaim> {
+    claim_member(scope, post_id, teammate_id, false)
+}
+
+fn claim_member(scope: &str, post_id: &str, teammate_id: &str, from_end: bool) -> Option<QueuedClaim> {
+    use std::collections::btree_map::Entry;
     let key = (scope.to_owned(), post_id.to_owned(), teammate_id.to_owned());
-    crate::invariants::lock(&STARTING).insert(key.clone()).then(|| QueuedClaim(key))
+    match crate::invariants::lock(&STARTING).entry(key.clone()) {
+        Entry::Occupied(mut claim) => {
+            if from_end {
+                *claim.get_mut() = true;
+            }
+            None
+        }
+        Entry::Vacant(claim) => {
+            claim.insert(false);
+            Some(QueuedClaim(Some(key)))
+        }
+    }
+}
+
+/// Keep the claim across the host start and its receipt write, never the mutex.
+/// The caller re-reads the queue on every attempt. Ordinary room posts never
+/// generate synthetic wakes, and an idle Busy/NoSlot does not spin.
+pub(crate) fn start_claimed<E>(
+    scope: &str,
+    post_id: &str,
+    teammate_id: &str,
+    from_end: bool,
+    mut start_and_record: impl FnMut() -> Result<Option<StartMemberOutcome>, E>,
+) -> Result<Option<StartMemberOutcome>, E> {
+    let Some(mut claim) = claim_member(scope, post_id, teammate_id, from_end) else {
+        return Ok(None);
+    };
+    loop {
+        let outcome = start_and_record()?;
+        if !matches!(outcome, Some(StartMemberOutcome::Busy | StartMemberOutcome::NoSlot))
+            || !claim.retry_or_release()
+        {
+            return Ok(outcome);
+        }
+    }
 }
 
 /// Read again under the claim: a member another path already started (or refused) is not started twice.
@@ -194,47 +250,20 @@ pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
                     if started >= MAX_DRAIN_PER_RUN {
                         break 'drain;
                     }
-                    // The list above may be stale: claim the member, then check it is still waiting.
-                    let Some(_claim) = claim_queued(&host.claim_scope(), &post.post_id, teammate_id) else { continue };
-                    if !host.list_rooms().is_ok_and(|now| still_queued(&now, &room.room_id, &post.post_id, teammate_id)) {
-                        continue;
-                    }
-                    let outcome = host.start_queued_member(room, teammate_id, post);
-                    match outcome {
-                        StartMemberOutcome::NoSlot => {
-                            break 'drain;
+                    // Re-read under the claim; the list above can be stale.
+                    let result = start_claimed(&host.claim_scope(), &post.post_id, teammate_id, true, || {
+                        if !host.list_rooms().is_ok_and(|now| still_queued(&now, &room.room_id, &post.post_id, teammate_id)) {
+                            return Ok::<_, ()>(None);
                         }
-                        StartMemberOutcome::Busy => continue,
-                        StartMemberOutcome::Refused { message } => {
-                            let _ = host.mark_refuse_queued(
-                                &room.room_id,
-                                &post.post_id,
-                                teammate_id,
-                                &message,
-                            );
-                            host.notify(RoomNotice {
-                                room_id: room.room_id.clone(),
-                                room_name: room.name.clone(),
-                                message: String::new(),
-                            });
-                        }
-                        StartMemberOutcome::Started { mission_id } => {
-                            started += 1;
-                            if host
-                                .mark_start_queued(
+                        let outcome = host.start_queued_member(room, teammate_id, post);
+                        match &outcome {
+                            StartMemberOutcome::NoSlot | StartMemberOutcome::Busy => {}
+                            StartMemberOutcome::Refused { message } => {
+                                let _ = host.mark_refuse_queued(
                                     &room.room_id,
                                     &post.post_id,
                                     teammate_id,
-                                    &mission_id,
-                                )
-                                .is_ok()
-                            {
-                                try_claim_row_at_start(
-                                    &post.text,
-                                    room,
-                                    &roster,
-                                    teammate_id,
-                                    |req| host.assign_task_at_start(req),
+                                    message,
                                 );
                                 host.notify(RoomNotice {
                                     room_id: room.room_id.clone(),
@@ -242,7 +271,37 @@ pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
                                     message: String::new(),
                                 });
                             }
+                            StartMemberOutcome::Started { mission_id } => {
+                                if host
+                                    .mark_start_queued(
+                                        &room.room_id,
+                                        &post.post_id,
+                                        teammate_id,
+                                        mission_id,
+                                    )
+                                    .is_ok()
+                                {
+                                    try_claim_row_at_start(
+                                        &post.text,
+                                        room,
+                                        &roster,
+                                        teammate_id,
+                                        |req| host.assign_task_at_start(req),
+                                    );
+                                    host.notify(RoomNotice {
+                                        room_id: room.room_id.clone(),
+                                        room_name: room.name.clone(),
+                                        message: String::new(),
+                                    });
+                                }
+                            }
                         }
+                        Ok(Some(outcome))
+                    });
+                    match result {
+                        Ok(Some(StartMemberOutcome::NoSlot)) => break 'drain,
+                        Ok(Some(StartMemberOutcome::Started { .. })) => started += 1,
+                        _ => {}
                     }
                 }
             }
@@ -371,6 +430,7 @@ mod tests {
         scope: String,
         /// A member whose start ends another run at once (its end drains the queue before this start is marked).
         reenter_on: RefCell<Option<String>>,
+        busy_as_end_arrives: RefCell<Option<StartMemberOutcome>>,
         rooms: RefCell<Vec<PublicRoom>>,
         teammates: Vec<RoomMemberInfo>,
         missions: RefCell<BTreeMap<String, Option<MissionOutcomeRecord>>>,
@@ -388,6 +448,7 @@ mod tests {
             Self {
                 scope: format!("fake-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
                 reenter_on: RefCell::new(None),
+                busy_as_end_arrives: RefCell::new(None),
                 rooms: RefCell::new(rooms),
                 teammates: vec![
                     RoomMemberInfo {
@@ -435,6 +496,11 @@ mod tests {
             _post: &RoomPost,
         ) -> StartMemberOutcome {
             self.started.borrow_mut().push(teammate_id.to_owned());
+            let busy = self.busy_as_end_arrives.borrow_mut().take();
+            if let Some(busy) = busy {
+                on_run_ended(self, "m_released_slot");
+                return busy;
+            }
             let reenter = self.reenter_on.borrow().as_deref() == Some(teammate_id);
             if reenter {
                 self.reenter_on.borrow_mut().take();
@@ -916,6 +982,55 @@ mod tests {
         assert!(post.queued.is_empty());
         assert_eq!(post.missions.get("tm_wren").map(String::as_str), Some("m_tm_wren"));
         assert_eq!(post.missions.get("tm_booty").map(String::as_str), Some("m_tm_booty"));
+    }
+
+    #[test]
+    fn room_drain_retries_the_busy_or_full_start_when_an_end_could_not_take_its_claim() {
+        for busy in [StartMemberOutcome::Busy, StartMemberOutcome::NoSlot] {
+            let room = make_room(&["tm_wren"], vec![make_post("post_1", &[], &["tm_wren"])]);
+            let host = FakeHost::new(vec![room]);
+            *host.busy_as_end_arrives.borrow_mut() = Some(busy);
+            on_run_ended(&host, "m_before");
+            assert_eq!(host.started.borrow().as_slice(), &["tm_wren", "tm_wren"]);
+            assert_eq!(*host.start_writes.borrow(), [("tm_wren".into(), "m_tm_wren".into())]);
+            assert!(host.rooms.borrow()[0].posts[0].queued.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_room_claim_uses_a_raced_end_once_then_waits_again_if_still_busy() {
+        let room = make_room(&["tm_wren"], vec![make_post("post_1", &[], &["tm_wren"])]);
+        let host = FakeHost::new(vec![room]);
+        *host.busy_as_end_arrives.borrow_mut() = Some(StartMemberOutcome::Busy);
+        host.start_outcomes.borrow_mut().insert("tm_wren".into(), StartMemberOutcome::Busy);
+        on_run_ended(&host, "m_before");
+        assert_eq!(host.started.borrow().as_slice(), &["tm_wren", "tm_wren"]);
+        assert_eq!(host.rooms.borrow()[0].posts[0].queued, vec!["tm_wren"]);
+        assert!(host.start_writes.borrow().is_empty());
+        host.start_outcomes.borrow_mut().clear();
+        on_run_ended(&host, "m_next");
+        assert_eq!(*host.start_writes.borrow(), [("tm_wren".into(), "m_tm_wren".into())]);
+    }
+
+    #[test]
+    fn an_initial_room_post_accepts_a_wake_but_another_post_worker_does_not_create_one() {
+        let room = make_room(&["tm_wren"], vec![make_post("post_1", &[], &["tm_wren"])]);
+        let host = FakeHost::new(vec![room]);
+        for waking_end in [false, true] {
+            let mut tries = 0;
+            let result = start_claimed(&host.claim_scope(), "post_1", "tm_wren", false, || {
+                tries += 1;
+                if tries == 1 && waking_end {
+                    on_run_ended(&host, "m_released_slot");
+                } else if tries == 1 {
+                    assert!(claim_queued(&host.claim_scope(), "post_1", "tm_wren").is_none());
+                }
+                Ok::<_, ()>(Some(StartMemberOutcome::Busy))
+            });
+            assert_eq!(result, Ok(Some(StartMemberOutcome::Busy)));
+            assert_eq!(tries, if waking_end { 2 } else { 1 });
+            assert!(host.started.borrow().is_empty(), "the end only hands the wake to the owner");
+        }
     }
 
     /// A claim is held while a start is made and let go after, whatever the start came to; another folder never waits.
