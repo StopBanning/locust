@@ -4983,10 +4983,10 @@ apps/desktop/src/renderer/src/a-verbose-transcript-opens-every-step.test.tsx	tim
 apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	opens, and hangs up everything: microphone, connection, and Codex	yes
 apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	turns the microphone off when the audio cannot be built (#8)	yes
 apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	stops Codex’s call when its answer is refused here (#9)	yes
-apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	gives up in words when the connection never comes up (#10)	no
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	gives up in words when the connection never comes up (#10)	yes
 apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	is reached by End while Codex is still placing it (#5)	yes
-apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	says a dropped call dropped, after a disconnection that does not come back (#10)	no
-apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	keeps a call whose connection comes back in time	no
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	says a dropped call dropped, after a disconnection that does not come back (#10)	yes
+apps/desktop/src/renderer/src/a-voice-call-closes-what-it-opened.test.ts	keeps a call whose connection comes back in time	yes
 apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	names the voice it plays, and says it is a play	yes
 apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	waits for a voice to be picked, and is not there without a way to play one	yes
 apps/desktop/src/renderer/src/a-voice-is-heard-before-it-is-chosen.test.tsx	sits beside Talk's voice in Settings	yes
