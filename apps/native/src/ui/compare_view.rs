@@ -3411,6 +3411,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let wide_columns = cmp.slots.len().saturating_sub(rails).max(1) as f32;
     let available = s.compare.scroll.port[2] - COMPARE_GUTTER - 2.0 * grid_padding - rails as f32 * COLUMN_RAIL;
     let main_width = (available / wide_columns).max(COLUMN_MIN);
+    // The pane's width is known only once it has been laid out. Before that the columns stand at their least width,
+    // with the names run into their states: that one frame is not shown, and they take their own width at once.
+    let shown = if s.compare.scroll.port[2] > 0.0 { 1.0 } else { 0.0 };
     let grid_width = rails as f32 * COLUMN_RAIL + wide_columns * main_width;
     let outer_width = grid_width + 2.0 * grid_padding;
     let prompts = compare_questions(cmp, &s.compare.snapshots);
@@ -4055,6 +4058,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .on_scroll_offset(move |at| { feet_shift.set([-at.offset[0], 0.0]); })
             .on_layout_tx(|s: &mut State, rect, tx| {
                 let scroll = &mut s.compare.scroll;
+                if scroll.port[2] <= 0.0 { tx.instant(); }
                 let resized = (scroll.port[2] - rect[2]).abs() > 0.5;
                 scroll.port = rect;
                 for column in &scroll.columns {
@@ -4062,11 +4066,11 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 }
                 if !resized { tx.live_only(); }
             })
-            .child(scroll_body),
+            .child(scroll_body.opacity(shown)),
     ).child(
         col().key("compare-feet").w_full().min_w(0.0).clip_rounded(crate::look::shape::COMPARE_FEET_CLIP)
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
-            .child(feet),
+            .child(feet.opacity(shown)),
     ).children(judge_menus)
 }
 
