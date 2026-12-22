@@ -65,7 +65,7 @@ impl Http {
             && self
                 .headers
                 .get("x-ratelimit-remaining")
-                .is_none_or(|n| n != "0")
+                .is_none_or(|n| n.parse::<u64>().is_ok_and(|remaining| remaining > 0))
     }
 
     fn okay(&self, answer: &CommandAnswer) -> bool {
