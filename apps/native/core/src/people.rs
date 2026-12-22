@@ -578,6 +578,8 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
         }
     }
     entry["name"] = json!(name);
+    // An edit that carries the record's own creation time is the whole stored record, as the window saves it.
+    let mut whole_record = false;
     if creating {
         let raw_id = id("tm")?;
         entry["teammateId"] = json!(raw_id.chars().take(27).collect::<String>());
@@ -590,6 +592,7 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
             .iter()
             .find(|r| r["teammateId"] == entry["teammateId"])
             .ok_or("Unknown teammate")?;
+        whole_record = prev["createdAt"].is_string() && entry["createdAt"] == prev["createdAt"];
         if entry["hue"].as_str().is_none_or(|h| h.is_empty()) {
             entry["hue"] = prev
                 .get("hue")
@@ -711,6 +714,10 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
             .ok_or("Unknown teammate")?;
         for carry in ["starters", "connectors", "ownBrowser", "route", "voice"] {
             if carry == "voice" && voice_given {
+                continue;
+            }
+            // The own-browser switch saves the whole record without `ownBrowser` to turn it off (setOwnBrowser).
+            if carry == "ownBrowser" && whole_record {
                 continue;
             }
             if entry.get(carry).is_none()
@@ -4055,3 +4062,7 @@ mod people_about_you_persistence_tests;
 #[cfg(test)]
 #[path = "a_person_cannot_lift_the_organizations_spend_limit_tests.rs"]
 mod a_person_cannot_lift_the_organizations_spend_limit_tests;
+
+#[cfg(test)]
+#[path = "people_settings_stick_tests.rs"]
+mod people_settings_stick_tests;
