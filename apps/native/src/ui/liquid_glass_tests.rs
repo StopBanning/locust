@@ -1035,7 +1035,11 @@ fn what_floats_together_is_all_frosted() {
         s.usage_panel.open = true;
         s.palette_open = true;
     });
-    let rt = shown(&all, true, true);
+    let mut rt = shown(&all, true, true);
+    // The find bar takes room from the thread, which then ends in view and puts the way down away (`on_at_bottom`):
+    // it is scrolled up again here.
+    rt.update(|s, _| s.thread_away = true);
+    for _ in 0..8 { rt.frame(0.05); }
     for id in ["composer-box", "find-bar", "jump-to-bottom", "row-menu", "usage-dialog", "command-palette"] {
         assert_blur(&rt, id);
     }
