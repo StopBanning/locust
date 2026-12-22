@@ -708,3 +708,18 @@ fn a_press_outside_puts_the_ordinary_picker_away_too() {
     press_outside(&mut rt);
     assert!(rt.state.model_menu.is_none(), "a press outside puts the picker away");
 }
+
+// Composer.tsx:1565: Escape in the box stops a running turn only while neither the mode menu nor the picker is open. The
+// comparison's own mode menu is that menu while models are picked (Composer.tsx:2507-2511).
+#[test]
+fn escape_in_the_box_leaves_a_running_turn_alone_while_the_comparisons_mode_menu_is_open() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    click(&mut rt, "mode-chip");
+    assert!(shown(&rt, "comparison-mode-menu"));
+    a_running_turn(&mut rt);
+    assert!(rt.state.mode_menu, "a run that starts leaves the open menu open");
+    rt.update(|s, tx| assert!(
+        !crate::composer_wiring::composer_input_key(s, &KeyEvent::from(Key::Escape), tx),
+        "the menu's Escape, not the run's"));
+}

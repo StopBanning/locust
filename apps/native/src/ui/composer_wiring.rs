@@ -817,7 +817,9 @@ pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -
             at_open: !at.is_empty(),
             at_len: at.len(),
             running: turn_running(s),
-            menu_open: s.model_menu.is_some(),
+            // Composer.tsx:1565 `!modeOpen && !pickerOpen`: the mode menu, the comparison's included (Composer.tsx:2507),
+            // and the picker, the comparison's checklist included (Composer.tsx:2884).
+            menu_open: s.model_menu.is_some() || s.mode_menu || crate::compare_view::checklist_open(s),
             value_empty: s.draft.text.is_empty(),
             recalling: s.recall_at >= 0,
             history_len: s.sent_history.len(),

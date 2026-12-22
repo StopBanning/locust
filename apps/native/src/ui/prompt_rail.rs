@@ -263,6 +263,8 @@ fn menu_is_open(s: &State) -> bool {
     s.org_menu_id.is_some()
         || s.model_menu.is_some()
         || s.mode_menu
+        // PromptRail.tsx:42-46 counts every open `role="menu"`: Compare's "Direct or compare" is one (Composer.tsx:2428).
+        || s.compare.mode_menu
         || s.reference_menu
         || s.plus_menu
         || s.palette_open
@@ -435,6 +437,16 @@ mod tests {
             shift,
             key: k,
         }
+    }
+
+    // PromptRail.tsx:42-46: an open menu (role="menu" or "listbox") keeps the rail's keys. Compare's "Direct or compare"
+    // menu is one (Composer.tsx:2428).
+    #[test]
+    fn the_chat_mode_menu_keeps_the_rails_keys() {
+        let mut s = State::default();
+        assert!(!menu_is_open(&s));
+        s.compare.mode_menu = true;
+        assert!(menu_is_open(&s));
     }
 
     // apps/desktop/src/renderer/src/a-long-conversation-has-a-rail-of-your-messages.test.tsx:35
