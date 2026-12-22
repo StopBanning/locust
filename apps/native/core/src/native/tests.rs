@@ -4618,3 +4618,110 @@ fn the_shared_entry_says_starting_runtime_before_any_runtime_dispatches() {
     let launched = after_reading.find("run_turn(").expect("the real common runtime dispatch");
     assert!(marked < launched, "StartingRuntime is said before the process starts");
 }
+
+/// The only real run still holding a slot is a side question; the other
+/// seven slots are inert reservations, not turns that could wake the queues.
+/// Electron codex-mission.ts:1100–1116 releases the slot before onRunEnded,
+/// and relay.ts:1538–1547 / room-tasks.ts drain waiting work on every end.
+fn side_slot_waiter(room_waiter: bool) {
+    let t = Temp::new();
+    let store = t.store();
+    let route = json!({"runtime":"codex","model":"synthetic-model","mode":"ask"});
+    store.save_json("teammates.json", &json!({
+        "schemaVersion":1,
+        "teammates":[
+            teammate_json("tm_codec","Codec","Code",route.clone()),
+            teammate_json("tm_pip","Pip","Writing",route)
+        ],
+        "missionOwners":{}, "settings":{"relay":true,"relayHopCap":2}
+    })).unwrap();
+    let _guard = hooks::install(store.clone(), fake("room-side-wake"));
+    let parent = send(job(&t, None, "Parent question")).unwrap().conversation_id;
+    finished(&parent);
+    wait("parent ending", || TURN_THREADS.load(Ordering::SeqCst) == 0);
+
+    let fake_slots = with_running(|m| {
+        let keys: Vec<_> = (0..MAX_LIVE_TURNS - 1).map(|n| format!("side-test-slot-{n}")).collect();
+        for k in &keys {
+            m.insert(k.clone(), Arc::new(AtomicBool::new(false)));
+        }
+        Registered(keys, None, None)
+    });
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME) = Some(Box::new(move || {
+        let _ = entered_tx.send(());
+        // A panic in the test drops the sender and releases the fake turn.
+        let _ = release_rx.recv();
+    }));
+    let side = send_from(
+        job(&t, None, "Question on the copy"),
+        Origin { mode: Some(Mode::Ask), started_by: Some(json!({"kind":"side","of":parent,"question":1})), ..Default::default() },
+    ).unwrap().conversation_id;
+    entered_rx.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    assert_eq!(with_running(|m| live_turns(m)), MAX_LIVE_TURNS);
+    let room = if room_waiter {
+        let room = crate::room_store::create(&store, "Writing room", &["tm_pip".into()]).unwrap();
+        let post = crate::rooms::post_to_room(&store, &room.room_id, "Check spelling", None).unwrap();
+        assert_eq!(post.post.queued, ["tm_pip"]);
+        // Even a stale association pointing at this side's ledger must
+        // not give the slot notification a room owner or a task block.
+        crate::room_store::add_post(&store, &room.room_id, crate::room_store::NewPostInput {
+            text: "Old association".into(), missions: [("tm_pip".into(), side.clone())].into(),
+            queued: Vec::new(), refused: Default::default(), to: Vec::new()
+        }).unwrap();
+        Some(room.room_id)
+    } else {
+        let workroom = crate::workroom::Workroom::for_store(&store);
+        let from = crate::workroom::Party { teammate_id: "tm_codec".into(), name: "Codec".into() };
+        let to = crate::workroom::Party { teammate_id: "tm_pip".into(), name: "Pip".into() };
+        let message = workroom.post(&from, &parent, &to, "Check spelling.", None).unwrap();
+        relay().on_shared(&crate::relay::SharingMission {
+            run_id: format!("run_{parent}"), mission_id: parent.clone(), runtime: "codex".into(),
+            sandbox: "read-only".into(), model: Some("synthetic-model".into()),
+            peer: crate::people::peer_roster_entry(&store, "tm_codec").unwrap(), relay: None, started_by: None,
+        }, &[crate::relay::RelayedMessage {
+            message_id: message.message_id, from_teammate_id: "tm_codec".into(), from_name: "Codec".into(),
+            from_mission_id: parent.clone(), to_teammate_id: "tm_pip".into(), to_name: "Pip".into(),
+            text: "Check spelling.".into(), urgent: false, defer: false, wants_answer: false,
+        }]);
+        assert!(relay_live_state(&[parent.clone()]).notices.iter().any(|n| n.message.contains("Every run slot is in use")));
+        assert!(crate::people::hub_of(&store, "tm_pip").is_none());
+        None
+    };
+
+    release_tx.send(()).unwrap();
+    // TURN_THREADS includes the side's entire ending. The reservations
+    // cannot end, so if a waiter is admitted the only wake was this side.
+    wait("side and any newly admitted turn to finish", || TURN_THREADS.load(Ordering::SeqCst) == 0);
+    assert!(!owns(&side));
+    assert_eq!(with_running(|m| live_turns(m)), MAX_LIVE_TURNS - 1);
+    if let Some(room_id) = room {
+        let room = crate::room_store::get(&store, &room_id).unwrap().unwrap();
+        let post = &room.posts[0];
+        assert!(post.queued.is_empty(), "the side's freed slot must drain queued room members");
+        assert_eq!(post.missions.len(), 1);
+        assert!(post.missions.contains_key("tm_pip"));
+        assert!(!post.missions.values().any(|id| id == &side));
+        assert!(room.tasks.is_empty(), "the side's task blocks are not room work");
+    } else {
+        assert!(crate::people::hub_of(&store, "tm_pip").is_some(), "the side's freed slot must admit the deferred reply");
+    }
+    // A side's owner, shares and task blocks are not forwarded with a
+    // slot release. Its own answer remains in its ledger.
+    let side_record = crate::ledger::read_transcript(path_of(&t, &side));
+    assert!(side_record.peer_links.is_empty());
+    assert!(crate::workroom::Workroom::for_store(&store).read().messages.iter().all(|m| m.from_mission != side));
+    assert!(side_record.items.iter().any(|item| matches!(item, Item::Assistant { text, .. } if text.contains("Side answer from copy."))));
+    drop(fake_slots);
+}
+
+#[test]
+fn a_side_question_ending_frees_a_slot_for_a_deferred_relay() {
+    side_slot_waiter(false);
+}
+
+#[test]
+fn a_side_question_ending_frees_a_slot_for_a_queued_room_post() {
+    side_slot_waiter(true);
+}
