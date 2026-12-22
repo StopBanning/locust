@@ -417,23 +417,6 @@ pub fn brand_row(l: &Look) -> El {
         )
 }
 
-/// A lightweight chip for the Home shortcuts and comparison slots (not the composer footer).
-pub fn composer_chip(l: &Look, lead: Option<El>, words: &str, chevron: bool) -> El {
-    let mut e = composer_chip_row(l, lead);
-    if !words.is_empty() {
-        e = e.child(text(words.to_owned()).font(TextStyle::new(crate::look::type_::HOME_SHORTCUT_CHIP_LABEL_PX, 400.0)).color(l.c("text-secondary")).truncate().shrink());
-    }
-    if chevron {
-        e = e.child(glyph(l, &super::icons::CHEVRON_DOWN, 13.0, Some(l.c("text-muted"))));
-    }
-    e.role("button").label(words)
-}
-
-fn composer_chip_row(l: &Look, lead: Option<El>) -> El {
-    row().py(4.0).px(6.0).gap(6.0).center_y().radius(l.t.px("radius-control")).hover(l.c("hover-surface"))
-        .children(lead)
-}
-
 // shell.css:25141–25161: the footer overrides the boxed controls; opening a menu does not override
 // this paint. Only hover changes the background and inherited ink.
 pub(crate) fn composer_footer_ink(l: &Look, hovered: bool) -> Color {
