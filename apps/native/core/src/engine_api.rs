@@ -124,6 +124,8 @@ pub trait EngineApi: std::marker::Send + Sync {
         let _ = mission_ids;
         native::RelayLiveState::default()
     }
+    /// Memory updates from finished turns, handed over to the window once.
+    fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { Vec::new() }
     /// Pending room notices (drained room queue wakeups, completion notices, board moves).
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice>;
 }
@@ -218,6 +220,7 @@ impl EngineApi for InProcess {
     fn relay_live_state(&self, mission_ids: &[String]) -> native::RelayLiveState {
         native::relay_live_state(mission_ids)
     }
+    fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { native::take_memory_changes() }
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
         native::take_room_notices()
     }

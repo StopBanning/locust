@@ -485,3 +485,19 @@ fn the_admitted_issue_survives_the_engine_request_and_copies_only_to_its_success
     let other = other["ok"]["conversationId"].as_str().unwrap_or_else(|| panic!("{other}"));
     assert_eq!(crate::github_issues::remembered(&store, other), None);
 }
+
+#[test]
+fn a_window_read_hears_the_engines_memory_change_without_a_second_reader() {
+    let t = Temp::new();
+    let _guard = native::hooks::install(t.store(), None);
+    native::push_memory_changed(crate::people::MemoryChanged {
+        by: "fixture".into(), kept: vec!["fixture memory".into()], ..Default::default()
+    });
+    let ordinary = answer(&crate::engine_api::InProcess, &json!({"op": "reads"}));
+    assert!(ordinary["ok"]["memory_changes"].is_null(), "{ordinary}");
+    let window = answer(&crate::engine_api::InProcess, &json!({"op": "reads", "memoryChanges": true}));
+    assert!(window["ok"]["memory_changes"].as_array().is_some_and(|rows| rows.iter().any(|row| row["by"] == "fixture" && row["kept"] == json!(["fixture memory"]))), "{window}");
+    let next = answer(&crate::engine_api::InProcess, &json!({"op": "reads", "memoryChanges": true}));
+    assert_eq!(next["ok"]["memory_changes"], json!([]));
+}
+

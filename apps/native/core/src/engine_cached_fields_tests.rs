@@ -77,3 +77,28 @@ fn the_reader_wakes_for_content_or_a_notice_but_not_reordering() {
     assert_eq!(client.room_notices()[0].message, "A notice");
     assert!(client.room_notices().is_empty());
 }
+
+#[test]
+fn an_engine_memory_update_wakes_the_window_once_even_on_a_stale_read() {
+    let client = Client::new(PathBuf::new());
+    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&wakes);
+    *crate::invariants::lock(&client.inner.wake) = Some(Arc::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    }));
+    client.inner.changes.store(1, Ordering::Relaxed);
+    let mut said = response();
+    let memory = crate::people::MemoryChanged {
+        by: "fixture".into(), kept: vec!["fact".into()], proposed: vec!["proposal".into()],
+        forgotten: vec!["forgotten".into()], rewritten: vec!["rewritten".into()],
+        proposed_changes: vec!["changed".into()], proposed_forgets: vec!["forget".into()],
+        proposed_tidy: 2, tidy_refused: vec!["refused".into()], about_you_suggested: vec!["about".into()],
+    };
+    said["memory_changes"] = memory_changes_json(&[memory.clone()]);
+    client.inner.accept_reads(0, &said);
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    assert_eq!(client.memory_changes(), vec![memory]);
+    assert!(client.memory_changes().is_empty());
+    assert!(crate::invariants::lock(&client.inner.reads).is_none(), "stale snapshot is not retained");
+}
+

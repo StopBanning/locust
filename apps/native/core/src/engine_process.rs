@@ -485,7 +485,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         // Everything a window reads, in one answer (its client's reader asks this twice a second).
         "reads" => {
             if let Some(away) = request["chatAway"].as_bool() { engine.chat_away(away); }
-            Ok(json!({
+            let mut reads = json!({
             "running": engine.running(),
             "running_checks": engine.running_checks(),
             "mid_turn": engine.taking_mid_turn(),
@@ -493,7 +493,12 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             "room_notices": notices_json(&engine.room_notices()),
             "watch_conversation_starts": true,
             "chat_changes": engine.chat_changes(),
-        })) },
+            });
+            if request["memoryChanges"] == true {
+                reads["memory_changes"] = memory_changes_json(&engine.memory_changes());
+            }
+            Ok(reads)
+        }
         "ping" => Ok(Value::from("engine")),
         other => Err(format!("The engine does not know the request {other}.")),
     })();
@@ -787,6 +792,27 @@ fn notices_json(notices: &[crate::room_tasks::RoomNotice]) -> Value {
     Value::Array(notices.iter().map(|n| json!({"roomId": n.room_id, "roomName": n.room_name, "message": n.message})).collect())
 }
 
+fn memory_changes_json(rows: &[crate::people::MemoryChanged]) -> Value {
+    Value::Array(rows.iter().map(|row| json!({"by": row.by, "kept": row.kept, "proposed": row.proposed, "forgotten": row.forgotten, "rewritten": row.rewritten, "proposed_changes": row.proposed_changes, "proposed_forgets": row.proposed_forgets, "proposed_tidy": row.proposed_tidy, "tidy_refused": row.tidy_refused, "about_you_suggested": row.about_you_suggested})).collect())
+}
+
+fn memory_changes_from(v: &Value) -> Vec<crate::people::MemoryChanged> {
+    v.as_array().into_iter().flatten().filter_map(|row| {
+        Some(crate::people::MemoryChanged {
+                by: row["by"].as_str()?.to_owned(),
+                kept: strings(&row["kept"]),
+                proposed: strings(&row["proposed"]),
+                forgotten: strings(&row["forgotten"]),
+                rewritten: strings(&row["rewritten"]),
+                proposed_changes: strings(&row["proposed_changes"]),
+                proposed_forgets: strings(&row["proposed_forgets"]),
+                proposed_tidy: row["proposed_tidy"].as_u64()?.try_into().ok()?,
+                tidy_refused: strings(&row["tidy_refused"]),
+                about_you_suggested: strings(&row["about_you_suggested"]),
+        })
+    }).collect()
+}
+
 /// The engine's answer to `reads`: what the window reads, and the room notices it hands over once.
 fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     // Told apart by content, not order: a list the engine builds from a map may come back in another order unchanged.
@@ -827,6 +853,7 @@ struct Inner {
     reads: std::sync::Mutex<Option<Arc<Reads>>>,
     /// Room notices the engine handed over, until the window takes them.
     notices: std::sync::Mutex<Vec<crate::room_tasks::RoomNotice>>,
+    memory_changes: std::sync::Mutex<Vec<crate::people::MemoryChanged>>,
     reader: AtomicBool,
     /// Set once the window asked the engine to shut down: from then on nothing starts it again and the reader stops.
     shut: AtomicBool,
@@ -873,6 +900,7 @@ impl Client {
                 kept: std::sync::Mutex::new(Vec::new()),
                 reads: std::sync::Mutex::new(None),
                 notices: std::sync::Mutex::new(Vec::new()),
+                memory_changes: std::sync::Mutex::new(Vec::new()),
                 reader: AtomicBool::new(false),
                 shut: AtomicBool::new(false),
                 changes: std::sync::atomic::AtomicU64::new(0),
@@ -914,6 +942,7 @@ impl Client {
         let (reads, notices) = reads_from(&said);
         let reads = Arc::new(reads);
         crate::invariants::lock(&self.inner.notices).extend(notices);
+        crate::invariants::lock(&self.inner.memory_changes).extend(memory_changes_from(&said["memory_changes"]));
         let mut held = crate::invariants::lock(&self.inner.reads);
         // Kept only if no change was asked meanwhile (on another thread); either way this caller gets what it asked.
         if self.inner.changes.load(Ordering::Relaxed) == asked_after {
@@ -1037,7 +1066,7 @@ impl Inner {
 
     /// Everything the window reads, in one round trip; asked one by one of an engine too old to know `reads`.
     fn fetch(&self) -> Result<Value, String> {
-        let mut request = json!({"op": "reads"});
+        let mut request = json!({"op": "reads", "memoryChanges": self.observe_starts.load(Ordering::Relaxed)});
         match self.chat_away.load(Ordering::Relaxed) {
             1 => request["chatAway"] = json!(false),
             2 => request["chatAway"] = json!(true),
@@ -1106,7 +1135,9 @@ impl Inner {
     fn accept_reads(&self, asked_after: u64, said: &Value) {
         let (reads, notices) = reads_from(said);
         // Notices are handed over once by the engine, so they are kept whatever happens to the rest of the answer.
-        let heard = !notices.is_empty();
+        let memory = memory_changes_from(&said["memory_changes"]);
+        let heard = !notices.is_empty() || !memory.is_empty();
+        crate::invariants::lock(&self.memory_changes).extend(memory);
         crate::invariants::lock(&self.notices).extend(notices);
         let changed = {
             let mut held = crate::invariants::lock(&self.reads);
@@ -1318,6 +1349,9 @@ impl EngineApi for Client {
         self.inner.restarted.swap(false, Ordering::Relaxed).then(|| {
             "Locust's engine had stopped, so it was started again. A turn it was running shows where it stopped.".to_string()
         })
+    }
+    fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> {
+        std::mem::take(&mut *crate::invariants::lock(&self.inner.memory_changes))
     }
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
         // The first read hands over what the engine holds; after that the reader collects them.
