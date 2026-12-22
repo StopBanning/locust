@@ -238,6 +238,8 @@ pub(super) struct Panel {
     questions: Vec<PendingAsk>,
     call_name: Option<String>,
     call_clock: Option<RecordingClock>,
+    /// Codex's answer is in and the connection is coming up, or has: `AudioPeer::link` says which.
+    call_answered: bool,
     call_working: bool,
     call_muted: bool,
     orb_frame: OrbFrame,
@@ -670,6 +672,7 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                             teammate.target.teammate_id.clone(), teammate.name.clone(), options.anchor_turn.clone(),
                             chrono::Utc::now().timestamp_millis().max(1) as u64,
                         ));
+                        s.voice.call_answered = false;
                         call.state = TalkState::Connected(peer, window, false);
                     }
                     Err(why) => {
@@ -690,13 +693,10 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             Err(TryRecvError::Empty) => {}
         },
         TalkState::Connected(peer, window, connected) => {
-            if !*connected {
+            if !*connected && !s.voice.call_answered {
                 match window.started.try_recv() {
                     Ok(Ok(sdp)) => match peer.accept(&sdp) {
-                        Ok(()) => {
-                            *connected = true;
-                            s.voice.call_clock = Some(RecordingClock { started: now, seconds: 0 });
-                        },
+                        Ok(()) => s.voice.call_answered = true,
                         Err(why) => {
                             s.voice.call_note = Some(why);
                             ended = true;
@@ -712,7 +712,22 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                     Err(TryRecvError::Empty) => {}
                 }
-                changed |= *connected;
+            }
+            if s.voice.call_answered {
+                // voiceCall.ts:147-187. "Calling…" stays until the connection is up, and a lost one ends the call.
+                match peer.link() {
+                    voice_audio::CallLink::Connecting => {}
+                    voice_audio::CallLink::Connected if !*connected => {
+                        *connected = true;
+                        changed = true;
+                        s.voice.call_clock = Some(RecordingClock { started: now, seconds: 0 });
+                    }
+                    voice_audio::CallLink::Connected => {}
+                    voice_audio::CallLink::Ended(why) => {
+                        s.voice.call_note = Some(why.into());
+                        ended = true;
+                    }
+                }
             }
             if *connected {
                 let levels = peer.take_levels();
