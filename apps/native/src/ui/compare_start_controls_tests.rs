@@ -398,8 +398,9 @@ fn a_models_chip_opens_the_message_boxs_own_picker_for_that_column() {
     click(&mut rt, "compare-slot-choice-codex:synthetic-model-beta");
     assert_eq!(picks(&rt), ["synthetic-model", "synthetic-model-beta"], "a press on it does nothing");
     assert!(shown(&rt, "compare-model-picker"));
+    // The hand moves on the row after its press: Rune pauses hover at a press until the pointer moves (pointer.rs:15,183).
     let (x, y) = rt.find("compare-slot-choice-codex:synthetic-model-beta").unwrap();
-    rt.pointer_move(x, y);
+    rt.pointer_move(x + 1.0, y);
     rt.frame(0.016);
     rt.frame(0.6);
     let tip = rt.elements().into_iter()
