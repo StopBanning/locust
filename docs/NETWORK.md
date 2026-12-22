@@ -221,7 +221,11 @@ load libraries, stylesheets and fonts -- GET and HEAD over https only -- from
 `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`, `esm.sh`,
 `cdn.tailwindcss.com`, `code.jquery.com`, `fonts.googleapis.com` and
 `fonts.gstatic.com`. Everything else it asks of the web is refused, so what it
-reads of your folder stays on this machine.
+reads of your folder stays on this machine. The Rust preview on the Mac
+loads from the same eight hosts, and only a script, a stylesheet or a font:
+a page there cannot fetch data or show a picture from them. A request to one of
+those hosts carries the address the page asked for, and a script module's also
+names the preview it came from (a random name, not your folder's).
 
 ## What stays on this machine
 
@@ -517,8 +521,9 @@ browser tabs in Locust keep all of WebKit's usual features.
 may run it in a separate, nonpersistent local preview surface. Page and
 Reload use the same workspace-checked `locust-page` handler; Source closes
 the running surface. This surface does not join the browser or its
-teammate tools, does not use browser sign-ins, and does not allow external
-subresources, navigation, pop-up windows or a network destination. A web
+teammate tools, does not use browser sign-ins, and loads nothing from the web
+but the libraries, stylesheets and fonts described under **A web page in the
+preview**. It allows no navigation or pop-up window. A web
 link the page opens in a new window is shown to you first, with its whole
 address or its first 300 characters, and opens in your browser only if you
 press **Open in your browser**. A file the page offers is saved only where

@@ -1,18 +1,68 @@
 //! The one line that says a new version is here (`UpdateBanner` in renderer `components/Screens.tsx`,
 //! `an-update-says-it-reopens-by-itself`). It sits above the composer while no turn runs, offers the install, and never
 //! installs on its own: the update service refuses while a mission is running, and the refusal is said beside it.
+//! A Mac copy that cannot replace itself says a newer one is out and hands over the download instead (`MacUpdateBanner`).
 use super::*;
-use locust_core::updates::{AppUpdateResponse, RESTART_AND_INSTALL, update_banner_line};
+use crate::look::controls::{Look, Tone, button};
+use locust_core::updates::{AppUpdateResponse, MacRelease, RESTART_AND_INSTALL, by_hand_line, update_banner_line};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// App.tsx:912-923: asked at launch and every six hours.
+const ASK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+
+type Ask = Arc<dyn Fn() -> Option<MacRelease> + Send + Sync>;
+
+/// The newer release a copy that cannot replace itself is told about. Nothing is asked until `start`.
+#[derive(Default)]
+pub(super) struct ByHand {
+    ask: Option<Ask>,
+    asking: Latest<Option<MacRelease>>,
+    again: Option<Instant>,
+    release: Option<MacRelease>,
+}
+
+impl ByHand {
+    pub(super) fn start(&mut self, waker: Option<rune::Waker>, ask: impl Fn() -> Option<MacRelease> + Send + Sync + 'static) {
+        if let Some(waker) = waker {
+            self.asking.set_waker(waker);
+        }
+        self.ask = Some(Arc::new(ask));
+        self.again = None;
+    }
+
+    /// Whether what the banner says changed. A list that could not be read takes the line away, as Electron's does.
+    fn poll(&mut self, now: Instant, tx: &mut Tx) -> bool {
+        let Some(ask) = &self.ask else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(found) = self.asking.take() {
+            changed = self.release != found;
+            self.release = found;
+        }
+        if self.again.is_none_or(|at| now >= at) {
+            let ask = ask.clone();
+            self.asking.request((), move |()| ask());
+            self.again = Some(now + ASK_EVERY);
+        }
+        if let Some(at) = self.again {
+            tx.wake_after(at.saturating_duration_since(now));
+        }
+        changed
+    }
+}
 
 /// Keeps the window's copy of where the update stands in step with the app's update service (Electron's
 /// `onAppUpdateState`), so a version that finished downloading in the background shows here without opening Settings.
-pub(super) fn poll(s: &mut State) -> bool {
+pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let changed = s.settings_panel.by_hand.poll(Instant::now(), tx);
     let Some(svc) = s.settings_panel.update_service.as_ref() else {
-        return false;
+        return changed;
     };
     let now = svc.state();
     if now == s.settings_panel.update {
-        return false;
+        return changed;
     }
     s.settings_panel.update = now;
     true
@@ -36,43 +86,69 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if turn_running(s) {
         return None;
     }
+    let l = Look::new(p.dark);
     let installing = s.settings_panel.update_installing;
-    let line = update_banner_line(Some(&s.settings_panel.update), installing)?;
-    let l = crate::look::controls::Look::new(p.dark);
-    let mut words = row()
-        .grow(1.0)
-        .shrink()
-        .gap(4.0)
-        .flex_wrap()
-        .child(text(line).key("update-banner-line").font(type_::LABEL).color(p.text).wrap());
+    let Some(line) = update_banner_line(Some(&s.settings_panel.update), installing) else {
+        return s.settings_panel.by_hand.release.as_ref().map(|release| by_hand_view(&l, release));
+    };
+    let mut words = words(&l, line);
     if let Some(refusal) = &s.settings_panel.update_refusal {
-        words = words.child(text(refusal.clone()).key("update-banner-refusal").font(type_::LABEL).color(p.amber).wrap());
+        words = words.child(text(refusal.clone()).key("update-banner-refusal").font(l.ty.body).color(l.c("amber-text")).wrap());
     }
-    let press = crate::look::controls::button(&l, RESTART_AND_INSTALL, crate::look::controls::Tone::Neutral, installing)
+    let press = action(&l, RESTART_AND_INSTALL, installing)
         .key("update-banner-install")
-        .role("button")
         .on_press_tx(|s: &mut State, tx| {
             if !s.settings_panel.update_installing {
                 crate::quit_to_install::press(s, tx, install);
             }
         });
-    Some(
-        row()
-            .key("update-banner")
-            .role("status")
-            .w_full()
-            .gap(12.0)
-            .px(10.0)
-            .py(8.0)
-            .radius(crate::look::shape::UPDATE_BANNER_CORNER)
-            .fill(p.raised)
-            .border(1.0, p.hairline)
-            .center_y()
-            .child(words)
-            .child(press),
-    )
+    Some(banner(&l, words, press))
+}
+
+fn by_hand_view(l: &Look, release: &MacRelease) -> El {
+    let url = release.url.clone();
+    let press = action(l, "Download", false).key("update-banner-download").on_press_tx(move |_: &mut State, tx| {
+        let _ = tx.open_url(&url);
+    });
+    banner(l, words(l, by_hand_line(&release.version)), press)
+}
+
+fn words(l: &Look, line: String) -> El {
+    row()
+        .grow(1.0)
+        .shrink()
+        .gap(4.0)
+        .flex_wrap()
+        .child(text(line).key("update-banner-line").font(l.ty.body).color(l.c("text-secondary")).wrap())
+}
+
+/// `.lc-updatebanner .lc-button` (shell.css:458-468).
+fn action(l: &Look, label: &str, disabled: bool) -> El {
+    let e = button(l, label, Tone::Active, disabled).role("button");
+    if disabled { e } else { e.hover(l.c("lime-tint-strong")).hover_border(l.c("lime-border-strong")) }
+}
+
+/// `.lc-updatebanner` (shell.css:439-452).
+fn banner(l: &Look, words: El, press: El) -> El {
+    row()
+        .key("update-banner")
+        .role("status")
+        .w_full()
+        .gap(l.t.px("space-5"))
+        .px(l.t.px("space-5"))
+        .py(l.t.px("space-4"))
+        .radius(l.t.px("radius-card"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-card"))
+        .center_y()
+        .child(words)
+        .child(press)
 }
 
 #[cfg(test)]
 #[path = "update_banner_tests.rs"]
 mod update_banner_tests;
+
+#[cfg(test)]
+#[path = "mac_by_hand_window_tests.rs"]
+mod mac_by_hand_window_tests;

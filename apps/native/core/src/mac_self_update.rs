@@ -680,6 +680,45 @@ fn start_swap(script: &Path, args: &[String]) {
     }
 }
 
+const THIS_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+
+fn can_write(folder: &str) -> bool {
+    std::fs::metadata(folder).is_ok_and(|facts| !facts.permissions().readonly())
+}
+
+fn fetch_releases(feed: &str, within: std::time::Duration) -> Result<serde_json::Value, String> {
+    let agent = ureq::AgentBuilder::new().timeout(within).build();
+    agent.get(feed).call().map_err(|e| e.to_string())?.into_json::<serde_json::Value>().map_err(|e| e.to_string())
+}
+
+/// A newer Locust for a copy that cannot replace itself, such as one opened from its disk image, to be installed by hand
+/// (`MAC_RELEASE_CHANNEL`, main/index.ts:6424-6436): nothing for a copy that updates itself, which says so in its own
+/// banner, and nothing when the list cannot be read. Nothing is downloaded here.
+pub fn by_hand(feed: &str, current_version: &str) -> Option<crate::updates::MacRelease> {
+    let exec = std::env::current_exe().ok()?;
+    by_hand_for(&exec.to_string_lossy(), can_write, current_version, THIS_ARCH, || {
+        fetch_releases(feed, std::time::Duration::from_secs(10))
+    })
+}
+
+fn by_hand_for(
+    exec_path: &str,
+    can_write: impl Fn(&str) -> bool,
+    current_version: &str,
+    arch: &str,
+    fetch: impl FnOnce() -> Result<serde_json::Value, String>,
+) -> Option<crate::updates::MacRelease> {
+    // `app.isPackaged`: a build run from its folder has no release to be replaced by.
+    if !posix_dirname(posix_dirname(posix_dirname(exec_path))).ends_with(".app") {
+        return None;
+    }
+    if mac_self_update_target(exec_path, can_write).is_some() {
+        return None;
+    }
+    // Electron's images carry the same file name, so a release that does not say it is the Rust app is not offered.
+    newer_mac_release(&fetch().ok()?, current_version, arch).filter(|release| release.app.as_deref() == Some(RUST_APP))
+}
+
 /// The self-updater for this copy, reading `feed`, when it runs from a `Locust.app` it can replace; None otherwise.
 /// Only `updates::app_updater` asks for it (via `updates::this_copys_update_service`), and only once the self-update
 /// switch is on with a feed set. Every seam is the real one: the releases list from `feed`, the disk image from the
@@ -688,18 +727,13 @@ fn start_swap(script: &Path, args: &[String]) {
 /// quit (src/ui/quit_to_install.rs), with every turn's ending written.
 pub fn this_mac(feed: &str, current_version: &str) -> Option<MacUpdater> {
     let exec = std::env::current_exe().ok()?;
-    let bundle = mac_self_update_target(&exec.to_string_lossy(), |folder| {
-        std::fs::metadata(folder).is_ok_and(|facts| !facts.permissions().readonly())
-    })?;
+    let bundle = mac_self_update_target(&exec.to_string_lossy(), can_write)?;
     let cache_folder = crate::store::Store::local().ok()?.root().join("mac-updates");
     let feed = feed.to_owned();
-    let fetch: FetchReleasesFn = Arc::new(move || {
-        let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(30)).build();
-        agent.get(&feed).call().map_err(|e| e.to_string())?.into_json::<serde_json::Value>().map_err(|e| e.to_string())
-    });
+    let fetch: FetchReleasesFn = Arc::new(move || fetch_releases(&feed, std::time::Duration::from_secs(30)));
     Some(create_mac_updater(MacUpdaterOptions {
         current_version: current_version.to_owned(),
-        arch: if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }.to_owned(),
+        arch: THIS_ARCH.to_owned(),
         bundle: PathBuf::from(bundle),
         cache_folder,
         quit: Arc::new(|| std::process::exit(0)),
@@ -1399,3 +1433,7 @@ mod discard_installed_images_tests {
 #[cfg(all(test, target_os = "macos"))]
 #[path = "mac_self_update_live_tests.rs"]
 mod live_tests;
+
+#[cfg(test)]
+#[path = "mac_by_hand_tests.rs"]
+mod by_hand_tests;
