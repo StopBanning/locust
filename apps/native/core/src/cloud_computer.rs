@@ -927,3 +927,7 @@ impl Drop for ScratchIndex {
 #[cfg(test)]
 #[path = "cloud_computer_provider_tests.rs"]
 mod provider_tests;
+
+#[cfg(test)]
+#[path = "cloud_computer/host_oracle_tests.rs"]
+mod host_oracle_tests;

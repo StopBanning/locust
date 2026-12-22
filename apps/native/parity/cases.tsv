@@ -153,6 +153,24 @@ apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	does not 
 apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	rechecks the chosen folder before starting a later prompt	yes
 apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	stops rather than silently dropping a slow editor’s output	yes
 apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	cancels only owned work on app shutdown, including a late start	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	starts the agent in its task folder with GitHub's token and its loaders taken away	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	refuses a word with a quote or a control character rather than escaping it	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	runs Locust's own steps as a login shell, and brings the folder into a copy of its own	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	reads a change with the files it added, and its counts with a binary file as changed	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	installs only an exact OpenCode version, into a folder of its own	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	starts OpenCode's server there on a port free here, forwarded by the ssh connection itself	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	finds only the one Locust made for the repository, never one the person made	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	says plainly when GitHub has not let Locust make codespaces	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	makes a small one that stops itself and is deleted after a week, named so it is found again	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	sends this folder as one commit made with a scratch index, so the person's own staging is untouched	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	sends only files under .locust/attachments, never a step back out of it	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	writes each file from base64 between its own markers, its name quoted, and keeps .locust/ out of the change	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	sends them over a plain shell, not a login one: nothing there needs GitHub	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	pushes only the change, onto GitHub's copy of the branch, from a scratch copy beside the task	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	adds to an open one on its own branch	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	refuses a branch name a shell could read as more than a name	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	says a change that leans on this folder's own edits in words, not git's	yes
+apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	opens the pull request from this computer, each value joined to its flag	yes
 apps/desktop/src/main/a-cloud-send-is-confirmed-by-json.test.ts	A cloud send requests JSON and accepts the final success on %s.	yes
 apps/desktop/src/main/a-cloud-send-is-confirmed-by-json.test.ts	A success receipt is trusted whatever form its session id takes, so a sent message is never offered again.	yes
 apps/desktop/src/main/a-cloud-send-is-confirmed-by-json.test.ts	A failed JSON send displays %s verbatim.	yes
