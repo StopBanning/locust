@@ -234,10 +234,15 @@ pub struct DeskHostDeps {
 
 struct DeskHostState {
     active: Option<String>,
-    queues: HashMap<String, Vec<DeskTell>>,
+    queues: HashMap<String, Vec<QueuedTell>>,
     queue_order: Vec<String>,
     snapshot: Option<DeskSnapshot>,
     voice_job: Option<BrowserVoiceJob>,
+}
+
+enum QueuedTell {
+    Ordinary(DeskTell),
+    VoiceTranscript { id: String, value: String, generation: u64 },
 }
 
 struct BrowserVoiceJob {
@@ -301,6 +306,10 @@ impl DeskHost {
     }
 
     fn enqueue(st: &mut DeskHostState, device: &str, item: DeskTell) {
+        Self::enqueue_item(st, device, QueuedTell::Ordinary(item));
+    }
+
+    fn enqueue_item(st: &mut DeskHostState, device: &str, item: QueuedTell) {
         if !st.queues.contains_key(device) {
             st.queue_order.push(device.to_owned());
         }
@@ -380,7 +389,7 @@ impl DeskHost {
     }
 
     pub fn flush(&self) {
-        let batches: Vec<(String, Vec<DeskTell>)> = {
+        let batches: Vec<(String, Vec<QueuedTell>)> = {
             let mut st = self.state.lock().unwrap();
             let order = std::mem::take(&mut st.queue_order);
             order
@@ -389,6 +398,19 @@ impl DeskHost {
                 .collect()
         };
         for (device, items) in batches {
+            let items: Vec<_> = items.into_iter().map(|item| match item {
+                QueuedTell::Ordinary(tell) => tell,
+                QueuedTell::VoiceTranscript { id, mut value, generation } => {
+                    // A save, stop, or disposal can win after the worker
+                    // queued these words but before the owner's poll sends them.
+                    if self.voice.as_ref().is_none_or(|voice| voice.host.capture_generation() != generation)
+                        || self.active().as_deref() != Some(&device)
+                    {
+                        value = desk_encode(&voice_desk::transcription_result(Err(voice_desk::CANCELLED.into())));
+                    }
+                    DeskTell::ResOk { id, value }
+                }
+            }).collect();
             let _ = (self.deps.tell)(&device, &items);
         }
     }
@@ -574,15 +596,20 @@ impl DeskHost {
                     if st.voice_job.as_ref().is_some_and(|job| Arc::ptr_eq(&job.cancel, &worker_cancel)) {
                         let job = st.voice_job.take().expect("matched job");
                         if st.active.as_deref() == Some(owner.as_str()) {
-                            let answer = if window_still_here && capture_still_current && !worker_cancel.load(Ordering::Acquire) {
-                                transcription_result(result)
+                            let result = if window_still_here && capture_still_current && !worker_cancel.load(Ordering::Acquire) {
+                                result
                             } else {
-                                transcription_result(Err(voice_desk::CANCELLED.into()))
+                                Err(voice_desk::CANCELLED.into())
                             };
-                            Self::enqueue(&mut st, &owner, DeskTell::ResOk {
-                                id: answer_id,
-                                value: desk_encode(&answer),
-                            });
+                            let success = result.is_ok();
+                            let value = desk_encode(&transcription_result(result));
+                            if success {
+                                Self::enqueue_item(&mut st, &owner, QueuedTell::VoiceTranscript {
+                                    id: answer_id, value, generation,
+                                });
+                            } else {
+                                Self::enqueue(&mut st, &owner, DeskTell::ResOk { id: answer_id, value });
+                            }
                             for id in job.cancel_replies {
                                 Self::enqueue(&mut st, &owner, DeskTell::ResOk {
                                     id,

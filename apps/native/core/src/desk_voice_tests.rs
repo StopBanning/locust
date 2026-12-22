@@ -473,4 +473,29 @@ fn the_actual_computer_voice_host_requires_local_consent_before_any_upload() {
         json!({"ok":true,"text":"Words."})
     );
     assert_eq!(calls.load(Ordering::Relaxed), 2);
+
+    // The worker is done and queued a success, but the owner's poll has not
+    // published it. The local save must still invalidate those queued words.
+    f.ask(
+        "browser",
+        "queued-before-save",
+        voice_desk::TRANSCRIBE,
+        &[recording()],
+    );
+    f.wake.recv_timeout(WAIT).unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    voice
+        .save_async(json!({"key": KEY}))
+        .recv_timeout(WAIT)
+        .unwrap()
+        .unwrap();
+    f.ask("browser", "settings-after-save", voice_desk::SETTINGS, &[]);
+    assert_eq!(
+        f.value("queued-before-save").to_json_lossy(),
+        json!({"ok":false,"message":voice_desk::CANCELLED})
+    );
+    assert_eq!(
+        f.value("settings-after-save").to_json_lossy(),
+        json!({"mode":"openai","hasKey":true,"openaiConsent":false})
+    );
 }
