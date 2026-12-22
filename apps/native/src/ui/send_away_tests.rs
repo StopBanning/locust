@@ -1624,12 +1624,15 @@ fn stop_without_a_start_reply(detached: bool) {
         });
         poll(s, tx);
         assert!(s.away_stops.is_empty(), "no Stop for another send");
+        // Each poll may ask for the list again, and a fast disk answers before the next: keep delivering this fixture.
+        s.recents.cancel();
         s.ledger_summaries.insert("second-start".into(), ledger::Summary {
             mission_id: "second-start".into(), window_send_id: Some(MARK.into()),
             ..Default::default()
         });
         poll(s, tx);
         assert!(s.away_stops.is_empty(), "a header alone is neither running nor ended");
+        s.recents.cancel();
         s.ledger_summaries.get_mut("second-start").unwrap().running = true;
         poll(s, tx);
     });
