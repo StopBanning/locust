@@ -1370,10 +1370,31 @@ impl Channel {
             let readable = saved.is_ok();
             // Why the rules still ask, when a person would wonder (who-decides.ts: ruled.why, e.g. COMPOUND_REFUSAL).
             let ruled_why = match &saved { Ok(Ruled::Ask(why)) => why.clone(), _ => None };
-            if let Ok(Ruled::Answered(auto)) = saved {
+            if let Ok(Ruled::Answered(auto, sentence)) = saved {
                 let mut record = record_of(&request, &auto);
                 record.by = "saved-rule".into();
+                // The record keeps the rule's own sentence (index.ts answerByDecision).
+                record.words = Some(sentence);
                 guard.recorded.push(record);
+                // A rule's no is answered as the channel's decide answers the person's: the item reads declined, and
+                // a run whose reply cannot carry the reason is shown it.
+                if let Answer::Decision { decision: Decision::Deny, reason: Some(why), .. } = &auto {
+                    if let Some(item) = &item_id {
+                        guard
+                            .declined
+                            .entry(run_id.to_owned())
+                            .or_insert_with(|| (request.mission_id.clone(), HashSet::new()))
+                            .1
+                            .insert(item.clone());
+                    }
+                    if steers_reason {
+                        guard.denied_saying.push(DeniedSaying {
+                            run_id: run_id.to_owned(),
+                            mission_id: request.mission_id.clone(),
+                            reason: why.clone(),
+                        });
+                    }
+                }
                 return Ok((auto, "person"));
             }
             let remembered = readable
@@ -1985,9 +2006,10 @@ fn request_view(card: &Request) -> crate::approval_rules::RequestView<'_> {
     }
 }
 
-/// What the saved rules made of a request: an answer, or a card, with why when a person would wonder.
+/// What the saved rules made of a request: an answer with the rule's sentence, or a card, with why when a person would
+/// wonder.
 enum Ruled {
-    Answered(Answer),
+    Answered(Answer, String),
     Ask(Option<String>),
 }
 
@@ -2007,19 +2029,20 @@ fn decide_by_saved_rules(
         match crate::approval_rules::decide_by_rules(&action, &rules, &context) {
             crate::approval_rules::RuleVerdict::Allow { rule } => {
                 let _ = crate::approval_rule_store::used(&store, &rule.rule_id);
-                Ruled::Answered(Answer::Decision {
-                    approval_id: request.approval_id.clone(),
-                    decision: Decision::ApproveOnce,
-                    reason: None,
-                })
+                Ruled::Answered(
+                    Answer::Decision { approval_id: request.approval_id.clone(), decision: Decision::ApproveOnce, reason: None },
+                    crate::approval_rules::rule_sentence(&rule, None),
+                )
             }
             crate::approval_rules::RuleVerdict::Deny { rule } => {
                 let _ = crate::approval_rule_store::used(&store, &rule.rule_id);
-                Ruled::Answered(Answer::Decision {
-                    approval_id: request.approval_id.clone(),
-                    decision: Decision::Deny,
-                    reason: Some(crate::approval_rules::rule_sentence(&rule, None)),
-                })
+                let sentence = crate::approval_rules::rule_sentence(&rule, None);
+                // index.ts answerByDecision: the runtime is told it was a saved rule, in the host's own words.
+                let reason = format!("{} {sentence}", crate::mission_export::SAVED_RULE_DENIAL);
+                Ruled::Answered(
+                    Answer::Decision { approval_id: request.approval_id.clone(), decision: Decision::Deny, reason: Some(reason) },
+                    sentence,
+                )
             }
             crate::approval_rules::RuleVerdict::Ask { why } => Ruled::Ask(why),
         },
@@ -2998,6 +3021,10 @@ mod approval_record_bounds_tests;
 #[cfg(test)]
 #[path = "approval_guard_tests.rs"]
 mod approval_guard_tests;
+
+#[cfg(test)]
+#[path = "approval_saved_deny_tests.rs"]
+mod approval_saved_deny_tests;
 
 #[cfg(test)]
 #[path = "claude_asks_on_the_card_tests.rs"]
