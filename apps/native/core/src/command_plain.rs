@@ -2474,19 +2474,30 @@ fn short_url(url: &str) -> String {
     }
 }
 
-/// Minimal `https://host/path` parse (no `url` crate dependency).
+/// `https://host/path`: the host as `new URL(url).host` gives it, the path as written.
 fn parse_url_host_path(url: &str) -> Option<(String, String)> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .or_else(|| url.strip_prefix("HTTPS://"))
-        .or_else(|| url.strip_prefix("HTTP://"))?;
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
     let end = rest
         .find(['/', '?', '#', ' ', '\'', '"'])
         .unwrap_or(rest.len());
-    // What stands before the last `@` is a user name and password, never the server (`new URL(url).host`).
     let authority = &rest[..end];
-    let host = authority.rsplit('@').next().unwrap_or(authority).to_string();
+    // A backslash is read one way by a shell and another by a browser, so such a name is shown as written. Otherwise
+    // the url crate reads it as a browser does: never a user name or password before `@`, a look-alike letter in its
+    // ASCII form, lower case, and no default port.
+    let host = if authority.contains('\\') {
+        authority.to_owned()
+    } else {
+        let parsed = url::Url::parse(&format!("{scheme}://{authority}/")).ok()?;
+        let name = parsed.host_str()?.to_owned();
+        match parsed.port() {
+            Some(port) => format!("{name}:{port}"),
+            None => name,
+        }
+    };
     if host.is_empty() {
         return None;
     }
