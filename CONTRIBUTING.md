@@ -10,21 +10,25 @@ Issues are welcome. Code is by invitation.
 
 Requirements: Node.js 22.22+ and pnpm 11.
 
-```powershell
+```bash
 pnpm install
 pnpm dev
 ```
 
+The Rust app in `apps/native` has its own setup: see its [README](apps/native/README.md).
+
 Before opening a pull request, run:
 
-```powershell
+```bash
 pnpm check
 ```
 
+For a change to the Rust app, run the checks listed in `AGENTS.md` instead.
+
 ## Change guidelines
 
-- Read `AGENTS.md`, `PROJECT.md`, and `docs/CROSS_TASK_CONTEXT.md` before substantial work.
-- Keep runtime orchestration outside Electron's renderer.
+- Read `AGENTS.md` first. It says which other documents cover what.
+- Keep runtime orchestration outside Electron's renderer, and outside the window crate in the Rust app.
 - Never read, copy, log, pool, or export users' CLI credentials.
 - Do not add permission-bypass flags to normal runtime paths.
 - Use fake runners for automated adapter tests; CI must not require a personal AI account.
