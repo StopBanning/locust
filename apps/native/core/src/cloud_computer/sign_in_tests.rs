@@ -530,7 +530,9 @@ fn sign_out_is_guarded_and_does_not_confuse_an_unreachable_agent_for_success() {
         answer(0, "LOCUST_STATUS=0\n", "")
     };
     host(&gh).sign_out(NAME, CloudAgent::Claude).unwrap();
-    let gh = |_: GhRequest<'_>| answer(1, "", "invented provider failure not for output");
+    // Keep this a credential-bearing refusal, not safe prose to display.
+    // Electron cloud-computer.ts:568–571,654–659,722 uses the last reason.
+    let gh = |_: GhRequest<'_>| answer(1, "", "password: invented-fixture-value");
     assert_eq!(
         err(host(&gh).sign_out(NAME, CloudAgent::Codex)),
         "Codex could not be signed out on your cloud computer: It did not say why."
