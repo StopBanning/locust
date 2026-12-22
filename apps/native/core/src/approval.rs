@@ -1342,9 +1342,10 @@ impl Channel {
             if cancel() || guard.ended.contains_key(&request.mission_id) {
                 return Err("This turn already ended; the card is no longer waiting.".into());
             }
-            // Hard command guard (Electron locust-command-guard): refuse before a card.
+            // Hard command guard (Electron locust-command-guard): refuse before a card. The channel has no process table,
+            // so an id it cannot look up goes to the card; the hook, which reads the table, still guards it.
             if request.kind == Kind::Command
-                && let Some(reason) = crate::command_guard::stopped_because(
+                && let Some(reason) = crate::command_guard::stopped_because_with(
                     &request.detail,
                     &crate::command_guard::GuardContext {
                         fix_copy: crate::command_guard::in_fix_copy(&[request
@@ -1353,6 +1354,7 @@ impl Channel {
                             .unwrap_or("")]),
                         started_pids: Vec::new(),
                     },
+                    Some(&|| None),
                 )
             {
                 let answer = Answer::Decision {
@@ -2992,6 +2994,10 @@ mod one_path_tests;
 #[cfg(test)]
 #[path = "approval_record_bounds_tests.rs"]
 mod approval_record_bounds_tests;
+
+#[cfg(test)]
+#[path = "approval_guard_tests.rs"]
+mod approval_guard_tests;
 
 #[cfg(test)]
 #[path = "claude_asks_on_the_card_tests.rs"]
