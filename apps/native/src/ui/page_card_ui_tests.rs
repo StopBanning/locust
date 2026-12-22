@@ -145,6 +145,24 @@ fn another_conversation_or_screen_lets_the_page_go() {
 }
 
 #[test]
+fn a_page_that_could_not_run_is_tried_in_another_conversation() {
+    let (_t, mut rt) = thread("refused-other", &[("index.html", PAGE)]);
+    {
+        let mut host = host(&rt.state);
+        let tab = host.tabs[0].id;
+        host.cannot_show(tab, locust_core::page_preview::rules::NOT_ISOLATED);
+    }
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(running(&rt.state).is_empty(), "it could not run here");
+    // The same turn's files under another conversation: what was refused was the other one's page, so this one starts.
+    rt.update(|s, _| s.ledger = Some(pane(s, "mission_other", turn(&[("index.html", PAGE)]))));
+    settle(&mut rt);
+    assert_eq!(running(&rt.state).len(), 1);
+    assert!(!texts(&rt).contains(locust_core::page_preview::rules::NOT_ISOLATED));
+}
+
+#[test]
 fn a_page_that_cannot_run_says_why_in_its_place() {
     let (_t, mut rt) = thread("refused", &[("index.html", PAGE)]);
     {
