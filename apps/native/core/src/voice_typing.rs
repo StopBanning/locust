@@ -192,11 +192,15 @@ impl<'a> VoiceSettings<'a> {
     }
 
     pub fn ready(&self, mode: Mode) -> bool {
+        self.ready_selected(Some(mode))
+    }
+
+    pub(crate) fn ready_selected(&self, mode: Option<Mode>) -> bool {
         let _read = lock(&SETTINGS_WRITES);
         let stored = self.read();
         let settings = stored.public(self.platform);
-        mode == Mode::OpenAi
-            && settings.mode == mode
+        settings.mode == Mode::OpenAi
+            && mode.is_none_or(|mode| settings.mode == mode)
             && settings.openai_consent
             && self.open_key(&stored).is_some()
     }
@@ -208,7 +212,7 @@ impl<'a> VoiceSettings<'a> {
         cancel: &AtomicBool,
         http: &dyn TranscriptionTransport,
     ) -> Result<String, String> {
-        self.transcribe_selected(wav, captured_as, cancel, http, None)
+        self.transcribe_selected(wav, Some(captured_as), cancel, http, None)
     }
 
     /// The desktop host reports a stale selection before considering the
@@ -216,7 +220,7 @@ impl<'a> VoiceSettings<'a> {
     pub(crate) fn transcribe_for_host(
         &self,
         wav: &[u8],
-        captured_as: Mode,
+        captured_as: Option<Mode>,
         cancel: &AtomicBool,
         http: &dyn TranscriptionTransport,
     ) -> Result<String, String> {
@@ -232,7 +236,7 @@ impl<'a> VoiceSettings<'a> {
     fn transcribe_selected(
         &self,
         wav: &[u8],
-        captured_as: Mode,
+        captured_as: Option<Mode>,
         cancel: &AtomicBool,
         http: &dyn TranscriptionTransport,
         host_stale: Option<&str>,
@@ -243,13 +247,17 @@ impl<'a> VoiceSettings<'a> {
                     .into(),
             );
         }
-        if host_stale.is_none() && captured_as != Mode::OpenAi && self.platform != "win32" {
+        if host_stale.is_none()
+            && captured_as.is_some_and(|mode| mode != Mode::OpenAi)
+            && self.platform != "win32"
+        {
             return Err(local_only(self.platform));
         }
         let key = {
             let _read = lock(&SETTINGS_WRITES);
             let stored = self.read();
             let settings = stored.public(self.platform);
+            let captured_as = captured_as.unwrap_or(settings.mode);
             if captured_as != settings.mode {
                 return Err(host_stale.unwrap_or("Voice typing changed in Settings. Your message is unchanged. Press the microphone again.").into());
             }

@@ -57,8 +57,12 @@ impl VoiceHost {
     }
 
     pub fn ready(&self, mode: Mode) -> bool {
+        self.ready_selected(Some(mode))
+    }
+
+    pub fn ready_selected(&self, mode: Option<Mode>) -> bool {
         let state = lock(&self.state);
-        !state.closed && self.voice().ready(mode)
+        !state.closed && self.voice().ready_selected(mode)
     }
 
     pub fn settings(&self) -> Result<Settings, String> {
@@ -110,6 +114,15 @@ impl VoiceHost {
         &self,
         wav: &[u8],
         captured_as: Mode,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<String, String> {
+        self.transcribe_selected_with_cancel(wav, Some(captured_as), cancel)
+    }
+
+    pub fn transcribe_selected_with_cancel(
+        &self,
+        wav: &[u8],
+        captured_as: Option<Mode>,
         cancel: Arc<AtomicBool>,
     ) -> Result<String, String> {
         {

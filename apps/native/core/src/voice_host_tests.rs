@@ -275,3 +275,22 @@ fn settings_save_cancels_old_audio_before_replacing_its_key() {
     });
     assert!(!host.ready(Mode::OpenAi));
 }
+
+#[test]
+fn omitted_mode_resolves_the_current_selection_in_the_host() {
+    // Electron main/voice-host.ts:122–134,187–193.
+    let f = Fixture::new();
+    fs::create_dir(f.store.root()).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let host = f.host(Answers(calls.clone()));
+    assert!(!host.ready_selected(None));
+    host.save(&json!({"key": KEY})).unwrap();
+    host.consent().unwrap();
+    assert!(host.ready_selected(None));
+    assert_eq!(
+        host.transcribe_selected_with_cancel(&short_wav(), None, Arc::new(AtomicBool::new(false)))
+            .unwrap(),
+        "fixture words"
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
