@@ -17,7 +17,8 @@ fn is_spelled_as_the_root_is_backslashes_on_windows_slashes_elsewhere() {
 // case: is the one directory allowed outside the worktree
 #[test]
 fn is_the_one_directory_allowed_outside_the_worktree() {
-    for mode in [Mode::AcceptEdits, Mode::Ask, Mode::Plan, Mode::ApproveEach] {
+    // Approve each is not this config in Electron: its serve command asks outside the worktree (commands.ts:2222-2224).
+    for mode in [Mode::AcceptEdits, Mode::Ask, Mode::Plan] {
         let config = with_parent_git(legacy_config(mode, None), mode, "/home/u/repo");
         assert_eq!(
             config["permission"]["external_directory"],
