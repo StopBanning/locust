@@ -6,6 +6,8 @@ use crate::app_queue::AppQueue;
 use crate::mid_turn::Given;
 use std::collections::HashMap;
 
+type DuringStart = Box<dyn FnOnce(Option<&str>) + Send>;
+
 struct Fake {
     turns: Mutex<HashMap<String, Turn>>,
     newest: Mutex<String>,
@@ -21,6 +23,7 @@ struct Fake {
     ends_while_steering: bool,
     /// Every call of start, whether it started anything (Electron's `start` mock counts its calls).
     attempts: Mutex<usize>,
+    during_start: Mutex<Option<DuringStart>>,
     /// The next start never answers: it throws in Electron, it panics here (its outcome is unknown).
     start_lost_once: Mutex<bool>,
     /// The next start is refused as busy (the window's own queue started a turn first).
@@ -77,6 +80,7 @@ impl Fake {
             start_fails: None,
             ends_while_steering: false,
             attempts: Mutex::new(0),
+            during_start: Mutex::new(None),
             start_lost_once: Mutex::new(false),
             start_busy_once: Mutex::new(false),
             looked: Mutex::new(None),
@@ -97,7 +101,9 @@ impl Locust for Fake {
         if std::mem::take(&mut *self.start_lost_once.lock().unwrap()) {
             panic!("lost");
         }
+        let hook = self.during_start.lock().unwrap().take();
         if std::mem::take(&mut *self.start_busy_once.lock().unwrap()) {
+            if let Some(hook) = hook { hook(None); }
             return Err("Codex is already active in another run.".into());
         }
         if let Some(why) = self.start_fails {
@@ -106,12 +112,14 @@ impl Locust for Fake {
         let mut started = self.started.lock().unwrap();
         started.push(request);
         let id = format!("mission_next_{}", started.len());
+        drop(started);
         self.turns
             .lock()
             .unwrap()
             .insert(id.clone(), turn(&id, vec![]));
         *self.newest.lock().unwrap() = id.clone();
         self.live.lock().unwrap().insert(id.clone());
+        if let Some(hook) = hook { hook(Some(&id)); }
         Ok(Begun {
             mission_id: id,
             mode: "ask".into(),
@@ -680,4 +688,68 @@ fn answers_a_retry_after_the_turn_ended_from_its_record_never_starting_it_as_a_n
         &json!({"conversation_id": "mission_a", "message": "Now the release notes.", "message_id": "m3"}),
     );
     assert_eq!(tools.locust.started.lock().unwrap().len(), 1);
+}
+
+/// The host observes Busy, then the competing turn ends while the sole row is out of the queue.
+#[test]
+fn a_busy_drains_overlapping_end_retries_the_same_row_once() {
+    let tools = std::sync::Arc::new(Tools::new(Fake::new("busy-requeue-race", vec![])));
+    let reply = tools.call("send_message", &json!({"conversation_id": "mission_a", "message": "First.", "message_id": "first"}));
+    assert_eq!(status(&reply)["status"], "queued");
+    *tools.locust.start_busy_once.lock().unwrap() = true;
+    let during = tools.clone();
+    *tools.locust.during_start.lock().unwrap() = Some(Box::new(move |started| {
+        assert!(started.is_none());
+        assert!(during.locust.queue.list().unwrap().is_empty(), "the first drain owns its taken row");
+        *during.locust.newest.lock().unwrap() = "mission_window".into();
+        end(&during, "mission_window", completed("mission_window"));
+        assert_eq!(*during.locust.attempts.lock().unwrap(), 1, "no start under the occupied claim");
+    }));
+    end(&tools, "mission_a", completed("mission_a"));
+    assert_eq!(*tools.locust.attempts.lock().unwrap(), 2);
+    let started = tools.locust.started.lock().unwrap();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].prompt, "First.");
+    assert!(tools.locust.queue.list().unwrap().is_empty());
+}
+
+/// An admitted follow-up can itself end before the call that started it lets go of the claim.
+#[test]
+fn a_queued_turn_ending_before_admission_returns_wakes_the_next_row() {
+    let tools = std::sync::Arc::new(Tools::new(Fake::new("fast-queued-turn", vec![])));
+    for (id, text) in [("first", "First."), ("second", "Second."), ("third", "Third.")] {
+        let reply = tools.call("send_message", &json!({"conversation_id": "mission_a", "message": text, "message_id": id}));
+        assert_eq!(status(&reply)["status"], "queued");
+    }
+    let during = tools.clone();
+    *tools.locust.during_start.lock().unwrap() = Some(Box::new(move |started| {
+        let id = started.expect("the host admitted the first row");
+        end(&during, id, completed(id));
+        assert_eq!(*during.locust.attempts.lock().unwrap(), 1, "no start under the occupied claim");
+    }));
+    end(&tools, "mission_a", completed("mission_a"));
+    assert_eq!(tools.locust.started.lock().unwrap().iter().map(|s| s.prompt.as_str()).collect::<Vec<_>>(), ["First.", "Second."]);
+    assert_eq!(tools.locust.queue.list().unwrap()[0].message_id, "third", "still busy; the last row must wait");
+    end(&tools, "mission_next_2", completed("mission_next_2"));
+    assert_eq!(tools.locust.started.lock().unwrap().iter().map(|s| s.prompt.as_str()).collect::<Vec<_>>(), ["First.", "Second.", "Third."]);
+    assert!(tools.locust.queue.list().unwrap().is_empty());
+}
+
+/// The same claim is shared with a direct send, not just the automatic drain.
+#[test]
+fn a_direct_follow_up_that_finishes_before_returning_does_not_strand_the_queue() {
+    let tools = std::sync::Arc::new(Tools::new(Fake::new("fast-direct-turn", vec![])));
+    tools.locust.live.lock().unwrap().clear();
+    tools.locust.turns.lock().unwrap().insert("mission_a".into(), completed("mission_a"));
+    tools.locust.queue.add("mission_a", "Queued.", "queued", "now").unwrap();
+    let during = tools.clone();
+    *tools.locust.during_start.lock().unwrap() = Some(Box::new(move |started| {
+        let mission = started.expect("direct send starts");
+        end(&during, mission, completed(mission));
+        assert_eq!(*during.locust.attempts.lock().unwrap(), 1, "the direct send still owns its place");
+    }));
+    let reply = tools.call("send_message", &json!({"conversation_id": "mission_a", "message": "Direct."}));
+    assert!(!reply.is_error, "{}", reply.text);
+    assert_eq!(tools.locust.started.lock().unwrap().iter().map(|s| s.prompt.as_str()).collect::<Vec<_>>(), ["Direct.", "Queued."]);
+    assert!(tools.locust.queue.list().unwrap().is_empty());
 }
