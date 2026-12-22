@@ -304,6 +304,7 @@ pub mod provider_error;
 pub mod failure_words;
 pub mod brief_sessions;
 pub mod memory_file;
+pub mod memory_recall;
 pub mod memory_tidy;
 pub mod codex_failure;
 pub mod side_question;

@@ -348,3 +348,15 @@ no reader in the running app; that wiring is not in this lane's files (and the s
 `None`d (`download`, `run`, `start_swap`), and the quit made a no-op, are killed by the end-to-end test: that is the call
 site's proof. The rest are killed by the unit-level live tests: the percent arithmetic, a short write, the refusal's
 status code, the half-file clean-up, the process group, the arguments handed to the swap, and the exit code.
+
+### Since then (21 Dec 2026): what a feed for Rust copies needs before one is turned on
+
+- A Rust copy installs only an image that says it is the Rust app: `"locust_app": "rust"` on its entry in the releases
+  list, and `LocustApp` = `rust` in the opened image's `Info.plist` (`bundle-mac.sh --release` writes that one).
+  `_tools/publish-downloads.mjs` does not write the entry's mark yet, so a list it publishes offers a Rust copy nothing
+  it will take. It has to write it on Rust images only, best read from the image's own `Info.plist`.
+- Restart and install goes through the window's ordinary quit, and the installer is the last thing `main` does
+  (`src/ui/quit_to_install.rs`); the quit seam's `std::process::exit(0)` above is that last step.
+- A launch with `--remote-debugging-port` never updates itself (`updates::may_update_itself`, Electron's rule), and
+  neither does one with `LOCUST_NATIVE_DATA` set (Rust's own rule: that is how its drives are told apart). An update
+  tried by hand on a scratch data folder needs `LOCUST_UPDATE_ITSELF=1` as well.

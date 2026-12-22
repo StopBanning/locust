@@ -51,9 +51,9 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let press = crate::look::controls::button(&l, RESTART_AND_INSTALL, crate::look::controls::Tone::Neutral, installing)
         .key("update-banner-install")
         .role("button")
-        .on_press(|s: &mut State| {
+        .on_press_tx(|s: &mut State, tx| {
             if !s.settings_panel.update_installing {
-                install(s);
+                crate::quit_to_install::press(s, tx, install);
             }
         });
     Some(

@@ -81,6 +81,7 @@ fn reload(s: &mut State) {
     fresh.phone_anywhere_link = std::mem::take(&mut s.phone_anywhere_link);
     fresh.terminal.tabs = std::mem::take(&mut s.terminal.tabs);
     fresh.terminal.commands = std::mem::take(&mut s.terminal.commands);
+    crate::settings_panel::keep_update_service(s, &mut fresh);
     *s = fresh;
     // Normal startup reloads the profile from disk, restarts presentation jobs, and wires their wakeups.
     super::setup_presentation(s, waker, false);

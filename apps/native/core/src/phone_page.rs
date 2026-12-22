@@ -201,6 +201,7 @@ const RELAY: &str = r####"
     var socket = null, ready = false, pcOn = false, retry = 0, retryTimer = null, pingTimer = null;
     var waiting = {}, nextId = 0, session = lock.b64(crypto.getRandomValues(new Uint8Array(6)));
     var changed = function () {};
+    // Scout's away looks (0.829): what they found, opened here with the key Locust gave this phone.
     var away = null, awayAsked = false;
 
     function keep(mode, work) {
@@ -219,12 +220,19 @@ const RELAY: &str = r####"
     }
     function saved() { return keep('readonly', function (store) { return store.get('link'); }); }
     function save(value) { return keep('readwrite', function (store) { return store.put(value, 'link'); }); }
+    // Unpaired, what it last saw and its waiting notes go with the link (0.837).
     function forget() {
       keptView = null; myNotes = []; keptText = '';
       return keep('readwrite', function (store) { store.delete('seen'); store.delete('seen-key'); return store.delete('link'); });
     }
 
-    var keptView = null, keptText = '', myNotes = [];
+    /*
+     * WHAT IT LAST SAW, AND WHAT WAITS (0.837). The conversations this phone last read are kept here, sealed with a key
+     * the browser keeps and will not hand out, so with the computer off it still shows them. A message written then is
+     * left at the relay as a note, sealed as a request is, and Locust sends it when the computer is back. This phone
+     * keeps its own words for each; the relay has only the sealed box, and says which still wait, and why one was held.
+     */
+    var keptView = null, keptText = '', myNotes = [], noteWaits = {};
     var SEEN_AAD = new TextEncoder().encode('locust-phone-seen-v1');
     var NOTE_ERRORS = {
       full: 'Twenty messages are already waiting. Take one back, or wait for your computer.',
@@ -235,6 +243,7 @@ const RELAY: &str = r####"
     function seenKey() {
       return keep('readonly', function (store) { return store.get('seen-key'); }).then(function (key) {
         if (key) return key;
+        // Not extractable: the browser seals and opens with it, and gives it to no one.
         return crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']).then(function (made) {
           return keep('readwrite', function (store) { return store.put(made, 'seen-key'); }).then(function () { return made; });
         });
@@ -265,7 +274,6 @@ const RELAY: &str = r####"
       }).catch(function () {});
     }
     function cut(text, most) { return typeof text === 'string' && text.length > most ? text.slice(0, most) + '…' : text; }
-    var noteWaits = {};
     function noteAsk(frame) {
       return new Promise(function (resolve, reject) {
         if (!socket || !ready) { reject(new Error(trouble || 'Reaching Locust’s relay…')); return; }
@@ -286,6 +294,7 @@ const RELAY: &str = r####"
       wait.reject(error);
       return true;
     }
+    // Which of this phone's notes still wait: one the relay no longer has, inside its week, was sent by Locust.
     function syncNotes() {
       if (!link || !socket || !ready) return;
       noteAsk({ t: 'notes' }).then(function (answer) {
@@ -304,16 +313,24 @@ const RELAY: &str = r####"
       }, function () {});
     }
 
+    // A phone by its kind; a computer's browser by its name and system (0.830), as Settings lists it.
     function deviceName() {
       var agent = navigator.userAgent || '';
       if (/iPhone/.test(agent)) return 'iPhone';
       if (/iPad/.test(agent)) return 'iPad';
       if (/Android/.test(agent)) return /Mobile/.test(agent) ? 'Android phone' : 'Android tablet';
+      // Plain words, not patterns: a slash in a pattern here is lost on its way into the page.
       function has(word) { return agent.indexOf(word) >= 0; }
       var browser = has('Edg/') ? 'Edge' : has('OPR/') ? 'Opera' : has('Firefox/') ? 'Firefox' : has('Chrome/') ? 'Chrome' : has('Safari/') ? 'Safari' : 'Browser';
       var system = /Windows/.test(agent) ? 'Windows' : /Macintosh|Mac OS X/.test(agent) ? 'Mac' : /CrOS/.test(agent) ? 'ChromeOS' : /Linux/.test(agent) ? 'Linux' : '';
       return system ? browser + ' on ' + system : browser;
     }
+    /*
+     * A CODE, OR A GITHUB TICKET (0.838). #p= is a code from Settings: room, the PC's key, the secret, and a 'd' when
+     * Open in your browser made it, to go on to the full window. #g= is what signing in with GitHub hands this browser
+     * (apps/relay/src/github.ts): room, the PC's key, a ticket the relay lets in once, and GitHub's token, which only
+     * the PC reads, to check the account with GitHub itself. Neither stays in the address.
+     */
     function readCode() {
       var hash = location.hash;
       if (hash.indexOf('#p=') !== 0 && hash.indexOf('#g=') !== 0) return null;
@@ -401,6 +418,7 @@ const RELAY: &str = r####"
       }).then(function (token) {
         var next = { room: code.room, device: device, token: token, seal: keys.seal, open: keys.open, seq: 0 };
         return save(next).then(function () {
+          // Opened for the full window: on to it, with the pairing it shares.
           if (code.desk) { location.replace('/desk/'); return; }
           link = next; note = ''; connect(); changed(true);
         });
@@ -414,16 +432,18 @@ const RELAY: &str = r####"
     function answer(frame) {
       var current = link;
       lock.open(current.open, frame.n, frame.c, lock.aad(current.room, current.device, 'pc-to-device')).then(function (said) {
+        // Only an answer to a question this page asked: anything else, an old one included, is dropped.
         var wait = said && said.v === 1 && said.kind === 'res' && typeof said.id === 'string' ? waiting[said.id] : undefined;
         if (!wait) return;
         delete waiting[said.id]; clearTimeout(wait.timer);
         if (said.status === 401) { wait.reject(new Error('unpaired')); unpair('This phone is no longer paired. Scan a new code in Locust to pair it again.'); return; }
         if (said.status >= 200 && said.status < 300) wait.resolve(said.data);
         else wait.reject(new Error(said.data && said.data.message || 'Locust did not answer.'));
-      }, function () {});
+      }, function () { /* A box that does not open with this phone's key is not for it. */ });
     }
 
     function connect() {
+      // Out of sight, no line (see rest): a page opened in the background opens it when it is seen.
       if (!link || socket || document.visibilityState === 'hidden') return;
       clearTimeout(retryTimer);
       var ws = socket = new WebSocket(RELAY + link.room);
@@ -456,9 +476,16 @@ const RELAY: &str = r####"
         if (link) { retry = Math.min(retry + 1, 6); retryTimer = setTimeout(connect, 1000 * Math.pow(2, retry - 1)); }
       };
       clearInterval(pingTimer);
+      // Answered by the relay itself ('pong'), so keeping the line open wakes nothing and costs nothing.
       pingTimer = setInterval(function () { if (socket === ws && ws.readyState === 1) ws.send('ping'); }, 25000);
     }
 
+    /*
+     * OUT OF SIGHT, THE LINE IS LET GO (0.827). Locust sends an alert only to a phone whose page is not open, since an
+     * open page shows everything itself. A locked phone or a page in the background kept its line, and a line a phone
+     * drops without closing stays open at the relay, so Locust took the phone for open and sent nothing (the alerts
+     * drive, 10/23). Hidden, the page closes its line; seen again, it opens it again.
+     */
     function rest() {
       if (!socket) return;
       var ws = socket;
@@ -467,6 +494,10 @@ const RELAY: &str = r####"
       try { ws.close(1000); } catch (e) {}
     }
 
+    /*
+     * ALERTS (0.827). The browser's push service brings an alert this page's PC sealed for it, through the relay; the
+     * service worker (PHONE_SERVICE_WORKER) shows it. An iPhone shows web alerts only from the Home Screen.
+     */
     var alertsOn = false, alertsBusy = false, alertsChecked = false;
     function pushable() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
     function onHomeScreen() { return navigator.standalone === true || (!!window.matchMedia && window.matchMedia('(display-mode: standalone)').matches); }
@@ -476,6 +507,7 @@ const RELAY: &str = r####"
       var json = sub.toJSON();
       return self.api('/api/alerts', { endpoint: json.endpoint, p256dh: json.keys.p256dh, auth: json.keys.auth });
     }
+    // Each time the page opens and reaches Locust: a sign-up the browser dropped (an iPhone's can lapse) is made again.
     function refreshAlerts() {
       if (alertsChecked || !ALERTS_KEY || !pushable() || Notification.permission !== 'granted') return;
       alertsChecked = true;
@@ -490,6 +522,11 @@ const RELAY: &str = r####"
       }).catch(function () { alertsChecked = false; });
     }
 
+    /*
+     * SCOUT WHILE YOUR COMPUTER IS OFF (0.829). With the PC on, this phone asks it once for the away key, kept here as
+     * a key that cannot be read back out. With the PC off, it reads the newest letters from the relay and shows what
+     * the away looks found: Scout's sentences, and links to the repository on GitHub, nowhere else.
+     */
     function refreshAway() {
       if (awayAsked || !link) return;
       awayAsked = true;
@@ -542,6 +579,7 @@ const RELAY: &str = r####"
 
     var self = {
       onSent: null,
+      /** The relay answers and the computer does not: what is written now waits for it. */
       offline: function () { return !!link && ready && !!socket && !pcOn; },
       kept: function () { return link ? keptView : null; },
       keepState: function (state) {
@@ -554,7 +592,9 @@ const RELAY: &str = r####"
       keepTurns: function (ids, turns) {
         if (!link || !keptView || !Array.isArray(turns)) return;
         var shown = turns.slice(-20).map(function (turn) { return { missionId: turn.missionId, asked: cut(turn.asked, 2000), agent: turn.agent, answer: cut(turn.answer, 4000), at: turn.at, phase: turn.phase }; });
+        // Newest last, so the oldest are the first let go.
         ids.forEach(function (id) { if (id) { delete keptView.turns[id]; keptView.turns[id] = shown; } });
+        // The conversations read last, each kept under the ids it was opened by.
         var names = Object.keys(keptView.turns);
         if (names.length > 20) names.slice(0, names.length - 20).forEach(function (name) { delete keptView.turns[name]; });
         writeKept();
@@ -573,6 +613,7 @@ const RELAY: &str = r####"
           changed();
         });
       },
+      /** Taken back from the relay: 'gone' when Locust had already taken it. */
       takeBack: function (entry) {
         return noteAsk({ t: 'unnote', note: entry.note }).then(function () { return 'taken'; }, function (error) {
           if (error.code === 'note-gone') return 'gone';
@@ -587,6 +628,7 @@ const RELAY: &str = r####"
       paired: function () { return link !== null; },
       away: function () { return link && link.away && !pcOn ? away : null; },
       pairNote: function () { return loaded ? note : 'Opening…'; },
+      // A GitHub sign-in that did not let this browser in (0.838): its screen points back to the way in, not a camera.
       signedInFailed: function () { return signinFailed; },
       problem: function () { return link ? trouble : ''; },
       api: function (path, body) {
@@ -599,6 +641,7 @@ const RELAY: &str = r####"
         current.seq += 1;
         var request = { v: 1, kind: 'req', id: id, seq: current.seq, t: Date.now(), path: path };
         if (body) request.body = body;
+        // The count goes to storage first: a request is never sent with a number Locust may have seen already.
         return save(current).then(function () {
           return lock.seal(current.seal, request, lock.aad(current.room, current.device, 'device-to-pc'));
         }).then(function (box) {
@@ -625,6 +668,7 @@ const RELAY: &str = r####"
           note = 'This browser would not keep Locust’s keys. A private tab does not keep them: open the code in a normal one.';
           changed();
         });
+        // A new code opened in this same tab changes only the #fragment, which reloads nothing.
         window.addEventListener('hashchange', function () { var next = readCode(); if (next) pair(next); });
         document.addEventListener('visibilitychange', function () {
           if (document.visibilityState === 'visible') { if (link && !socket) connect(); } else rest();
@@ -725,7 +769,7 @@ pub const PHONE_ANSWER: &str = r####"
 
 const UI: &str = r####"
   var root = document.getElementById('root');
-  var open = null;
+  var open = null;       // the conversation shown, by its newest turn's id
   var openTitle = '';
   var state = null;
   var timer = null;
@@ -819,6 +863,7 @@ const UI: &str = r####"
     var parts = [header('Locust')];
     var main = el('main');
     if (state === null) {
+      // The computer off (0.837): what this phone last saw, and what waits for it.
       var kept = transport.kept ? transport.kept() : null;
       var off = transport.offline && transport.offline();
       main.append(el('div', { class: 'note', 'data-off': off, text: off && kept
@@ -843,6 +888,7 @@ const UI: &str = r####"
       main.append(conversationsSection(state.conversations, false));
       var alerts = alertsSection();
       if (alerts) main.append(alerts);
+      // From the relay (0.830): the whole window, for a device Settings lets have it.
       if (transport.away) main.append(el('section', { class: 'desk' }, [el('a', { class: 'more', href: '/desk/', text: 'Open Locust’s full window' })]));
     }
     parts.push(main);
@@ -850,10 +896,10 @@ const UI: &str = r####"
   }
   function clock(at) {
     var then = new Date(at), now = new Date();
-    var hour = then.getHours(), minute = then.getMinutes();
-    var time = (hour % 12 || 12) + ':' + String(minute).padStart(2, '0') + (hour < 12 ? ' AM' : ' PM');
+    var time = then.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
     return then.toDateString() === now.toDateString() ? time : then.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ', ' + time;
   }
+  // Kept, a conversation's state is as it was then: no "working" it may no longer be doing.
   function conversationsSection(conversations, kept) {
     var convos = el('section', null, [el('h2', { text: 'Conversations' })]);
     if (conversations.length === 0) { convos.append(el('div', { class: 'empty', text: 'No conversations yet. Start one in Locust on your computer.' })); return convos; }
@@ -868,6 +914,10 @@ const UI: &str = r####"
     convos.append(list);
     return convos;
   }
+  /*
+   * WHAT WAITS FOR YOUR COMPUTER (0.837). Each message this phone left while the computer was off, until Locust sends
+   * it: Take back while it waits; and once the computer has held one, the person decides here.
+   */
   function noteCard(one, inThread) {
     var card = el('div', { class: 'card', 'data-note': one.held || 'waiting' }, [
       el('div', { class: 'who', text: 'You · ' + when(new Date(one.t).toISOString()) + (inThread || !one.title ? '' : ' · ' + one.title) }),
@@ -902,9 +952,11 @@ const UI: &str = r####"
     card.append(row);
     return card;
   }
+  // In a conversation, its notes are those left on any of its turns: it moves on to a newer turn once one is sent.
   function notesSection(missionIds) {
     var mine = transport.notes ? transport.notes() : [];
     var shown = mine.filter(function (one) { return missionIds ? missionIds.indexOf(one.missionId) >= 0 : true; });
+    // With the computer on, only one it held needs the person; one still waiting is about to go.
     if (state !== null && !missionIds) shown = shown.filter(function (one) { return !!one.held; });
     if (shown.length === 0) return null;
     var stack = el('div', { style: 'display:grid;gap:10px' });
@@ -1006,6 +1058,7 @@ const UI: &str = r####"
     var form = el('form', { class: 'compose', on: { submit: function (event) {
       event.preventDefault();
       var text = box.value.trim(); if (!text) return;
+      // The computer off (0.837): the message waits at the relay, sealed, and Locust sends it when it is back.
       if (off) {
         if (text.length > 8000) { toast('That message is too long to wait. Keep it under 8,000 characters.'); return; }
         send.disabled = true;
@@ -1036,6 +1089,7 @@ const UI: &str = r####"
           if (open !== asked) return;
           var before = turns === null ? 0 : turns.length;
           turns = r.turns;
+          // A message sent from here starts a newer turn: follow it.
           if (turns.length > 0) open = turns[turns.length - 1].missionId;
           if (transport.keepTurns) transport.keepTurns([asked, open], turns);
           var atEnd = window.innerHeight + window.scrollY >= document.body.scrollHeight - 40;
@@ -1045,14 +1099,17 @@ const UI: &str = r####"
       : transport.api('/api/state').then(function (r) { state = r; if (transport.keepState) transport.keepState(r); render(); });
     work.catch(function (e) {
       if (e.message === 'unpaired') return;
+      // Seen again, the line is still opening: what was on screen stays until it answers (0.827).
       if (e.message === 'Reaching Locust…') return;
       if (!asked) { state = null; render(); }
+      // The computer went off with a conversation open: it shows as the phone last saw it, with a way to leave a message.
       else if (open === asked && turns !== null && transport.offline && transport.offline()) { turns = null; render(); }
     }).then(function () {
       if (transport.paired() && document.visibilityState === 'visible') timer = setTimeout(refresh, 3000);
     });
   }
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') refresh(); });
+  // A tapped alert (PHONE_SERVICE_WORKER) opens the list, where what it was about waits.
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function (event) {
     if (event.data && event.data.locust === 'alert') { open = null; turns = null; render(); refresh(); }
   });
@@ -1100,6 +1157,7 @@ pub const PHONE_SERVICE_WORKER: &str = r####"self.addEventListener('push', funct
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
   event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (open) {
+    // An alert is about something waiting on you: the page goes to the list, where it waits (0.827).
     for (var i = 0; i < open.length; i += 1) if ('focus' in open[i]) { open[i].postMessage({ locust: 'alert' }); return open[i].focus(); }
     return self.clients.openWindow('/');
   }));

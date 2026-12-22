@@ -39,6 +39,10 @@ const SCRIPT: &str = r####"
     var el = document.createElement(tag); if (className) el.className = className; if (text) el.textContent = text;
     parent.appendChild(el); return el;
   }
+  /*
+   * NOT PAIRED YET (0.838). The way in says what Locust is and every way in: signing in with GitHub where this relay
+   * offers it, a code from the computer, and for someone with no Locust yet, where to get it.
+   */
   function pairFirst() {
     var main = show('Open Locust in this browser', 'Locust runs on your computer. This page opens its whole window from anywhere, while your computer is on and Locust is open there.');
     var ways = line(main, 'div', 'ways');

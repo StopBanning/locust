@@ -35,6 +35,14 @@ done
 [ -z "$BUDDY" ] || [ "$MODE" != release ] || { echo "bundle-mac.sh: --buddy and --release do not go together: the buddy is a preview app of its own" >&2; exit 2; }
 VERSION="$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' "$HERE/Cargo.toml" | head -n 1)"
 [ -n "$VERSION" ] || { echo "bundle-mac.sh: no [package] version in $HERE/Cargo.toml" >&2; exit 1; }
+# The notices of what the app is made with, its recall model included, go into every app. Without them none is made,
+# and that is said before the build, not after it.
+NOTICES="$REPO/THIRD_PARTY_NOTICES.md"
+[ -s "$NOTICES" ] || { echo "bundle-mac.sh: no third-party notices at $NOTICES; an app is not made without them" >&2; exit 1; }
+# Rust's standard library is compiled into the app and is not one of cargo's packages: its notices are the file the
+# toolchain that builds the app carries for it (1.5 MB).
+STD_NOTICES="$(cd "$HERE" && rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html"
+[ -s "$STD_NOTICES" ] || { echo "bundle-mac.sh: no notices for Rust's standard library at $STD_NOTICES; an app is not made without them" >&2; exit 1; }
 
 if [ -n "${LOCUST_BUILD_COMMIT:-}" ]; then
   export LOCUST_BUILD_COMMIT
@@ -44,6 +52,10 @@ fi
 PROFILE=release
 if [ "$MODE" = release ] && [ -z "$BUDDY" ]; then PROFILE=product; fi
 if [ "$PROFILE" = product ]; then (cd "$HERE" && cargo build --profile product); else (cd "$HERE" && cargo build --release); fi
+# The Rust libraries in that build, each with its licence text, from the source folders cargo has just built from. An app
+# is not made without these either.
+RUST_NOTICES="$(mktemp)"
+python3 "$HERE/scripts/rust-notices.py" --app "$RUST_NOTICES" || { rm -f "$RUST_NOTICES"; echo "bundle-mac.sh: the Rust libraries' licences could not be gathered; an app is not made without them" >&2; exit 1; }
 
 EXE=locust-native
 MIC="<key>NSMicrophoneUsageDescription</key><string>Locust uses the microphone only while you use voice typing or a voice call.</string>"
@@ -79,10 +91,29 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$SET" -o "$APP/Contents/Resources/icon.icns"
 rm -rf "$ICONS"
+# Beside the icon: the folder Electron's app keeps its own loose files in (electron-builder.yml extraResources).
+cp "$NOTICES" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
+mv "$RUST_NOTICES" "$APP/Contents/Resources/THIRD_PARTY_NOTICES_RUST.md" && chmod 644 "$APP/Contents/Resources/THIRD_PARTY_NOTICES_RUST.md"
+cp "$STD_NOTICES" "$APP/Contents/Resources/COPYRIGHT-library.html"
+# Memory recall's model and its vocabulary (core/src/memory_recall.rs), staged by `node _tools/vendor-recall.mjs`: 23 MB
+# that is not in the repository. An app made without them ranks memories by keyword, so it is said, loudly.
+if [ -z "$BUDDY" ]; then
+  RECALL="$REPO/apps/desktop/resources/recall"
+  if [ -f "$RECALL/model.onnx" ] && [ -f "$RECALL/vocab.txt" ]; then
+    mkdir -p "$APP/Contents/Resources/recall"
+    cp "$RECALL/model.onnx" "$RECALL/vocab.txt" "$APP/Contents/Resources/recall/"
+  else
+    echo "bundle-mac.sh: WARNING: $NAME.app has no memory-recall model; run node _tools/vendor-recall.mjs first" >&2
+  fi
+fi
 URLS=""
 if [ "$LINKS" = "1" ]; then
   URLS="<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Locust link</string><key>CFBundleURLSchemes</key><array><string>locust</string></array></dict></array>"
 fi
+# The Rust app's own mark, on the Locust that is released: a Rust copy updates only to an image that carries it
+# (core/src/mac_self_update.rs APP_KEY), since Electron's images have the same name, bundle id and signing key.
+RUST_APP=""
+if [ "$MODE" = release ]; then RUST_APP="<key>LocustApp</key><string>rust</string>"; fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -98,7 +129,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 $MIC
-$URLS$ACCESSORY
+$URLS$ACCESSORY$RUST_APP
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP" >/dev/null 2>&1

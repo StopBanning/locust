@@ -32,7 +32,9 @@ fn the_picker_script_parses() {
         let probe = format!("new (require('vm').Script)({}); process.stdout.write('ok')", serde_json::to_string(script).unwrap());
         let out = match Command::new("node").arg("-e").arg(&probe).output() {
             Ok(out) => out,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                panic!("node is not on this computer's PATH, and the page picker's script is checked by parsing it with node")
+            }
             Err(e) => panic!("node failed: {e}"),
         };
         assert!(out.status.success() && out.stdout == b"ok", "{}", String::from_utf8_lossy(&out.stderr));

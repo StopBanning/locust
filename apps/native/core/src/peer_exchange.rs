@@ -9,23 +9,13 @@ use crate::peer_share::{MAX_SHARES_PER_MISSION, bounded_share_text, parse_share_
 use crate::relay::RelayedMessage;
 use crate::workroom::{Message, Party, Workroom};
 
-/// Extract what the teammate or person asked, omitting attachment headers (`askedIn`).
+/// What was asked, for the memory search, and not the host's words around it (peer-exchange.ts:194 `askedIn`): the
+/// messages a relayed run was started to answer, or the person's own words without the line that names their files.
 pub fn asked_in(prompt: &str, answering: Option<&[Message]>) -> String {
-    if let Some(messages) = answering {
-        return messages
-            .iter()
-            .map(|m| m.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+    match answering {
+        Some(messages) => messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n"),
+        None => crate::attachments::split_attachments(prompt).0,
     }
-    let mut kept = Vec::new();
-    for line in prompt.lines() {
-        if line.starts_with("Attached files:") || line.starts_with("Attached file:") {
-            continue;
-        }
-        kept.push(line);
-    }
-    kept.join("\n").trim().to_owned()
 }
 
 #[derive(Debug, PartialEq, Eq)]
