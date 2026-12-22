@@ -1401,8 +1401,11 @@ pub(super) fn step_from_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> boo
     let accel = if cfg!(target_os = "macos") { event.mods.cmd } else { event.mods.ctrl };
     if !event.mods.alt || accel || !matches!(event.key, Key::Up | Key::Down) { return false; }
     let rows = drawn_missions(s);
-    let shown = selected_conversation(s).and_then(|(_, c)| c.conversation_id.clone())
-        .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
+    // App.tsx:4185–4197 steps from the row marked current, including an unnamed flight.
+    let shown = selected_conversation(s).and_then(|(mate, c)| c.conversation_id.clone().or_else(|| {
+        s.flight.as_ref().filter(|flight| flight.teammate_id == mate.id && flight.conversation_id.is_none())
+            .map(|flight| format!("pending:{}", flight.teammate_id))
+    })).or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
     let shown = rows.iter().find(|r| {
         if let Some(active) = &s.compare.active_id {
             undecided_comparison(s, r).is_some_and(|compare| &compare.compare_id == active)

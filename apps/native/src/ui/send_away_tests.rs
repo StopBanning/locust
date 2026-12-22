@@ -1534,3 +1534,18 @@ fn a_stop_on_screen_goes_while_every_shared_worker_is_busy() {
     assert_eq!(turns.stops(), ["second-start"]);
     let _ = first.send(Err(REFUSAL.into()));
 }
+
+// App.tsx:4185–4197,8275–8282: use the drawn current row even before it has a real run id.
+#[test]
+fn job189_alt_arrows_step_from_the_current_starting_row() {
+    let TwoStarts { mut rt, first, second, fresh, .. } = two_new_conversations_starting();
+    let arrow = |key| rune::KeyEvent { key, mods: rune::Mods { alt: true, ..Default::default() } };
+    rt.key(arrow(rune::Key::Down));
+    rt.frame(0.05);
+    is_on_screen(&rt, WORDS, &fresh);
+    rt.key(arrow(rune::Key::Up));
+    rt.frame(0.05);
+    is_on_screen(&rt, SECOND, &fresh);
+    let _ = first.send(Err(REFUSAL.into()));
+    let _ = second.send(Err(REFUSAL.into()));
+}
