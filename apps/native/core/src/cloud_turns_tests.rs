@@ -1026,3 +1026,27 @@ fn patch_and_startup_recovery_use_the_saved_mission_receipt() {
         assert_eq!(computer.hours_this_month, list.usage.as_ref().and_then(|u| u.by_computer.get(&computer.computer.name).copied()));
     });
 }
+
+#[test]
+fn a_new_cloud_copy_after_restart_never_reuses_the_old_process_first_name() {
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, _, _, _| {
+        let held = "t_000000000001";
+        let room = serde_json::json!({
+            "tasks": {held: {"taskId":held,"codespace":"locust-hearth-x7q9","repo":"acme/hearth","folder":"original-folder","base":BASE,"createdAt":"2026-10-12T18:55:00.000Z"}},
+            "turns": {"mission_old":{"missionId":"mission_old","taskId":held,"state":"none","at":"2026-10-12T19:00:00.000Z"}}
+        });
+        fs::write(folder.join("cloud-turns.json"), room.to_string()).unwrap();
+        let prepared = turns.prepare(PrepareInput {
+            mission_id: "mission_new", folder, follows: None, open_code_version: Some("1.18.27"),
+            agent: None, set_up: false,
+        }, &mut |_| {});
+        assert!(matches!(prepared, CloudPrepared::Ok { .. }));
+        let new_task = turns.of("mission_new").unwrap().0;
+        assert_ne!(held, new_task);
+        assert_eq!(new_task.len(), 14);
+        assert!(new_task.strip_prefix("t_").unwrap().bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(turns.of("mission_old").unwrap().0, held);
+        let ledger: serde_json::Value = serde_json::from_str(&fs::read_to_string(folder.join("cloud-turns.json")).unwrap()).unwrap();
+        assert_eq!(ledger["tasks"][held]["folder"], "original-folder");
+    });
+}

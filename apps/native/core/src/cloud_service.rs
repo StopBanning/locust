@@ -598,6 +598,12 @@ impl Inner {
                 &turns,
                 req,
                 &mut |phase| progress(Progress::Prepare(phase)),
+                |name| {
+                    let guard = self.scopes.hold(Scope::Computer(name.to_ascii_lowercase()), &cancelled)
+                        .map_err(|_| CLOSED.to_owned())?;
+                    host.reload_receipts()?;
+                    Ok(guard)
+                },
                 |_| if cancelled() { Err(CLOSED.into()) } else { Ok(()) },
             ))),
             Request::Carry {
@@ -711,10 +717,11 @@ fn strs(values: &[String]) -> Vec<&str> {
     values.iter().map(String::as_str).collect()
 }
 
-fn prepare_without_purchase(
+fn prepare_without_purchase<G>(
     turns: &CloudTurns<'_, CloudComputerHost<'_>>,
     req: CloudPrepareRequest,
     say: &mut dyn FnMut(CloudStartPhase),
+    hold_computer: impl FnOnce(&str) -> Result<G, String>,
     before_publish: impl FnOnce(&str) -> Result<(), String>,
 ) -> CloudPrepared {
     turns.prepare_scoped(
@@ -730,6 +737,7 @@ fn prepare_without_purchase(
             set_up: false,
         },
         say,
+        hold_computer,
         before_publish,
     )
 }
@@ -768,7 +776,12 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
                 sign_in: None,
             };
         }
-        prepare_without_purchase(self.turns, req, say, |task| {
+        prepare_without_purchase(self.turns, req, say, |name| {
+            let guard = self.scopes.hold(Scope::Computer(name.to_ascii_lowercase()), self.cancelled)
+                .map_err(|_| CLOSED.to_owned())?;
+            self.host.reload_receipts()?;
+            Ok(guard)
+        }, |task| {
             if (self.cancelled)() {
                 return Err(CLOSED.into());
             }

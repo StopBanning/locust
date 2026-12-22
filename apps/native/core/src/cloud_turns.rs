@@ -1094,13 +1094,14 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         input: PrepareInput<'_>,
         say: &mut dyn FnMut(CloudStartPhase),
     ) -> CloudPrepared {
-        self.prepare_scoped(input, say, |_| Ok(()))
+        self.prepare_scoped(input, say, |_| Ok(()), |_| Ok(()))
     }
 
-    pub(crate) fn prepare_scoped(
+    pub(crate) fn prepare_scoped<G>(
         &self,
         input: PrepareInput<'_>,
         say: &mut dyn FnMut(CloudStartPhase),
+        hold_computer: impl FnOnce(&str) -> Result<G, String>,
         before_publish: impl FnOnce(&str) -> Result<(), String>,
     ) -> CloudPrepared {
         let began = (self.now)();
@@ -1178,6 +1179,10 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             Err(error) => return error.into_prepare(&repo, branch.as_deref()),
         };
 
+        let _computer = match hold_computer(&space.name) {
+            Ok(guard) => guard,
+            Err(message) => return CloudPrepared::Err { message, setup: None, sign_in: None },
+        };
         if cloud_state_of(&space.state) != CloudComputerState::Available
             && !space.display_name.is_empty()
         {
@@ -1294,13 +1299,19 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             cached.and_then(|c| c.bin)
         };
 
-        let task = match earlier {
-            Some(prev) if prev.codespace == space.name && prev.folder == folder_str => prev,
+        let (task, new_task) = match earlier {
+            Some(prev) if prev.codespace == space.name && prev.folder == folder_str => (prev, false),
             _ => {
                 say(CloudStartPhase::CloudBringing);
-                static TASK_SEQ: AtomicU64 = AtomicU64::new(1);
-                let n = TASK_SEQ.fetch_add(1, Ordering::Relaxed);
-                let task_id = format!("t_{n:012x}");
+                // Electron cloud-turns.ts:427 names each new copy with six
+                // random bytes, not a process counter that resets on restart.
+                let task_id = match self.fresh_task_id() {
+                    Some(id) => id,
+                    None => return CloudPrepared::Err {
+                        message: "Locust could not name a new cloud copy. Send again.".into(),
+                        setup: None, sign_in: None,
+                    },
+                };
                 let base = match self.on_computer(&space.name, || self.computers.bring(&space.name, &repo, input.folder, &task_id)) {
                     Ok(b) => b,
                     Err(msg) => {
@@ -1311,7 +1322,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                         };
                     }
                 };
-                StoredTask {
+                (StoredTask {
                     task_id,
                     codespace: space.name.clone(),
                     repo,
@@ -1320,7 +1331,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                     base,
                     created_at: (self.now)(),
                     pull_request: None,
-                }
+                }, true)
             }
         };
 
@@ -1330,6 +1341,12 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         {
             let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut current = self.read_store();
+            if new_task && current.tasks.contains_key(&task.task_id) {
+                return CloudPrepared::Err {
+                    message: "Locust could not name a new cloud copy. Send again.".into(),
+                    setup: None, sign_in: None,
+                };
+            }
             current.tasks.insert(task.task_id.clone(), task.clone());
             current.turns.insert(
                 input.mission_id.to_string(),
@@ -1365,6 +1382,19 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             codespace: space.name,
             bin,
         }
+    }
+
+    fn fresh_task_id(&self) -> Option<String> {
+        for _ in 0..8 {
+            let mut bytes = [0u8; 6];
+            getrandom::fill(&mut bytes).ok()?;
+            let n = u64::from_be_bytes([0, 0, bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]]);
+            let id = format!("t_{n:012x}");
+            if !self.read_store().tasks.contains_key(&id) {
+                return Some(id);
+            }
+        }
+        None
     }
 
     pub fn settled(&self, mission_id: &str) {
