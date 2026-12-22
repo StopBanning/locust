@@ -1610,8 +1610,11 @@ fn stop_without_a_start_reply(detached: bool) {
         assert!(s.away_stops.is_empty(), "no Stop for another send");
         s.ledger_summaries.insert("second-start".into(), ledger::Summary {
             mission_id: "second-start".into(), window_send_id: Some(MARK.into()),
-            running: true, ..Default::default()
+            ..Default::default()
         });
+        poll(s, 0.0, tx);
+        assert!(s.away_stops.is_empty(), "a header alone is neither running nor ended");
+        s.ledger_summaries.get_mut("second-start").unwrap().running = true;
         poll(s, 0.0, tx);
     });
     settle_stops(&mut rt);

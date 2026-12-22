@@ -358,7 +358,9 @@ pub(super) fn reconcile_unconfirmed_stops(s: &mut State) -> bool {
     let mut matched = Vec::new();
     for mark in &s.unconfirmed_stops {
         let mut runs = s.ledger_summaries.values().filter(|run| run.window_send_id.as_ref() == Some(mark));
-        if let Some(run) = runs.next() && runs.next().is_none() && !run.mission_id.is_empty() {
+        if let Some(run) = runs.next() && runs.next().is_none() && !run.mission_id.is_empty()
+            && (run.running || run.run_end.is_some())
+        {
             matched.push((mark.clone(), run.mission_id.clone(), run.running));
         }
     }
