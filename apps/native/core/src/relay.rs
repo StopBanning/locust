@@ -675,6 +675,11 @@ struct RelayState {
     spent_by_exchange: HashMap<String, usize>,
     spent_order: VecDeque<String>,
     deferred: HashMap<String, DeferredReply>,
+    /// A waiter is being announced or retried. Its mailbox order stays owned until that work is recorded.
+    deferred_gates: HashSet<String>,
+    /// A run ending wakes all deferred replies, not just the recipient (a pool slot is shared).
+    end_generation: u64,
+    end_of_teammate: HashMap<String, u64>,
     /// Missions whose messages are starting teammates now: who waits for whom is recorded once every start has returned.
     opening: Vec<String>,
     /// What a run those starts began has already said or ended with, held until that record is made. A fast turn
@@ -920,6 +925,8 @@ impl<H: RelayHost> Relay<H> {
             .model
             .clone()
             .filter(|m| m != "account-default");
+        // Taken before the host decides Busy. An end can reenter the relay before this call returns.
+        let before = self.state.lock().unwrap().end_generation;
         let response = self.host.start(StartRequest {
             prompt: runtime_prompt,
             runtime: route.runtime,
@@ -948,7 +955,7 @@ impl<H: RelayHost> Relay<H> {
                 );
                 StartOutcome::Refused
             }
-            Ok(StartResult::Busy { pool }) => StartOutcome::Busy { pool },
+            Ok(StartResult::Busy { pool }) => StartOutcome::Busy { pool, before },
             Ok(StartResult::Refused { message }) => {
                 self.notify(
                     asker_run_id,
@@ -1049,41 +1056,77 @@ impl<H: RelayHost> Relay<H> {
         }
     }
 
-    fn defer(&self, entry: DeferredReply, pool: bool) {
+    fn defer(&self, entry: DeferredReply, pool: bool, before: u64, urgent: impl FnOnce()) {
         let teammate_id = entry.recipient.teammate_id.clone();
         let recipient_name = entry.recipient.name.clone();
         let run_id = entry.asker_run_id.clone();
         let mission_id = entry.asker_mission_id.clone();
-        {
+        let (first, since) = {
             let mut st = self.state.lock().unwrap();
-            if st.deferred.contains_key(&teammate_id) {
-                if let Some(ex) = entry.exchange {
-                    st.held_also.entry(teammate_id).or_default().push(ex);
-                }
+            let gated = st.deferred_gates.contains(&teammate_id);
+            let first = !gated && !st.deferred.contains_key(&teammate_id);
+            if first {
+                st.deferred.insert(teammate_id.clone(), entry);
+            } else if let Some(ex) = entry.exchange {
+                st.held_also.entry(teammate_id.clone()).or_default().push(ex);
+            }
+            if gated {
+                // The older attempt owns this teammate's start. It will either
+                // put its entry back or carry the new question along with it.
                 return;
             }
-            st.deferred.insert(teammate_id, entry);
-        }
-        let msg = if pool {
-            format!("Every run slot is in use, so {recipient_name}'s reply starts when one frees up.")
-        } else {
-            format!("{recipient_name} is part-way through another mission. Their reply starts when it ends.")
+            st.deferred_gates.insert(teammate_id.clone());
+            (first, if first { before } else { st.end_generation })
         };
-        self.notify(&run_id, &mission_id, msg, RelayNoticeLevel::Warning);
+        let gate = DeferredGate { state: &self.state, teammate: &teammate_id, released: false };
+        if first {
+            let msg = if pool {
+                format!("Every run slot is in use, so {recipient_name}'s reply starts when one frees up.")
+            } else {
+                format!("{recipient_name} is part-way through another mission. Their reply starts when it ends.")
+            };
+            self.notify(&run_id, &mission_id, msg, RelayNoticeLevel::Warning);
+        }
+        // If the relevant run already ended, don't steer or stop the reply we are about to start.
+        // Finish any urgent action before opening the gate; a synchronous stop can itself wake us.
+        let still_busy = {
+            let st = self.state.lock().unwrap();
+            if pool {
+                st.end_generation == before
+            } else {
+                st.end_of_teammate.get(&teammate_id).is_none_or(|ended| *ended <= before)
+            }
+        };
+        if still_busy {
+            urgent();
+        }
+        if gate.release_since(since) {
+            self.deliver_deferred(&teammate_id);
+        }
     }
 
     fn deliver_deferred(&self, teammate_id: &str) {
+        while self.try_deferred(teammate_id) {}
+    }
+
+    /// Returns true only if another ending was observed during a Busy attempt.
+    fn try_deferred(&self, teammate_id: &str) -> bool {
         let entry = {
             let mut st = self.state.lock().unwrap();
-            st.deferred.remove(teammate_id)
+            if st.deferred_gates.contains(teammate_id) {
+                return false;
+            }
+            let Some(entry) = st.deferred.remove(teammate_id) else { return false };
+            st.deferred_gates.insert(teammate_id.to_owned());
+            entry
         };
-        let Some(entry) = entry else { return };
+        let mut gate = DeferredGate { state: &self.state, teammate: teammate_id, released: false };
         let enabled = self.host.enabled();
         let cap = self.host.hop_cap();
         let root = entry.origin.root_mission_id.clone();
         let prior_hop = entry.origin.hop.saturating_sub(1);
         let (decision, spent) = {
-            let st = self.state.lock().unwrap();
+            let mut st = self.state.lock().unwrap();
             let spent = st.spend_of(root.as_deref(), prior_hop);
             let decision = decide_relay(DecideRelayInput {
                 enabled,
@@ -1094,6 +1137,9 @@ impl<H: RelayHost> Relay<H> {
                 cap: Some(cap),
                 spent: Some(spent),
             });
+            if !matches!(decision, RelayDecision::Skip { .. }) {
+                st.reserve(root.as_deref());
+            }
             (decision, spent)
         };
         if let RelayDecision::Skip { reason } = decision {
@@ -1105,16 +1151,13 @@ impl<H: RelayHost> Relay<H> {
             );
             let held_others = {
                 let mut st = self.state.lock().unwrap();
+                gate.release(&mut st);
                 st.held_also.remove(teammate_id).unwrap_or_default()
             };
             for other in held_others {
                 self.notify_and_keep(&other.asker_run_id, &other.asker_mission_id, reason.clone());
             }
-            return;
-        }
-        {
-            let mut st = self.state.lock().unwrap();
-            st.reserve(root.as_deref());
+            return false;
         }
         if let Some(waiting) = self.host.still_waiting(teammate_id)
             && !waiting
@@ -1122,7 +1165,8 @@ impl<H: RelayHost> Relay<H> {
             let mut st = self.state.lock().unwrap();
             st.release(root.as_deref());
             st.held_also.remove(teammate_id);
-            return;
+            gate.release(&mut st);
+            return false;
         }
         let prompt = entry.prompt_for(spent + 1);
         let opening = self.opening(&entry.asker_mission_id);
@@ -1139,28 +1183,36 @@ impl<H: RelayHost> Relay<H> {
             st.release(root.as_deref());
         }
         match outcome {
-            StartOutcome::Busy { .. } => {
-                // A question queued for this teammate while this try was under way (review 13 Dec, E5): this one was
-                // first and keeps its place; the newer one waits with it, as `defer` does when one is already queued.
-                let mut st = self.state.lock().unwrap();
-                if let Some(newer) = st.deferred.insert(teammate_id.to_owned(), entry)
-                    && let Some(ex) = newer.exchange
-                {
-                    st.held_also.entry(teammate_id.to_owned()).or_default().push(ex);
-                }
+            StartOutcome::Busy { before, .. } => {
+                // New questions join held_also while the gate is ours, so the original keeps its place.
+                self.state.lock().unwrap().deferred.insert(teammate_id.to_owned(), entry);
+                let retry = gate.release_since(before);
+                drop(opening);
+                self.take_early();
+                return retry;
             }
             StartOutcome::Started { mission_id } => {
-                let mut st = self.state.lock().unwrap();
-                if let Some(ex) = entry.exchange {
-                    st.exchanges.insert(mission_id.clone(), ex);
+                {
+                    let mut st = self.state.lock().unwrap();
+                    if let Some(ex) = entry.exchange {
+                        st.exchanges.insert(mission_id.clone(), ex);
+                    }
+                    if let Some(others) = st.held_also.remove(teammate_id) {
+                        st.also_waiting.insert(mission_id, others);
+                    }
+                    gate.release(&mut st);
                 }
-                if let Some(others) = st.held_also.remove(teammate_id) {
-                    st.also_waiting.insert(mission_id, others);
-                }
+                self.notify(
+                    &entry.asker_run_id,
+                    &entry.asker_mission_id,
+                    format!("{}'s reply has started.", entry.recipient.name),
+                    RelayNoticeLevel::Info,
+                );
             }
             StartOutcome::Refused => {
                 let held_others = {
                     let mut st = self.state.lock().unwrap();
+                    gate.release(&mut st);
                     st.held_also.remove(teammate_id).unwrap_or_default()
                 };
                 for other in held_others {
@@ -1175,8 +1227,10 @@ impl<H: RelayHost> Relay<H> {
                 }
             }
         }
+        drop(gate);
         drop(opening);
         self.take_early();
+        false
     }
 
     fn return_answer(&self, exchange: &OpenExchange, ended: &EndedMission) -> bool {
@@ -1240,7 +1294,7 @@ impl<H: RelayHost> Relay<H> {
             let mut st = self.state.lock().unwrap();
             st.release(origin.root_mission_id.as_deref());
         }
-        if let StartOutcome::Busy { pool } = result {
+        if let StartOutcome::Busy { pool, before } = result {
             self.defer(
                 DeferredReply {
                     recipient: asker.clone(),
@@ -1253,6 +1307,8 @@ impl<H: RelayHost> Relay<H> {
                     exchange: None,
                 },
                 pool,
+                before,
+                || {},
             );
         }
         let msg = if matches!(result, StartOutcome::Refused) {
@@ -1330,7 +1386,7 @@ impl<H: RelayHost> Relay<H> {
             let mut st = self.state.lock().unwrap();
             st.release(origin.root_mission_id.as_deref());
         }
-        if let StartOutcome::Busy { pool } = outcome {
+        if let StartOutcome::Busy { pool, before } = outcome {
             self.defer(
                 DeferredReply {
                     recipient: asker,
@@ -1343,6 +1399,8 @@ impl<H: RelayHost> Relay<H> {
                     exchange: None,
                 },
                 pool,
+                before,
+                || {},
             );
         }
     }
@@ -1606,7 +1664,7 @@ impl<H: RelayHost> Relay<H> {
                 st.release(Some(&root));
             }
             match result {
-                StartOutcome::Busy { pool } => {
+                StartOutcome::Busy { pool, before } => {
                     self.defer(
                         DeferredReply {
                             recipient: recipient.clone(),
@@ -1632,16 +1690,19 @@ impl<H: RelayHost> Relay<H> {
                             }),
                         },
                         pool,
+                        before,
+                        || {
+                            if message.urgent {
+                                self.take_now_for(
+                                    &recipient,
+                                    &mission.peer.name,
+                                    &message.text,
+                                    &mission.run_id,
+                                    &mission.mission_id,
+                                );
+                            }
+                        },
                     );
-                    if message.urgent {
-                        self.take_now_for(
-                            &recipient,
-                            &mission.peer.name,
-                            &message.text,
-                            &mission.run_id,
-                            &mission.mission_id,
-                        );
-                    }
                 }
                 StartOutcome::Started { mission_id } => {
                     started.push(StartedReply {
@@ -1819,6 +1880,16 @@ impl<H: RelayHost> Relay<H> {
             }
         }
 
+        // Publish the ending before looking for waiting work. An attempt outside this
+        // lock uses this same generation when it puts its waiter back.
+        {
+            let mut st = self.state.lock().unwrap();
+            st.end_generation = st.end_generation.wrapping_add(1);
+            let generation = st.end_generation;
+            if let Some(ref id) = teammate_id {
+                st.end_of_teammate.insert(id.clone(), generation);
+            }
+        }
         if let Some(ref id) = teammate_id {
             self.deliver_deferred(id);
         }
@@ -1854,9 +1925,37 @@ impl Drop for Marked<'_> {
     }
 }
 
+/// Owns a deferred reply's place without holding the relay mutex across a host call.
+struct DeferredGate<'a> {
+    state: &'a Mutex<RelayState>,
+    teammate: &'a str,
+    released: bool,
+}
+
+impl DeferredGate<'_> {
+    fn release_since(mut self, before: u64) -> bool {
+        let mut st = self.state.lock().unwrap();
+        self.release(&mut st);
+        st.end_generation != before
+    }
+
+    fn release(&mut self, st: &mut RelayState) {
+        st.deferred_gates.remove(self.teammate);
+        self.released = true;
+    }
+}
+
+impl Drop for DeferredGate<'_> {
+    fn drop(&mut self) {
+        if !self.released && let Ok(mut st) = self.state.lock() {
+            st.deferred_gates.remove(self.teammate);
+        }
+    }
+}
+
 enum StartOutcome {
     Started { mission_id: String },
-    Busy { pool: bool },
+    Busy { pool: bool, before: u64 },
     Refused,
 }
 

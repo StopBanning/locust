@@ -252,3 +252,99 @@ fn a_runs_later_news_stays_behind_its_earlier_news() {
     st.replaying.clear();
     assert_eq!(st.next_early().map(|e| e.mission_id().to_owned()).as_deref(), Some("m_1"));
 }
+
+fn finish_busy(relay: &Relay<MockHost>, id: &str, peer: Option<PeerRosterEntry>) {
+    relay.on_run_ended(&EndedMission { mission_id: id.into(), peer, relay: None });
+}
+
+fn busy_then_ends(
+    relay: &Arc<Relay<MockHost>>, at: usize, pool: bool, peer: Option<PeerRosterEntry>,
+) {
+    relay.host().st.lock().unwrap().next_start_results.push_back(Ok(StartResult::Busy { pool }));
+    during(relay, at, move |r| finish_busy(r, "m_busy_ends_during_start", peer));
+}
+
+#[test]
+fn busy_share_picks_up_the_end_that_preceded_its_queue_entry() {
+    let relay = Arc::new(fixture("Done."));
+    // If the raced start is retried immediately, do not steer/stop that new run for an urgent share.
+    relay.host().st.lock().unwrap().may_interrupt = true;
+    busy_then_ends(&relay, 1, false, Some(booty()));
+    relay.on_shared(&wren(), &[msg(
+        "msg_raced", ("tm_wren", "Wren", "mission_wren1"), ("tm_booty", "Booty"),
+        "Ready?", true, false, false,
+    )]);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.len(), 2, "the already-ended run is enough to wake the held share once");
+    assert_eq!(st.owners.len(), 1, "only a successful start is assigned");
+    assert!(st.steered_calls.is_empty() && st.stopped_calls.is_empty(), "never interrupt the fresh reply");
+    assert!(!notices(&st).last().is_some_and(|n| n.contains("reply starts when")));
+    drop(st);
+    assert_eq!(relay.state.lock().unwrap().spend_of(Some("mission_wren1"), 0), 1);
+}
+
+#[test]
+fn busy_returned_answer_picks_up_the_end_that_preceded_its_queue_entry() {
+    let relay = Arc::new(fixture("Done."));
+    ask(&relay);
+    let open = relay.state.lock().unwrap().exchanges.remove("m_1").unwrap();
+    busy_then_ends(&relay, 2, false, Some(wren().peer));
+    // Exercise the returned-answer path before the finishing peer's outer end can sweep the queue.
+    assert!(relay.return_answer(&open, &EndedMission { mission_id: "m_1".into(), peer: Some(booty()), relay: None }));
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.iter().map(|r| r.peer.name.as_str()).collect::<Vec<_>>(), ["Booty", "Wren", "Wren"]);
+    assert_eq!(st.posted_returns.len(), 1);
+    assert_eq!(st.owners.len(), 2);
+}
+
+#[test]
+fn busy_closed_group_picks_up_the_end_that_preceded_its_queue_entry() {
+    let relay = Arc::new(fixture("Done."));
+    let to = |id: &str, name: &str| msg(id, ("tm_wren", "Wren", "mission_wren1"), (id, name), "Ready?", false, false, true);
+    relay.on_shared(&wren(), &[to("tm_booty", "Booty"), to("tm_juno", "Juno")]);
+    let answer = |start, id: &str, peer: PeerRosterEntry| {
+        let from = SharingMission { mission_id: id.into(), peer, relay: Some(origin_of(&relay, start)), ..wren() };
+        let message = msg(id, (&from.peer.teammate_id, &from.peer.name, id), ("tm_wren", "Wren"), "Yes.", false, false, false);
+        relay.on_shared(&from, &[message]);
+    };
+    answer(1, "m_1", booty());
+    busy_then_ends(&relay, 3, false, Some(wren().peer));
+    answer(2, "m_2", peer("tm_juno", "Juno", "Frontend", None));
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.iter().map(|r| r.peer.name.as_str()).collect::<Vec<_>>(), ["Booty", "Juno", "Wren", "Wren"]);
+    assert!(st.starts[3].prompt.contains("Booty and Juno"), "the first reply is included");
+    assert_eq!(st.owners.len(), 3);
+}
+
+#[test]
+fn busy_retry_remembers_the_end_even_while_the_reply_is_out_of_the_queue() {
+    let relay = Arc::new(fixture("Done."));
+    relay.host().st.lock().unwrap().next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+    ask(&relay);
+    busy_then_ends(&relay, 2, true, None);
+    finish_busy(&relay, "m_first_end", Some(booty()));
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.len(), 3, "a peerless pool-slot end wakes even the removed entry");
+    assert_eq!(st.owners.len(), 1);
+    assert!(!notices(&st).last().is_some_and(|n| n.contains("reply starts when")));
+}
+
+#[test]
+fn a_raced_pool_refusal_still_waits_if_its_retry_is_busy() {
+    let relay = Arc::new(fixture("Done."));
+    busy_then_ends(&relay, 1, true, Some(wren().peer));
+    relay.host().st.lock().unwrap().next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+    ask(&relay);
+    {
+        let st = relay.host().st.lock().unwrap();
+        assert_eq!(st.starts.len(), 2, "one retry for the observed end, never a spin");
+        assert!(st.owners.is_empty());
+        assert!(notices(&st).last().is_some_and(|n| n.contains("reply starts when")));
+    }
+    assert_eq!(relay.state.lock().unwrap().spend_of(Some("mission_wren1"), 0), 0);
+    finish_busy(&relay, "m_next_end", Some(booty()));
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.len(), 3);
+    assert_eq!(st.owners.len(), 1);
+    assert!(!notices(&st).last().is_some_and(|n| n.contains("reply starts when")));
+}
