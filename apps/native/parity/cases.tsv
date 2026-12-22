@@ -729,7 +729,7 @@ apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	judges the file a lin
 apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	answers nothing for a host it did not hand out	yes
 apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	gives no address to a page outside the folder, or to a file that is not a page	yes
 apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	a page’s own frame, or anything it embedded, but never the app’s window	yes
-apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	loads a library, a stylesheet and a font from the common hosts	no
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	loads a library, a stylesheet and a font from the common hosts	yes
 apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	reaches no other site: what it read cannot leave	yes
 apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	never sends, even to a host it may load from	yes
 apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	and a look-alike address is not the host	yes
@@ -3402,7 +3402,7 @@ apps/desktop/src/main/the-network-is-written-down.test.ts	reference clones use t
 apps/desktop/src/main/the-network-is-written-down.test.ts	each chat app has one fixed HTTPS destination, and a stand-in only on this computer	yes
 apps/desktop/src/main/the-network-is-written-down.test.ts	OpenAI voice typing has one fixed HTTPS destination	yes
 apps/desktop/src/main/the-network-is-written-down.test.ts	the update feed, the Mac release list, the verdict file, the pet gallery and the report page	yes
-apps/desktop/src/main/the-network-is-written-down.test.ts	every host a previewed page may load from, and no other	no
+apps/desktop/src/main/the-network-is-written-down.test.ts	every host a previewed page may load from, and no other	yes
 apps/desktop/src/main/the-network-is-written-down.test.ts	every package Locust installs with npm	yes
 apps/desktop/src/main/the-network-is-written-down.test.ts	Settings says the same, and links the list in the public copy	yes
 apps/desktop/src/main/the-network-is-written-down.test.ts	the window loads nothing but a previewed page's libraries, in the installed app	no

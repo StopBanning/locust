@@ -6,10 +6,16 @@ use std::path::Path;
 use url::Url;
 
 /// The name WebKit keeps the compiled rules under. Change it whenever the rules change.
-pub const BLOCK_RULES_NAME: &str = "locust-native-preview-v2";
-/// WebKit's content rules for a preview: no web address loads, whatever asks for it. One scheme to a rule, because
-/// WebKit refuses a whole list that holds a `|` ("Disjunctions are not supported yet"), and a page whose rules did
-/// not compile is never loaded.
+pub const BLOCK_RULES_NAME: &str = "locust-native-preview-v3";
+/// WebKit's content rules for a preview: no web address loads, whatever asks for it, but for a library, a stylesheet or
+/// a font from Electron's eight hosts (`PAGE_LIBRARY_HOSTS` in main/page-preview.ts). One scheme or host to a rule,
+/// because WebKit refuses a whole list that holds a `|` ("Disjunctions are not supported yet"), and a page whose rules
+/// did not compile is never loaded.
+///
+/// Electron tells loading from sending by the request's method. WebKit's `request-method` does not: on macOS 27.2 a rule
+/// for "get" let a POST, a beacon and a worker's POST through (22 Dec 2026). So the KIND of load is what is let in. A
+/// script, a stylesheet and a font are only ever asked for with GET, and a redirect to another host is refused by the
+/// first rule. That is narrower than Electron, where a page may also `fetch` or show a picture from the eight hosts.
 ///
 /// The last rule lets a page ASK for a new window (`window.open`), which WebKit otherwise drops before Locust hears of
 /// it. It loads nothing: the delegate never makes that window, and puts `link_ask` to the person instead.
@@ -17,6 +23,14 @@ pub const BLOCK_RULES: &str = r#"[
 {"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
 {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}},
 {"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}},
+{"trigger":{"url-filter":"^https://cdnjs\\.cloudflare\\.com/","resource-type":["script","style-sheet","font"]},"action":{"type":"ignore-previous-rules"}},
+{"trigger":{"url-filter":"^https://cdn\\.jsdelivr\\.net/","resource-type":["script","style-sheet","font"]},"action":{"type":"ignore-previous-rules"}},
+{"trigger":{"url-filter":"^https://unpkg\\.com/","resource-type":["script","style-sheet","font"]},"action":{"type":"ignore-previous-rules"}},
+{"trigger":{"url-filter":"^https://esm\\.sh/","resource-type":["script","style-sheet","font"]},"action":{"type":"ignore-previous-rules"}},
+{"trigger":{"url-filter":"^https://cdn\\.tailwindcss\\.com/","resource-type":["script","style-sheet","font"]},"action":{"type":"ignore-previous-rules"}},
+{"trigger":{"url-filter":"^https://code\\.jquery\\.com/","resource-type":["script","style-sheet","font"]},"action":{"type":"ignore-previous-rules"}},
+{"trigger":{"url-filter":"^https://fonts\\.googleapis\\.com/","resource-type":["script","style-sheet","font"]},"action":{"type":"ignore-previous-rules"}},
+{"trigger":{"url-filter":"^https://fonts\\.gstatic\\.com/","resource-type":["script","style-sheet","font"]},"action":{"type":"ignore-previous-rules"}},
 {"trigger":{"url-filter":".*","resource-type":["popup"]},"action":{"type":"ignore-previous-rules"}}
 ]"#;
 
