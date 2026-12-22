@@ -295,9 +295,11 @@ fn claude_session(path: &Path, bytes: u64, mtime_ms: i64, now_ms: i64) -> Option
 
 fn codex_names(codex_home: &Path) -> HashMap<String, String> {
     let mut names = HashMap::new();
-    let Ok(text) = fs::read_to_string(codex_home.join("session_index.jsonl")) else {
+    // Read with replacement, as session-import.ts does: one torn line does not cost every name.
+    let Ok(bytes) = fs::read(codex_home.join("session_index.jsonl")) else {
         return names;
     };
+    let text = String::from_utf8_lossy(&bytes);
     for line in text.lines() {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -622,14 +624,21 @@ fn slim_codex(entry: &Value) -> Option<Value> {
 
 pub fn session_exchanges(runtime: ImportRuntime, path: &Path) -> io::Result<Vec<Exchange>> {
     let file = File::open(path)?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
     let mut kept = String::new();
-    for line in reader.lines() {
-        let line = line?;
+    // session-import.ts reads as UTF-8 with replacement: a line with half a character is skipped, not the session.
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if reader.read_until(b'\n', &mut bytes)? == 0 {
+            break;
+        }
+        let raw = String::from_utf8_lossy(&bytes);
+        let line = raw.trim_end_matches('\n').trim_end_matches('\r');
         if line.is_empty() {
             continue;
         }
-        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         let slim = match runtime {
