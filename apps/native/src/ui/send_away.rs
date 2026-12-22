@@ -84,7 +84,7 @@ pub(super) fn blocks_send(s: &State) -> bool {
 /// different address: the one specific send (App.tsx:5759,6136–6140,7378–7390).
 pub(super) fn begin(s: &mut State, mut origin: Origin) {
     if origin.draft_key.starts_with("pending:") {
-        let pending = format!("pending:{}", composer::new_queue_id());
+        let pending = composer::queue_store::starting_key(&origin.draft_key);
         if let Some(from) = &origin.queue_key {
             queue_accepted(s, from, &pending);
         }

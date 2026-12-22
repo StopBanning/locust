@@ -221,7 +221,11 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
         Some(Answer::Read(result)) => {
             s.queue_io.readable = Some(result.is_ok());
             match result {
-                Ok(rows) => { s.queue_rows = rows; s.queue_error = None; }
+                Ok(mut rows) => {
+                    composer::queue_store::recover_starting_keys(&mut rows);
+                    s.queue_rows = rows;
+                    s.queue_error = None;
+                }
                 Err(message) => {
                     s.queue_io.deferred.clear();
                     s.queue_error = Some(format!("Saved messages could not be read. Reopen Locust to try again; the saved file has been kept. ({message})"));
@@ -240,7 +244,11 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                     Err(message) => {
                         s.queue_error = Some(format!("This queue change was not saved. Your queued messages are still here; try again. ({message})"));
                         if let Intent::Rekey { from, to } = &intent {
-                            s.queue_rows = composer::queue::requeued_rows(&s.queue_rows, from, to);
+                            for row in s.queue_rows.iter_mut().filter(|row| row.key == *from) {
+                                row.key.clone_from(to);
+                                row.restored = true;
+                            }
+                            if s.queue_send_now.as_ref() == Some(to) { s.queue_send_now = None; }
                         }
                         if let Intent::Send { row, .. } = intent
                             && let Some(front) = s.queue_rows.iter_mut().find(|front| front.key == row.key && front.id == row.id)

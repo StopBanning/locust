@@ -400,3 +400,47 @@ fn an_unreadable_queue_refuses_the_toolbar_follow_up_without_deferring_it() {
     assert!(rt.state.queue_rows.is_empty());
     assert_eq!(std::fs::read(path).unwrap(), saved);
 }
+
+// The old pending run is not authoritative after reopening (App.tsx:6136–6140 only
+// moves a queue on a real receipt); a restored queue is held (a-restored-queue-waits-for-send.test.ts:22–30).
+#[test]
+fn job189_unacknowledged_pending_queue_reopens_held_at_its_origin() {
+    let origin = "pending:tm_wren";
+    let key = composer::queue_store::starting_key(origin);
+    let disk = Disk::new(json!([
+        {"id":"pending","key":key,"text":"Words still saved."},
+        {"id":"other","key":"run_other","text":"Other words."}
+    ]));
+    let mut s = disk.state();
+    s.conversations.get_mut("tm_wren").unwrap().conversation_id = None;
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    assert_eq!(pairs(&rt.state.queue_rows), [(origin, "Words still saved."), ("run_other", "Other words.")]);
+    assert!(rt.state.queue_rows[0].restored);
+    rt.update(|s, tx| drain_queue_after_turn(s, tx));
+    assert!(!rt.state.sending.is_pending());
+    assert_eq!(disk.rows()[0].key, key, "startup did not mutate the file on a guess");
+}
+
+// App.tsx:6136–6140, conversationQueue.ts:7–63: the next acknowledged disk
+// write moves exactly this waiter's address, even if the old-key write was already out.
+#[test]
+fn job189_receipt_rekeys_a_queued_disk_write_that_lands_later() {
+    let disk = Disk::new(json!([]));
+    let mut s = disk.state();
+    busy_elsewhere(&mut s);
+    let (release, writing) = pause_write(&mut s);
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    type_and_queue(&mut rt);
+    // Simulate a queue on a busy run, then receive that run's replacement key while writing.
+    writing.recv_timeout(WAIT).expect("queued disk edit in flight");
+    rt.update(|s, _| send_away::queue_accepted(s, "run_one", "named_run"));
+    assert!(disk.rows().is_empty());
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    writing.recv_timeout(WAIT).expect("receipt's serial rekey followed the edit");
+    release.send(()).unwrap();
+    land(&mut rt, &ready);
+    assert_eq!(pairs(&disk.rows()), [("named_run", "New words.")]);
+}

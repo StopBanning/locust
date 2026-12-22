@@ -21,6 +21,23 @@ pub fn new_queue_id() -> String {
     format!("q-{ms}-{n}")
 }
 
+/// The nonce keeps concurrent starts apart; the non-authoritative origin is only
+/// for offering saved words back held after the window loses its live run table.
+pub(crate) fn starting_key(origin: &str) -> String {
+    format!("pending-start:{}:{origin}", new_queue_id())
+}
+
+pub(crate) fn recover_starting_keys(rows: &mut [QueuedRow]) {
+    for row in rows {
+        let Some((nonce, origin)) = row.key.strip_prefix("pending-start:")
+            .and_then(|rest| rest.split_once(':')) else { continue; };
+        if !nonce.starts_with("q-") || !origin.starts_with("pending:") { continue; }
+        row.key = origin.to_owned();
+        // A crash can happen before or after the host starts it: never dispatch on a guess.
+        row.restored = true;
+    }
+}
+
 pub fn queue_path(store: &Store) -> io::Result<PathBuf> {
     store.queued_messages_path()
 }
