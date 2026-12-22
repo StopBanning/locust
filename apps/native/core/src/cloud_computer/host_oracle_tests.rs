@@ -12,9 +12,33 @@ fn every_provider_request_matches_the_offline_electron_capture() {
     let name = "locust-hearth-abc";
     let task = "t_ab12cd34";
     let base = "a".repeat(40);
-    let target_new = PullRequestTarget::New { from: Some("main".into()), wanted: "locust/greeting".into() };
-    let target_add = PullRequestTarget::Add { branch: "locust/greeting".into() };
+    let target_new = PullRequestTarget::New {
+        from: Some("main".into()),
+        wanted: "locust/greeting".into(),
+    };
+    let target_add = PullRequestTarget::Add {
+        branch: "locust/greeting".into(),
+    };
+    let common = ScratchIndex::new().unwrap();
     let git = |req: GitRequest<'_>| {
+        if req
+            .args
+            .get(1)
+            .is_some_and(|arg| arg == "--path-format=absolute")
+        {
+            return CommandAnswer {
+                code: 0,
+                stdout: common.0.as_os_str().as_encoded_bytes().to_vec(),
+                stderr: Vec::new(),
+            };
+        }
+        if req.args.get(1).is_some_and(|arg| arg == "--verify") {
+            return CommandAnswer {
+                code: 1,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+        }
         let stdout = if req.args.first().is_some_and(|first| first == "write-tree") {
             "b".repeat(40).into_bytes()
         } else if req.args.iter().any(|arg| arg == "commit-tree") {

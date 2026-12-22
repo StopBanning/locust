@@ -226,6 +226,7 @@ fn create_records_only_a_successful_eligible_repository_machine() {
 #[test]
 fn bring_uses_only_the_scratch_index_and_streams_bundle_bytes_to_the_owned_machine() {
     let git_calls = Mutex::new(Vec::new());
+    let common = ScratchIndex::new().unwrap();
     let git = |r: GitRequest<'_>| {
         assert_eq!(r.folder, Path::new("fixture-folder"));
         git_calls.lock().unwrap().push((
@@ -239,6 +240,18 @@ fn bring_uses_only_the_scratch_index_and_streams_bundle_bytes_to_the_owned_machi
                 (*path).to_owned()
             }),
         ));
+        if r.args
+            .get(1)
+            .is_some_and(|arg| arg == "--path-format=absolute")
+        {
+            return answer(common.0.to_str().unwrap());
+        }
+        if r.args.get(1).is_some_and(|arg| arg == "--verify") {
+            return CommandAnswer {
+                code: 1,
+                ..answer("")
+            };
+        }
         fake_bundle(r)
     };
     let gh = |r: GhRequest<'_>| {
@@ -281,7 +294,13 @@ fn bring_uses_only_the_scratch_index_and_streams_bundle_bytes_to_the_owned_machi
         ])));
     assert_eq!(
         calls.last().unwrap().0,
-        words(&["update-ref", "-d", "refs/locust/t_ab12cd34", BASE])
+        words(&[
+            "update-ref",
+            "--no-deref",
+            "-d",
+            "refs/locust/t_ab12cd34",
+            BASE
+        ])
     );
 }
 
@@ -431,7 +450,22 @@ fn real_cloud_turn_prepare_uses_the_owner_gate_before_any_agent_install_or_bundl
     assert_eq!(gh_calls.lock().unwrap().len(), 1);
     gh_calls.lock().unwrap().clear();
 
-    let known = CloudComputerHost::new(&gh, &fake_bundle, receipt());
+    let known_git = |r: GitRequest<'_>| {
+        if r.args
+            .get(1)
+            .is_some_and(|arg| arg == "--path-format=absolute")
+        {
+            return answer(work.0.to_str().unwrap());
+        }
+        if r.args.get(1).is_some_and(|arg| arg == "--verify") {
+            return CommandAnswer {
+                code: 1,
+                ..answer("")
+            };
+        }
+        fake_bundle(r)
+    };
+    let known = CloudComputerHost::new(&gh, &known_git, receipt());
     let (outcome, phases) = prepare(&known);
     assert!(
         matches!(outcome, CloudPrepared::Ok { ref codespace, bin: None, .. } if codespace == NAME),
@@ -609,4 +643,114 @@ fn bring_says_why_git_refused_a_local_step() {
         host.bring(NAME, REPO, Path::new("."), TASK).unwrap_err(),
         "This folder could not be sent: fatal: not a git repository (or any of the parent directories): .git"
     );
+}
+
+fn interrupted_bundle(mark_owned: bool, another_sender: bool) {
+    use std::process::Command;
+    let scratch = ScratchIndex::new().unwrap();
+    let directory = &scratch.0;
+    let git = |r: GitRequest<'_>| {
+        let out = Command::new("git")
+            .args(r.args)
+            .current_dir(r.folder)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", r.folder)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .envs(r.env.iter().copied())
+            .output()
+            .unwrap();
+        CommandAnswer {
+            code: out.status.code().unwrap_or(1),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        }
+    };
+    let run = |args: &[&str]| {
+        let out = git(GitRequest {
+            args: &words(args),
+            folder: directory,
+            env: &[],
+        });
+        assert_eq!(
+            out.code,
+            0,
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    run(&["init", "-q", "--object-format=sha1"]);
+    run(&["commit", "--allow-empty", "-qm", "first"]);
+    std::fs::write(directory.join("work.txt"), "fresh contents").unwrap();
+    let reference = format!("refs/locust/{TASK}");
+    if mark_owned {
+        let cancel_git = |r: GitRequest<'_>| {
+            if r.args.first().is_some_and(|a| a == "bundle") {
+                panic!("simulate process exit after the claim has landed");
+            }
+            git(r)
+        };
+        let no_gh = |_: GhRequest<'_>| panic!("send must not run after interruption");
+        let old = CloudComputerHost::new(&no_gh, &cancel_git, receipt());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || old.bring(NAME, REPO, directory, TASK)
+            ))
+            .is_err()
+        );
+    } else {
+        // Use the same namespace, but claim it ourselves without the marker.
+        run(&["update-ref", &reference, "HEAD"]);
+    }
+    let before = run(&["rev-parse", &reference]);
+    let held = if another_sender {
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(directory.join(".git/locust-cloud-bundle.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        Some(lock)
+    } else {
+        None
+    };
+    let sent = std::sync::atomic::AtomicBool::new(false);
+    let gh = |r: GhRequest<'_>| {
+        assert!(r.input.unwrap().starts_with(b"# v2 git bundle"));
+        sent.store(true, std::sync::atomic::Ordering::Relaxed);
+        answer("")
+    };
+    let host = CloudComputerHost::new(&gh, &git, receipt());
+    let result = host.bring(NAME, REPO, directory, TASK);
+    if mark_owned && !another_sender {
+        let tip = result.unwrap();
+        assert_eq!(run(&["show", &format!("{tip}:work.txt")]), "fresh contents");
+        assert!(run(&["for-each-ref", "refs/locust/"]).is_empty());
+        assert!(sent.load(std::sync::atomic::Ordering::Relaxed));
+    } else {
+        assert!(result.is_err());
+        assert_eq!(run(&["rev-parse", &reference]), before);
+        assert!(!sent.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    drop(held);
+}
+
+#[test]
+fn bring_recovers_the_ref_left_by_an_interrupted_send() {
+    interrupted_bundle(true, false)
+}
+
+#[test]
+fn bring_never_reclaims_a_ref_it_did_not_mark() {
+    interrupted_bundle(false, false)
+}
+
+#[test]
+fn bring_does_not_reclaim_a_ref_while_a_sender_holds_the_repository() {
+    interrupted_bundle(true, true)
 }

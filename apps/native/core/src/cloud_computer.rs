@@ -327,11 +327,67 @@ impl<'a> CloudComputerHost<'a> {
         if !commit_id(&base) {
             return Err(error.into());
         }
-        // Compare against the null OID: never overwrite (or remove) a preexisting ref
-        // that happens to hold this name. On normal runs the bundled bytes are identical.
+        // Electron's temporary ref (cloud-computer.ts:805–808) needs a
+        // crash-safe owner. Lock the common directory so linked worktrees
+        // cannot reclaim one another's live bundle. The OS releases on exit.
+        let common = step(
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            &[],
+        )?;
+        let common = common.stdout();
+        let common = Path::new(common.trim_end_matches(['\r', '\n']));
+        if !common.is_absolute() {
+            return Err(error.into());
+        }
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(common.join("locust-cloud-bundle.lock"))
+            .map_err(|_| error.to_owned())?;
+        lock.try_lock()
+            .map_err(|_| "Another cloud send is preparing this repository.".to_owned())?;
+        const CLAIM: &str = "Locust cloud bundle: temporary ref";
+        let found = self.git(
+            folder,
+            words(&["rev-parse", "--verify", "--quiet", &reference]),
+            &[],
+        );
+        match found.code {
+            0 => {
+                let previous = found.stdout();
+                let previous = previous.trim();
+                let subject = step(
+                    &["reflog", "show", "-1", "--format=%H%x09%gs", &reference],
+                    &[],
+                )?;
+                // No marker on pre-188 refs: leave them alone rather than
+                // guessing from the task name, commit author, or object ID.
+                if self
+                    .git(folder, words(&["symbolic-ref", "--quiet", &reference]), &[])
+                    .code
+                    != 1
+                    || !commit_id(previous)
+                    || subject.stdout().trim_end() != format!("{previous}\t{CLAIM}")
+                {
+                    return Err("This folder could not be sent: its cloud bundle ref already exists and was not marked as temporary by Locust.".into());
+                }
+                step(
+                    &["update-ref", "--no-deref", "-d", &reference, previous],
+                    &[],
+                )?;
+            }
+            1 => {}
+            _ => return Err(error.into()),
+        }
         step(
             &[
                 "update-ref",
+                "--no-deref",
+                "--create-reflog",
+                "-m",
+                CLAIM,
                 &reference,
                 &base,
                 "0000000000000000000000000000000000000000",
@@ -349,7 +405,7 @@ impl<'a> CloudComputerHost<'a> {
             ],
             &[],
         );
-        let removed = step(&["update-ref", "-d", &reference, &base], &[]);
+        let removed = step(&["update-ref", "--no-deref", "-d", &reference, &base], &[]);
         let bytes = bundle?.stdout;
         removed?;
         if bytes.len() > MAX_BUNDLE_BYTES {
