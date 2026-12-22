@@ -170,6 +170,8 @@ pub(super) struct CompareState {
     pub(super) slot_picker: bool,
     /// The key of the control in the slots row the pointer is on: its words take the hover ink.
     hovered_slot: Option<String>,
+    /// The pointer is over one of the menus over the box (`thread_view::keeps_its_presses`): a press there is the menu's.
+    pub(super) pointer_on_menu: bool,
     pub(super) compares: Vec<Compare>,
     pub(super) loaded: bool,
     pub(super) active_id: Option<String>,
