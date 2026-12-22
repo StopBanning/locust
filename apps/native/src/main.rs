@@ -1743,6 +1743,8 @@ fn open_models(s: &mut State, id: String) {
     s.older_models_open = false;
     picker_limits::opened(s);
     s.model_query = TextEdit::default();
+    // RoutePicker.tsx:421–430: it opens with its search focused.
+    s.model_query.focused = true;
     model_request()(s, id);
 }
 
