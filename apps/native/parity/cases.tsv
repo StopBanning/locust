@@ -438,6 +438,10 @@ apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws a burst in one
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws again in a fresh view when one stalls, and gives up when that one stalls too	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	opens a view afresh, once, when its page did not load	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	passes on Mermaid's reason for text it cannot read, keeping the view	no
+apps/desktop/src/main/a-driven-copy-never-updates-the-installed-app.test.ts	is never done by a launch a script drives	yes
+apps/desktop/src/main/a-driven-copy-never-updates-the-installed-app.test.ts	is done by a person’s launch, as before (control)	yes
+apps/desktop/src/main/a-driven-copy-never-updates-the-installed-app.test.ts	is still done by the update smokes, which say so, and by a drive that asks	yes
+apps/desktop/src/main/a-driven-copy-never-updates-the-installed-app.test.ts	holds back the Mac swap and the Windows download alike	yes
 apps/desktop/src/main/a-dying-server-says-why.test.ts	is drained, and its end kept	yes
 apps/desktop/src/main/a-dying-server-says-why.test.ts	is empty, not missing, for a child that has none	yes
 apps/desktop/src/main/a-failed-connector-reading-is-not-kept.test.ts	is not kept: the next run asks again	yes
@@ -713,6 +717,22 @@ apps/desktop/src/main/a-named-memory-replaces-the-one-before-it.test.ts	survives
 apps/desktop/src/main/a-new-project-is-told-how-to-write-its-first-memory.test.ts	says nothing is remembered and how to write the first memory, block and all	yes
 apps/desktop/src/main/a-new-project-is-told-how-to-write-its-first-memory.test.ts	leaves out how to read memories until there is one, and brings it back with the first	yes
 apps/desktop/src/main/a-new-project-is-told-how-to-write-its-first-memory.test.ts	still gives the memory paragraphs up first when a run that belongs to nobody is over the cap (A5.3)	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	opens a page named relative to the folder, as a comparison column names the one in its copy (0.446)	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	gives a page inside the folder its own address, on its own scheme, with a random host	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	serves the page and what it links to, typed	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	serves a folder by its index.html	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	never serves a file outside the folder: not by ../, not by an encoded ../	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	never serves the project around the page, only the page's own folder	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	never serves a hidden file or a key, even beside the page	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	never serves through a link inside the folder that points outside it	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	judges the file a link resolves to, not only the name asked for	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	answers nothing for a host it did not hand out	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	gives no address to a page outside the folder, or to a file that is not a page	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	a page’s own frame, or anything it embedded, but never the app’s window	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	loads a library, a stylesheet and a font from the common hosts	no
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	reaches no other site: what it read cannot leave	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	never sends, even to a host it may load from	yes
+apps/desktop/src/main/a-page-runs-in-its-own-frame.test.ts	and a look-alike address is not the host	yes
 apps/desktop/src/main/a-part-of-a-page-can-be-pointed-at.test.ts	is a script that parses, and so is its cancel	yes
 apps/desktop/src/main/a-part-of-a-page-can-be-pointed-at.test.ts	finds the viewer's frame showing the page, and no other	yes
 apps/desktop/src/main/a-part-of-a-page-can-be-pointed-at.test.ts	reads a pick, and lets go of one that never comes	yes
@@ -1263,6 +1283,11 @@ apps/desktop/src/main/a-teammates-keys-are-kept-for-it-alone.test.ts	are asked f
 apps/desktop/src/main/a-teammates-keys-are-kept-for-it-alone.test.ts	are asked for in the answer as one line naming the key, its words left to the card	yes
 apps/desktop/src/main/a-teammates-keys-are-kept-for-it-alone.test.ts	are named in the brief, never valued, with how to ask for another	yes
 apps/desktop/src/main/a-teammates-keys-are-kept-for-it-alone.test.ts	have their values taken out of anything, longest first, deep in an event	yes
+apps/desktop/src/main/a-teammates-memory-is-chosen-by-what-was-asked.test.ts	for a relayed turn, are the message it answers -- not the relay brief	yes
+apps/desktop/src/main/a-teammates-memory-is-chosen-by-what-was-asked.test.ts	for a relayed turn whose message is gone, are nothing rather than the brief	yes
+apps/desktop/src/main/a-teammates-memory-is-chosen-by-what-was-asked.test.ts	for a handoff, are the whole brief: the account of the work is about the work	yes
+apps/desktop/src/main/a-teammates-memory-is-chosen-by-what-was-asked.test.ts	for a message with files, leave out the line that names them	yes
+apps/desktop/src/main/a-teammates-memory-is-chosen-by-what-was-asked.test.ts	reach Antigravity too, whose relayed runs were not told what they answer	yes
 apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	is the counts Claude Code gave as it started, and nothing that is not a count	yes
 apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	reads each layer from its folder, its record and its stores	yes
 apps/desktop/src/main/a-teammates-setup-is-read-fresh.test.ts	says what is missing as missing: no LOCUST.md, no CLAUDE.md, memory off, nothing lent, no last turn	yes
@@ -2292,16 +2317,16 @@ apps/desktop/src/main/memory-reader.test.ts	off means nothing is read; a run tha
 apps/desktop/src/main/memory-reader.test.ts	a conversation nobody owns is attributed as one; a store that refuses is not a crash, and the person is told why	yes
 apps/desktop/src/main/memory-reader.test.ts	puts an everywhere memory to the person, in auto mode, while a folder one keeps itself	yes
 apps/desktop/src/main/memory-reader.test.ts	says how many memory lines past the cap were not kept	yes
-apps/desktop/src/main/memory-recall.test.ts	lower-cases, strips accents, splits punctuation and spells a word in the longest pieces it has	no
-apps/desktop/src/main/memory-recall.test.ts	stops at the model's 256 tokens, and still ends the sentence	no
-apps/desktop/src/main/memory-recall.test.ts	gives the ids the model was trained with	no
-apps/desktop/src/main/memory-recall.test.ts	scores each note by how close it is to what was asked, in the notes' order	no
-apps/desktop/src/main/memory-recall.test.ts	embeds a note once, and keeps it for the next launch	no
-apps/desktop/src/main/memory-recall.test.ts	answers nothing, and says so once, when the model cannot load	no
-apps/desktop/src/main/memory-recall.test.ts	never holds a brief up: a slow answer is no answer, and the next brief has it	no
+apps/desktop/src/main/memory-recall.test.ts	lower-cases, strips accents, splits punctuation and spells a word in the longest pieces it has	yes
+apps/desktop/src/main/memory-recall.test.ts	stops at the model's 256 tokens, and still ends the sentence	yes
+apps/desktop/src/main/memory-recall.test.ts	gives the ids the model was trained with	yes
+apps/desktop/src/main/memory-recall.test.ts	scores each note by how close it is to what was asked, in the notes' order	yes
+apps/desktop/src/main/memory-recall.test.ts	embeds a note once, and keeps it for the next launch	yes
+apps/desktop/src/main/memory-recall.test.ts	answers nothing, and says so once, when the model cannot load	yes
+apps/desktop/src/main/memory-recall.test.ts	never holds a brief up: a slow answer is no answer, and the next brief has it	yes
 apps/desktop/src/main/memory-recall.test.ts	pastes the closest first, the newer first on a tie	yes
 apps/desktop/src/main/memory-recall.test.ts	is exactly the keyword brief when recall did not answer	yes
-apps/desktop/src/main/memory-recall.test.ts	with the real model, finds the note that shares no word with the question	no
+apps/desktop/src/main/memory-recall.test.ts	with the real model, finds the note that shares no word with the question	yes
 apps/desktop/src/main/memory-says-how-old.test.ts	says it the way a person would	yes
 apps/desktop/src/main/memory-says-how-old.test.ts	says nothing rather than something wrong	yes
 apps/desktop/src/main/memory-says-how-old.test.ts	puts the age beside who wrote it, in the brief itself	yes

@@ -102,6 +102,7 @@ struct Over {
 }
 
 struct Take {
+    #[cfg_attr(test, allow(dead_code))]
     tab: u64,
     number: u64,
     held: Arc<Held>,

@@ -88,6 +88,7 @@ pub(super) fn window_onto(mtm: MainThreadMarker, view: &WKWebView) -> Retained<N
 }
 
 /// A still picture of what `view` shows, once WebKit has painted it; `done` is told either way, and never keeps the view.
+#[cfg_attr(test, allow(dead_code))] // no web view in a test, so no picture is taken
 pub(super) fn picture(view: Option<&WKWebView>, done: impl Fn(Option<Picture>) + 'static) {
     let (Some(view), Some(mtm)) = (view, MainThreadMarker::new()) else { return done(None) };
     let size = view.bounds().size;
@@ -105,6 +106,7 @@ pub(super) fn picture(view: Option<&WKWebView>, done: impl Fn(Option<Picture>) +
 }
 
 /// `image` as Rune draws one: sRGB, four bytes a pixel, rows top first.
+#[cfg_attr(test, allow(dead_code))] // no web view in a test, so no picture is taken
 fn pixels(image: &NSImage) -> Option<Picture> {
     // SAFETY: no rectangle, context or hints: the image's own best picture of itself.
     let image = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;

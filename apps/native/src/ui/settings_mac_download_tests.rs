@@ -1,7 +1,7 @@
 use super::*;
 use locust_core::mac_self_update::{CommandOutput, MacUpdaterOptions, create_mac_updater};
 use locust_core::update_signature::test_signing::{new_key, public, sign};
-use locust_core::updates::{DOWNLOAD_FAILED_MESSAGE, DOWNLOADS};
+use locust_core::updates::{DOWNLOAD_FAILED_MESSAGE, DOWNLOADS, RUST_APP};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -61,7 +61,8 @@ fn mac_download(fail: bool) -> Download {
             Ok(serde_json::json!([{
                 "tag_name": NEW,
                 "assets": [{"name": found, "browser_download_url": url,
-                            "size": DISK_IMAGE.len(), "digest": digest, "locust_signature": signature}],
+                            "size": DISK_IMAGE.len(), "digest": digest, "locust_signature": signature,
+                            "locust_app": RUST_APP}],
             }]))
         })),
         download: Some(Arc::new(move |address, file, percent| {
@@ -85,6 +86,8 @@ fn mac_download(fail: bool) -> Download {
                 ("hdiutil", Some("attach")) => std::fs::create_dir_all(Path::new(args.last().unwrap()).join("Locust.app")).unwrap(),
                 ("ditto", _) => std::fs::create_dir_all(args[1]).unwrap(),
                 ("hdiutil", Some("detach")) | ("xattr", _) => {},
+                // The image says it is the Rust app, as scripts/bundle-mac.sh writes it.
+                ("plutil", _) => return CommandOutput { code: Some(0), output: format!("{RUST_APP}\n") },
                 _ => panic!("the test does not run {program}"),
             }
             CommandOutput { code: Some(0), output: String::new() }

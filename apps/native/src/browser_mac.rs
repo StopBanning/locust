@@ -652,6 +652,7 @@ pub fn sync_cards(shared: &Shared) -> Result<bool, String> {
 }
 /// Takes a still picture of the page in card tab `tab`, with WebKit's own `takeSnapshot`, and lands it as number `number`:
 /// in memory only. Called with neither the host nor the views borrowed, in case WebKit answers at once.
+#[cfg_attr(test, allow(dead_code))] // no web view in a test, so no picture is taken
 pub(crate) fn picture_card(tab: u64, number: u64, picture: std::sync::Arc<crate::page_card_ui::Held>, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
     let page = CARD_PAGES.with(|n| n.borrow().pages.get(&tab).map(|p| p.view.clone()));
     card::picture(page.as_deref(), move |taken| {
