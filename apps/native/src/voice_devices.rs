@@ -3,11 +3,12 @@
 //! so the tests run them as they are.
 
 use super::echo::{self, Canceller, Played};
+use super::keep::{self, Stopped, TRIES};
 use super::peer::{CANNOT_START, Devices, FRAME, Input, Output, RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use locust_core::invariants::lock;
 use rubato::{Fft, FixedSync, Resampler, audioadapter_buffers::direct::InterleavedSlice};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// A device is left at the rate it has: setting another one would change it for every app that uses it.
 #[derive(Default)]
@@ -18,45 +19,62 @@ pub(super) struct CpalDevices {
 
 impl Devices for CpalDevices {
     fn microphone(&self, input: Input) -> Result<Box<dyn Send>, String> {
-        let mic = cpal::default_host()
-            .default_input_device()
-            .ok_or(CANNOT_START)?;
-        let cfg = mic.default_input_config().map_err(|_| CANNOT_START)?;
-        let input = self.microphone_at(input, cfg.sample_rate(), cfg.channels())?;
-        let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => input_stream(&mic, cfg, input, |v: f32| v),
-            cpal::SampleFormat::I16 => {
-                input_stream(&mic, cfg, input, |v: i16| f32::from(v) / 32_768.0)
+        let give_up = input.fault();
+        let side = Arc::new(Mutex::new(self.microphone_at(input, RATE, 1)?));
+        let mut own = None;
+        let open = move |tried, stopped: Stopped| {
+            let host = cpal::default_host();
+            let default = || host.default_input_device().and_then(|mic| mic.id().ok());
+            let id = keep::microphone(own.clone(), default, tried).ok_or(())?;
+            // By its name, the default one too: on a PC, `cpal` ends a stream of "the default microphone" when another
+            // one becomes that.
+            let mic = host.device_by_id(&id).ok_or(())?;
+            // Read again each time: a headset that has just been asked for its microphone goes to another rate.
+            let cfg = mic.default_input_config().map_err(|_| ())?;
+            lock(&side).runs_at(cfg.sample_rate(), cfg.channels()).map_err(|_| ())?;
+            let side = side.clone();
+            let stream = match cfg.sample_format() {
+                cpal::SampleFormat::F32 => input_stream(&mic, cfg, side, stopped, |v: f32| v),
+                cpal::SampleFormat::I16 => {
+                    input_stream(&mic, cfg, side, stopped, |v: i16| f32::from(v) / 32_768.0)
+                }
+                cpal::SampleFormat::U16 => input_stream(&mic, cfg, side, stopped, |v: u16| {
+                    (f32::from(v) - 32_768.0) / 32_768.0
+                }),
+                _ => return Err(()),
             }
-            cpal::SampleFormat::U16 => input_stream(&mic, cfg, input, |v: u16| {
-                (f32::from(v) - 32_768.0) / 32_768.0
-            }),
-            _ => return Err(CANNOT_START.into()),
-        }
-        .map_err(|_| CANNOT_START)?;
-        stream.play().map_err(|_| CANNOT_START)?;
-        Ok(Box::new(stream))
+            .map_err(|_| ())?;
+            stream.play().map_err(|_| ())?;
+            own = Some(id);
+            Ok(Box::new(stream) as Box<dyn Send>)
+        };
+        keep::keep(open, give_up, TRIES)
     }
 
     fn speaker(&self, output: Output) -> Result<Box<dyn Send>, String> {
-        let speaker = cpal::default_host()
-            .default_output_device()
-            .ok_or(CANNOT_START)?;
-        let cfg = speaker.default_output_config().map_err(|_| CANNOT_START)?;
-        let output = self.speaker_at(output, cfg.sample_rate(), cfg.channels())?;
-        let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => output_stream(&speaker, cfg, output, |v| v),
-            cpal::SampleFormat::I16 => {
-                output_stream(&speaker, cfg, output, |v| (v * 32_767.0) as i16)
+        let give_up = output.fault();
+        let side = Arc::new(Mutex::new(self.speaker_at(output, RATE, 1)?));
+        let open = move |_tried, stopped: Stopped| {
+            // Whichever is the default now. With none at all, one may be on its way.
+            let speaker = cpal::default_host().default_output_device().ok_or(())?;
+            let cfg = speaker.default_output_config().map_err(|_| ())?;
+            lock(&side).runs_at(cfg.sample_rate(), cfg.channels()).map_err(|_| ())?;
+            let side = side.clone();
+            let stream = match cfg.sample_format() {
+                cpal::SampleFormat::F32 => output_stream(&speaker, cfg, side, stopped, |v| v),
+                cpal::SampleFormat::I16 => {
+                    output_stream(&speaker, cfg, side, stopped, |v| (v * 32_767.0) as i16)
+                }
+                cpal::SampleFormat::U16 => {
+                    output_stream(&speaker, cfg, side, stopped, |v| (v * 32_767.0 + 32_768.0) as u16)
+                }
+                _ => return Err(()),
             }
-            cpal::SampleFormat::U16 => {
-                output_stream(&speaker, cfg, output, |v| (v * 32_767.0 + 32_768.0) as u16)
-            }
-            _ => return Err(CANNOT_START.into()),
-        }
-        .map_err(|_| CANNOT_START)?;
-        stream.play().map_err(|_| CANNOT_START)?;
-        Ok(Box::new(stream))
+            .map_err(|_| ())?;
+            stream.play().map_err(|_| ())?;
+            Ok(Box::new(stream) as Box<dyn Send>)
+        };
+        keep::keep(open, give_up, TRIES)
     }
 }
 
@@ -72,17 +90,23 @@ impl CpalDevices {
     }
 }
 
+// The two sides outlive their devices, so what is known of the room's echo does too. One stream feeds a side at a time;
+// a buffer that still meets the one before it is let go rather than waited for.
 fn input_stream<T: cpal::SizedSample>(
     device: &cpal::Device,
     cfg: cpal::SupportedStreamConfig,
-    mut input: Microphone,
+    side: Arc<Mutex<Microphone>>,
+    stopped: Stopped,
     sample: impl Fn(T) -> f32 + Send + 'static,
 ) -> Result<cpal::Stream, cpal::Error> {
-    let fault = input.input.fault();
     device.build_input_stream(
         cfg.into(),
-        move |data: &[T], info| input.heard(data, seconds(info.timestamp().capture), &sample),
-        move |why| if stops_the_sound(why.kind()) { fault() },
+        move |data: &[T], info| {
+            if let Ok(mut side) = side.try_lock() {
+                side.heard(data, seconds(info.timestamp().capture), &sample);
+            }
+        },
+        move |why| if stops_the_sound(why.kind()) { stopped.tell() },
         None,
     )
 }
@@ -90,14 +114,19 @@ fn input_stream<T: cpal::SizedSample>(
 fn output_stream<T: cpal::SizedSample>(
     device: &cpal::Device,
     cfg: cpal::SupportedStreamConfig,
-    mut output: Speaker,
+    side: Arc<Mutex<Speaker>>,
+    stopped: Stopped,
     sample: impl Fn(f32) -> T + Send + 'static,
 ) -> Result<cpal::Stream, cpal::Error> {
-    let fault = output.output.fault();
     device.build_output_stream(
         cfg.into(),
-        move |data: &mut [T], info| output.play(data, seconds(info.timestamp().playback), &sample),
-        move |why| if stops_the_sound(why.kind()) { fault() },
+        // `cpal` hands the buffer over silent.
+        move |data: &mut [T], info| {
+            if let Ok(mut side) = side.try_lock() {
+                side.play(data, seconds(info.timestamp().playback), &sample);
+            }
+        },
+        move |why| if stops_the_sound(why.kind()) { stopped.tell() },
         None,
     )
 }
@@ -141,6 +170,13 @@ impl Microphone {
             pcm: Vec::new(),
             clean: Vec::new(),
         })
+    }
+
+    /// Its device is another one now, or has another rate.
+    pub(super) fn runs_at(&mut self, rate: u32, channels: u16) -> Result<(), String> {
+        self.rate = Rate::new(rate, RATE)?;
+        self.channels = usize::from(channels.max(1));
+        Ok(())
     }
 
     /// `at` is when the first of `data` reached the microphone, if the device says.
@@ -195,6 +231,16 @@ impl Speaker {
             ready: Vec::new(),
             played: 0,
         })
+    }
+
+    /// Its device is another one now, or has another rate.
+    pub(super) fn runs_at(&mut self, rate: u32, channels: u16) -> Result<(), String> {
+        self.rate = Rate::new(RATE, rate)?;
+        self.device = f64::from(rate);
+        self.channels = usize::from(channels.max(1));
+        self.ready.clear();
+        self.played = 0;
+        Ok(())
     }
 
     /// `at` is when the first of `data` will be played, if the device says.

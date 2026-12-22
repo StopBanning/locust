@@ -23,6 +23,8 @@ mod peer;
 mod devices;
 #[path = "voice_echo.rs"]
 mod echo;
+#[path = "voice_keep.rs"]
+mod keep;
 #[path = "voice_rtc.rs"]
 mod rtc;
 

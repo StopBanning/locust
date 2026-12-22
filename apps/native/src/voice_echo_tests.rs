@@ -77,9 +77,11 @@ struct Room {
     clock: fn(f64, f64) -> Option<f64>,
     /// The device that skips, when, and for how long, in seconds.
     skips: &'static [(Skips, f64, f64)],
+    /// The rate and buffer it has after that, where it was opened again as another one.
+    turns: Option<(u32, usize)>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Skips {
     Speaker,
     Microphone,
@@ -104,8 +106,9 @@ impl Room {
             let microphone = Microphone::new(input, self.microphone.0, 1, None).unwrap();
             (microphone, Speaker::new(output, self.speaker.0, 1, None).unwrap())
         };
-        let mut to_air = Rate::new(self.speaker.0, RATE).unwrap();
-        let mut to_mic = Rate::new(RATE, self.microphone.0).unwrap();
+        let (mut plays, mut hears, mut begun) = (self.speaker, self.microphone, 0.0);
+        let mut to_air = Rate::new(plays.0, RATE).unwrap();
+        let mut to_mic = Rate::new(RATE, hears.0).unwrap();
         let (mut air, mut arrived, mut taken, mut at) = (Vec::new(), Vec::new(), 0, 0);
         let (mut played, mut captured) = (0.0, 0.0);
         let mut noise = 0x1234_5678u32;
@@ -128,12 +131,17 @@ impl Room {
                 if let Some(long) = due(Skips::Speaker, played) {
                     air.resize(air.len() + (long * (1.0 + self.drift) * f64::from(RATE)).round() as usize, 0.0);
                     played += long;
+                    if let Some(turned) = self.turns {
+                        plays = turned;
+                        speaker.runs_at(plays.0, 1).unwrap();
+                        to_air = Rate::new(plays.0, RATE).unwrap();
+                    }
                     continue;
                 }
-                let mut buffer = vec![0.0f32; self.speaker.1];
+                let mut buffer = vec![0.0f32; plays.1];
                 speaker.play(&mut buffer, said(played, 0.011), &|v| v);
                 to_air.push(&buffer, &mut air);
-                played += self.speaker.1 as f64 / f64::from(self.speaker.0) / (1.0 + self.drift);
+                played += plays.1 as f64 / f64::from(plays.0) / (1.0 + self.drift);
                 continue;
             }
             let end = (at + RATE as usize / 100).min(person.len());
@@ -152,15 +160,25 @@ impl Room {
                 .collect();
             at = end;
             to_mic.push(&room, &mut arrived);
-            let clock = f64::from(self.microphone.0) * (1.0 + self.skew);
-            while arrived.len() >= taken + self.microphone.1 {
-                let now = taken as f64 / clock;
+            let clock = f64::from(hears.0) * (1.0 + self.skew);
+            while arrived.len() >= taken + hears.1 {
+                let now = begun + taken as f64 / clock;
                 if let Some(long) = due(Skips::Microphone, now) {
+                    if let Some(turned) = self.turns {
+                        hears = turned;
+                        microphone.runs_at(hears.0, 1).unwrap();
+                        to_mic = Rate::new(RATE, hears.0).unwrap();
+                        at += (long * f64::from(RATE)) as usize;
+                        begun = at as f64 / f64::from(RATE) / (1.0 + self.skew);
+                        arrived.clear();
+                        taken = 0;
+                        break;
+                    }
                     taken += (long * clock).round() as usize;
                     continue;
                 }
-                microphone.heard(&arrived[taken..taken + self.microphone.1], said(now, -0.011), &|v| v);
-                taken += self.microphone.1;
+                microphone.heard(&arrived[taken..taken + hears.1], said(now, -0.011), &|v| v);
+                taken += hears.1;
             }
             captured = at as f64 / f64::from(RATE) / (1.0 + self.skew);
         }
@@ -178,6 +196,7 @@ const HEADSET: Room = Room {
     skew: 0.0,
     clock: |_, _| None,
     skips: &[],
+    turns: None,
 };
 
 fn seconds(pcm: &[f32], from: usize, to: usize) -> &[f32] {
@@ -402,5 +421,24 @@ fn a_clock_that_is_no_use_is_not_used() {
     for (name, clock) in clocks {
         let less = quieter(&Room { clock, ..HEADSET }, &voice, 3, 5);
         assert!(less > 35.0, "{name}: {less:.0} dB");
+    }
+}
+
+// Headphones plugged in, or a headset that goes to its telephone rate: the device is closed, opened again a third of a
+// second later at another rate, and what is known of the echo carries over.
+#[test]
+fn a_device_that_is_opened_again_brings_no_echo_back() {
+    let voice = speech(10.1, 125.0, 3.1);
+    for (skips, back) in [
+        (&[(Skips::Microphone, 4.0, 0.3)] as &'static [_], 4.0),
+        (&[(Skips::Speaker, 4.0, 0.3)], 4.3),
+    ] {
+        for clock in [told as fn(f64, f64) -> Option<f64>, |_, _| None] {
+            let quarters = each_quarter(&Room { skips, turns: Some((24_000, 240)), clock, ..HEADSET }, &voice);
+            // With no clock to go by it is found again as after any gap: within five seconds.
+            let after = if clock(1.0, 0.0).is_some() { 1.0 } else { 5.0 };
+            let less = worst(&quarters, back + after);
+            assert!(less > 30.0, "{:?}: {less:.0} dB {after} s after it was opened again", skips[0].0);
+        }
     }
 }
