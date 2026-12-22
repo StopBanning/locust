@@ -936,3 +936,7 @@ mod sign_in;
 pub use sign_in::{
     SignInEvent, SignInIo, SignInPage, cloud_launch_of, script_line, sign_in_page, sign_in_script,
 };
+
+#[cfg(test)]
+#[path = "cloud_computer/sign_in_route_tests.rs"]
+mod sign_in_route_tests;

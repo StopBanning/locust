@@ -153,6 +153,23 @@ apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	does not 
 apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	rechecks the chosen folder before starting a later prompt	yes
 apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	stops rather than silently dropping a slow editor’s output	yes
 apps/desktop/src/main/a-cli-session-controls-only-its-own-turn.test.ts	cancels only owned work on app shutdown, including a late start	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	is opened only when it is that agent's own, coming back to a port on localhost	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	is never opened from another host, over plain http, with a name in it, or for another agent	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	is never opened when its answer goes anywhere but a port here: not to a web page, another host or a low port	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	relays the page the agent opens, its last words and its end, and gives it no terminal or input	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	goes as base64 on its command line, so none of it is a word a shell there reads	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	installs the agent at the version here, and says the home it is under	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	opens the page here once its answer can come back, and is done when the agent says so	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	opens nothing that is not its sign-in, and says so	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	says which port is taken here, and opens nothing	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	opens nothing when the way back cannot be reached	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	says the agent's own reason when it ends without signing in -- never a page's address	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	ends when it is stopped, and when the connection ends first	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	reads whether an agent is signed in from its own words, and a failed connection as no answer at all	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	finds the agent by its whole path there, at the version that answers	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	wakes the computer, puts the agent on it, and opens its sign-in: each step said, then kept as signed in	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	does not sign in again an agent that already is, and signs one out	yes
+apps/desktop/src/main/a-cloud-agent-signs-in-with-one-click.test.ts	readies a turn of an agent that is signed in there, and hands back one that is not	yes
 apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	starts the agent in its task folder with GitHub's token and its loaders taken away	yes
 apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	refuses a word with a quote or a control character rather than escaping it	yes
 apps/desktop/src/main/a-cloud-computer-keeps-github-from-the-agent.test.ts	runs Locust's own steps as a login shell, and brings the folder into a copy of its own	yes
