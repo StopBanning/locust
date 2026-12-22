@@ -233,6 +233,11 @@ impl Rate {
         Ok(Self { fft, waiting: Vec::with_capacity(2 * FRAME), block })
     }
 
+    /// How many samples come out before the first one that went in.
+    pub(super) fn delay(&self) -> usize {
+        self.fft.as_ref().map_or(0, Resampler::output_delay)
+    }
+
     /// The input to give next when `wanted` samples are still missing from the output.
     fn next_block(&self, wanted: usize) -> usize {
         self.fft.as_ref().map_or(wanted, Resampler::input_frames_next)

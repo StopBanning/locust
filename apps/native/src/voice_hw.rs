@@ -10,10 +10,6 @@ use locust_core::{
 };
 #[cfg(any(target_os = "macos", test))]
 use locust_core::voice_capture::CANCELLED;
-use rubato::{
-    Async, FixedAsync, Indexing, PolynomialDegree, Resampler,
-    audioadapter_buffers::direct::InterleavedSlice,
-};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -39,6 +35,7 @@ const PLATFORM: &str = if cfg!(target_os = "macos") {
     "linux"
 };
 
+/// What a recording is flushed with at a time, in samples of silence.
 const RESAMPLE_CHUNK: usize = 1024;
 const INPUT_CHANNEL_BOUND: usize = 64;
 
@@ -47,9 +44,12 @@ const INPUT_CHANNEL_BOUND: usize = 64;
 pub struct MicPipeline {
     channels: usize,
     src_rate: u32,
-    pending: Vec<f32>,
-    resampler: Option<Async<f32>>,
-    out_scratch: Vec<f32>,
+    mono: Vec<f32>,
+    rate: devices::Rate,
+    /// What the filter still has to give before the first sound that was recorded.
+    early: usize,
+    heard: usize,
+    given: usize,
 }
 
 impl MicPipeline {
@@ -57,101 +57,45 @@ impl MicPipeline {
         if src_rate == 0 || channels == 0 {
             return Err("Invalid microphone audio format.".into());
         }
-        let (resampler, out_scratch) = if src_rate == SAMPLE_RATE as u32 {
-            (None, Vec::new())
-        } else {
-            let ratio = SAMPLE_RATE as f64 / f64::from(src_rate);
-            let resampler = Async::<f32>::new_poly(
-                ratio,
-                1.1,
-                PolynomialDegree::Cubic,
-                RESAMPLE_CHUNK,
-                1,
-                FixedAsync::Input,
-            )
+        let rate = devices::Rate::new(src_rate, SAMPLE_RATE as u32)
             .map_err(|_| "Could not prepare microphone resampler.".to_owned())?;
-            let max_out = resampler.output_frames_max();
-            (Some(resampler), vec![0.0; max_out])
-        };
-        Ok(Self {
-            channels,
-            src_rate,
-            pending: Vec::new(),
-            resampler,
-            out_scratch,
-        })
+        let early = rate.delay();
+        Ok(Self { channels, src_rate, mono: Vec::new(), rate, early, heard: 0, given: 0 })
     }
 
     /// Downmix interleaved input samples to mono and emit all available 16 kHz mono samples.
     pub fn push(&mut self, interleaved: &[f32]) -> Vec<f32> {
-        let frames = interleaved.len() / self.channels;
-        if frames == 0 {
-            return Vec::new();
-        }
-        if self.channels == 1 {
-            self.pending.extend_from_slice(&interleaved[..frames]);
-        } else {
-            let inv = 1.0 / self.channels as f32;
-            self.pending.reserve(frames);
-            for frame in interleaved[..frames * self.channels].chunks_exact(self.channels) {
-                let sum: f32 = frame.iter().copied().sum();
-                self.pending.push(sum * inv);
-            }
-        }
-        let Some(resampler) = self.resampler.as_mut() else {
-            return std::mem::take(&mut self.pending);
-        };
-        let mut out = Vec::new();
-        while self.pending.len() >= resampler.input_frames_next() {
-            let needed = resampler.input_frames_next();
-            let input = &self.pending[..needed];
-            let Ok(in_buf) = InterleavedSlice::new(input, 1, needed) else {
-                break;
-            };
-            let out_cap = self.out_scratch.len();
-            let Ok(mut out_buf) = InterleavedSlice::new_mut(&mut self.out_scratch, 1, out_cap)
-            else {
-                break;
-            };
-            let Ok((consumed, written)) =
-                resampler.process_into_buffer(&in_buf, &mut out_buf, None)
-            else {
-                break;
-            };
-            out.extend_from_slice(&self.out_scratch[..written]);
-            self.pending.drain(..consumed);
-        }
+        let inv = 1.0 / self.channels as f32;
+        self.mono.clear();
+        self.mono.extend(interleaved.chunks_exact(self.channels).map(|frame| frame.iter().sum::<f32>() * inv));
+        self.heard += self.mono.len();
+        let out = self.resampled();
+        self.given += out.len();
         out
     }
 
     /// Flush any remaining buffered samples at the end of a recording.
     pub fn finish(&mut self) -> Vec<f32> {
-        let Some(resampler) = self.resampler.as_mut() else {
-            return std::mem::take(&mut self.pending);
-        };
-        if self.pending.is_empty() {
-            return Vec::new();
+        let whole = (self.heard as f64 * SAMPLE_RATE as f64 / f64::from(self.src_rate)).round() as usize;
+        let left = whole.saturating_sub(self.given);
+        let mut out = Vec::new();
+        self.mono.clear();
+        self.mono.resize(RESAMPLE_CHUNK, 0.0);
+        while out.len() < left {
+            out.extend(self.resampled());
         }
-        let partial = self.pending.len();
-        let needed = resampler.input_frames_next();
-        let mut padded = std::mem::take(&mut self.pending);
-        padded.resize(needed, 0.0);
-        let Ok(in_buf) = InterleavedSlice::new(&padded, 1, needed) else {
-            return Vec::new();
-        };
-        let out_cap = self.out_scratch.len();
-        let Ok(mut out_buf) = InterleavedSlice::new_mut(&mut self.out_scratch, 1, out_cap) else {
-            return Vec::new();
-        };
-        let indexing = Indexing::new().partial_len(partial);
-        let Ok((_, written)) = resampler.process_into_buffer(&in_buf, &mut out_buf, Some(&indexing))
-        else {
-            return Vec::new();
-        };
-        let expected = ((partial as f64) * (SAMPLE_RATE as f64 / f64::from(self.src_rate))).round()
-            as usize;
-        let keep = written.min(expected);
-        self.out_scratch[..keep].to_vec()
+        out.truncate(left);
+        self.given += left;
+        out
+    }
+
+    fn resampled(&mut self) -> Vec<f32> {
+        let mut out = Vec::new();
+        self.rate.push(&self.mono, &mut out);
+        let early = self.early.min(out.len());
+        self.early -= early;
+        out.drain(..early);
+        out
     }
 }
 
@@ -554,6 +498,53 @@ mod tests {
         assert!(samples.iter().any(|&s| s.abs() > 1_000));
         let bytes = wav(&samples).unwrap();
         assert!(valid_wav(&bytes));
+    }
+
+    // Sound above 8 kHz has no place in 16 kHz: kept, it comes back as a wrong note, or as hiss over the words.
+    #[test]
+    fn a_tone_too_high_for_voice_typing_is_not_heard_as_another() {
+        let rms = |pcm: &[i16]| (pcm.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / pcm.len() as f64).sqrt();
+        for rate in [24_000, 44_100, 48_000, 96_000] {
+            let heard = |freq: f32| {
+                let tone = sine_interleaved(rate, 1, 1.0, freq);
+                let mut pipeline = MicPipeline::new(rate, 1).unwrap();
+                rms(&collect_pcm(&mut pipeline, &tone.chunks(500).collect::<Vec<_>>())[1_000..15_000])
+            };
+            let voice = heard(440.0);
+            assert!((voice - 0.5 * 32_767.0 / 2f64.sqrt()).abs() < 200.0, "{rate} Hz: 440 Hz at {voice:.0}");
+            for freq in [9_500.0, 11_000.0, 15_000.0, 20_000.0] {
+                if freq < rate as f32 / 2.0 {
+                    let left = heard(freq);
+                    assert!(left < voice / 300.0, "{rate} Hz: {freq} Hz came out at {left:.0} beside a voice at {voice:.0}");
+                }
+            }
+            assert!((heard(6_000.0) - voice).abs() < 200.0, "{rate} Hz: 6 kHz is still the voice's");
+        }
+    }
+
+    // The first word is not late and the last one not cut, however the device cuts its buffers.
+    #[test]
+    fn a_recording_is_as_long_as_it_was_and_starts_when_it_did() {
+        for (rate, buffer) in [(48_000, 512), (48_000, 4_800), (44_100, 441), (44_100, 1_023), (8_000, 100), (24_000, 7)] {
+            for frames in [rate as usize, rate as usize + 311, 50] {
+                let click = (frames / 2).min(rate as usize / 4);
+                let mut sound = vec![0.0f32; frames];
+                sound[click] = 1.0;
+                sound[frames - 1] = 1.0;
+                let mut pipeline = MicPipeline::new(rate, 1).unwrap();
+                let mut heard = Vec::new();
+                sound.chunks(buffer).for_each(|chunk| heard.extend(pipeline.push(chunk)));
+                heard.extend(pipeline.finish());
+                let at = |frame: usize| (frame as f64 * SAMPLE_RATE as f64 / f64::from(rate)).round() as usize;
+                assert_eq!(heard.len(), at(frames), "{rate} Hz by {buffer}, {frames} frames");
+                if frames > 400 {
+                    let first = &heard[..heard.len() - at(200)];
+                    let loudest = (0..first.len()).max_by(|a, b| first[*a].abs().total_cmp(&first[*b].abs())).unwrap();
+                    assert!(loudest.abs_diff(at(click)) <= 1, "{rate} Hz by {buffer}: at {loudest}, not {}", at(click));
+                    assert!(heard[heard.len() - 2..].iter().any(|v| v.abs() > 0.1), "{rate} Hz by {buffer}: the end is cut");
+                }
+            }
+        }
     }
 
     #[test]
