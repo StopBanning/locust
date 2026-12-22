@@ -631,7 +631,13 @@ fn the_window_and_engine_own_one_chat_link_over_loopback() {
     owner_processes("chat_host::tests::the_window_and_engine_own_one_chat_link_over_loopback", true);
 }
 
+#[test]
+fn chat_settings_actions_and_away_use_the_engine_owner() {
+    owner_processes("chat_host::tests::chat_settings_actions_and_away_use_the_engine_owner", true);
+}
+
 fn owner_processes(test_name: &str, tcp: bool) {
+    let actions = test_name.ends_with("chat_settings_actions_and_away_use_the_engine_owner");
     struct RemoveOnDrop(PathBuf);
     impl Drop for RemoveOnDrop {
         fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
@@ -663,6 +669,9 @@ fn owner_processes(test_name: &str, tcp: bool) {
                     BufReader::new(&mut stream).read_line(&mut line).unwrap();
                     if let Ok(request) = serde_json::from_str(&line) {
                         let reply = crate::engine_process::answer_chat_loopback(&request);
+                        if actions {
+                            assert!(!reply.to_string().contains("stand-in-token"), "the private reply contains only public settings");
+                        }
                         writeln!(stream, "{reply}").unwrap();
                     }
                 }
@@ -685,16 +694,28 @@ fn owner_processes(test_name: &str, tcp: bool) {
         std::io::stdout().flush().unwrap();
         let mut line = String::new();
         std::io::stdin().lock().read_line(&mut line).unwrap();
-        assert_eq!(line.trim(), "prepare");
         let h = host().unwrap();
+        if actions {
+            assert!(!WINDOW_AWAY.load(Ordering::SeqCst), "existing reads carried the window's focused state");
+            let code = line.trim().strip_prefix("pair ").unwrap();
+            owner_incoming(&h.telegram, "pair-action", &format!("/start {code}"));
+            assert!(h.telegram.settings().chat.is_some());
+        } else {
+            assert_eq!(line.trim(), "prepare");
+        }
         println!("OWNER_PREPARED");
         std::io::stdout().flush().unwrap();
         line.clear();
         std::io::stdin().lock().read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "work");
-        owner_work(&h);
+        if actions {
+            assert!(h.telegram.settings().bot.is_none(), "window unlinked the owner");
+            assert!(h.telegram.settings().chat.is_none());
+        } else {
+            owner_work(&h);
+        }
         engine_api::InProcess.chat_shutdown();
-        owner_incoming(&h.telegram, "after-close", "/ada late");
+        if !actions { owner_incoming(&h.telegram, "after-close", "/ada late"); }
         println!("OWNER_DONE");
         std::io::stdout().flush().unwrap();
         return;
@@ -718,6 +739,34 @@ fn owner_processes(test_name: &str, tcp: bool) {
         } else { Client::new(root.join("native").join(SOCKET)) });
         assert!(client.answers());
         engine_api::install(client.clone()).unwrap();
+        if actions {
+            let app = ChatAppId::Telegram;
+            assert!(request(app, ChatChange::Read).unwrap().bot.is_none());
+            let linked = request(app, ChatChange::Token(TokenInput::Single("stand-in-token".into()))).unwrap();
+            let old_link = linked.link.unwrap();
+            assert!(linked.bot.is_some());
+            let fresh = request(app, ChatChange::Pair).unwrap().link.unwrap();
+            assert_ne!(old_link.url, fresh.url, "Pair produces a new code at the owner");
+            window_away(false);
+            let _ = client.running();
+            let code = fresh.url.split("start=").nth(1).unwrap();
+            writeln!(child.0.stdin.as_mut().unwrap(), "pair {code}").unwrap();
+            await_word(&hear, "OWNER_PREPARED");
+            assert!(request(app, ChatChange::Read).unwrap().chat.is_some());
+            assert_eq!(request(app, ChatChange::Alerts(false)).unwrap().alerts, Some(false));
+            assert_eq!(request(app, ChatChange::Alerts(true)).unwrap().alerts, Some(true));
+            let off = request(app, ChatChange::Remove).unwrap();
+            assert!(off.bot.is_none() && off.chat.is_none());
+            assert!(request(app, ChatChange::Read).unwrap().bot.is_none());
+            assert!(HOST.get().is_none(), "the window owns no transports");
+            writeln!(child.0.stdin.as_mut().unwrap(), "work").unwrap();
+            await_word(&hear, "OWNER_DONE");
+            assert!(child.0.wait().unwrap().success());
+            reader.join().unwrap();
+            let counts = std::fs::read_to_string(root.join("counts")).unwrap();
+            assert_eq!(counts.lines().collect::<Vec<_>>(), ["connect", "stop"]);
+            return;
+        }
         let shown = settings(ChatAppId::Telegram);
         assert!(shown.chat.is_some(), "opening Settings reads the kept pairing");
         let _ = client.running();
@@ -745,19 +794,22 @@ fn owner_processes(test_name: &str, tcp: bool) {
 
     // Seed one fake paired bot without recording transport use; no actual provider or token.
     // Keep the real Unix socket below Darwin's 104-byte sun_path limit.
-    let root = std::env::temp_dir().join(format!("ch-{:x}-{}", std::process::id(), if tcp { "t" } else { "u" }));
+    let root = std::env::temp_dir().join(format!("ch-{:x}-{}", std::process::id(), if actions { "a" } else if tcp { "t" } else { "u" }));
     std::fs::create_dir(&root).unwrap();
     let _cleanup = RemoveOnDrop(root.clone());
-    let seed = process_link(&root, false, "telegram");
-    let ready = seed.set_token(TokenInput::Single("stand-in-token".into()));
-    let link = ready.link.unwrap().url;
-    owner_incoming(&seed, "seed", &format!("/start {}", link.split("start=").nth(1).unwrap()));
-    assert!(seed.settings().chat.is_some());
-    seed.dispose();
+    if !actions {
+        let seed = process_link(&root, false, "telegram");
+        let ready = seed.set_token(TokenInput::Single("stand-in-token".into()));
+        let link = ready.link.unwrap().url;
+        owner_incoming(&seed, "seed", &format!("/start {}", link.split("start=").nth(1).unwrap()));
+        assert!(seed.settings().chat.is_some());
+        seed.dispose();
+    }
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
         .env(OWNER_STAGE, "window").env(OWNER_ROOT, &root).output().unwrap();
     assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+    if actions { return; }
     let restart = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
         .env(OWNER_STAGE, "restart").env(OWNER_ROOT, &root).output().unwrap();
