@@ -65,11 +65,12 @@ fn deadline_reaps_the_command_and_kills_its_descendant() {
         .trim()
         .parse::<i32>()
         .unwrap();
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
         let started = Instant::now();
         loop {
             // A zombie is already dead and can wait for init to adopt/reap it.
+            #[cfg(target_os = "linux")]
             let live = std::fs::read_to_string(format!("/proc/{pid}/stat"))
                 .ok()
                 .and_then(|stat| {
@@ -77,6 +78,12 @@ fn deadline_reaps_the_command_and_kills_its_descendant() {
                         .map(|(_, rest)| !rest.starts_with("Z "))
                 })
                 .unwrap_or(false);
+            #[cfg(not(target_os = "linux"))]
+            let live = {
+                let said = std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+                let state = String::from_utf8_lossy(&said.stdout).trim().to_owned();
+                !state.is_empty() && !state.starts_with('Z')
+            };
             if !live {
                 break;
             }
