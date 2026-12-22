@@ -723,3 +723,48 @@ fn escape_in_the_box_leaves_a_running_turn_alone_while_the_comparisons_mode_menu
         !crate::composer_wiring::composer_input_key(s, &KeyEvent::from(Key::Escape), tx),
         "the menu's Escape, not the run's"));
 }
+
+fn signed_out(id: &str) -> locust_core::agents::Found {
+    locust_core::agents::Found {
+        id: id.into(), display_name: id.into(), installed: true, version: None,
+        auth: locust_core::agents::Auth::Unauthenticated, ready: false, status: locust_core::agents::Probe::AuthRequired,
+        unsupported_note: None, through_cli: false, checking: false,
+    }
+}
+
+fn ordinary_picker(rt: &mut Runtime<State>) {
+    click(rt, "model-chip");
+    rt.update(|s, _| {
+        s.models.insert("tm_codec".into(), vec![listed("codex", &["synthetic-model", "m2"]), listed("opencode", &["o1", "o2"])]);
+        s.settings_panel.agents = Some(vec![signed_out("opencode")]);
+    });
+    settle(rt);
+    assert!(rt.state.model_menu.is_some());
+}
+
+// RoutePicker.tsx:550 `disabled={!row.selectable || ...}` and status.ts:241-246: an agent that is not signed in is
+// listed and none of its rows can be pressed, in the message box's ordinary picker too; its Recent shortcut is the same
+// row (status.ts:1230 copies it whole).
+#[test]
+fn a_signed_out_agents_rows_cannot_be_pressed_in_the_ordinary_picker() {
+    let (_dirs, _store, mut rt) = window();
+    ordinary_picker(&mut rt);
+    // Enough models that Recent is drawn (recent_routes.rs `shortcut_keys`).
+    rt.update(|s, _| {
+        s.models.insert("tm_codec".into(), vec![
+            listed("codex", &["synthetic-model", "m2", "m3", "m4", "m5", "m6"]),
+            listed("opencode", &["o1", "o2", "o3", "o4"]),
+        ]);
+        s.recent_route_keys = vec!["opencode:o1".into(), "codex:m2".into()];
+    });
+    settle(&mut rt);
+    for key in ["model-opencode-o2", "recent-model-opencode-o1"] {
+        assert!(!one(&rt, key).focusable, "{key} is disabled");
+        click(&mut rt, key);
+        assert!(rt.state.model_menu.is_some(), "{key}: the press picks nothing and the picker stays");
+    }
+    assert!(rt.state.picks.values().all(|pick| pick.runtime.as_deref() != Some("opencode")));
+    click(&mut rt, "model-codex-m2");
+    assert!(rt.state.model_menu.is_none(), "a signed-in agent's row still picks");
+    assert!(rt.state.picks.values().any(|pick| pick.model == "m2"));
+}

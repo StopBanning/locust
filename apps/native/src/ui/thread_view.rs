@@ -1666,8 +1666,15 @@ pub(super) fn model_picker_for(
             list = list.child(crate::hover::tip(s, l, &format!("{row_key}-tip"), refused.as_deref().unwrap_or(&label), drawn));
             continue;
         }
-        let look = RowLook { active, plain: false, can: true, ticked: None };
-        list = list.child(row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id)).on_press(move |s:&mut State| {
+        // status.ts:1230: a shortcut is its row copied whole, so a signed-out agent's is not a button either.
+        let can = !needs_sign_in(&agent.runtime, None);
+        let look = RowLook { active, plain: false, can, ticked: None };
+        let drawn = row_of(label,detail,look).key(format!("recent-model-{}-{}",agent.runtime,m.id));
+        if !can {
+            list = list.child(drawn);
+            continue;
+        }
+        list = list.child(drawn.on_press(move |s:&mut State| {
             let effort = locust_core::effort_levels::effort_after_route_change(keep.as_deref(), &levels, runtime_default.as_deref());
             apply_model_pick(s, &target, TurnPick {model:choice.clone(),effort,runtime:runtime.clone(),account:Some(None)}, for_team, drawn_source.as_ref());
             s.model_menu=None;
@@ -1831,8 +1838,9 @@ pub(super) fn model_picker_for(
                 (place, crate::compare_view::pick_refusal(s, place, &route), route)
             });
             let refused = compared.as_ref().and_then(|(_, refused, _)| refused.clone());
-            // status.ts:236–242: an agent that is not signed in is listed and cannot be picked; an account's rows can.
-            let can = refused.is_none() && !(comparing.is_some() && group_auth_required && acc.is_none());
+            // status.ts:241–246, RoutePicker.tsx:550: an agent that is not signed in is listed and cannot be picked, in any
+            // picker; an added account's rows can (RoutePicker.tsx:436).
+            let can = refused.is_none() && !(group_auth_required && acc.is_none());
             let ticked = compared.as_ref().and_then(|(place, _, route)| crate::compare_view::ticked(s, *place, route));
             let row_key = match &compared {
                 Some(_) => match acc {
