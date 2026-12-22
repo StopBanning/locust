@@ -795,3 +795,17 @@ fn the_ordinary_picker_opens_on_its_search_and_a_digit_presses_its_row() {
     assert!(rt.state.model_menu.is_none(), "2 pressed the second row");
     assert!(rt.state.picks.values().any(|pick| pick.model == "m2"), "{:?}", rt.state.picks.values().map(|p| &p.model).collect::<Vec<_>>());
 }
+
+// RoutePicker.tsx:421-430: a compared model's picker is the same picker, and opens on its search too.
+#[test]
+fn a_compared_models_picker_opens_on_its_search() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    with_choices(&mut rt);
+    click(&mut rt, "compare-pick-0");
+    assert!(shown(&rt, "compare-model-picker"));
+    assert!(one(&rt, "model-search").focused, "the search has the focus");
+    rt.key(Key::Text("d".into()).into());
+    settle(&mut rt);
+    assert_eq!(rt.state.model_query.text, "d", "typing searches at once");
+}
