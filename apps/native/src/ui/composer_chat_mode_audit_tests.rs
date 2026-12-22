@@ -148,6 +148,9 @@ fn chat_mode_row_hover_moves_and_stops_at_the_electron_tone() {
         assert!(node(rt, key).hover > 0.0);
         for _ in 0..12 { rt.frame(1.0 / 60.0); }
         assert_eq!(node(rt, key).hover, resting);
+        // The starter behind the menu lights through it, and the menu's own word that the pointer left redraws the page
+        // while that starter's edge fades, so the fade takes the ordinary 0.3 s.
+        for _ in 0..12 { rt.frame(1.0 / 60.0); }
         assert!(!rt.frame(1.0 / 60.0), "the finished hover does not keep the window drawing");
     });
 }
