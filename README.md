@@ -223,7 +223,7 @@ screenshots.
 Locust is developed in this repository, and each release is cut from `main`.
 Issues are welcome; code changes are by invitation (see
 [CONTRIBUTING.md](CONTRIBUTING.md)). An agent session working here reads
-`AGENTS.md`, `PROJECT.md` and `docs/CROSS_TASK_CONTEXT.md` first.
+`AGENTS.md` first.
 
 ## License
 
