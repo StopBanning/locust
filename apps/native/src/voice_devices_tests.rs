@@ -53,7 +53,7 @@ fn through_microphone(mono: &[f32], rate: u32, buffers: &[usize]) -> Vec<f32> {
     while at < mono.len() {
         let end = (at + turn.next().unwrap()).min(mono.len());
         let stereo: Vec<f32> = mono[at..end].iter().flat_map(|v| [v * 1.5, v * 0.5]).collect();
-        microphone.heard(&stereo, &|v| v);
+        microphone.heard(&stereo, None, &|v| v);
         at = end;
     }
     drop(microphone);
@@ -67,7 +67,7 @@ fn through_speaker(pcm: &[f32], rate: u32, buffers: &[usize]) -> Vec<f32> {
     let (mut played, mut turn) = (Vec::new(), buffers.iter().cycle());
     while played.len() < wanted {
         let mut stereo = vec![9.0f32; 2 * turn.next().unwrap()];
-        speaker.play(&mut stereo, &|v| v);
+        speaker.play(&mut stereo, None, &|v| v);
         for frame in stereo.chunks_exact(2) {
             assert_eq!(frame[0], frame[1], "both sides play the voice");
             played.push(frame[0]);
@@ -136,7 +136,7 @@ fn a_device_at_the_calls_own_rate_adds_no_delay_and_changes_no_sample() {
 fn a_slow_speakers_buffer_is_counted_in_the_calls_own_samples() {
     for (rate, frames, least) in [(16_000, 512, 1_536), (44_100, 512, 558), (48_000, 512, 512), (96_000, 512, 256)] {
         let mut speaker = Speaker::new(Output::saying(&vec![0.1; 9_600]), rate, 1, None).unwrap();
-        speaker.play(&mut vec![0.0f32; frames], &|v| v);
+        speaker.play(&mut vec![0.0f32; frames], None, &|v| v);
         let (gulp, waiting) = speaker.output.counts();
         assert!(gulp >= least, "{rate}: {gulp} of {least}");
         // Whole frames leave the queue, so one may be partly played.

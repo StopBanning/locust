@@ -70,8 +70,24 @@ struct Room {
     cancels: bool,
     /// How long the sound takes from the speaker's buffer to the microphone's.
     late: f64,
-    /// How much faster the speaker's clock runs than the microphone's: two devices never agree.
+    /// How much faster than the computer's the speaker's clock runs, and the microphone's: two devices never agree.
     drift: f64,
+    skew: f64,
+    /// What the devices say the time is, given what it is and a number by chance from -1 to 1.
+    clock: fn(f64, f64) -> Option<f64>,
+    /// The device that skips, when, and for how long, in seconds.
+    skips: &'static [(Skips, f64, f64)],
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Skips {
+    Speaker,
+    Microphone,
+}
+
+/// The computer's own clock, a tenth of a millisecond out by chance.
+fn told(now: f64, chance: f64) -> Option<f64> {
+    Some(now + chance * 1e-4)
 }
 
 impl Room {
@@ -92,11 +108,30 @@ impl Room {
         let mut to_mic = Rate::new(RATE, self.microphone.0).unwrap();
         let (mut air, mut arrived, mut taken, mut at) = (Vec::new(), Vec::new(), 0, 0);
         let (mut played, mut captured) = (0.0, 0.0);
+        let mut noise = 0x1234_5678u32;
+        // What a device says is late by the same each time (cpal counts a buffer too many, a Bluetooth speaker keeps
+        // its delay to itself), and a little off by chance.
+        let mut said = |at: f64, late: f64| {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            (self.clock)(5_000.0 + at + late, f64::from(noise) / f64::from(u32::MAX) * 2.0 - 1.0)
+        };
+        let mut skips = self.skips.to_vec();
+        let mut due = |device: Skips, now: f64| {
+            let found = skips.iter().position(|(who, at, _)| *who == device && now >= *at)?;
+            Some(skips.remove(found).2)
+        };
         while at < person.len() {
             // Whichever device is behind runs next, as two devices do.
             if played <= captured + 0.02 {
+                if let Some(long) = due(Skips::Speaker, played) {
+                    air.resize(air.len() + (long * (1.0 + self.drift) * f64::from(RATE)).round() as usize, 0.0);
+                    played += long;
+                    continue;
+                }
                 let mut buffer = vec![0.0f32; self.speaker.1];
-                speaker.play(&mut buffer, &|v| v);
+                speaker.play(&mut buffer, said(played, 0.011), &|v| v);
                 to_air.push(&buffer, &mut air);
                 played += self.speaker.1 as f64 / f64::from(self.speaker.0) / (1.0 + self.drift);
                 continue;
@@ -105,7 +140,8 @@ impl Room {
             let room: Vec<f32> = (at..end)
                 .map(|t| {
                     let wall = |more: f64, gain: f32| {
-                        let at = (t as f64 / f64::from(RATE) - self.late - more) * (1.0 + self.drift) * f64::from(RATE);
+                        let now = t as f64 / f64::from(RATE) / (1.0 + self.skew);
+                        let at = (now - self.late - more) * (1.0 + self.drift) * f64::from(RATE);
                         let (whole, part) = (at.floor(), at.fract() as f32);
                         if whole < 0.0 { return 0.0; }
                         let air = |i: usize| air.get(i).copied().unwrap_or(0.0);
@@ -116,19 +152,33 @@ impl Room {
                 .collect();
             at = end;
             to_mic.push(&room, &mut arrived);
-            while arrived.len() - taken >= self.microphone.1 {
-                microphone.heard(&arrived[taken..taken + self.microphone.1], &|v| v);
+            let clock = f64::from(self.microphone.0) * (1.0 + self.skew);
+            while arrived.len() >= taken + self.microphone.1 {
+                let now = taken as f64 / clock;
+                if let Some(long) = due(Skips::Microphone, now) {
+                    taken += (long * clock).round() as usize;
+                    continue;
+                }
+                microphone.heard(&arrived[taken..taken + self.microphone.1], said(now, -0.011), &|v| v);
                 taken += self.microphone.1;
             }
-            captured += 0.01;
+            captured = at as f64 / f64::from(RATE) / (1.0 + self.skew);
         }
         drop(microphone);
         heard.iter().flatten().collect()
     }
 }
 
-const HEADSET: Room =
-    Room { speaker: (48_000, 512), microphone: (48_000, 512), cancels: true, late: 0.05, drift: 0.0 };
+const HEADSET: Room = Room {
+    speaker: (48_000, 512),
+    microphone: (48_000, 512),
+    cancels: true,
+    late: 0.05,
+    drift: 0.0,
+    skew: 0.0,
+    clock: |_, _| None,
+    skips: &[],
+};
 
 fn seconds(pcm: &[f32], from: usize, to: usize) -> &[f32] {
     &pcm[from * RATE as usize..to * RATE as usize]
@@ -212,7 +262,7 @@ fn a_buffer_waits_for_less_than_ten_milliseconds() {
     let (mut canceller, _played) = pair();
     let (mut given, mut out) = (0, Vec::new());
     for buffer in [512, 37, 441, 1, 1_024, 160] {
-        canceller.clean(&vec![0.1; buffer], &mut out);
+        canceller.clean(&vec![0.1; buffer], None, &mut out);
         given += buffer;
         assert_eq!(out.len(), given / STEP * STEP);
     }
@@ -221,9 +271,9 @@ fn a_buffer_waits_for_less_than_ten_milliseconds() {
 #[test]
 fn a_speaker_with_no_microphone_listening_never_waits() {
     let (canceller, mut played) = pair();
-    played.tell(&vec![0.1; 2 * RATE as usize]);
+    played.tell(&vec![0.1; 2 * RATE as usize], None);
     drop(canceller);
-    played.tell(&vec![0.1; 2 * RATE as usize]);
+    played.tell(&vec![0.1; 2 * RATE as usize], None);
 }
 
 // A busy Mac: the microphone skips 0.4 s while the speaker plays on. WebRTC finds the echo again within five seconds,
@@ -234,15 +284,123 @@ fn a_microphone_that_missed_a_moment_catches_up() {
     let (mut canceller, mut played) = pair();
     let (mut echo, mut heard) = (Vec::new(), Vec::new());
     for (i, step) in voice.chunks_exact(STEP).enumerate() {
-        played.tell(step);
+        played.tell(step, None);
         if (100..140).contains(&i) {
             continue;
         }
         let late = (i * STEP).saturating_sub(2_400);
         let room: Vec<f32> = voice[late..late + STEP].iter().map(|v| v * 0.4).collect();
-        canceller.clean(&room, &mut heard);
+        canceller.clean(&room, None, &mut heard);
         echo.extend(room);
     }
     let quieter = db(loudness(seconds(&echo, 6, 9)) / loudness(seconds(&heard, 6, 9)));
     assert!(quieter > 25.0, "{quieter:.0} dB after a gap");
+}
+
+/// How much quieter the voice comes back in each quarter of a second that has any of it, by the second it starts at.
+fn each_quarter(room: &Room, voice: &[f32]) -> Vec<(f32, f32)> {
+    let nobody = vec![0.0; voice.len()];
+    let without = Room { cancels: false, ..*room }.hears(voice, &nobody);
+    let with = room.hears(voice, &nobody);
+    let quiet = loudness(&without) / 18.0;
+    let long = RATE as usize / 4;
+    (0..(with.len().min(without.len()) - long) / (long / 5))
+        .map(|i| i * long / 5)
+        .filter(|from| loudness(&without[*from..from + long]) > quiet)
+        .map(|from| {
+            let less = db(loudness(&without[from..from + long]) / loudness(&with[from..from + long]));
+            (from as f32 / RATE as f32, less)
+        })
+        .collect()
+}
+
+/// The least of `each_quarter` from the second `from` on.
+fn worst(quarters: &[(f32, f32)], from: f32) -> f32 {
+    quarters.iter().filter(|(at, _)| *at >= from).map(|(_, less)| *less).fold(f32::MAX, f32::min)
+}
+
+// A busy Mac: a device skips a moment, and from then on the echo would come before its cause, or long after it. The
+// devices' own clocks say how long it was.
+#[test]
+fn a_device_that_skips_a_moment_brings_no_echo_back() {
+    let voice = speech(7.6, 125.0, 3.1);
+    const UNEVEN: Room = Room { speaker: (44_100, 2_048), microphone: (16_000, 256), ..HEADSET };
+    std::thread::scope(|tests| {
+        for (long, skips) in [
+            (0.01, [[(Skips::Microphone, 4.0, 0.01)], [(Skips::Speaker, 4.0, 0.01)]]),
+            (0.1, [[(Skips::Microphone, 4.0, 0.1)], [(Skips::Speaker, 4.0, 0.1)]]),
+            (1.0, [[(Skips::Microphone, 4.0, 1.0)], [(Skips::Speaker, 4.0, 1.0)]]),
+        ] {
+            let voice = &voice;
+            tests.spawn(move || {
+                for skip in skips {
+                    let skips: &'static [_] = Vec::leak(skip.to_vec());
+                    let back = if skip[0].0 == Skips::Speaker { 4.0 + long } else { 4.0 };
+                    for (late, devices) in [(0.05, HEADSET), (0.25, HEADSET), (0.05, UNEVEN)] {
+                        let quarters = each_quarter(&Room { late, clock: told, skips, ..devices }, voice);
+                        let name = format!("{} skips {long} s, echo {late} s late", if back > 4.0 { "speaker" } else { "microphone" });
+                        let (ever, then) = (worst(&quarters, 3.0), worst(&quarters, back + 1.0));
+                        // Never louder than with no canceller at all, and gone again within the second.
+                        assert!(ever > 0.0, "{name}: {ever:.0} dB at worst");
+                        assert!(then > 30.0, "{name}: {then:.0} dB a second later");
+                    }
+                }
+            });
+        }
+    });
+}
+
+// No two devices agree what a second is. In a minute at 300 millionths apart the echo moves by 18 ms.
+#[test]
+fn clocks_that_drift_apart_for_a_minute_bring_no_echo_back() {
+    let voice = speech(60.1, 125.0, 3.1);
+    std::thread::scope(|tests| {
+        for apart in [5e-5, 1e-4, 3e-4, -3e-4] {
+            let voice = &voice;
+            tests.spawn(move || {
+                let room = Room { drift: apart / 2.0, skew: -apart / 2.0, clock: told, ..HEADSET };
+                let less = worst(&each_quarter(&room, voice), 2.0);
+                assert!(less > 30.0, "{apart} apart: {less:.0} dB at worst");
+            });
+        }
+    });
+}
+
+#[test]
+fn the_person_is_heard_through_skips_and_drift() {
+    let (voice, person) = (speech(9.1, 125.0, 3.1), speech(9.1, 190.0, 1.9));
+    let room = Room { drift: 1.5e-4, skew: -1.5e-4, clock: told, ..HEADSET };
+    for (skips, less) in [(&[] as &'static [_], 0), (&[(Skips::Microphone, 4.0, 0.1)], 1), (&[(Skips::Microphone, 4.0, 1.0)], 10)] {
+        let heard = Room { skips, ..room }.hears(&voice, &person);
+        let gap = less * RATE as usize / 10;
+        let (heard, person) = (&heard[5 * RATE as usize - gap..8 * RATE as usize - gap], seconds(&person, 5, 8));
+        let level = db(loudness(heard) / loudness(person));
+        assert!(level.abs() < 3.0, "{level:.1} dB from their own level");
+        assert!(follows(heard, person) > 0.8);
+    }
+}
+
+// Only what was played is moved to fit, so there is nothing to click in what the person says.
+#[test]
+fn fitting_the_clocks_together_does_not_touch_what_the_person_says() {
+    let (nothing, person) = (vec![0.0; 4 * RATE as usize], speech(4.0, 190.0, 1.9));
+    let room = Room { drift: 1.5e-4, skew: -1.5e-4, ..HEADSET };
+    let (counted, timed) = (room.hears(&nothing, &person), Room { clock: told, ..room }.hears(&nothing, &person));
+    assert!(counted == timed);
+}
+
+// Without a clock to go by, what was played is counted instead, as it was before.
+#[test]
+fn a_clock_that_is_no_use_is_not_used() {
+    let voice = speech(5.1, 125.0, 3.1);
+    let clocks: [(&str, fn(f64, f64) -> Option<f64>); 4] = [
+        ("stuck", |_, _| Some(5_000.0)),
+        ("half as fast", |now, _| Some(now / 2.0)),
+        ("backwards", |now, _| Some(10_000.0 - now)),
+        ("at random", |now, chance| Some(now + chance)),
+    ];
+    for (name, clock) in clocks {
+        let less = quieter(&Room { clock, ..HEADSET }, &voice, 3, 5);
+        assert!(less > 35.0, "{name}: {less:.0} dB");
+    }
 }

@@ -81,7 +81,7 @@ fn input_stream<T: cpal::SizedSample>(
     let fault = input.input.fault();
     device.build_input_stream(
         cfg.into(),
-        move |data: &[T], _| input.heard(data, &sample),
+        move |data: &[T], info| input.heard(data, seconds(info.timestamp().capture), &sample),
         move |why| if stops_the_sound(why.kind()) { fault() },
         None,
     )
@@ -96,10 +96,15 @@ fn output_stream<T: cpal::SizedSample>(
     let fault = output.output.fault();
     device.build_output_stream(
         cfg.into(),
-        move |data: &mut [T], _| output.play(data, &sample),
+        move |data: &mut [T], info| output.play(data, seconds(info.timestamp().playback), &sample),
         move |why| if stops_the_sound(why.kind()) { fault() },
         None,
     )
+}
+
+/// A time on the clock every device of this computer is timed by; none where the system gave none.
+fn seconds(at: cpal::StreamInstant) -> Option<f64> {
+    (at != cpal::StreamInstant::ZERO).then(|| at.as_nanos() as f64 / 1e9)
 }
 
 /// `cpal` also tells of a late buffer, of a speaker it has already followed to another device (headphones plugged in),
@@ -138,7 +143,9 @@ impl Microphone {
         })
     }
 
-    pub(super) fn heard<T: Copy>(&mut self, data: &[T], sample: &impl Fn(T) -> f32) {
+    /// `at` is when the first of `data` reached the microphone, if the device says.
+    pub(super) fn heard<T: Copy>(&mut self, data: &[T], at: Option<f64>, sample: &impl Fn(T) -> f32) {
+        let at = at.map(|at| at - self.rate.waits());
         let channels = self.channels as f32;
         self.mono.clear();
         self.mono.extend(
@@ -152,7 +159,7 @@ impl Microphone {
         };
         // While muted too, so it still knows the room when the person speaks again; `samples` lets nothing out.
         self.clean.clear();
-        canceller.clean(&self.pcm, &mut self.clean);
+        canceller.clean(&self.pcm, at, &mut self.clean);
         self.input.samples(&self.clean);
     }
 }
@@ -162,6 +169,8 @@ pub(super) struct Speaker {
     output: Output,
     channels: usize,
     rate: Rate,
+    /// The device's own rate.
+    device: f64,
     told: Option<Played>,
     pcm: Vec<f32>,
     /// At the device's rate, from `played` on.
@@ -180,6 +189,7 @@ impl Speaker {
             output,
             channels: usize::from(channels.max(1)),
             rate: Rate::new(RATE, rate)?,
+            device: f64::from(rate),
             told,
             pcm: Vec::new(),
             ready: Vec::new(),
@@ -187,7 +197,8 @@ impl Speaker {
         })
     }
 
-    pub(super) fn play<T: Copy>(&mut self, data: &mut [T], sample: &impl Fn(f32) -> T) {
+    /// `at` is when the first of `data` will be played, if the device says.
+    pub(super) fn play<T: Copy>(&mut self, data: &mut [T], at: Option<f64>, sample: &impl Fn(f32) -> T) {
         let frames = data.len() / self.channels;
         self.output.asked(self.rate.takes(frames));
         self.ready.drain(..self.played);
@@ -197,7 +208,7 @@ impl Speaker {
             self.pcm.clear();
             self.pcm.extend((0..wanted).map(|_| sound(self.output.next())));
             if let Some(told) = self.told.as_mut() {
-                told.tell(&self.pcm);
+                told.tell(&self.pcm, at.map(|at| at + self.ready.len() as f64 / self.device));
             }
             self.rate.push(&self.pcm, &mut self.ready);
         }
@@ -217,6 +228,7 @@ fn sound(sample: f32) -> f32 {
 /// One channel from one rate to another. It keeps what a buffer leaves over, and the filter's own memory, so where the
 /// device cuts its buffers is not heard. The same rate passes through untouched.
 pub(super) struct Rate {
+    from: f64,
     fft: Option<Fft<f32>>,
     waiting: Vec<f32>,
     block: Vec<f32>,
@@ -230,12 +242,17 @@ impl Rate {
             .transpose()
             .map_err(|_| CANNOT_START)?;
         let block = vec![0.0; fft.as_ref().map_or(0, Resampler::output_frames_max)];
-        Ok(Self { fft, waiting: Vec::with_capacity(2 * FRAME), block })
+        Ok(Self { from: f64::from(from), fft, waiting: Vec::with_capacity(2 * FRAME), block })
     }
 
     /// How many samples come out before the first one that went in.
     pub(super) fn delay(&self) -> usize {
         self.fft.as_ref().map_or(0, Resampler::output_delay)
+    }
+
+    /// How long before the next sample that goes in the next one to come out was heard, less the filter's own delay.
+    fn waits(&self) -> f64 {
+        self.waiting.len() as f64 / self.from
     }
 
     /// The input to give next when `wanted` samples are still missing from the output.
