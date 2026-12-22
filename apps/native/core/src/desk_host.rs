@@ -11,9 +11,10 @@ use crate::desk_snapshot::{
     DeskSnapshot, SealedSnapshot, open_snapshot, seal_snapshot, snapshot_key, snapshot_when,
     snapshot_with,
 };
+use crate::voice_desk::{self, DeskVoice};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MISSION_APPROVAL_CHANNEL: &str = "mission-approval:request";
@@ -236,11 +237,24 @@ struct DeskHostState {
     queues: HashMap<String, Vec<DeskTell>>,
     queue_order: Vec<String>,
     snapshot: Option<DeskSnapshot>,
+    voice_job: Option<BrowserVoiceJob>,
+}
+
+struct BrowserVoiceJob {
+    device: String,
+    cancel: Arc<AtomicBool>,
+    cancel_replies: Vec<String>,
+}
+
+struct VoiceDesk {
+    host: Arc<dyn DeskVoice>,
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 pub struct DeskHost {
     deps: DeskHostDeps,
-    state: Mutex<DeskHostState>,
+    state: Arc<Mutex<DeskHostState>>,
+    voice: Option<VoiceDesk>,
 }
 
 fn error_words(err: &str) -> String {
@@ -256,21 +270,45 @@ impl DeskHost {
     pub fn new(deps: DeskHostDeps) -> Self {
         Self {
             deps,
-            state: Mutex::new(DeskHostState {
+            state: Arc::new(Mutex::new(DeskHostState {
                 active: None,
                 queues: HashMap::new(),
                 queue_order: Vec::new(),
                 snapshot: None,
-            }),
+                voice_job: None,
+            })),
+            voice: None,
         }
     }
 
-    fn queue(&self, device: &str, item: DeskTell) {
-        let mut st = self.state.lock().unwrap();
+    /// The owner supplies its on-computer voice service and a wake callback.
+    /// Flush queued replies from that owner’s poll, not the transcription worker.
+    pub fn with_voice(
+        self,
+        host: Arc<crate::voice_host::VoiceHost>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        self.with_voice_port(host, wake)
+    }
+
+    fn with_voice_port(
+        mut self,
+        host: Arc<dyn DeskVoice>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        self.voice = Some(VoiceDesk { host, wake });
+        self
+    }
+
+    fn enqueue(st: &mut DeskHostState, device: &str, item: DeskTell) {
         if !st.queues.contains_key(device) {
             st.queue_order.push(device.to_owned());
         }
         st.queues.entry(device.to_owned()).or_default().push(item);
+    }
+
+    fn queue(&self, device: &str, item: DeskTell) {
+        Self::enqueue(&mut self.state.lock().unwrap(), device, item);
     }
 
     fn answer(&self, device: &str, id: &str, value: &DeskValue) {
@@ -297,6 +335,11 @@ impl DeskHost {
     fn set_active(&self, next: Option<String>) {
         {
             let mut st = self.state.lock().unwrap();
+            if let Some(job) = &st.voice_job
+                && next.as_deref() != Some(job.device.as_str())
+            {
+                job.cancel.store(true, Ordering::Release);
+            }
             st.active = next.clone();
         }
         if let Some(cb) = &self.deps.changed {
@@ -351,6 +394,15 @@ impl DeskHost {
     }
 
     fn handle_call(&self, device: &str, id: &str, channel: &str, args_raw: &str) {
+        let voice_wire_limit = if channel == voice_desk::TRANSCRIBE {
+            voice_desk::MAX_WIRE_ARGS
+        } else {
+            128
+        };
+        if voice_desk::handles(channel) && args_raw.len() > voice_wire_limit {
+            self.refuse(device, id, "That call could not be read.", false);
+            return;
+        }
         let parsed: Value = match serde_json::from_str(args_raw) {
             Ok(v) => v,
             Err(_) => {
@@ -376,16 +428,12 @@ impl DeskHost {
             );
             return;
         }
+        let voice = self.voice.as_ref().filter(|_| voice_desk::handles(channel));
         let handler = self.deps.handlers.lock().unwrap().get(channel).cloned();
-        let Some(handler) = handler else {
-            self.refuse(
-                device,
-                id,
-                "Locust on your computer does not know that call.",
-                false,
-            );
+        if voice.is_none() && handler.is_none() {
+            self.refuse(device, id, "Locust on your computer does not know that call.", false);
             return;
-        };
+        }
         let Some(win) = (self.deps.window)() else {
             self.refuse(
                 device,
@@ -410,6 +458,11 @@ impl DeskHost {
             process_id: win.web_contents.process_id,
         };
         let decoded_args: Vec<DeskValue> = arr.iter().cloned().map(decode_value).collect();
+        if let Some(voice) = voice {
+            self.handle_voice(voice, device, id, channel, win, decoded_args);
+            return;
+        }
+        let Some(handler) = handler else { return };
         match handler(&event, &decoded_args) {
             Ok(val) => {
                 if access == DeskAccess::Read {
@@ -425,6 +478,141 @@ impl DeskHost {
                 self.answer(device, id, &val);
             }
             Err(err) => self.refuse(device, id, &error_words(&err), false),
+        }
+    }
+
+    fn handle_voice(
+        &self,
+        voice: &VoiceDesk,
+        device: &str,
+        id: &str,
+        channel: &str,
+        window: DeskWindow,
+        args: Vec<DeskValue>,
+    ) {
+        use voice_desk::{CANCEL, READY, SETTINGS, TRANSCRIBE, public_settings, transcription_result};
+        match channel {
+            // These are live conditions, not authority to record while the
+            // computer is offline. Do not cache key presence or consent here.
+            SETTINGS if !args.is_empty() => {
+                self.refuse(device, id, "That call could not be read.", false);
+            }
+            SETTINGS => match voice.host.settings() {
+                Ok(settings) => self.answer(device, id, &public_settings(settings)),
+                Err(why) => self.refuse(device, id, &error_words(&why), false),
+            },
+            READY => self.answer(device, id, &voice_desk::ready(voice.host.as_ref(), &args)),
+            CANCEL => {
+                let mut st = self.state.lock().unwrap();
+                let active_here = st.active.as_deref() == Some(device);
+                if let Some(job) = &mut st.voice_job
+                    && active_here && job.device == device
+                {
+                    // This latch is shared with the exact recording, even if
+                    // its worker has not reached the computer's voice host.
+                    job.cancel.store(true, Ordering::Release);
+                    // Same as Electron: reply after the outstanding job drains.
+                    if job.cancel_replies.len() < 16 {
+                        job.cancel_replies.push(id.into());
+                        return;
+                    }
+                    drop(st);
+                    self.refuse(device, id, "Voice typing is already stopping.", false);
+                    return;
+                }
+                drop(st);
+                self.answer(device, id, &DeskValue::Undefined);
+            }
+            TRANSCRIBE => {
+                let (wav, mode) = match voice_desk::capture(args) {
+                    Ok(capture) => capture,
+                    Err(answer) => { self.answer(device, id, &answer); return; }
+                };
+                let cancel = Arc::new(AtomicBool::new(false));
+                {
+                    let mut st = self.state.lock().unwrap();
+                    if st.active.as_deref() != Some(device) {
+                        drop(st);
+                        self.refuse(device, id, "Locust is open somewhere else now. Open it here again to do that.", true);
+                        return;
+                    }
+                    if st.voice_job.is_some() {
+                        drop(st);
+                        self.answer(device, id, &transcription_result(Err(
+                            "Voice typing is already working. Your message is unchanged.".into()
+                        )));
+                        return;
+                    }
+                    st.voice_job = Some(BrowserVoiceJob { device: device.into(), cancel: cancel.clone(), cancel_replies: Vec::new() });
+                }
+                let state = self.state.clone();
+                let host = voice.host.clone();
+                let wake = voice.wake.clone();
+                let current_window = self.deps.window.clone();
+                let owner = device.to_owned();
+                let answer_id = id.to_owned();
+                let worker_cancel = cancel.clone();
+                let spawned = std::thread::Builder::new().name("locust-desk-voice".into()).spawn(move || {
+                    // Recheck the originating window before forwarding the recording.
+                    if current_window().as_ref() != Some(&window) {
+                        worker_cancel.store(true, Ordering::Release);
+                    }
+                    let result = if worker_cancel.load(Ordering::Acquire) {
+                        Err(voice_desk::CANCELLED.into())
+                    } else {
+                        // A panicking injected port cannot strand the single work slot.
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            host.transcribe(&wav, mode, worker_cancel.clone())
+                        })).unwrap_or_else(|_| Err(
+                            "Voice typing could not finish. Your message is unchanged.".into()
+                        ))
+                    };
+                    let window_still_here = current_window().as_ref() == Some(&window);
+                    let mut st = state.lock().unwrap();
+                    if st.voice_job.as_ref().is_some_and(|job| Arc::ptr_eq(&job.cancel, &worker_cancel)) {
+                        let job = st.voice_job.take().expect("matched job");
+                        if st.active.as_deref() == Some(owner.as_str()) {
+                            let answer = if window_still_here && !worker_cancel.load(Ordering::Acquire) {
+                                transcription_result(result)
+                            } else {
+                                transcription_result(Err(voice_desk::CANCELLED.into()))
+                            };
+                            Self::enqueue(&mut st, &owner, DeskTell::ResOk {
+                                id: answer_id,
+                                value: desk_encode(&answer),
+                            });
+                            for id in job.cancel_replies {
+                                Self::enqueue(&mut st, &owner, DeskTell::ResOk {
+                                    id,
+                                    value: desk_encode(&DeskValue::Undefined),
+                                });
+                            }
+                        }
+                    }
+                    drop(st);
+                    wake();
+                });
+                if spawned.is_err() {
+                    let job = self.state.lock().unwrap().voice_job.take();
+                    if let Some(job) = job {
+                        for id in job.cancel_replies {
+                            self.answer(device, &id, &DeskValue::Undefined);
+                        }
+                    }
+                    self.answer(device, id, &transcription_result(Err(
+                        "Voice typing could not start here. Your message is unchanged.".into()
+                    )));
+                }
+            }
+            _ => unreachable!("filtered voice channel"),
+        }
+    }
+
+    /// Only local setup can emit progress; the existing Desk allowlist and
+    /// active-device gate decide where it goes (shared/desk-calls.ts:354–358).
+    pub fn voice_progress(&self, percent: u8) {
+        if self.voice.is_some() && percent <= 100 {
+            self.mirror(voice_desk::PROGRESS, &[DeskValue::Json(json!(percent))]);
         }
     }
 
@@ -517,11 +705,28 @@ impl DeskHost {
     pub fn forget(&self, device: &str) {
         {
             let mut st = self.state.lock().unwrap();
+            // Revoke voice before clearing any queued words, under one lock.
+            if let Some(job) = &st.voice_job
+                && job.device == device
+            {
+                job.cancel.store(true, Ordering::Release);
+            }
             st.queues.remove(device);
             st.queue_order.retain(|d| d != device);
         }
         if self.active().as_deref() == Some(device) {
             self.take_back();
+        }
+    }
+}
+
+impl Drop for DeskHost {
+    fn drop(&mut self) {
+        if self.voice.is_some() {
+            let mut st = self.state.lock().unwrap();
+            if let Some(job) = st.voice_job.take() {
+                job.cancel.store(true, Ordering::Release);
+            }
         }
     }
 }
@@ -582,3 +787,7 @@ impl crate::phone_anywhere::DeskCallbacks for DeskHost {
         self.flush();
     }
 }
+
+#[cfg(test)]
+#[path = "desk_voice_tests.rs"]
+mod voice_tests;
