@@ -2,6 +2,7 @@
 //! one ask, two or three models side by side; the person keeps one.
 
 use crate::store::Store;
+use crate::groups::utf16_prefix;
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -155,7 +156,7 @@ impl CompareRoute {
         let account = obj
             .get("account")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && s.len() <= 80)
+            .filter(|s| !s.is_empty() && units(s) <= 80)
             .map(str::to_owned);
         let effort = text_field(obj.get("effort"), 40);
         let label = text_field(obj.get("label"), 120);
@@ -386,7 +387,7 @@ impl Compare {
             let brought = k.get("brought").and_then(Value::as_array).map(|arr| {
                 arr.iter()
                     .filter_map(Value::as_str)
-                    .filter(|s| !s.is_empty() && s.len() <= 500)
+                    .filter(|s| !s.is_empty() && units(s) <= 500)
                     .take(MAX_BROUGHT)
                     .map(str::to_owned)
                     .collect()
@@ -455,9 +456,14 @@ impl Compare {
     }
 }
 
+/// A length as Electron measures it (a JavaScript string's length): UTF-16 units, not bytes.
+fn units(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
 fn text_field(val: Option<&Value>, max: usize) -> Option<String> {
     val.and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= max)
+        .filter(|s| !s.is_empty() && units(s) <= max)
         .map(str::to_owned)
 }
 
@@ -468,7 +474,7 @@ fn string_list(val: Option<&Value>, max_item_len: usize, max_items: usize) -> Ve
     let mut items: Vec<String> = arr
         .iter()
         .filter_map(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= max_item_len)
+        .filter(|s| !s.is_empty() && units(s) <= max_item_len)
         .map(str::to_owned)
         .collect();
     if items.len() > max_items {
@@ -927,7 +933,7 @@ impl CompareStore {
         if let Some(msg) = compare_skill_refusal(&input.routes) {
             return Err(msg);
         }
-        if prompt.is_empty() || prompt.len() > MAX_PROMPT {
+        if prompt.is_empty() || units(&prompt) > MAX_PROMPT {
             return Err("There is nothing to compare.".into());
         }
         if !(MIN_COMPARE_SLOTS..=MAX_COMPARE_SLOTS).contains(&input.routes.len()) {
@@ -948,10 +954,10 @@ impl CompareStore {
                 if !(route.mode.as_deref() == Some("auto") && input.changes) {
                     route.mode = None;
                 }
-                route.label = route.label.map(|l| l.chars().take(120).collect());
+                route.label = route.label.map(|l| utf16_prefix(&l, 120));
                 route.why = route.why.and_then(|w| {
                     let t = w.trim();
-                    (!t.is_empty()).then(|| t.chars().take(400).collect())
+                    (!t.is_empty()).then(|| utf16_prefix(t, 400))
                 });
                 CompareSlot {
                     slot: COMPARE_SLOTS[i],
@@ -1030,7 +1036,7 @@ impl CompareStore {
                 .iter_mut()
                 .find(|s| s.slot == slot)
                 .ok_or_else(|| "That comparison has no such column.".to_string())?;
-            col.refused = Some(why.chars().take(1_000).collect());
+            col.refused = Some(utf16_prefix(why, 1_000));
             Ok(c)
         })
     }
@@ -1077,7 +1083,7 @@ impl CompareStore {
                 .find(|letter| !c.slots.iter().any(|col| col.slot == *letter))
                 .ok_or_else(|| format!("A comparison is at most {MAX_COMPARE_SLOTS} models."))?;
             route.mode = None;
-            route.label = route.label.map(|l| l.chars().take(120).collect());
+            route.label = route.label.map(|l| utf16_prefix(&l, 120));
             c.slots.push(CompareSlot {
                 slot,
                 route,
@@ -1104,7 +1110,7 @@ impl CompareStore {
                 model: r.model,
                 account: r.account,
                 effort: r.effort,
-                label: r.label.map(|l| l.chars().take(120).collect()),
+                label: r.label.map(|l| utf16_prefix(&l, 120)),
                 mode: None,
                 instructions: None,
                 why: None,
@@ -1137,7 +1143,7 @@ impl CompareStore {
             let criteria = criteria
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(MAX_JUDGE_CRITERIA).collect());
+                .map(|s| utf16_prefix(s, MAX_JUDGE_CRITERIA));
             c.judge = Some(CompareJudge {
                 route: clean_route(route),
                 mission_ids,
@@ -1801,6 +1807,10 @@ pub fn compare_route_name(route: &CompareRoute) -> String {
 #[cfg(test)]
 #[path = "compare_remembered_tests.rs"]
 mod compare_remembered_tests;
+
+#[cfg(test)]
+#[path = "compare_text_length_tests.rs"]
+mod compare_text_length_tests;
 
 #[cfg(test)]
 #[path = "compare_route_label_tests.rs"]
