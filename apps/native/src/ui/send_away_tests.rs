@@ -978,12 +978,15 @@ struct Turns {
     stops: std::sync::Mutex<Vec<String>>,
     /// What the first Stop is refused with. A later one is taken.
     refuses: std::sync::Mutex<Option<&'static str>>,
+    held_stop: std::sync::Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 impl locust_core::engine_api::EngineApi for Turns {
     fn send(&self, _: native::Send, _: native::Origin) -> Result<Started, String> { unreachable!() }
     fn stop(&self, id: &str) -> Result<String, String> {
         self.stops.lock().unwrap().push(id.to_owned());
+        let held = self.held_stop.lock().unwrap().take();
+        if let Some(held) = held { held.recv_timeout(Duration::from_secs(30)).unwrap(); }
         self.refuses.lock().unwrap().take().map_or_else(|| Ok("Stop requested".into()), |why| Err(why.into()))
     }
     fn owns(&self, id: &str) -> bool { self.running.lock().unwrap().iter().any(|turn| turn == id) }
@@ -1005,6 +1008,7 @@ impl Turns {
             running: std::sync::Mutex::new(running.map(String::from).into()),
             stops: Default::default(),
             refuses: std::sync::Mutex::new(refuses),
+            held_stop: Default::default(),
         });
         locust_core::engine_api::install(turns.clone()).unwrap();
         turns
@@ -1584,4 +1588,74 @@ fn job189_detached_start_has_a_real_row_before_the_recent_read() {
 fn is_on_screen_after_receipt(rt: &Runtime<State>, words: &str) {
     assert!(pages::is(&rt.state, pages::Page::Conversation));
     assert_eq!(rt.state.send_origin.as_ref().map(|origin| origin.words.as_str()), Some(words));
+}
+
+// Electron App.tsx:6335–6341,6112–6127: Stop belongs to the exact starting
+// run. Native can still name its first start when the reply was lost.
+fn stop_without_a_start_reply(detached: bool) {
+    let StoppedStart { starts, turns, _hook, _folder } = stop_pressed_on_the_second_start(None);
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    const MARK: &str = "window_fixture_stopped_send";
+    rt.update(|s, _| s.window_send_id = Some(MARK.into()));
+    if detached { press(&mut rt, "sidebar-home-button"); }
+    answer(&mut rt, &second, &landed, Err(LOST.into()));
+    assert!(turns.stops().is_empty(), "no named turn yet");
+    rt.update(|s, _| {
+        s.ledger_summaries.insert("first-start".into(), ledger::Summary {
+            mission_id: "first-start".into(), window_send_id: Some("different-window".into()),
+            running: true, ..Default::default()
+        });
+        send_away::poll(s);
+        assert!(s.away_stops.is_empty(), "no Stop for another send");
+        s.ledger_summaries.insert("second-start".into(), ledger::Summary {
+            mission_id: "second-start".into(), window_send_id: Some(MARK.into()),
+            running: true, ..Default::default()
+        });
+        send_away::poll(s);
+    });
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(), ["second-start"], "the exact recorded admission receives one Stop");
+    let _ = first.send(Err(REFUSAL.into()));
+}
+
+#[test]
+fn a_stop_survives_the_loss_of_its_on_screen_start_reply() {
+    if ran_in_its_own_process("a_stop_survives_the_loss_of_its_on_screen_start_reply") { return; }
+    stop_without_a_start_reply(false);
+}
+
+#[test]
+fn a_stop_survives_the_loss_of_its_detached_start_reply() {
+    if ran_in_its_own_process("a_stop_survives_the_loss_of_its_detached_start_reply") { return; }
+    stop_without_a_start_reply(true);
+}
+
+// Electron App.tsx:6344–6361: the IPC request and cancelling phase are
+// associated with the run ID. Another conversation's Stop is independent.
+#[test]
+fn two_conversations_can_stop_while_the_first_reply_is_held() {
+    if ran_in_its_own_process("two_conversations_can_stop_while_the_first_reply_is_held") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = starting_on_this_engine(None);
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    answer(&mut rt, &second, &landed, Err(REFUSAL.into()));
+    answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
+    let (release, held) = mpsc::channel();
+    *turns.held_stop.lock().unwrap() = Some(held);
+    let _first = recorded(&rt, "first-start", None);
+    let _second = recorded(&rt, "second-start", None);
+    open(&mut rt, "first-start");
+    read_until(&mut rt, "the first run", |s| shows_running(s, "first-start"));
+    press(&mut rt, "send");
+    read_until(&mut rt, "the first Stop request", |_| turns.stops() == ["first-start"]);
+    open(&mut rt, "second-start");
+    read_until(&mut rt, "the second run", |s| shows_running(s, "second-start"));
+    assert_eq!(stop_offered(&rt), Some(true), "the first Stop must not disable the second");
+    press(&mut rt, "send");
+    read_until(&mut rt, "the second Stop request", |_| turns.stops() == ["first-start", "second-start"]);
+    release.send(()).unwrap();
+    settle_stops(&mut rt);
+    open(&mut rt, "first-start");
+    read_until(&mut rt, "the first run still winding down", |s| shows_running(s, "first-start"));
+    assert_eq!(stop_offered(&rt), Some(false), "the first Stop remains acknowledged");
+    assert_eq!(turns.stops(), ["first-start", "second-start"]);
 }

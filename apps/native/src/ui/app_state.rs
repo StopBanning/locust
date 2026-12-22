@@ -697,6 +697,7 @@ pub(super) struct State {
     pub(super) peer_thread_open: HashMap<String, bool>,
     /// A Stop pressed while the run was still starting, remembered against its key until the start names it.
     pub(super) stop_when_named: Option<String>,
+    pub(super) unconfirmed_stops: std::collections::HashSet<String>,
     pub(super) elsewhere_cover: crate::elsewhere_cover::ElsewhereCover,
     /// The sidebar list narrowed to one teammate's conversations, from that face's card (Sidebar.tsx `faceFilter`).
     pub(super) sidebar_face_filter: Option<String>,
@@ -1056,6 +1057,7 @@ impl Default for State {
             peer_thread_open: HashMap::new(),
             scout: crate::scout_cards::Panel::default(),
             stop_when_named: None,
+            unconfirmed_stops: Default::default(),
             elsewhere_cover: crate::elsewhere_cover::ElsewhereCover::default(),
             sidebar_face_filter: None,
             background_runs: crate::background_runs::Panel::default(),

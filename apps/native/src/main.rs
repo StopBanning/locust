@@ -1871,7 +1871,7 @@ fn stop(s: &mut State) {
         return;
     }
     send_away::stop_pressed_again(s);
-    s.stopping_turn = send_away::turn_to_stop(s);
+    s.stopping_turn = send_away::turn_to_stop(s).or_else(|| native_stop_key(s)).or_else(|| s.own_turn.as_ref().map(|o| o.conversation.clone()));
     // A stop seen in this window: its receipt says "You stopped this run".
     s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
     if let Some(key) = native_stop_key(s) {
@@ -2063,6 +2063,7 @@ fn detach(s: &mut State) {
     s.exchange_stopping = false;
     s.find_show_earlier = false;
     s.find_pieces.clear();
+    send_away::park_stop(s);
     let awaiting_host = send_away::detach(s);
     if !awaiting_host { s.sending.cancel(); }
     s.window_send_id = None;
@@ -3292,7 +3293,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if !send_covered && let Some(result) = s.sending.take() {
         changed = true;
         let origin = s.send_origin.take();
-        s.window_send_id = None;
+        let window_send_id = s.window_send_id.take();
         // Drop a landed send result if its flight tag no longer matches the active conversation.
         let matches_active = s
             .flight
@@ -3417,7 +3418,9 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     thread_view::forget_run_folders();
                     if let Some(origin) = &origin { send_away::queue_refused(s, origin); }
                     s.scout.in_flight_comment_card = None;
+                    let stop_pressed = s.stop_when_named.take().is_some();
                     if origin.is_some() && send_away::unconfirmed(&error) {
+                        send_away::remember_unconfirmed_stop(s, window_send_id, stop_pressed);
                         if let Some(row) = s.queue_in_flight.take() {
                             let originals = std::mem::take(&mut s.queue_originals);
                             composer_wiring::keep_unacknowledged(s, row, originals);

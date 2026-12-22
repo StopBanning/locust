@@ -326,6 +326,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 queue_refused(s, &send.origin);
                 let key = &send.origin.draft_key;
                 if unconfirmed {
+                    remember_unconfirmed_stop(s, send.window_send_id.take(), send.stop_when_named.take().is_some());
                     refresh_recent(s);
                     s.send_refusals.insert(key.clone(), unconfirmed_note(&error));
                 } else if !held && !send.from_card {
@@ -339,7 +340,36 @@ pub(super) fn poll(s: &mut State) -> bool {
     });
     changed |= before != old.len();
     s.detached_sends = old;
+    changed |= reconcile_unconfirmed_stops(s);
     changed |= poll_stops(s);
+    changed
+}
+
+/// App.tsx:6335–6341 and 6112–6127: the intent is held until that exact
+/// start can be named. Native can recover a lost first-start reply using the
+/// same locally generated mark it uses to coalesce the provisional sidebar row.
+pub(super) fn remember_unconfirmed_stop(s: &mut State, mark: Option<String>, pressed: bool) {
+    if pressed && let Some(mark) = mark {
+        s.unconfirmed_stops.insert(mark);
+    }
+}
+
+fn reconcile_unconfirmed_stops(s: &mut State) -> bool {
+    if s.unconfirmed_stops.is_empty() || s.engine != Some(Kind::Native) { return false; }
+    let mut matched = Vec::new();
+    for mark in &s.unconfirmed_stops {
+        let mut runs = s.ledger_summaries.values().filter(|run| run.window_send_id.as_ref() == Some(mark));
+        if let Some(run) = runs.next() && runs.next().is_none() && !run.mission_id.is_empty() {
+            matched.push((mark.clone(), run.mission_id.clone(), run.running));
+        }
+    }
+    let changed = !matched.is_empty();
+    for (mark, mission, running) in matched {
+        s.unconfirmed_stops.remove(&mark);
+        if running {
+            stop_away(s, &Started { conversation_id: mission, turn: None, mode: String::new() });
+        }
+    }
     changed
 }
 
@@ -350,12 +380,13 @@ pub(super) struct AwayStop {
     /// The turn's own id, not its conversation's: a reply has the conversation's other turns before it.
     turn: String,
     answer: Latest<Result<String, String>>,
+    on_screen_answer: Latest<(String, Result<String, String>)>,
     /// Why it could not be stopped.
     failed: Option<String>,
 }
 
 impl AwayStop {
-    pub(super) fn unanswered(&self) -> bool { self.answer.is_pending() }
+    pub(super) fn unanswered(&self) -> bool { self.answer.is_pending() || self.on_screen_answer.is_pending() }
 }
 
 /// The turn a start made. A host that does not say names only the conversation, which is its first turn.
@@ -387,7 +418,32 @@ fn stop_away(s: &mut State, started: &Started) {
     let asked = if native { turn.clone() } else { started.conversation_id.clone() };
     let answer = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
     answer.request(asked, move |id| stop_press_ui::stop_by_id(native, &id));
-    s.away_stops.push(AwayStop { turn, answer, failed: None });
+    s.away_stops.push(AwayStop { turn, answer, on_screen_answer: Latest::default(), failed: None });
+}
+
+/// Electron App.tsx:6344–6361 owns cancellation by run, not by the pane that
+/// happened to be showing when Stop was pressed. Keep the worker across a
+/// conversation switch and leave a fresh slot for the next conversation.
+pub(super) fn park_stop(s: &mut State) {
+    let Some(turn) = s.stopping_turn.take() else { return };
+    let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
+    let mut on_screen_answer = std::mem::replace(&mut s.stopping, fresh);
+    let acknowledged = s.stop_acknowledged.as_deref().is_some_and(|id| {
+        if s.engine == Some(Kind::Native) { id == turn }
+        else { s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.as_deref()) == Some(id) }
+    });
+    let mut failed = None;
+    if !on_screen_answer.is_pending() {
+        match on_screen_answer.take() {
+            Some((_, Err(why))) if why == stop_press_ui::ALREADY_ENDED => return,
+            Some((_, Err(why))) => failed = Some(why),
+            None if !acknowledged => return,
+            _ => {}
+        }
+    }
+    if acknowledged { s.stop_acknowledged = None; }
+    s.away_stops.retain(|stop| stop.turn != turn);
+    s.away_stops.push(AwayStop { turn, answer: Latest::default(), on_screen_answer, failed });
 }
 
 /// Reads the answers, and lets go of a turn that is over. Nothing is said here: what is on screen may be another
@@ -396,7 +452,7 @@ fn poll_stops(s: &mut State) -> bool {
     let mut changed = false;
     let pane = s.ledger.as_ref();
     s.away_stops.retain_mut(|stop| {
-        match stop.answer.take() {
+        match stop.answer.take().or_else(|| stop.on_screen_answer.take().map(|(_, result)| result)) {
             // App.tsx:6148: a run that ended by itself first gets no words.
             Some(Err(why)) if why == stop_press_ui::ALREADY_ENDED => {
                 changed = true;
@@ -459,7 +515,7 @@ pub(super) fn stop_failed(s: &mut State, asked: &str, why: String) {
     if why == stop_press_ui::ALREADY_ENDED { return; }
     if let Some(turn) = turn {
         s.away_stops.retain(|stop| stop.turn != turn);
-        s.away_stops.push(AwayStop { turn, answer: Latest::default(), failed: Some(why) });
+        s.away_stops.push(AwayStop { turn, answer: Latest::default(), on_screen_answer: Latest::default(), failed: Some(why) });
         return;
     }
     // With no record there is no turn to keep it with, and no read to write over it either.
