@@ -772,7 +772,10 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
             }
             Ok(RoomActionOutcome::Posted { outcome, snapshot }) => {
                 apply_snapshot(s, snapshot);
-                s.rooms.draft.replace_text("");
+                // Only the words that were sent leave the box: anything typed while the post went out is the person's.
+                if s.rooms.draft.text == outcome.post.text {
+                    s.rooms.draft.replace_text("");
+                }
                 s.rooms.ask_to.clear();
                 s.rooms.at_dismissed = None;
                 s.rooms.error = None;
@@ -3610,3 +3613,7 @@ mod room_starting_exchange_tests;
 #[cfg(test)]
 #[path = "room_relayed_transcript_tests.rs"]
 mod room_relayed_transcript_tests;
+
+#[cfg(test)]
+#[path = "room_composer_tests.rs"]
+mod room_composer_tests;

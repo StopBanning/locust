@@ -1,0 +1,51 @@
+//! The room's composer, over a real store (Electron RoomScreen.tsx).
+use super::*;
+use locust_core::store::Store;
+use rune::{Env, Runtime};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+
+fn room_window(store: Store, room_id: &str) -> Runtime<State> {
+    let mut s = State::default();
+    s.data = Some(store);
+    crate::pages::show(&mut s, crate::pages::Page::Rooms);
+    s.rooms.active = RoomView::Room(room_id.into());
+    Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1100.0, 820.0), Env::new(true, 1.0))
+}
+
+fn wait(done: &Receiver<()>) {
+    done.recv_timeout(Duration::from_secs(8)).expect("the room job answered");
+}
+
+/// Words typed while a post is still going out are kept: Electron empties the box when the post is sent, so
+/// whatever the person writes next is theirs (RoomScreen.tsx:564). The box used to be emptied when the post's
+/// answer came back, taking those words with it.
+#[test]
+fn words_typed_while_a_post_goes_out_are_kept() {
+    let (_temp, store) = crate::org::tests::temp_store();
+    let room = room_store::create(&store, "The Library", &["tm_gone".into()]).unwrap();
+    let mut rt = room_window(store.clone(), &room.room_id);
+    let (send, done) = channel();
+    rt.update(|s, _| {
+        s.rooms.action_job.set_waker(Arc::new(move || {
+            let _ = send.send(());
+        }));
+        s.rooms.draft.replace_text("First thought.");
+        submit_post(s);
+    });
+    wait(&done);
+    rt.update(|s, _| s.rooms.draft.replace_text("Second thought."));
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+    });
+    assert_eq!(room_store::get(&store, &room.room_id).unwrap().unwrap().posts[0].text, "First thought.");
+    assert_eq!(rt.state.rooms.draft.text, "Second thought.");
+
+    // Nothing typed meanwhile: the sent words leave the box.
+    rt.update(|s, _| submit_post(s));
+    wait(&done);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+    });
+    assert_eq!(rt.state.rooms.draft.text, "");
+}
