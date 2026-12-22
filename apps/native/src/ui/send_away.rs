@@ -426,7 +426,7 @@ fn stop_away(s: &mut State, started: &Started) {
 pub(super) fn park_stop(s: &mut State) {
     let Some(turn) = s.stopping_turn.take() else { return };
     let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
-    let mut on_screen_answer = std::mem::replace(&mut s.stopping, fresh);
+    let on_screen_answer = std::mem::replace(&mut s.stopping, fresh);
     let acknowledged = s.stop_acknowledged.as_deref().is_some_and(|id| {
         if s.engine == Some(Kind::Native) { id == turn }
         else { s.ledger.as_ref().and_then(|p| p.conversation.conversation_id.as_deref()) == Some(id) }
