@@ -686,6 +686,13 @@ pub fn recorded_of(file: &Path, mission_id: &str) -> Option<(String, String)> {
     Some((task.task_id.clone(), task.codespace.clone()))
 }
 
+pub(crate) fn recorded_state(file: &Path, mission_id: &str) -> Option<CloudTurnState> {
+    let stored = read_store_at(file);
+    let turn = stored.turns.get(mission_id)?;
+    stored.tasks.get(&turn.task_id)?;
+    Some(turn.state)
+}
+
 /// Read only the last known statuses. The Settings projection never probes a provider
 /// or wakes a computer merely to display a previously recorded sign-in.
 pub fn recorded_agent_states(file: &Path, name: &str) -> BTreeMap<String, CloudAgentState> {

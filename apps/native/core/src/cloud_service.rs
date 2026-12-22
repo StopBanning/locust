@@ -41,6 +41,12 @@ use std::sync::{
 pub const OFF_REASON: &str = "Cloud computers are not on in this version of Locust.";
 const CLOSED: &str = "Locust is closing. That cloud request was not started.";
 const CONSENT: &str = "Confirm Set up before Locust starts a cloud computer that may cost money.";
+const COPY_BUSY: &str =
+    "This cloud copy is busy with another request. Wait for it to finish, then try again.";
+const COMPUTER_BUSY: &str =
+    "Another operation is using this cloud computer. Stop the sign-in or wait, then try again.";
+const NOT_WAITING: &str = "That change is not waiting on your cloud computer any more.";
+const INTERACTIVE_WAIT: Duration = Duration::from_secs(5);
 const MISSING_GH: &str =
     "GitHub CLI (gh) is not installed. Install it before using a cloud computer.";
 
@@ -249,7 +255,30 @@ struct Scoped<'a> {
 }
 
 impl Scopes {
+    fn try_hold(&self, key: Scope, cancelled: &dyn Fn() -> bool) -> Result<Option<Scoped<'_>>, CloudComputerError> {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        if cancelled() {
+            return Err(other(CLOSED));
+        }
+        Ok(held.insert(key.clone()).then(|| Scoped { owner: self, key }))
+    }
+
     fn hold(&self, key: Scope, cancelled: &dyn Fn() -> bool) -> Result<Scoped<'_>, CloudComputerError> {
+        self.hold_until(key, cancelled, None)
+    }
+
+    /// Give already-running work a chance to finish, but never make a click
+    /// wait for an entire OAuth attempt or a paid provisioning request.
+    fn hold_interactive(
+        &self, key: Scope, cancelled: &dyn Fn() -> bool, busy: &'static str,
+    ) -> Result<Scoped<'_>, CloudComputerError> {
+        self.hold_until(key, cancelled, Some((std::time::Instant::now() + INTERACTIVE_WAIT, busy)))
+    }
+
+    fn hold_until(
+        &self, key: Scope, cancelled: &dyn Fn() -> bool,
+        deadline: Option<(std::time::Instant, &'static str)>,
+    ) -> Result<Scoped<'_>, CloudComputerError> {
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if cancelled() {
@@ -257,6 +286,11 @@ impl Scopes {
             }
             if held.insert(key.clone()) {
                 return Ok(Scoped { owner: self, key });
+            }
+            if let Some((at, busy)) = deadline
+                && std::time::Instant::now() >= at
+            {
+                return Err(other(busy));
             }
             held = self.changed.wait_timeout(held, Duration::from_millis(25))
                 .unwrap_or_else(|e| e.into_inner()).0;
@@ -443,6 +477,22 @@ impl Inner {
         {
             return Ok(Reply::Done);
         }
+        // Electron cloud-turns.ts:507–516 returns no patch without a task
+        // receipt. Inspecting a missing receipt needs neither gh nor migration.
+        if let Request::Patch(id) = &request
+            && crate::cloud_turns::recorded_of(&self.paths.native_turns, id).is_none()
+        {
+            return Ok(Reply::Patch(None));
+        }
+        match &request {
+            Request::Settled(id)
+                if crate::cloud_turns::recorded_state(&self.paths.native_turns, id)
+                    != Some(crate::cloud_turns::CloudTurnState::Working) => return Ok(Reply::Done),
+            Request::Carry { mission_id, files, .. }
+                if !files.iter().any(|file| crate::cloud_turns::carried_path(file))
+                    || crate::cloud_turns::recorded_of(&self.paths.native_turns, mission_id).is_none() => return Ok(Reply::Done),
+            _ => {}
+        }
         let progress =
             |stage| *job.progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(stage);
         // Mission first, then its stable task key: even a request queued
@@ -450,25 +500,74 @@ impl Inner {
         let mission = match &request {
             Request::Prepare(req) => Some(req.mission_id.as_str()),
             Request::Dispatch(input) => Some(input.mission_id.as_str()),
-            Request::Patch(id) | Request::Apply(id) | Request::Discard(id)
+            Request::Apply(id) | Request::Discard(id)
                 | Request::Carry { mission_id: id, .. } | Request::Settled(id)
                 | Request::PullRequest { mission_id: id, .. } => Some(id.as_str()),
             _ => None,
         };
-        let _mission = mission.map(|id| self.scopes.hold(Scope::Mission(id.into()), &cancelled)).transpose()?;
+        // Electron's cloud-turns.ts:518–615 runs these actions directly,
+        // not after a runtime has finished. Native cannot mutate a running
+        // shared copy safely; refuse instead of queuing a stale button press.
+        let busy = match request {
+            Request::Apply(_) | Request::Discard(_) => Some(Reply::TurnAction(CloudTurnAction::Err { message: COPY_BUSY.into() })),
+            Request::PullRequest { .. } => Some(Reply::PullRequest(CloudPullRequestAction::Err { message: COPY_BUSY.into() })),
+            _ => None,
+        };
+        let lease = |key| {
+            if busy.is_some() {
+                self.scopes.try_hold(key, &cancelled)
+            } else if matches!(request, Request::Prepare(_) | Request::Dispatch(_)) {
+                self.scopes.hold_interactive(key, &cancelled, COPY_BUSY).map(Some)
+            } else {
+                self.scopes.hold(key, &cancelled).map(Some)
+            }
+        };
+        let _mission = match mission {
+            Some(id) => match lease(Scope::Mission(id.into()))? {
+                Some(held) => Some(held),
+                None => return Ok(busy.expect("only an interactive mutation refuses a busy scope")),
+            },
+            None => None,
+        };
         let target = match &request {
             Request::Prepare(req) => req.follows.as_deref().or(mission),
             Request::Dispatch(input) => input.follows.as_deref().or(mission),
             _ => mission,
         };
         let existing = target.and_then(|id| crate::cloud_turns::recorded_of(&self.paths.native_turns, id));
-        let _task = existing.as_ref().map(|(task, _)| self.scopes.hold(Scope::Task(task.clone()), &cancelled)).transpose()?;
+        let _task = match &existing {
+            Some((task, _)) => match lease(Scope::Task(task.clone()))? {
+                Some(held) => Some(held),
+                None => return Ok(busy.expect("only an interactive mutation refuses a busy scope")),
+            },
+            None => None,
+        };
+        // Electron allows replacing the sign-in controller (index.ts:6244–6249).
+        // Do not displace a confirmed setup or silently enqueue a second agent.
+        // Identical sign-ins still join at admission; the existing ticket can Stop.
         let _computer = match &request {
-            Request::SignIn { name, .. } | Request::SignOut { name, .. }
-                | Request::Stop(name) | Request::Remove(name) =>
-                Some(self.scopes.hold(Scope::Computer(name.to_ascii_lowercase()), &cancelled)?),
+            Request::SignIn { name, .. } => {
+                let held = self.scopes.try_hold(Scope::Computer(name.to_ascii_lowercase()), &cancelled)?;
+                Some(held.ok_or_else(|| other(COMPUTER_BUSY))?)
+            }
+            Request::SignOut { name, .. } | Request::Stop(name) | Request::Remove(name) =>
+                Some(self.scopes.hold_interactive(Scope::Computer(name.to_ascii_lowercase()), &cancelled, COMPUTER_BUSY)?),
             _ => None,
         };
+        let state = |id| crate::cloud_turns::recorded_state(&self.paths.native_turns, id);
+        // These refusals and no-ops depend only on the ledger (Electron
+        // cloud-turns.ts:518–615, 452–457), so no transport error masks them.
+        match &request {
+            Request::Apply(id) | Request::Discard(id) if state(id) != Some(crate::cloud_turns::CloudTurnState::There) =>
+                return Ok(Reply::TurnAction(CloudTurnAction::Err { message: NOT_WAITING.into() })),
+            Request::PullRequest { mission_id, .. } if state(mission_id) != Some(crate::cloud_turns::CloudTurnState::There) =>
+                return Ok(Reply::PullRequest(CloudPullRequestAction::Err { message: NOT_WAITING.into() })),
+            Request::Settled(id) if state(id) != Some(crate::cloud_turns::CloudTurnState::Working) =>
+                return Ok(Reply::Done),
+            Request::Carry { mission_id, files, .. } if !files.iter().any(|file| crate::cloud_turns::carried_path(file)) || state(mission_id).is_none() =>
+                return Ok(Reply::Done),
+            _ => {}
+        }
         let git = |req: GitRequest<'_>| self.ports.git(req);
         let turn_git = |args: &[&str], folder: &Path| {
             let args: Vec<_> = args.iter().map(|a| a.to_string()).collect();
@@ -499,7 +598,11 @@ impl Inner {
         let gh_exe = if local {
             PathBuf::new()
         } else {
-            self.ports.gh_path().ok_or_else(|| other(MISSING_GH))?
+            match self.ports.gh_path() {
+                Some(exe) => exe,
+                None if matches!(request, Request::Patch(_)) => return Ok(Reply::Patch(None)),
+                None => return Err(other(MISSING_GH)),
+            }
         };
         let can_purchase = matches!(
             request,
@@ -531,13 +634,16 @@ impl Inner {
         let host = if local {
             CloudComputerHost::new(&gh, &git, [])
         } else {
-            CloudComputerHost::open_receipts(
+            match CloudComputerHost::open_receipts(
                 &gh,
                 &git,
                 &self.paths.receipt_file,
                 &self.paths.electron_turns,
-            )
-            .map_err(other)?
+            ) {
+                Ok(host) => host,
+                Err(_) if matches!(request, Request::Patch(_)) => return Ok(Reply::Patch(None)),
+                Err(message) => return Err(other(message)),
+            }
         };
         let turns = CloudTurns::new(&self.paths.native_turns, &host, &turn_git, &turn_git)
             .with_memory(Arc::clone(&self.memory))
@@ -599,8 +705,8 @@ impl Inner {
                 req,
                 &mut |phase| progress(Progress::Prepare(phase)),
                 |name| {
-                    let guard = self.scopes.hold(Scope::Computer(name.to_ascii_lowercase()), &cancelled)
-                        .map_err(|_| CLOSED.to_owned())?;
+                    let guard = self.scopes.hold_interactive(Scope::Computer(name.to_ascii_lowercase()), &cancelled, COMPUTER_BUSY)
+                        .map_err(|error| match error { CloudComputerError::Other(message) | CloudComputerError::Permission(message) => message })?;
                     host.reload_receipts()?;
                     Ok(guard)
                 },
@@ -674,7 +780,7 @@ impl Inner {
                     },
                     open_sign_in,
                     |name| {
-                        let guard = self.scopes.hold(Scope::Computer(name.to_ascii_lowercase()), &cancelled)?;
+                        let guard = self.scopes.hold_interactive(Scope::Computer(name.to_ascii_lowercase()), &cancelled, COMPUTER_BUSY)?;
                         host.reload_receipts().map_err(other)?;
                         Ok(guard)
                     },
@@ -761,13 +867,13 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
         say: &mut dyn FnMut(CloudStartPhase),
     ) -> CloudPrepared {
         let repo = repository_scope(Path::new(&req.folder), self.git);
-        let repo = repo.map(|key| self.scopes.hold(key, self.cancelled)).transpose();
-        if repo.is_err() || (self.cancelled)() {
-            return CloudPrepared::Err {
-                message: CLOSED.into(),
-                setup: None,
-                sign_in: None,
-            };
+        let _repo = match repo.map(|key| self.scopes.hold(key, self.cancelled)).transpose() {
+            Ok(guard) => guard,
+            Err(CloudComputerError::Other(message) | CloudComputerError::Permission(message)) =>
+                return CloudPrepared::Err { message, setup: None, sign_in: None },
+        };
+        if (self.cancelled)() {
+            return CloudPrepared::Err { message: CLOSED.into(), setup: None, sign_in: None };
         }
         if self.host.reload_receipts().is_err() {
             return CloudPrepared::Err {
@@ -777,8 +883,8 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
             };
         }
         prepare_without_purchase(self.turns, req, say, |name| {
-            let guard = self.scopes.hold(Scope::Computer(name.to_ascii_lowercase()), self.cancelled)
-                .map_err(|_| CLOSED.to_owned())?;
+            let guard = self.scopes.hold_interactive(Scope::Computer(name.to_ascii_lowercase()), self.cancelled, COMPUTER_BUSY)
+                .map_err(|error| match error { CloudComputerError::Other(message) | CloudComputerError::Permission(message) => message })?;
             self.host.reload_receipts()?;
             Ok(guard)
         }, |task| {

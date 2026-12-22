@@ -102,6 +102,8 @@ impl Ports for Fake {
                 } else if script.contains("--numstat") {
                     self.counts.fetch_add(1, Ordering::Relaxed);
                     output("1\t0\thello.txt\n")
+                } else if script.contains("git diff") {
+                    output("diff --git a/hello.txt b/hello.txt\n")
                 } else {
                     panic!("unexpected fake shell step")
                 }
@@ -129,6 +131,7 @@ impl Ports for Fake {
 struct Runtime {
     ended: bool,
     notes: Mutex<Vec<String>>,
+    blocked: Option<(std::sync::mpsc::SyncSender<()>, Mutex<std::sync::mpsc::Receiver<()>>)>,
 }
 
 impl DispatchRuntime for Runtime {
@@ -172,6 +175,10 @@ impl DispatchRuntime for Runtime {
         assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
         assert_eq!(args, ["serve", "--port", "0"]);
         self.notes.lock().unwrap().push("served".into());
+        if let Some((entered, release)) = &self.blocked {
+            entered.send(()).unwrap();
+            release.lock().unwrap().recv_timeout(Duration::from_secs(10)).expect("fixture did not release runtime");
+        }
         self.ended
     }
 }
@@ -446,6 +453,10 @@ fn a_waiting_sign_in_does_not_hold_other_tasks_computers_or_repositories() {
     observed.recv_timeout(Duration::from_secs(5)).expect("sign-in must wait at its injected relay");
     assert!(service.0.as_ref().unwrap().scopes.held.lock().unwrap()
         .contains(&Scope::Computer("owned-space".into())));
+    let other_agent = service.request(Request::SignIn {
+        name: "owned-space".into(), version: Some("2.0.0".into()), agent: CloudAgent::Claude,
+    }).unwrap();
+    assert!(matches!(completed(other_agent), Err(CloudComputerError::Other(words)) if words == COMPUTER_BUSY));
     let other_stop = service.request(Request::Stop("other-space".into())).unwrap();
     let this_stop = service.request(Request::Stop("owned-space".into())).unwrap();
     let settle = service.request(Request::Settled("mission_held".into())).unwrap();
@@ -472,4 +483,94 @@ fn a_waiting_sign_in_does_not_hold_other_tasks_computers_or_repositories() {
     assert!(completed(held).is_err());
     assert!(matches!(completed(this_stop), Ok(Reply::Done)));
     assert_eq!(*ports.stopped.lock().unwrap(), ["other-space", "owned-space"]);
+}
+
+fn while_follow_up_runs(body: impl FnOnce(&CloudService, &Arc<Fake>)) {
+    use std::sync::mpsc::sync_channel;
+    let files = Files::new();
+    files.populate();
+    let ledger = files.paths().native_turns;
+    let mut data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&ledger).unwrap()).unwrap();
+    data["turns"]["mission_prior"]["state"] = json!("there");
+    fs::write(ledger, data.to_string()).unwrap();
+    let (entered, observed) = sync_channel(1);
+    let (resume, release) = sync_channel(1);
+    let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(),
+        CloudServiceHooks {
+            dispatch: Some(Arc::new(Runtime { ended: true, blocked: Some((entered, Mutex::new(release))), ..Default::default() })),
+            ..Default::default()
+        }, ports.clone());
+    let active = service.request(dispatch(&files)).unwrap();
+    observed.recv_timeout(Duration::from_secs(5)).expect("the follow-up never reached the fake runtime");
+    body(&service, &ports);
+    assert!(active.poll().is_none(), "the follow-up is still running");
+    resume.send(()).unwrap();
+    assert!(matches!(completed(active), Ok(Reply::Dispatch(Ok(())))));
+}
+
+fn completed_while_running(ticket: Ticket) -> Result<Reply, CloudComputerError> {
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(answer) = ticket.poll() { return answer; }
+        assert!(Instant::now() < until, "the request silently waited behind the cloud turn");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn patch_reads_both_turns_without_waiting_for_the_running_follow_up() {
+    while_follow_up_runs(|service, _| {
+        for id in ["mission_prior", "mission_follow"] {
+            let ticket = service.request(Request::Patch(id.into())).unwrap();
+            assert!(matches!(completed_while_running(ticket), Ok(Reply::Patch(Some(patch)))
+                if patch == "diff --git a/hello.txt b/hello.txt\n"));
+        }
+    });
+}
+
+#[test]
+fn shared_copy_actions_refuse_promptly_without_contacting_provider_during_follow_up() {
+    while_follow_up_runs(|service, ports| {
+        let before = ports.looks.load(Ordering::Relaxed);
+        for request in [Request::Apply("mission_prior".into()), Request::Discard("mission_prior".into()),
+            Request::PullRequest { mission_id: "mission_prior".into(), message: "publish the change".into() },
+            Request::Apply("mission_follow".into())]
+        {
+            let ticket = service.request(request).unwrap();
+            let reply = completed_while_running(ticket).unwrap();
+            assert!(matches!(reply,
+                Reply::TurnAction(CloudTurnAction::Err { message })
+                | Reply::PullRequest(CloudPullRequestAction::Err { message }) if message == COPY_BUSY));
+        }
+        assert_eq!(ports.looks.load(Ordering::Relaxed), before);
+        assert_eq!(ports.counts.load(Ordering::Relaxed), 0);
+    });
+}
+
+#[test]
+fn missing_or_stale_turn_requests_answer_from_disk_without_a_provider() {
+    let files = Files::new();
+    files.populate();
+    let ports = Arc::new(Fake { available: false, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+    for request in [
+        Request::Settled("mission_prior".into()),
+        Request::Carry { mission_id: "mission_prior".into(), folder: files.root.clone(), files: vec!["secret.txt".into()] },
+        Request::Carry { mission_id: "mission_unknown".into(), folder: files.root.clone(), files: vec![".locust/attachments/note.txt".into()] },
+    ] {
+        assert!(matches!(completed(service.request(request).unwrap()), Ok(Reply::Done)));
+    }
+    assert!(matches!(completed(service.request(Request::Patch("mission_unknown".into())).unwrap()), Ok(Reply::Patch(None))));
+    assert!(matches!(completed(service.request(Request::Apply("mission_prior".into())).unwrap()),
+        Ok(Reply::TurnAction(CloudTurnAction::Err { message })) if message == NOT_WAITING));
+    assert!(matches!(completed(service.request(Request::Discard("mission_unknown".into())).unwrap()),
+        Ok(Reply::TurnAction(CloudTurnAction::Err { message })) if message == NOT_WAITING));
+    assert!(matches!(completed(service.request(Request::PullRequest {
+        mission_id: "mission_prior".into(), message: "publish".into(),
+    }).unwrap()), Ok(Reply::PullRequest(CloudPullRequestAction::Err { message })) if message == NOT_WAITING));
+    assert_eq!(ports.looks.load(Ordering::Relaxed), 0);
+    assert!(!files.paths().receipt_file.exists());
+    assert!(matches!(completed(service.request(Request::Patch("mission_prior".into())).unwrap()), Ok(Reply::Patch(None))));
+    assert_eq!(ports.looks.load(Ordering::Relaxed), 1);
 }
