@@ -637,6 +637,13 @@ fn owner_processes(test_name: &str, tcp: bool) {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
     let stage = std::env::var(OWNER_STAGE).unwrap_or_default();
+    if stage == "restart" {
+        engine_api::InProcess.chat_startup();
+        let h = host().unwrap();
+        assert!(h.telegram.settings().chat.is_some(), "the next owner reads the same pairing");
+        engine_api::InProcess.chat_shutdown();
+        return;
+    }
     if stage == "engine" {
         let root = PathBuf::from(std::env::var_os(OWNER_ROOT).unwrap());
         let _server = if tcp {
@@ -658,6 +665,12 @@ fn owner_processes(test_name: &str, tcp: bool) {
         } else {
             let server = Server::start(&root.join("native")).expect("engine can listen");
             assert!(server.socket().exists());
+            // Before the first request: the owner starts at engine launch.
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !std::fs::read_to_string(root.join("counts")).unwrap_or_default().lines().any(|line| line == "connect") {
+                assert!(std::time::Instant::now() < deadline, "owner never connected at startup");
+                std::thread::yield_now();
+            }
             println!("OWNER_READY");
             Some(server)
         };
@@ -673,6 +686,7 @@ fn owner_processes(test_name: &str, tcp: bool) {
         assert_eq!(line.trim(), "work");
         owner_work(&h);
         engine_api::InProcess.chat_shutdown();
+        owner_incoming(&h.telegram, "after-close", "/ada late");
         println!("OWNER_DONE");
         std::io::stdout().flush().unwrap();
         return;
@@ -720,7 +734,8 @@ fn owner_processes(test_name: &str, tcp: bool) {
     }
 
     // Seed one fake paired bot without recording transport use; no actual provider or token.
-    let root = std::env::temp_dir().join(format!("ch-{}", std::process::id()));
+    // Keep the real Unix socket below Darwin's 104-byte sun_path limit.
+    let root = PathBuf::from("/tmp").join(format!("ch-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let seed = process_link(&root, false, "telegram");
     let ready = seed.set_token(TokenInput::Single("stand-in-token".into()));
@@ -731,6 +746,16 @@ fn owner_processes(test_name: &str, tcp: bool) {
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture"])
         .env(OWNER_STAGE, "window").env(OWNER_ROOT, &root).output().unwrap();
-    let _ = std::fs::remove_dir_all(root);
     assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+    let restart = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture"])
+        .env(OWNER_STAGE, "restart").env(OWNER_ROOT, &root).output().unwrap();
+    assert!(restart.status.success(), "{}", String::from_utf8_lossy(&restart.stdout));
+    let counts = std::fs::read_to_string(root.join("counts")).unwrap();
+    assert_eq!(counts.lines().filter(|l| matches!(*l, "connect" | "stop")).collect::<Vec<_>>(),
+        ["connect", "stop", "connect", "stop"]);
+    for word in ["start", "card", "reply"] {
+        assert_eq!(counts.lines().filter(|l| *l == word).count(), 1);
+    }
+    let _ = std::fs::remove_dir_all(root);
 }

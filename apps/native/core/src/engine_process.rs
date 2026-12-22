@@ -1384,3 +1384,33 @@ mod kept_tests;
 #[cfg(test)]
 #[path = "auto_compact_engine_tests.rs"]
 mod auto_compact_tests;
+
+#[cfg(test)]
+mod chat_owner_tests {
+    use super::*;
+
+    #[test]
+    fn the_chat_revision_changes_the_existing_read_fingerprint() {
+        let (a, _) = reads_from(&json!({"chat_changes":1}));
+        let (b, _) = reads_from(&json!({"chat_changes":2}));
+        assert_ne!(a.fingerprint, b.fingerprint, "the existing reader wakes on a changed chat even with no run");
+    }
+
+    #[test]
+    fn an_older_engine_refuses_chat_settings_without_a_local_owner() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut socket).read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["op"], "chat-app");
+            writeln!(socket, "{{\"error\":\"The engine does not know the request chat-app.\"}}").unwrap();
+        });
+        let client = Client::chat_loopback(address);
+        assert_eq!(client.chat(crate::chat_apps::ChatAppId::Telegram, crate::chat_host::ChatChange::Read),
+            Err(crate::chat_host::UNSUPPORTED.into()));
+        worker.join().unwrap();
+    }
+}

@@ -134,7 +134,7 @@ pub(super) fn reload(s: &mut State) {
             Err(_) => None,
         };
         if let Some(settings) = answer {
-            if matches!(s.chat_apps.failures.get(&app), Some(&READ_FAILED) | Some(&chat_host::UNSUPPORTED)) {
+            if s.chat_apps.failures.get(&app) == Some(&READ_FAILED) || s.chat_apps.failures.get(&app) == Some(&chat_host::UNSUPPORTED) {
                 s.chat_apps.failures.remove(&app);
             }
             s.chat_apps.set_settings(app, settings);

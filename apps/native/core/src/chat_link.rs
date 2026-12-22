@@ -2082,6 +2082,7 @@ impl ChatLink {
         }
         let bot = {
             let mut s = crate::invariants::lock(&self.state);
+            if s.disposed { return; }
             let Some(bot) = s.saved.as_ref().map(|sv| sv.bot.clone()) else { return };
             let key = format!("{}:{}", incoming.place, incoming.id);
             if s.seen.contains(&key) {
@@ -2357,7 +2358,7 @@ impl ChatLink {
 
     pub fn handle_press(self: &Arc<Self>, press: ChatPress) {
         let _guard = crate::invariants::lock(&self.turn_lock);
-        if !self.paired_from(&press.from, &press.place) {
+        if crate::invariants::lock(&self.state).disposed || !self.paired_from(&press.from, &press.place) {
             (press.answer)(None);
             return;
         }

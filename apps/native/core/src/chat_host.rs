@@ -55,10 +55,10 @@ pub struct ChatHost {
 impl ChatHost {
     fn dispose(&self) {
         self.stop_watch.store(true, Ordering::SeqCst);
+        for app in crate::chat_apps::CHAT_APPS { self.for_app(app).dispose(); }
         if let Some(watcher) = crate::invariants::lock(&self.watcher).take() {
             let _ = watcher.join();
         }
-        for app in crate::chat_apps::CHAT_APPS { self.for_app(app).dispose(); }
     }
 
     pub fn for_app(&self, app: ChatAppId) -> &Arc<ChatLink> {
