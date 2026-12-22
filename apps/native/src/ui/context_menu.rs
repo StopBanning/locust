@@ -106,9 +106,11 @@ pub(super) struct MenuState {
 }
 
 impl MenuState {
-    /// The key of the list open beside one of its rows.
+    /// The key of the list open beside one of its rows, as `view` draws it.
     pub(super) fn sub_key(&self) -> Option<String> {
-        self.open_sub.as_ref().map(|label| format!("row-menu-sub-{}", slug(label)))
+        let label = self.open_sub.as_ref()?;
+        let at = self.items.iter().rposition(|item| item.submenu.is_some() && item.disabled_reason.is_none() && item.label == *label)?;
+        Some(format!("row-menu-sub-{}", row_names(&self.items)[at]))
     }
 }
 

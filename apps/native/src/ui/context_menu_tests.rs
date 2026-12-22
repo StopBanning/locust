@@ -262,3 +262,21 @@ fn a_row_with_no_latin_letters_at_all_takes_its_place_for_a_name_and_no_label_ca
     assert_eq!(names(&["晓明", "Юлия", "Wren", "wren"]), [".0", ".1", "wren", "wren.3"]);
     assert_eq!(names(&["Ask 晓明", "Ask Юлия", "Ask .1"]), ["ask-", "ask-.1", "ask-1"]);
 }
+
+// A page in a card gives way to the list open beside a menu's row, which it looks for by `sub_key`
+// (page_card_ui.rs `over`): it is the drawn list's own key, whatever letters the row's label has.
+#[test]
+fn the_list_beside_a_row_is_looked_for_by_the_key_it_is_drawn_with() {
+    for open in ["Move to", "移动到", "Поручить"] {
+        let lists = ["Move to", "移动到", "Поручить"].map(|label| Item::new(label, "").list(vec![Item::new("Work", "w")]));
+        let s = State { row_menu: Some(MenuState {
+            x: 10.0, y: 10.0, title: "A row".into(), target: "m_1".into(), anchor: None, items: lists.into(), armed: None,
+            open_sub: Some(open.into()),
+        }), ..State::default() };
+        let key = s.row_menu.as_ref().unwrap().sub_key().expect("a list is open");
+        let mut rt = Runtime::new(s, |s, _| col().w_full().h_full().children(view(s, &Palette::new(true), VIEW, None)), VIEW, Env::new(true, 1.0));
+        rt.frame(0.016);
+        let drawn = rt.elements().into_iter().find(|e| e.role == "menu" && e.label.as_deref() == Some(open)).expect("the list is drawn");
+        assert_eq!(drawn.key.as_deref(), Some(key.as_str()), "{open}");
+    }
+}
