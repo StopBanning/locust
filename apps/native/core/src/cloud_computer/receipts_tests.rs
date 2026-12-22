@@ -170,8 +170,16 @@ fn unwritable_receipt_blocks_create_before_it_can_cost_anything() {
 
 #[test]
 fn missing_electron_file_or_directory_seeds_empty_native_receipts() {
-    let gh = |_: GhRequest<'_>| panic!("import must not call gh");
     for missing_parent in [false, true] {
+        let calls = AtomicUsize::new(0);
+        let gh = |req: GhRequest<'_>| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            match req.args[1].as_str() {
+                "list" => answer(0, "[]"),
+                "create" => answer(0, "made-space\n"),
+                other => panic!("unexpected request: {other}"),
+            }
+        };
         let f = Fixture::new(None);
         if missing_parent {
             fs::remove_dir(f.electron.parent().unwrap()).unwrap();
@@ -181,6 +189,18 @@ fn missing_electron_file_or_directory_seeds_empty_native_receipts() {
         assert!(f.local.is_file());
         assert!(!f.electron.exists());
         assert_eq!(f.electron.parent().unwrap().exists(), !missing_parent);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(host.make("acme/hearth", None).unwrap(), "made-space");
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        drop(host);
+        let reopened =
+            CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+        assert_eq!(
+            reopened.creation_receipts().get("made-space").unwrap(),
+            "acme/hearth"
+        );
+        assert!(!f.electron.exists());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
     }
 }
 
