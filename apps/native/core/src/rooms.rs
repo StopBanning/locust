@@ -500,6 +500,12 @@ impl RoomTasksHost for NativeRoomHost<'_> {
     }
 }
 
+/// A side's slot is shared by rooms; its reply is not.
+pub fn on_slot_released(store: &Store) {
+    let host = NativeRoomHost { store };
+    room_tasks::on_slot_released(&host);
+}
+
 /// Called from `native.rs` when any non-side run finishes (`roomTasks.onRunEnded`).
 pub fn on_run_ended(store: &Store, mission_id: &str) {
     let host = NativeRoomHost { store };

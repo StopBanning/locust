@@ -4501,6 +4501,24 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                         }),
                     )],
                 );
+            } else {
+                // A side question releases the same pool slot as any turn.
+                // Only the slot is news to relay and rooms: its mission,
+                // owner and private reply must not be handed to either.
+                run_end.ended(
+                    || Ok(()),
+                    || {
+                        relay().on_slot_released();
+                        Ok(())
+                    },
+                    vec![(
+                        "room tasks",
+                        Box::new(|| {
+                            crate::rooms::on_slot_released(&memory_store);
+                            Ok(())
+                        }),
+                    )],
+                );
             }
             // After the relay's and rooms' own endings, before Scout's (main/index.ts run-end steps).
             crate::approval_record_note::on_run_ended(&memory_store, &memory_id);

@@ -276,12 +276,15 @@ pub fn try_claim_row_at_start<F>(
     }
 }
 
-pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
-    let rooms = match host.list_rooms() {
-        Ok(r) => r,
-        Err(_) => return,
-    };
+/// A slot is free, regardless of whose run released it. Side questions
+/// do not supply a mission to finish: never read their reply or task blocks.
+pub fn on_slot_released<H: RoomTasksHost>(host: &H) {
+    if let Ok(rooms) = host.list_rooms() {
+        drain_queued(host, &rooms);
+    }
+}
 
+fn drain_queued<H: RoomTasksHost>(host: &H, rooms: &[PublicRoom]) {
     // 1. Drain queued room members in room/post/member order.
     let has_queued = rooms
         .iter()
@@ -289,7 +292,7 @@ pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
     if has_queued {
         let mut started = 0usize;
         let roster = host.list_teammates().unwrap_or_default();
-        'drain: for room in &rooms {
+        'drain: for room in rooms {
             for post in &room.posts {
                 for teammate_id in &post.queued {
                     if started >= MAX_DRAIN_PER_RUN {
@@ -352,7 +355,11 @@ pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
             }
         }
     }
+}
 
+pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
+    let Ok(rooms) = host.list_rooms() else { return };
+    drain_queued(host, &rooms);
     // 2. Find the room after the admission has been written. A wake for an
     // active claim still drains other waiting members above; only the work
     // that needs the receipt waits.

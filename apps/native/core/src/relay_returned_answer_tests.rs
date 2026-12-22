@@ -483,3 +483,38 @@ fn an_end_inside_a_late_busy_start_can_wake_its_own_entry() {
     assert_eq!(st.starts.len(), 4, "the Busy observation belongs to the late entry, not the old attempt");
     assert_eq!(st.starts[3].relay.answering, ["msg_with_missed_wake"]);
 }
+
+#[test]
+fn a_side_releases_a_shared_slot_even_during_the_busy_start_that_needs_it() {
+    // Electron relay.ts:1538–1547: wake everyone when any slot frees.
+    // The slot notification has no mission identity and must enter the
+    // same generation latch as a named ending.
+    let relay = Arc::new(fixture("Done."));
+    relay.host().st.lock().unwrap().next_start_results.push_back(Ok(StartResult::Busy { pool: true }));
+    during(&relay, 1, |r| r.on_slot_released());
+    ask(&relay);
+    let st = relay.host().st.lock().unwrap();
+    assert_eq!(st.starts.len(), 2, "the slot released inside the first host start wakes its deferred entry");
+    assert_eq!(st.owners.len(), 1);
+    assert!(st.posted_returns.is_empty());
+    drop(st);
+    let st = relay.state.lock().unwrap();
+    assert_eq!(st.spend_of(Some("mission_wren1"), 0), 1);
+    assert!(st.end_of_teammate.is_empty(), "a side does not end any teammate's work");
+}
+
+#[test]
+fn a_slot_wake_does_not_take_an_existing_exchange_as_its_own() {
+    let relay = fixture("Private answer.");
+    ask(&relay);
+    assert!(relay.state.lock().unwrap().exchanges.contains_key("m_1"));
+    // A slot release has no author, mission or reply.
+    relay.on_slot_released();
+    let st = relay.host().st.lock().unwrap();
+    assert!(st.posted_returns.is_empty());
+    assert_eq!(st.starts.len(), 1);
+    drop(st);
+    assert!(relay.state.lock().unwrap().exchanges.contains_key("m_1"));
+    finish_booty(&relay, None);
+    assert_eq!(relay.host().st.lock().unwrap().posted_returns.len(), 1, "the real end still answers once");
+}
