@@ -139,6 +139,7 @@ fn a_version_already_downloaded_is_what_is_said() {
 fn asks_at_launch_and_every_six_hours() {
     let app: String = APP.split_whitespace().collect();
     assert!(app.contains("6*60*60*1000") || app.contains("6*60*60_000") || app.contains("6*3_600_000"), "Electron's six hours");
+    assert_eq!(ASK_EVERY, Duration::from_secs(21_600));
     let asks = Arc::new(AtomicUsize::new(0));
     let count = asks.clone();
     let mut by_hand = ByHand::default();
