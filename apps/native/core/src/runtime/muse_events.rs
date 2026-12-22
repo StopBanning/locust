@@ -204,8 +204,8 @@ impl MuseNormalizer {
         out.push(self.event("run.failed", p));
         out
     }
-    #[cfg(any(test, feature = "test-hooks"))]
-    #[cfg(any(test, feature = "test-hooks"))]
+    /// One line as Muse Code printed it (muse-events.ts `accept`): past a byte order mark, and a warning when it is not a
+    /// record.
     pub fn accept_line(&mut self, raw: &str) -> Vec<Event> {
         if self.ended {
             return vec![];
