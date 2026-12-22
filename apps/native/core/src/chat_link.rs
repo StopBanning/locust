@@ -13,7 +13,7 @@ use crate::protocol_tags::unwrap_protocol_tags;
 use crate::secrets::scrub_secrets;
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -307,6 +307,9 @@ struct Saved {
     answers: Vec<SavedAnswer>,
     turns: Vec<SavedTurn>,
     cards: Vec<SavedCard>,
+    // Claim the card before its transport call. No retry if its message id was
+    // lost; the remote service may already have accepted the post.
+    card_posts: BTreeSet<String>,
     answered: Vec<SavedAnswered>,
     alerts: bool,
 }
@@ -322,6 +325,11 @@ struct HeldMessage {
     origin_answer_to: Option<String>,
     at: u64,
     choices: Vec<String>,
+}
+
+struct PostingCard {
+    mission_id: String,
+    settled: Option<String>,
 }
 
 struct State {
@@ -340,7 +348,7 @@ struct State {
     // gate serializes starts; retain named ends until the receipt and working mark are installed.
     opening_ends: Option<Vec<String>>,
     ending: HashSet<String>,
-    posting: HashSet<String>,
+    posting: HashMap<String, PostingCard>,
     wrong_code_at: HashMap<String, u64>,
     seen: Vec<String>,
     ticker_stop: Option<Arc<AtomicBool>>,
@@ -467,7 +475,7 @@ pub fn create_chat_link(app: Arc<dyn ChatApp>, options: ChatLinkOptions) -> Arc<
             answering_here: HashSet::new(),
             opening_ends: None,
             ending: HashSet::new(),
-            posting: HashSet::new(),
+            posting: HashMap::new(),
             wrong_code_at: HashMap::new(),
             seen: Vec::new(),
             ticker_stop: None,
@@ -695,7 +703,7 @@ fn migrated(raw: &Value) -> Option<Saved> {
         })
         .unwrap_or_default();
 
-    let cards = raw["cards"]
+    let cards: Vec<SavedCard> = raw["cards"]
         .as_array()
         .map(|arr| {
             arr.iter()
@@ -726,6 +734,15 @@ fn migrated(raw: &Value) -> Option<Saved> {
         })
         .unwrap_or_default();
 
+    let mut card_posts: BTreeSet<String> = raw["cardPosts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    // Existing saved cards already have a known message receipt.
+    card_posts.extend(cards.iter().map(|card| card.approval_id.clone()));
+
     let answered = raw["answered"]
         .as_array()
         .map(|arr| {
@@ -751,6 +768,7 @@ fn migrated(raw: &Value) -> Option<Saved> {
         answers,
         turns,
         cards,
+        card_posts,
         answered,
         alerts,
     })
@@ -823,6 +841,9 @@ fn saved_to_json(s: &Saved) -> Value {
             }
             obj
         }).collect::<Vec<_>>());
+    }
+    if !s.card_posts.is_empty() {
+        out["cardPosts"] = json!(s.card_posts);
     }
     if !s.cards.is_empty() {
         out["cards"] = json!(s.cards.iter().map(|c| {
@@ -1062,6 +1083,7 @@ impl ChatLink {
                 answers: Vec::new(),
                 turns: Vec::new(),
                 cards: Vec::new(),
+                card_posts: BTreeSet::new(),
                 answered: Vec::new(),
                 alerts: false,
             });
@@ -1205,7 +1227,7 @@ impl ChatLink {
         {
             let s = crate::invariants::lock(&self.state);
             let has_card = s.saved.as_ref().is_some_and(|sv| sv.cards.iter().any(|c| c.approval_id == approval_id));
-            if !has_card || s.answering_here.contains(approval_id) {
+            if !(has_card || s.posting.contains_key(approval_id)) || s.answering_here.contains(approval_id) {
                 return;
             }
         }
@@ -1445,6 +1467,7 @@ impl ChatLink {
                     answers: Vec::new(),
                     turns: Vec::new(),
                     cards: Vec::new(),
+                    card_posts: BTreeSet::new(),
                     answered: Vec::new(),
                     alerts: sv.alerts,
                 };
@@ -1655,23 +1678,39 @@ impl ChatLink {
     }
 
     fn post_card(&self, request: &Request, name: Option<&str>) {
-        {
+        let (place, transport, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
-            let Some(sv) = s.saved.as_ref() else { return };
-            if sv.chat.is_none() || sv.cards.iter().any(|c| c.approval_id == request.approval_id) {
+            // A turn ending and a post starting share this lock; neither waits
+            // for the other to return from the transport.
+            if s.ending.contains(&request.mission_id) || s.posting.contains_key(&request.approval_id) {
                 return;
             }
-            if s.posting.contains(&request.approval_id) {
+            let Some(transport) = s.transport.clone() else { return };
+            let Some(sv) = s.saved.as_mut() else { return };
+            let Some(place) = sv.chat.as_ref().map(|c| c.place.clone()) else { return };
+            if !sv.card_posts.insert(request.approval_id.clone()) {
                 return;
             }
-            s.posting.insert(request.approval_id.clone());
+            s.posting.insert(request.approval_id.clone(), PostingCard {
+                mission_id: request.mission_id.clone(), settled: None,
+            });
+            (place, transport, s.saved.clone())
+        };
+        // A lost receipt is not a failed post. Record the attempt before the
+        // operation. If that write fails, nothing is sent and the claim can go.
+        if self.persist_snapshot(snapshot).is_err() {
+            let mut s = crate::invariants::lock(&self.state);
+            s.posting.remove(&request.approval_id);
+            if let Some(sv) = s.saved.as_mut() {
+                sv.card_posts.remove(&request.approval_id);
+            }
+            return;
         }
-        self.post_card_now(request, name);
-        let mut s = crate::invariants::lock(&self.state);
-        s.posting.remove(&request.approval_id);
+        self.post_card_now(request, name, &place, &transport);
+        crate::invariants::lock(&self.state).posting.remove(&request.approval_id);
     }
 
-    fn post_card_now(&self, request: &Request, name: Option<&str>) {
+    fn post_card_now(&self, request: &Request, name: Option<&str>, place: &str, transport: &Arc<dyn ChatTransport>) {
         let who = name.unwrap_or("A teammate");
         let key = random_base64url(6);
         let words = self.app.words();
@@ -1750,18 +1789,23 @@ impl ChatLink {
             ]];
         }
 
-        let Some(message_id) = self.send_raw(&text, ChatSendExtra { buttons, ..Default::default() }) else {
+        let Some(message_id) = transport.send(place, &text, &ChatSendExtra { buttons, ..Default::default() }) else {
             return;
         };
-        let snapshot = {
+        let (settled, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
-            if let Some(sv) = s.saved.as_mut() {
+            let settled = s.posting.remove(&request.approval_id).and_then(|post| post.settled);
+            if let Some(sv) = s.saved.as_mut()
+                && sv.chat.as_ref().is_some_and(|chat| chat.place == place)
+                && sv.card_posts.contains(&request.approval_id)
+                && settled.is_none()
+            {
                 sv.cards.push(SavedCard {
                     key,
                     approval_id: request.approval_id.clone(),
                     mission_id: request.mission_id.clone(),
-                    message_id,
-                    text,
+                    message_id: message_id.clone(),
+                    text: text.clone(),
                     question,
                 });
                 if sv.cards.len() > MAX_CARDS_KEPT {
@@ -1769,14 +1813,26 @@ impl ChatLink {
                     sv.cards.drain(..drop_n);
                 }
             }
-            s.saved.clone()
+            (settled, s.saved.clone())
         };
         let _ = self.persist_snapshot(snapshot);
+        if let Some(said) = settled {
+            // The known message id arrived after the turn ended. No active
+            // card ever becomes visible to the press handler. Edit the exact
+            // message at its original transport, once, to remove its buttons.
+            transport.edit(place, &message_id, &format!("{text}\n\n{}", self.app.bold(&said)));
+        }
     }
 
     fn settle(&self, approval_id: &str, said: &str) {
         let (card, snapshot) = {
             let mut s = crate::invariants::lock(&self.state);
+            if let Some(post) = s.posting.get_mut(approval_id) {
+                if post.settled.is_none() {
+                    post.settled = Some(said.to_owned());
+                }
+                return;
+            }
             let Some(sv) = s.saved.as_mut() else { return };
             let Some(pos) = sv.cards.iter().position(|c| c.approval_id == approval_id) else {
                 return;
@@ -1904,6 +1960,7 @@ impl ChatLink {
                 .iter()
                 .filter(|c| c.mission_id == mission_id)
                 .map(|c| c.approval_id.clone())
+                .chain(s.posting.iter().filter(|(_, post)| post.mission_id == mission_id).map(|(id, _)| id.clone()))
                 .collect()
         };
         for approval_id in cards_for_mission {
