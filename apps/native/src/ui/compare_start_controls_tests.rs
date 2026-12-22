@@ -697,6 +697,30 @@ fn a_press_outside_puts_the_comparisons_menus_away() {
     assert_eq!(picks(&rt), ["synthetic-model", "synthetic-model-beta"], "a press outside picks nothing");
 }
 
+// useDismissOnOutsidePress.ts:39-43: a press on the panel itself is the panel's business, so a press in a menu's own
+// padding leaves it open.
+#[test]
+fn a_press_inside_a_menu_off_its_rows_leaves_it_open() {
+    let (_dirs, _store, mut rt) = window();
+    compare_on(&mut rt);
+    with_levels(&mut rt);
+    click(&mut rt, "compare-effort-0");
+    let [mx, my, mw, mh] = one(&rt, "compare-effort-menu").rect;
+    let elements = rt.elements();
+    let covers = |e: &rune::ElementInfo, x: f32, y: f32|
+        x >= e.rect[0] && x <= e.rect[0] + e.rect[2] && y >= e.rect[1] && y <= e.rect[1] + e.rect[3];
+    // A point of the panel that no control in it covers: its words, its padding.
+    let spot = (0..(mh as i32 - 4)).step_by(2).flat_map(|dy| (0..(mw as i32 - 4)).step_by(4).map(move |dx| (dx, dy)))
+        .map(|(dx, dy)| (mx + 2.0 + dx as f32, my + 2.0 + dy as f32))
+        .find(|&(x, y)| !elements.iter().any(|e| !e.exiting && covers(e, x, y)
+            && (e.focusable || e.role == "button" || e.role == "slider" || e.role == "switch" || e.role == "checkbox")))
+        .expect("a bare spot in the effort panel");
+    rt.pointer_down(spot.0, spot.1);
+    rt.pointer_up(spot.0, spot.1);
+    settle(&mut rt);
+    assert!(rt.state.compare.effort_menu.is_some() && shown(&rt, "compare-effort-menu"), "still open after a press at {spot:?}");
+}
+
 // useDismissOnOutsidePress(pickerOpen, ...) (Composer.tsx:839): the box's own picker goes the same way.
 #[test]
 fn a_press_outside_puts_the_ordinary_picker_away_too() {
@@ -749,7 +773,16 @@ fn ordinary_picker(rt: &mut Runtime<State>) {
 fn a_signed_out_agents_rows_cannot_be_pressed_in_the_ordinary_picker() {
     let (_dirs, _store, mut rt) = window();
     ordinary_picker(&mut rt);
-    // Enough models that Recent is drawn (recent_routes.rs `shortcut_keys`).
+    // Each row is pressed where it is drawn inside the list, so a press that misses it cannot pass for one that was refused.
+    let inside = |rt: &Runtime<State>, key: &str| {
+        let (row, list) = (one(rt, key).rect, one(rt, "model-menu").rect);
+        assert!(row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3], "{key} is in view: {row:?} {list:?}");
+    };
+    inside(&rt, "model-opencode-o2");
+    assert!((one(&rt, "model-opencode-o2").opacity - 0.75).abs() < 0.01, "drawn as `:disabled` (shell.css:14250)");
+    click(&mut rt, "model-opencode-o2");
+    assert!(rt.state.model_menu.is_some(), "the press picks nothing and the picker stays");
+    // Enough models that Recent is drawn (recent_routes.rs `shortcut_keys`): its shortcut is the same dead row.
     rt.update(|s, _| {
         s.models.insert("tm_codec".into(), vec![
             listed("codex", &["synthetic-model", "m2", "m3", "m4", "m5", "m6"]),
@@ -758,13 +791,12 @@ fn a_signed_out_agents_rows_cannot_be_pressed_in_the_ordinary_picker() {
         s.recent_route_keys = vec!["opencode:o1".into(), "codex:m2".into()];
     });
     settle(&mut rt);
-    for key in ["model-opencode-o2", "recent-model-opencode-o1"] {
-        assert!(!one(&rt, key).focusable, "{key} is disabled");
-        click(&mut rt, key);
-        assert!(rt.state.model_menu.is_some(), "{key}: the press picks nothing and the picker stays");
-    }
+    inside(&rt, "recent-model-opencode-o1");
+    click(&mut rt, "recent-model-opencode-o1");
+    assert!(rt.state.model_menu.is_some(), "the shortcut picks nothing either");
     assert!(rt.state.picks.values().all(|pick| pick.runtime.as_deref() != Some("opencode")));
-    click(&mut rt, "model-codex-m2");
+    inside(&rt, "recent-model-codex-m2");
+    click(&mut rt, "recent-model-codex-m2");
     assert!(rt.state.model_menu.is_none(), "a signed-in agent's row still picks");
     assert!(rt.state.picks.values().any(|pick| pick.model == "m2"));
 }
