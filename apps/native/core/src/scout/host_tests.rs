@@ -808,6 +808,10 @@ fn scout_socket_processes(late: bool, reopen: bool, test_name: &str) {
             }));
             *crate::invariants::lock(&hooks::BEFORE_CARRY_ON) = Some(Box::new(move |_| { ended.send(()).unwrap(); }));
             let _server = Server::start(store.root()).expect("the engine opens its own Unix socket");
+            // Both old and new windows receive this initial start line; it is a subscription
+            // handshake independent of the new named event. A red baseline reaches the fake turn
+            // and only fails after its end, rather than failing because it has no ready notice.
+            crate::engine_process::announce_conversation_started(store.root());
             println!("\nSCOUT_SOCKET_READY");
             std::io::stdout().flush().unwrap();
             let mut line = String::new();
@@ -867,7 +871,7 @@ fn scout_socket_processes(late: bool, reopen: bool, test_name: &str) {
             });
             if !late {
                 assert!(window.running().is_empty());
-                heard.recv_timeout(Duration::from_secs(30)).expect("the feed's ready notice never woke the window");
+                heard.recv_timeout(Duration::from_secs(30)).expect("the initial start notice never woke the window");
             }
             let first = host.scout.ask_for(mate, "Synthetic prompt".into(), vec!["card_socket".into()],
                 host.deps.team().unwrap(), Vec::new(), at, None, None).unwrap();
@@ -948,7 +952,7 @@ fn scout_feed_fixture(tag: &str) -> (HostTemp, ScoutHost) {
         next.pending_looks.insert("look_feed".into(), super::PendingLook {
             teammate_id: mate, prompt: "Synthetic prompt".into(), card_ids: vec!["card_feed".into()],
             team, run_id: "look_feed".into(), tried: Vec::new(), at,
-            deadline_ms: at.timestamp_millis() + super::ANSWER_WAIT_MS as i64, expires_handle: None,
+            deadline_ms: at.timestamp_millis() + super::ANSWER_WAIT_MS as i64, stop_requested: false, expires_handle: None,
         });
         next
     });

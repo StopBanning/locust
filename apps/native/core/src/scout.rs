@@ -242,6 +242,7 @@ struct PendingLook {
     tried: Vec<String>,
     at: DateTime<FixedOffset>,
     deadline_ms: i64,
+    stop_requested: bool,
     expires_handle: Option<u64>,
 }
 
@@ -255,7 +256,8 @@ impl PendingLook {
             "runId": self.run_id,
             "tried": self.tried,
             "at": self.at.to_rfc3339(),
-            "deadlineMs": self.deadline_ms
+            "deadlineMs": self.deadline_ms,
+            "stopRequested": self.stop_requested
         })
     }
 
@@ -273,7 +275,9 @@ impl PendingLook {
             prompt: value["prompt"].as_str()?.to_owned(),
             card_ids: strings("cardIds")?, team, run_id, tried: strings("tried")?,
             at: DateTime::parse_from_rfc3339(value["at"].as_str()?).ok()?,
-            deadline_ms: value["deadlineMs"].as_i64()?, expires_handle: None,
+            deadline_ms: value["deadlineMs"].as_i64()?,
+            stop_requested: value["stopRequested"].as_bool().unwrap_or(false),
+            expires_handle: None,
         })
     }
 }
@@ -1498,11 +1502,13 @@ impl Scout {
         model: Option<&str>,
         replacing: Option<&str>,
     ) -> Option<ScoutState> {
+        if self.disposed.load(Ordering::SeqCst) { return None; }
         // Reconcile before the first ask even in hosts that have not yet called start. Never restore a
         // receipt as new while its live pending look is being claimed by another callback.
         if !self.state.lock().unwrap_or_else(|e| e.into_inner()).restored_pending {
             self.reconcile_pending();
         }
+        if self.disposed.load(Ordering::SeqCst) { return None; }
         let asked = self.deps.ask(&teammate_id, &prompt, model);
         let (mission_id, run_id) = match asked {
             AskResult::Refused(why) => return Some(self.settle_receipt(&card_ids, None, Some(&why), replacing)),
@@ -1520,7 +1526,7 @@ impl Scout {
             return Some(self.settle_receipt(&card_ids, None, Some(OFF_SAYS), replacing));
         }
         let deadline_ms = self.deps.now().timestamp_millis().saturating_add(self.deps.answer_wait_ms().min(i64::MAX as u64) as i64);
-        let look = PendingLook { teammate_id, prompt, card_ids, team, run_id, tried, at, deadline_ms, expires_handle: None };
+        let look = PendingLook { teammate_id, prompt, card_ids, team, run_id, tried, at, deadline_ms, stop_requested: false, expires_handle: None };
         // Publish the in-memory pending look and its durable receipt together. A named end can now
         // take the pending look just once, even while its receipt is being written to disk.
         let guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1577,6 +1583,7 @@ impl Scout {
     }
 
     fn arm_answer_wait(self: &Arc<Self>, mission_id: &str) {
+        if self.disposed.load(Ordering::SeqCst) { return; }
         let Some(deadline) = self.state.lock().unwrap_or_else(|e| e.into_inner()).pending.get(mission_id)
             .filter(|look| look.expires_handle.is_none()).map(|look| look.deadline_ms) else { return };
         let weak = Arc::downgrade(self);
@@ -1616,7 +1623,8 @@ impl Scout {
                 continue;
             }
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if st.pending.contains_key(&id) || !st.kept.as_ref().is_some_and(|k| k.pending_looks.contains_key(&id)) {
+            if self.disposed.load(Ordering::SeqCst) || st.pending.contains_key(&id)
+                || !st.kept.as_ref().is_some_and(|k| k.pending_looks.contains_key(&id)) {
                 continue;
             }
             st.pending.insert(id.clone(), receipt.clone());
@@ -1695,7 +1703,9 @@ impl Scout {
         if let Some(h) = look.expires_handle {
             self.scheduler.cancel(h);
         }
-        self.deps.stop(&look.run_id);
+        if !look.stop_requested {
+            self.deps.stop(&look.run_id);
+        }
         let is_on = self
             .state
             .lock()
@@ -1703,7 +1713,7 @@ impl Scout {
             .kept
             .as_ref()
             .is_some_and(|k| k.settings.on);
-        let next = if look.tried.len() < MAX_FALLBACKS && is_on {
+        let next = if !self.disposed.load(Ordering::SeqCst) && !look.stop_requested && look.tried.len() < MAX_FALLBACKS && is_on {
             self.deps.next_free_model(&look.teammate_id, &look.tried)
         } else {
             None
@@ -2810,17 +2820,31 @@ impl Scout {
 
     pub fn dispose(&self) {
         self.disposed.store(true, Ordering::SeqCst);
+        let guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let (timer, comment_timer, first, deferred, pending_items, has_fixing) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pending_items = st.pending.drain().collect::<Vec<_>>();
+            // Closing already asks these turns to stop. Keep their named receipts for a completed
+            // answer, but a cancelled/refused run on reopen must not start a replacement look.
+            let mut changed = false;
+            if let Some(kept) = st.kept.as_mut() {
+                for receipt in kept.pending_looks.values_mut() {
+                    changed |= !receipt.stop_requested;
+                    receipt.stop_requested = true;
+                }
+            }
+            if changed { st.save_gen += 1; }
             (
                 st.timer_handle.take(),
                 st.comment_timer_handle.take(),
                 st.first_look_handle.take(),
                 st.deferred_handle.take(),
-                st.pending.drain().collect::<Vec<_>>(),
+                pending_items,
                 st.fixing_fix_id.is_some(),
             )
         };
+        self.persist_kept_locked();
+        drop(guard);
         if let Some(h) = timer {
             self.scheduler.clear(h);
         }

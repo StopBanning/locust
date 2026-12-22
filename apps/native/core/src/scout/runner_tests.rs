@@ -1495,3 +1495,19 @@ fn a_look_that_ends_inside_ask_uses_its_answer_once() {
     h.tick(super::ANSWER_WAIT_MS as i64 + 1);
     assert!(h.stopped().is_empty(), "an already settled look was timed out");
 }
+
+#[test]
+fn reopening_a_look_the_window_stopped_never_asks_a_fallback() {
+    let h = Harness::new("closed-by-window", local_dt(2026, 10, 22, 14, 0, 0));
+    h.set_github(vec![pr_failing()], vec![]);
+    h.scout.turn_on(Some(&route()));
+    assert!(h.scout.state().cards.iter().any(|c| c.reading));
+    h.scout.dispose();
+    assert_eq!(h.stopped(), vec!["run_1"]);
+    h.st.lock().unwrap().answers.insert("look_1".into(), AnswerResult::Failed("Scout’s model did not answer.".into()));
+    let reopened = Scout::with_scheduler(Arc::new(MockDeps(h.st.clone())), FakeScheduler::new(h.st.lock().unwrap().clock.timestamp_millis()));
+    reopened.start(60_000);
+    assert!(reopened.state().cards.iter().all(|c| !c.reading));
+    assert_eq!(h.models(), vec![None], "a deliberately stopped look must not be sent again");
+    assert_eq!(h.stopped(), vec!["run_1"], "the stop was already asked by the closing window");
+}
