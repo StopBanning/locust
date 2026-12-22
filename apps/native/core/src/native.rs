@@ -4793,6 +4793,17 @@ fn flush_approvals(writer: &mut LedgerWriter, channel: &Channel, mission_id: &st
     write_approvals(writer, mission_id, channel.take_recorded_for(mission_id));
 }
 
+/// Electron records every admitted answer in answerApproval (main/index.ts:2467-2470, 2499-2527).
+/// Our runtime writes those answers in order, but the last flush can race with a person answering a still-waiting
+/// card. Close admission first (release and decide use the same lock), then write all accepted answers still owed.
+/// A refused write takes the existing unwritten-answers run-end path. No channel lock is held across disk writes.
+fn release_and_flush_approvals(writer: &mut LedgerWriter, channel: &Channel, mission_id: &str) {
+    channel.release(mission_id);
+    #[cfg(test)]
+    approval_order_tests::after_closing_approval_admission();
+    flush_approvals(writer, channel, mission_id);
+}
+
 /// An approval flush in a run that streams (streamed-event-batches.ts): the text that came before the cards is written
 /// first, so their records stand after it. `drive_runtime` takes what the runtime already holds into `text` first.
 fn flush_approvals_after_text(
@@ -4927,8 +4938,7 @@ fn run_turn(
                   registered: &mut Option<Registered>,
                   channel: &Channel,
                   mission_id: &str| {
-        flush_approvals(writer, channel, mission_id);
-        channel.release(mission_id);
+        release_and_flush_approvals(writer, channel, mission_id);
         drop(registered.take());
     };
     // codex-mission.ts:3192-3208 and 3243: a run stopped before its runtime is launched (while the folder was read,
@@ -5347,7 +5357,7 @@ fn drive_loop(
             }
             pass_on_denials(runtime, channel, mission_id);
             finish_steer();
-            channel.release(mission_id);
+            release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
             drop(registered.take());
             return;
         }
@@ -5429,9 +5439,11 @@ fn drive_loop(
                     write_approvals(&mut writer, mission_id, std::mem::take(&mut held));
                     flush_approvals(&mut writer, channel, mission_id);
                     drop(writer);
+                    #[cfg(test)]
+                    approval_order_tests::after_terminal_approval_flush();
                     pass_on_denials(runtime, channel, mission_id);
                     finish_steer();
-                    channel.release(mission_id);
+                    release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                     drop(registered.take());
                     return;
                 }
@@ -5447,7 +5459,7 @@ fn drive_loop(
                     drop(writer);
                     pass_on_denials(runtime, channel, mission_id);
                     finish_steer();
-                    channel.release(mission_id);
+                    release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                     drop(registered.take());
                     return;
                 }
@@ -5460,7 +5472,7 @@ fn drive_loop(
                 drop(writer);
                 pass_on_denials(runtime, channel, mission_id);
                 finish_steer();
-                channel.release(mission_id);
+                release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                 drop(registered.take());
                 return;
             }
