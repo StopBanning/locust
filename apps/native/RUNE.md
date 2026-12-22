@@ -43,8 +43,8 @@ To refresh the copy before moving the pin: `git -C ~/Archive/rune-mirror-2026-11
 
 Since 23 Nov 2026 the app builds `rune`, `rune-motion`, `rune-staging` and `rune-taffy` from a copy of the pinned
 commit at `vendor/rune` (repository root), through a `[patch."https://github.com/anomalyco/rune"]` table at the end of
-`Cargo.toml`; `rune-mermaid` still comes from git at the pin (rune-kit is in the copy since 29 Nov, below), and the patch points its `rune` at the copy
-too (`cargo tree -i rune` shows one `rune`). The copy is in two commits, so the patch reads on its own:
+`Cargo.toml`; rune-kit and rune-mermaid are in the copy as well (below). The original copy is in two commits,
+so the patch reads on its own:
 
 1. `Vendor Rune 39301f67 for a local patch (unpatched)`: the archive of the pinned commit, those crates and `procwatch`,
    Rune's `Cargo.lock` and `LICENSE`, its root `Cargo.toml` with the members cut to the five. Its only edit: eight
@@ -162,10 +162,14 @@ Run Rune's tests in the copy with `cargo test -p rune --lib system_material` fro
 - `56bf9b4cd` (27 Nov, Speed 2 row 1): a moving face moves with no rebuild.
 
 - rune-kit, 29 Nov (Type 1): copied in unchanged at the pin (`b21daf760`) and added to the `[patch]` table (`bc0a35683`), so the
-  Markdown renderer is built from `vendor/rune/crates/rune-kit` too (its manifest still names rune-mermaid from git). Then one
+  Markdown renderer is built from `vendor/rune/crates/rune-kit` too. Then one
   change on top (`ac8af631a`): `MarkdownStyle::block_flow` and `list_font`, so a reply's blocks sit 8 apart as Electron's
   body sets them and a list item keeps the body size. Additive like the rest; to drop it, remove the copy and its patch line
   and go back to rune-kit's own margins.
+
+- rune-mermaid: copied byte-for-byte from `crates/rune-mermaid` at the same pin; the local patch and rune-kit
+  both use that copy. Its MIT terms still come from `vendor/rune/LICENSE`, identical to the upstream root licence.
+  The app licence generator uses Cargo’s linked package list and reads those shared terms, as it does for rune-kit.
 
 - Reply look follow-up (29 Nov): optional fenced code cards and unwrapped table scrollers,
   opt-in prose line breaks in the saved and streaming parser, flex gaps for all outer Markdown
@@ -310,3 +314,14 @@ controls without either opt-in retain Rune's existing default.
 - Command palette entry uses an opt-in `Transition::entry_curve` through Rune's presence track so
   Electron's fixed 160/200 ms CSS easing can run without changing existing spring-driven dialogs
   or leaving an exit frame (shell.css:10670–10690,13268–13285).
+- **Long words in a paragraph field (22 Dec):** `text_input` breaks a word too long for its line, as Chromium's own sheet
+  does in every `<textarea>`; it ran past the field and its end could not be seen. Ordinary words still break at spaces,
+  and `single_line` fields still scroll sideways. Test: `multi_line_input_breaks_a_word_too_long_for_its_line`.
+
+### Flowchart label spans
+
+The local `rune-mermaid` patch reads bold, italic and code only in closed backtick
+strings in flowchart labels. It passes Rune's spans to the same text measurement
+and paint path, before sizing node outlines and placing edge labels and groups.
+It does not interpret HTML or add link actions, and other diagram labels keep
+their plain-text path. No dependency or licence changes.

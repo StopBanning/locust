@@ -59,6 +59,7 @@ pub mod claude_background;
 mod claude_host_grid_tests;
 pub mod claude_cloud;
 pub mod cloud_computer;
+pub mod cloud_service;
 pub mod cloud_tasks;
 pub mod cloud_task_service;
 pub mod cloud_turns;
@@ -152,6 +153,7 @@ mod desk_decided_tests;
 #[cfg(test)]
 mod desk_settings_tests;
 pub mod desk_host;
+mod voice_desk;
 #[cfg(test)]
 mod desk_host_tests;
 pub mod desk_page;
@@ -612,6 +614,7 @@ pub mod window_bounds;
 pub mod voice_call_rules;
 pub mod voice_call_folder;
 pub mod voice_typing;
+pub mod voice_host;
 pub mod voice_http;
 pub mod voice_transcript;
 pub mod voice_audio;

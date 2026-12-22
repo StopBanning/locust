@@ -19,7 +19,7 @@ fn gh(code: &str, input: Option<&[u8]>, timeout: Duration) -> CommandAnswer {
 fn gh_passes_the_input_without_a_terminal_or_prompts() {
     let bytes = b"fixture\0\xff";
     let answer = gh(
-        r#"test "$GH_PROMPT_DISABLED:$GH_NO_UPDATE_NOTIFIER:$NO_COLOR" = "1:1:1" || exit 9; cat"#,
+        r#"test "$GH_PROMPT_DISABLED:$GH_NO_UPDATE_NOTIFIER:$NO_COLOR:$GH_HOST" = "1:1:1:github.com" || exit 9; cat"#,
         Some(bytes),
         Duration::from_secs(3),
     );
@@ -28,14 +28,16 @@ fn gh_passes_the_input_without_a_terminal_or_prompts() {
 }
 #[test]
 fn git_keeps_bytes_the_working_folder_and_index_override() {
-    let cwd = Path::new("/tmp");
+    // By its own name: on a Mac /tmp is a link, and the shell says where it leads.
+    let cwd = std::fs::canonicalize("/tmp").unwrap();
+    let here = format!("0:/tmp/fixture-index:{}", cwd.display());
     let answer = run_git(
         Path::new(SH),
         GitRequest {
-            args: &args(
-                r#"test "$GIT_TERMINAL_PROMPT:$GIT_INDEX_FILE:$PWD" = "0:/tmp/fixture-index:/tmp" || exit 9; printf '\377\000'"#,
-            ),
-            folder: cwd,
+            args: &args(&format!(
+                r#"test "$GIT_TERMINAL_PROMPT:$GIT_INDEX_FILE:$PWD" = "{here}" || exit 9; printf '\377\000'"#
+            )),
+            folder: &cwd,
             env: &[("GIT_INDEX_FILE", Path::new("/tmp/fixture-index"))],
         },
     );
@@ -121,7 +123,16 @@ fn sign_in_relays_stdout_but_only_classifies_stderr() {
 fn loopback_requires_an_http_answer_and_two_live_processes() {
     let server = TcpListener::bind(loopback(0)).unwrap();
     let port = server.local_addr().unwrap().port();
+    // Another thread can fork with a CLOEXEC listener still open. Before that
+    // child execs, its descriptor still keeps the socket listening. A held
+    // duplicate reproduces that interval, without depending on scheduling.
+    #[cfg(target_os = "linux")]
+    let inherited = server.try_clone().unwrap();
     let mut io = LocalSignIn::new(SH.into());
+    assert!(
+        !io.port_free(0),
+        "the sign-in callback must specify its port"
+    );
     assert!(!io.port_free(port));
     assert_ne!(free_port().unwrap(), port);
     let relay = io.start(&args("exec sleep 10")).unwrap();
@@ -129,6 +140,9 @@ fn loopback_requires_an_http_answer_and_two_live_processes() {
     let listener = thread::spawn(move || {
         let (mut conn, peer) = server.accept().unwrap();
         assert!(peer.ip().is_loopback());
+        // Exercise the same release as the probes while keeping an inherited
+        // descriptor live. It cannot withdraw this accepted HTTP stream.
+        assert_eq!(release_probe(server).unwrap(), port);
         let mut buf = [0; 512];
         conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let n = conn.read(&mut buf).unwrap();
@@ -141,6 +155,8 @@ fn loopback_requires_an_http_answer_and_two_live_processes() {
     io.stop(forward);
     assert!(!io.reaches(relay, forward, port, Duration::from_secs(1)));
     assert!(io.port_free(port));
+    #[cfg(target_os = "linux")]
+    drop(inherited);
 }
 
 #[test]

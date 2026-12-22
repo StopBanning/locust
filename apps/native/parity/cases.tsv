@@ -472,7 +472,7 @@ apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	keeps only the most 
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws a burst in one view, one at a time, and closes it once it has had nothing to draw	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	draws again in a fresh view when one stalls, and gives up when that one stalls too	no
 apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	opens a view afresh, once, when its page did not load	no
-apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	passes on Mermaid's reason for text it cannot read, keeping the view	no
+apps/desktop/src/main/a-diagram-in-a-reply-is-drawn.test.ts	passes on Mermaid's reason for text it cannot read, keeping the view	yes
 apps/desktop/src/main/a-dialog-fits-the-window.test.ts	is capped at the window height, as a column	yes
 apps/desktop/src/main/a-dialog-fits-the-window.test.ts	starts below the title bar, which is a drag region	yes
 apps/desktop/src/main/a-dialog-fits-the-window.test.ts	keeps its name and its buttons on screen, and scrolls what is between	yes
@@ -3628,7 +3628,7 @@ apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	runs a stand-
 apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	stops a hung executable at its time limit and waits for termination	yes
 apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	cancels a running executable without returning text	yes
 apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	accepts only bounded canonical 16-kHz mono PCM	yes
-apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	constructs and disposes without creating a voice directory	no
+apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	constructs and disposes without creating a voice directory	yes
 apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	allows audio only from the owned main frame	yes
 apps/desktop/src/main/voice-typing-refuses-unchecked-files.test.ts	refuses another sender, subframe, camera, unknown media, or permission (%s %s %s %s)	no
 apps/desktop/src/main/what-a-teammate-spent-this-month.test.ts	counts every priced run of the month, not only the newest twenty, and nothing a plan paid for	yes

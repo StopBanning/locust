@@ -402,7 +402,12 @@ fn an_image_refused_as_not_the_rust_app_is_not_downloaded_again_until_the_image_
         while looks.load(Ordering::SeqCst) == read {
             assert!(Instant::now() < deadline, "no look was made: {:?}", service.state());
             look();
-            std::thread::sleep(Duration::from_millis(5));
+            // Given time to reach the list before another is made. A second look in the gap between the list being read
+            // and this loop seeing it counts twice, which a busy Mac showed once (22 Dec 2026).
+            let asked = Instant::now();
+            while looks.load(Ordering::SeqCst) == read && asked.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         while refusals.load(Ordering::SeqCst) == refused {
             assert!(Instant::now() < deadline, "the look came to nothing: {:?}", service.state());

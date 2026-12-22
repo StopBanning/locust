@@ -109,6 +109,15 @@ impl<'a> VoiceSettings<'a> {
     }
 
     pub fn save(&self, change: &Value) -> Result<Settings, String> {
+        self.save_with_guard(change, || Ok(()))
+    }
+
+    /// The host checks its lifetime after acquiring the actual settings lock.
+    pub(crate) fn save_with_guard(
+        &self,
+        change: &Value,
+        guard: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Settings, String> {
         let change = change.as_object().ok_or(SAVE_FAILED)?;
         let mode = change
             .get("mode")
@@ -126,6 +135,7 @@ impl<'a> VoiceSettings<'a> {
             .transpose()?;
 
         let _write = lock(&SETTINGS_WRITES);
+        guard()?;
         let mut stored = self.read();
         let previous = stored.sealed.clone();
         if let Some(mode) = mode {
@@ -192,11 +202,15 @@ impl<'a> VoiceSettings<'a> {
     }
 
     pub fn ready(&self, mode: Mode) -> bool {
+        self.ready_selected(Some(mode))
+    }
+
+    pub(crate) fn ready_selected(&self, mode: Option<Mode>) -> bool {
         let _read = lock(&SETTINGS_WRITES);
         let stored = self.read();
         let settings = stored.public(self.platform);
-        mode == Mode::OpenAi
-            && settings.mode == mode
+        settings.mode == Mode::OpenAi
+            && mode.is_none_or(|mode| settings.mode == mode)
             && settings.openai_consent
             && self.open_key(&stored).is_some()
     }
@@ -208,21 +222,60 @@ impl<'a> VoiceSettings<'a> {
         cancel: &AtomicBool,
         http: &dyn TranscriptionTransport,
     ) -> Result<String, String> {
+        self.transcribe_selected(wav, Some(captured_as), cancel, http, None)
+    }
+
+    /// The desktop host reports a stale selection before considering the
+    /// selected adapter (Electron voice-host.ts:122–125,187–195).
+    pub(crate) fn transcribe_for_host(
+        &self,
+        wav: &[u8],
+        captured_as: Option<Mode>,
+        cancel: &AtomicBool,
+        http: &dyn TranscriptionTransport,
+    ) -> Result<String, String> {
+        self.transcribe_selected(
+            wav,
+            captured_as,
+            cancel,
+            http,
+            Some("Voice typing changed in Settings. Your message is unchanged; press the microphone again."),
+        )
+    }
+
+    fn transcribe_selected(
+        &self,
+        wav: &[u8],
+        captured_as: Option<Mode>,
+        cancel: &AtomicBool,
+        http: &dyn TranscriptionTransport,
+        host_stale: Option<&str>,
+    ) -> Result<String, String> {
         if !valid_wav(wav) {
             return Err(
                 "Voice typing needs a recording of at most one minute. Your message is unchanged."
                     .into(),
             );
         }
-        if captured_as != Mode::OpenAi && self.platform != "win32" {
+        if host_stale.is_none()
+            && captured_as.is_some_and(|mode| mode != Mode::OpenAi)
+            && self.platform != "win32"
+        {
             return Err(local_only(self.platform));
         }
         let key = {
             let _read = lock(&SETTINGS_WRITES);
+            // Window save marks the old capture before it queues a write. A
+            // cancelled capture that had not yet snapshotted its settings
+            // must not read the replacement key, even if the mode is unchanged.
+            if cancel.load(Ordering::Acquire) {
+                return Err(CANCELLED.into());
+            }
             let stored = self.read();
             let settings = stored.public(self.platform);
+            let captured_as = captured_as.unwrap_or(settings.mode);
             if captured_as != settings.mode {
-                return Err("Voice typing changed in Settings. Your message is unchanged. Press the microphone again.".into());
+                return Err(host_stale.unwrap_or("Voice typing changed in Settings. Your message is unchanged. Press the microphone again.").into());
             }
             if captured_as != Mode::OpenAi {
                 return Err(

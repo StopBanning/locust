@@ -14,6 +14,7 @@ const SITES: &[(&str, usize, &str)] = &[
     // Electron the-network-is-written-down.test.ts:77 (`cloud-computer.ts`): a free port here, checked and asked once.
     ("core/src/cloud_computer/runner.rs", 2, "Locust picks a free port on `127.0.0.1`"),
     ("core/src/cli_client.rs", 1, "Native's local CLI bridge"),
+    ("core/src/cloud_computer/runner.rs", 2, "Your cloud computer"),
     ("core/src/door.rs", 2, "Let your other AI apps use Locust"),
     ("core/src/engine.rs", 1, "Native's local engine bridge"),
     ("core/src/github_issues.rs", 1, "Pictures on a GitHub issue"),

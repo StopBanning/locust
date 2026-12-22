@@ -57,6 +57,12 @@ if [ "$PROFILE" = product ]; then (cd "$HERE" && cargo build --profile product);
 RUST_NOTICES="$(mktemp)"
 python3 "$HERE/scripts/rust-notices.py" --app "$RUST_NOTICES" || { rm -f "$RUST_NOTICES"; echo "bundle-mac.sh: the Rust libraries' licences could not be gathered; an app is not made without them" >&2; exit 1; }
 
+# A release must agree with the checked-in list. The build above has put the
+# sources on disk; rust-notices.py checks them with Cargo offline and locked.
+if [ "$MODE" = release ]; then
+  python3 "$HERE/scripts/rust-notices.py" --check || { rm -f "$RUST_NOTICES"; exit 1; }
+fi
+
 EXE=locust-native
 MIC="<key>NSMicrophoneUsageDescription</key><string>Locust uses the microphone only while you use voice typing or a voice call.</string>"
 ACCESSORY=""
@@ -96,13 +102,14 @@ cp "$NOTICES" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 mv "$RUST_NOTICES" "$APP/Contents/Resources/THIRD_PARTY_NOTICES_RUST.md" && chmod 644 "$APP/Contents/Resources/THIRD_PARTY_NOTICES_RUST.md"
 cp "$STD_NOTICES" "$APP/Contents/Resources/COPYRIGHT-library.html"
 # Memory recall's model and its vocabulary (core/src/memory_recall.rs), staged by `node _tools/vendor-recall.mjs`: 23 MB
-# that is not in the repository. An app made without them ranks memories by keyword, so it is said, loudly.
+# that is not in the repository. A preview can fall back to keywords; the release preflight requires both files.
 if [ -z "$BUDDY" ]; then
+  cp "$REPO/CHANGELOG.md" "$APP/Contents/Resources/CHANGELOG.md"
   RECALL="$REPO/apps/desktop/resources/recall"
   if [ -f "$RECALL/model.onnx" ] && [ -f "$RECALL/vocab.txt" ]; then
     mkdir -p "$APP/Contents/Resources/recall"
     cp "$RECALL/model.onnx" "$RECALL/vocab.txt" "$APP/Contents/Resources/recall/"
-  else
+  elif [ "$MODE" != release ]; then
     echo "bundle-mac.sh: WARNING: $NAME.app has no memory-recall model; run node _tools/vendor-recall.mjs first" >&2
   fi
 fi
@@ -132,6 +139,9 @@ $MIC
 $URLS$ACCESSORY$RUST_APP
 </dict></plist>
 PLIST
+if [ "$MODE" = release ]; then
+  python3 "$HERE/scripts/check-mac-bundle.py" "$APP"
+fi
 codesign --force --sign - "$APP" >/dev/null 2>&1
 echo "$APP ($VERSION, $ID, $(du -sh "$APP" | cut -f1))"
 
@@ -155,8 +165,21 @@ if [ "$MODE" = release ]; then
     rm -rf "$STAGE" "$IMAGE"
     exit 1
   fi
+  # This script built the Rust app above. Bind its release receipt to the
+  # finished image bytes, not to a publish flag or an image's shared name.
+  if ! CHECKSUM="$(shasum -a 256 < "$IMAGE")"; then
+    echo "bundle-mac.sh: the disk image's app receipt could not be made" >&2
+    rm -rf "$STAGE" "$IMAGE"
+    exit 1
+  fi
+  SHA256="${CHECKSUM%% *}"
+  printf '{"locust_app":"rust","name":"%s","sha256":"%s"}\n' "${DMG##*/}" "$SHA256" > "$STAGE/locust-app.json"
+  # Publish the receipt first: an interrupted replacement cannot validate
+  # against the previous image unless its bytes are identical.
+  mv "$STAGE/locust-app.json" "$DMG.locust-app.json"
   rm -rf "$STAGE"
   rm -f "$DMG"
   mv "$IMAGE" "$DMG"
   echo "$DMG ($(du -sh "$DMG" | cut -f1))"
+  echo "$DMG.locust-app.json (keep beside the image when publishing)"
 fi
