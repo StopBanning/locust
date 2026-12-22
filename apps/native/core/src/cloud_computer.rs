@@ -978,6 +978,12 @@ pub(crate) fn safe_provider_reason(line: &str) -> Option<&str> {
         return None;
     }
     let lower = line.to_ascii_lowercase();
+    if ["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_"]
+        .iter()
+        .any(|prefix| lower.contains(prefix))
+    {
+        return None;
+    }
     if lower.contains("://")
         || lower.contains("www.")
         || lower.contains('@')
@@ -1011,28 +1017,61 @@ pub(crate) fn safe_provider_reason(line: &str) -> Option<&str> {
     {
         return None;
     }
-    for field in lower.split_whitespace() {
-        let field = field.trim_matches(|c: char| matches!(c, '\'' | '"' | '(' | ')' | ','));
-        let path = field.starts_with('/')
-            || field.starts_with("./")
-            || field.starts_with("../")
-            || field.as_bytes().get(1..3) == Some(b":\\");
-        if !path {
-            if field.split('.').count() > 1
-                && field
-                    .trim_end_matches('.')
-                    .rsplit_once('.')
-                    .is_some_and(|(host, suffix)| {
-                        host.chars().any(|c| c.is_ascii_alphabetic())
-                            && suffix.len() >= 2
-                            && suffix.bytes().all(|b| b.is_ascii_alphabetic())
-                    })
-            {
-                return None;
-            }
-            if field
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|word| word.chars().count() >= 20 && !dictionary_prose(word))
+    for field in line.split_whitespace() {
+        let field = field.trim_matches(|c: char| matches!(c, '\'' | '"' | '(' | ')' | ',' | '.'));
+        let device_code = |part: &str| {
+            part.len() == 9
+                && part.as_bytes()[4] == b'-'
+                && part.bytes().enumerate().all(|(index, byte)| {
+                    index == 4 || byte.is_ascii_uppercase() || byte.is_ascii_digit()
+                })
+        };
+        if field.contains(['/', '+'])
+            && field
+                .bytes()
+                .any(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            && field
+                .bytes()
+                .filter(|byte| byte.is_ascii_alphanumeric())
+                .count()
+                >= 40
+            && field
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"/+=".contains(&byte))
+        {
+            return None;
+        }
+        if field
+            .split_once(':')
+            .is_some_and(|(_, tail)| !tail.is_empty())
+            && field
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b':')
+            && field
+                .bytes()
+                .filter(|byte| byte.is_ascii_alphanumeric())
+                .count()
+                >= 20
+        {
+            return None;
+        }
+        let host = field.split(['/', '?', '#', ':']).next().unwrap_or_default();
+        if host.rsplit_once('.').is_some_and(|(name, suffix)| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+                && suffix.len() >= 2
+                && suffix.bytes().all(|b| b.is_ascii_alphabetic())
+        }) {
+            return None;
+        }
+        // A path can be long; its individual components still cannot be opaque credentials.
+        for part in field.split(['/', '\\']) {
+            if device_code(part)
+                || part.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                    word.chars().count() >= 20 && !dictionary_prose(&word.to_ascii_lowercase())
+                })
             {
                 return None;
             }

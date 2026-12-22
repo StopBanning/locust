@@ -794,6 +794,20 @@ fn unfamiliar_reasons_drop_every_potential_secret_instead_of_a_partial_line() {
         format!("failure: https://example.invalid/sign-in?state={short}"),
         format!("failure: ssh://user:{short}@example.invalid"),
         format!("failure: www.example.invalid/{short}"),
+        format!("Refusal: gho_{long}"),
+        format!("Refusal: ghs_{long}"),
+        format!("Refusal: github_pat_{long}"),
+        "Refusal: ABCD-1234".into(),
+        format!(
+            "Refusal: {}",
+            ["U2FtcGxl", "/Xk9uZw+", "Y3JlZGVu", "dGlhbFNh", "bXBsZQ=="].join("")
+        ),
+        format!(
+            "Refusal: {}",
+            ["A1bcdefG3", "hijK45lmn", "opQ678rst"].join(":")
+        ),
+        format!("Refusal: example.invalid/{short}"),
+        format!("Refusal: /tmp/{long}/index"),
         format!("failure: mailto:{short}@example.invalid"),
         format!("failure: {short}\nTry again."),
         format!("failure: \u{1b}[31m{short}"),
