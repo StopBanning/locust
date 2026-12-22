@@ -3,6 +3,8 @@
 //! shell. Agent launch goes through the guarded plain-shell builders in `lines`.
 
 mod lines;
+#[cfg(unix)]
+pub mod runner;
 
 pub use lines::{
     AGENT_GUARD, CLOUD_OPENCODE, CLOUD_TOOLS, agent_line, bring_steps, carry_script,

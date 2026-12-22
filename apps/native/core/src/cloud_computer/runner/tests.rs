@@ -1,0 +1,144 @@
+use super::*;
+
+const SH: &str = "/bin/sh";
+fn args(code: &str) -> Vec<String> {
+    vec!["-c".into(), code.into()]
+}
+fn gh(code: &str, input: Option<&[u8]>, timeout: Duration) -> CommandAnswer {
+    run_gh(
+        Path::new(SH),
+        GhRequest {
+            args: &args(code),
+            input,
+            timeout,
+        },
+    )
+}
+
+#[test]
+fn gh_passes_the_input_without_a_terminal_or_prompts() {
+    let bytes = b"fixture\0\xff";
+    let answer = gh(
+        r#"test "$GH_PROMPT_DISABLED:$GH_NO_UPDATE_NOTIFIER:$NO_COLOR" = "1:1:1" || exit 9; cat"#,
+        Some(bytes),
+        Duration::from_secs(3),
+    );
+    assert_eq!(answer.code, 0);
+    assert_eq!(answer.stdout, bytes);
+}
+#[test]
+fn git_keeps_bytes_the_working_folder_and_index_override() {
+    let cwd = Path::new("/tmp");
+    let answer = run_git(
+        Path::new(SH),
+        GitRequest {
+            args: &args(
+                r#"test "$GIT_TERMINAL_PROMPT:$GIT_INDEX_FILE:$PWD" = "0:/tmp/fixture-index:/tmp" || exit 9; printf '\377\000'"#,
+            ),
+            folder: cwd,
+            env: &[("GIT_INDEX_FILE", Path::new("/tmp/fixture-index"))],
+        },
+    );
+    assert_eq!(answer.code, 0);
+    assert_eq!(answer.stdout, [255, 0]);
+}
+#[test]
+fn overflowing_command_is_not_a_successful_partial_answer() {
+    let mut command = Command::new(SH);
+    let answer = once(
+        command.args(args("printf '1234567890'")),
+        &[],
+        Duration::from_secs(3),
+        8,
+    );
+    assert_eq!(answer.code, 125);
+    assert!(answer.stdout.is_empty());
+}
+#[test]
+fn deadline_reaps_the_command_and_kills_its_descendant() {
+    let answer = gh("sleep 30 & echo $!; wait", None, Duration::from_secs(1));
+    assert_eq!(answer.code, 124);
+    let pid = String::from_utf8(answer.stdout)
+        .unwrap()
+        .trim()
+        .parse::<i32>()
+        .unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        let started = Instant::now();
+        loop {
+            // A zombie is already dead and can wait for init to adopt/reap it.
+            let live = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| {
+                    stat.rsplit_once(") ")
+                        .map(|(_, rest)| !rest.starts_with("Z "))
+                })
+                .unwrap_or(false);
+            if !live {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "descendant survived timeout"
+            );
+            thread::sleep(TICK);
+        }
+    }
+}
+#[test]
+fn sign_in_relays_stdout_but_only_classifies_stderr() {
+    let mut io = LocalSignIn::new(SH.into());
+    let process = io
+        .start(&args(
+            "printf 'LOCUST_OK\n'; printf 'HTTP 403 ghp_fixture_do_not_show\n' >&2; exit 1",
+        ))
+        .unwrap();
+    let mut bytes = Vec::new();
+    let started = Instant::now();
+    loop {
+        assert!(started.elapsed() < Duration::from_secs(3));
+        match io.next_event(Duration::from_secs(3)) {
+            SignInEvent::Output {
+                process: id,
+                bytes: more,
+            } if id == process => bytes.extend(more),
+            SignInEvent::Exited {
+                process: id,
+                permission_denied,
+            } => {
+                assert_eq!(id, process);
+                assert!(permission_denied);
+                break;
+            }
+            _ => (),
+        }
+    }
+    assert_eq!(bytes, b"LOCUST_OK\n");
+}
+
+#[test]
+fn loopback_requires_an_http_answer_and_two_live_processes() {
+    let server = TcpListener::bind(loopback(0)).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut io = LocalSignIn::new(SH.into());
+    assert!(!io.port_free(port));
+    assert_ne!(free_port().unwrap(), port);
+    let relay = io.start(&args("exec sleep 10")).unwrap();
+    let forward = io.start(&args("exec sleep 10")).unwrap();
+    let listener = thread::spawn(move || {
+        let (mut conn, peer) = server.accept().unwrap();
+        assert!(peer.ip().is_loopback());
+        let mut buf = [0; 512];
+        conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let n = conn.read(&mut buf).unwrap();
+        assert!(buf[..n].starts_with(b"GET / "));
+        conn.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+    });
+    assert!(io.reaches(relay, forward, port, Duration::from_secs(3)));
+    listener.join().unwrap();
+    io.stop(forward);
+    assert!(!io.reaches(relay, forward, port, Duration::from_secs(1)));
+    assert!(io.port_free(port));
+}
