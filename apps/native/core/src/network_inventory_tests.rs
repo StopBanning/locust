@@ -11,6 +11,8 @@ const SITES: &[(&str, usize, &str)] = &[
     ("core/src/chat_discord.rs", 1, "Your teammates in Discord"),
     ("core/src/chat_http.rs", 2, "Native's shared HTTPS transport"),
     ("core/src/chat_slack.rs", 1, "Your teammates in Slack"),
+    // Electron the-network-is-written-down.test.ts:77 (`cloud-computer.ts`): a free port here, checked and asked once.
+    ("core/src/cloud_computer/runner.rs", 2, "Locust picks a free port on `127.0.0.1`"),
     ("core/src/cli_client.rs", 1, "Native's local CLI bridge"),
     ("core/src/door.rs", 2, "Let your other AI apps use Locust"),
     ("core/src/engine.rs", 1, "Native's local engine bridge"),
