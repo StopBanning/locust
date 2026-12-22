@@ -37,6 +37,7 @@ struct Ports {
     calls: Vec<Vec<String>>,
     stopped: Vec<u64>,
     probes: Vec<u16>,
+    waits: Vec<Duration>,
     free: bool,
     through: bool,
 }
@@ -47,6 +48,7 @@ impl Ports {
             calls: Vec::new(),
             stopped: Vec::new(),
             probes: Vec::new(),
+            waits: Vec::new(),
             free: true,
             through: true,
         }
@@ -60,6 +62,7 @@ impl SignInIo for Ports {
 
     fn next_event(&mut self, left: Duration) -> SignInEvent {
         assert!(left <= WAIT);
+        self.waits.push(left);
         self.events
             .pop_front()
             .expect("all fixture events were explicit")
@@ -576,4 +579,18 @@ fn sign_in_reference_bytes_and_explicit_native_differences() {
             assert!(electron_script.contains(common) && native_script.contains(common));
         }
     }
+}
+
+// cloud-computer.ts:633,740: 10 minute browser wait; remote command stays on its own timeout.
+#[test]
+fn the_sign_in_wait_is_ten_minutes_and_says_so() {
+    let mut ports = Ports::new([SignInEvent::TimedOut]);
+    assert_eq!(
+        err(sign(&mut ports, CloudAgent::Claude, &mut Vec::new())),
+        "Claude Code was not signed in: the page in your browser was not finished within 10 minutes. Try again when you are ready."
+    );
+    assert!(ports.waits[0] <= Duration::from_secs(600));
+    assert!(ports.waits[0] > Duration::from_secs(599));
+    assert_eq!(ports.stopped, [1]);
+    assert!(sign_in_script(CloudAgent::Claude).contains("timeout 900"));
 }

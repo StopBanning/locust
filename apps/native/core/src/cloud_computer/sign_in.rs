@@ -3,7 +3,7 @@
 use super::*;
 use url::Url;
 
-const WAIT: Duration = Duration::from_secs(15 * 60);
+const WAIT: Duration = Duration::from_secs(10 * 60);
 const FORWARD_WAIT: Duration = Duration::from_secs(30);
 const MAX_LINE: usize = 8192;
 const SAFE_REASON: &str = "OAuth error: the request was refused.";
@@ -175,7 +175,7 @@ impl CloudComputerHost<'_> {
         let mut safe_reason = false;
         let timed_out = || {
             CloudComputerError::Other(format!(
-                "{who} was not signed in: the page in your browser was not finished within 15 minutes. Try again when you are ready."
+                "{who} was not signed in: the page in your browser was not finished within {} minutes. Try again when you are ready.", WAIT.as_secs() / 60
             ))
         };
         let bad_page = || {
