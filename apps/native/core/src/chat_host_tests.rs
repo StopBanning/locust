@@ -47,11 +47,24 @@ struct Wire {
     sent: Mutex<Vec<Sent>>,
     edited: Mutex<Vec<(String, String)>>,
     next: AtomicU64,
+    journal: Option<PathBuf>,
+}
+
+impl Wire {
+    fn record(&self, word: &str) {
+        if let Some(path) = &self.journal {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            writeln!(file, "{word}").unwrap();
+        }
+    }
 }
 
 impl ChatTransport for Wire {
-    fn stop(&self) {}
+    fn stop(&self) { self.record("stop"); }
     fn send(&self, _place: &str, text: &str, extra: &ChatSendExtra) -> Option<String> {
+        if text.contains("needs your approval") { self.record("card"); }
+        if text.contains("The synthetic answer.") { self.record("reply"); }
         self.sent.lock().unwrap().push(Sent { text: text.to_owned(), extra: extra.clone() });
         Some(format!("msg_{}", self.next.fetch_add(1, Ordering::SeqCst)))
     }
@@ -125,6 +138,7 @@ impl ChatApp for StandIn {
         secret.starts_with("stand-in-")
     }
     fn connect(&self, _secret: &str, _bot: &ChatBot, events: Arc<dyn ChatEvents>) -> Arc<dyn ChatTransport> {
+        self.wire.record("connect");
         events.connected();
         self.wire.clone()
     }
@@ -527,4 +541,159 @@ fn a_record_names_how_a_card_was_answered_and_nothing_for_another_card() {
     assert_eq!(answer_in_record(&path, "appr_always"), Some(SettledHow::Allowed));
     assert_eq!(answer_in_record(&path, "appr_other"), None);
     assert_eq!(answer_in_record(&h.root.join("missing.jsonl"), &id), None);
+}
+
+// Two actual processes and the private engine socket. Only the transport, model admission
+// and final ledger reply are faked; the link, persisted pairing and host entry are real.
+const OWNER_STAGE: &str = "LOCUST_TEST_CHAT_OWNER_STAGE";
+const OWNER_ROOT: &str = "LOCUST_TEST_CHAT_OWNER_ROOT";
+const OWNER_TEST: &str = "chat_host::tests::the_window_and_engine_own_one_chat_link";
+
+fn process_link(root: &Path, journal: bool, app: &str) -> Arc<ChatLink> {
+    let wire = Arc::new(Wire { journal: journal.then(|| root.join("counts")), ..Default::default() });
+    create_chat_link(
+        Arc::new(StandIn { words: words(), wire: wire.clone(), codes: AtomicU64::new(1) }),
+        ChatLinkOptions {
+            directory: root.join(app),
+            secrets: Arc::new(XorBox),
+            refusal: Arc::new(|| None),
+            computer: Arc::new(|| "test computer".into()),
+            team: Arc::new(team),
+            start: Arc::new(move |_, _, _| {
+                wire.record("start");
+                ChatStart::Ok { mission_id: "m_owner".into() }
+            }),
+            read: Arc::new(|id| Some(ChatMission {
+                mission_id: id.into(), phase: "completed".into(),
+                events: vec![serde_json::json!({"type":"message.delta", "payload":{"itemId":"answer","operation":"replace","text":"The synthetic answer.","final":true}})],
+                started_by_kind: None, continues_from_mission_id: None, host_failure_message: None,
+            })),
+            live: Arc::new(|_| false), carried: Arc::new(|_| false),
+            waiting: Arc::new(Vec::new), decide: Arc::new(|_| false), changed: None,
+            note: None, now: None, typing_ms: None,
+        },
+    )
+}
+
+pub(super) fn process_test_host() -> Option<Arc<ChatHost>> {
+    let root = PathBuf::from(std::env::var_os(OWNER_ROOT)?);
+    let h = Arc::new(ChatHost {
+        discord: process_link(&root, true, "discord"),
+        slack: process_link(&root, true, "slack"),
+        telegram: process_link(&root, true, "telegram"),
+    });
+    h.discord.load();
+    h.slack.load();
+    h.telegram.load();
+    Some(h)
+}
+
+fn owner_incoming(link: &Arc<ChatLink>, id: &str, text: &str) {
+    link.handle_message(ChatIncoming {
+        from: "person".into(), bot: false, place: "chat_1".into(), direct: true,
+        id: id.into(), text: Some(text.into()), sent_at: chrono::Utc::now().timestamp_millis() as u64,
+        reply_to: None, answer_to: Some(id.into()), name: Some("Test".into()), username: None,
+        command: None, respond: None,
+    });
+}
+
+fn owner_work(h: &ChatHost) {
+    owner_incoming(&h.telegram, "same-update", "/ada hello");
+    let card = Request {
+        approval_id: "a_owner".into(), mission_id: "m_owner".into(),
+        runtime: "codex".into(), kind: Kind::Command, summary: "Check".into(),
+        detail: "echo synthetic".into(), cwd: None, requested_at: "2026-01-01T00:00:00Z".into(),
+        always_covers: None, always_key: None, data_sent_says: None, reversible_says: None,
+        patch: None, claude_input: None, skippable: false, answer_in: None, questions: Vec::new(),
+    };
+    h.telegram.card_raised(&card, Some("Ada"));
+    h.telegram.card_raised(&card, Some("Ada"));
+    on_run_ended("m_owner");
+    on_run_ended("m_owner");
+}
+
+fn await_word(read: &std::sync::mpsc::Receiver<String>, word: &str) {
+    loop {
+        let line = read.recv_timeout(Duration::from_secs(30)).expect("child did not report its boundary");
+        if line == word { return; }
+    }
+}
+
+#[test]
+fn the_window_and_engine_own_one_chat_link() {
+    use crate::engine_api::{self, EngineApi};
+    use crate::engine_process::{Client, Server, SOCKET};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let stage = std::env::var(OWNER_STAGE).unwrap_or_default();
+    if stage == "engine" {
+        let root = PathBuf::from(std::env::var_os(OWNER_ROOT).unwrap());
+        let server = Server::start(&root.join("native")).expect("engine can listen");
+        assert!(server.socket().exists());
+        println!("OWNER_READY");
+        std::io::stdout().flush().unwrap();
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "prepare");
+        let h = host().unwrap();
+        println!("OWNER_PREPARED");
+        std::io::stdout().flush().unwrap();
+        line.clear();
+        std::io::stdin().lock().read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "work");
+        owner_work(&h);
+        println!("OWNER_DONE");
+        std::io::stdout().flush().unwrap();
+        return;
+    }
+    if stage == "window" {
+        let root = PathBuf::from(std::env::var_os(OWNER_ROOT).unwrap());
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", OWNER_TEST, "--nocapture"])
+            .env(OWNER_STAGE, "engine").stdin(Stdio::piped()).stdout(Stdio::piped())
+            .spawn().unwrap();
+        let out = child.stdout.take().unwrap();
+        let (say, hear) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = say.send(line);
+            }
+        });
+        await_word(&hear, "OWNER_READY");
+        let client = Arc::new(Client::new(root.join("native").join(SOCKET)));
+        assert!(client.answers());
+        engine_api::install(client).unwrap();
+        let shown = settings(ChatAppId::Telegram);
+        assert!(shown.chat.is_some(), "opening Settings reads the kept pairing");
+        writeln!(child.stdin.as_mut().unwrap(), "prepare").unwrap();
+        await_word(&hear, "OWNER_PREPARED");
+        let owned = HOST.get().and_then(|h| h.lock().unwrap().clone());
+        // Simulate the same inbound provider update reaching whichever process
+        // opened a transport. A window with no owner never has an update to deliver.
+        if let Some(owned) = owned { owner_work(&owned); }
+        writeln!(child.stdin.as_mut().unwrap(), "work").unwrap();
+        await_word(&hear, "OWNER_DONE");
+        assert!(child.wait().unwrap().success());
+        reader.join().unwrap();
+        let counts = std::fs::read_to_string(root.join("counts")).unwrap();
+        for word in ["connect", "start", "card", "reply"] {
+            assert_eq!(counts.lines().filter(|l| *l == word).count(), 1, "one {word} from the one owner; {counts}");
+        }
+        return;
+    }
+
+    // Seed one fake paired bot without recording transport use; no actual provider or token.
+    let root = std::env::temp_dir().join(format!("ch-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let seed = process_link(&root, false, "telegram");
+    let ready = seed.set_token(TokenInput::Single("stand-in-token".into()));
+    let link = ready.link.unwrap().url;
+    owner_incoming(&seed, "seed", &format!("/start {}", link.split("start=").nth(1).unwrap()));
+    assert!(seed.settings().chat.is_some());
+    seed.dispose();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", OWNER_TEST, "--nocapture"])
+        .env(OWNER_STAGE, "window").env(OWNER_ROOT, &root).output().unwrap();
+    let _ = std::fs::remove_dir_all(root);
+    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
 }

@@ -204,14 +204,17 @@ fn is_mission_live(mission_id: &str) -> bool {
 }
 
 fn host() -> Option<Arc<ChatHost>> {
-    if cfg!(test) {
-        return None;
-    }
     let lock = HOST.get_or_init(|| Mutex::new(None));
     let mut guard = crate::invariants::lock(lock);
     if let Some(ref h) = *guard {
         return Some(h.clone());
     }
+    #[cfg(test)]
+    if let Some(h) = tests::process_test_host() {
+        *guard = Some(h.clone());
+        return Some(h);
+    }
+    if cfg!(test) { return None; }
     let dir = native::store()?.root().to_path_buf();
     #[cfg(target_os = "macos")]
     let (http, ws): (Arc<dyn HttpClient>, Arc<dyn WsClient>) = {
