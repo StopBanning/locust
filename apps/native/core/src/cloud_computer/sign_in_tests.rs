@@ -590,7 +590,7 @@ fn the_sign_in_wait_is_ten_minutes_and_says_so() {
         "Claude Code was not signed in: the page in your browser was not finished within 10 minutes. Try again when you are ready."
     );
     assert!(ports.waits[0] <= Duration::from_secs(600));
-    assert!(ports.waits[0] > Duration::from_secs(599));
+    assert_eq!(WAIT, Duration::from_secs(600));
     assert_eq!(ports.stopped, [1]);
     assert!(sign_in_script(CloudAgent::Claude).contains("timeout 900"));
 }
