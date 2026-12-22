@@ -1523,10 +1523,13 @@ pub fn change_memory(
                 }
             }
             "edit" => {
-                // memory-store.ts update: one line, as every memory is (boundedMemoryText).
+                // memory-store.ts update: one line, as every memory is (boundedMemoryText), and a secret said as one.
                 let text = memory_text(text.unwrap_or(""));
-                if text.is_empty() || secret(&text) {
+                if text.is_empty() {
                     return Err("A memory is one line of text, up to 300 characters.".into());
+                }
+                if let Some(kind) = secret_kind(&text) {
+                    return Err(memory_secret_refusal(kind));
                 }
                 // The person's own words are credited to the person, whoever kept the memory first (A1.6).
                 if rows[at]["text"] != text {

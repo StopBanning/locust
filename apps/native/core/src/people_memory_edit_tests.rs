@@ -1,5 +1,5 @@
 //! The person's own edit of a memory on the Memory screen (memory-store.ts `update`, MemoryScreen.tsx save): the new
-//! words are cleaned the way every memory is (`boundedMemoryText`).
+//! words are cleaned the way every memory is (`boundedMemoryText`), and a secret is refused in its own words.
 use super::*;
 
 struct Temp(PathBuf);
@@ -33,4 +33,14 @@ fn an_edit_past_three_hundred_characters_says_it_was_cut() {
     let text = memories(&store).unwrap()["memories"][0]["text"].as_str().unwrap().to_owned();
     assert_eq!(text, memory_text(&"word ".repeat(80)));
     assert!(text.ends_with('…'), "{text}");
+}
+
+// memory-store.ts:532-533: a secret in an edit is refused with what it is, not as text that is too long.
+#[test]
+fn an_edit_holding_a_secret_is_refused_for_the_secret() {
+    let (_t, store, id) = kept_memory();
+    let words = "The admin login is admin / P@ssw0rd-2026!";
+    let kind = crate::secrets::secret_in(words).expect("a password the store refuses");
+    assert_eq!(change_memory(&store, &id, "edit", Some(words)), Err(crate::secrets::secret_refusal(kind)));
+    assert_eq!(memories(&store).unwrap()["memories"][0]["text"], "Tests run with pnpm test.");
 }
