@@ -1030,11 +1030,7 @@ pub(crate) fn safe_provider_reason(line: &str) -> Option<&str> {
             && field
                 .bytes()
                 .any(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-            && field
-                .bytes()
-                .filter(|byte| byte.is_ascii_alphanumeric())
-                .count()
-                >= 40
+            && field.len() >= 40
             && field
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"/+=".contains(&byte))

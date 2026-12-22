@@ -800,7 +800,7 @@ fn unfamiliar_reasons_drop_every_potential_secret_instead_of_a_partial_line() {
         "Refusal: ABCD-1234".into(),
         format!(
             "Refusal: {}",
-            ["U2FtcGxl", "/Xk9uZw+", "Y3JlZGVu", "dGlhbFNh", "bXBsZQ=="].join("")
+            ["U2FtcGxl", "/Xk9uZw+", "Y3JlZGVu", "dGlhbFN/", "bXBsZQ=="].join("")
         ),
         format!(
             "Refusal: {}",
