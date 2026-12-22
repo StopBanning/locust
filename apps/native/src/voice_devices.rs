@@ -2,12 +2,19 @@
 //! A call's sound is 48 kHz mono; `Microphone` and `Speaker` stand between that and the device, and hold no device,
 //! so the tests run them as they are.
 
+use super::echo::{self, Canceller, Played};
 use super::peer::{CANNOT_START, Devices, FRAME, Input, Output, RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use locust_core::invariants::lock;
 use rubato::{Fft, FixedSync, Resampler, audioadapter_buffers::direct::InterleavedSlice};
+use std::sync::Mutex;
 
 /// A device is left at the rate it has: setting another one would change it for every app that uses it.
-pub(super) struct CpalDevices;
+#[derive(Default)]
+pub(super) struct CpalDevices {
+    /// The call's microphone opens first, and leaves this for its speaker.
+    played: Mutex<Option<Played>>,
+}
 
 impl Devices for CpalDevices {
     fn microphone(&self, input: Input) -> Result<Box<dyn Send>, String> {
@@ -15,7 +22,7 @@ impl Devices for CpalDevices {
             .default_input_device()
             .ok_or(CANNOT_START)?;
         let cfg = mic.default_input_config().map_err(|_| CANNOT_START)?;
-        let input = Microphone::new(input, cfg.sample_rate(), cfg.channels())?;
+        let input = self.microphone_at(input, cfg.sample_rate(), cfg.channels())?;
         let stream = match cfg.sample_format() {
             cpal::SampleFormat::F32 => input_stream(&mic, cfg, input, |v: f32| v),
             cpal::SampleFormat::I16 => {
@@ -36,7 +43,7 @@ impl Devices for CpalDevices {
             .default_output_device()
             .ok_or(CANNOT_START)?;
         let cfg = speaker.default_output_config().map_err(|_| CANNOT_START)?;
-        let output = Speaker::new(output, cfg.sample_rate(), cfg.channels())?;
+        let output = self.speaker_at(output, cfg.sample_rate(), cfg.channels())?;
         let stream = match cfg.sample_format() {
             cpal::SampleFormat::F32 => output_stream(&speaker, cfg, output, |v| v),
             cpal::SampleFormat::I16 => {
@@ -50,6 +57,18 @@ impl Devices for CpalDevices {
         .map_err(|_| CANNOT_START)?;
         stream.play().map_err(|_| CANNOT_START)?;
         Ok(Box::new(stream))
+    }
+}
+
+impl CpalDevices {
+    pub(super) fn microphone_at(&self, input: Input, rate: u32, channels: u16) -> Result<Microphone, String> {
+        let (canceller, played) = echo::pair();
+        *lock(&self.played) = Some(played);
+        Microphone::new(input, rate, channels, Some(canceller))
+    }
+
+    pub(super) fn speaker_at(&self, output: Output, rate: u32, channels: u16) -> Result<Speaker, String> {
+        Speaker::new(output, rate, channels, lock(&self.played).take())
     }
 }
 
@@ -95,18 +114,27 @@ pub(super) struct Microphone {
     input: Input,
     channels: usize,
     rate: Rate,
+    canceller: Option<Canceller>,
     mono: Vec<f32>,
     pcm: Vec<f32>,
+    clean: Vec<f32>,
 }
 
 impl Microphone {
-    pub(super) fn new(input: Input, rate: u32, channels: u16) -> Result<Self, String> {
+    pub(super) fn new(
+        input: Input,
+        rate: u32,
+        channels: u16,
+        canceller: Option<Canceller>,
+    ) -> Result<Self, String> {
         Ok(Self {
             input,
             channels: usize::from(channels.max(1)),
             rate: Rate::new(rate, RATE)?,
+            canceller,
             mono: Vec::new(),
             pcm: Vec::new(),
+            clean: Vec::new(),
         })
     }
 
@@ -119,7 +147,13 @@ impl Microphone {
         );
         self.pcm.clear();
         self.rate.push(&self.mono, &mut self.pcm);
-        self.input.samples(&self.pcm);
+        let Some(canceller) = self.canceller.as_mut() else {
+            return self.input.samples(&self.pcm);
+        };
+        // While muted too, so it still knows the room when the person speaks again; `samples` lets nothing out.
+        self.clean.clear();
+        canceller.clean(&self.pcm, &mut self.clean);
+        self.input.samples(&self.clean);
     }
 }
 
@@ -128,6 +162,7 @@ pub(super) struct Speaker {
     output: Output,
     channels: usize,
     rate: Rate,
+    told: Option<Played>,
     pcm: Vec<f32>,
     /// At the device's rate, from `played` on.
     ready: Vec<f32>,
@@ -135,11 +170,17 @@ pub(super) struct Speaker {
 }
 
 impl Speaker {
-    pub(super) fn new(output: Output, rate: u32, channels: u16) -> Result<Self, String> {
+    pub(super) fn new(
+        output: Output,
+        rate: u32,
+        channels: u16,
+        told: Option<Played>,
+    ) -> Result<Self, String> {
         Ok(Self {
             output,
             channels: usize::from(channels.max(1)),
             rate: Rate::new(RATE, rate)?,
+            told,
             pcm: Vec::new(),
             ready: Vec::new(),
             played: 0,
@@ -155,6 +196,9 @@ impl Speaker {
             let wanted = self.rate.next_block(frames - self.ready.len());
             self.pcm.clear();
             self.pcm.extend((0..wanted).map(|_| sound(self.output.next())));
+            if let Some(told) = self.told.as_mut() {
+                told.tell(&self.pcm);
+            }
             self.rate.push(&self.pcm, &mut self.ready);
         }
         for frame in data.chunks_mut(self.channels) {
@@ -172,14 +216,14 @@ fn sound(sample: f32) -> f32 {
 
 /// One channel from one rate to another. It keeps what a buffer leaves over, and the filter's own memory, so where the
 /// device cuts its buffers is not heard. The same rate passes through untouched.
-struct Rate {
+pub(super) struct Rate {
     fft: Option<Fft<f32>>,
     waiting: Vec<f32>,
     block: Vec<f32>,
 }
 
 impl Rate {
-    fn new(from: u32, to: u32) -> Result<Self, String> {
+    pub(super) fn new(from: u32, to: u32) -> Result<Self, String> {
         // About 10 ms at a time: half of that is the filter's delay.
         let fft = (from != to)
             .then(|| Fft::new(from as usize, to as usize, from.div_ceil(100) as usize, 1, FixedSync::Both))
@@ -201,7 +245,7 @@ impl Rate {
         })
     }
 
-    fn push(&mut self, pcm: &[f32], out: &mut Vec<f32>) {
+    pub(super) fn push(&mut self, pcm: &[f32], out: &mut Vec<f32>) {
         let Some(fft) = self.fft.as_mut() else {
             out.extend_from_slice(pcm);
             return;

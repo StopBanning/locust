@@ -48,7 +48,7 @@ fn loudness(pcm: &[f32]) -> f32 {
 /// What the call hears of `mono` played into a stereo microphone, in the buffers given.
 fn through_microphone(mono: &[f32], rate: u32, buffers: &[usize]) -> Vec<f32> {
     let (input, heard) = Input::connected();
-    let mut microphone = Microphone::new(input, rate, 2).unwrap();
+    let mut microphone = Microphone::new(input, rate, 2, None).unwrap();
     let (mut at, mut turn) = (0, buffers.iter().cycle());
     while at < mono.len() {
         let end = (at + turn.next().unwrap()).min(mono.len());
@@ -62,7 +62,7 @@ fn through_microphone(mono: &[f32], rate: u32, buffers: &[usize]) -> Vec<f32> {
 
 /// What the left of a stereo speaker plays of `pcm`, asked for in the buffers given.
 fn through_speaker(pcm: &[f32], rate: u32, buffers: &[usize]) -> Vec<f32> {
-    let mut speaker = Speaker::new(Output::saying(pcm), rate, 2).unwrap();
+    let mut speaker = Speaker::new(Output::saying(pcm), rate, 2, None).unwrap();
     let wanted = pcm.len() * rate as usize / RATE as usize;
     let (mut played, mut turn) = (Vec::new(), buffers.iter().cycle());
     while played.len() < wanted {
@@ -135,7 +135,7 @@ fn a_device_at_the_calls_own_rate_adds_no_delay_and_changes_no_sample() {
 #[test]
 fn a_slow_speakers_buffer_is_counted_in_the_calls_own_samples() {
     for (rate, frames, least) in [(16_000, 512, 1_536), (44_100, 512, 558), (48_000, 512, 512), (96_000, 512, 256)] {
-        let mut speaker = Speaker::new(Output::saying(&vec![0.1; 9_600]), rate, 1).unwrap();
+        let mut speaker = Speaker::new(Output::saying(&vec![0.1; 9_600]), rate, 1, None).unwrap();
         speaker.play(&mut vec![0.0f32; frames], &|v| v);
         let (gulp, waiting) = speaker.output.counts();
         assert!(gulp >= least, "{rate}: {gulp} of {least}");

@@ -25,6 +25,8 @@ use std::thread::{self, JoinHandle};
 mod peer;
 #[path = "voice_devices.rs"]
 mod devices;
+#[path = "voice_echo.rs"]
+mod echo;
 #[path = "voice_rtc.rs"]
 mod rtc;
 
@@ -425,7 +427,7 @@ impl NativeAudio {
             access: Box::new(system_access),
             device: Box::new(cpal_device),
             peer: call_peer(PLATFORM),
-            call_devices: Box::new(devices::CpalDevices),
+            call_devices: Box::<devices::CpalDevices>::default(),
         }
     }
 

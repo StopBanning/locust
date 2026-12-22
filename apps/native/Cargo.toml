@@ -58,6 +58,8 @@ mio = { version = "1", features = ["os-poll", "net"] }
 # Talk's codec both ways, and what plays a voice's kept hello. Not `opus2` with mousiki: it does not decode what libopus
 # makes (21 Dec 2026: correlation 0.2 to 0.4 with libopus's own decoding of speech; this one 1.00).
 opus-pure = { version = "0.2.6", default-features = false }
+# Talk's echo canceller, noise suppression and gain: WebRTC's own audio processing in Rust (src/voice_echo.rs).
+sonora = "0.3"
 
 [features]
 # The test tooling: named scenes (`--scene`, `--list-scenes`), Rune's headless renders and scripts (`--snap`, `--tree`,
