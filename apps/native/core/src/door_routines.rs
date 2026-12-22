@@ -47,8 +47,9 @@ fn offer_in(store: &Store, runner: Arc<RoutineRunner>, shared: bool) -> Result<(
     let root = root_of(store);
     let mut server = crate::invariants::lock(&SERVER);
     if server.as_ref().is_some_and(|s| s.root != root || !shared) {
-        // Do not join a listener while holding the runner lock: an admitted request may still be in it.
-        server.take();
+        // The folder and engine mode are fixed for a window's lifetime. Refuse changing the
+        // owner while published rather than blocking the window on an admitted callback's engine call.
+        return Err("The routine runner already belongs to another Locust data folder or engine mode.".into());
     }
     {
         let mut held = crate::invariants::lock(&RUNNER);
@@ -111,15 +112,24 @@ fn ask(store: &Store, request: Value) -> Result<Value, String> {
     }
     #[cfg(test)]
     if let Some(addr) = test_remote(store) {
-        let mut stream = std::net::TcpStream::connect(addr).map_err(|_| UNAVAILABLE.to_owned())?;
-        stream.set_read_timeout(Some(WAIT)).map_err(|_| UNAVAILABLE.to_owned())?;
-        stream.set_write_timeout(Some(WAIT)).map_err(|_| UNAVAILABLE.to_owned())?;
-        return exchange(&mut stream, &request);
+        return ask_remote(|| {
+            let stream = std::net::TcpStream::connect(addr)?;
+            stream.set_read_timeout(Some(WAIT))?;
+            stream.set_write_timeout(Some(WAIT))?;
+            Ok(stream)
+        }, &request);
     }
-    let mut stream = UnixStream::connect(root_of(store).join(SOCKET)).map_err(|_| UNAVAILABLE.to_owned())?;
-    stream.set_read_timeout(Some(WAIT)).map_err(|_| UNAVAILABLE.to_owned())?;
-    stream.set_write_timeout(Some(WAIT)).map_err(|_| UNAVAILABLE.to_owned())?;
-    exchange(&mut stream, &request)
+    ask_remote(|| {
+        let stream = UnixStream::connect(root_of(store).join(SOCKET))?;
+        stream.set_read_timeout(Some(WAIT))?;
+        stream.set_write_timeout(Some(WAIT))?;
+        Ok(stream)
+    }, &request)
+}
+
+fn ask_remote<S: Read + Write>(connect: impl Fn() -> std::io::Result<S>, request: &Value) -> Result<Value, String> {
+    let mut stream = connect().map_err(|_| UNAVAILABLE.to_owned())?;
+    exchange(&mut stream, request)
 }
 
 pub(crate) fn list(store: &Store) -> Option<Vec<Value>> {
