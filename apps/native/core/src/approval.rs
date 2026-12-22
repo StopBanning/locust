@@ -454,10 +454,14 @@ pub fn describe_claude_tool(
     }
     if tool_name == "WebFetch" {
         let url = text(&input["url"]);
-        let host = url
-            .split_once("://")
-            .filter(|(scheme, _)| *scheme == "https" || *scheme == "http")
-            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""));
+        // `new URL(url).host`, as a browser reads it: never a user name before `@`, port kept when not the default.
+        let host = url::Url::parse(&url).ok().and_then(|parsed| {
+            let name = parsed.host_str()?.to_owned();
+            Some(match parsed.port() {
+                Some(port) => format!("{name}:{port}"),
+                None => name,
+            })
+        });
         return (
             Kind::Connector,
             host.filter(|h| !h.is_empty()).map(|host| format!("Open a page on {host}")).unwrap_or_else(|| "Open a web page".into()),
@@ -3025,6 +3029,10 @@ mod approval_guard_tests;
 #[cfg(test)]
 #[path = "approval_saved_deny_tests.rs"]
 mod approval_saved_deny_tests;
+
+#[cfg(test)]
+#[path = "approval_web_fetch_host_tests.rs"]
+mod approval_web_fetch_host_tests;
 
 #[cfg(test)]
 #[path = "claude_asks_on_the_card_tests.rs"]
