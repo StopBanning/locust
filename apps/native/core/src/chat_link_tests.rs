@@ -50,7 +50,13 @@ struct EditedMsg {
     text: String,
 }
 
+type DuringStart = Box<dyn FnOnce(&str) + Send>;
+type DuringPost = Box<dyn FnOnce() + Send>;
+type StartReceipt = Box<dyn FnOnce(String) -> ChatStart + Send>;
+
 struct FakeTransport {
+    during_post: Mutex<Option<DuringPost>>,
+    lose_receipt: std::sync::atomic::AtomicBool,
     sent: Mutex<Vec<SentMsg>>,
     edited: Mutex<Vec<EditedMsg>>,
     commands: Mutex<Vec<Vec<ChatCommand>>>,
@@ -61,6 +67,8 @@ struct FakeTransport {
 impl FakeTransport {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            during_post: Mutex::new(None),
+            lose_receipt: std::sync::atomic::AtomicBool::new(false),
             sent: Mutex::new(Vec::new()),
             edited: Mutex::new(Vec::new()),
             commands: Mutex::new(Vec::new()),
@@ -81,7 +89,9 @@ impl ChatTransport for FakeTransport {
             text: text.to_owned(),
             extra: extra.clone(),
         });
-        Some(id)
+        let hook = self.during_post.lock().unwrap().take();
+        if let Some(hook) = hook { hook(); }
+        if self.lose_receipt.swap(false, Ordering::SeqCst) { None } else { Some(id) }
     }
     fn edit(&self, place: &str, message: &str, text: &str) {
         self.edited.lock().unwrap().push(EditedMsg {
@@ -203,6 +213,8 @@ impl ChatApp for FakeApp {
 
 #[allow(dead_code)]
 struct Harness {
+    during_start: Arc<Mutex<Option<DuringStart>>>,
+    start_receipt: Arc<Mutex<Option<StartReceipt>>>,
     dir: PathBuf,
     app: Arc<FakeApp>,
     link: Arc<ChatLink>,
@@ -246,6 +258,8 @@ fn make_harness(label: &str, team_list: Vec<ChatTeammate>) -> Harness {
     let changes = Arc::new(Mutex::new(Vec::new()));
     let team_arc = Arc::new(team_list);
     let seq = Arc::new(AtomicU64::new(1));
+    let during_start = Arc::new(Mutex::new(None::<DuringStart>));
+    let start_receipt = Arc::new(Mutex::new(None::<StartReceipt>));
 
     let link = create_chat_link(
         app.clone(),
@@ -265,11 +279,16 @@ fn make_harness(label: &str, team_list: Vec<ChatTeammate>) -> Harness {
                 let st = started.clone();
                 let lv = live.clone();
                 let sq = seq.clone();
+                let during = during_start.clone();
+                let receipt = start_receipt.clone();
                 Arc::new(move |tid, text, follow| {
                     st.lock().unwrap().push((tid.to_owned(), text.to_owned(), follow.map(str::to_owned)));
                     let id = format!("m_{}", sq.fetch_add(1, Ordering::SeqCst));
                     lv.lock().unwrap().insert(id.clone());
-                    ChatStart::Ok { mission_id: id }
+                    let hook = during.lock().unwrap().take();
+                    if let Some(hook) = hook { hook(&id); }
+                    let receipt = receipt.lock().unwrap().take();
+                    receipt.map_or_else(|| ChatStart::Ok { mission_id: id.clone() }, |make| make(id.clone()))
                 })
             },
             read: {
@@ -313,7 +332,7 @@ fn make_harness(label: &str, team_list: Vec<ChatTeammate>) -> Harness {
         },
     );
 
-    Harness { dir, app, link, clock, started, missions, live, carried, decided, waiting, refusal, changes }
+    Harness { dir, app, link, clock, started, missions, live, carried, decided, waiting, refusal, changes, during_start, start_receipt }
 }
 
 fn two_mates() -> Vec<ChatTeammate> {
@@ -693,4 +712,90 @@ fn a_pairing_code_is_exactly_eight_digits() {
     assert_eq!(pairing_code_in("4729 1836").as_deref(), Some("47291836"));
     assert_eq!(pairing_code_in("4729 18365"), None);
     assert_eq!(pairing_code_in("4729 183"), None);
+}
+
+#[test]
+fn linked_chat_delivers_an_answer_when_the_run_ends_inside_admission() {
+    let h = make_harness("ends-during-admission", two_mates());
+    pair_chat(&h);
+    let link = h.link.clone();
+    let missions = h.missions.clone();
+    let live = h.live.clone();
+    *h.during_start.lock().unwrap() = Some(Box::new(move |id| {
+        assert!(live.lock().unwrap().remove(id));
+        missions.lock().unwrap().insert(id.into(), ChatMission {
+            mission_id: id.into(),
+            phase: "completed".into(),
+            events: vec![json!({"type": "message.delta", "payload": {"itemId": "x", "operation": "append", "text": "Ready in the linked chat.", "final": true}})],
+            started_by_kind: None,
+            continues_from_mission_id: None,
+            host_failure_message: None,
+        });
+        link.on_run_ended(id);
+    }));
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "60", Some("/ada check"), now));
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("Ready in the linked chat.")).count(), 1);
+    // Duplicate end notification and retried chat delivery cannot send a second answer.
+    h.link.on_run_ended("m_1");
+    h.link.handle_message(incoming("user_1", "chat_1", "60", Some("/ada check"), now));
+    let sent = h.app.transport.sent.lock().unwrap();
+    let answers: Vec<_> = sent.iter().filter(|m| m.text.contains("Ready in the linked chat.")).collect();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].extra.answer_to.as_deref(), Some("60"));
+    assert_eq!(h.started.lock().unwrap().len(), 1);
+}
+
+// Electron chat-link.ts:526-545 saves the admitted missionId, not a prior turn.
+#[test]
+fn linked_chat_follow_up_uses_the_admitted_turn_for_ends_and_the_anchor_to_continue() {
+    let h = make_harness("admitted-turn", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    let finish_inside_start = |words: &'static str| {
+        let link = h.link.clone();
+        let missions = h.missions.clone();
+        let live = h.live.clone();
+        *h.during_start.lock().unwrap() = Some(Box::new(move |id| {
+            assert!(live.lock().unwrap().remove(id));
+            missions.lock().unwrap().insert(id.into(), ChatMission {
+                mission_id: id.into(),
+                phase: "completed".into(),
+                events: vec![json!({"type": "message.delta", "payload": {"itemId": "x", "operation": "append", "text": words, "final": true}})],
+                started_by_kind: None, continues_from_mission_id: None, host_failure_message: None,
+            });
+            link.on_run_ended(id);
+        }));
+    };
+    finish_inside_start("First answer.");
+    h.link.handle_message(incoming("user_1", "chat_1", "70", Some("/ada check"), now));
+    finish_inside_start("Second answer.");
+    *h.start_receipt.lock().unwrap() = Some(Box::new(|id| ChatStart::admitted("m_1".into(), Some(id))));
+    h.link.handle_message(incoming("user_1", "chat_1", "71", Some("/ada more"), now));
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("Second answer.")).count(), 1);
+    h.link.handle_message(incoming("user_1", "chat_1", "72", Some("/ada again"), now));
+    assert_eq!(h.started.lock().unwrap().last().unwrap().2.as_deref(), Some("m_1"));
+}
+
+#[test]
+fn linked_answer_receipt_is_consumed_before_a_post_with_unknown_result() {
+    let h = make_harness("answer-no-receipt", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "73", Some("/ada check"), now));
+    h.live.lock().unwrap().remove("m_1");
+    let path = h.dir.join("fake-chat.json");
+    let link = h.link.clone();
+    *h.app.transport.during_post.lock().unwrap() = Some(Box::new(move || {
+        // This is the file a reopened link reads. A lost network response cannot
+        // leave its turn available to resend, even during the send.
+        let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(kept["turns"].as_array().is_none_or(|a| a.is_empty()));
+        assert!(kept["answered"].as_array().unwrap().iter().any(|a| a["missionId"] == "m_1"));
+        link.on_run_ended("m_1");
+    }));
+    h.app.transport.lose_receipt.store(true, Ordering::SeqCst);
+    h.link.on_run_ended("m_1");
+    h.link.on_run_ended("m_1");
+    assert_eq!(h.app.transport.sent.lock().unwrap().iter().filter(|m| m.text.contains("answer could not be read")).count(), 1);
 }

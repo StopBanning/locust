@@ -150,7 +150,7 @@ fn start_turn(teammate_id: &str, text: &str, follow_up_of: Option<&str>) -> Chat
         model: None,
         effort: None,
     }) {
-        Ok(started) => ChatStart::Ok { mission_id: started.conversation_id },
+        Ok(started) => ChatStart::admitted(started.conversation_id, started.turn),
         Err(message) => ChatStart::Err { message },
     }
 }
