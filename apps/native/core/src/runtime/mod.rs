@@ -159,6 +159,8 @@ mod cursor_tests;
 #[cfg(test)]
 mod muse_tests;
 #[cfg(test)]
+mod muse_stray_line_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
