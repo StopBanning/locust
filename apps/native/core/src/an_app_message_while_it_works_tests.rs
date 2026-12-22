@@ -753,3 +753,19 @@ fn a_direct_follow_up_that_finishes_before_returning_does_not_strand_the_queue()
     assert_eq!(tools.locust.started.lock().unwrap().iter().map(|s| s.prompt.as_str()).collect::<Vec<_>>(), ["Direct.", "Queued."]);
     assert!(tools.locust.queue.list().unwrap().is_empty());
 }
+
+/// A send takes a conversation after the end was told to everyone, and before the queue's walk reaches it: the walk leaves
+/// the end with that send, which looks at the queue when it is done.
+#[test]
+fn an_end_is_left_with_a_send_that_began_while_the_queue_was_walked() {
+    let tools = std::sync::Arc::new(Tools::new(Fake::new("claimed-mid-walk", vec![])));
+    tools.locust.queue.add("mission_a", "First.", "first", "now").unwrap();
+    tools.locust.queue.add("mission_b", "Second.", "second", "now").unwrap();
+    let during = tools.clone();
+    *tools.locust.during_start.lock().unwrap() = Some(Box::new(move |_| {
+        assert!(crate::invariants::lock(&during.starting).insert("mission_b".into()));
+    }));
+    end(&tools, "mission_a", completed("mission_a"));
+    assert_eq!(tools.locust.started.lock().unwrap().len(), 1, "the other conversation is the send's for now");
+    assert_eq!(crate::invariants::lock(&tools.starting).release("mission_b").as_deref(), Some("mission_a"));
+}

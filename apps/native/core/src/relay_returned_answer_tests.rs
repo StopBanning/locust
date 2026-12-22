@@ -483,3 +483,51 @@ fn an_end_inside_a_late_busy_start_can_wake_its_own_entry() {
     assert_eq!(st.starts.len(), 4, "the Busy observation belongs to the late entry, not the old attempt");
     assert_eq!(st.starts[3].relay.answering, ["msg_with_missed_wake"]);
 }
+
+/// Two questions wait behind a run that has just ended, each with its own turn to come.
+fn two_late_questions(relay: &Arc<Relay<MockHost>>) {
+    during(relay, 2, |r| {
+        late_question(r, "msg_late_one", false);
+        late_question(r, "msg_late_two", false);
+    });
+    finish_busy(relay, "m_prior", Some(booty()));
+}
+
+fn asked_for(relay: &Relay<MockHost>, start: usize) -> Vec<String> {
+    relay.host().st.lock().unwrap().starts[start - 1].relay.answering.clone()
+}
+
+#[test]
+fn a_question_whose_retry_is_busy_keeps_its_place_before_the_next_one() {
+    let relay = deferred_fyi();
+    two_late_questions(&relay);
+    relay.host().st.lock().unwrap().next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+    finish_busy(&relay, "m_1", Some(booty()));
+    assert_eq!(asked_for(&relay, 5), ["msg_late_one"], "its turn, but Booty is busy after all");
+    finish_busy(&relay, "m_other", Some(booty()));
+    assert_eq!(asked_for(&relay, 6), ["msg_late_one"], "still first");
+}
+
+#[test]
+fn an_end_during_one_waiting_start_also_wakes_the_question_behind_it() {
+    let relay = deferred_fyi();
+    two_late_questions(&relay);
+    during(&relay, 5, |r| finish_busy(r, "m_frees_a_slot", None));
+    finish_busy(&relay, "m_1", Some(booty()));
+    assert_eq!(relay.host().st.lock().unwrap().starts.len(), 6, "nothing else ends to wake the second one");
+    assert_eq!(asked_for(&relay, 6), ["msg_late_two"]);
+}
+
+#[test]
+fn a_question_that_joins_a_retry_found_busy_is_told_it_waits() {
+    let relay = deferred_fyi();
+    during(&relay, 2, |r| {
+        late_question(r, "msg_joined", false);
+        r.host().st.lock().unwrap().next_start_results.push_back(Ok(StartResult::Busy { pool: false }));
+    });
+    finish_busy(&relay, "m_prior", Some(booty()));
+    let st = relay.host().st.lock().unwrap();
+    let told = st.updates.iter().filter(|u| matches!(u, RelayUpdate::Notice { mission_id, message, .. }
+        if mission_id == "msg_joined" && message.contains("reply starts when"))).count();
+    assert_eq!(told, 1);
+}

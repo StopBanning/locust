@@ -1129,6 +1129,25 @@ mod tests {
         assert!(host.started.borrow().is_empty(), "neither the held end nor its replay starts another copy");
     }
 
+    /// Two members are being started at once. The first one's turn ends early; the second start finishing first must not
+    /// use that end up before the first start has said whose turn it was.
+    #[test]
+    fn a_held_end_waits_for_every_start_under_way_in_its_folder() {
+        let room = make_room(&["tm_wren", "tm_booty"], vec![make_post("post_1", &[], &["tm_wren", "tm_booty"])]);
+        let host = FakeHost::new(vec![room]);
+        let scope = host.claim_scope();
+        let replayed = RefCell::new(Vec::new());
+        start_claimed(&scope, "post_1", "tm_wren", false, || {
+            start_claimed(&scope, "post_1", "tm_booty", false, || {
+                assert!(hold_early_end(&scope, "m_tm_wren"));
+                Ok::<_, ()>(Some(StartMemberOutcome::Refused { message: "No.".into() }))
+            }, |ended| replayed.borrow_mut().push(ended.to_owned()))?;
+            assert!(replayed.borrow().is_empty(), "Wren's start has not been written down yet");
+            Ok::<_, ()>(Some(StartMemberOutcome::Started { mission_id: "m_tm_wren".into() }))
+        }, |ended| replayed.borrow_mut().push(ended.to_owned())).unwrap();
+        assert_eq!(*replayed.borrow(), ["m_tm_wren"]);
+    }
+
     /// A claim is held while a start is made and let go after, whatever the start came to; another folder never waits.
     #[test]
     fn a_claim_is_one_at_a_time_per_member_and_folder() {
