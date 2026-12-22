@@ -205,7 +205,7 @@ fn reason_excerpt_is_short_plain_and_keeps_the_source_outside_it() {
 fn reason_explains_a_flowchart_limit_instead_of_blaming_a_statement() {
     let source = format!("graph TD\n{}", (0..=MAX_ITEMS).map(|i| format!("N{i}\n")).collect::<String>());
     assert_eq!(unreadable_reason(&source).as_deref(),
-        Some("Line 402: the diagram exceeds Rune’s layout limits"));
+        Some("Line 402: the diagram is too big to draw here"));
 }
 
 #[test]

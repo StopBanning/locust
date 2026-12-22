@@ -337,47 +337,53 @@ pub fn post_to_room(
 
     let mut refused_parts: Vec<(String, String)> = Vec::new();
     for teammate_id in asked {
-        // A run that ended meanwhile may be draining this post's queue on its own thread: claim the member, then
-        // start it only if it is still waiting.
-        let Some(_claim) = crate::room_tasks::claim_queued(&store.root().display().to_string(), &added.post_id, &teammate_id) else { continue };
-        let fresh_room = room_store::get(store, room_id)?.unwrap_or_else(|| room.clone());
-        if !crate::room_tasks::still_queued(std::slice::from_ref(&fresh_room), room_id, &added.post_id, &teammate_id) {
-            continue;
-        }
-        let (outcome, name) = start_room_member(store, &fresh_room, &teammate_id, &added);
-        match outcome {
-            StartMemberOutcome::NoSlot | StartMemberOutcome::Busy => {}
-            StartMemberOutcome::Refused { message } => {
-                let _ =
-                    room_store::refuse_queued(store, room_id, &added.post_id, &teammate_id, &message);
-                refused_parts.push((name, message));
-            }
-            StartMemberOutcome::Started { mission_id } => {
-                let _ = room_store::start_queued(
-                    store,
-                    room_id,
-                    &added.post_id,
-                    &teammate_id,
-                    &mission_id,
-                );
-                let roster_info: Vec<RoomMemberInfo> = roster_entries(store)
-                    .into_iter()
-                    .map(|(t, _, _)| RoomMemberInfo {
-                        teammate_id: t.id,
-                        name: t.name,
-                    })
-                    .collect();
-                if let Ok(Some(latest_room)) = room_store::get(store, room_id) {
-                    try_claim_row_at_start(
-                        &added.text,
-                        &latest_room,
-                        &roster_info,
-                        &teammate_id,
-                        |req| room_store::update_task(store, req).map(|_| ()),
-                    );
+        // A run can end inside the host send. Its drain leaves a wake
+        // on this claim if the current member is still being tried.
+        crate::room_tasks::start_claimed(
+            &store.root().display().to_string(), &added.post_id, &teammate_id, false,
+            || {
+                let fresh_room = room_store::get(store, room_id)?.unwrap_or_else(|| room.clone());
+                if !crate::room_tasks::still_queued(std::slice::from_ref(&fresh_room), room_id, &added.post_id, &teammate_id) {
+                    return Ok::<_, String>(None);
                 }
-            }
-        }
+                let (outcome, name) = start_room_member(store, &fresh_room, &teammate_id, &added);
+                match &outcome {
+                    StartMemberOutcome::NoSlot | StartMemberOutcome::Busy => {}
+                    StartMemberOutcome::Refused { message } => {
+                        let _ =
+                            room_store::refuse_queued(store, room_id, &added.post_id, &teammate_id, message);
+                        refused_parts.push((name, message.clone()));
+                    }
+                    StartMemberOutcome::Started { mission_id } => {
+                        let _ = room_store::start_queued(
+                            store,
+                            room_id,
+                            &added.post_id,
+                            &teammate_id,
+                            mission_id,
+                        );
+                        let roster_info: Vec<RoomMemberInfo> = roster_entries(store)
+                            .into_iter()
+                            .map(|(t, _, _)| RoomMemberInfo {
+                                teammate_id: t.id,
+                                name: t.name,
+                            })
+                            .collect();
+                        if let Ok(Some(latest_room)) = room_store::get(store, room_id) {
+                            try_claim_row_at_start(
+                                &added.text,
+                                &latest_room,
+                                &roster_info,
+                                &teammate_id,
+                                |req| room_store::update_task(store, req).map(|_| ()),
+                            );
+                        }
+                    }
+                }
+                Ok(Some(outcome))
+            },
+            |ended| crate::room_tasks::finish_room_end(&NativeRoomHost { store }, ended),
+        )?;
     }
     let final_post = room_store::get(store, room_id)?
         .and_then(|r| r.posts.into_iter().find(|p| p.post_id == added.post_id))

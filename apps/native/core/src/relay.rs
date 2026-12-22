@@ -599,6 +599,16 @@ struct DeferredReply {
     asker_run_id: String,
     asker_mission_id: String,
     exchange: Option<OpenExchange>,
+    also: Vec<OpenExchange>,
+}
+
+/// A question posted while a gate is held has not necessarily made that
+/// attempt's brief. Keep the complete entry and its Busy observation.
+struct DeferredArrival {
+    entry: DeferredReply,
+    pool: bool,
+    before: u64,
+    urgent: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -669,14 +679,14 @@ impl Meeting {
 struct RelayState {
     meetings: HashMap<String, Meeting>,
     exchanges: HashMap<String, OpenExchange>,
-    held_also: HashMap<String, Vec<OpenExchange>>,
     also_waiting: HashMap<String, Vec<OpenExchange>>,
     answering: HashMap<String, String>,
     spent_by_exchange: HashMap<String, usize>,
     spent_order: VecDeque<String>,
-    deferred: HashMap<String, DeferredReply>,
+    deferred: HashMap<String, VecDeque<DeferredReply>>,
     /// A waiter is being announced or retried. Its mailbox order stays owned until that work is recorded.
     deferred_gates: HashSet<String>,
+    deferred_arrivals: HashMap<String, Vec<DeferredArrival>>,
     /// A run ending wakes all deferred replies, not just the recipient (a pool slot is shared).
     end_generation: u64,
     end_of_teammate: HashMap<String, u64>,
@@ -1056,52 +1066,91 @@ impl<H: RelayHost> Relay<H> {
         }
     }
 
-    fn defer(&self, entry: DeferredReply, pool: bool, before: u64, urgent: impl FnOnce()) {
-        let teammate_id = entry.recipient.teammate_id.clone();
-        let recipient_name = entry.recipient.name.clone();
-        let run_id = entry.asker_run_id.clone();
-        let mission_id = entry.asker_mission_id.clone();
-        let (first, since) = {
+    fn defer(&self, entry: DeferredReply, pool: bool, before: u64, urgent: Option<String>) {
+        let teammate = entry.recipient.teammate_id.clone();
+        let arrival = DeferredArrival { entry, pool, before, urgent };
+        let since = {
             let mut st = self.state.lock().unwrap();
-            let gated = st.deferred_gates.contains(&teammate_id);
-            let first = !gated && !st.deferred.contains_key(&teammate_id);
-            if first {
-                st.deferred.insert(teammate_id.clone(), entry);
-            } else if let Some(ex) = entry.exchange {
-                st.held_also.entry(teammate_id.clone()).or_default().push(ex);
-            }
-            if gated {
-                // The older attempt owns this teammate's start. It will either
-                // put its entry back or carry the new question along with it.
+            if !st.deferred_gates.insert(teammate.clone()) {
+                st.deferred_arrivals.entry(teammate).or_default().push(arrival);
                 return;
             }
-            st.deferred_gates.insert(teammate_id.clone());
-            (first, if first { before } else { st.end_generation })
+            let already_waiting = st.deferred.contains_key(&teammate);
+            if already_waiting { st.end_generation } else { before }
         };
-        let gate = DeferredGate { state: &self.state, teammate: &teammate_id, released: false };
-        if first {
-            let msg = if pool {
-                format!("Every run slot is in use, so {recipient_name}'s reply starts when one frees up.")
-            } else {
-                format!("{recipient_name} is part-way through another mission. Their reply starts when it ends.")
-            };
-            self.notify(&run_id, &mission_id, msg, RelayNoticeLevel::Warning);
+        let gate = DeferredGate { state: &self.state, teammate: &teammate, released: false };
+        if self.finish_gate(gate, [arrival].into(), true, Some(since), false) {
+            self.deliver_deferred(&teammate);
         }
-        // If the relevant run already ended, don't steer or stop the reply we are about to start.
-        // Finish any urgent action before opening the gate; a synchronous stop can itself wake us.
-        let still_busy = {
-            let st = self.state.lock().unwrap();
-            if pool {
-                st.end_generation == before
-            } else {
-                st.end_of_teammate.get(&teammate_id).is_none_or(|ended| *ended <= before)
+    }
+
+    /// Publish what arrived behind an attempt, then open the gate and check for
+    /// a missed end together. Notice/steer/stop may reenter the relay, so drain
+    /// the next batch after those callbacks, never under the relay mutex.
+    fn finish_gate(
+        &self,
+        mut gate: DeferredGate<'_>,
+        mut arrivals: Vec<DeferredArrival>,
+        still_busy: bool,
+        mut since: Option<u64>,
+        try_next: bool,
+    ) -> bool {
+        let mut first_batch = true;
+        loop {
+            for DeferredArrival { entry, pool, before, urgent } in arrivals.drain(..) {
+                let name = entry.recipient.name.clone();
+                let run_id = entry.asker_run_id.clone();
+                let mission_id = entry.asker_mission_id.clone();
+                let steer = urgent.map(|text| (entry.recipient.clone(), entry.from.peer.name.clone(), text));
+                let queued = {
+                    let mut st = self.state.lock().unwrap();
+                    let queue = st.deferred.entry(gate.teammate.to_owned()).or_default();
+                    if still_busy && queue.len() == 1 && entry.exchange.is_some() {
+                        // The old attempt did not start. This message can be
+                        // read with that earlier one at the next real start.
+                        queue[0].also.extend(entry.exchange);
+                        false
+                    } else {
+                        if queue.is_empty() {
+                            since.get_or_insert(before);
+                        }
+                        queue.push_back(entry);
+                        true
+                    }
+                };
+                // A direct coalesced share preserves its previous notice
+                // behavior. A share caught behind a gate must hear its fate.
+                if queued || !first_batch {
+                    let message = if pool {
+                        format!("Every run slot is in use, so {name}'s reply starts when one frees up.")
+                    } else {
+                        format!("{name} is part-way through another mission. Their reply starts when it ends.")
+                    };
+                    self.notify(&run_id, &mission_id, message, RelayNoticeLevel::Warning);
+                }
+                if still_busy && let Some((recipient, from, text)) = steer {
+                    let same_work = {
+                        let st = self.state.lock().unwrap();
+                        if pool {
+                            st.end_generation == before
+                        } else {
+                            st.end_of_teammate.get(gate.teammate).is_none_or(|ended| *ended <= before)
+                        }
+                    };
+                    if same_work {
+                        self.take_now_for(&recipient, &from, &text, &run_id, &mission_id);
+                    }
+                }
             }
-        };
-        if still_busy {
-            urgent();
-        }
-        if gate.release_since(since) {
-            self.deliver_deferred(&teammate_id);
+            first_batch = false;
+            let mut st = self.state.lock().unwrap();
+            if let Some(next) = st.deferred_arrivals.remove(gate.teammate) {
+                arrivals = next;
+            } else {
+                gate.release(&mut st);
+                return st.deferred.contains_key(gate.teammate)
+                    && (try_next || since.is_some_and(|n| n != st.end_generation));
+            }
         }
     }
 
@@ -1109,18 +1158,22 @@ impl<H: RelayHost> Relay<H> {
         while self.try_deferred(teammate_id) {}
     }
 
-    /// Returns true only if another ending was observed during a Busy attempt.
     fn try_deferred(&self, teammate_id: &str) -> bool {
-        let entry = {
+        let (entry, tail_since) = {
             let mut st = self.state.lock().unwrap();
             if st.deferred_gates.contains(teammate_id) {
                 return false;
             }
-            let Some(entry) = st.deferred.remove(teammate_id) else { return false };
+            let Some(queue) = st.deferred.get_mut(teammate_id) else { return false };
+            let entry = queue.pop_front().expect("deferred queues are nonempty");
+            let has_tail = !queue.is_empty();
+            if !has_tail {
+                st.deferred.remove(teammate_id);
+            }
             st.deferred_gates.insert(teammate_id.to_owned());
-            entry
+            (entry, has_tail.then_some(st.end_generation))
         };
-        let mut gate = DeferredGate { state: &self.state, teammate: teammate_id, released: false };
+        let gate = DeferredGate { state: &self.state, teammate: teammate_id, released: false };
         let enabled = self.host.enabled();
         let cap = self.host.hop_cap();
         let root = entry.origin.root_mission_id.clone();
@@ -1149,24 +1202,16 @@ impl<H: RelayHost> Relay<H> {
                 reason.clone(),
                 RelayNoticeLevel::Warning,
             );
-            let held_others = {
-                let mut st = self.state.lock().unwrap();
-                gate.release(&mut st);
-                st.held_also.remove(teammate_id).unwrap_or_default()
-            };
-            for other in held_others {
+            for other in entry.also {
                 self.notify_and_keep(&other.asker_run_id, &other.asker_mission_id, reason.clone());
             }
-            return false;
+            return self.finish_gate(gate, Vec::new(), false, tail_since, true);
         }
         if let Some(waiting) = self.host.still_waiting(teammate_id)
             && !waiting
         {
-            let mut st = self.state.lock().unwrap();
-            st.release(root.as_deref());
-            st.held_also.remove(teammate_id);
-            gate.release(&mut st);
-            return false;
+            self.state.lock().unwrap().release(root.as_deref());
+            return self.finish_gate(gate, Vec::new(), false, tail_since, true);
         }
         let prompt = entry.prompt_for(spent + 1);
         let opening = self.opening(&entry.asker_mission_id);
@@ -1179,43 +1224,33 @@ impl<H: RelayHost> Relay<H> {
             &entry.asker_mission_id,
         );
         if !matches!(outcome, StartOutcome::Started { .. }) {
-            let mut st = self.state.lock().unwrap();
-            st.release(root.as_deref());
+            self.state.lock().unwrap().release(root.as_deref());
         }
-        match outcome {
+        let retry = match outcome {
             StartOutcome::Busy { before, .. } => {
-                // New questions join held_also while the gate is ours, so the original keeps its place.
-                self.state.lock().unwrap().deferred.insert(teammate_id.to_owned(), entry);
-                let retry = gate.release_since(before);
-                drop(opening);
-                self.take_early();
-                return retry;
+                self.state.lock().unwrap().deferred.entry(teammate_id.to_owned())
+                    .or_default().push_front(entry);
+                self.finish_gate(gate, Vec::new(), true, Some(before), false)
             }
             StartOutcome::Started { mission_id } => {
+                let said = format!("{}'s reply has started.", entry.recipient.name);
+                for other in &entry.also {
+                    self.notify(&other.asker_run_id, &other.asker_mission_id, said.clone(), RelayNoticeLevel::Info);
+                }
                 {
                     let mut st = self.state.lock().unwrap();
                     if let Some(ex) = entry.exchange {
                         st.exchanges.insert(mission_id.clone(), ex);
                     }
-                    if let Some(others) = st.held_also.remove(teammate_id) {
-                        st.also_waiting.insert(mission_id, others);
+                    if !entry.also.is_empty() {
+                        st.also_waiting.insert(mission_id, entry.also);
                     }
-                    gate.release(&mut st);
                 }
-                self.notify(
-                    &entry.asker_run_id,
-                    &entry.asker_mission_id,
-                    format!("{}'s reply has started.", entry.recipient.name),
-                    RelayNoticeLevel::Info,
-                );
+                self.notify(&entry.asker_run_id, &entry.asker_mission_id, said, RelayNoticeLevel::Info);
+                self.finish_gate(gate, Vec::new(), false, tail_since, false)
             }
             StartOutcome::Refused => {
-                let held_others = {
-                    let mut st = self.state.lock().unwrap();
-                    gate.release(&mut st);
-                    st.held_also.remove(teammate_id).unwrap_or_default()
-                };
-                for other in held_others {
+                for other in entry.also {
                     self.notify_and_keep(
                         &other.asker_run_id,
                         &other.asker_mission_id,
@@ -1225,12 +1260,12 @@ impl<H: RelayHost> Relay<H> {
                         ),
                     );
                 }
+                self.finish_gate(gate, Vec::new(), false, tail_since, true)
             }
-        }
-        drop(gate);
+        };
         drop(opening);
         self.take_early();
-        false
+        retry
     }
 
     fn return_answer(&self, exchange: &OpenExchange, ended: &EndedMission) -> bool {
@@ -1305,10 +1340,11 @@ impl<H: RelayHost> Relay<H> {
                     asker_run_id: exchange.asker_run_id.clone(),
                     asker_mission_id: exchange.asker_mission_id.clone(),
                     exchange: None,
+                    also: Vec::new(),
                 },
                 pool,
                 before,
-                || {},
+                None,
             );
         }
         let msg = if matches!(result, StartOutcome::Refused) {
@@ -1397,10 +1433,11 @@ impl<H: RelayHost> Relay<H> {
                     asker_run_id: meeting.asker_run_id,
                     asker_mission_id: meeting.asker_mission_id,
                     exchange: None,
+                    also: Vec::new(),
                 },
                 pool,
                 before,
-                || {},
+                None,
             );
         }
     }
@@ -1688,20 +1725,11 @@ impl<H: RelayHost> Relay<H> {
                                 asker: Some(mission.clone()),
                                 origin: Some(origin),
                             }),
+                            also: Vec::new(),
                         },
                         pool,
                         before,
-                        || {
-                            if message.urgent {
-                                self.take_now_for(
-                                    &recipient,
-                                    &mission.peer.name,
-                                    &message.text,
-                                    &mission.run_id,
-                                    &mission.mission_id,
-                                );
-                            }
-                        },
+                        message.urgent.then(|| message.text.clone()),
                     );
                 }
                 StartOutcome::Started { mission_id } => {
@@ -1933,12 +1961,6 @@ struct DeferredGate<'a> {
 }
 
 impl DeferredGate<'_> {
-    fn release_since(mut self, before: u64) -> bool {
-        let mut st = self.state.lock().unwrap();
-        self.release(&mut st);
-        st.end_generation != before
-    }
-
     fn release(&mut self, st: &mut RelayState) {
         st.deferred_gates.remove(self.teammate);
         self.released = true;

@@ -89,70 +89,133 @@ pub(crate) struct Sequence {
     pub autonumber: bool,
 }
 
-/// Split one physical line without touching its message bytes. Quotes, escaped
-/// characters, Mermaid entities and balanced payloads/participant metadata are
-/// not sequence statement boundaries. Only this grammar uses this scanner.
+/// A delimiter or potential boundary at its byte offset. Paired opening
+/// delimiters jump to their closer; an unmatched mark keeps its ordinary role.
+struct Mark {
+    at: usize,
+    ch: char,
+    opens_quote: bool,
+    closes_quote: bool,
+    paired: Option<usize>,
+}
+
+fn quote_slot(ch: char) -> Option<usize> {
+    match ch {
+        '"' => Some(0),
+        '\'' => Some(1),
+        '`' => Some(2),
+        _ => None,
+    }
+}
+
+/// Split one physical line without touching message bytes. Only balanced
+/// spans protect semicolons. Tokenize once, find quote and bracket pairs in
+/// two passes, then skip paired spans on the way to each boundary.
 fn sequence_statements(line: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut quote = None;
-    let mut escaped = false;
-    let mut brackets = Vec::new();
-    let mut entity = None;
-    let mut previous = None;
-    for (i, ch) in line.char_indices() {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with("%%") {
+        return Vec::new();
+    }
+    if !line.contains(';') {
+        return vec![line];
+    }
+
+    let mut marks = Vec::new();
+    let (mut escaped, mut entity, mut previous) = (false, false, None);
+    for (at, ch) in line.char_indices() {
         let before = previous.replace(ch);
-        if escaped {
-            escaped = false;
+        if escaped || ch == '\\' {
+            escaped = !escaped;
+            entity = false;
             continue;
         }
-        if ch == '\\' {
-            escaped = true;
+        let entity_end = ch == ';' && entity && before.is_some_and(|c: char| c.is_ascii_alphanumeric());
+        entity = matches!(ch, '#' | '&') || (entity && ch.is_ascii_alphanumeric());
+        let mark = matches!(ch, '"' | '\'' | '`' | '{' | '}' | '[' | ']' | '(' | ')' | ';')
+            || (ch == '%' && line[at..].starts_with("%%"));
+        if !mark || entity_end {
             continue;
         }
-        if let Some(delimiter) = quote {
-            if ch == delimiter && (ch != '\''
-                || !before.is_some_and(char::is_alphanumeric)
-                || !line[i + 1..].starts_with(char::is_alphanumeric))
-            {
-                quote = None;
+        // A word's apostrophe is not an opener; one between letters is not a
+        // closer either (e.g. the contraction inside 'don't; split').
+        let after_word = before.is_some_and(char::is_alphanumeric);
+        marks.push(Mark {
+            at,
+            ch,
+            opens_quote: ch != '\'' || !after_word,
+            closes_quote: ch != '\'' || !after_word || !line[at + 1..].starts_with(char::is_alphanumeric),
+            paired: None,
+        });
+    }
+    let mut next_quote = [None; 3];
+    for (i, mark) in marks.iter_mut().enumerate().rev() {
+        if let Some(slot) = quote_slot(mark.ch) {
+            if mark.opens_quote {
+                mark.paired = next_quote[slot];
             }
+            if mark.closes_quote {
+                next_quote[slot] = Some(i);
+            }
+        }
+    }
+
+    // Heads let a closer find its nearest compatible opener without
+    // rescanning the stack. Crossing an unmatched inner opener leaves it
+    // literal, not in the way of an otherwise balanced outer span.
+    let mut brackets = Vec::<(usize, usize, Option<usize>)>::new();
+    let mut heads = [None; 3];
+    let mut i = 0;
+    while let Some(mark) = marks.get(i) {
+        if let Some(close) = mark.paired {
+            i = close + 1;
             continue;
         }
-        if ch == '%' && line[i..].starts_with("%%") && line[start..i].trim().is_empty() {
-            return parts;
-        }
-        // An apostrophe inside an ordinary word is not a quoted payload.
-        if matches!(ch, '"' | '`')
-            || (ch == '\'' && before.is_none_or(|c: char| !c.is_alphanumeric()))
-        {
-            quote = Some(ch);
-            entity = None;
-            continue;
-        }
-        match ch {
-            '{' => brackets.push('}'),
-            '[' => brackets.push(']'),
-            '(' => brackets.push(')'),
-            '}' | ']' | ')' if brackets.last() == Some(&ch) => { brackets.pop(); }
-            ';' if brackets.is_empty() => {
-                let in_entity = entity.is_some_and(|at| i > at + 1
-                    && line[at + 1..i].bytes().all(|b| b.is_ascii_alphanumeric()));
-                if !in_entity {
-                    let part = line[start..i].trim();
-                    if !part.is_empty() {
-                        parts.push(part);
+        if let Some((slot, opening)) = match mark.ch {
+            '{' => Some((0, true)),
+            '[' => Some((1, true)),
+            '(' => Some((2, true)),
+            '}' => Some((0, false)),
+            ']' => Some((1, false)),
+            ')' => Some((2, false)),
+            _ => None,
+        } {
+            if opening {
+                brackets.push((slot, i, heads[slot].replace(brackets.len())));
+            } else if let Some(open) = heads[slot] {
+                while brackets.len() > open {
+                    let (slot, at, prior) = brackets.pop().unwrap();
+                    heads[slot] = prior;
+                    if brackets.len() == open {
+                        marks[at].paired = Some(i);
                     }
-                    start = i + 1;
                 }
             }
+        }
+        i += 1;
+    }
+
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut first = 0;
+    i = 0;
+    while let Some(mark) = marks.get(i) {
+        if let Some(close) = mark.paired {
+            i = close + 1;
+            continue;
+        }
+        match mark.ch {
+            '%' if mark.at == first => return parts,
+            ';' => {
+                let part = line[start..mark.at].trim();
+                if !part.is_empty() {
+                    parts.push(part);
+                }
+                start = mark.at + 1;
+                first = line.len() - line[start..].trim_start().len();
+            }
             _ => {}
         }
-        match ch {
-            '#' | '&' => entity = Some(i),
-            c if !c.is_ascii_alphanumeric() => entity = None,
-            _ => {}
-        }
+        i += 1;
     }
     let tail = line[start..].trim();
     if !tail.is_empty() {

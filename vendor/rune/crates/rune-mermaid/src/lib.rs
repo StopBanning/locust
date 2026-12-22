@@ -285,7 +285,7 @@ pub fn unreadable_reason(src: &str) -> Option<String> {
         Some(Rejected::Statement(part)) => {
             format!("Line {}: could not read ‘{}’", source_line(part), reason_piece(part))
         }
-        Some(Rejected::Limit(part)) => format!("Line {}: the diagram exceeds Rune’s layout limits", source_line(part)),
+        Some(Rejected::Limit(part)) => format!("Line {}: the diagram is too big to draw here", source_line(part)),
         None => format!("Line {}: could not read the {} diagram", source_line(header), header_parts(header).0),
     })
 }
