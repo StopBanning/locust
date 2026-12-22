@@ -929,7 +929,13 @@ pub(super) fn submit_post(s: &mut State) {
     if text.trim().is_empty() || s.rooms.action_job.is_pending() {
         return;
     }
-    let to = (!s.rooms.ask_to.is_empty()).then(|| s.rooms.ask_to.clone());
+    // Only members still in this room: a name from another room is not asked, and nobody left named is everyone
+    // (RoomScreen.tsx:565-568).
+    let naming: Vec<String> = match s.rooms.rooms.iter().find(|room| room.room_id == room_id) {
+        Some(room) => s.rooms.ask_to.iter().filter(|id| room.teammate_ids.contains(id)).cloned().collect(),
+        None => s.rooms.ask_to.clone(),
+    };
+    let to = (!naming.is_empty()).then_some(naming);
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
     s.rooms.notice = None;
