@@ -26,6 +26,9 @@ fn is_the_one_directory_allowed_outside_the_worktree() {
             "{mode:?}"
         );
     }
+    // Approve each lets the parent `.git` through and asks for anywhere else (commands.ts:2222-2224).
+    let each = with_parent_git(legacy_config(Mode::ApproveEach, None), Mode::ApproveEach, "/home/u/repo");
+    assert_eq!(each["permission"]["external_directory"], json!({ "/home/u/repo/.git/*": "allow", "*": "ask" }));
     // A read-only worktree run keeps its denials, as opencodeWorktreeConfig(root, true) spreads them in.
     let ask = with_parent_git(legacy_config(Mode::Ask, None), Mode::Ask, "/home/u/repo");
     assert_eq!(ask["permission"]["edit"], "deny");
