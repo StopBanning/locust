@@ -627,18 +627,20 @@ fn a_refused_first_start_outlives_a_later_start_that_was_accepted() {
     assert_eq!(rt.state.draft_return_note.as_deref(), Some(REFUSAL));
 }
 
-// Both starts share one queue key, so an earlier one's answer must not take what was queued behind the later one.
+// App.tsx:5759,6136–6140: each start gets its own address; another proposed first send does not share it.
 #[test]
 fn a_message_queued_behind_the_later_start_never_goes_to_the_earlier_conversation() {
     let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
-    rt.update(|s, _| s.queue_rows.push(queued_for(&fresh)));
+    let second_key = composer_wiring::queue_key_now(&rt.state).unwrap();
+    assert_ne!(second_key, fresh);
+    rt.update(|s, _| s.queue_rows.push(queued_for(&second_key)));
     press(&mut rt, "sidebar-home-button");
     rt.update(|s, _| s.draft.replace_text("a third"));
-    assert!(!can_send(&rt.state), "another start would share the key of the row that is waiting");
+    assert!(can_send(&rt.state), "a fresh start has a different address from the waiting row");
     rt.update(|s, _| s.draft.clear());
 
     answer(&mut rt, &first, &landed, started("first-start"));
-    assert_eq!(rt.state.queue_rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), [fresh.as_str()]);
+    assert_eq!(rt.state.queue_rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), [second_key.as_str()]);
     answer(&mut rt, &second, &landed, started("second-start"));
     assert_eq!(rt.state.queue_rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["second-start"]);
 }
@@ -792,32 +794,37 @@ fn queued_under(rt: &Runtime<State>) -> Vec<(&str, &str)> {
     rt.state.queue_rows.iter().map(|row| (row.key.as_str(), row.text.as_str())).collect()
 }
 
-// Both starts share one queue key: what is queued on a row opened again is that row's.
+// App.tsx:5759,6136–6140,7378–7390: a queued message belongs to the selected pending run, even on the same teammate.
 #[test]
 fn a_message_queued_on_a_starting_row_opened_again_goes_to_that_rows_conversation() {
     let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
     let _folder = with_a_queue_file(&mut rt);
+    let second_key = composer_wiring::queue_key_now(&rt.state).unwrap();
     press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    let first_key = composer_wiring::queue_key_now(&rt.state).unwrap();
+    assert_ne!(first_key, fresh);
+    assert_ne!(second_key, fresh);
+    assert_ne!(first_key, second_key);
     enter(&mut rt, "for the first");
-    assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")]);
+    assert_eq!(queued_under(&rt), [(first_key.as_str(), "for the first")]);
 
-    // The other row neither shows it nor can add to it, press it or discard it.
+    // The other row neither shows it nor can press it or discard it; it can queue its own follow-up.
     press(&mut rt, &format!("conversation-open-{fresh}:2"));
     assert!(composer_wiring::queue_front(&rt.state).is_none());
     assert!(!rt.elements().iter().any(|el| !el.exiting && el.text.as_deref() == Some("for the first")));
     rt.update(|s, _| assert!(!composer_wiring::unqueue(s, false)));
     enter(&mut rt, "for the second");
-    assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")]);
-    assert_eq!(rt.state.draft.text, "for the second", "words that were not queued stay in the box");
-    assert!(rt.state.composer_note.as_deref().is_some_and(|note| note.starts_with("Not queued:")));
+    assert_eq!(queued_under(&rt), [(first_key.as_str(), "for the first"), (second_key.as_str(), "for the second")]);
+    assert_eq!(rt.state.draft.text, "");
+    assert_eq!(composer_wiring::queue_front(&rt.state).unwrap().text, "for the second");
     let id = rt.state.queue_rows[0].id.clone();
-    rt.update(|s, tx| composer_wiring::press_queue_send(s, tx, &fresh, &id, true));
+    rt.update(|s, tx| composer_wiring::press_queue_send(s, tx, &first_key, &id, true));
     assert!(rt.state.queue_send_now.is_none() && rt.state.stop_when_named.is_none());
 
     answer(&mut rt, &second, &landed, started("second-start"));
-    assert_eq!(queued_under(&rt), [(fresh.as_str(), "for the first")], "the second one's answer leaves it alone");
+    assert_eq!(queued_under(&rt), [(first_key.as_str(), "for the first"), ("second-start", "for the second")], "the second one's answer leaves the first alone");
     answer(&mut rt, &first, &landed, started("first-start"));
-    assert_eq!(queued_under(&rt), [("first-start", "for the first")]);
+    assert_eq!(queued_under(&rt), [("first-start", "for the first"), ("second-start", "for the second")]);
 }
 
 // Electron steering.ts:218–227 and App.tsx:7443: the live run on screen takes the message, whoever else is busy.
@@ -830,8 +837,10 @@ fn a_message_queued_on_a_starting_row_waits_for_it_not_for_the_teammates_other_l
         s.mission_owners.insert("another-live-one".into(), teammate);
         s.seen_live = vec!["another-live-one".into()];
     });
+    let pending = composer_wiring::queue_key_now(&rt.state).unwrap();
+    assert_ne!(pending, fresh);
     enter(&mut rt, "and the footer");
-    assert_eq!(queued_under(&rt), [(fresh.as_str(), "and the footer")]);
+    assert_eq!(queued_under(&rt), [(pending.as_str(), "and the footer")]);
     assert_eq!(rt.state.queue_rows[0].wait_for, None, "it waits for the row it was typed on");
     answer(&mut rt, &second, &landed, started("second-start"));
     assert_eq!(queued_under(&rt), [("second-start", "and the footer")]);
