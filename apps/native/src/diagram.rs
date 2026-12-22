@@ -43,7 +43,7 @@ pub fn diagram_kind_words(kind: Option<&str>) -> &'static str {
     match kind {
         Some("flowchart" | "flowchart-v2" | "flowchart-elk" | "graph") => "Flowchart",
         Some("sequence" | "sequenceDiagram") => "Sequence diagram",
-        Some("class" | "classDiagram") => "Class diagram",
+        Some("class" | "classDiagram" | "classDiagram-v2") => "Class diagram",
         Some("state" | "stateDiagram" | "stateDiagram-v2") => "State diagram",
         Some("er" | "erDiagram") => "Entity relationships",
         Some("gantt") => "Gantt chart",
@@ -75,7 +75,7 @@ pub fn diagram_kind_of(source: &str) -> Option<&str> {
     source
         .split_whitespace()
         .find(|w| !w.starts_with("%%"))
-        .map(|w| w.trim_end_matches(';'))
+        .map(|w| w.split_once(';').map_or(w, |(kind, _)| kind))
 }
 
 /// Whether `rune-mermaid` can draw this source (closed fence body only).

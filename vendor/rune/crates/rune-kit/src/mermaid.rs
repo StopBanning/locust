@@ -2,10 +2,10 @@
 //!
 //! Covers flowcharts (`graph`/`flowchart` in `TD`/`TB`/`BT`/`LR`/`RL` with subgraphs, all node
 //! shapes including `@{ shape: … }`, link styles and `style`/`classDef`/`linkStyle` tints),
-//! sequence diagrams (`sequenceDiagram` with participants and their v11 types, actors, `box`
+//! sequence diagrams (`sequenceDiagram` with semicolon-separated statements, participants and their v11 types, actors, `box`
 //! groups, `rect` bands, activations, notes, frames, `create`/`destroy` and `autonumber`), state
 //! diagrams (`stateDiagram`/`stateDiagram-v2` with `[*]`, composite states and `--` regions,
-//! notes, `<<choice>>` and `<<fork>>`/`<<join>>`), class diagrams (`classDiagram` with fields,
+//! notes, `<<choice>>` and `<<fork>>`/`<<join>>`), class diagrams (`classDiagram`/`classDiagram-v2` with fields,
 //! methods, stereotypes, namespaces and UML relations), entity-relationship diagrams
 //! (`erDiagram` with attribute tables and crow's-foot cardinalities), gantt charts (`gantt` with
 //! sections, durations, `after`/`until` links and `excludes`), pie charts (`pie`, with

@@ -157,3 +157,15 @@ fn mounted_reply_keeps_the_most_recently_shown_diagram_artwork() {
     show(1);
     assert_eq!(builds(), before + 66, "the least recently shown diagram was evicted");
 }
+
+#[test]
+fn class_v2_and_header_line_sequences_draw_with_their_kind() {
+    for (src, kind) in [
+        ("classDiagram-v2\nA <|-- B", "Class diagram"),
+        ("sequenceDiagram;A->>B: One; B->>A: Two", "Sequence diagram"),
+    ] {
+        let d = drawn(&fence("mermaid", src));
+        assert!(has_diagram(&d), "{d:?}");
+        assert!(texts(&d).iter().any(|t| t == kind), "{d:?}");
+    }
+}

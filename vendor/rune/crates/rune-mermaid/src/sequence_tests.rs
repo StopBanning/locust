@@ -147,3 +147,45 @@ fn long_messages_widen_their_gap() {
     let wide = crate::scene("sequenceDiagram\nA->>B: a much longer message that needs room", &paint, None).unwrap();
     assert!(wide.size[0] > narrow.size[0] + 100.0, "{:?} vs {:?}", wide.size, narrow.size);
 }
+
+#[test]
+fn compact_sequence_statements_draw_in_written_order_and_keep_frames() {
+    let line = "autonumber; participant A; participant B; alt allowed; A->>+B: One; B-->>-A: Two; else refused; A->>B: Three; end";
+    let multi = seq(&format!("sequenceDiagram\n{line}"));
+    let inline = seq(&format!("sequenceDiagram;{line}"));
+    assert_eq!(format!("{inline:?}"), format!("{multi:?}"));
+    assert!(matches!(inline.events.as_slice(), [
+        Event::Number(Some((1, 1))), Event::Open { kind: Some(kind), label, .. },
+        Event::Message(one), Event::Message(two), Event::Else(other), Event::Message(three), Event::End
+    ] if kind == "alt" && label == "allowed" && other == "refused"
+        && one.text == "One" && one.activate && two.text == "Two" && two.deactivate
+        && three.text == "Three"), "{inline:?}");
+    assert!(draw(&inline, &DiagramStyle::neutral(false)).is_some());
+}
+
+#[test]
+fn compact_sequence_does_not_split_quotes_escapes_entities_or_payloads() {
+    let s = seq(concat!(
+        r#"sequenceDiagram; participant B@{ "type":"database", "note":"a;b" }; A->>B: {"message":"semi; \"still\"; here","tags":[1,2]};"#,
+        "\n",
+        r#"Note over A,B: 'don't; split'; B-->>A: do\;not#59; split; A->>B: don't split words; B->>A: done; %% A->>B: ignored"#,
+    ));
+    assert_eq!(s.participants[0].kind, Kind::Database);
+    let labels: Vec<_> = s.events.iter().filter_map(|event| match event {
+        Event::Message(m) => Some(m.text.as_str()),
+        Event::Note(_, text) => Some(text.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(labels, [
+        r#"{"message":"semi; \"still\"; here","tags":[1,2]}"#,
+        "'don't; split'", r"do\;not; split", "don't split words", "done",
+    ]);
+}
+
+#[test]
+fn compact_sequence_still_honors_the_existing_event_limit() {
+    let near = format!("sequenceDiagram;{}", "A->>B: x;".repeat(MAX_ITEMS));
+    let over = format!("{near}A->>B: y;");
+    assert!(crate::supported(&near));
+    assert!(!crate::supported(&over));
+}

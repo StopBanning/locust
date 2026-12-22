@@ -89,15 +89,87 @@ pub(crate) struct Sequence {
     pub autonumber: bool,
 }
 
-pub(crate) fn parse(_header: &str, body: &[&str]) -> Option<Sequence> {
+/// Split one physical line without touching its message bytes. Quotes, escaped
+/// characters, Mermaid entities and balanced payloads/participant metadata are
+/// not sequence statement boundaries. Only this grammar uses this scanner.
+fn sequence_statements(line: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut brackets = Vec::new();
+    let mut entity = None;
+    let mut previous = None;
+    for (i, ch) in line.char_indices() {
+        let before = previous.replace(ch);
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if let Some(delimiter) = quote {
+            if ch == delimiter && (ch != '\''
+                || !before.is_some_and(char::is_alphanumeric)
+                || !line[i + 1..].starts_with(char::is_alphanumeric))
+            {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '%' && line[i..].starts_with("%%") && line[start..i].trim().is_empty() {
+            return parts;
+        }
+        // An apostrophe inside an ordinary word is not a quoted payload.
+        if matches!(ch, '"' | '`')
+            || (ch == '\'' && before.is_none_or(|c: char| !c.is_alphanumeric()))
+        {
+            quote = Some(ch);
+            entity = None;
+            continue;
+        }
+        match ch {
+            '{' => brackets.push('}'),
+            '[' => brackets.push(']'),
+            '(' => brackets.push(')'),
+            '}' | ']' | ')' if brackets.last() == Some(&ch) => { brackets.pop(); }
+            ';' if brackets.is_empty() => {
+                let in_entity = entity.is_some_and(|at| i > at + 1
+                    && line[at + 1..i].bytes().all(|b| b.is_ascii_alphanumeric()));
+                if !in_entity {
+                    let part = line[start..i].trim();
+                    if !part.is_empty() {
+                        parts.push(part);
+                    }
+                    start = i + 1;
+                }
+            }
+            _ => {}
+        }
+        match ch {
+            '#' | '&' => entity = Some(i),
+            c if !c.is_ascii_alphanumeric() => entity = None,
+            _ => {}
+        }
+    }
+    let tail = line[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+pub(crate) fn parse(header: &str, body: &[&str]) -> Option<Sequence> {
     let mut p = Parser {
         s: Sequence { title: None, participants: Vec::new(), boxes: Vec::new(), events: Vec::new(), autonumber: false },
         ids: HashMap::new(),
         depth: 0,
         active_box: None,
     };
-    // A line that doesn't read is skipped; one past the bounds leaves the whole diagram as source.
-    for line in body {
+    // An unreadable statement is skipped; one past the bounds leaves the whole diagram as source.
+    for line in std::iter::once(header).chain(body.iter().copied()).flat_map(sequence_statements) {
         let (people, events) = (p.s.participants.len(), p.s.events.len());
         if p.line(line).is_none() {
             // Whatever the line added before it failed goes too.
@@ -136,7 +208,7 @@ const ARROWS: &[(&str, bool, Tip, bool)] = &[
 
 impl Parser {
     fn line(&mut self, l: &str) -> Option<()> {
-        let l = l.trim().trim_end_matches(';').trim_end();
+        let l = l.trim();
         let (word, rest) = l.split_once(char::is_whitespace).map_or((l, ""), |(w, r)| (w, r.trim()));
         match word.trim_end_matches(':') {
             "participant" | "actor" => {

@@ -207,3 +207,14 @@ fn reason_explains_a_flowchart_limit_instead_of_blaming_a_statement() {
     assert_eq!(unreadable_reason(&source).as_deref(),
         Some("Line 402: the diagram exceeds Rune’s layout limits"));
 }
+
+#[test]
+fn class_v2_uses_the_existing_class_renderer_and_not_another_layout() {
+    let paint = DiagramStyle::neutral(false);
+    let src = "classDiagram-v2\nA <|-- B";
+    assert!(may_draw(src));
+    assert!(matches!(parse(src).map(|p| p.diagram), Some(Diagram::Class(_))));
+    assert!(render(src, &paint).is_some());
+    assert!(!may_draw("flowchart-elk LR\nA --> B"));
+    assert!(!supported("flowchart-elk LR\nA --> B"));
+}
