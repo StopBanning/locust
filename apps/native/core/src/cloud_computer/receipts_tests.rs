@@ -945,3 +945,50 @@ fn two_owned_workers_wait_then_recheck_the_paid_claim_without_creating_twice() {
         assert_eq!(makes.load(Ordering::Relaxed), 1);
     });
 }
+
+#[test]
+fn a_list_started_before_create_does_not_treat_the_new_receipt_as_stale() {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+    let f = Fixture::new(Some(EMPTY));
+    let (entered, observed) = mpsc::sync_channel(1);
+    let (release, wait) = mpsc::sync_channel(1);
+    let wait = Mutex::new(wait);
+    let lists = AtomicUsize::new(0);
+    let proofs = AtomicUsize::new(0);
+    let gh = |req: GhRequest<'_>| match req.args[1].as_str() {
+        "list" => {
+            if lists.fetch_add(1, Ordering::Relaxed) == 0 {
+                entered.send(()).unwrap();
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))
+                    .unwrap();
+            }
+            answer(0, "[]")
+        }
+        "--hostname" => {
+            proofs.fetch_add(1, Ordering::Relaxed);
+            answer(1, "")
+        }
+        "create" => answer(0, NAMED),
+        other => panic!("unexpected fake request: {other}"),
+    };
+    let open = || CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    std::thread::scope(|scope| {
+        let release = release;
+        let refresh = open();
+        let read = scope.spawn(move || refresh.find(REPO));
+        observed.recv_timeout(Duration::from_secs(30)).unwrap();
+        let created = open().make(REPO, None);
+        release.send(()).unwrap();
+        assert_eq!(created.unwrap(), NAMED);
+        assert!(read.join().unwrap().unwrap().is_none());
+    });
+    assert_eq!(
+        proofs.load(Ordering::Relaxed),
+        1,
+        "only the create checked account identity"
+    );
+    assert_eq!(open().creation_receipts()[NAMED], REPO);
+}

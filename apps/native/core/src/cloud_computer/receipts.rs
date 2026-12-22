@@ -176,9 +176,15 @@ impl ReceiptFile {
         Ok(PathBuf::from(name))
     }
 
-    pub(super) fn pending_for(&self, repo: &str) -> io::Result<bool> {
-        let (_, held, _) = self.snapshot()?;
-        Ok(held.legacy_global || held.repos.contains(&repo.to_ascii_lowercase()))
+    pub(super) fn list_receipts(
+        &self,
+        repo: Option<&str>,
+    ) -> io::Result<(BTreeMap<String, String>, bool)> {
+        let (owned, held, _) = self.snapshot()?;
+        let pending = repo.is_some_and(|repo| {
+            held.legacy_global || held.repos.contains(&repo.to_ascii_lowercase())
+        });
+        Ok((owned, pending))
     }
 
     pub(super) fn update(&self) -> Result<ReceiptUpdate<'_>, String> {

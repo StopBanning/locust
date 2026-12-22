@@ -190,40 +190,52 @@ impl<'a> CloudComputerHost<'a> {
                 "GitHub did not list your codespaces: The reply was not readable.".into(),
             )
         })?;
-        if let Some(file) = &self.receipt_file {
-            // Refresh after the network read: another request can have
-            // published an ownership receipt while GitHub was listing.
+        let snapshot = if let Some(file) = &self.receipt_file {
             let items = value.as_array().ok_or_else(|| {
                 CloudComputerError::Other(
                     "GitHub did not list your codespaces: The reply was not readable.".into(),
                 )
             })?;
-            if !items.is_empty() {
-                self.reload_receipts().map_err(CloudComputerError::Other)?;
+            // Take ownership and pending markers from the same atomic file read
+            // after GitHub lists; a receipt may have published during the call.
+            if items.is_empty() {
+                None
+            } else {
+                let snapshot = file
+                    .list_receipts(repo)
+                    .map_err(|_| CloudComputerError::Other(reconcile::UNCLEAR.into()))?;
+                *self.receipts.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.0.clone();
+                Some(snapshot)
             }
-            if let Some(repo) = repo
-                && items.iter().any(|item| {
-                    item["repository"]
-                        .as_str()
-                        .is_some_and(|held| held.eq_ignore_ascii_case(repo))
-                        && item["displayName"].as_str() == Some(&cloud_display_name(repo))
-                        && item["name"]
-                            .as_str()
-                            .is_none_or(|name| self.require_owned(name, Some(repo)).is_err())
-                })
-            {
-                // GitHub can list an in-flight creation before its local
-                // receipt publishes. Do not adopt it; the paid path still
-                // refuses another create from the durable pending marker.
-                if !file
-                    .pending_for(repo)
-                    .map_err(|_| CloudComputerError::Other(reconcile::UNCLEAR.into()))?
-                {
-                    return Err(CloudComputerError::Other(
-                        "GitHub lists an existing Locust cloud computer without a confirmed receipt. No new computer was started.".into()
-                    ));
-                }
-            }
+        } else {
+            None
+        };
+        let owns = |name: &str, repo: &str| {
+            snapshot.as_ref().map_or_else(
+                || self.require_owned(name, Some(repo)).is_ok(),
+                |(owned, _)| {
+                    valid_name(name)
+                        && owned
+                            .get(name)
+                            .is_some_and(|known| known.eq_ignore_ascii_case(repo))
+                },
+            )
+        };
+        if let Some((_, false)) = &snapshot
+            && let Some(repo) = repo
+            && value.as_array().into_iter().flatten().any(|item| {
+                item["repository"]
+                    .as_str()
+                    .is_some_and(|held| held.eq_ignore_ascii_case(repo))
+                    && item["displayName"].as_str() == Some(&cloud_display_name(repo))
+                    && item["name"].as_str().is_none_or(|name| !owns(name, repo))
+            })
+        {
+            // An unknown matching name may only be ignored while the same
+            // snapshot shows an in-flight claim. Never adopt the unknown row.
+            return Err(CloudComputerError::Other(
+                "GitHub lists an existing Locust cloud computer without a confirmed receipt. No new computer was started.".into()
+            ));
         }
         Ok(value
             .as_array()
@@ -237,7 +249,7 @@ impl<'a> CloudComputerHost<'a> {
                 if !valid_repo(repository)
                     || display_name != cloud_display_name(repository)
                     || repo.is_some_and(|repo| !repository.eq_ignore_ascii_case(repo))
-                    || self.require_owned(name, Some(repository)).is_err()
+                    || !owns(name, repository)
                 {
                     return None;
                 }
@@ -537,14 +549,17 @@ const READY_LINE: &str =
 
 impl CloudComputers for CloudComputerHost<'_> {
     fn find(&self, repo: &str) -> Result<Option<Codespace>, CloudComputerError> {
-        let found = self.listed(Some(repo))?.into_iter().next();
         let Some(file) = &self.receipt_file else {
-            return Ok(found);
+            return Ok(self.listed(Some(repo))?.into_iter().next());
         };
-        let (owned, _, accounts) = file
+        let (at_start, _, _) = file
             .read()
             .map_err(|_| CloudComputerError::Other(reconcile::UNCLEAR.into()))?;
+        let found = self.listed(Some(repo))?.into_iter().next();
         if let Some(space) = &found {
+            let (owned, _, accounts) = file
+                .read()
+                .map_err(|_| CloudComputerError::Other(reconcile::UNCLEAR.into()))?;
             if !owned
                 .get(&space.name)
                 .is_some_and(|held| held.eq_ignore_ascii_case(repo))
@@ -579,7 +594,10 @@ impl CloudComputers for CloudComputerHost<'_> {
 
         // A mere list miss is not permission to buy. Clear only an
         // account-bound finding for the exact recorded name, not the list.
-        if !owned.values().any(|held| held.eq_ignore_ascii_case(repo)) {
+        if !at_start
+            .values()
+            .any(|held| held.eq_ignore_ascii_case(repo))
+        {
             return Ok(None);
         }
         // This branch may change the receipts. Wait only now, then read
