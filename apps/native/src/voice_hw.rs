@@ -217,6 +217,12 @@ fn cpal_device(collector: &Collector) -> Result<Box<dyn Graph>, String> {
     }))
 }
 
+/// What the microphone's stream calls with each error: it ends the recording if no more sound will come. A late buffer
+/// loses a moment and no more.
+fn ends_recording(stop: Arc<AtomicBool>) -> impl Fn(cpal::Error) + Send + 'static {
+    move |why| if devices::stops_the_sound(why.kind()) { stop.store(true, Ordering::Release) }
+}
+
 struct CpalGraph {
     device: cpal::Device,
     config: cpal::SupportedStreamConfig,
@@ -264,10 +270,7 @@ impl Graph for CpalGraph {
             .ok_or_else(|| "Microphone capture was not prepared.".to_owned())?;
         let stop = self.stop.clone();
         let stream_config: cpal::StreamConfig = self.config.clone().into();
-        let err_stop = stop.clone();
-        let err_fn = move |_err: cpal::Error| {
-            err_stop.store(true, Ordering::Release);
-        };
+        let err_fn = ends_recording(stop.clone());
         let stream = match self.config.sample_format() {
             cpal::SampleFormat::F32 => self.device.build_input_stream(
                 stream_config,
@@ -546,6 +549,17 @@ mod tests {
                     assert!(heard[heard.len() - 2..].iter().any(|v| v.abs() > 0.1), "{rate} Hz by {buffer}: the end is cut");
                 }
             }
+        }
+    }
+
+    // `cpal` calls it an error too when a busy Mac hands a buffer over late, and the words said after it were lost.
+    #[test]
+    fn a_late_buffer_does_not_end_a_recording_and_a_lost_microphone_does() {
+        use cpal::ErrorKind::{DeviceNotAvailable, RealtimeDenied, StreamInvalidated, Xrun};
+        for (kind, ends) in [(Xrun, false), (RealtimeDenied, false), (DeviceNotAvailable, true), (StreamInvalidated, true)] {
+            let stop = Arc::new(AtomicBool::new(false));
+            ends_recording(stop.clone())(kind.into());
+            assert_eq!(stop.load(Ordering::Acquire), ends, "{kind:?}");
         }
     }
 
