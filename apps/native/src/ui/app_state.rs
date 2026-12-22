@@ -84,12 +84,15 @@ impl Palette {
         }
     }
 
-    /// The same colours for a page drawn in Liquid glass: its raised, chosen and field grounds are washes over the
-    /// glass (shell.css:25407,25409,25412 and, light, 25425,25427,25430). `Look::of` reads the rest from `glass`.
+    /// The same colours for a page drawn in Liquid glass: the window's ground is clear, and the raised, chosen, field
+    /// and bubble grounds are washes over the glass (shell.css:25404,25407,25409,25410,25412 and, light,
+    /// 25425,25427,25428,25430). `Look::of` reads the rest from `glass`.
     pub(super) fn on_glass(self) -> Self {
         let t = crate::look::glass_tokens(self.dark, crate::look::Glass::Page);
         Self {
             glass: true,
+            bg: t.color("bg-window"),
+            your_bubble: t.color("bg-bubble-user"),
             raised: t.color("bg-raised"),
             selected: t.color("bg-selected"),
             field: t.color("bg-field"),

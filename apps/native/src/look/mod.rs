@@ -120,26 +120,35 @@ pub(crate) enum Glass {
 }
 
 /// What Liquid glass says differently at `place`: each token's name and value, as shell.css writes them (dark
-/// 25407-25415, light 25425-25433).
-///
-/// NOT HERE, though the same block says them: `--lc-bg-chrome` (25405,25424), the bubbles (25410-25411,25428-25429) and
-/// `--lc-chat-bg` (25414,25432). What reads those keeps Standard's colour for now.
+/// 25404-25415, light 25424-25433; light keeps dark's clear window and sidebar, which its block does not say again).
 pub(crate) fn glass_overrides(dark: bool, place: Glass) -> &'static [(&'static str, &'static str)] {
     match (place, dark) {
         (Glass::Page, true) => &[
+            ("bg-window", "transparent"),
+            ("bg-chrome", "rgba(255, 255, 255, 0.025)"),
+            ("bg-sidebar", "transparent"),
             ("bg-raised", "rgba(255, 255, 255, 0.045)"),
             ("bg-raised-2", "rgba(255, 255, 255, 0.06)"),
             ("bg-selected", "rgba(255, 255, 255, 0.09)"),
+            ("bg-bubble-user", "rgba(255, 255, 255, 0.085)"),
+            ("bg-bubble-peer", "rgba(255, 255, 255, 0.055)"),
             ("bg-field", "rgba(255, 255, 255, 0.05)"),
             ("bg-control", "rgba(255, 255, 255, 0.065)"),
+            ("chat-bg", "rgba(255, 255, 255, 0.06)"),
             ("border-card", "rgba(255, 255, 255, 0.09)"),
         ],
         (Glass::Page, false) => &[
+            ("bg-window", "transparent"),
+            ("bg-chrome", "rgba(255, 255, 255, 0.22)"),
+            ("bg-sidebar", "transparent"),
             ("bg-raised", "rgba(255, 255, 255, 0.5)"),
             ("bg-raised-2", "rgba(255, 255, 255, 0.6)"),
             ("bg-selected", "rgba(28, 30, 29, 0.07)"),
+            ("bg-bubble-user", "rgba(255, 255, 255, 0.62)"),
+            ("bg-bubble-peer", "rgba(255, 255, 255, 0.45)"),
             ("bg-field", "rgba(255, 255, 255, 0.55)"),
             ("bg-control", "rgba(255, 255, 255, 0.45)"),
+            ("chat-bg", "rgba(255, 255, 255, 0.55)"),
             ("border-card", "rgba(28, 30, 29, 0.08)"),
         ],
         (Glass::Sidebar, _) => &[("text-muted", "var(--lc-text-secondary)"), ("text-faint", "var(--lc-text-control-fg)")],

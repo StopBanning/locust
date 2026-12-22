@@ -1153,3 +1153,80 @@ fn a_hue_mixed_into_a_wash_is_not_drowned_by_it() {
     let red = rune::color::srgb_encode(mixed.r);
     assert!((red - (48.0 / 255.0 * share + (1.0 - share))).abs() < 0.002, "{red}");
 }
+
+/// What the sheet says `--lc-<name>` is in Liquid glass: the light block's word where it has one, else the dark block's,
+/// which light inherits (shell.css:25390-25416, 25418-25434).
+fn liquid_sheet_value(dark: bool, name: &str) -> &'static str {
+    let block = |selector: &str| GLASS_CSS.split_once(selector).unwrap().1.split_once('}').unwrap().0;
+    let said = |block: &'static str| block.lines()
+        .find_map(|line| line.trim().strip_prefix(&format!("--lc-{name}:")).map(|v| v.trim().trim_end_matches(';')));
+    let light = if dark { None } else { said(block(":root[data-look='liquid'][data-theme='light'] {")) };
+    light.or_else(|| said(block(":root[data-look='liquid'] {"))).unwrap_or_else(|| panic!("--lc-{name} in Liquid"))
+}
+
+// shell.css:25404-25415 (light 25424-25433): Liquid glass clears the window's and the sidebar's own grounds
+// (`--lc-bg-window: transparent`, `--lc-bg-sidebar: transparent`) and makes every surface inside the page a wash, the
+// chrome's strips (`--lc-bg-chrome`), both bubbles and the message box's ground (`--lc-chat-bg`) included. A page, a
+// dialog and the sidebar each read every one of them so.
+#[test]
+fn every_ground_the_sheet_gives_the_page_in_liquid_is_the_one_it_reads() {
+    let dark_block = GLASS_CSS.split_once(":root[data-look='liquid'] {").unwrap().1.split_once('}').unwrap().0;
+    let grounds: Vec<&str> = dark_block.lines()
+        .filter_map(|line| line.trim().strip_prefix("--lc-")?.split_once(':').map(|(name, _)| name))
+        .filter(|name| name.starts_with("bg-") || *name == "chat-bg" || *name == "border-card").collect();
+    assert_eq!(grounds, ["bg-window", "bg-chrome", "bg-sidebar", "bg-raised", "bg-raised-2", "bg-selected", "bg-bubble-user",
+        "bg-bubble-peer", "bg-field", "bg-control", "chat-bg", "border-card"]);
+    for dark in [true, false] {
+        for name in &grounds {
+            let want = crate::look::parse_color(liquid_sheet_value(dark, name)).unwrap();
+            for place in [Glass::Page, Glass::Sidebar] {
+                assert_eq!(Look::on_glass(dark, place).c(name), want, "--lc-{name}, dark {dark}, {place:?}");
+            }
+        }
+    }
+}
+
+fn on_settings(s: &mut State) {
+    crate::pages::show(s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+}
+fn on_rooms(s: &mut State) {
+    crate::pages::show(s, crate::pages::Page::Rooms);
+}
+fn on_benchmarks(s: &mut State) {
+    crate::pages::show(s, crate::pages::Page::Benchmarks);
+}
+
+// shell.css:25404 `--lc-bg-window: transparent` and 25489-25491 (`.lc-body > :not(.lc-sidebar, .lc-context)` paints
+// nothing): in Liquid glass Settings, Rooms and Benchmarks lie over the smoked ground as the conversation does, with no
+// ground of their own. In Standard each is the window's ground (tokens.css:221, light 819), as it was.
+#[test]
+fn settings_rooms_and_benchmarks_paint_no_ground_of_their_own_in_liquid() {
+    let pages: [(fn(&mut State), &[&str]); 3] = [(on_settings, &["settings-shell", "settings-pane"]),
+        (on_rooms, &["rooms-screen"]), (on_benchmarks, &["benchmarks-screen"])];
+    for (seed, keys) in pages {
+        let page = float("app-window", raised, seed, nothing);
+        for dark in [true, false] {
+            for liquid in [true, false] {
+                let rt = shown(&page, dark, liquid);
+                let ground = if liquid { Color::TRANSPARENT } else { Look::new(dark).c("bg-window") };
+                for key in keys {
+                    let drawn = info(&rt, key).unwrap_or_else(|| panic!("{key}, dark {dark}, Liquid {liquid}"));
+                    assert_eq!(drawn.fill, ground, "{key}, dark {dark}, Liquid {liquid}");
+                }
+            }
+        }
+    }
+}
+
+// shell.css:949-956 `.lc-bubble { background: var(--lc-bg-bubble-user) }`, a wash in Liquid glass
+// (25410, light 25428), and `--lc-bg-window` clear (25404): the page's palette says both. Standard's are tokens.css's.
+#[test]
+fn the_pages_palette_has_the_bubbles_wash_and_no_window_ground_only_in_liquid() {
+    for dark in [true, false] {
+        let (plain, glass) = (Palette::new(dark), Palette::new(dark).on_glass());
+        assert_eq!((plain.bg, plain.your_bubble), (Look::new(dark).c("bg-window"), Look::new(dark).c("bg-bubble-user")), "dark {dark}");
+        assert_eq!(glass.bg, Color::TRANSPARENT, "dark {dark}");
+        assert_eq!(glass.your_bubble, crate::look::parse_color(liquid_sheet_value(dark, "bg-bubble-user")).unwrap(), "dark {dark}");
+    }
+}
