@@ -104,6 +104,7 @@ pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
 /// existing held/editable queue at the origin rather than orphaning its new address.
 pub(super) fn queue_refused(s: &mut State, origin: &Origin) {
     if let Some(from) = &origin.queue_key && *from != origin.draft_key {
+        if s.queue_send_now.as_ref() == Some(from) { s.queue_send_now = None; }
         queue_accepted(s, from, &origin.draft_key);
     }
 }
@@ -230,7 +231,7 @@ pub(super) fn open_row(s: &mut State, row: &str, tx: &mut Tx) -> bool {
     tx.settle();
     leave_ledger(s);
     pages::show_without_draft(s, pages::Page::Conversation);
-    // A queue press still being saved belongs to the start it was made on, though both boxes share a key.
+    // A queue press still being saved belongs to the start it was made on, not the origin draft.
     s.page_visit = s.page_visit.wrapping_add(1);
     // A start on screen is left like any other conversation, and gets a row of its own.
     crate::detach(s);
