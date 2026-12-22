@@ -1600,18 +1600,19 @@ fn stop_without_a_start_reply(detached: bool) {
     if detached { press(&mut rt, "sidebar-home-button"); }
     answer(&mut rt, &second, &landed, Err(LOST.into()));
     assert!(turns.stops().is_empty(), "no named turn yet");
-    rt.update(|s, _| {
+    rt.update(|s, tx| {
+        s.recents.cancel(); // deliver this fixture instead of a concurrent disk result
         s.ledger_summaries.insert("first-start".into(), ledger::Summary {
             mission_id: "first-start".into(), window_send_id: Some("different-window".into()),
             running: true, ..Default::default()
         });
-        send_away::poll(s);
+        poll(s, 0.0, tx);
         assert!(s.away_stops.is_empty(), "no Stop for another send");
         s.ledger_summaries.insert("second-start".into(), ledger::Summary {
             mission_id: "second-start".into(), window_send_id: Some(MARK.into()),
             running: true, ..Default::default()
         });
-        send_away::poll(s);
+        poll(s, 0.0, tx);
     });
     settle_stops(&mut rt);
     assert_eq!(turns.stops(), ["second-start"], "the exact recorded admission receives one Stop");

@@ -340,7 +340,6 @@ pub(super) fn poll(s: &mut State) -> bool {
     });
     changed |= before != old.len();
     s.detached_sends = old;
-    changed |= reconcile_unconfirmed_stops(s);
     changed |= poll_stops(s);
     changed
 }
@@ -354,7 +353,7 @@ pub(super) fn remember_unconfirmed_stop(s: &mut State, mark: Option<String>, pre
     }
 }
 
-fn reconcile_unconfirmed_stops(s: &mut State) -> bool {
+pub(super) fn reconcile_unconfirmed_stops(s: &mut State) -> bool {
     if s.unconfirmed_stops.is_empty() || s.engine != Some(Kind::Native) { return false; }
     let mut matched = Vec::new();
     for mark in &s.unconfirmed_stops {
