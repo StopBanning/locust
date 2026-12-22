@@ -1,0 +1,540 @@
+use super::*;
+use crate::cloud_tasks::Ran;
+use crate::cloud_turns::{CloudPrepared, CloudStartPhase, CloudTurns, PrepareInput};
+use serde_json::json;
+
+const NAME: &str = "locust-hearth-abc";
+const REPO: &str = "acme/hearth";
+const TASK: &str = "t_ab12cd34";
+const VERSION: &str = "1.18.27";
+const TEST_TOKEN: &str = "ghp_fixture-never-an-actual-credential";
+const BASE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const TREE: &str = "dddddddddddddddddddddddddddddddddddddddd";
+fn receipt() -> [(String, String); 1] {
+    [(NAME.into(), REPO.into())]
+}
+
+fn answer(stdout: impl Into<Vec<u8>>) -> CommandAnswer {
+    CommandAnswer {
+        code: 0,
+        stdout: stdout.into(),
+        stderr: Vec::new(),
+    }
+}
+
+fn failed(stderr: &str) -> CommandAnswer {
+    CommandAnswer {
+        code: 1,
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
+}
+
+fn never_git(_: GitRequest<'_>) -> CommandAnswer {
+    panic!("git was not needed")
+}
+
+fn row(name: &str, display: &str, repo: &str) -> serde_json::Value {
+    json!({"name":name,"displayName":display,"state":"Available","repository":repo})
+}
+
+fn fake_bundle(request: GitRequest<'_>) -> CommandAnswer {
+    match request.args.first().map(String::as_str) {
+        Some("write-tree") => answer(TREE),
+        Some("bundle") => answer("BUNDLE-BYTES"),
+        Some("-c") => answer(BASE),
+        _ => answer(""),
+    }
+}
+
+// case: starts OpenCode's server there on a port free here, forwarded by the ssh connection itself
+#[test]
+fn server_uses_guarded_forwarding_through_the_real_host_call() {
+    let gh = |_: GhRequest<'_>| panic!("launch must use the supplied start port");
+    let computer = CloudComputerHost::new(&gh, &never_git, receipt());
+    let args = words(&["serve", "--port", "0", "--hostname", "127.0.0.1"]);
+    let started = computer
+        .serve(
+            NAME,
+            TASK,
+            57033,
+            &args,
+            &[("OPENCODE_SERVER_PASSWORD".into(), "pw".into())],
+            |args| Some(args.to_vec()),
+        )
+        .unwrap();
+    assert_eq!(
+        &started[..7],
+        words(&[
+            "codespace",
+            "ssh",
+            "-c",
+            NAME,
+            "--",
+            "-L",
+            "57033:127.0.0.1:57033"
+        ])
+    );
+    let line = &started[7];
+    assert!(line.contains("'serve' '--port' '57033' '--hostname' '127.0.0.1'"));
+    assert!(line.contains(AGENT_GUARD));
+    assert!(!line.contains("bash -l"));
+    assert!(
+        computer
+            .serve(
+                NAME,
+                TASK,
+                57033,
+                &args,
+                &[("GH_TOKEN".into(), TEST_TOKEN.into())],
+                |_| -> Option<()> { panic!("credential env must not reach a launch") }
+            )
+            .is_err()
+    );
+    assert!(
+        computer
+            .serve(
+                "my-own-computer",
+                TASK,
+                57033,
+                &args,
+                &[],
+                |_| -> Option<()> { panic!("unowned computer must not be started") }
+            )
+            .is_err()
+    );
+}
+
+// case: finds only the one Locust made for the repository, never one the person made
+#[test]
+fn only_the_admitted_machine_for_the_same_repository_is_found() {
+    let gh = |r: GhRequest<'_>| {
+        assert_eq!(
+            r.args,
+            words(&[
+                "codespace",
+                "list",
+                "--repo",
+                "ACME/hearth",
+                "--json",
+                "name,displayName,state,repository,lastUsedAt",
+                "--limit",
+                "100"
+            ])
+        );
+        answer(
+            json!([
+                row("mine-123456789", "my own", REPO),
+                row("fake-123456789", "locust-hearth", REPO),
+                row(NAME, "locust-hearth", "other/hearth"),
+                row(NAME, "locust-hearth", REPO)
+            ])
+            .to_string(),
+        )
+    };
+    let host = CloudComputerHost::new(&gh, &never_git, receipt());
+    let found = CloudComputers::find(&host, "ACME/hearth").unwrap().unwrap();
+    assert_eq!(found.name, NAME);
+    assert_eq!(found.repository, REPO);
+}
+
+// case: says plainly when GitHub has not let Locust make codespaces
+#[test]
+fn permission_failures_are_typed_but_never_repeat_the_cli_output() {
+    let gh = |_: GhRequest<'_>| {
+        failed(&format!(
+            "HTTP 403: Must have admin rights to Repository. This API requires the codespace scope. {TEST_TOKEN}"
+        ))
+    };
+    let host = CloudComputerHost::new(&gh, &never_git, receipt());
+    assert_eq!(
+        host.find(REPO),
+        Err(CloudComputerError::Permission(MISSING_PERMISSION.into()))
+    );
+    let gh = |_: GhRequest<'_>| CommandAnswer {
+        code: 1,
+        stdout: TEST_TOKEN.into(),
+        stderr: TEST_TOKEN.into(),
+    };
+    let host = CloudComputerHost::new(&gh, &never_git, receipt());
+    assert_eq!(
+        host.counts(NAME, TASK, BASE).unwrap_err(),
+        "The change could not be read: It did not say why."
+    );
+    assert_eq!(
+        host.find(REPO),
+        Err(CloudComputerError::Other(
+            "GitHub did not list your codespaces: It did not say why.".into()
+        ))
+    );
+}
+
+// case: makes a small one that stops itself and is deleted after a week, named so it is found again
+#[test]
+fn create_records_only_a_successful_eligible_repository_machine() {
+    let gh = |r: GhRequest<'_>| {
+        assert_eq!(
+            r.args,
+            words(&[
+                "codespace",
+                "create",
+                "--repo",
+                REPO,
+                "--branch",
+                "main",
+                "--machine",
+                "basicLinux32gb",
+                "--idle-timeout",
+                "10m",
+                "--retention-period",
+                "168h",
+                "--display-name",
+                "locust-hearth",
+                "--default-permissions",
+            ])
+        );
+        assert!(r.input.is_none());
+        assert_eq!(r.timeout, Duration::from_secs(300));
+        answer(
+            "  ✓ Codespaces usage for this repository is paid for by acme\nlocust-hearth-x7q9r2\n",
+        )
+    };
+    let host = CloudComputerHost::new(&gh, &never_git, []);
+    assert_eq!(
+        host.make(REPO, Some("main")).unwrap(),
+        "locust-hearth-x7q9r2"
+    );
+    assert_eq!(
+        host.creation_receipts()
+            .get("locust-hearth-x7q9r2")
+            .map(String::as_str),
+        Some(REPO)
+    );
+
+    let gh = |_: GhRequest<'_>| answer(TEST_TOKEN);
+    let host = CloudComputerHost::new(&gh, &never_git, []);
+    assert_eq!(
+        host.make(REPO, None),
+        Err(CloudComputerError::Other(
+            "GitHub did not make the cloud computer: It did not say why.".into()
+        ))
+    );
+    assert!(host.creation_receipts().is_empty());
+}
+
+// case: sends this folder as one commit made with a scratch index, so the person's own staging is untouched
+#[test]
+fn bring_uses_only_the_scratch_index_and_streams_bundle_bytes_to_the_owned_machine() {
+    let git_calls = Mutex::new(Vec::new());
+    let git = |r: GitRequest<'_>| {
+        assert_eq!(r.folder, Path::new("fixture-folder"));
+        git_calls.lock().unwrap().push((
+            r.args.to_vec(),
+            r.env.first().map(|(key, path)| {
+                assert_eq!(*key, "GIT_INDEX_FILE");
+                assert!(
+                    path.parent().unwrap().is_dir(),
+                    "the scratch index lives in a private temporary directory"
+                );
+                (*path).to_owned()
+            }),
+        ));
+        fake_bundle(r)
+    };
+    let gh = |r: GhRequest<'_>| {
+        assert_eq!(r.input, Some(b"BUNDLE-BYTES".as_slice()));
+        assert_eq!(&r.args[..5], words(&["codespace", "ssh", "-c", NAME, "--"]));
+        assert_eq!(
+            r.args[5],
+            own_line(&bring_steps("/workspaces/hearth", TASK, BASE).unwrap()).unwrap()
+        );
+        answer("")
+    };
+    let host = CloudComputerHost::new(&gh, &git, receipt());
+    assert_eq!(
+        host.bring(NAME, REPO, Path::new("fixture-folder"), TASK)
+            .unwrap(),
+        BASE
+    );
+    assert!(
+        host.bring(NAME, "else/hearth", Path::new("fixture-folder"), TASK)
+            .is_err()
+    );
+    let calls = git_calls.into_inner().unwrap();
+    let scratch: Vec<_> = calls
+        .iter()
+        .filter(|(_, path)| path.is_some())
+        .map(|(args, _)| args[0].as_str())
+        .collect();
+    assert_eq!(scratch, ["read-tree", "add", "write-tree"]);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(calls[0].1, calls[2].1);
+    assert!(!calls[0].1.as_ref().unwrap().parent().unwrap().exists());
+    assert!(calls.iter().any(|(args, _)| args
+        == &words(&[
+            "bundle",
+            "create",
+            "-",
+            "refs/locust/t_ab12cd34",
+            "--not",
+            "--remotes=origin"
+        ])));
+    assert_eq!(
+        calls.last().unwrap().0,
+        words(&["update-ref", "-d", "refs/locust/t_ab12cd34", BASE])
+    );
+}
+
+// case: sends them over a plain shell, not a login one: nothing there needs GitHub
+#[test]
+fn sends_attachment_script_on_stdin_to_a_plain_shell() {
+    let gh = |r: GhRequest<'_>| {
+        assert_eq!(
+            r.args,
+            words(&[
+                "codespace",
+                "ssh",
+                "-c",
+                NAME,
+                "--",
+                "cd '/workspaces/.locust/t_ab12cd34' && bash -s"
+            ])
+        );
+        let input = std::str::from_utf8(r.input.unwrap()).unwrap();
+        assert!(input.contains(".locust/attachments/shot.png"));
+        assert!(input.contains("cG5n"));
+        answer("LOCUST_CARRIED\n")
+    };
+    let host = CloudComputerHost::new(&gh, &never_git, receipt());
+    host.carry(
+        NAME,
+        TASK,
+        &[CarriedFile {
+            path: ".locust/attachments/shot.png".into(),
+            bytes: b"png".to_vec(),
+        }],
+    )
+    .unwrap();
+}
+
+// case: says a change that leans on this folder's own edits in words, not git's
+#[test]
+fn a_patch_refusal_never_repeats_git_output_for_the_person() {
+    let gh = |r: GhRequest<'_>| {
+        assert_eq!(r.input, Some(b"Add it\n".as_slice()));
+        failed(&format!(
+            "error: patch failed: greeting.txt:1\nerror: greeting.txt: patch does not apply\n{TEST_TOKEN}\n"
+        ))
+    };
+    let host = CloudComputerHost::new(&gh, &never_git, receipt());
+    assert_eq!(
+        host.push_change(
+            NAME,
+            REPO,
+            TASK,
+            BASE,
+            &PullRequestTarget::New {
+                from: Some("main".into()),
+                wanted: "locust/x".into(),
+            },
+            "Add it"
+        )
+        .unwrap_err(),
+        "The change builds on edits in this folder that GitHub does not have, so it cannot go to GitHub on its own. Apply it here instead, then commit and push."
+    );
+}
+
+// case: opens the pull request from this computer, each value joined to its flag
+#[test]
+fn pulls_from_this_computer_without_turning_a_title_into_a_flag() {
+    let gh = |r: GhRequest<'_>| {
+        assert_eq!(
+            r.args,
+            words(&[
+                "pr",
+                "create",
+                "--repo",
+                REPO,
+                "--head=locust/x",
+                "--base=main",
+                "--title=--draft",
+                "--body=Body"
+            ])
+        );
+        answer("https://github.com/acme/hearth/pull/12\n")
+    };
+    let host = CloudComputerHost::new(&gh, &never_git, []);
+    assert_eq!(
+        host.open_pull_request(REPO, "locust/x", "main", "--draft", "Body")
+            .unwrap(),
+        OpenedPullRequest {
+            number: 12,
+            url: "https://github.com/acme/hearth/pull/12".into()
+        }
+    );
+}
+
+#[test]
+fn real_cloud_turn_prepare_uses_the_owner_gate_before_any_agent_install_or_bundle() {
+    let gh_calls = Mutex::new(Vec::new());
+    let gh = |r: GhRequest<'_>| {
+        gh_calls.lock().unwrap().push(r.args.to_vec());
+        if r.args[1] == "list" {
+            return answer(json!([row(NAME, "locust-hearth", REPO)]).to_string());
+        }
+        assert_eq!(r.args[3], NAME);
+        let line = &r.args[5];
+        if line == READY_LINE {
+            return answer("Finished configuring codespace\n");
+        }
+        if line.contains("opencode-ai@") {
+            assert_eq!(
+                line.matches(AGENT_GUARD).count(),
+                3,
+                "the install hooks and version probes cannot inherit GitHub credentials"
+            );
+            return answer(VERSION);
+        }
+        assert!(line.starts_with("bash -lc 'cd /workspaces/hearth && git fetch -q origin"));
+        assert_eq!(r.input, Some(b"BUNDLE-BYTES".as_slice()));
+        answer("")
+    };
+    let git = |args: &[&str], _: &Path| {
+        Ok(Ran::ok(if args[0] == "remote" {
+            "https://github.com/acme/hearth.git"
+        } else {
+            "main"
+        }))
+    };
+    let work = ScratchIndex::new().unwrap();
+    let prepare = |host: &CloudComputerHost<'_>| {
+        let cloud = CloudTurns::new(work.0.join("cloud.json"), host, &git, &git);
+        let mut phases = Vec::new();
+        let result = cloud.prepare(
+            PrepareInput {
+                mission_id: "m_cloud",
+                folder: Path::new("fixture-folder"),
+                follows: None,
+                open_code_version: Some(VERSION),
+                agent: None,
+                set_up: false,
+            },
+            &mut |phase| phases.push(phase),
+        );
+        (result, phases)
+    };
+    let unknown = CloudComputerHost::new(&gh, &fake_bundle, []);
+    assert!(matches!(
+        prepare(&unknown).0,
+        CloudPrepared::Err { setup: Some(_), .. }
+    ));
+    assert_eq!(gh_calls.lock().unwrap().len(), 1);
+    gh_calls.lock().unwrap().clear();
+
+    let known = CloudComputerHost::new(&gh, &fake_bundle, receipt());
+    let (outcome, phases) = prepare(&known);
+    assert!(
+        matches!(outcome, CloudPrepared::Ok { ref codespace, bin: None, .. } if codespace == NAME),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        phases,
+        [
+            CloudStartPhase::CloudInstalling,
+            CloudStartPhase::CloudBringing
+        ]
+    );
+    assert_eq!(gh_calls.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn local_git_snapshot_preserves_index_worktree_and_head_without_any_remote() {
+    use std::process::Command;
+    let scratch = ScratchIndex::new().unwrap();
+    let directory = &scratch.0;
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(directory)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", directory)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    run(&["init", "-q", "--object-format=sha1"]);
+    run(&["config", "user.name", "Fixture"]);
+    run(&["config", "user.email", "fixture@example.invalid"]);
+    std::fs::write(directory.join("body.txt"), "first").unwrap();
+    run(&["add", "body.txt"]);
+    run(&["commit", "-qm", "first"]);
+    std::fs::write(directory.join("body.txt"), "staged").unwrap();
+    run(&["add", "body.txt"]);
+    std::fs::write(directory.join("body.txt"), "working").unwrap();
+    std::fs::write(directory.join("new.txt"), "new attachment-free file").unwrap();
+    let index_before = run(&["diff", "--cached", "--binary"]);
+    let work_before = run(&["diff", "--binary"]);
+    let head_before = run(&["rev-parse", "HEAD"]);
+    let git = |r: GitRequest<'_>| {
+        assert!(
+            !r.args
+                .iter()
+                .any(|a| matches!(a.as_str(), "fetch" | "push" | "pull"))
+        );
+        let out = Command::new("git")
+            .args(r.args)
+            .current_dir(r.folder)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", r.folder)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .envs(r.env.iter().copied())
+            .output()
+            .unwrap();
+        CommandAnswer {
+            code: out.status.code().unwrap_or(1),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        }
+    };
+    let gh = |r: GhRequest<'_>| {
+        assert!(r.input.unwrap().starts_with(b"# v2 git bundle"));
+        answer("")
+    };
+    let host = CloudComputerHost::new(&gh, &git, receipt());
+    let base = host.bring(NAME, REPO, directory, TASK).unwrap();
+    assert_eq!(run(&["show", &format!("{base}:body.txt")]), b"working");
+    assert_eq!(
+        run(&["show", &format!("{base}:new.txt")]),
+        b"new attachment-free file"
+    );
+    assert_eq!(run(&["diff", "--cached", "--binary"]), index_before);
+    assert_eq!(run(&["diff", "--binary"]), work_before);
+    assert_eq!(run(&["rev-parse", "HEAD"]), head_before);
+    assert!(run(&["for-each-ref", "refs/locust/"]).is_empty());
+}
+
+#[test]
+fn provider_does_not_copy_raw_transport_errors_back_from_agent_status() {
+    let gh = |r: GhRequest<'_>| {
+        assert!(r.args[5].starts_with(AGENT_GUARD));
+        assert!(r.args[5].ends_with("login status; echo \"LOCUST_STATUS=$?\""));
+        CommandAnswer {
+            code: 1,
+            stdout: TEST_TOKEN.into(),
+            stderr: TEST_TOKEN.into(),
+        }
+    };
+    let host = CloudComputerHost::new(&gh, &never_git, receipt());
+    assert_eq!(
+        host.agent_signed_in(NAME, CloudAgent::Codex).unwrap_err(),
+        "Your cloud computer did not say whether Codex is signed in: It did not say why."
+    );
+}
