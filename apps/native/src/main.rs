@@ -93,6 +93,9 @@ mod restored_folders_card;
 mod claude_cloud_panel;
 #[path = "ui/cloud_tasks.rs"]
 mod cloud_tasks;
+#[cfg(test)]
+#[path = "ui/cloud_hours.rs"]
+mod cloud_hours;
 #[path = "ui/own_copies.rs"]
 mod own_copies;
 #[path = "ui/import_dialog.rs"]

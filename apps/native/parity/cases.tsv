@@ -2275,6 +2275,10 @@ apps/desktop/src/main/judges-see-the-check.test.ts	adds nothing at all where no 
 apps/desktop/src/main/keep-awake.test.ts	holds when the first run goes live, once, and lets go when none is	yes
 apps/desktop/src/main/keep-awake.test.ts	lets go for good when the app quits, whatever is running	yes
 apps/desktop/src/main/keep-awake.test.ts	a machine that will not be held is left as it is, and asked again on the next beat	yes
+apps/desktop/src/main/locust-counts-its-cloud-hours.test.ts	counts each stretch with the idle minutes after it, and an overlap once	yes
+apps/desktop/src/main/locust-counts-its-cloud-hours.test.ts	counts a computer still on only up to now, and takes the stretches in any order	yes
+apps/desktop/src/main/locust-counts-its-cloud-hours.test.ts	reads as a person says it, and keeps a month as GitHub does	yes
+apps/desktop/src/main/locust-counts-its-cloud-hours.test.ts	counts a turn from its readying to its end, and every step on the computer, for Settings' total	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	is where the Claude app keeps it, on Windows and on a Mac	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	adds one entry beside the person’s own settings, and keeps the original once	yes
 apps/desktop/src/main/locust-goes-into-the-claude-app-in-one-press.test.ts	makes the file when Claude has not written one yet	yes
@@ -6577,6 +6581,8 @@ apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	name
 apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	offers the switch in the agent's accounts list once it has an added account, and not before	yes
 apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names the added account when the conversation is on it, or when it is set for new conversations, once turned on	yes
 apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	says Removed account for an id that is no longer on the list	yes
+apps/desktop/src/renderer/src/the-cloud-hours-are-shown.test.tsx	says about how many this month against what GitHub includes, with a meter and GitHub a click away	yes
+apps/desktop/src/renderer/src/the-cloud-hours-are-shown.test.tsx	says when the first month is counted from	yes
 apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	says one in the singular	yes
 apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	counts five as five, not as one	yes
 apps/desktop/src/renderer/src/the-composer-counts-what-it-is-about.test.tsx	counts only what is installed, not every runtime it knows about	yes
