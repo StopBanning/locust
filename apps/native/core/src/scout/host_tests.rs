@@ -826,7 +826,14 @@ fn scout_socket_processes(late: bool, reopen: bool, test_name: &str) {
             assert_eq!(line.trim(), "close");
         }
         Ok("window") => {
-            let temp = HostTemp::new("scout-socket");
+            // Darwin's sun_path is shorter than the long descriptive HostTemp names. Keep the
+            // real Unix socket well inside that limit even under the isolated test runner's root.
+            let root = std::env::temp_dir().join(format!("sc-{}", std::process::id()));
+            let work = root.join("work");
+            fs::create_dir_all(&work).unwrap();
+            fs::create_dir_all(root.join("electron").join("mission-ledger")).unwrap();
+            let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+            let temp = HostTemp { root, work, store };
             let child = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", test_name, "--nocapture"])
                 .env(STAGE, "engine").env(ROOT, &temp.root)
