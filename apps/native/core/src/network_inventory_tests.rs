@@ -27,6 +27,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("src/ui/backup_section.rs", 1, "Every connection, listed"),
     ("src/ui/issue_list.rs", 1, "The issue a conversation was started from"),
     ("src/ui/terminal_panel.rs", 1, "Links in the terminal"),
+    ("src/ui/update_banner.rs", 1, "Its own updates (Mac)"),
 ];
 
 fn source_root() -> &'static Path {

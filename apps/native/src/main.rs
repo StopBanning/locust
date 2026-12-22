@@ -3130,7 +3130,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= setup_card::poll(s);
     changed |= room_screen::poll(s, tx);
     settings_panel::launch_update_service(s, tx);
-    changed |= update_banner::poll(s);
+    changed |= update_banner::poll(s, tx);
     changed |= chat_apps_section::poll_copy(s, tx);
     changed |= chat_apps_section::poll(s, tx);
     if let Some(feedback) = &s.copy_feedback {

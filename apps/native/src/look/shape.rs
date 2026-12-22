@@ -338,7 +338,6 @@ pub(crate) const TUNE_TEAMMATE_TUNE_KNOW_INPUT: f32 = 8.0;
 // Existing Electron reference: shell.css:10705–10735.
 pub(crate) const TUNE_TEAMMATE_TUNE_MODAL: f32 = 14.0;
 pub(crate) const TUNE_TEAMMATE_TUNE_WORK_INPUT: f32 = 8.0;
-pub(crate) const UPDATE_BANNER_CORNER: f32 = 8.0;
 pub(crate) const USAGE_LINE_LINE_SPARK: f32 = 1.0;
 pub(crate) const USAGE_METER_FILL: f32 = 2.0;
 pub(crate) const USAGE_METER_TRACK: f32 = 2.0;

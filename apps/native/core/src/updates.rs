@@ -116,6 +116,13 @@ pub fn installing_line(version: Option<&str>) -> String {
 /// The update banner's one button (`UpdateBanner` in renderer `components/Screens.tsx`).
 pub const RESTART_AND_INSTALL: &str = "Restart and install";
 
+/// What a copy that cannot replace itself says above the composer (`MacUpdateBanner`, Screens.tsx:3844-3862).
+pub fn by_hand_line(version: &str) -> String {
+    format!(
+        "Locust {version} is out. On a Mac it is installed by hand for now: open the download and drag Locust into Applications to replace this one. Your conversations stay."
+    )
+}
+
 /// The update banner's line above the composer (`UpdateBanner`): nothing until a version is downloaded and ready; then,
 /// before the click, that Locust closes while it installs and opens again by itself, and after it, that it is
 /// installing and there is no need to open it (0.406: Colin opened the old version three times mid-install).
