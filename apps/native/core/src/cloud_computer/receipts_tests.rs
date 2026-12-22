@@ -236,3 +236,23 @@ fn inaccessible_electron_directory_is_not_an_empty_import() {
         assert!(!f.local.exists());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn transaction_unlocks_even_if_a_child_inherited_the_description() {
+    let f = Fixture::new(Some(EMPTY));
+    let (file, _) = ReceiptFile::open(&f.local, &f.electron).unwrap();
+    let lock = file.lock().unwrap();
+    // dup shares the open file description, like a child before its exec.
+    let inherited = lock.0.try_clone().unwrap();
+    assert!(
+        file.lock().is_err(),
+        "a live transaction cannot be interrupted"
+    );
+    drop(lock);
+    assert!(
+        file.lock().is_ok(),
+        "a completed transaction releases its lock"
+    );
+    drop(inherited);
+}

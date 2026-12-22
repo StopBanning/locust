@@ -15,9 +15,19 @@ const UNWRITABLE: &str = "The cloud computer receipts could not be saved.";
 pub(super) const PENDING: &str = "An earlier cloud computer start has no confirmed receipt. Check your existing computers before starting another.";
 
 pub(super) struct ReceiptFile(PathBuf);
+struct ReceiptLock(File);
+
+impl Drop for ReceiptLock {
+    fn drop(&mut self) {
+        // Another process may have forked before exec. Explicitly release the
+        // lock rather than relying on the last copy of the descriptor closing.
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) struct ReceiptUpdate<'a> {
     file: &'a ReceiptFile,
-    _lock: File,
+    _lock: ReceiptLock,
     pub(super) owned: BTreeMap<String, String>,
     pub(super) pending: bool,
 }
@@ -60,7 +70,7 @@ impl ReceiptFile {
         }
     }
 
-    fn lock(&self) -> Result<File, String> {
+    fn lock(&self) -> Result<ReceiptLock, String> {
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -70,7 +80,7 @@ impl ReceiptFile {
             .map_err(|_| UNWRITABLE)?;
         lock.try_lock()
             .map_err(|_| "Cloud computer receipts are busy. Try again.".to_owned())?;
-        Ok(lock)
+        Ok(ReceiptLock(lock))
     }
 
     pub(super) fn update(&self) -> Result<ReceiptUpdate<'_>, String> {
