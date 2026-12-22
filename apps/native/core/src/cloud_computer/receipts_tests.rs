@@ -630,6 +630,24 @@ fn an_uncertain_create_only_holds_its_own_repository_across_hosts() {
     use std::time::Duration;
     const OTHER: &str = "acme/porch";
     const OTHER_NAME: &str = "porch-space";
+    const CHILD: &str = "LOCUST_RECEIPT_EXTERNAL_CHILD";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = PathBuf::from(root);
+        let gh = |_: GhRequest<'_>| panic!("external repository busy must refuse before gh");
+        let other = CloudComputerHost::open_receipts(
+            &gh,
+            &no_git,
+            &root.join("native/cloud-ownership.json"),
+            &root.join("desktop/cloud-turns.json"),
+        )
+        .unwrap();
+        let same = other.make("Acme/HEARTH", None);
+        assert!(
+            reason(same.unwrap_err()).contains("busy"),
+            "the same repository is still taken across hosts, regardless of case"
+        );
+        return;
+    }
     let f = Fixture::new(Some(EMPTY));
     let (entered, waiting) = mpsc::channel();
     let (release, resume) = mpsc::channel();
@@ -678,14 +696,22 @@ fn an_uncertain_create_only_holds_its_own_repository_across_hosts() {
         let paid = scope.spawn(move || first.make(REPO, None));
         waiting.recv_timeout(Duration::from_secs(30)).unwrap();
         let other = open();
-        let same = other.make("Acme/HEARTH", None);
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test =
+            format!("{module}::an_uncertain_create_only_holds_its_own_repository_across_hosts");
+        let external = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(CHILD, &f.root)
+            .output()
+            .unwrap();
         let made = other.make(OTHER, None);
         let snapshot = read_json(&f.local).unwrap();
         let removed = other.remove(OTHER_NAME);
         release.send(()).unwrap();
+        let output = String::from_utf8_lossy(&external.stdout);
         assert!(
-            reason(same.unwrap_err()).contains("busy"),
-            "the same repository is still taken across hosts, regardless of case"
+            external.status.success() && output.contains("1 passed"),
+            "{output}"
         );
         assert!(
             paid.join().unwrap().is_err(),
