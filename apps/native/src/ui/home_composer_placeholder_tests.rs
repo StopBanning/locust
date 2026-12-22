@@ -230,7 +230,7 @@ fn compare_invitation(started: usize, expected: &str) {
     for t in [0.0, 0.15, 0.3] { rt.frame(t); }
     let tree = rt.accessibility_tree();
     let (_, follow) = tree.nodes.iter()
-        .find(|(_, n)| n.author_id() == Some("compare-followup-input")).expect("the comparison follow-up box");
+        .find(|(_, n)| n.author_id() == Some("composer")).expect("the message box under the comparison");
     assert_eq!(follow.placeholder(), Some(expected), "the real follow-up counts only columns that started");
 }
 

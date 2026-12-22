@@ -1217,7 +1217,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let system = std::env::var("SystemRoot").ok();
         // Composer.tsx:2618 `disabled={running || ...}`: no mode is chosen while a turn runs; it keeps the muted ink
         // (`.lc-control:disabled`, shell.css:9153-9156).
-        let mode_locked = composer_running(s);
+        // The mode of a comparison on screen is that comparison's, and fixed (Composer.tsx:1142-1147).
+        let mode_locked = composer_running(s) || crate::compare_view::asked(s).is_some();
         let mut mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, true, 6.0, s.mode_chip_hover && !mode_locked)
             .key("mode-chip")
             .expanded(s.mode_menu)
@@ -1336,13 +1337,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // Home sits above the message box, which stays at the window's foot (Electron: FirstLaunch in App's thread
         // column, the composer under it). Drawing Home in place of the whole column left no message box (live hour).
-        if crate::pages::is(s, crate::pages::Page::Home) {
+        let above = if crate::pages::is(s, crate::pages::Page::Home) {
+            Some(crate::home_panel::home_view(s, p))
+        } else {
+            crate::compare_view::on_screen(s).map(|_| crate::compare_view::view(s, p))
+        };
+        if let Some(above) = above {
             return col()
                 .grow(1.0)
                 .shrink()
                 .h_full()
                 .child(menus_press_away(s))
-                .child(crate::home_panel::home_view(s, p))
+                .child(above)
                 // App.tsx:10758,10837–10838: full main-column diagnostic, then the composer.
                 .children(keychain_note())
                 .child(column(picker, width))

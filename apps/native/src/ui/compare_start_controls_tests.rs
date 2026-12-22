@@ -868,3 +868,113 @@ fn the_page_stays_where_it_is_as_a_menu_over_the_box_opens_and_closes() {
         assert_eq!(leaving_words(&mut rt, |s| s.mode_menu = false), none, "{words}: it closes");
     }
 }
+
+// ---- The box under a comparison on screen (App.tsx:11066-11068, :5127-5136; Composer.tsx `asking`) ---------------------
+
+fn asked_twice(cmp: &Compare) -> Vec<usize> {
+    cmp.slots.iter().map(|slot| slot.mission_ids.len()).collect()
+}
+
+fn placeholder_of(rt: &Runtime<State>) -> Option<String> {
+    rt.accessibility_tree().nodes.iter().find(|(_, n)| n.author_id() == Some("composer"))
+        .and_then(|(_, n)| n.placeholder().map(str::to_owned))
+}
+
+#[test]
+fn the_message_box_under_a_comparison_asks_every_column_of_it() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    let first = sent(&mut rt, &store, "Compare these");
+    pump(&mut rt, "both columns to answer", all_slots_answered);
+    assert!(shown(&rt, "compare-scroll") && shown(&rt, "composer-box"), "the comparison, and the box under it");
+    let (page, bx) = (one(&rt, "compare-scroll").rect, one(&rt, "composer-box").rect);
+    assert!(page[1] + page[3] <= bx[1], "one over the other: {page:?} {bx:?}");
+    assert_eq!(placeholder_of(&rt).as_deref(), Some("Ask both…"));
+
+    // The chips speak for the comparison, and are fixed (Composer.tsx:2497,2618).
+    assert_eq!(one(&rt, "compare-mode-chip").label.as_deref(), Some("Chat mode: Compare"));
+    assert_eq!(one(&rt, "mode-chip").label.as_deref(), Some("Mode: Ask"));
+    for (chip, menu) in [("compare-mode-chip", "compare-mode-compare"), ("mode-chip", "comparison-mode-menu")] {
+        click(&mut rt, chip);
+        assert!(!shown(&rt, menu), "{chip} opens nothing");
+    }
+    assert!(!shown(&rt, "compare-slots"), "no chip per model to change");
+    let names: Vec<String> = first.slots.iter().map(|slot| locust_core::compare::compare_route_name(&slot.route)).collect();
+    assert_eq!(text_in(&rt, "model-chip"), [names.join(" vs ")]);
+
+    type_and_send(&mut rt, "And why?");
+    let again = CompareStore::from_store(&store).unwrap().get(&first.compare_id).unwrap().unwrap();
+    assert_eq!(asked_twice(&again), [2, 2], "each column got it, in its own conversation");
+    assert_eq!(CompareStore::from_store(&store).unwrap().list().unwrap().len(), 1, "and no second comparison began");
+    assert_eq!(rt.state.draft.text, "");
+    assert_eq!(rt.state.composer_note, None);
+    pump(&mut rt, "both columns to answer again", all_slots_answered);
+}
+
+#[test]
+fn words_no_column_would_take_come_back_with_the_reason() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    let first = sent(&mut rt, &store, "Compare these");
+    pump(&mut rt, "both columns to answer", all_slots_answered);
+    CompareStore::from_store(&store).unwrap().remove(&first.compare_id).unwrap();
+    type_and_send(&mut rt, "And why?");
+    assert_eq!(rt.state.draft.text, "And why?", "nothing was lost");
+    assert_eq!(rt.state.composer_note.as_deref(), Some("That comparison is no longer here."), "{}", first.compare_id);
+}
+
+fn kept_id(rt: &Runtime<State>) -> Option<String> {
+    selected_conversation(&rt.state).and_then(|(_, conversation)| conversation.conversation_id.clone())
+}
+
+// App.tsx:5205-5239: Keep opens the conversation it became, on that column's model and in the mode the person had.
+// App.tsx:5138: with the kept comparison opened again over it, the next message goes to that conversation.
+#[test]
+fn keeping_an_answer_opens_its_conversation_and_the_box_carries_it_on() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    let first = sent(&mut rt, &store, "Compare these");
+    pump(&mut rt, "both columns to answer", all_slots_answered);
+    let column = first.slots[1].mission_ids[0].clone();
+    rt.update(|s, _| s.composer_mode = Some("ask".into()));
+    click(&mut rt, "compare-keep-b");
+    pump(&mut rt, "the kept conversation to open", |s| {
+        crate::pages::is(s, crate::pages::Page::Conversation) && s.ledger.as_ref().is_some_and(|pane| !pane.loading)
+    });
+    assert_eq!(kept_id(&rt).as_deref(), Some(column.as_str()), "the column that was kept, not the first");
+    assert_eq!(rt.state.composer_mode.as_deref(), Some("ask"), "in the mode the person had");
+    assert!(!shown(&rt, "compare-scroll"), "in the comparison's place");
+
+    let id = first.compare_id.clone();
+    rt.update(|s, _| crate::sidebar::open_comparison(s, &id));
+    settle(&mut rt);
+    assert!(shown(&rt, "compare-scroll") && shown(&rt, "composer-box"), "the kept comparison, and the box under it");
+    assert_ne!(placeholder_of(&rt).as_deref(), Some("Ask both…"), "it no longer asks the columns");
+    type_and_send(&mut rt, "Go on.");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation), "the message is in the conversation");
+    assert_eq!(kept_id(&rt).as_deref(), Some(column.as_str()));
+    let after = CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap();
+    assert_eq!(asked_twice(&after), [1, 1], "no column was asked");
+}
+
+// App.tsx:8399-8400: what is typed under a comparison stays with it.
+#[test]
+fn words_typed_under_a_comparison_wait_there_and_not_at_home() {
+    let (_dirs, store, mut rt) = window();
+    let _hooks = stand_in(&store);
+    compare_on(&mut rt);
+    let first = sent(&mut rt, &store, "Compare these");
+    pump(&mut rt, "both columns to answer", all_slots_answered);
+    click(&mut rt, "composer");
+    rt.paste("Half a thought");
+    rt.frame(0.016);
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "");
+    rt.update(|s, _| crate::sidebar::open_comparison(s, &first.compare_id));
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "Half a thought");
+}

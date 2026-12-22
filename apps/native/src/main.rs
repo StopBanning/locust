@@ -1420,6 +1420,10 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
+    if compare_view::asked(s).is_some() {
+        return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)
+            && (!s.draft.text.trim().is_empty() || !s.attached.is_empty() || !s.page_points.chips.is_empty());
+    }
     if background_runs::pending(s) { return false; }
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
         return !compare_view::file_work_busy(s)
@@ -1448,7 +1452,7 @@ fn can_send(s: &State) -> bool {
 }
 
 fn can_queue(s: &State) -> bool {
-    !background_runs::chosen(s) && !background_runs::pending(s)
+    !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
         && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
@@ -3123,6 +3127,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= side_chat::poll(s);
     changed |= review_changes::poll(s, tx);
     changed |= compare_view::poll_file_work(s);
+    changed |= compare_view::poll_kept_opening(s, tx);
     changed |= compare_view::poll_in_place(s);
     changed |= compare_view::poll(s);
     changed |= compare_view::poll_kept_sources(s);
@@ -3826,6 +3831,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let page = page_shown(s);
     let home_with_composer = page == pages::Page::Home && composer_target(s).is_some();
+    // The box stays under a comparison (App.tsx:11066): it asks every column, or carries on the conversation one became.
+    let compare_with_composer = s.load_error.is_none() && compare_view::on_screen(s).is_some() && composer_target(s).is_some();
     let mut thread = match page {
         pages::Page::Changes => changes_panel::view(s, &p),
         pages::Page::Routines => routines_panel::view(s, &p),
@@ -3845,13 +3852,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .is_some_and(|n| n > 0.5);
             missions_screen::view(s, &p, narrow)
         }
+        pages::Page::Compare if compare_with_composer =>
+            thread_view_with_layout(s, &p, Some(cx)),
         pages::Page::Compare => compare_view::view(s, &p),
         pages::Page::Rooms => room_screen::view(s, &p),
         pages::Page::Conversation => thread_view_with_layout(s, &p, Some(cx)),
     };
     // App.tsx:10758 keeps the keychain diagnostic in the main pane regardless
     // of screen. Workroom's own column mounts it immediately before the composer.
-    if page != pages::Page::Conversation && !home_with_composer && s.keychain_asking {
+    if page != pages::Page::Conversation && !home_with_composer && !compare_with_composer && s.keychain_asking {
         thread = col().grow(1.0).h_full().min_w(0.0)
             .child(thread.grow(1.0).min_h(0.0))
             .children(crate::keychain_note::view(true, p.dark).map(|note| note.shrink_weight(0.0)));

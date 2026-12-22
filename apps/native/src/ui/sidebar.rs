@@ -454,6 +454,7 @@ pub(super) fn comparison_row_visible(s: &State, row: &SidebarMission) -> bool {
 pub(super) fn open_comparison(s: &mut State, id: &str) {
     crate::pages::show(s, crate::pages::Page::Compare);
     s.compare.active_id = Some(id.to_owned());
+    sync_draft_key(s);
     crate::compare_view::read_catalog_if_needed(s);
 }
 
