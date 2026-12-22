@@ -253,6 +253,45 @@ pub struct CloudSignIn {
     pub agent: CloudAgent,
 }
 
+/// Public progress from the explicit sign-in operation, not a background UI refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudSignInStep {
+    Waking,
+    Installing,
+    Opening,
+    Waiting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudAgentState {
+    SignedIn,
+    SignedOut,
+}
+
+impl CloudAgentState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SignedIn => "signed-in",
+            Self::SignedOut => "signed-out",
+        }
+    }
+}
+
+pub struct CloudSignInHooks<'a> {
+    pub open: &'a mut dyn FnMut(&str) -> Result<(), ()>,
+    pub waiting: &'a mut dyn FnMut(),
+    pub cancelled: &'a dyn Fn() -> bool,
+}
+
+pub struct CloudSignInInput<'a> {
+    pub name: &'a str,
+    pub agent: CloudAgent,
+    pub version: Option<&'a str>,
+    pub open: &'a mut dyn FnMut(&str) -> Result<(), ()>,
+    pub step: &'a mut dyn FnMut(CloudSignInStep),
+    pub cancelled: &'a dyn Fn() -> bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloudPrepared {
     Ok {
@@ -445,6 +484,7 @@ struct CloudStore {
     turns: BTreeMap<String, StoredTurn>,
     usage: UsageMonths,
     use_since: Option<String>,
+    agents: BTreeMap<String, BTreeMap<String, CloudAgentState>>,
 }
 
 type UsageSpan = (String, String);
@@ -598,6 +638,20 @@ pub fn recorded_of(file: &Path, mission_id: &str) -> Option<(String, String)> {
     let turn = store.turns.get(mission_id)?;
     let task = store.tasks.get(&turn.task_id)?;
     Some((task.task_id.clone(), task.codespace.clone()))
+}
+
+/// Read only the last known statuses. The Settings projection never probes a provider
+/// or wakes a computer merely to display a previously recorded sign-in.
+pub fn recorded_agent_states(file: &Path, name: &str) -> BTreeMap<String, CloudAgentState> {
+    if !safe_computer_identity(name) {
+        return BTreeMap::new();
+    }
+    read_store_at(file).agents.remove(name).unwrap_or_default()
+}
+
+fn safe_computer_identity(name: &str) -> bool {
+    (8..=128).contains(&name.len()) && !name.starts_with('-')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// Retained, read-only attribution. No provider is needed to open an earlier conversation.
@@ -760,6 +814,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 .collect(),
             usage: store.usage.clone(),
             use_since: store.use_since.clone(),
+            agents: store.agents.clone(),
         };
         if let Some(parent) = self.file.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -789,6 +844,125 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
 
     pub fn of(&self, mission_id: &str) -> Option<(String, String)> {
         recorded_of(&self.file, mission_id)
+    }
+
+    fn remember_agent(
+        &self, name: &str, agent: CloudAgent, state: CloudAgentState,
+    ) -> Result<(), CloudComputerError> {
+        if !safe_computer_identity(name) {
+            return Err(CloudComputerError::Other("That cloud computer is not on GitHub any more.".into()));
+        }
+        let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stored = self.read_store();
+        stored.agents.entry(name.into()).or_default().insert(agent.as_str().into(), state);
+        self.write_store(&stored).map_err(|_|
+            CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))
+    }
+
+    /// Explicit one-click sign-in. The callable ports are attached to this same provider
+    /// by the future host; this service never opens a page by itself.
+    pub fn sign_in_agent(
+        &self,
+        input: CloudSignInInput<'_>,
+        list_owned: impl FnOnce(&C) -> Result<Vec<Codespace>, CloudComputerError>,
+        open_sign_in: impl FnOnce(&C, &str, CloudAgent, &mut CloudSignInHooks<'_>) -> Result<(), CloudComputerError>,
+    ) -> Result<(), CloudComputerError> {
+        let CloudSignInInput { name, agent, version, open, step, cancelled } = input;
+        let who = agent.display_name();
+        let other = |words: String| CloudComputerError::Other(words);
+        let version = version.filter(|v| version_re().is_match(v)).ok_or_else(|| other(format!(
+            "Locust could not tell which {who} is installed here, so it cannot put the same one on your cloud computer."
+        )))?;
+        let refused = || other(format!("{who} could not be signed in on your cloud computer."));
+        let stopped = || other(format!("Signing {who} in was stopped."));
+        if cancelled() {
+            return Err(stopped());
+        }
+        if !safe_computer_identity(name) {
+            return Err(other("That cloud computer is not on GitHub any more.".into()));
+        }
+        let listed = list_owned(self.computers);
+        if cancelled() {
+            return Err(stopped());
+        }
+        let owned = listed?.into_iter().find(|space| space.name == name)
+            .ok_or_else(|| other("That cloud computer is not on GitHub any more.".into()))?;
+        if cloud_state_of(&owned.state) != CloudComputerState::Available {
+            step(CloudSignInStep::Waking);
+            if cancelled() {
+                return Err(stopped());
+            }
+        }
+        self.on_computer(name, || self.computers.when_ready(name)).map_err(|_| refused())?;
+        if cancelled() {
+            return Err(stopped());
+        }
+        step(CloudSignInStep::Installing);
+        if cancelled() {
+            return Err(stopped());
+        }
+        let installed = self.on_computer(name, || self.computers.ensure_agent(name, agent, version))
+            .map_err(|_| refused())?;
+        if installed.version != version || !whole_agent_path(&installed.bin) {
+            return Err(refused());
+        }
+        if cancelled() {
+            return Err(stopped());
+        }
+        let signed_in = || self.on_computer(name, || self.computers.agent_signed_in(name, agent))
+            .map_err(|_| refused());
+        let key = format!("{name}/{}", agent.as_str());
+        let already_signed_in = signed_in()?;
+        if cancelled() {
+            return Err(stopped());
+        }
+        if !already_signed_in {
+            // Do not leave a previously cached ready entry usable during a refused or aborted sign-in.
+            self.ready.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            if cancelled() {
+                return Err(stopped());
+            }
+            step(CloudSignInStep::Opening);
+            if cancelled() {
+                return Err(stopped());
+            }
+            let mut waiting = || step(CloudSignInStep::Waiting);
+            let mut hooks = CloudSignInHooks { open, waiting: &mut waiting, cancelled };
+            self.on_computer(name, || open_sign_in(self.computers, name, agent, &mut hooks))?;
+            if cancelled() {
+                return Err(stopped());
+            }
+            let confirmed = signed_in()?;
+            if cancelled() {
+                return Err(stopped());
+            }
+            if !confirmed {
+                self.remember_agent(name, agent, CloudAgentState::SignedOut)?;
+                return Err(other(format!("{who} finished, but does not say it is signed in. Try again.")));
+            }
+        }
+        self.remember_agent(name, agent, CloudAgentState::SignedIn)?;
+        self.ready.lock().unwrap_or_else(|e| e.into_inner()).insert(key, ReadyEntry {
+            version: version.into(), at: Instant::now(), bin: Some(installed.bin),
+        });
+        Ok(())
+    }
+
+    /// The provider validates ownership on explicit sign-out; an off-screen Settings
+    /// read has no equivalent call.
+    pub fn sign_out_agent(
+        &self,
+        name: &str,
+        agent: CloudAgent,
+        sign_out: impl FnOnce(&C, &str, CloudAgent) -> Result<(), CloudComputerError>,
+    ) -> Result<(), CloudComputerError> {
+        if !safe_computer_identity(name) {
+            return Err(CloudComputerError::Other("That cloud computer is not on GitHub any more.".into()));
+        }
+        self.on_computer(name, || sign_out(self.computers, name, agent))?;
+        let key = format!("{name}/{}", agent.as_str());
+        self.ready.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        self.remember_agent(name, agent, CloudAgentState::SignedOut)
     }
 
     pub fn prepare(
@@ -941,6 +1115,11 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                         };
                     }
                 };
+                let _ = self.remember_agent(&space.name, rt, if signed_in {
+                    CloudAgentState::SignedIn
+                } else {
+                    CloudAgentState::SignedOut
+                });
                 if !signed_in {
                     return CloudPrepared::Err {
                         message: format!(
@@ -1503,6 +1682,12 @@ fn store_to_json(store: &CloudStore) -> Value {
     if let Some(since) = &store.use_since {
         out["useSince"] = json!(since);
     }
+    if !store.agents.is_empty() {
+        let states: BTreeMap<_, BTreeMap<_, _>> = store.agents.iter().map(|(name, agents)| {
+            (name, agents.iter().map(|(agent, state)| (agent, state.as_str())).collect())
+        }).collect();
+        out["agents"] = json!(states);
+    }
     out
 }
 
@@ -1512,6 +1697,21 @@ fn store_from_json(value: &Value) -> CloudStore {
         use_since: value.get("useSince").and_then(Value::as_str).map(str::to_owned),
         ..CloudStore::default()
     };
+    if let Some(agents) = value.get("agents").and_then(Value::as_object) {
+        for (name, statuses) in agents.iter().filter(|(name, _)| safe_computer_identity(name)) {
+            let states: BTreeMap<_, _> = ["claude", "codex"].into_iter().filter_map(|agent| {
+                let state = match statuses[agent].as_str()? {
+                    "signed-in" => CloudAgentState::SignedIn,
+                    "signed-out" => CloudAgentState::SignedOut,
+                    _ => return None,
+                };
+                Some((agent.to_owned(), state))
+            }).collect();
+            if !states.is_empty() {
+                store.agents.insert(name.clone(), states);
+            }
+        }
+    }
     if let Some(tasks_obj) = value.get("tasks").and_then(Value::as_object) {
         for (k, v) in tasks_obj {
             let Some(obj) = v.as_object() else { continue };
@@ -1632,3 +1832,6 @@ fn store_from_json(value: &Value) -> CloudStore {
 #[cfg(test)]
 #[path = "cloud_turns_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "cloud_turn_sign_in_tests.rs"]
+mod sign_in_tests;
