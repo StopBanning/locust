@@ -558,17 +558,8 @@ pub(super) fn view<S: 'static>(
             .child(foot),
     );
     // The app's future modal slot mounts this element above the active page, not over the title bar.
-    // shell.css:10661–10711; shared entry curves are the same as the Routines dialog.
-    let entry = |t: rune::Transition, curve: rune::Curve| {
-        if reduced {
-            rune::Transition::none()
-        } else {
-            rune::Transition::asymmetric(t, rune::Transition::none())
-                .springs(rune::SpringPair::NONE)
-                .entry_curve(curve)
-        }
-    };
-    col()
+    // shell.css:10661–10711: its dim and its entrance are every dialog's.
+    let scrim = col()
         .key("cloud-setup-scrim")
         .pin(
             Some(0.),
@@ -581,20 +572,13 @@ pub(super) fn view<S: 'static>(
         .center()
         .fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur"))
-        .transition(entry(rune::Transition::opacity(), motion::COMMAND_PALETTE_SCRIM_ENTRY))
-        .child(
-            frame.transition(entry(
-                rune::Transition::opacity()
-                    .combined(rune::Transition::offset(0., motion::COMMAND_PALETTE_ENTRY_Y))
-                    .combined(rune::Transition::scale(motion::COMMAND_PALETTE_ENTRY_SCALE)),
-                crate::look::motion::ROUTINE_DIALOG_ENTRY,
-            )),
-        )
+        .child(crate::look::motion::rises_in(frame, reduced))
         .modal(false, move |s: &mut S| {
             if !busy || signing {
                 send(s, close)
             }
-        })
+        });
+    crate::look::motion::dims_in(scrim, reduced)
 }
 
 #[cfg(test)]
