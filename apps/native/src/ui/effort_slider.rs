@@ -28,6 +28,33 @@ pub(crate) fn effort_panel(
     runtime: &str,
     pick: PickLevel,
 ) -> El {
+    // This is the picker slot (Composer.tsx:2908), not the standalone .lc-effortpanel.
+    // The unqualified .lc-menu__foot sets 8px/12px padding here (shell.css:18148–18154).
+    effort_panel_footed(s, l, supported, effort, runtime, pick, |foot, _| foot.py(8.0).px(12.0))
+}
+
+/// The same control as a menu of its own, over a compared model's chip (Composer.tsx:2884–2905). There
+/// `.lc-effortpanel .lc-menu__foot` pads its top alone (shell.css:18521).
+pub(crate) fn standalone_effort_panel(
+    s: &State,
+    l: &crate::look::controls::Look,
+    supported: &[String],
+    effort: Option<&str>,
+    runtime: &str,
+    pick: PickLevel,
+) -> El {
+    effort_panel_footed(s, l, supported, effort, runtime, pick, |foot, l| foot.pt(l.t.px("space-4")))
+}
+
+fn effort_panel_footed(
+    s: &State,
+    l: &crate::look::controls::Look,
+    supported: &[String],
+    effort: Option<&str>,
+    runtime: &str,
+    pick: PickLevel,
+    pad_foot: fn(El, &crate::look::controls::Look) -> El,
+) -> El {
     let scale = effort_scale(supported);
     let bases = scale.bases;
     let count = bases.len();
@@ -219,9 +246,7 @@ pub(crate) fn effort_panel(
         panel = panel.child(switch);
     }
     if let Some(foot) = effort_footer(runtime) {
-        // This is the picker slot (Composer.tsx:2908), not the standalone .lc-effortpanel.
-        // The unqualified .lc-menu__foot sets 8px/12px padding here (shell.css:18148–18154).
-        panel = panel.child(col().key("effort-footer").w_full().py(8.0).px(12.0)
+        panel = panel.child(pad_foot(col().key("effort-footer").w_full(), l)
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
             .child(text(foot).key("effort-footer-copy").font(l.ty.body.lh(l.ty.body.size * type_::LEADING))
                 .color(l.c("text-muted")).wrap()));

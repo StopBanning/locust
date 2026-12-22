@@ -448,10 +448,13 @@ pub(crate) fn composer_footer_ink(l: &Look, hovered: bool) -> Color {
 // Its colours (that press colour, and the ink) land at once, as `.lc-control` changes them with no transition: a press
 // just after the pointer arrives shows its whole wash, and nothing springs on after the hover is in.
 fn composer_footer_row(l: &Look, lead: Option<El>, gap: f32, hovered: bool) -> El {
+    composer_footer_row_cornered(l, lead, gap, hovered, [crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER; 4])
+}
+
+fn composer_footer_row_cornered(l: &Look, lead: Option<El>, gap: f32, hovered: bool, corners: [f32; 4]) -> El {
     let wash = l.c("chip-bg-hover");
-    let corner = crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER;
-    let under = row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(corner).fill(wash).group_opacity(0.0, 1.0).a11y_hidden();
-    let e = row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().radius(corner).hover_group().motion(rune::Spring::NONE).child(under).children(lead);
+    let under = row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).corners(corners).fill(wash).group_opacity(0.0, 1.0).a11y_hidden();
+    let e = row().min_h(26.0).py(2.0).px(6.0).gap(gap).center_y().corners(corners).hover_group().motion(rune::Spring::NONE).child(under).children(lead);
     let e = super::press::hover_fade(e, super::press::Fade::COMPOSER_CHIP);
     if hovered { super::press::pressed_wash(l, e, wash) } else { super::press::let_go(e) }
 }
@@ -486,6 +489,38 @@ pub(crate) fn composer_folder_chip(l: &Look, lead: El, words: &str, icon_only: b
             .color(composer_footer_ink(l, hovered)).truncate().min_w(0.0).shrink().max_w(cap));
     }
     e.role("button").label(words)
+}
+
+/// `.lc-control--slot { max-width: 190px }` (shell.css:6682).
+const COMPARE_SLOT_MAX_W: f32 = 190.0;
+
+/// One compared model's chip in the under-box row (Composer.tsx:2843–2859; shell.css:6682–6719, 25141–25162). Its name
+/// gives way, never the chip beside it. With an effort joined on, that half carries the chevron (shell.css:6749).
+pub(crate) fn composer_slot_chip(l: &Look, lead: Option<El>, name: &str, joined: bool, narrow: bool, hovered: bool) -> El {
+    let corners = if joined { crate::look::shape::COMPARE_SLOT_JOINED } else { [crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER; 4] };
+    let writing = super::type_::COMPOSER_CHIP;
+    let cap = rune::text::advance("0", writing) * if narrow { 9.0 } else { 24.0 };
+    let mut e = composer_footer_row_cornered(l, lead, 6.0, hovered, corners).min_w(0.0).shrink().max_w(COMPARE_SLOT_MAX_W)
+        .child(text(name.to_owned()).font(writing).color(composer_footer_ink(l, hovered)).truncate().min_w(0.0).shrink().max_w(cap));
+    if !joined {
+        e = e.child(composer_footer_chevron(l));
+    }
+    e.role("button").label(name)
+}
+
+/// A compared model's effort, joined to its chip: four bars, `filled` of them lit (Composer.tsx:2861–2883,
+/// `EffortMeter`; shell.css:6715–6745). The level's name is the control's label.
+pub(crate) fn composer_effort_chip(l: &Look, filled: usize, fast: bool, hovered: bool) -> El {
+    let mut meter = row().h(12.0).gap(2.0).items_end().a11y_hidden();
+    for bar in 1..=4_usize {
+        let lit = bar <= filled;
+        let ink = if !lit { "text-muted" } else if fast { "amber-text" } else { "text-secondary" };
+        meter = meter.child(el().key(format!("{}-{bar}", if lit { "effort-bar-on" } else { "effort-bar" }))
+            .size(3.0, 4.0 + bar as f32 * 2.0).radius(crate::look::shape::COMPARE_EFFORT_BAR)
+            .fill(l.c(ink)).opacity(if lit { 1.0 } else { 0.35 }));
+    }
+    composer_footer_row_cornered(l, None, 6.0, hovered, crate::look::shape::COMPARE_EFFORT_JOINED)
+        .ml(-1.0).child(meter).role("button")
 }
 
 /// The under-box model chip. Only the model can give way to the other items in this control.

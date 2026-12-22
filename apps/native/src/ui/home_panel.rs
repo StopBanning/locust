@@ -642,7 +642,7 @@ fn mark_away_seen(s: &mut State) {
 fn compare_own_words(s: &mut State) {
     if !home_starters_shown(s) { return; }
     s.compare.composer_mode = crate::compare_view::CompareComposerMode::Compare;
-    s.compare.model_menu = Some(0);
+    crate::compare_view::open_checklist(s);
 }
 
 /// App.tsx:10135–10146. Stage the words and picks on Home; nothing sends here.

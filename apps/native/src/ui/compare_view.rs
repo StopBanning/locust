@@ -155,8 +155,21 @@ pub(super) struct CompareState {
     pub(super) mode_menu: bool,
     pub(super) picks: Vec<ComparePick>,
     pub(super) changes: bool,
+    /// What App.tsx:2877-2895 asks main about the open folder while Compare is on: whether a comparison that edits
+    /// would work in the folder itself. The answer is kept with the folder it is about.
+    in_place_job: rune::Latest<(PathBuf, bool)>,
+    in_place_asked: Option<PathBuf>,
+    pub(super) in_place: Option<(PathBuf, bool)>,
+    /// A test's smaller copy limits, so a folder is too big to copy without 20,000 files in it.
+    #[cfg(test)]
+    pub(super) copy_limits: Option<locust_core::routine_copy::Limits>,
     pub(super) effort_menu: Option<usize>,
     pub(super) model_menu: Option<usize>,
+    /// The picker was opened from a model's own chip, not as the list of models to tick (Composer.tsx `slotPicker`
+    /// against `pickerOpen`).
+    pub(super) slot_picker: bool,
+    /// The key of the control in the slots row the pointer is on: its words take the hover ink.
+    hovered_slot: Option<String>,
     pub(super) compares: Vec<Compare>,
     pub(super) loaded: bool,
     pub(super) active_id: Option<String>,
@@ -272,15 +285,6 @@ pub(super) fn three_judges(
     chosen
 }
 
-/// Capitalize effort name (`"high"` -> `"High"`).
-fn effort_title(effort: &str) -> String {
-    let mut chars = effort.chars();
-    match chars.next() {
-        Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
-        None => String::new(),
-    }
-}
-
 fn catalog_model<'a>(agent: &'a engine::Models, id: &str) -> Option<&'a engine::Model> {
     agent.models.iter().find(|model| model.id == id).or_else(|| {
         if agent.runtime != "cursor" {
@@ -312,21 +316,31 @@ fn picker_name(s: &State, pick: &ComparePick) -> String {
         .unwrap_or_else(|| pick.model.clone())
 }
 
-/// Effective effort for a pick against the model catalog (`each-compared-model-has-its-own-effort`).
-pub(super) fn effective_effort(pick: &ComparePick, models: &[locust_core::engine::Models]) -> Option<String> {
-    let agent = models.iter().find(|agent| agent.runtime == pick.runtime);
-    let entry = agent.and_then(|agent| catalog_model(agent, &pick.model));
-    let supported = entry.map(|model| model.efforts.as_slice()).unwrap_or(&[]);
-    if let Some(effort) = &pick.effort {
-        return Some(effort.clone());
-    }
-    if pick.runtime == "cursor" {
-        let (_, level) = locust_core::models::split_cursor_model_id(&pick.model);
-        if let Some(level) = level.filter(|level| supported.is_empty() || supported.contains(level)) {
-            return Some(level);
-        }
-    }
-    locust_core::effort_levels::default_effort(supported, agent.and_then(|agent| agent.effort.as_deref()))
+/// A compared model's levels and the one it is on (Composer.tsx:2840-2856).
+struct SlotEffort {
+    levels: Vec<String>,
+    level: String,
+}
+
+/// The level chosen for it, else the one its id already names, else its default; `None` where the model lists no
+/// levels (`each-compared-model-has-its-own-effort`). What the chip shows is what is sent (App.tsx:5160-5166).
+fn slot_effort(pick: &ComparePick, models: &[engine::Models]) -> Option<SlotEffort> {
+    let (agent, entry) = models.iter().filter(|agent| agent.runtime == pick.runtime)
+        .find_map(|agent| catalog_model(agent, &pick.model).map(|entry| (agent, entry)))?;
+    let named = level_in_id(pick).filter(|level| entry.efforts.contains(level));
+    let level = pick.effort.clone().or(named)
+        .or_else(|| locust_core::effort_levels::default_effort(&entry.efforts, agent.effort.as_deref()))?;
+    (!entry.efforts.is_empty()).then(|| SlotEffort { levels: entry.efforts.clone(), level })
+}
+
+/// The level a Cursor id names: `cursor-grok-4.7-low`.
+fn level_in_id(pick: &ComparePick) -> Option<String> {
+    (pick.runtime == "cursor").then(|| locust_core::models::split_cursor_model_id(&pick.model).1).flatten()
+}
+
+/// App.tsx `samePick`: the same agent, model and account, whatever its effort.
+fn same_pick(left: &ComparePick, right: &ComparePick) -> bool {
+    left.runtime == right.runtime && left.model == right.model && left.account == right.account
 }
 
 pub(super) fn effort_aria_label(
@@ -334,9 +348,10 @@ pub(super) fn effort_aria_label(
     pick: &ComparePick,
     models: &[locust_core::engine::Models],
 ) -> Option<String> {
-    let eff = effective_effort(pick, models)?;
-    let letter = ["A", "B", "C"].get(slot_index).copied().unwrap_or("A");
-    Some(format!("Effort for model {letter}: {}", effort_title(&eff)))
+    let effort = slot_effort(pick, models)?;
+    let (base, fast) = locust_core::effort_levels::split_effort(&effort.level);
+    Some(format!("Effort for model {}: {}{}", slot_letter(slot_index), locust_core::effort_levels::effort_name(base),
+        if fast { ", fast" } else { "" }))
 }
 
 fn available_choices(s: &State) -> Vec<ModelChoice> {
@@ -459,11 +474,7 @@ fn default_compare_picks(s: &State, changes: bool) -> Vec<ComparePick> {
             Some(_) => discovered.is_some_and(|agent| agent.ready),
             None => known || (s.selected_ready && composer.as_ref().is_some_and(|route| route.runtime == runtime)),
         };
-        let mode = if changes { "accept-edits" } else { "ask" };
-        if !ready || compare_refusal_of(runtime, discovered.is_none_or(|agent| agent.through_cli)).is_some()
-            || !(locust_core::mode_facts::runs_on(mode, runtime)
-                || !changes && locust_core::compare::compare_needs_copy(runtime))
-        {
+        if !ready || choice_refusal(s, runtime, changes).is_some() {
             return;
         }
         let key = format!("{runtime}:{model}");
@@ -545,9 +556,10 @@ pub(super) fn prepare_starter_picks(s: &mut State) {
             s.compare.picks = starting;
         }
     }
-    s.compare.model_menu = (s.compare.picks.len() < MIN_COMPARE_SLOTS).then_some(s.compare.picks.len());
-    if s.compare.model_menu.is_some() {
-        read_catalog_if_needed(s);
+    if s.compare.picks.len() < MIN_COMPARE_SLOTS {
+        open_checklist(s);
+    } else {
+        s.compare.model_menu = None;
     }
 }
 
@@ -588,6 +600,17 @@ fn synthetic_teammate(s: &State, teammate_id: Option<&str>, route: &CompareRoute
     }
 }
 
+/// App.tsx:5172: a comparison that edits runs each column in Auto where its agent can, whatever mode the message box is
+/// in. Settings' Auto still has the last word, at each start (`auto_is_on`).
+fn column_mode(changes: bool, runtime: &str) -> Option<String> {
+    (changes && locust_core::mode_facts::runs_on("auto", runtime)).then(|| "auto".into())
+}
+
+/// main/index.ts:8009 reads the setting at every start of a column, a follow-up and a retry among them.
+fn auto_is_on(store: &locust_core::store::Store) -> bool {
+    locust_core::workspace_settings::load(store).is_ok_and(|w| w.auto_mode)
+}
+
 pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
     if file_work_busy(s) { return }
     let prompt = s.draft.text.trim().to_owned();
@@ -608,27 +631,32 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
     }
     let blind = s.compare.composer_mode == CompareComposerMode::Blind;
     let changes = s.compare.changes;
-    let mode_auto = s.composer_mode.as_deref() == Some("auto");
 
+    let models = catalogue(s);
     let mut routes: Vec<CompareRoute> = s
         .compare
         .picks
         .iter()
-        .map(|p| CompareRoute {
-            runtime: p.runtime.clone(),
-            model: p.model.clone(),
-            account: p.account.clone(),
-            effort: p.effort.clone(),
-            label: cursor_family_label(s, &p.runtime, &p.model)
-                .or_else(|| p.label.clone()),
-            mode: if changes && mode_auto {
-                Some("auto".into())
-            } else {
-                None
-            },
-            instructions: None,
-            why: None,
-            skill: None,
+        .map(|p| {
+            // The level its chip showed, chosen or not, and the column is named with it, so two levels of one model
+            // read apart (App.tsx:5160-5171). A Cursor id that names its level already says it.
+            let level = slot_effort(p, &models).map(|effort| effort.level);
+            let label = cursor_family_label(s, &p.runtime, &p.model).or_else(|| p.label.clone());
+            CompareRoute {
+                runtime: p.runtime.clone(),
+                model: p.model.clone(),
+                account: p.account.clone(),
+                effort: level.clone().filter(|level| p.effort.is_some() || level_in_id(p).as_ref() != Some(level)),
+                label: match level {
+                    Some(level) => Some(format!("{} · {}", label.unwrap_or_else(|| p.model.clone()),
+                        locust_core::effort_levels::effort_name(&level))),
+                    None => label,
+                },
+                mode: column_mode(changes, &p.runtime),
+                instructions: None,
+                why: None,
+                skill: None,
+            }
         })
         .collect();
 
@@ -643,7 +671,7 @@ pub(super) fn start_comparison(s: &mut State, typed_draft: Option<String>) {
     let teammate_id = selected_conversation(s).map(|(t, _)| t.id.clone());
     // App.tsx send: a comparison that could not start returns its reason and the words stay in the box.
     let draft_words = typed_draft.unwrap_or_else(|| s.draft.text.clone());
-    match launch_compare(s, teammate_id, prompt, routes, changes, blind, Some((mode_auto, &draft_words))) {
+    match launch_compare(s, teammate_id, prompt, routes, changes, blind, Some(&draft_words)) {
         Ok(()) => {
             if let Some(key) = crate::composer_wiring::conversation_draft_key(s) {
                 s.send_refusals.remove(&key);
@@ -690,16 +718,59 @@ fn resolve_changes_in(
     if !changes {
         return (None, None);
     }
-    if let Some(f) = folder {
-        if is_git_repo(f) {
-            (None, git_head(f))
-        } else if copy_refusal(f, limits).is_none() {
-            (Some(ChangesIn::Copy), None)
-        } else {
-            (Some(ChangesIn::Folder), None)
-        }
-    } else {
-        (Some(ChangesIn::Folder), None)
+    if works_in_place(folder, limits) {
+        return (Some(ChangesIn::Folder), None);
+    }
+    match folder {
+        Some(f) if is_git_repo(f) => (None, git_head(f)),
+        _ => (Some(ChangesIn::Copy), None),
+    }
+}
+
+/// main/index.ts:8488-8490 (COMPARE_IN_PLACE_CHANNEL): no git project, and too big to copy. The start and the line
+/// that warns of it before the start both ask here, so they cannot disagree.
+fn works_in_place(folder: Option<&Path>, limits: Option<locust_core::routine_copy::Limits>) -> bool {
+    folder.is_none_or(|f| !is_git_repo(f) && copy_refusal(f, limits).is_some())
+}
+
+/// Ask whether a comparison that edits would work in the open folder itself, off the window's thread: it counts the
+/// folder's files. Asked as Compare is switched on and again for another folder (App.tsx:2877-2895).
+pub(super) fn ask_in_place(s: &mut State) {
+    if s.compare.composer_mode == CompareComposerMode::Direct {
+        // Switched on again, it is asked again: the folder may have grown.
+        s.compare.in_place_asked = None;
+        return;
+    }
+    let Some(folder) = active_folder(s) else { return };
+    if s.compare.in_place_asked.as_ref() == Some(&folder) {
+        return;
+    }
+    s.compare.in_place_asked = Some(folder.clone());
+    #[cfg(test)]
+    let limits = s.compare.copy_limits;
+    #[cfg(not(test))]
+    let limits = None;
+    s.compare.in_place_job.request((folder, limits), |(folder, limits)| {
+        let in_place = works_in_place(Some(&folder), limits);
+        (folder, in_place)
+    });
+}
+
+pub(super) fn poll_in_place(s: &mut State) -> bool {
+    ask_in_place(s);
+    let Some(answer) = s.compare.in_place_job.take() else { return false };
+    let changed = s.compare.in_place.as_ref() != Some(&answer);
+    s.compare.in_place = Some(answer);
+    changed
+}
+
+/// The answer for the folder open now, never the last folder's; until it lands, Electron's own starting value (App.tsx
+/// `compareInPlace`, false). With no folder at all nothing is copied (`works_in_place`), so that is what is said.
+fn in_place_here(s: &State) -> bool {
+    match (active_folder(s), &s.compare.in_place) {
+        (Some(folder), Some((asked, in_place))) => *asked == folder && *in_place,
+        (Some(_), None) => false,
+        (None, _) => works_in_place(None, None),
     }
 }
 
@@ -735,7 +806,20 @@ pub(super) fn file_work_busy(s: &State) -> bool {
 }
 
 pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
+    s.compare.in_place_job.set_waker(waker.clone());
     s.compare.file_work.set_waker(waker);
+}
+
+/// A comparison the message box started leaves the box on one model again (App.tsx:5185-5188), so the next Send does not
+/// start another, nor let several models edit. One that could not start keeps its models and what it may do (:5180-5181).
+fn back_to_one_model(s: &mut State) {
+    s.compare.composer_mode = CompareComposerMode::Direct;
+    s.compare.picks.clear();
+    s.compare.changes = false;
+    // The menus over its chips go with them.
+    s.compare.mode_menu = false;
+    s.compare.model_menu = None;
+    s.compare.effort_menu = None;
 }
 
 /// The app's existing Compare poll owns conversation updates and ledger reads. Only the new
@@ -769,6 +853,9 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
             // A kept answer no longer has a per-column copy to count.
             if matches!(request.action, FileAction::Keep(_)) {
                 s.compare.changes_lines.retain(|(id, _), _| id != &compare.compare_id);
+            }
+            if matches!(request.action, FileAction::Launch { .. }) && request.draft_words.is_some() {
+                back_to_one_model(s);
             }
             // Background work may finish after navigation. Keep its durable receipt without
             // moving the person back into an older page or using the wrong chat box.
@@ -824,7 +911,7 @@ fn launch_compare(
     routes: Vec<CompareRoute>,
     changes: bool,
     blind: bool,
-    composer: Option<(bool, &str)>,
+    composer: Option<&str>,
 ) -> Result<(), String> {
     if file_work_busy(s) { return Ok(()) }
     let Some(store) = s.data.clone() else {
@@ -839,7 +926,7 @@ fn launch_compare(
     s.compare.file_request = Some(FileRequest {
         store: store.clone(), page_visit: s.page_visit,
         draft_key: crate::composer_wiring::conversation_draft_key(s),
-        draft_words: composer.map(|(_, words)| words.to_owned()),
+        draft_words: composer.map(str::to_owned),
         compare: s.compare.active_id.clone(),
         action: FileAction::Launch { tune },
     });
@@ -849,13 +936,12 @@ fn launch_compare(
     #[cfg(test)]
     let gate = s.compare.file_work_test_gate.take();
     let initial = !s.compare.loaded;
-    let composer_auto = composer.map(|(auto, _)| auto);
     s.compare.file_work.request((store, folder, CreateCompareInput {
         teammate_id, prompt, routes, changes, changes_in: None, blind, base: None, rerun_of: None,
-    }, teammates, composer_auto), move |(store, folder, input, teammates, composer_auto)| {
+    }, teammates), move |(store, folder, input, teammates)| {
         #[cfg(test)]
         if let Some(gate) = gate { gate(); }
-        create_and_start_columns(store, folder, input, teammates, composer_auto, initial).map(Some)
+        create_and_start_columns(store, folder, input, teammates, initial).map(Some)
     });
     Ok(())
 }
@@ -865,15 +951,9 @@ fn create_and_start_columns(
     folder: Option<std::path::PathBuf>,
     mut input: CreateCompareInput,
     teammates: Vec<locust_core::engine::Teammate>,
-    composer_auto: Option<bool>,
     initial: bool,
 ) -> Result<FileReceipt, String> {
-    let auto_on = locust_core::workspace_settings::load(&store).is_ok_and(|w| w.auto_mode);
-    if let Some(auto) = composer_auto {
-        for route in &mut input.routes {
-            route.mode = (input.changes && auto && auto_on).then(|| "auto".into());
-        }
-    }
+    let auto_on = auto_is_on(&store);
     (input.changes_in, input.base) = resolve_changes_in(folder.as_deref(), input.changes, None);
     let prompt = input.prompt.clone();
     let cmp_store = locust_core::compare::CompareStore::from_store(&store)
@@ -1525,6 +1605,7 @@ fn slot_origin_for(
     col: &locust_core::compare::CompareSlot,
     folder: Option<&std::path::Path>,
     copy_root: &std::path::Path,
+    auto_on: bool,
 ) -> (Option<std::path::PathBuf>, Origin) {
     let slot_key = compare_slot_key(cmp.teammate_id.as_deref(), &cmp.compare_id, col.slot);
     let slot_cwd = if cmp.changes && cmp.changes_in != Some(ChangesIn::Folder) {
@@ -1546,7 +1627,7 @@ fn slot_origin_for(
     };
     let mode = if !cmp.changes {
         locust_core::approval::Mode::Ask
-    } else if col.route.mode.as_deref() == Some("auto") {
+    } else if col.route.mode.as_deref() == Some("auto") && auto_on {
         locust_core::approval::Mode::Auto
     } else {
         locust_core::approval::Mode::AcceptEdits
@@ -1616,7 +1697,7 @@ pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
     } else {
         None
     };
-    let (_, origin) = slot_origin_for(&cmp, &col, folder.as_deref(), &copy_root);
+    let (_, origin) = slot_origin_for(&cmp, &col, folder.as_deref(), &copy_root, auto_is_on(&store));
     match send_column_turn(tm, &col.route, &cmp.prompt, follow_id, origin) {
         Ok(started) => {
             let _ = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id);
@@ -1658,7 +1739,7 @@ pub(super) fn ask_compare(s: &mut State) {
     for col in &cmp.slots {
         let tm = synthetic_teammate(s, cmp.teammate_id.as_deref(), &col.route);
         let follow_id = col.mission_ids.last().cloned();
-        let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root);
+        let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(&store));
         match send_column_turn(tm, &col.route, &prompt, follow_id, origin) {
             Ok(started) => {
                 let _ = cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id);
@@ -1854,7 +1935,7 @@ impl CompareRerunsHost for NativeRerunsHost {
                     runs_in: "ask".into(),
                     folder: self.folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
                 });
-            let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root);
+            let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root, auto_is_on(&self.store));
             match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
                 Ok(started) => {
                     let _ = self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id);
@@ -2015,7 +2096,7 @@ impl CompareRerunsHost for NativeRerunsHost {
     fn retry(&self, compare: &Compare, slot: CompareSlotId) -> Option<String> {
         let col = compare.slots.iter().find(|c| c.slot == slot)?;
         let copy_root = compare_root(&self.store);
-        let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root);
+        let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root, auto_is_on(&self.store));
         let tm = locust_core::engine::Teammate {
             id: "nobody".into(),
             name: col.route.label.clone().unwrap_or_else(|| col.route.model.clone()),
@@ -2502,6 +2583,250 @@ pub(super) fn benchmark_entries(s: &State) -> Vec<BenchmarkEntry> {
 
 // ---- Composer controls ----------------------------------------------------------------------------------------------
 
+/// Composer.tsx:98-101.
+const AUTO_COMPARE_CONSEQUENCE: &str = "Each model works in its own copy and runs what it needs without asking; only the one you keep comes into your folder. A copy is not a wall: like Auto anywhere, a model can still change files outside it.";
+/// Composer.tsx:103-106: the same choice in a folder too big to copy.
+const AUTO_COMPARE_IN_PLACE: &str = "This folder is too big to copy, so each model works in the folder itself and runs what it needs without asking: every model\u{2019}s changes land in your folder as it makes them, whichever one you keep.";
+/// Composer.tsx:2548,2652.
+const ASK_COMPARE_CONSEQUENCE: &str = "Each model answers. Nothing in your folder changes.";
+
+/// Composer.tsx:1095: models are picked, so the box speaks for the comparison and not for one route.
+pub(super) fn comparing(s: &State) -> bool {
+    s.compare.composer_mode != CompareComposerMode::Direct && !s.compare.picks.is_empty()
+}
+
+/// The list of models to tick is open: Composer.tsx's route picker on fewer than two picks.
+pub(super) fn checklist_open(s: &State) -> bool {
+    pick_place(s) == Some(PickPlace::Checklist)
+}
+
+/// Where a picked model goes: into one column (Composer.tsx `slotPicker`), or on to the list being ticked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PickPlace {
+    /// The column with this index; one past the last adds a column.
+    Slot(usize),
+    Checklist,
+}
+
+/// Which model picker is open over the message box while a comparison is set up.
+fn pick_place(s: &State) -> Option<PickPlace> {
+    let slot = s.compare.model_menu.filter(|_| s.compare.composer_mode != CompareComposerMode::Direct && !composer_running(s))?;
+    if s.compare.slot_picker {
+        (!s.compare.picks.is_empty() && slot <= s.compare.picks.len() && slot < MAX_COMPARE_SLOTS).then_some(PickPlace::Slot(slot))
+    } else {
+        (s.compare.picks.len() < MIN_COMPARE_SLOTS).then_some(PickPlace::Checklist)
+    }
+}
+
+/// The route chip opens the checklist and not the turn's own picker (Composer.tsx:2925 `compare`).
+pub(super) fn ticks_models(s: &State) -> bool {
+    s.compare.composer_mode != CompareComposerMode::Direct && !composer_running(s)
+}
+
+pub(super) fn toggle_checklist(s: &mut State) {
+    let open = checklist_open(s);
+    crate::thread_view::close_composer_menus(s);
+    if !open {
+        open_checklist(s);
+    }
+}
+
+/// The list that picks the first models, wherever it is opened from.
+pub(super) fn open_checklist(s: &mut State) {
+    let next = s.compare.picks.len();
+    open_picker(s, next, false);
+}
+
+fn open_picker(s: &mut State, at: usize, slot_picker: bool) {
+    crate::thread_view::close_composer_menus(s);
+    agent_accounts_card::reload(s);
+    // RoutePicker.tsx:417–418: a new picker starts with no search and its folds closed.
+    s.older_models_open = false;
+    s.model_query = Default::default();
+    crate::picker_limits::opened(s);
+    s.compare.slot_picker = slot_picker;
+    s.compare.model_menu = Some(at);
+    read_catalog_if_needed(s);
+}
+
+/// App.tsx:4865 `compareChoiceRefusal`: why an agent cannot join this comparison.
+fn choice_refusal(s: &State, runtime: &str, changes: bool) -> Option<String> {
+    let through_cli = s.settings_panel.agents.as_ref()
+        .and_then(|agents| agents.iter().find(|agent| agent.id == runtime)).is_none_or(|agent| agent.through_cli);
+    if let Some(why) = compare_refusal_of(runtime, through_cli) {
+        return Some(why.to_owned());
+    }
+    let mode = if changes { "accept-edits" } else { "ask" };
+    if locust_core::mode_facts::runs_on(mode, runtime) || !changes && locust_core::compare::compare_needs_copy(runtime) {
+        return None;
+    }
+    let why = locust_core::mode_facts::unavailable_reason(mode, runtime);
+    Some(if changes {
+        format!("{} So it cannot join a comparison that edits.", why.as_deref().unwrap_or("It cannot edit here."))
+    } else {
+        format!("{} A comparison answers read-only, so it cannot join one.", why.as_deref().unwrap_or("It cannot answer read-only here."))
+    })
+}
+
+/// Why this model cannot be picked there (RoutePicker.tsx:526–531): its agent cannot join, or another column has it.
+pub(super) fn pick_refusal(s: &State, place: PickPlace, pick: &ComparePick) -> Option<String> {
+    choice_refusal(s, &pick.runtime, s.compare.changes).or_else(|| match place {
+        PickPlace::Slot(slot) => s.compare.picks.iter().enumerate()
+            .any(|(other, taken)| other != slot && same_pick(taken, pick))
+            .then(|| "Already in this comparison.".to_owned()),
+        PickPlace::Checklist => None,
+    })
+}
+
+/// Whether the checklist has this model ticked; `None` where nothing is ticked.
+pub(super) fn ticked(s: &State, place: PickPlace, pick: &ComparePick) -> Option<bool> {
+    (place == PickPlace::Checklist).then(|| s.compare.picks.iter().any(|taken| same_pick(taken, pick)))
+}
+
+/// A picked model takes its column, or is added after the last (App.tsx:4908-4923 `onReplace`, `onToggle`). Ticked again
+/// in the checklist it is taken off; two ticked are a comparison, and the list goes (Composer.tsx:1118-1124).
+pub(super) fn choose_model(s: &mut State, place: PickPlace, pick: ComparePick) {
+    if pick_refusal(s, place, &pick).is_some() {
+        return;
+    }
+    let ticked = s.compare.picks.iter().position(|taken| same_pick(taken, &pick));
+    match (place, ticked) {
+        (PickPlace::Checklist, Some(at)) => { s.compare.picks.remove(at); }
+        (PickPlace::Slot(slot), _) if slot < s.compare.picks.len() => s.compare.picks[slot] = pick,
+        _ if s.compare.picks.len() < MAX_COMPARE_SLOTS => s.compare.picks.push(pick),
+        _ => {}
+    }
+    if place == PickPlace::Checklist && s.compare.picks.len() < MIN_COMPARE_SLOTS {
+        s.compare.model_menu = Some(s.compare.picks.len());
+    } else {
+        crate::thread_view::close_composer_menus(s);
+    }
+}
+
+/// `.lc-picker__check` (RoutePicker.tsx:603; shell.css:14362-14378).
+pub(super) fn pick_check(l: &crate::look::controls::Look, ticked: bool) -> El {
+    let size = crate::look::type_::PICKER_FOLD_COUNT.size;
+    let mut check = row().size(14.0, 14.0).shrink_weight(0.0).center().radius(crate::look::shape::COMPARE_PICK_CHECK)
+        .border(1.0, l.c(if ticked { "text-primary" } else { "border-strong" })).a11y_hidden();
+    if ticked {
+        check = check.fill(l.c("text-primary"))
+            .child(text("✓").font(rune::TextStyle { size, line_height: size, ..l.ty.body }).color(l.c("bg-window")));
+    }
+    check
+}
+
+/// `.lc-picker__foot--compare` (shell.css:14380-14396): the sentence keeps 260 points or takes a line of its own.
+fn compare_foot(l: &crate::look::controls::Look, said: &str, button: El) -> El {
+    row().w_full().flex_wrap().center_y().gaps(6.0, l.t.px("space-4"))
+        .child(col().w(260.0).grow(1.0).shrink().min_w(0.0)
+            .child(text(said.to_owned()).font(crate::look::type_::BODY).color(l.c("text-muted")).wrap()))
+        .child(button)
+}
+
+/// The foot of a picker that has one of its own: the checklist's, or the remove of a column that can go.
+pub(super) fn picker_foot(s: &State, l: &crate::look::controls::Look, place: PickPlace) -> Option<El> {
+    let slot = match place {
+        PickPlace::Checklist => return Some(checklist_foot(s, l)),
+        PickPlace::Slot(slot) => slot,
+    };
+    // RoutePicker.tsx:839-845, Composer.tsx:2823: only a column that is there, and only while two would be left.
+    let drawn = s.compare.picks.get(slot).filter(|_| s.compare.picks.len() > MIN_COMPARE_SLOTS)?.clone();
+    let remove = crate::look::controls::button(l, "Remove this model", crate::look::controls::Tone::Neutral, false)
+        .key("compare-remove-model")
+        .on_press(move |s: &mut State| {
+            s.compare.picks.retain(|pick| !same_pick(pick, &drawn));
+            crate::thread_view::close_composer_menus(s);
+        });
+    Some(compare_foot(l, "Compare two instead of three.", remove))
+}
+
+/// The checklist's foot (RoutePicker.tsx:827-838). It is up only while fewer than two are ticked, so Done waits.
+fn checklist_foot(s: &State, l: &crate::look::controls::Look) -> El {
+    let said = format!("Pick {}. {}", if s.compare.picks.is_empty() { "two or three models" } else { "one or two more" },
+        if s.compare.changes { "Each works in its own copy of your folder." } else { "Each answers the same ask without changing files." });
+    compare_foot(l, &said, crate::look::controls::primary_button(l, "Done", true).key("compare-pick-done"))
+}
+
+/// Composer.tsx:1122: a chip per model in the route chip's place. Not while a turn runs, nor under the list that picks
+/// the first two.
+pub(super) fn slots_shown(s: &State) -> bool {
+    comparing(s) && !composer_running(s) && !checklist_open(s)
+}
+
+/// The models a comparison is set up from, the message box's own list first: what a chip shows, what its panel offers
+/// and what is sent are all read from here.
+fn catalogue(s: &State) -> Vec<engine::Models> {
+    let target = composer_target(s).map(|target| target.teammate.id.as_str());
+    let mut lists: Vec<_> = s.models.iter().collect();
+    lists.sort_by(|(left, _), (right, _)| {
+        (Some(left.as_str()) != target, left.as_str()).cmp(&(Some(right.as_str()) != target, right.as_str()))
+    });
+    // One entry an agent, with every model any of its lists names.
+    let mut agents: Vec<engine::Models> = Vec::new();
+    for listed in lists.into_iter().flat_map(|(_, models)| models) {
+        match agents.iter_mut().find(|agent| agent.runtime == listed.runtime) {
+            Some(agent) => for model in &listed.models {
+                if !agent.models.iter().any(|known| known.id == model.id) {
+                    agent.models.push(model.clone());
+                }
+            },
+            None => agents.push(listed.clone()),
+        }
+    }
+    agents
+}
+
+fn auto_consequence(s: &State) -> &'static str {
+    if in_place_here(s) { AUTO_COMPARE_IN_PLACE } else { AUTO_COMPARE_CONSEQUENCE }
+}
+
+/// What the mode chip says while models are picked, and its hover (Composer.tsx:2647-2657): Auto only when Settings'
+/// Auto is on, otherwise the columns run in Edit and the chip says so.
+pub(super) fn comparison_mode_words(s: &State) -> Option<(&'static str, String)> {
+    if !comparing(s) {
+        return None;
+    }
+    Some(if !s.compare.changes {
+        ("Ask", ASK_COMPARE_CONSEQUENCE.to_owned())
+    } else {
+        (if s.settings_panel.settings.auto_mode { "Auto" } else { "Edit" }, format!("Auto: {}", auto_consequence(s)))
+    })
+}
+
+/// "What the comparison does" (Composer.tsx:2544-2575), over the mode chip in the permission modes' place. Electron
+/// greys Auto only on a refusal main has not given since 0.555 (main/index.ts:8486), so neither row is ever greyed.
+pub(super) fn comparison_mode_menu(s: &State, l: &crate::look::controls::Look) -> El {
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark,
+        crate::thread_view::menu_card(l, "comparison-mode-menu", crate::thread_view::MENU_W, "mode-chip"))
+        .label("What the comparison does");
+    for (edits, key, name, consequence) in [
+        (false, "comparison-mode-ask", "Ask", ASK_COMPARE_CONSEQUENCE),
+        (true, "comparison-mode-auto", "Auto", auto_consequence(s)),
+    ] {
+        let chosen = s.compare.changes == edits;
+        menu = menu.child(crate::thread_view::menu_item(l, key, name, Some((consequence, l.c("text-muted"))), chosen, true)
+            .role("menuitemradio").checked(chosen).focusable(true)
+            .on_press(move |s: &mut State| choose_comparison_mode(s, edits)));
+    }
+    menu
+}
+
+/// Composer.tsx:2559-2564: choosing Auto here is switching Auto on, as in the permission modes' menu.
+fn choose_comparison_mode(s: &mut State, edits: bool) {
+    if edits {
+        crate::thread_view::enable_auto_mode(s);
+    }
+    s.compare.changes = edits;
+    s.mode_menu = false;
+}
+
+/// The digit of a row in that menu (Composer.tsx `menuRowFromDigit`), while it is the menu that is open.
+pub(super) fn comparison_mode_digit(s: &mut State, nth: usize) -> bool {
+    let Some(edits) = [false, true].get(nth).copied() else { return false };
+    choose_comparison_mode(s, edits);
+    true
+}
+
 pub(super) fn asking_label(s: &State) -> Option<String> {
     if s.compare.composer_mode == CompareComposerMode::Direct || s.compare.picks.is_empty() {
         return None;
@@ -2618,8 +2943,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
             } else {
                 ensure_default_picks(s);
                 if s.compare.picks.is_empty() {
-                    s.compare.model_menu = Some(0);
-                    read_catalog_if_needed(s);
+                    open_checklist(s);
                 }
             }
         }));
@@ -2695,91 +3019,167 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
 #[path = "composer_chat_mode_audit_tests.rs"]
 mod composer_chat_mode_audit_tests;
 
-pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> Option<El> {
-    if s.compare.composer_mode == CompareComposerMode::Direct {
+/// `.lc-compare-slots { gap: 8px }` (shell.css:6673).
+const COMPARE_SLOTS_GAP: f32 = 8.0;
+
+/// The hover ink of one control in the slots row; `hover::tip` takes the wrapper's own hover, so this is the chip's.
+fn slot_hover(chip: El, key: &str) -> El {
+    let own = key.to_owned();
+    chip.on_hover_change(move |s: &mut State, over, _| {
+        if over {
+            s.compare.hovered_slot = Some(own.clone());
+        } else if s.compare.hovered_slot.as_ref() == Some(&own) {
+            s.compare.hovered_slot = None;
+        }
+    })
+}
+
+/// A chip per model being compared, in the route chip's place (Composer.tsx:2790-2915, `.lc-compare-slots`).
+pub(super) fn composer_slots(s: &State, l: &crate::look::controls::Look, narrow: bool) -> Option<El> {
+    if !slots_shown(s) {
         return None;
     }
-    let models: Vec<locust_core::engine::Models> = s.models.values().flatten().cloned().collect();
-    let mut r = row().w_full().gap(8.0).px(6.0).center_y().wrap();
+    let models = catalogue(s);
+    let hovered = |key: &str| s.compare.hovered_slot.as_deref() == Some(key);
+    let mut slots = row().key("compare-slots").center_y().min_w(0.0).shrink().gap(COMPARE_SLOTS_GAP);
     for (idx, pick) in s.compare.picks.iter().enumerate() {
         let name = picker_name(s, pick);
-        let mut slot_row = row().gap(4.0).center_y().child(
-            crate::look::controls::composer_chip(l, None, &name, false)
-                .key(format!("compare-pick-{idx}"))
-                .role("button")
-                .on_press(move |s: &mut State| {
-                    s.compare.model_menu = if s.compare.model_menu == Some(idx) {
-                        None
-                    } else {
-                        agent_accounts_card::reload(s);
-                        Some(idx)
-                    };
-                }),
-        );
-        if let Some(eff_label) = effort_aria_label(idx, pick, &models) {
-            let eff_word = effective_effort(pick, &models).map(|e| effort_title(&e)).unwrap_or_default();
-            slot_row = slot_row.child(
-                crate::look::controls::composer_chip(l, None, &eff_word, false)
-                    .key(format!("compare-effort-{idx}"))
-                    .role("button")
-                    .label(eff_label)
-                    .on_press(move |s: &mut State| {
-                        s.compare.effort_menu = if s.compare.effort_menu == Some(idx) {
-                            None
-                        } else {
-                            Some(idx)
-                        };
-                    }),
-            );
+        let letter = slot_letter(idx);
+        let effort = effort_aria_label(idx, pick, &models).zip(slot_effort(pick, &models));
+        let key = format!("compare-pick-{idx}");
+        let ink = crate::look::controls::composer_footer_ink(l, hovered(&key));
+        let chip = crate::look::controls::composer_slot_chip(l, crate::look::controls::agent_mark(l, &pick.runtime, 13.0, ink),
+            &name, effort.is_some(), narrow, hovered(&key))
+            .key(key.clone())
+            .label(format!("Model {letter}: {name}"))
+            .expanded(pick_place(s) == Some(PickPlace::Slot(idx)))
+            .on_press(move |s: &mut State| toggle_slot_picker(s, idx));
+        let said = format!("{} / {name}", runtime_display_name(&pick.runtime));
+        let chip = crate::hover::tip(s, l, &format!("{key}-tip"), &said,
+            row().min_w(0.0).shrink().child(slot_hover(chip, &key))).min_w(0.0).shrink();
+        // `.lc-slotgroup` (shell.css:6701): the effort is joined to the model it belongs to.
+        let mut group = row().key(format!("compare-slot-{idx}")).center_y().min_w(0.0).shrink().child(chip);
+        if let Some((eff_label, SlotEffort { levels, level })) = effort {
+            let (base, fast) = locust_core::effort_levels::split_effort(&level);
+            let filled = locust_core::effort_levels::meter_bars(&locust_core::effort_levels::effort_scale(&levels).bases, base);
+            let key = format!("compare-effort-{idx}");
+            let chip = crate::look::controls::composer_effort_chip(l, filled, fast, hovered(&key))
+                .key(key.clone())
+                .label(eff_label)
+                .expanded(s.compare.effort_menu == Some(idx))
+                .on_press(move |s: &mut State| toggle_slot_effort(s, idx));
+            group = group.child(crate::hover::tip(s, l, &format!("{key}-tip"), &format!("How hard {name} thinks"),
+                row().child(slot_hover(chip, &key))));
         }
-        r = r.child(slot_row);
+        slots = slots.child(group);
     }
-    let changes_label = if s.compare.changes { "Changes" } else { "Answers" };
-    r = r.child(
-        crate::look::controls::composer_chip(l, None, changes_label, s.compare.changes)
-            .key("compare-changes-toggle")
-            .role("button")
-            .on_press(|s: &mut State| s.compare.changes = !s.compare.changes),
-    );
-    if let Some(slot_idx) = s.compare.model_menu {
-        let mut menu = row().key("compare-slot-model-menu").w_full().gap(6.0).px(6.0).wrap();
-        // RoutePicker.tsx:533–538: a model's record is news on a comparison choice, not on a direct route.
-        let record = locust_core::compare::compare_record(&s.compare.compares);
-        for ch in available_choices(s) {
-            if ch.model == locust_core::models::ACCOUNT_DEFAULT || s.compare.picks.iter().enumerate().any(|(other, pick)|
-                other != slot_idx && pick.runtime == ch.runtime && pick.model == ch.model && pick.account == ch.account)
-            {
-                continue;
-            }
-            let label = ch.label.clone();
-            let key = format!("compare-slot-choice-{}", ch.key);
-            let mut option = crate::look::controls::button(l, &label, crate::look::controls::Tone::Neutral, false).key(key);
-            if let Some((kept, compared)) = record.get(&format!("{}:{}", ch.runtime, ch.model)) {
-                // RoutePicker.tsx:535,580–585; shell.css:14296–14304 uses --lc-text-description and --lc-text-muted.
-                option = option.child(text(format!("kept {kept} of {compared}")).font(rune::TextStyle { size: l.t.px("text-description"), ..l.ty.body }).color(l.c("text-muted")));
-            }
-            menu = menu.child(
-                option.on_press(move |s: &mut State| {
-                        let chosen = ComparePick {
-                            runtime: ch.runtime.clone(), model: ch.model.clone(), account: ch.account.clone(),
-                            effort: None, label: Some(ch.label.clone()),
-                        };
-                        if let Some(pick) = s.compare.picks.get_mut(slot_idx) {
-                            *pick = chosen;
-                        } else if slot_idx == s.compare.picks.len() && slot_idx < MIN_COMPARE_SLOTS {
-                            s.compare.picks.push(chosen);
-                        }
-                        s.compare.model_menu = (s.compare.picks.len() < MIN_COMPARE_SLOTS).then_some(s.compare.picks.len());
-                    }),
-            );
-        }
-        if s.compare.picks.len() < MIN_COMPARE_SLOTS {
-            let words = if s.model_job.is_pending() { "Reading the models…" } else { "Pick two models to compare." };
-            menu = menu.child(text(words).font(l.ty.label).color(l.c("text-muted")));
-        }
-        return Some(col().w_full().gap(6.0).child(r).child(menu));
+    let picked = s.compare.picks.len();
+    if picked < MAX_COMPARE_SLOTS {
+        // Composer.tsx:2911-2923: the one after those picked.
+        let said = format!("Add a {} model", if picked == 1 { "second" } else { "third" });
+        let key = "compare-add-model";
+        let plus = crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0,
+            Some(crate::look::controls::composer_footer_ink(l, hovered(key))));
+        let chip = crate::look::controls::composer_footer_chip(l, Some(plus), "", false, 6.0, hovered(key))
+            .key(key)
+            .label(said.clone())
+            .expanded(pick_place(s) == Some(PickPlace::Slot(picked)))
+            .on_press(move |s: &mut State| toggle_slot_picker(s, picked));
+        slots = slots.child(crate::hover::tip(s, l, "compare-add-model-tip", &said, row().child(slot_hover(chip, key))));
     }
-    Some(r)
+    Some(slots)
+}
+
+fn slot_letter(index: usize) -> &'static str {
+    ["A", "B", "C"].get(index).copied().unwrap_or("A")
+}
+
+/// Composer.tsx:2851-2854: a chip opens the picker for its own model, and a second press puts it away.
+fn toggle_slot_picker(s: &mut State, slot: usize) {
+    if pick_place(s) == Some(PickPlace::Slot(slot)) {
+        crate::thread_view::close_composer_menus(s);
+    } else {
+        open_picker(s, slot, true);
+    }
+}
+
+/// One of Compare's own menus over the message box is open.
+pub(super) fn compare_menu_open(s: &State) -> bool {
+    pick_place(s).is_some() || s.compare.effort_menu.is_some() || s.compare.mode_menu
+}
+
+/// Composer.tsx:2869-2872: the effort of one model, and a second press puts it away.
+pub(super) fn toggle_slot_effort(s: &mut State, slot: usize) {
+    let open = s.compare.effort_menu == Some(slot);
+    crate::thread_view::close_composer_menus(s);
+    s.compare.effort_menu = (!open).then_some(slot);
+}
+
+/// The effort chord while models are being picked (Composer.tsx:1140-1144): opens, never closes.
+pub(super) fn open_first_effort(s: &mut State) {
+    crate::thread_view::close_composer_menus(s);
+    s.compare.effort_menu = Some(0);
+}
+
+/// The model chord (Composer.tsx:1145-1152): the first column's picker, or the list that picks the first two.
+pub(super) fn open_first_picker(s: &mut State) {
+    if slots_shown(s) {
+        open_picker(s, 0, true);
+    } else {
+        open_checklist(s);
+    }
+}
+
+/// The width of `.lc-effortpanel` (shell.css:18299).
+const EFFORT_MENU_W: f32 = 244.0;
+
+/// The effort of the model whose meter was pressed, over that model's chip (Composer.tsx:2884-2905): the slider the
+/// model picker ends with, with its Fast variant and its footer where they apply.
+pub(super) fn comparison_effort_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    let idx = s.compare.effort_menu.filter(|_| slots_shown(s))?;
+    let drawn = s.compare.picks.get(idx)?.clone();
+    let SlotEffort { levels, level } = slot_effort(&drawn, &catalogue(s))?;
+    let runtime = drawn.runtime.clone();
+    // The level is the drawn model's: another put in its place since is not given it.
+    let choose: crate::effort_slider::PickLevel = std::rc::Rc::new(move |s: &mut State, level: String| {
+        if let Some(pick) = s.compare.picks.get_mut(idx).filter(|pick| same_pick(pick, &drawn)) {
+            pick.effort = Some(level);
+        }
+    });
+    let panel = crate::effort_slider::standalone_effort_panel(s, l, &levels, Some(level.as_str()), &runtime, choose);
+    let chip = format!("compare-slot-{idx}");
+    Some(crate::window_glass::frosted_surface(s, l.dark,
+        crate::thread_view::menu_card(l, "compare-effort-menu", EFFORT_MENU_W, &chip))
+        .role("group").label(format!("Reasoning effort for model {}", slot_letter(idx)))
+        .padding(l.t.px("space-5"))
+        .anchored(chip, rune::Side::Top, rune::Align::End, l.t.px("space-4"))
+        .child(panel))
+}
+
+/// The model picker over the message box while a comparison is set up: the message box's own, for one column or for the
+/// list of models to tick (Composer.tsx:2800-2826, 2925-2966).
+pub(super) fn composer_picks_row(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+    let place = pick_place(s)?;
+    let agents = catalogue(s);
+    // The column's own model is the one in use; for one not picked yet, the message box's route is.
+    let slot = match place {
+        PickPlace::Slot(slot) => s.compare.picks.get(slot),
+        PickPlace::Checklist => None,
+    };
+    let (runtime, model, account) = match slot {
+        Some(pick) => (Some(pick.runtime.clone()), pick.model.clone(), pick.account.clone()),
+        None => crate::group_settings_dialog::current_composer_route(s)
+            .map_or_else(Default::default, |route| (Some(route.runtime), route.model, route.account)),
+    };
+    // A Cursor route on one of a family's levels is on that family's row.
+    let model = agents.iter().filter(|agent| Some(&agent.runtime) == runtime.as_ref())
+        .find_map(|agent| catalog_model(agent, &model)).map_or(model.clone(), |entry| entry.id.clone());
+    let route = locust_core::engine::Teammate {
+        id: String::new(), name: String::new(), role: String::new(), runtime, model: Some(model.clone()), account,
+        busy: false, runs_in: String::new(), folder: None,
+    };
+    Some(crate::thread_view::model_picker_for(s, l, "", &route, None, &model, None, &agents,
+        crate::thread_view::PickerFor::Compare(place)))
 }
 
 // ---- Main CompareView -----------------------------------------------------------------------------------------------
@@ -2820,7 +3220,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             compare_route_name(&slot.route)
         } else {
             let route = &slot.route;
+            // A column started with its level in its name keeps it (App.tsx:5170-5171).
             cursor_family_label(s, &route.runtime, &route.model)
+                .filter(|family| !route.label.as_ref().is_some_and(|label| label.starts_with(&format!("{family} · "))))
                 .unwrap_or_else(|| compare_route_name(route))
         };
         let newest = slot.mission_ids.last().and_then(|id| s.compare.snapshots.get(id));
@@ -5679,6 +6081,10 @@ mod tests {
 #[cfg(test)]
 #[path = "compared_effort_tests.rs"]
 mod compared_effort_tests;
+
+#[cfg(test)]
+#[path = "compare_start_rules_tests.rs"]
+mod compare_start_rules_tests;
 
 #[cfg(test)]
 #[path = "keep_carries_tests.rs"]

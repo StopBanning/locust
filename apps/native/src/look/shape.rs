@@ -108,6 +108,14 @@ pub(crate) const CONTEXT_RING_CONTROL_CONTEXT_RING_DISC: f32 = 6.0;
 pub(crate) const CONTROLS_CHIP_PILL: f32 = 999.0;
 pub(crate) const CONTROLS_COMPOSER_BOX_CORNER: f32 = 20.0;
 pub(crate) const CONTROLS_COMPOSER_FOOTER_ROW_CORNER: f32 = 6.0;
+/// The effort joined to its model, the other half of that chip: shell.css:6715–6721.
+pub(crate) const COMPARE_EFFORT_JOINED: [f32; 4] = [0.0, CONTROLS_COMPOSER_FOOTER_ROW_CORNER, CONTROLS_COMPOSER_FOOTER_ROW_CORNER, 0.0];
+/// The tick box of a model being picked to compare, `.lc-picker__check`: shell.css:14362–14372.
+pub(crate) const COMPARE_PICK_CHECK: f32 = 4.0;
+/// One bar of `.lc-effortmeter`: shell.css:6732–6737.
+pub(crate) const COMPARE_EFFORT_BAR: f32 = 1.0;
+/// A compared model's chip with its effort joined on its right: shell.css:6709–6712 squares that side.
+pub(crate) const COMPARE_SLOT_JOINED: [f32; 4] = [CONTROLS_COMPOSER_FOOTER_ROW_CORNER, 0.0, 0.0, CONTROLS_COMPOSER_FOOTER_ROW_CORNER];
 pub(crate) const CONTROLS_COMPOSER_ROUTE_CHIP_MODEL_CHIP_FREE: f32 = 4.0;
 // Existing Electron reference: shell.css:10705–10795.
 pub(crate) const CONTROLS_DIALOG_SURFACE: f32 = 14.0;

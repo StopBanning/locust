@@ -2440,11 +2440,8 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         if voice_panel::cancel(s) { return true; }
         // The box's pickers float above everything else, so Escape puts them away first (Big Brother's side-by-side
         // drive, 29 Nov: the model picker stayed open over Home after Escape; Electron's closes).
-        if s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu {
-            s.model_menu = None;
-            s.mode_menu = false;
-            s.plus_menu = false;
-            s.reference_menu = false;
+        if s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu || compare_view::compare_menu_open(s) {
+            thread_view::close_composer_menus(s);
             return true;
         }
         if s.rail_open.is_some() {
@@ -2610,19 +2607,28 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if event.mods.shift && !event.mods.alt && event.is_command('m') {
         if selected_conversation(s).is_some() {
-            s.model_menu = None;
-            s.reference_menu = false;
-            s.plus_menu = false;
+            thread_view::close_composer_menus(s);
             s.mode_menu = true;
         }
         return true;
     }
     if event.mods.shift && !event.mods.alt && event.is_command('i') {
-        open_route_picker(s);
+        if compare_view::ticks_models(s) {
+            compare_view::open_first_picker(s);
+        } else {
+            open_route_picker(s);
+        }
         return true;
     }
     if event.mods.shift && !event.mods.alt && event.is_command('e') {
-        open_route_picker(s);
+        // Composer.tsx:1140-1144: a comparison's first model has the effort then.
+        if compare_view::slots_shown(s) {
+            compare_view::open_first_effort(s);
+        } else if compare_view::ticks_models(s) {
+            compare_view::open_first_picker(s);
+        } else {
+            open_route_picker(s);
+        }
         return true;
     }
     if event.mods.shift || event.mods.alt {
@@ -3115,6 +3121,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= side_chat::poll(s);
     changed |= review_changes::poll(s, tx);
     changed |= compare_view::poll_file_work(s);
+    changed |= compare_view::poll_in_place(s);
     changed |= compare_view::poll(s);
     changed |= compare_view::poll_kept_sources(s);
     changed |= tune_teammate::poll(s);

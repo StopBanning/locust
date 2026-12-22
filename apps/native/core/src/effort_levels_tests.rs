@@ -276,3 +276,19 @@ fn a_level_the_scale_holds_can_always_be_found_on_it() {
         assert!(bases.iter().position(|b| b == base).is_some(), "{base}");
     }
 }
+
+// Composer.tsx:3102 meterBars, which Electron has no test of.
+#[test]
+fn a_level_sits_on_four_bars_from_the_lowest_to_the_highest() {
+    let bars = |bases: &[&str]| -> Vec<usize> {
+        let bases = strings(bases);
+        bases.iter().map(|base| meter_bars(&bases, base)).collect()
+    };
+    assert_eq!(bars(&["low", "medium", "high", "xhigh"]), [1, 2, 3, 4]);
+    assert_eq!(bars(&["low", "medium", "high", "xhigh", "max"]), [1, 2, 3, 3, 4]);
+    assert_eq!(bars(&["low", "medium", "high"]), [1, 3, 4], "a half rounds up, as Math.round does");
+    assert_eq!(bars(&["low", "high"]), [1, 4]);
+    assert_eq!(bars(&["high"]), [4], "one level is all there is");
+    assert_eq!(meter_bars(&strings(&["low", "high"]), "ludicrous"), 2, "a level it does not list");
+    assert_eq!(meter_bars(&[], "high"), 2);
+}
