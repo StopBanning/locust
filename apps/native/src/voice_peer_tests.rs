@@ -529,6 +529,6 @@ fn talk_peer_a_failed_sound_device_ends_the_call_rather_than_leaving_it_silent()
     let mut call = audio.call(&AtomicBool::new(false)).unwrap();
     call.accept("answer").unwrap();
     wait_for("the call never connected", || call.link() == CallLink::Connected);
-    shared.lock().unwrap().output.as_ref().unwrap().fail();
+    shared.lock().unwrap().output.as_ref().unwrap().fault()();
     wait_for("the call went on without a speaker", || matches!(call.link(), CallLink::Ended(_)));
 }

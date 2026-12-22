@@ -46,7 +46,23 @@ pub(super) struct Input {
     faulted: Arc<AtomicBool>,
 }
 
+#[cfg(test)]
 impl Input {
+    /// The microphone's end of a connected call, and what the call hears.
+    pub(super) fn connected() -> (Self, Receiver<Vec<f32>>) {
+        let (tx, heard) = mpsc::sync_channel(10_000);
+        let yes = || Arc::new(AtomicBool::new(true));
+        (Self { tx, connected: yes(), muted: Arc::default(), faulted: Arc::default() }, heard)
+    }
+}
+
+impl Input {
+    /// Ends the call: what the device's stream calls when it stops working.
+    pub(super) fn fault(&self) -> impl Fn() + Send + 'static {
+        let faulted = self.faulted.clone();
+        move || faulted.store(true, Ordering::Release)
+    }
+
     pub(super) fn samples(&self, pcm: &[f32]) {
         if !self.connected.load(Ordering::Acquire) || self.muted.load(Ordering::Acquire) {
             return;
@@ -84,16 +100,36 @@ impl SpeakerQueue {
     }
 }
 
+#[cfg(test)]
 impl Output {
-    /// What a device does when it stops working, for a test that has none.
-    #[cfg(test)]
-    pub(super) fn fail(&self) {
-        self.faulted.store(true, Ordering::Release);
+    /// The speaker's end of a connected call whose voice says `pcm`.
+    pub(super) fn saying(pcm: &[f32]) -> Self {
+        let (tx, rx) = mpsc::sync_channel(pcm.len() / FRAME + 1);
+        let speaker = Arc::new(SpeakerQueue::default());
+        for frame in pcm.chunks(FRAME) {
+            speaker.samples.fetch_add(frame.len(), Ordering::AcqRel);
+            tx.send(frame.to_vec()).unwrap();
+        }
+        let connected = Arc::new(AtomicBool::new(true));
+        Self { rx, pending: Vec::new().into_iter(), connected, faulted: Arc::default(), speaker }
     }
 
-    /// The device is about to take `frames` samples.
-    pub(super) fn asked(&self, frames: usize) {
-        self.speaker.gulp.fetch_max(frames, Ordering::Relaxed);
+    /// The most the device has said it takes at once, and what is still waiting for it.
+    pub(super) fn counts(&self) -> (usize, usize) {
+        (self.speaker.gulp.load(Ordering::Relaxed), self.speaker.samples.load(Ordering::Acquire))
+    }
+}
+
+impl Output {
+    /// Ends the call: what the device's stream calls when it stops working.
+    pub(super) fn fault(&self) -> impl Fn() + Send + 'static {
+        let faulted = self.faulted.clone();
+        move || faulted.store(true, Ordering::Release)
+    }
+
+    /// The device is about to take `samples` of the call's 48 kHz.
+    pub(super) fn asked(&self, samples: usize) {
+        self.speaker.gulp.fetch_max(samples, Ordering::Relaxed);
     }
 
     pub(super) fn next(&mut self) -> f32 {
@@ -345,124 +381,4 @@ impl Drop for Peer {
     fn drop(&mut self) {
         self.close();
     }
-}
-
-/// The first slice negotiates 48 kHz. A device that does not advertise it is refused rather than played at the
-/// wrong speed. Resampling and echo cancellation (Electron's microphone has it, voiceCall.ts:95) are separate work.
-pub(super) struct CpalDevices;
-
-impl Devices for CpalDevices {
-    fn microphone(&self, input: Input) -> Result<Box<dyn Send>, String> {
-        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-        let mic = cpal::default_host()
-            .default_input_device()
-            .ok_or(CANNOT_START)?;
-        let cfg = mic
-            .supported_input_configs()
-            .map_err(|_| CANNOT_START)?
-            .find_map(call_config)
-            .ok_or(CANNOT_START)?;
-        let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => input_stream(&mic, cfg, input, |v: f32| v),
-            cpal::SampleFormat::I16 => {
-                input_stream(&mic, cfg, input, |v: i16| f32::from(v) / 32_768.0)
-            }
-            cpal::SampleFormat::U16 => input_stream(&mic, cfg, input, |v: u16| {
-                (f32::from(v) - 32_768.0) / 32_768.0
-            }),
-            _ => return Err(CANNOT_START.into()),
-        }
-        .map_err(|_| CANNOT_START)?;
-        stream.play().map_err(|_| CANNOT_START)?;
-        Ok(Box::new(stream))
-    }
-
-    fn speaker(&self, output: Output) -> Result<Box<dyn Send>, String> {
-        use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-        let speaker = cpal::default_host()
-            .default_output_device()
-            .ok_or(CANNOT_START)?;
-        let cfg = speaker
-            .supported_output_configs()
-            .map_err(|_| CANNOT_START)?
-            .find_map(call_config)
-            .ok_or(CANNOT_START)?;
-        let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => output_stream(&speaker, cfg, output, |v| v),
-            cpal::SampleFormat::I16 => {
-                output_stream(&speaker, cfg, output, |v| (v * 32_767.0) as i16)
-            }
-            cpal::SampleFormat::U16 => {
-                output_stream(&speaker, cfg, output, |v| (v * 32_767.0 + 32_768.0) as u16)
-            }
-            _ => return Err(CANNOT_START.into()),
-        }
-        .map_err(|_| CANNOT_START)?;
-        stream.play().map_err(|_| CANNOT_START)?;
-        Ok(Box::new(stream))
-    }
-}
-
-fn input_stream<T: cpal::SizedSample>(
-    device: &cpal::Device,
-    cfg: cpal::SupportedStreamConfig,
-    input: Input,
-    sample: impl Fn(T) -> f32 + Send + 'static,
-) -> Result<cpal::Stream, cpal::Error> {
-    use cpal::traits::DeviceTrait;
-    let ch = usize::from(cfg.channels());
-    let faulted = input.faulted.clone();
-    device.build_input_stream(
-        cfg.into(),
-        move |data: &[T], _| {
-            for chunk in data.chunks(FRAME * ch).take(QUEUE) {
-                let mut mono = [0.0; FRAME];
-                let mut frames = chunk.chunks_exact(ch);
-                let n = frames.len();
-                for (out, frame) in mono.iter_mut().zip(&mut frames) {
-                    *out = frame.iter().map(|v| sample(*v)).sum::<f32>() / ch as f32;
-                }
-                input.samples(&mono[..n]);
-            }
-        },
-        move |_| faulted.store(true, Ordering::Release),
-        None,
-    )
-}
-
-fn output_stream<T: cpal::SizedSample>(
-    device: &cpal::Device,
-    cfg: cpal::SupportedStreamConfig,
-    mut output: Output,
-    sample: impl Fn(f32) -> T + Send + 'static,
-) -> Result<cpal::Stream, cpal::Error> {
-    use cpal::traits::DeviceTrait;
-    let ch = usize::from(cfg.channels());
-    let faulted = output.faulted.clone();
-    device.build_output_stream(
-        cfg.into(),
-        move |data: &mut [T], _| {
-            output.asked(data.len() / ch);
-            for frame in data.chunks_mut(ch) {
-                let pcm = output.next();
-                frame.fill(sample(if pcm.is_finite() {
-                    pcm.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                }));
-            }
-        },
-        move |_| faulted.store(true, Ordering::Release),
-        None,
-    )
-}
-
-fn call_config(cfg: cpal::SupportedStreamConfigRange) -> Option<cpal::SupportedStreamConfig> {
-    ((1..=64).contains(&cfg.channels())
-        && matches!(
-            cfg.sample_format(),
-            cpal::SampleFormat::F32 | cpal::SampleFormat::I16 | cpal::SampleFormat::U16
-        ))
-    .then(|| cfg.try_with_sample_rate(RATE))
-    .flatten()
 }
