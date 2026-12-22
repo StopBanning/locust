@@ -90,6 +90,16 @@ pub trait EngineApi: std::marker::Send + Sync {
     {
         Err("This engine cannot keep auto-compact levels.".into())
     }
+    /// Chat transports belong to the same engine as turns and approval cards.
+    /// An older or unsupported engine must refuse rather than open a local bot.
+    fn chat(&self, _app: crate::chat_apps::ChatAppId, _change: crate::chat_host::ChatChange)
+        -> Result<crate::chat_apps::ChatAppSettings, String> {
+        Err(crate::chat_host::UNSUPPORTED.into())
+    }
+    fn chat_changes(&self) -> u64 { 0 }
+    fn chat_away(&self, _away: bool) {}
+    fn chat_startup(&self) {}
+    fn chat_shutdown(&self) {}
     /// Ask every running turn to stop and record its ending, without waiting.
     fn shut_down(&self);
     /// Wait until the endings asked for by [`EngineApi::shut_down`] are written.
@@ -187,11 +197,20 @@ impl EngineApi for InProcess {
         let store = native::store().ok_or("Native data folder is unavailable.")?;
         native::choose_auto_compact(&store, conversation, tip, runtime, window, level)
     }
+    fn chat(&self, app: crate::chat_apps::ChatAppId, change: crate::chat_host::ChatChange)
+        -> Result<crate::chat_apps::ChatAppSettings, String> {
+        crate::chat_host::local_request(app, change)
+    }
+    fn chat_changes(&self) -> u64 { crate::chat_host::local_changes() }
+    fn chat_away(&self, away: bool) { crate::chat_host::local_away(away); }
+    fn chat_startup(&self) { crate::chat_host::start_local(); }
+    fn chat_shutdown(&self) { crate::chat_host::stop_local(); }
     fn shut_down(&self) {
         native::shutdown_in_background();
     }
     fn wait_for_shutdown(&self) {
         native::wait_for_shutdown();
+        self.chat_shutdown();
     }
     fn account_in_use(&self, agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
         native::account_in_use(agent, account_id)

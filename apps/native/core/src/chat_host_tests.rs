@@ -132,6 +132,7 @@ impl ChatApp for StandIn {
         }
     }
     fn verify(&self, _secret: &str) -> Result<ChatBot, String> {
+        if _secret == "stand-in-rejected" { return Err(format!("Provider refused {_secret}")); }
         Ok(ChatBot { id: "7".into(), username: "tides_bot".into(), name: "Tides".into(), extra: BTreeMap::new() })
     }
     fn keeps(&self, secret: &str) -> bool {
@@ -581,6 +582,7 @@ pub(super) fn process_test_host() -> Option<Arc<ChatHost>> {
         discord: process_link(&root, true, "discord"),
         slack: process_link(&root, true, "slack"),
         telegram: process_link(&root, true, "telegram"),
+        stop_watch: Arc::new(AtomicBool::new(false)), watcher: Mutex::new(None), _lease: None,
     });
     h.discord.load();
     h.slack.load();
@@ -612,15 +614,24 @@ fn owner_work(h: &ChatHost) {
     on_run_ended("m_owner");
 }
 
-fn await_word(read: &std::sync::mpsc::Receiver<String>, word: &str) {
+fn await_word(read: &std::sync::mpsc::Receiver<String>, word: &str) -> String {
     loop {
         let line = read.recv_timeout(Duration::from_secs(30)).expect("child did not report its boundary");
-        if line == word { return; }
+        if line.starts_with(word) { return line; }
     }
 }
 
 #[test]
 fn the_window_and_engine_own_one_chat_link() {
+    owner_processes(OWNER_TEST, false);
+}
+
+#[test]
+fn the_window_and_engine_own_one_chat_link_over_loopback() {
+    owner_processes("chat_host::tests::the_window_and_engine_own_one_chat_link_over_loopback", true);
+}
+
+fn owner_processes(test_name: &str, tcp: bool) {
     use crate::engine_api::{self, EngineApi};
     use crate::engine_process::{Client, Server, SOCKET};
     use std::io::{BufRead, BufReader, Write};
@@ -628,9 +639,28 @@ fn the_window_and_engine_own_one_chat_link() {
     let stage = std::env::var(OWNER_STAGE).unwrap_or_default();
     if stage == "engine" {
         let root = PathBuf::from(std::env::var_os(OWNER_ROOT).unwrap());
-        let server = Server::start(&root.join("native")).expect("engine can listen");
-        assert!(server.socket().exists());
-        println!("OWNER_READY");
+        let _server = if tcp {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().map_while(Result::ok) {
+                    let mut line = String::new();
+                    BufReader::new(&mut stream).read_line(&mut line).unwrap();
+                    if let Ok(request) = serde_json::from_str(&line) {
+                        let reply = crate::engine_process::answer_chat_loopback(&request);
+                        writeln!(stream, "{reply}").unwrap();
+                    }
+                }
+            });
+            engine_api::InProcess.chat_startup();
+            println!("OWNER_READY {address}");
+            None
+        } else {
+            let server = Server::start(&root.join("native")).expect("engine can listen");
+            assert!(server.socket().exists());
+            println!("OWNER_READY");
+            Some(server)
+        };
         std::io::stdout().flush().unwrap();
         let mut line = String::new();
         std::io::stdin().lock().read_line(&mut line).unwrap();
@@ -642,6 +672,7 @@ fn the_window_and_engine_own_one_chat_link() {
         std::io::stdin().lock().read_line(&mut line).unwrap();
         assert_eq!(line.trim(), "work");
         owner_work(&h);
+        engine_api::InProcess.chat_shutdown();
         println!("OWNER_DONE");
         std::io::stdout().flush().unwrap();
         return;
@@ -649,7 +680,7 @@ fn the_window_and_engine_own_one_chat_link() {
     if stage == "window" {
         let root = PathBuf::from(std::env::var_os(OWNER_ROOT).unwrap());
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", OWNER_TEST, "--nocapture"])
+            .args(["--exact", test_name, "--nocapture"])
             .env(OWNER_STAGE, "engine").stdin(Stdio::piped()).stdout(Stdio::piped())
             .spawn().unwrap();
         let out = child.stdout.take().unwrap();
@@ -659,12 +690,18 @@ fn the_window_and_engine_own_one_chat_link() {
                 let _ = say.send(line);
             }
         });
-        await_word(&hear, "OWNER_READY");
-        let client = Arc::new(Client::new(root.join("native").join(SOCKET)));
+        let ready = await_word(&hear, "OWNER_READY");
+        let client = Arc::new(if tcp {
+            Client::chat_loopback(ready.split_whitespace().nth(1).unwrap().parse().unwrap())
+        } else { Client::new(root.join("native").join(SOCKET)) });
         assert!(client.answers());
         engine_api::install(client).unwrap();
         let shown = settings(ChatAppId::Telegram);
         assert!(shown.chat.is_some(), "opening Settings reads the kept pairing");
+        let refused = request(ChatAppId::Telegram, ChatChange::Token(TokenInput::Single("stand-in-rejected".into()))).unwrap();
+        assert!(refused.message.as_deref().unwrap().contains("Provider refused"));
+        assert!(!refused.message.unwrap().contains("stand-in-rejected"));
+        assert!(refused.chat.is_some(), "a refused credential did not remove pairing");
         writeln!(child.stdin.as_mut().unwrap(), "prepare").unwrap();
         await_word(&hear, "OWNER_PREPARED");
         let owned = HOST.get().and_then(|h| h.lock().unwrap().clone());
@@ -676,7 +713,7 @@ fn the_window_and_engine_own_one_chat_link() {
         assert!(child.wait().unwrap().success());
         reader.join().unwrap();
         let counts = std::fs::read_to_string(root.join("counts")).unwrap();
-        for word in ["connect", "start", "card", "reply"] {
+        for word in ["connect", "start", "card", "reply", "stop"] {
             assert_eq!(counts.lines().filter(|l| *l == word).count(), 1, "one {word} from the one owner; {counts}");
         }
         return;
@@ -692,7 +729,7 @@ fn the_window_and_engine_own_one_chat_link() {
     assert!(seed.settings().chat.is_some());
     seed.dispose();
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", OWNER_TEST, "--nocapture"])
+        .args(["--exact", test_name, "--nocapture"])
         .env(OWNER_STAGE, "window").env(OWNER_ROOT, &root).output().unwrap();
     let _ = std::fs::remove_dir_all(root);
     assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));

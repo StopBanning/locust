@@ -116,7 +116,7 @@ pub struct ChatCommand {
     pub words: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum TokenInput {
     Single(String),
     Slack(SlackTokens),
@@ -369,6 +369,24 @@ struct EventsAdapter {
     link: std::sync::Weak<ChatLink>,
 }
 
+/// Provider diagnostics are untrusted text too. In addition to the common
+/// secret-shape scrubber, remove the exact credential even when a stand-in
+/// returns an unusual shape. Slack's stored secret contains two fields.
+fn safe_provider_words(words: &str, secret: Option<&str>) -> String {
+    let mut clean = words.to_owned();
+    if let Some(secret) = secret.filter(|s| !s.is_empty()) {
+        clean = clean.replace(secret, "[redacted]");
+        if let Ok(value) = serde_json::from_str::<Value>(secret) {
+            for key in ["bot", "app"] {
+                if let Some(part) = value[key].as_str().filter(|s| !s.is_empty()) {
+                    clean = clean.replace(part, "[redacted]");
+                }
+            }
+        }
+    }
+    scrub_secrets(&clean).0
+}
+
 impl ChatEvents for EventsAdapter {
     fn message(&self, incoming: ChatIncoming) {
         if let Some(link) = self.link.upgrade() {
@@ -400,7 +418,7 @@ impl ChatEvents for EventsAdapter {
             let transport_to_stop = {
                 let mut s = crate::invariants::lock(&link.state);
                 s.connected = false;
-                s.message = Some(msg.to_owned());
+                s.message = Some(safe_provider_words(msg, s.secret.as_deref()));
                 if stop {
                     if let Some(flag) = s.ticker_stop.take() {
                         flag.store(true, Ordering::SeqCst);
@@ -422,7 +440,7 @@ impl ChatEvents for EventsAdapter {
         if let Some(link) = self.link.upgrade() {
             let settings = {
                 let mut s = crate::invariants::lock(&link.state);
-                s.message = Some(msg.to_owned());
+                s.message = Some(safe_provider_words(msg, s.secret.as_deref()));
                 link.settings_from(&s)
             };
             link.emit_changed(settings);
@@ -933,7 +951,11 @@ impl ChatLink {
 
     fn emit_note(&self, detail: &str) {
         if let Some(ref cb) = self.options.note {
-            cb(self.app.id().as_str(), detail);
+            let clean = {
+                let s = crate::invariants::lock(&self.state);
+                safe_provider_words(detail, s.secret.as_deref())
+            };
+            cb(self.app.id().as_str(), &clean);
         }
     }
 
@@ -1042,7 +1064,13 @@ impl ChatLink {
             Ok(s) => s,
             Err(msg) => {
                 let mut out = self.settings();
-                out.message = Some(msg);
+                let parts = match &given {
+                    TokenInput::Single(token) => vec![token.as_str()],
+                    TokenInput::Slack(tokens) => vec![tokens.bot.as_str(), tokens.app.as_str()],
+                    TokenInput::Invalid => Vec::new(),
+                };
+                out.message = Some(parts.into_iter().filter(|part| part.trim().len() >= 8)
+                    .fold(scrub_secrets(&msg).0, |words, part| safe_provider_words(&words, Some(part.trim()))));
                 return out;
             }
         };
@@ -1055,10 +1083,21 @@ impl ChatLink {
             Ok(b) => b,
             Err(msg) => {
                 let mut out = self.settings();
-                out.message = Some(msg);
+                out.message = Some(safe_provider_words(&msg, Some(&secret)));
                 return out;
             }
         };
+        // A credential must never be stored or returned as a bot label, URL or
+        // identifier even if a provider sends malformed metadata. It is stored
+        // only after encryption below.
+        if std::iter::once(&bot.id).chain([&bot.username, &bot.name])
+            .chain(bot.extra.iter().flat_map(|(key, val)| [key, val]))
+            .any(|word| safe_provider_words(word, Some(&secret)) != *word)
+        {
+            let mut out = self.settings();
+            out.message = Some("The chat service returned unreadable bot settings. Nothing changed.".into());
+            return out;
+        }
         self.stop_transport();
         let sealed = match self.options.secrets.seal(&secret) {
             Ok(s) => s,
