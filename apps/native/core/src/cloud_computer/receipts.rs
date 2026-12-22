@@ -37,8 +37,8 @@ impl ReceiptFile {
             return Err(UNREADABLE.into());
         }
         let local = parent.join(local.file_name().ok_or(UNREADABLE)?);
-        let legacy = fs::canonicalize(electron);
-        if legacy.as_ref().is_ok_and(|p| *p == local) {
+        let legacy = legacy_source(electron);
+        if legacy.as_ref().is_ok_and(|p| p.as_ref() == Some(&local)) {
             return Err(UNREADABLE.into());
         }
         let file = Self(local);
@@ -48,8 +48,10 @@ impl ReceiptFile {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // Electron main/index.ts:6173–6177 uses userData/cloud-turns.json.
                 // Read it only on migration, never replace it or infer from a display name.
-                let source = legacy.map_err(|_| UNREADABLE)?;
-                let owned = legacy_receipts(&source)?;
+                let owned = match legacy.map_err(|_| UNREADABLE)? {
+                    Some(source) => legacy_receipts(&source)?,
+                    None => BTreeMap::new(),
+                };
                 file.write(&owned, false)?;
                 drop(lock);
                 Ok((file, owned))
@@ -169,6 +171,16 @@ fn put(owned: &mut BTreeMap<String, String>, name: &str, repo: &str) -> Result<(
     }
     owned.insert(name.into(), repo.to_ascii_lowercase());
     Ok(())
+}
+
+// Only an absent entry means first launch. If the file entry does exist,
+// resolving it (including a symlink) must succeed before importing it.
+fn legacy_source(path: &Path) -> io::Result<Option<PathBuf>> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => fs::canonicalize(path).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn legacy_receipts(path: &Path) -> Result<BTreeMap<String, String>, String> {

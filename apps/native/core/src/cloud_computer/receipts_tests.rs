@@ -115,9 +115,9 @@ fn make_persists_ownership_and_does_not_purchase_a_second_computer() {
 }
 
 #[test]
-fn missing_or_broken_ownership_does_not_reach_create() {
+fn broken_ownership_does_not_reach_create() {
     let gh = |_: GhRequest<'_>| panic!("unreadable receipt contacted GitHub");
-    for contents in [None, Some("{"), Some(r#"{"tasks":{},"turns":null}"#)] {
+    for contents in [Some("{"), Some(r#"{"tasks":{},"turns":null}"#)] {
         let f = Fixture::new(contents);
         assert!(CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).is_err());
         assert!(!f.local.exists());
@@ -166,4 +166,73 @@ fn unwritable_receipt_blocks_create_before_it_can_cost_anything() {
         reason(host.make("acme/hearth", None).unwrap_err()),
         UNWRITABLE
     );
+}
+
+#[test]
+fn missing_electron_file_or_directory_seeds_empty_native_receipts() {
+    let gh = |_: GhRequest<'_>| panic!("import must not call gh");
+    for missing_parent in [false, true] {
+        let f = Fixture::new(None);
+        if missing_parent {
+            fs::remove_dir(f.electron.parent().unwrap()).unwrap();
+        }
+        let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+        assert!(host.creation_receipts().is_empty());
+        assert!(f.local.is_file());
+        assert!(!f.electron.exists());
+        assert_eq!(f.electron.parent().unwrap().exists(), !missing_parent);
+    }
+}
+
+#[test]
+fn an_invalid_electron_parent_or_file_is_not_an_empty_import() {
+    let gh = |_: GhRequest<'_>| panic!("import must not call gh");
+    let f = Fixture::new(None);
+    let parent = f.electron.parent().unwrap();
+    fs::remove_dir(parent).unwrap();
+    fs::write(parent, "not a directory").unwrap();
+    assert!(CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).is_err());
+    assert!(!f.local.exists());
+    fs::remove_file(parent).unwrap();
+    fs::create_dir(parent).unwrap();
+    fs::create_dir(&f.electron).unwrap();
+    assert!(CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).is_err());
+    assert!(!f.local.exists());
+}
+
+#[test]
+fn empty_import_does_not_adopt_or_duplicate_a_matching_unreceipted_machine() {
+    let f = Fixture::new(None);
+    let gh = |req: GhRequest<'_>| {
+        assert_eq!(req.args[1], "list");
+        answer(
+            0,
+            r#"[{"name":"existing-space","displayName":"locust-hearth","repository":"acme/hearth"}]"#,
+        )
+    };
+    let host = CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron).unwrap();
+    assert!(host.find("acme/hearth").is_err());
+    assert!(host.make("acme/hearth", None).is_err());
+    assert!(host.creation_receipts().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn inaccessible_electron_directory_is_not_an_empty_import() {
+    use std::os::unix::fs::PermissionsExt;
+    let gh = |_: GhRequest<'_>| panic!("import must not call gh");
+    let f = Fixture::new(Some(EMPTY));
+    let parent = f.electron.parent().unwrap();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o600)).unwrap();
+    // Root can still traverse the directory; use ENOTDIR coverage there.
+    let failure = fs::symlink_metadata(&f.electron).err();
+    let opened = failure
+        .as_ref()
+        .map(|_| CloudComputerHost::open_receipts(&gh, &no_git, &f.local, &f.electron));
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
+    if let (Some(error), Some(opened)) = (failure, opened) {
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(opened.is_err());
+        assert!(!f.local.exists());
+    }
 }
