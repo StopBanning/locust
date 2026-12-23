@@ -16,9 +16,10 @@ fn window() -> rune::Runtime<State> {
         "route":{"runtime":"opencode", "model":"own-abc123/private-model", "mode":"ask"}
     }]});
     open_share_card(&mut s);
-    let mut rt = rune::Runtime::new(s, |s, _| if s.people_panel.share_card_open {
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = rune::Runtime::with_text(s, |s, _| if s.people_panel.share_card_open {
         share_card_dialog(s, &Palette::new(true))
-    } else { el() }, (1000.0, 800.0), rune::Env::new(true, 1.0));
+    } else { el() }, (1000.0, 800.0), rune::Env::new(true, 1.0), fonts);
     frame(&mut rt);
     rt
 }
@@ -449,4 +450,21 @@ fn the_team_header_actions_use_electrons_ghost_hover_fill_and_tooltips() {
         rt.pointer_leave();
         for _ in 0..8 { rt.frame(0.05); }
     }
+}
+
+#[test]
+fn share_status_uses_the_description_line_height_and_secondary_ink() {
+    let mut rt = window();
+    rt.update(|s, _| s.people_panel.share_card_said = Some("Saved.".into()));
+    frame(&mut rt);
+    let nodes = rt.elements();
+    let claim = nodes.iter().find(|node| node.key.as_deref() == Some("team-card-claim")).unwrap();
+    let status = nodes.iter().find(|node| node.key.as_deref() == Some("team-card-said")).unwrap();
+    let look = crate::look::controls::Look::of(&Palette::new(true));
+    // shell.css:22273–22282 and tokens.css:545, plus the shell's inherited leading.
+    let line_height = 13.0 * 1.55;
+    assert!((status.rect[3] - line_height).abs() < 0.5, "{:?}", status.rect);
+    assert!((claim.rect[3] / line_height - (claim.rect[3] / line_height).round()).abs() < 0.05);
+    assert_eq!(claim.text_color, Some(look.c("text-muted")));
+    assert_eq!(status.text_color, Some(look.c("text-secondary")));
 }

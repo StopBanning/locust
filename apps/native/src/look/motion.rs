@@ -233,3 +233,6 @@ pub(crate) fn rises_in(dialog: rune::El, reduced: bool) -> rune::El {
 /// VoicePlay.tsx:32–37 receives an audio completion callback; the Native Playback lease
 /// exposes a completion flag. Only a playing preview asks the window to observe it.
 pub(crate) const VOICE_PREVIEW_COMPLETION_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// shell.css:11898–11914.
+pub const TEAM_ROSTER_ACTIONS_SECONDS: f32 = 0.12;

@@ -401,3 +401,20 @@ fn a_recent_rows_dot_says_nothing_of_its_own() {
     let dot = info(&rt, "team-recent-m_old");
     assert!(dot.label.is_none() && dot.role != "status", "{:?} {:?}", dot.role, dot.label);
 }
+
+#[test]
+fn waiting_and_finished_roster_cards_draw_a_tint_over_the_raised_card() {
+    let mut s = state();
+    approval(&mut s, "m_waiting", "tm_wren", Kind::FileChange, "Read a file", "");
+    s.home.teammates_unseen.insert("tm_other".into());
+    let rt = draw(s, 947.0);
+    let l = look();
+    for (id, token) in [("tm_wren", "amber-tint"), ("tm_other", "green-tint")] {
+        let card = info(&rt, &format!("team-card-{id}"));
+        assert_eq!(card.fill, l.c("bg-raised"));
+        let wash = rt.instances.iter().find(|quad| quad.params[1] == rune::render::KIND_GRADIENT
+            && quad.rect.iter().zip(card.rect).all(|(a, b)| (a - b).abs() < 0.75)).unwrap();
+        assert!((wash.fill[3] - l.c(token).a).abs() < 0.01);
+        assert_eq!(wash.fill, wash.uv);
+    }
+}

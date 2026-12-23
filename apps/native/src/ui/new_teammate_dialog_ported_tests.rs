@@ -1109,3 +1109,22 @@ fn the_teammates_folder_clamps_the_path_and_shows_it_in_full_on_hover() {
     rt.frame(1.0);
     assert_eq!(rt.help_tooltip().map(|(words, _)| words), Some(path.as_str()));
 }
+
+#[test]
+fn an_unselected_role_eases_its_hover_border_over_electrons_motion_token() {
+    let s = state(None);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, |s, _| rune::col().items_start().child(edit_form(s, &Palette::new(true))),
+        (1100.0, 4000.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    let key = "team-role-Docs & QA";
+    let (x, y) = rt.find(key).unwrap();
+    let rest = info(&rt, key).hover;
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(0.045);
+    let middle = info(&rt, key).hover;
+    assert!(middle > rest && middle < 1.0, "{middle}");
+    for _ in 0..4 { rt.frame(0.045); }
+    assert!(near(info(&rt, key).hover, 1.0));
+}
