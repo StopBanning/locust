@@ -1024,9 +1024,12 @@ fn status_help(url: &str, can_draft: bool) -> Option<String> {
     Some(format!("Change the status of {item}"))
 }
 
-fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64) {
+fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64, tx: &mut Tx) {
     if crate::markdown_prep::status_of_link(url).is_some() {
         status_pressed(s, url, can_draft, chip_reply);
+        if can_draft && s.status_change.is_some() {
+            tx.scroll_into_view_in("messages", "status-change");
+        }
     } else if crate::markdown_prep::is_own_mark(url) {
         // A status chip or a colour swatch: drawn, never opened.
     } else if let Some(target) = file_target(url) {
@@ -1093,7 +1096,7 @@ fn wire_inline_links(
         }
         item = item.link(link);
     }
-    item = item.on_link(move |s: &mut State, url, _tx| handle_reply_link(s, url, can_draft, chip_reply));
+    item = item.on_link(move |s: &mut State, url, tx| handle_reply_link(s, url, can_draft, chip_reply, tx));
     if has_file_label {
         let owner = owner.cloned();
         item = item.on_link_secondary(move |s: &mut State, id, at, _| inline_file_menu::open(s, owner.as_ref(), id, at));
@@ -1554,18 +1557,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                 file_label_menu(s, file_menu_owner.as_ref(), id, at);
             })
             .passive_links(move |url, base| file_label(url, base, secondary))
-            .on_link(move |s: &mut State, url| {
-                if crate::markdown_prep::status_of_link(url).is_some() {
-                    status_pressed(s, url, can_draft, chip_reply);
-                } else if crate::markdown_prep::is_own_mark(url) {
-                    // A status chip or a colour swatch: drawn, never opened.
-                } else if let Some(target) = file_target(url) {
-                    open_file(s, target);
-                } else {
-                    // A web address opens in the person's browser; any other scheme is refused, and says so.
-                    crate::published_cards::open_web_link(s, url);
-                }
-            })
+            .on_link_tx(move |s: &mut State, url, tx| handle_reply_link(s, url, can_draft, chip_reply, tx))
             // Where a web link really goes, under the pointer, so its label cannot lie about it (linkHost).
             // A link to a local picture the host would not draw says why (1 Dec 2026, step_pictures::link_picture).
             .link_help(move |url| {
@@ -1789,10 +1781,9 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         out = out.child(cards);
     }
     if can_draft && let Some(change) = s.status_change.as_ref().filter(|c| c.reply == chip_reply) {
-        // Keep the menu out of the reply's layout. Rune's rich-text link is not a layout anchor,
-        // so the menu opens below the rendered body until the chip has its own layout box.
-        out = out.child(row().h(0.0).pin(Some(0.0), None, None, Some(-4.0))
-            .child(status_menu(s, change, p).pin(Some(0.0), Some(0.0), None, None)));
+        // Rich-text link actions do not expose their bounds. Give the menu room in the
+        // scroller so the last reply can reveal it without covering the composer.
+        out = out.child(row().w_full().child(status_menu(s, change, p)));
     }
     if !copy {
         return out;
