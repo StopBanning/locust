@@ -166,11 +166,23 @@ fn repeated_question_ids_do_not_move_focus_or_answers_into_the_other_card() {
     other.approval_id = "ap_other".into();
     rt.update(move |s, _| s.pending_approvals.push(other));
     rt.frame(0.016);
-    let other_option = rt.elements().into_iter().find(|e| !e.exiting
+    let other_option = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting
         && e.path.contains("/approval-ap_other/")
         && e.key.as_deref() == Some("question-q1-option-1")).unwrap();
-    let [x,y,w,h] = other_option.rect;
-    rt.pointer_down(x + w/2., y + h/2.); rt.pointer_up(x + w/2., y + h/2.);
+    // Inserting a second card can leave its option outside the transcript's
+    // clip. Reveal the specific card's option, not the first repeated key,
+    // and wait until an actual pointer at its centre would reach it.
+    let path = other_option(&rt).path;
+    rt.update(|_, tx| tx.scroll_center_in_instant("messages", path.clone()));
+    let (x, y) = (0..40).find_map(|_| {
+        rt.frame(0.05);
+        let [x, y, w, h] = other_option(&rt).rect;
+        let at = (x + w/2., y + h/2.);
+        rt.element_at(at.0, at.1).filter(|hit|
+            hit.path().contains("/approval-ap_other/")
+                && hit.path().contains("/question-q1-option-1")).map(|_| at)
+    }).expect("the second card's option is visible and hit-testable");
+    rt.pointer_down(x, y); rt.pointer_up(x, y);
     rt.frame(0.016);
     assert!(rt.elements().iter().any(|e| e.focused && e.path.contains("/approval-ap_other/")));
     assert_eq!(rt.state.approval_forms["ap_other"].answers.chosen["q1"], "SQLite");
