@@ -224,3 +224,40 @@ fn a_turn_arriving_before_the_satellites_release_cannot_dispatch_either_picker()
     assert_eq!(rt.file_dialog().unwrap().1.title, "Attach a file");
     assert!(active_satellites(&rt).is_empty());
 }
+
+// PlusMenu.tsx:137–150: a real outside pointer-down closes immediately,
+// even on a disabled button, and the other control keeps its own press.
+#[test]
+fn job207_plus_outside_press_closes_before_the_other_control_acts() {
+    let mut rt = drawn(false, false);
+    let click = |rt: &mut Rt, key: &str| {
+        let (x, y) = rt.find(key).expect("real control");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+    };
+    rt.update(|s, _| s.draft.replace_text(""));
+    rt.frame(0.016);
+    click(&mut rt, "plus");
+    assert!(rt.state.plus_menu && !active_satellites(&rt).is_empty());
+
+    let send = plus_info(&rt, "send");
+    assert!(!send.focusable || send.disabled, "nothing to send");
+    let (x, y) = rt.find("send").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    assert!(!rt.state.plus_menu, "outside pointer-down, not its eventual release, closes Plus");
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(rt.state.draft.text.is_empty());
+
+    click(&mut rt, "plus");
+    assert!(rt.state.plus_menu);
+    let (x, y) = rt.find("mode-chip").expect("the actual mode control");
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    assert!(!rt.state.plus_menu);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(rt.state.mode_menu, "the pointer intended for Mode still activates Mode");
+}
