@@ -596,31 +596,25 @@ fn a_home_approval_line_wins_over_the_held_live_action() {
 #[test]
 fn a_home_card_keeps_the_role_when_its_held_action_is_stale_absent_or_blocked() {
     let l = Look::new(true);
-    // A stale held transcript remains running in memory, but its mission is
-    // no longer in the engine's cached active list.
-    let mut stale = home_with_two_held_actions();
-    stale.seen_live.retain(|id|id!="m_tm_a");
-    let rt = window(stale,1215.0);
-    let role = info(&rt,"home-card-role-tm_a");
-    assert_eq!(role.text.as_deref(),Some("Docs"));
-    assert!(same(role.text_color.unwrap(),l.c(token(&decl(".lc-hometeam__role","color")))));
-
-    let mut ended = home_with_two_held_actions();
-    ended.parked_ledgers[0].snapshot.running=false;
-    let rt = window(ended,1215.0);
-    assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Docs"));
-
-    let mut no_action = home_with_two_held_actions();
-    no_action.parked_ledgers[0].snapshot.live.as_mut().unwrap().action=None;
-    let rt = window(no_action,1215.0);
-    assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Docs"));
-
-    let mut blocked = home_with_two_held_actions();
-    blocked.settings_panel.agents=Some(vec![locust_core::agents::Found {
-        id:"codex".into(),display_name:"Codex".into(),installed:true,version:None,
-        auth:locust_core::agents::Auth::Unauthenticated,ready:false,status:locust_core::agents::Probe::AuthRequired,
-        unsupported_note:None,through_cli:false,checking:false,
-    }]);
-    let rt = window(blocked,1215.0);
-    assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Docs"));
+    for case in ["stale", "ended", "no_action", "blocked"] {
+        let mut s = home_with_two_held_actions();
+        match case {
+            // A stale held transcript remains running in memory, but its mission
+            // is no longer in the engine's cached active list.
+            "stale" => s.seen_live.retain(|id| id != "m_tm_a"),
+            "ended" => s.parked_ledgers[0].snapshot.running = false,
+            "no_action" => s.parked_ledgers[0].snapshot.live.as_mut().unwrap().action = None,
+            "blocked" => s.settings_panel.agents = Some(vec![locust_core::agents::Found {
+                id: "codex".into(), display_name: "Codex".into(), installed: true, version: None,
+                auth: locust_core::agents::Auth::Unauthenticated, ready: false,
+                status: locust_core::agents::Probe::AuthRequired,
+                unsupported_note: None, through_cli: false, checking: false,
+            }]),
+            _ => unreachable!(),
+        }
+        let rt = window(s,1215.0);
+        let role = info(&rt,"home-card-role-tm_a");
+        assert_eq!(role.text.as_deref(),Some("Docs"),"{case}");
+        assert!(same(role.text_color.unwrap(),l.c(token(&decl(".lc-hometeam__role","color")))),"{case}");
+    }
 }
