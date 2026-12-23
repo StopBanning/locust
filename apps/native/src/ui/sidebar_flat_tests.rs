@@ -608,3 +608,76 @@ fn job207_new_project_name_keys_create_only_on_enter() {
         }
     }
 }
+
+fn job207_teammate_menu_window(layout: &str, busy: bool) -> (crate::org::tests::Temp, store::Store, Runtime<State>) {
+    let (dir, store) = crate::org::tests::temp_store();
+    let profile = serde_json::json!({"schemaVersion":1,
+        "teammates":[
+            {"teammateId":"tm_wren","name":"Wren","role":"Custom","hue":"pearl","createdAt":"2026-01-01T00:00:00Z"},
+            {"teammateId":"tm_sage","name":"Sage","role":"Custom","hue":"pearl","createdAt":"2026-01-01T00:00:00Z"}],
+        "missionOwners":{"m_one":"tm_wren"}});
+    store.save_json("teammates.json",&profile).unwrap();
+    let mut team = native::parse_roster(&profile.to_string()).unwrap();
+    assert_eq!(team.len(),2);
+    team[0].busy = busy;
+    let mut s = state(team, vec![conv("m_one","A question","Wren",0)]);
+    s.browser.initialized = true;
+    s.data = Some(store.clone());
+    s.org = org::load_org(&store);
+    s.mission_owners.insert("m_one".into(),"tm_wren".into());
+    let rt = window(s,layout);
+    (dir,store,rt)
+}
+
+fn job207_open_teammate_menu(rt: &mut Runtime<State>, key: &str) {
+    let (x,y) = rt.find(key).expect(key);
+    rt.secondary_down(x,y); rt.secondary_up(x,y);
+    for _ in 0..8 { rt.frame(0.05); }
+    assert!(rt.find("row-menu-item-message-them").is_some());
+    assert!(rt.find("row-menu-item-edit").is_some());
+    assert!(rt.find("row-menu-item-remove-teammate").is_some());
+}
+
+// App.tsx:966–992, Sidebar.tsx:1264,1509: both schools' faces offer the
+// same actual menu; removal is a second armed choice and only that mate goes.
+#[test]
+fn job207_teammate_menu_on_roster_and_rail_arms_then_removes_only_the_idle_teammate() {
+    for (layout,key) in [("wide","teammate-tm_wren"),("compact","rail-tm_wren")] {
+        let (_dir,store,mut rt) = job207_teammate_menu_window(layout,false);
+        job207_open_teammate_menu(&mut rt,key);
+        press(&mut rt,"row-menu-item-remove-teammate");
+        let confirmed = rt.elements().into_iter().find(|e| e.key.as_deref()==Some("row-menu-item-remove-teammate-label")).unwrap();
+        assert_eq!(confirmed.text.as_deref(),Some("Remove for good?"));
+        assert_eq!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
+        press(&mut rt,"row-menu-item-remove-teammate");
+        let kept = locust_core::people::team(&store).unwrap();
+        assert_eq!(kept["teammates"].as_array().unwrap().len(),1);
+        assert_eq!(kept["teammates"][0]["teammateId"],"tm_sage");
+        assert!(rt.find(key).is_none());
+        assert!(rt.find("row-menu").is_none());
+    }
+}
+
+// App.tsx:7134–7150 stops active owned runs before removal. Until the
+// shared engine can atomically do that, a live removal must not orphan one.
+#[test]
+fn job207_teammate_remove_rechecks_activity_at_the_confirming_press() {
+    let (_dir,store,mut rt) = job207_teammate_menu_window("wide",false);
+    job207_open_teammate_menu(&mut rt,"teammate-tm_wren");
+    press(&mut rt,"row-menu-item-remove-teammate");
+    rt.update(|s,_| { s.teammates[0].busy = true; });
+    press(&mut rt,"row-menu-item-remove-teammate");
+    assert_eq!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
+    assert!(rt.find("teammate-tm_wren").is_some(), "a live owner stays on the roster");
+    assert!(rt.state.status.contains("Stop"), "{}", rt.state.status);
+}
+
+#[test]
+fn job207_teammate_menu_message_them_uses_the_target_face_not_the_other_teammate() {
+    let (_dir,_store,mut rt) = job207_teammate_menu_window("wide",false);
+    job207_open_teammate_menu(&mut rt,"teammate-tm_sage");
+    press(&mut rt,"row-menu-item-message-them");
+    assert_eq!(selected_conversation(&rt.state).unwrap().0.id,"tm_sage");
+    assert!(rt.find("composer").is_some());
+    assert!(rt.find("row-menu").is_none());
+}
