@@ -250,7 +250,9 @@ pub(crate) fn carry_decision_with_account(
             "This turn did not stop on its plan running out or its provider or process failing, so there is nothing to carry on.".into()
         });
     }
-    let other_account = reason == Some(Reason::Plan) && also.account.as_deref()
+    // carry-on.ts `sameAccount`: a failed or a finished turn may move to another account of its agent too, not only one whose
+    // plan ran out.
+    let other_account = also.account.as_deref()
         .is_some_and(|id| crate::agent_accounts::is_account_id(id) && Some(id) != spent_account);
     if to_runtime == from && !cut_off && !other_account {
         let name = display_name(from);
