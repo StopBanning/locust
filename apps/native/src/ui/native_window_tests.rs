@@ -764,11 +764,12 @@ fn the_live_thread_says_looking_for_the_agent_while_readiness_is_held() {
     rt.frame(0.05);
     assert!(rt.state.flight.is_some(), "the actual press created a flight: {}", rt.state.status);
     arrived.recv_timeout(Duration::from_secs(30)).expect("the actual send reached its readiness check");
-    assert!(rt.update_if(|s, _| send_away::poll(s)), "a phase-only data wake invalidates the mounted line");
+    let woke = rt.update_if(|s, _| send_away::poll(s));
     rt.frame(0.05);
     let label = rt.elements().into_iter().find(|el| !el.exiting && el.key.as_deref() == Some("live-step-label"))
         .expect("the waiting thread has a live headline");
     assert!(label.text.as_deref() == Some("Looking for Codex…") || label.label.as_deref() == Some("Looking for Codex…"), "drawn label {:?}, text {:?}", label.label, label.text);
+    assert!(woke, "a phase-only data wake invalidates the mounted line");
     release.send(()).unwrap();
     pump(&mut rt.state, "the fake turn ended", idle);
 }

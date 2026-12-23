@@ -1751,8 +1751,9 @@ fn each_starting_row_draws_its_own_current_start_phase() {
     press(&mut rt, &format!("conversation-open-{fresh}:2"));
     label(&mut rt, "Reading the folder…");
     second_clock.mark(Phase::StartingRuntime);
-    assert!(rt.update_if(|s, _| send_away::poll(s)), "a phase-only data wake redraws the mounted line");
+    let woke = rt.update_if(|s, _| send_away::poll(s));
     label(&mut rt, "Starting Codex…");
+    assert!(woke, "a phase-only data wake redraws the mounted line");
     press(&mut rt, &format!("conversation-open-{fresh}:1"));
     label(&mut rt, "Briefing…");
 
