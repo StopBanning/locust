@@ -376,10 +376,14 @@ impl CardHook {
         for card in raised {
             let name = name_of(&card.mission_id);
             for link in &self.links {
-                link.card_raised(&card, name.as_deref());
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    link.card_raised(&card, name.as_deref());
+                }));
             }
             let kind = if card.kind == Kind::Question { AskKind::Question } else { AskKind::Approval };
-            self.alerts.approval(name.as_deref(), kind, Some(&card.approval_id));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.alerts.approval(name.as_deref(), kind, Some(&card.approval_id));
+            }));
         }
         let mut settled: Vec<(String, SettledHow)> = Vec::new();
         self.leaving.retain(|id, (card, looks)| {
@@ -400,7 +404,9 @@ impl CardHook {
         });
         for (id, how) in settled {
             for link in &self.links {
-                link.card_settled(&id, how);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    link.card_settled(&id, how);
+                }));
             }
         }
     }
@@ -474,7 +480,9 @@ fn chat_alerts(
         send: Arc::new(move |_merged: &PhoneAlert, parts: &[PhoneAlert]| {
             if let Some(said) = chat_alert_of(parts, &waiting()) {
                 for link in &links {
-                    link.alert(said.clone());
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        link.alert(said.clone());
+                    }));
                 }
             }
         }),
@@ -487,6 +495,27 @@ fn chat_alerts(
     })
 }
 
+fn watch_loop(
+    mut hook: CardHook,
+    channel: &dyn Fn() -> Arc<Channel>,
+    ledger_dir: Option<&Path>,
+    team: &dyn Fn() -> Vec<ChatTeammate>,
+    live: &dyn Fn(&str) -> bool,
+    stop: &AtomicBool,
+    interval: std::time::Duration,
+) {
+    while !stop.load(Ordering::SeqCst) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ch = channel();
+            watch_once(&mut hook, &ch, ledger_dir, team, live);
+        }));
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(interval);
+    }
+}
+
 fn watch_cards(h: &Arc<ChatHost>, ledger_dir: Option<std::path::PathBuf>) {
     let links = vec![h.discord.clone(), h.slack.clone(), h.telegram.clone()];
     let alerts = chat_alerts(
@@ -496,13 +525,18 @@ fn watch_cards(h: &Arc<ChatHost>, ledger_dir: Option<std::path::PathBuf>) {
         Arc::new(|| chrono::Utc::now().timestamp_millis()),
         crate::scout::scheduler::RealScheduler::new(),
     );
-    let mut hook = CardHook::new(links, alerts);
+    let hook = CardHook::new(links, alerts);
     let stop = h.stop_watch.clone();
     let watcher = std::thread::Builder::new().name("chat-cards".into()).spawn(move || {
-        while !stop.load(Ordering::SeqCst) {
-            watch_once(&mut hook, &native::approvals_channel(), ledger_dir.as_deref(), &read_team, &is_mission_live);
-            std::thread::sleep(std::time::Duration::from_millis(WATCH_MS));
-        }
+        watch_loop(
+            hook,
+            &native::approvals_channel,
+            ledger_dir.as_deref(),
+            &read_team,
+            &is_mission_live,
+            &stop,
+            std::time::Duration::from_millis(WATCH_MS),
+        );
     }).ok();
     *crate::invariants::lock(&h.watcher) = watcher;
 }

@@ -878,3 +878,80 @@ fn no_chat_owner_reports_no_change_to_the_window() {
     assert_eq!(local_changes(), 0);
     assert!(OWNER_EPOCH.get().is_none());
 }
+
+#[test]
+fn chat_cards_watcher_keeps_running_after_a_panicking_look() {
+    let mut h = harness("panic-watch");
+    h.pair();
+    h.say("/wren run the tests");
+    h.away.store(false, Ordering::SeqCst);
+
+    let alerts = chat_alerts(
+        vec![h.link.clone()],
+        {
+            let channel = h.channel.clone();
+            Arc::new(move || channel.waiting())
+        },
+        {
+            let away = h.away.clone();
+            Arc::new(move || away.load(Ordering::SeqCst))
+        },
+        {
+            let clock = h.clock.clone();
+            Arc::new(move || clock.now_ms())
+        },
+        h.clock.clone(),
+    );
+    let hook = CardHook::new(vec![h.link.clone()], alerts);
+    let stop = Arc::new(AtomicBool::new(false));
+    let panicked = Arc::new(AtomicBool::new(false));
+
+    let stop_bg = stop.clone();
+    let panicked_bg = panicked.clone();
+    let channel_bg = h.channel.clone();
+    let live_bg = h.live.clone();
+    let ledger_dir = h.store.ledger_dir().unwrap();
+    let watcher = std::thread::spawn(move || {
+        let team_once = move || {
+            if !panicked_bg.swap(true, Ordering::SeqCst) {
+                panic!("boom while reading team");
+            }
+            team()
+        };
+        let live_fn = move |id: &str| live_bg.lock().unwrap().contains(id);
+        let channel_fn = move || channel_bg.clone();
+        watch_loop(
+            hook,
+            &channel_fn,
+            Some(&ledger_dir),
+            &team_once,
+            &live_fn,
+            &stop_bg,
+            Duration::from_millis(15),
+        );
+    });
+
+    h.ask("mission_1", "mate_wren", "First card panics");
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while !panicked.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(panicked.load(Ordering::SeqCst), "the first look should have triggered the panic");
+
+    h.ask("mission_1", "mate_wren", "Second card still arrives");
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while h.cards_sent().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    stop.store(true, Ordering::SeqCst);
+    watcher.join().unwrap();
+
+    let cards = h.cards_sent();
+    assert_eq!(cards.len(), 1, "only the second card should be delivered: {cards:?}");
+    assert!(
+        cards[0].text.contains("Second card still arrives"),
+        "expected second card after panic, got: {}",
+        cards[0].text
+    );
+}

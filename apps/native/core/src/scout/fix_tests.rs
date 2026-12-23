@@ -1024,3 +1024,93 @@ fn a_scout_fix_waiting_during_a_dropped_feed_rejoins_from_its_record() {
     assert!(matches!(handle.join().unwrap(), ScoutFixOutcome::Ready { mission_id, .. } if mission_id == "mission_1"));
     assert!(deps.stopped.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_panicking_fix_prepare_clears_busy_slot_and_marks_the_card_unfixed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct PanickingFirstPrepare {
+        inner: Arc<CardHarnessDeps>,
+        panicked: AtomicBool,
+    }
+
+    impl ScoutDeps for PanickingFirstPrepare {
+        fn files(&self) -> ScoutFiles { self.inner.files() }
+        fn now(&self) -> DateTime<FixedOffset> { self.inner.now() }
+        fn github(&self) -> Result<Option<ScoutGithub>, ScoutGithubUnread> { self.inner.github() }
+        fn waiting(&self) -> Result<Vec<WaitingCard>, String> { self.inner.waiting() }
+        fn failed_turn(&self, id: &str) -> Result<Option<FailedTurn>, String> { self.inner.failed_turn(id) }
+        fn team(&self) -> Result<Vec<ScoutTeammate>, String> { self.inner.team() }
+        fn ask(&self, a: &str, b: &str, c: Option<&str>) -> AskResult { self.inner.ask(a, b, c) }
+        fn stop(&self, id: &str) { self.inner.stop(id); }
+        fn next_free_model(&self, a: &str, b: &[String]) -> Option<String> { self.inner.next_free_model(a, b) }
+        fn answer_of(&self, id: &str) -> AnswerResult { self.inner.answer_of(id) }
+        fn make_teammate(&self, r: &ScoutRoute) -> Result<String, String> { self.inner.make_teammate(r) }
+        fn teammate_exists(&self, id: &str) -> Result<bool, String> { self.inner.teammate_exists(id) }
+        fn folder_mark(&self) -> Option<String> { self.inner.folder_mark() }
+        fn run_check(&self) -> Option<FolderCheckResult> { self.inner.run_check() }
+        fn has_check_support(&self) -> bool { self.inner.has_check_support() }
+        fn has_fixes(&self) -> bool { self.inner.has_fixes() }
+        fn fix_prepare(&self, req: &FixPrepareReq) -> ScoutFixOutcome {
+            if !self.panicked.swap(true, Ordering::SeqCst) {
+                self.inner.fix_ctrl.prepared.lock().unwrap().push(req.fix_id.clone());
+                panic!("boom while preparing scout fix");
+            }
+            self.inner.fix_prepare(req)
+        }
+        fn fix_apply(&self, fix_id: &str) -> FixApplyResult { self.inner.fix_apply(fix_id) }
+        fn fix_discard(&self, fix_id: &str) { self.inner.fix_discard(fix_id); }
+        fn fix_stop(&self, why: &str) { self.inner.fix_stop(why); }
+    }
+
+    let top = TempDir::new();
+    let offset = FixedOffset::east_opt(0).unwrap();
+    let inner = Arc::new(CardHarnessDeps {
+        file: top.path().join("scout.json"),
+        now: offset.with_ymd_and_hms(2026, 10, 23, 11, 0, 0).unwrap(),
+        check_passes: Mutex::new(false),
+        mark: Mutex::new(1),
+        teammates: Mutex::new(HashSet::new()),
+        fix_ctrl: Arc::new(PendingFixOutcome::new()),
+    });
+    let deps = Arc::new(PanickingFirstPrepare {
+        inner: inner.clone(),
+        panicked: AtomicBool::new(false),
+    });
+    let scout = Scout::with_scheduler(deps, FakeScheduler::new(1_000_000));
+    scout.turn_on(Some(&route()));
+    scout.set(&ScoutChange {
+        watches: Some(ScoutWatchesPatch {
+            check: Some(true),
+            ..Default::default()
+        }),
+        fixes: Some(ScoutFixSettingsPatch {
+            on: Some(true),
+            teammate_id: Some(Some("tm_wren".into())),
+            per_day: Some(2),
+        }),
+        ..Default::default()
+    });
+    scout.look();
+
+    wait_until(|| matches!(check_card(&scout).and_then(|c| c.fix), Some(ScoutFix::Unfixed { .. })));
+    let card = check_card(&scout).unwrap();
+    assert!(
+        matches!(&card.fix, Some(ScoutFix::Unfixed { why, .. }) if why.contains("stopped unexpectedly")),
+        "expected Unfixed card after panicking prepare, got {:?}",
+        card.fix
+    );
+    assert_eq!(inner.fix_ctrl.prepared.lock().unwrap().len(), 1, "panicking prepare must never retry on its own");
+    assert_eq!(inner.fix_ctrl.discarded.lock().unwrap().len(), 1);
+
+    // Pressing Prepare again must not be blocked by a stale fixing_fix_id.
+    scout.fix_again(&card.card_id);
+    wait_until(|| inner.fix_ctrl.prepared.lock().unwrap().len() == 2);
+    inner.fix_ctrl.finish(ScoutFixOutcome::Ready {
+        files: vec!["answer.txt".into()],
+        added: Some(1),
+        removed: Some(0),
+        mission_id: "mission_fix_2".into(),
+    });
+    wait_until(|| matches!(check_card(&scout).and_then(|c| c.fix), Some(ScoutFix::Ready { .. })));
+}

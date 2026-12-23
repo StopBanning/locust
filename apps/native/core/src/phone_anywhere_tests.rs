@@ -3232,3 +3232,56 @@ fn a_phone_request_still_works_after_a_panic_under_serial_lock() {
     assert_eq!(state_res["status"], 200);
     pc.dispose();
 }
+
+#[test]
+fn a_panicking_note_delivery_never_redelivers_that_note_and_still_collects_later_notes() {
+    let relay = MemoryRelay::new(None);
+    let mut off = off_with_a_phone(&relay);
+    let first_nid = random_text(16);
+    let first_note = json!({
+        "nid": first_nid,
+        "missionId": "m1",
+        "text": "First note panics",
+        "t": now_ms(),
+    });
+    off.session.send_note(first_note.clone(), None, "n1");
+
+    let deliver = Arc::new(DeliverFn(
+        Box::new(|_, text| {
+            if text == "First note panics" {
+                panic!("boom delivering note");
+            }
+            NoteDelivery::Sent
+        }),
+        Mutex::new(Vec::new()),
+    ));
+    let pc = make_pc(
+        &relay,
+        off.dir.path().clone(),
+        FakeCalls::new(),
+        None,
+        None,
+        None,
+        Some(deliver.clone()),
+    );
+    pc.load();
+    until(800, || deliver.1.lock().unwrap().len() == 1);
+
+    // Even if the relay hands the first note back and a new note arrives, the first is never
+    // delivered twice and the later note is still collected.
+    off.session.send_note(first_note, None, "n1_dup");
+    off.session.send_note(
+        json!({ "nid": random_text(16), "missionId": "m1", "text": "Second note lands", "t": now_ms() }),
+        None,
+        "n2",
+    );
+    until(800, || deliver.1.lock().unwrap().len() == 2);
+    assert_eq!(
+        *deliver.1.lock().unwrap(),
+        vec![
+            ("m1".to_owned(), "First note panics".to_owned()),
+            ("m1".to_owned(), "Second note lands".to_owned()),
+        ]
+    );
+    pc.dispose();
+}

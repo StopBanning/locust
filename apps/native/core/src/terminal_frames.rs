@@ -69,24 +69,41 @@ pub(super) fn read(
     mut apply: impl FnMut(&[u8]) + Send + 'static,
     on_eof: impl FnOnce() + Send + 'static,
 ) {
+    struct Finish(Arc<Frames>);
+    impl Drop for Finish {
+        fn drop(&mut self) {
+            self.0.finish();
+        }
+    }
+    struct RunOnDrop<F: FnOnce()>(Option<F>);
+    impl<F: FnOnce()> Drop for RunOnDrop<F> {
+        fn drop(&mut self) {
+            if let Some(f) = self.0.take() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            }
+        }
+    }
+
     let frames = Arc::new(Frames::default());
-    let input = frames.clone();
+    let input = Finish(frames.clone());
     std::thread::spawn(move || {
+        let _finish = input;
         let mut bytes = [0; 8192];
         loop {
             match reader.read(&mut bytes) {
-                Ok(n @ 1..) => input.write(&bytes[..n]),
+                Ok(n @ 1..) => _finish.0.write(&bytes[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 _ => break,
             }
         }
-        input.finish();
     });
     std::thread::spawn(move || {
+        let _eof = RunOnDrop(Some(on_eof));
         while let Some(bytes) = frames.frame() {
-            apply(&bytes);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                apply(&bytes);
+            }));
         }
-        on_eof();
     });
 }
 
@@ -169,5 +186,47 @@ pub(super) mod tests {
         wait_wrote.recv_timeout(wait).unwrap();
         thread.join().unwrap();
         assert_eq!(frames.frame().unwrap(), b"tail");
+    }
+
+    #[test]
+    fn a_panicking_frame_still_applies_later_frames_and_calls_on_eof_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (feed, receive) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let data = tx.clone();
+        let eofs = Arc::new(AtomicUsize::new(0));
+        let eofs_bg = eofs.clone();
+        read(
+            Reads(receive, VecDeque::new()),
+            move |bytes| {
+                if bytes == b"bad" {
+                    panic!("boom applying terminal frame");
+                }
+                data.send(Some(bytes.to_vec())).unwrap();
+            },
+            move || {
+                eofs_bg.fetch_add(1, Ordering::SeqCst);
+                tx.send(None).unwrap();
+            },
+        );
+        feed.send(b"bad").unwrap();
+        // Wait past one 16 ms frame window so the bad frame flushes on its own before the next packet.
+        std::thread::sleep(Duration::from_millis(30));
+        feed.send(b"good").unwrap();
+        drop(feed);
+
+        let wait = Duration::from_millis(800);
+        assert_eq!(
+            rx.recv_timeout(wait).unwrap(),
+            Some(b"good".to_vec()),
+            "later frame must still apply after a panicking frame"
+        );
+        assert_eq!(
+            rx.recv_timeout(wait).unwrap(),
+            None,
+            "on_eof must still run after a panicking frame"
+        );
+        assert_eq!(eofs.load(Ordering::SeqCst), 1, "on_eof must run once");
     }
 }

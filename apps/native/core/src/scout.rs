@@ -2313,6 +2313,20 @@ impl Scout {
             return;
         }
         let fix_id = new_fix_id();
+        struct ClearFixing {
+            weak: std::sync::Weak<Scout>,
+            fix_id: String,
+        }
+        impl Drop for ClearFixing {
+            fn drop(&mut self) {
+                if let Some(me) = self.weak.upgrade() {
+                    let mut st = me.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.fixing_fix_id.as_deref() == Some(self.fix_id.as_str()) {
+                        st.fixing_fix_id = None;
+                    }
+                }
+            }
+        }
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.fixing_fix_id.is_some() {
@@ -2328,6 +2342,10 @@ impl Scout {
             }
             st.fixing_fix_id = Some(fix_id.clone());
         }
+        let guard = ClearFixing {
+            weak: Arc::downgrade(self),
+            fix_id: fix_id.clone(),
+        };
         self.fix_of(
             card_id,
             Some(ScoutFix::Preparing {
@@ -2348,19 +2366,23 @@ impl Scout {
             command,
         };
         std::thread::spawn(move || {
-            let outcome = deps.fix_prepare(&req);
+            let _guard = guard;
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                deps.fix_prepare(&req)
+            }))
+            .unwrap_or_else(|_| ScoutFixOutcome::Unfixed {
+                why: "Preparing the fix stopped unexpectedly.".into(),
+                mission_id: None,
+            });
             let Some(me) = weak.upgrade() else {
                 if matches!(outcome, ScoutFixOutcome::Unfixed { .. }) {
-                    deps.fix_discard(&fix_id);
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        deps.fix_discard(&fix_id);
+                    }));
                 }
                 return;
             };
-            {
-                let mut st = me.state.lock().unwrap_or_else(|e| e.into_inner());
-                if st.fixing_fix_id.as_deref() == Some(fix_id.as_str()) {
-                    st.fixing_fix_id = None;
-                }
-            }
+            drop(_guard);
             let still = me
                 .load()
                 .cards

@@ -188,16 +188,48 @@ fn exchange(stream: &mut (impl Read + Write), request: &Value) -> Result<Value, 
 
 #[cfg(any(unix, test))]
 fn serve_one(store: &Store, stream: &mut (impl Read + Write)) {
-    let Ok(request) = read_one(stream, MAX_REQUEST) else { return };
-    let result = runner_for(store).ok_or_else(|| UNAVAILABLE.to_owned()).and_then(|runner| {
-        if request["op"] == "run" {
-            crate::door::run_on_routine_owner(store, &request)
-        } else {
-            dispatch(store, &runner, &request)
-        }
+    serve_one_with(stream, |request| {
+        runner_for(store).ok_or_else(|| UNAVAILABLE.to_owned()).and_then(|runner| {
+            if request["op"] == "run" {
+                crate::door::run_on_routine_owner(store, request)
+            } else {
+                dispatch(store, &runner, request)
+            }
+        })
     });
+}
+
+#[cfg(any(unix, test))]
+fn serve_one_with(
+    stream: &mut (impl Read + Write),
+    handle: impl FnOnce(&Value) -> Result<Value, String>,
+) {
+    let Ok(request) = read_one(stream, MAX_REQUEST) else { return };
+    // Fail closed: a panicking request is answered as an error, never as allowed.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(&request)))
+        .unwrap_or_else(|_| Err(UNKNOWN.to_owned()));
     let reply = match result { Ok(v) => json!({"ok":v}), Err(why) => json!({"error":why}) };
     let _ = writeln!(stream, "{reply}");
+}
+
+#[cfg(unix)]
+fn accept_loop(
+    listener: UnixListener,
+    stopping: Arc<AtomicBool>,
+    clear: PathBuf,
+    handle: impl Fn(&mut UnixStream),
+) {
+    for stream in listener.incoming() {
+        if stopping.load(Ordering::Acquire) { break; }
+        let Ok(mut stream) = stream else { continue };
+        let _ = stream.set_read_timeout(Some(WAIT));
+        let _ = stream.set_write_timeout(Some(WAIT));
+        // No shared listener/registry lock is held across the runner's engine request.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            handle(&mut stream);
+        }));
+    }
+    let _ = std::fs::remove_file(clear);
 }
 
 #[cfg(unix)]
@@ -228,15 +260,7 @@ impl Server {
         let clear = socket.clone();
         let thread = std::thread::Builder::new().name("locust-routine-door".into()).spawn(move || {
             let _lock = lock;
-            for stream in listener.incoming() {
-                if stopping.load(Ordering::Acquire) { break; }
-                let Ok(mut stream) = stream else { continue };
-                let _ = stream.set_read_timeout(Some(WAIT));
-                let _ = stream.set_write_timeout(Some(WAIT));
-                // No shared listener/registry lock is held across the runner's engine request.
-                serve_one(&store, &mut stream);
-            }
-            let _ = std::fs::remove_file(clear);
+            accept_loop(listener, stopping, clear, |stream| serve_one(&store, stream));
         }).map_err(|_| {
             let _ = std::fs::remove_file(socket);
             "The routine runner's listener could not be started.".to_owned()
@@ -360,6 +384,55 @@ mod tests {
         assert!(!socket.exists());
         let second = Server::start(store.clone()).unwrap();
         drop(second);
+        assert!(!socket.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_panicking_request_fails_closed_and_keeps_the_routine_door_serving() {
+        use std::sync::atomic::AtomicUsize;
+
+        let root = crate::invariants::socket_dir("rt-panic").unwrap();
+        let socket = root.join(SOCKET);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let clear = socket.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_bg = calls.clone();
+        let worker = std::thread::spawn(move || {
+            accept_loop(listener, stopping, clear, move |stream| {
+                if calls_bg.fetch_add(1, Ordering::SeqCst) == 1 {
+                    panic!("boom directly in accept handler");
+                }
+                serve_one_with(stream, |request| {
+                    if request["op"] == "boom" {
+                        panic!("boom in routine door request");
+                    }
+                    Ok(json!(["still-up"]))
+                });
+            });
+        });
+
+        let mut first = UnixStream::connect(&socket).unwrap();
+        first.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+        let first_reply = exchange(&mut first, &json!({"op": "boom"}));
+        assert_eq!(first_reply, Err(UNKNOWN.to_owned()), "panicking request must fail closed");
+
+        let mut second = UnixStream::connect(&socket).unwrap();
+        second.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+        let second_reply = exchange(&mut second, &json!({"op": "list"}));
+        assert_eq!(second_reply, Err(UNKNOWN.to_owned()), "dropped panicking handler must fail closed");
+
+        let mut third = UnixStream::connect(&socket).unwrap();
+        third.set_read_timeout(Some(Duration::from_millis(800))).unwrap();
+        let third_reply = exchange(&mut third, &json!({"op": "list"}));
+        assert_eq!(third_reply, Ok(json!(["still-up"])), "routine door must keep serving after panics");
+
+        stop.store(true, Ordering::Release);
+        let _ = UnixStream::connect(&socket);
+        worker.join().unwrap();
         assert!(!socket.exists());
         let _ = std::fs::remove_dir_all(root);
     }

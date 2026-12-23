@@ -825,7 +825,10 @@ impl UpdateClock {
                 }
             };
             match next_timer {
-                Some(timer) => (timer.task)(),
+                Some(timer) => {
+                    // One panicking timer must not kill the update-checks thread or skip later timers.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(timer.task));
+                }
                 None => break,
             }
         }
@@ -1291,7 +1294,11 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
     pub(crate) fn look(&self, quiet: bool) -> AppUpdateResponse {
         // One check can hand over one download. An overlapping check must not reset the
         // progress receipt or start a second writer to the same pending app.
-        let Ok(_look) = self.look_gate.try_lock() else { return AppUpdateResponse::Ok(self.state()); };
+        let _look = match self.look_gate.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return AppUpdateResponse::Ok(self.state()),
+        };
         {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.downloading {
@@ -1322,13 +1329,14 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                 held_back: None,
             });
         }
-        let checked = {
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut updater = self.updater.lock().unwrap_or_else(|e| e.into_inner());
             if !quiet {
                 updater.forget_refused_images();
             }
             updater.check_for_updates_deferred()
-        };
+        }))
+        .unwrap_or_else(|_| Err("Update check stopped unexpectedly.".into()));
         match checked {
             Ok(UpdateCheck { result, download }) => {
                 let version = result.as_ref().map(|r| r.update_info.version.as_str());
@@ -1401,12 +1409,29 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                 });
                 if let Some(download) = download {
                     self.inner.lock().unwrap_or_else(|e| e.into_inner()).downloading = true;
-                    let inner = self.inner.clone();
+                    let svc = self.clone();
                     std::thread::spawn(move || {
                         // The downloader already named its error through its receipt. There is
                         // no rejected task left to surface to the person, just as in updates.ts.
-                        let _ = download();
-                        inner.lock().unwrap_or_else(|e| e.into_inner()).downloading = false;
+                        let panicked =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(download)).is_err();
+                        let fail_after_panic = {
+                            let mut guard = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.downloading = false;
+                            panicked && guard.downloaded_version.is_none()
+                        };
+                        if fail_after_panic {
+                            svc.publish(AppUpdateState {
+                                phase: AppUpdatePhase::Failed,
+                                current_version: svc.current_version.clone(),
+                                every_build: false,
+                                available_version: None,
+                                download_url: None,
+                                percent: None,
+                                message: Some(DOWNLOAD_FAILED_MESSAGE.to_owned()),
+                                held_back: None,
+                            });
+                        }
                     });
                 }
                 AppUpdateResponse::Ok(next)
@@ -1471,15 +1496,20 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
             if stopped_flag.load(Ordering::SeqCst) || !svc.supported {
                 return;
             }
-            let live = (svc.live_mission_count)();
-            if live > 0 {
-                Self::schedule_tick(&svc, &stopped_flag, &timer_slot, every_ms, retry_ms, retry_ms);
-                return;
+            let next_after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let live = (svc.live_mission_count)();
+                if live > 0 {
+                    return retry_ms;
+                }
+                if periodic_check_due(&svc.state(), live) {
+                    svc.look(true);
+                }
+                every_ms
+            }))
+            .unwrap_or(every_ms);
+            if !stopped_flag.load(Ordering::SeqCst) && svc.supported {
+                Self::schedule_tick(&svc, &stopped_flag, &timer_slot, every_ms, retry_ms, next_after);
             }
-            if periodic_check_due(&svc.state(), live) {
-                svc.look(true);
-            }
-            Self::schedule_tick(&svc, &stopped_flag, &timer_slot, every_ms, retry_ms, every_ms);
         });
         *timer_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
     }

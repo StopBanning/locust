@@ -812,3 +812,31 @@ fn no_model_the_account_default_with_nothing_to_turn() {
         (None, None)
     );
 }
+
+#[test]
+fn a_panicking_lister_unblocks_waiters_and_allows_the_next_refresh() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let lister: McpLister = {
+        let calls = Arc::clone(&calls);
+        Arc::new(move || {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("boom listing cursor connectors");
+            }
+            Some("notion: ready\n".to_owned())
+        })
+    };
+    let cache = Arc::new(CursorConnectorCache::new(lister, Arc::new(|| 1_000)));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cache_bg = Arc::clone(&cache);
+    std::thread::spawn(move || {
+        let _ = tx.send(cache_bg.cached_list());
+    });
+    let first = rx
+        .recv_timeout(Duration::from_millis(800))
+        .expect("cached_list must not stay blocked after a panicking refresh");
+    assert_eq!(first, None);
+
+    let second = cache.cached_list();
+    assert_eq!(second.as_deref(), Some("notion: ready\n"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
