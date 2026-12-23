@@ -449,3 +449,35 @@ fn the_retention_chips_draw_the_border_inside_their_box_and_keep_selected_ink_on
         for (a, b) in actual.into_iter().zip(expected) { assert!((a-b).abs() < 0.002); }
     }
 }
+
+#[test]
+fn narrow_trash_rows_give_way_at_the_title_and_keep_the_date_and_restore_button() {
+    let title_css = CSS.split_once(".lc-trash__what {").unwrap().1.split_once('}').unwrap().0;
+    assert!(title_css.contains("min-width: 0;") && title_css.contains("text-overflow: ellipsis;"));
+    let date_css = CSS.split_once(".lc-trash__when {").unwrap().1.split_once('}').unwrap().0;
+    assert!(date_css.contains("flex: none;"));
+    let mut rt = fixture(true, FontSmoothing::Off, |s| {
+        let mut entry = fake_mission();
+        entry.prompt = Some("A long conversation title which must yield before the date and Put back button in a narrower Settings pane".into());
+        s.settings_panel.privacy.trash.held = Some(Ok(vec![entry]));
+    });
+    let title = "trash-title-mission_privacy";
+    let date = "trash-date-mission_privacy";
+    let restore = "trash-restore-mission_privacy";
+    let wide_title = element(&rt, title).rect[2];
+    let date_width = element(&rt, date).rect[2];
+    let restore_width = element(&rt, restore).rect[2];
+    // A 320px content surface has 288px inside the Trash box. Reserve
+    // both measured controls and the two 12px gaps before testing the title.
+    rt.set_viewport((320.0, 1350.0), 1.0);
+    for _ in 0..12 { rt.frame(0.05); }
+    let row = element(&rt, "trash-row-mission_privacy").rect;
+    let remaining = row[2] - date_width - restore_width - 24.0;
+    assert!(remaining > 0.0 && remaining < wide_title);
+    near(element(&rt, title).rect[2], remaining);
+    near(element(&rt, date).rect[2], date_width);
+    let button = element(&rt, restore);
+    near(button.rect[2], restore_width);
+    near(button.rect[0] + button.rect[2], row[0] + row[2]);
+    assert!(button.focusable);
+}
