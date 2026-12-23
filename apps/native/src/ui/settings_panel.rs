@@ -1618,10 +1618,10 @@ fn look_line(s: &State, l: &crate::look::controls::Look) -> El {
 }
 
 fn appearance_more(s: &State, l: &crate::look::controls::Look, key: &'static str, heading: &'static str) -> El {
-    crate::how_it_works::fold(l, &s.settings_panel.folds, key, crate::how_it_works::words(key), move |s: &mut State| {
+    // shell.css:25771–25778: the disclosure starts at the section's left inset.
+    components::section_more_with(s, l, key, crate::how_it_works::words(key), move |s| {
         if appearance_row_active(s, heading) { s.settings_panel.folds.toggle(key); }
-    // shell.css:25618,25757: attach More after a 6px gap inside the section padding.
-    }).mt(6.0).px(16.0).pb(14.0)
+    }).mt(6.0).pb(14.0)
 }
 
 // Screens.tsx:3301–3424, App.tsx:1714–1740. Four controls, one shared workspace setting write.
@@ -1701,9 +1701,9 @@ fn send_metal_card(s: &State, l: &crate::look::controls::Look) -> El {
     } else {
         format!("On hover. {name}, still until you point at it.")
     };
-    let more = crate::how_it_works::fold(l, &s.settings_panel.folds, "send-button", SEND_METAL_MORE, |s: &mut State| {
+    let more = components::section_more_with(s, l, "send-button", SEND_METAL_MORE, |s| {
         if appearance_row_active(s, "Send button") { s.settings_panel.folds.toggle("send-button"); }
-    }).px(0.0).pb(0.0);
+    });
     use SendMetalField::*;
     let fields: [(SendMetalField, &str, &str, &str, &[(&str, &str)]); 4] = [
         (Preset, "metal", "Which metal", "Which metal", SEND_METALS),
@@ -1791,7 +1791,7 @@ fn appearance_body(s: &State, p: &Palette) -> El {
     }
     if boot {
         page = page.child(col().key(section_key("Boot screen")).w_full().max_w(680.0).mt(20.0)
-            .child(boot_screen_line(s, p, false).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen"))));
+            .child(boot_screen_line(s, p, false).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen").px(16.0))));
     }
     page
 }

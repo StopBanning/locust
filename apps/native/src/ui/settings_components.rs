@@ -375,6 +375,12 @@ pub(super) fn more_marker(l: &Look, key: &str, open: bool) -> El {
 /// The caller owns the collapsed top margin (e.g. the lede's 10px wins over
 /// details' 6px). The inline summary sits in a description-size line strut.
 pub(crate) fn section_more(s: &State, l: &Look, key: &'static str) -> El {
+    section_more_with(s, l, key, crate::how_it_works::words(key), move |s| s.settings_panel.folds.toggle(key))
+}
+
+pub(super) fn section_more_with(
+    s: &State, l: &Look, key: &'static str, paragraphs: &[&str], toggle: impl Fn(&mut State) + 'static,
+) -> El {
     let open = s.settings_panel.folds.is_open(key);
     let muted = l.c("text-muted");
     // The later pane-scoped color (shell.css:25775–25778) wins over :hover (12461).
@@ -384,13 +390,13 @@ pub(crate) fn section_more(s: &State, l: &Look, key: &'static str) -> El {
         .child(more_marker(l, key, open))
         .child(text(crate::settings_pages::HOW_IT_WORKS).key(format!("settings-{key}-more-label"))
             .font(type_::LABEL).color(muted))
-        .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
+        .on_press(toggle);
     let mut details = col().w_full()
         .child(row().w_full().min_h(type_::BODY.line_height).center_y().child(summary));
     if open {
         let gap = l.t.px("space-3");
         let mut words = col().key(format!("how-it-works-{key}-text")).w_full().mt(gap).gap(gap);
-        for paragraph in crate::how_it_works::words(key) {
+        for paragraph in paragraphs {
             words = words.child(text(*paragraph).font(type_::BODY).color(muted).wrap().pretty_lines());
         }
         details = details.child(words);
