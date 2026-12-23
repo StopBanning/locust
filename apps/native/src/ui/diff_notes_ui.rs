@@ -252,6 +252,7 @@ pub(super) fn tile(s: &State, p: &Palette) -> Option<El> {
             .radius(crate::look::shape::DIFF_NOTES_UI_TILE_PILL)
             .border(1.0, p.hairline)
             .key("diff-notes-tile")
+            .help(format!("{} — they go with your next message. Click to remove them all.", diff_notes::diff_notes_tile(count)))
             .child(text(diff_notes::diff_notes_tile(count)).font(type_::LABEL).color(p.text))
             .child(
                 text("×")
@@ -309,7 +310,8 @@ pub(super) fn sent_notes(
                     .font(type_::LABEL.mono())
                     .color(p.muted)
                     .key(format!("sent-note-place-{i}"))
-                    .label(note.path.clone()),
+                    .label(note.path.clone())
+                    .help(note.path.clone()),
             );
         if let Some(files) = edited {
             let outcome = diff_notes::note_outcome(note, files);
@@ -506,6 +508,9 @@ diff --git a/src/app.ts b/src/app.ts
         one.diff_notes.waiting = vec![diff_notes::diff_note_for("src/app.ts", &added, "a")];
         let one_rt = render_view(one, render_tile);
         assert!(one_rt.elements().iter().any(|e| e.text.as_deref() == Some("1 note on the changes")));
+        // Composer.tsx:2181, full notes tile title.
+        assert_eq!(one_rt.elements().into_iter().find(|e| e.key.as_deref() == Some("diff-notes-tile")).unwrap().help.as_deref(),
+            Some("1 note on the changes — they go with your next message. Click to remove them all."));
 
         let mut two = State::default();
         two.diff_notes.waiting = vec![
@@ -659,6 +664,8 @@ deleted file mode 100644
         let place = els.iter().find(|e| e.key.as_deref() == Some("sent-note-place-0")).unwrap();
         assert_eq!(place.text.as_deref(), Some("src/app.js:1"));
         assert_eq!(place.label.as_deref(), Some(path.as_str()));
+        // SentNotes.tsx:28 preserves the full path while the display is shortened.
+        assert_eq!(place.help.as_deref(), Some(path.as_str()));
         assert_eq!(sent.len(), 1);
     }
 
