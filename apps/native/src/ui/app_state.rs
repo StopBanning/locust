@@ -369,6 +369,9 @@ pub(super) struct State {
     pub(super) skills_job: Latest<crate::skills_from_github::Answer>,
     pub(super) claude_app_job: Latest<crate::claude_app_card::Answer>,
     pub(super) review_job: Latest<crate::review_changes::Answer>,
+    pub(super) review_settling: Option<crate::review_changes::Settlement>,
+    #[cfg(test)]
+    pub(super) review_test_host: Option<crate::review_changes::TestHost>,
     pub(super) selection_ask: Option<crate::side_chat::SelectionAskState>,
     /// Window rect of the selected reply when its Ask offer is first drawn.
     pub(super) selection_ask_rect: Option<[f32; 4]>,
@@ -873,6 +876,9 @@ impl Default for State {
             skills_job: Latest::default(),
             claude_app_job: Latest::default(),
             review_job: Latest::default(),
+            review_settling: None,
+            #[cfg(test)]
+            review_test_host: None,
             selection_ask: None,
             selection_ask_rect: None,
             teammates: Vec::new(),

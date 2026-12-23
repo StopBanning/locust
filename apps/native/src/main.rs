@@ -3167,7 +3167,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= terminal_panel::poll(s);
     changed |= side_chat::poll(s);
     changed |= beside::poll(s, now, tx);
-    changed |= review_changes::poll(s, tx);
+    changed |= review_changes::poll(s, now, tx);
     changed |= compare_view::poll_file_work(s);
     changed |= compare_view::poll_kept_opening(s, tx);
     changed |= compare_view::poll_in_place(s);

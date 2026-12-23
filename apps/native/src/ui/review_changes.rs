@@ -9,6 +9,7 @@ use super::*;
 use crate::look::{controls::{self, Look, Tone}, icons};
 use locust_core::worktrees::{BranchReview, LandBlock, LandPreview, LandResult, Manager};
 use std::path::PathBuf;
+use std::time::Duration;
 
 pub(super) struct Review {
     pub teammate_id: String,
@@ -33,6 +34,12 @@ pub(super) enum Ask {
     Turn(String),
     Land(String),
     Resolve,
+}
+
+#[cfg(test)]
+pub(super) struct TestHost {
+    pub read: std::sync::Arc<dyn Fn() -> Answer + Send + Sync>,
+    pub busy: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 pub(super) enum Answer {
@@ -85,9 +92,11 @@ fn toggle(s: &mut State, target: &(String, String, PathBuf)) {
     let Some((id, name, folder)) = own_branch_teammate(s).filter(|now| now == target) else { return };
     if s.review.as_ref().is_some_and(|r| r.teammate_id == id && r.folder == folder) {
         s.review = None;
+        s.review_settling = None;
         return;
     }
     if s.review.as_ref().is_some_and(|r| r.working) { return; }
+    s.review_settling = None;
     s.review = Some(Review {
         teammate_id: id,
         name,
@@ -117,6 +126,14 @@ fn ask(s: &mut State, what: Ask) {
     if !reading {
         r.working = true;
     }
+    #[cfg(test)]
+    if matches!(what, Ask::Read) {
+        if let Some(host) = &s.review_test_host {
+            let read = host.read.clone();
+            s.review_job.request((), move |_| read());
+            return;
+        }
+    }
     let (folder, id, name) = (r.folder.clone(), r.teammate_id.clone(), r.name.clone());
     s.review_job.request((folder, id, name, what), |(folder, id, name, what)| {
         let manager = Manager::new(&folder);
@@ -134,7 +151,11 @@ fn ask(s: &mut State, what: Ask) {
 
 /// A run of this teammate's is live: its turn is saved when it ends, so land waits for it.
 fn busy(s: &State, teammate_id: &str) -> bool {
-    crate::own_copies::busy(s, teammate_id)
+    // The checkpoint gap is deliberately still busy while the host's
+    // answer is out. Do not offer a landing into an unfinished checkpoint
+    // if the cached running list already let go of the turn.
+    s.review_settling.is_some() && s.review.as_ref().is_some_and(|r| r.teammate_id == teammate_id)
+        || crate::own_copies::busy(s, teammate_id)
 }
 
 /// The conversation's mode can edit files: a conflict can only be resolved in one that can.
@@ -157,13 +178,14 @@ fn ask_teammate(s: &mut State, tx: &mut Tx, prompt: String) {
     }
 }
 
-pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     // The panel belongs to the teammate on screen.
     if let Some(r) = &s.review
         && !current_owner(s, &r.teammate_id, &r.folder)
     {
         s.review = None;
+        s.review_settling = None;
         return true;
     }
     if let Some(answer) = s.review_job.take()
@@ -224,18 +246,88 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
         }
     }
-    // A turn that ends is saved on the branch: read it again without a press.
+    changed | poll_settlement(s, now, tx)
+}
+
+// ReviewChanges.tsx:61–73: the on-screen turn may finish before the host
+// writes its final checkpoint. Probe the host's land preview on a worker,
+// then reread the branch once it is no longer blocked by that live turn.
+const SETTLE_ATTEMPTS: u8 = 30;
+const SETTLE_PAUSE: Duration = Duration::from_millis(500);
+
+pub(super) struct Settlement {
+    job: rune::Latest<bool>,
+    remaining: u8,
+    due: Option<f64>,
+}
+
+fn poll_settlement(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let running = turn_running(s);
-    if let Some(r) = &mut s.review {
-        if r.was_running && !running {
+    // App.tsx:11382–11395 mounts Review only on the workroom. A retained
+    // native side panel's clock does not belong to another page (or to an
+    // occluded/minimised window); a later visible poll resumes the wait.
+    let visible = tx.shown() && crate::pages::is(s, crate::pages::Page::Conversation)
+        && s.file_view.is_none() && !crate::beside::beside_shown(s);
+    let Some(r) = &mut s.review else {
+        s.review_settling = None;
+        return false;
+    };
+    if running || !visible {
+        // Cleanup on a new turn or when another side panel covers this one.
+        // If the latter interrupted the wait, ask afresh upon returning.
+        let interrupted = s.review_settling.take().is_some();
+        r.was_running |= running || interrupted;
+        return false;
+    }
+    let started = r.was_running;
+    if started {
+        r.was_running = false;
+        s.review_settling = Some(Settlement {
+            job: s.review_job.sibling(),
+            remaining: SETTLE_ATTEMPTS,
+            due: Some(now),
+        });
+    }
+    let Some(wait) = &mut s.review_settling else { return false };
+    if let Some(still_busy) = wait.job.take() {
+        if still_busy {
+            wait.due = Some(now + SETTLE_PAUSE.as_secs_f64());
+            tx.wake_after(SETTLE_PAUSE);
+        } else {
+            s.review_settling = None;
             reread(s);
-            changed = true;
-        }
-        if let Some(r) = &mut s.review {
-            r.was_running = running;
+            return true;
         }
     }
-    changed
+    if wait.due.is_some_and(|due| now >= due) {
+        wait.due = None;
+        if wait.remaining == 0 {
+            s.review_settling = None;
+            reread(s);
+            return true;
+        }
+        wait.remaining -= 1;
+        #[cfg(test)]
+        if let Some(host) = &s.review_test_host {
+            let busy = host.busy.clone();
+            wait.job.request((), move |_| busy());
+            return started;
+        }
+        let (folder, id, name, store) = (r.folder.clone(), r.teammate_id.clone(), r.name.clone(), s.data.clone());
+        wait.job.request((folder, id, name, store), |(folder, id, name, store)| {
+            // main/index.ts:9795–9800: an unavailable preview stops the
+            // wait; "nothing" isn't a busy block. A fresh engine answer,
+            // not the window's draw-time cache, checks its recorded owner.
+            let preview = Manager::new(&folder).land_preview(&id, &name);
+            if !preview.is_ok_and(|p| p.block != Some(LandBlock::Nothing)) {
+                return false;
+            }
+            store.is_some_and(|store| locust_core::engine_api::api().running_now().is_ok_and(|missions| {
+                missions.iter().any(|mission| locust_core::people::owner_of(&store, mission).as_deref() == Some(id.as_str()))
+            }))
+        });
+    }
+    started
 }
 
 fn reread(s: &mut State) {
@@ -631,6 +723,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                     r.teammate_id == close_owner && r.folder == close_folder
                 }) {
                     s.review = None;
+                    s.review_settling = None;
                 }
             }).key("review-close"));
     let mut body = col().w_full().gap(l.t.px("space-4")).padding(l.t.px("space-5")).key("review-body");

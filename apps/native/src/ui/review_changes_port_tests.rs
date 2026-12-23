@@ -394,3 +394,127 @@ diff --git a/second.md b/second.md
         .map(|e| (e.role, e.label.as_deref())).collect::<Vec<_>>();
     assert_eq!(files, [("region", Some("first.md")), ("region", Some("second.md"))]);
 }
+
+/// ReviewChanges.tsx:61–73: if a finished turn is still committing its
+/// checkpoint, wait for the host's busy answer before refreshing the branch.
+/// Hold an actual worker answer, then move only the mounted window clock.
+#[test]
+fn job209_review_waits_for_the_checkpoint_and_stops_retrying_on_close() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let (_dir, mut s) = fixture(false, None);
+    s.review = None;
+    let (called, calls) = mpsc::channel();
+    let (release, releases) = mpsc::channel();
+    let releases = Arc::new(Mutex::new(releases));
+    let branch = in_folder(PathBuf::new(), false, None);
+    let read = { let called = called.clone(); let review = branch.review.unwrap(); let preview = branch.preview.unwrap();
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        Arc::new(move || {
+            called.send("read").unwrap();
+            let mut review = review.clone();
+            if reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) != 0 {
+                review.branch = "locust/codec-settled".into();
+            }
+            Answer::Read(Ok(review), Ok(preview.clone()))
+        })
+    };
+    let busy = Arc::new(move || {
+        called.send("probe").unwrap();
+        releases.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap()
+    });
+    s.review_test_host = Some(TestHost { read, busy });
+    // Begin with the teammate's turn active, then let the real header open.
+    s.opening_teammate = Some("tm_codec".into());
+    let (wake, woken) = mpsc::channel();
+    s.review_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = rendered(s);
+    rt.poll = Some(poll);
+    press(&mut rt, "review-changes-open");
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "read");
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("locust/codec against main")));
+    // The visible run ends before the host has released the checkpoint.
+    rt.update(|s, _| s.opening_teammate = None);
+    rt.frame(0.0);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "probe",
+        "the old branch must not be refreshed while its checkpoint is still being written");
+    rt.frame(2.0);
+    assert!(calls.try_recv().is_err(), "only one probe can be in flight");
+    assert!(rt.find("review-land-start").is_none(), "no landing while the checkpoint's answer is held");
+    assert!(rt.find("review-land-block").is_some(), "the existing busy reason stays readable");
+    release.send(true).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    let deadline = rt.wake_deadline().expect("a busy checkpoint needs its own clock");
+    assert!((deadline - 2.5).abs() < 0.001, "wait 500ms from the answer: {deadline}");
+    rt.frame(0.499);
+    assert!(calls.try_recv().is_err(), "not before the 500ms deadline");
+    rt.frame(0.002);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "probe");
+    release.send(false).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "read");
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("locust/codec-settled against main")));
+    rt.frame(2.0);
+    assert!(calls.try_recv().is_err(), "settled means no more clock");
+    // A later turn ends, but the person closes the side panel during the wait.
+    rt.update(|s, _| s.opening_teammate = Some("tm_codec".into()));
+    rt.frame(0.0);
+    rt.update(|s, _| s.opening_teammate = None);
+    rt.frame(0.0);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "probe");
+    release.send(true).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Settings));
+    rt.frame(1.0);
+    assert!(calls.try_recv().is_err(), "the retained Review is not a timer on Settings");
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Conversation));
+    rt.frame(0.0);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "probe", "the visible review resumes its wait");
+    release.send(true).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    press(&mut rt, "review-close");
+    rt.frame(1.0);
+    assert!(rt.find("review-changes").is_none());
+    assert!(calls.try_recv().is_err(), "the unmounted panel never retries");
+}
+
+#[test]
+fn job209_review_has_the_electron_thirty_probe_limit() {
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+    let (_dir, mut s) = fixture(false, None);
+    s.review.as_mut().unwrap().was_running = true;
+    let (called, calls) = mpsc::channel();
+    let branch = in_folder(PathBuf::new(), false, None);
+    let (review, preview) = (branch.review.unwrap(), branch.preview.unwrap());
+    let read = { let called = called.clone();
+        Arc::new(move || { called.send("read").unwrap(); Answer::Read(Ok(review.clone()), Ok(preview.clone())) })
+    };
+    let busy = Arc::new(move || { called.send("probe").unwrap(); true });
+    s.review_test_host = Some(TestHost { read, busy });
+    let (wake, woken) = mpsc::channel();
+    s.review_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = rendered(s);
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    for attempt in 0..30 {
+        assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "probe", "attempt {attempt}");
+        woken.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.frame(0.0);
+        rt.frame(0.5);
+    }
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "read");
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    rt.frame(10.0);
+    assert!(calls.try_recv().is_err(), "thirty is a limit, not an idle interval");
+    assert!(rt.find("review-changes").is_some());
+}
