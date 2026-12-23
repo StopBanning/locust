@@ -527,3 +527,31 @@ fn skills_and_saved_approvals_have_standalone_settings_chrome() {
     assert!((more.rect[1] - body.rect[1] - body.rect[3] - 6.0).abs() < 0.5);
     assert!((saved.rect[1] - skills.rect[1] - skills.rect[3] - 20.0).abs() < 0.25);
 }
+
+#[test]
+fn the_own_skills_switch_draws_electrons_knob_travel_and_ink_timing() {
+    let mut rt = window(SettingsPageId::Teammates);
+    let read = |rt: &Runtime<State>| {
+        let nodes = shown(rt);
+        let track = keyed(&nodes, "settings-own-skills");
+        let knob = nodes.iter().find(|e| e.path.contains("settings-own-skills")
+            && e.key.as_deref() == Some("switch-knob")).unwrap();
+        let ink = nodes.iter().find(|e| e.path.contains("settings-own-skills")
+            && e.key.as_deref() == Some("switch-knob-on-ink")).unwrap();
+        (knob.rect[0] - track.rect[0], ink.opacity)
+    };
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.25, "{a} vs {b}");
+    let (x, y) = rt.find("settings-own-skills").unwrap();
+    near(read(&rt).0, 2.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.frame(0.05);
+    let (shift, ink) = read(&rt);
+    assert!((2.0..16.0).contains(&shift) && shift > 2.0, "{shift}");
+    assert!((0.0..1.0).contains(&ink) && ink > 0.0, "{ink}");
+    for _ in 0..3 { rt.frame(0.05); }
+    near(read(&rt).0, 16.0);
+    near(read(&rt).1, 1.0);
+    assert!(!keyed(&shown(&rt), "settings-own-skills").focus_visible);
+}

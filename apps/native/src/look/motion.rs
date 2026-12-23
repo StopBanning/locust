@@ -93,8 +93,10 @@ pub const SEND_METAL_FADE_FRAMES: i64 = 4;
 pub const SEND_METAL_FRAME_FPS: f64 = 15.0;
 /// shell.css:5435 (.lc-stopbeam).
 pub const STOP_BEAM_TURN_SECONDS: f64 = 1.96;
-/// shell.css:18923.
+/// shell.css:18814,18835.
 pub const SWITCH_HOVER_SECONDS: f32 = 0.16;
+/// shell.css:18835.
+pub const SWITCH_KNOB_SLIDE_SECONDS: f32 = 0.18;
 pub const THINKING_DOT_CYCLE_FPS: f32 = 30.0;
 /// shell.css:10450 (3f8b2e0b2).
 pub const THINKING_DOT_CYCLE_SECONDS: f32 = 1.2;
