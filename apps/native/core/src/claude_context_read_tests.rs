@@ -350,6 +350,11 @@ fn the_window_asks_the_engine_for_context_even_before_its_turn_has_a_ledger() {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("scripts/fixtures/m3-claude.py");
         let _hook = hooks::install(store.clone(), Some((PathBuf::from("python3"), vec![fixture.to_string_lossy().into_owned(), "success".into()])));
         set_open_folder(&store, &work).unwrap();
+        // Explicitly enable Auto only in this isolated synthetic store.
+        // The real start gate still checks the person's saved mode setting.
+        let mut settings = crate::workspace_settings::load(&store).unwrap();
+        settings.auto_mode = true;
+        crate::workspace_settings::save(&store, &settings).unwrap();
         let runs = Arc::new(Mutex::new(Vec::new()));
         let counted = runs.clone();
         let (entered_tx, entered) = mpsc::channel();
@@ -407,7 +412,13 @@ fn the_window_asks_the_engine_for_context_even_before_its_turn_has_a_ledger() {
             );
             let _ = sent_tx.send(result.map(|s| s.conversation_id));
         });
-        stopped.recv_timeout(Duration::from_secs(30)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if stopped.try_recv().is_ok() { break; }
+            if let Ok(refusal) = sent.try_recv() { panic!("the synthetic start ended before entering its busy gate: {refusal:?}"); }
+            assert!(Instant::now() < deadline, "the synthetic start did not stop the context inspection");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(sent.try_recv().is_err());
         assert!(!owns("m1"), "the continuation is starting but has not yet entered the running registry");
         answer(); // only the start register in this engine can refuse the second query.
