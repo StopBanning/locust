@@ -37,6 +37,9 @@ fn cannot_be_given_to_a_second_teammate_whatever_its_case_or_spaces() {
         assert_eq!(save_teammate(&store, wren(name)).unwrap_err(), "Another teammate is already called Wren. Pick another name.");
     }
     assert_eq!(names(&store), vec!["Wren"]);
+    // teammate-store.ts:370 folds with toLowerCase, accents and other alphabets included.
+    save_teammate_id(&store, wren("Zoë")).unwrap();
+    assert_eq!(save_teammate(&store, wren("ZOË")).unwrap_err(), "Another teammate is already called Zoë. Pick another name.");
 }
 
 #[test]

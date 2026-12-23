@@ -196,3 +196,45 @@ fn settings_keeps_a_storage_error_not_an_empty_report() {
     reload(&mut s);
     assert_eq!(s.settings_panel.privacy.storage, Some(Err("The local mission history could not be measured.".into())));
 }
+
+// main/index.ts reads its own transports at the press. Here the engine is another process, and the list the window draws
+// from can miss a turn the phone or another window just started: both presses ask it again, and an engine that cannot
+// answer deletes and restores nothing.
+#[test]
+fn deleting_old_turns_and_restoring_ask_what_is_running_at_the_press() {
+    for (fresh, restore_says) in [
+        (Ok(vec!["mission_1".to_owned()]), "A run is going. Restore once it has finished or been stopped."),
+        (Err("gone".to_owned()), "Locust could not check for running turns, so nothing was restored. Try again."),
+    ] {
+        let p = Profile::new();
+        let path = p.turn("mission_1", &at(3651));
+        let mut s = p.state();
+        s.settings_panel.own_copies = Some(crate::own_copies::with_live_missions(Vec::new()));
+        crate::backup_section::preview_retention(&mut s);
+        assert!(matches!(&s.settings_panel.privacy.retention, RetentionUiState::Preview { ids, .. } if ids == &["mission_1"]));
+        s.settings_panel.own_copies = Some(crate::own_copies::with_fresh_answer(fresh.clone()));
+        crate::backup_section::confirm_retention(&mut s);
+        assert!(path.is_file(), "{fresh:?}: the turn is still being written");
+        match (&fresh, &s.settings_panel.privacy.retention) {
+            (Ok(_), RetentionUiState::Done(words)) => assert_eq!(words, "Deleted 0 turns."),
+            (Err(_), RetentionUiState::Error(why)) => assert_eq!(why, "The missions could not be pruned."),
+            (_, other) => panic!("{fresh:?}: {other:?}"),
+        }
+
+        let backup = p.root.join("backup");
+        s.settings_panel.privacy.backup = BackupUiState::Preview {
+            reading: BackupReading {
+                folder: backup,
+                manifest: locust_core::profile_backup::BackupManifest {
+                    schema: 1, app: "Locust".into(), app_version: "0.0.0".into(), created_at: at(1),
+                    counts: Default::default(), files: Vec::new(), left_out: Vec::new(),
+                },
+                bytes: 0,
+            },
+            current: Default::default(),
+        };
+        crate::backup_section::confirm_restore(&mut s);
+        assert!(matches!(&s.settings_panel.privacy.backup, BackupUiState::Error(why) if why == restore_says), "{fresh:?}: {:?}", s.settings_panel.privacy.backup);
+        assert!(!p.store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE).exists());
+    }
+}

@@ -466,7 +466,7 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
         r["teammateId"] != entry["teammateId"]
             && r["name"]
                 .as_str()
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))
+                .is_some_and(|n| n.trim().to_lowercase() == name.to_lowercase())
     }) {
         return Err(format!(
             "Another teammate is already called {}. Pick another name.",
@@ -578,6 +578,8 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
         }
     }
     entry["name"] = json!(name);
+    // An edit that carries the record's own creation time is the whole stored record, as the window saves it.
+    let mut whole_record = false;
     if creating {
         let raw_id = id("tm")?;
         entry["teammateId"] = json!(raw_id.chars().take(27).collect::<String>());
@@ -590,6 +592,7 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
             .iter()
             .find(|r| r["teammateId"] == entry["teammateId"])
             .ok_or("Unknown teammate")?;
+        whole_record = prev["createdAt"].is_string() && entry["createdAt"] == prev["createdAt"];
         if entry["hue"].as_str().is_none_or(|h| h.is_empty()) {
             entry["hue"] = prev
                 .get("hue")
@@ -711,6 +714,10 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
             .ok_or("Unknown teammate")?;
         for carry in ["starters", "connectors", "ownBrowser", "route", "voice"] {
             if carry == "voice" && voice_given {
+                continue;
+            }
+            // The own-browser switch saves the whole record without `ownBrowser` to turn it off (setOwnBrowser).
+            if carry == "ownBrowser" && whole_record {
                 continue;
             }
             if entry.get(carry).is_none()
@@ -1516,9 +1523,13 @@ pub fn change_memory(
                 }
             }
             "edit" => {
-                let text = bounded(text.unwrap_or(""), 300);
-                if text.is_empty() || secret(&text) {
+                // memory-store.ts update: one line, as every memory is (boundedMemoryText), and a secret said as one.
+                let text = memory_text(text.unwrap_or(""));
+                if text.is_empty() {
                     return Err("A memory is one line of text, up to 300 characters.".into());
+                }
+                if let Some(kind) = secret_kind(&text) {
+                    return Err(memory_secret_refusal(kind));
                 }
                 // The person's own words are credited to the person, whoever kept the memory first (A1.6).
                 if rows[at]["text"] != text {
@@ -4055,3 +4066,11 @@ mod people_about_you_persistence_tests;
 #[cfg(test)]
 #[path = "a_person_cannot_lift_the_organizations_spend_limit_tests.rs"]
 mod a_person_cannot_lift_the_organizations_spend_limit_tests;
+
+#[cfg(test)]
+#[path = "people_settings_stick_tests.rs"]
+mod people_settings_stick_tests;
+
+#[cfg(test)]
+#[path = "people_memory_edit_tests.rs"]
+mod people_memory_edit_tests;

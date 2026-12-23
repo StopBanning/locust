@@ -119,3 +119,31 @@ fn own_browser_switch_forgets_teammate_tabs_when_turned_off_or_removed() {
     assert_eq!(host.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), vec![shared_id]);
     assert!(host.forgotten.contains(&Profile(Some("tm_wren".into()))));
 }
+
+// Forgetting a teammate deletes its cookies for good, so only a roster that was read may say it has none: one the app
+// could not read, or that holds no list, leaves every teammate signed in, and the next good read is believed again.
+#[test]
+fn a_roster_that_cannot_be_read_signs_no_teammate_out() {
+    let t = temp("unreadable");
+    let store = crate::store::Store::new(t.0.join("native"), t.0.join("electron")).unwrap();
+    let mut s = State::default();
+    s.data = Some(store.clone());
+    crate::invariants::lock(&s.browser.host).open = true;
+    let wren = json!({"schemaVersion": 1, "teammates": [{"teammateId": "tm_wren", "name": "Wren", "ownBrowser": true}]});
+    store.save_json("teammates.json", &wren).unwrap();
+    s.browser.profile_refresh = None;
+    keep_up(&mut s);
+    let file = t.0.join("native/teammates.json");
+    for broken in ["{\"teammates\": [", "{}"] {
+        std::fs::write(&file, broken).unwrap();
+        s.browser.profile_refresh = None;
+        keep_up(&mut s);
+        let host = crate::invariants::lock(&s.browser.host);
+        assert!(host.forgotten.is_empty(), "{broken}: {:?}", host.forgotten);
+        assert_eq!(host.profiles, [("tm_wren".to_owned(), "Wren".to_owned())], "{broken}");
+    }
+    store.save_json("teammates.json", &json!({"schemaVersion": 1, "teammates": []})).unwrap();
+    s.browser.profile_refresh = None;
+    keep_up(&mut s);
+    assert_eq!(crate::invariants::lock(&s.browser.host).forgotten, [Profile(Some("tm_wren".into()))]);
+}

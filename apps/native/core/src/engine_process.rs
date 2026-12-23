@@ -41,7 +41,7 @@ use std::{
 
 #[path = "engine_conversation_starts.rs"]
 mod conversation_starts;
-pub(crate) use conversation_starts::announce as announce_conversation_started;
+pub(crate) use conversation_starts::{announce as announce_conversation_started, ended as announce_run_ended, refused as announce_provider_refused};
 const WATCH_STARTS: &str = "watch-conversation-starts";
 
 pub const SOCKET: &str = "engine.sock";
@@ -392,6 +392,9 @@ fn strings(v: &Value) -> Vec<String> {
 // ---- the server -------------------------------------------------------------------------------------------------
 
 /// One request, answered by the engine in this process. Errors become `{"error": ...}`.
+#[cfg(test)]
+pub(crate) fn answer_chat_loopback(request: &Value) -> Value { answer(&crate::engine_api::InProcess, request) }
+
 fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
     let result: Result<Value, String> = (|| match request["op"].as_str().unwrap_or("") {
         "send" => {
@@ -475,15 +478,33 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 .collect();
             Ok(Value::Array(list))
         }
+        "chat-app" => {
+            let (app, change) = crate::chat_host::wire::decode(request)?;
+            engine.chat(app, change).map(crate::chat_host::wire::settings_json)
+        }
         // Everything a window reads, in one answer (its client's reader asks this twice a second).
-        "reads" => Ok(json!({
-            "running": engine.running(),
+        "reads" => {
+            if let Some(away) = request["chatAway"].as_bool() { engine.chat_away(away); }
+            let running = engine.running();
+            let (unsaid, carried) = engine.end_attention_state();
+            let mut reads = json!({
+            "running": running,
+            "end_unsaid": unsaid,
+            "end_carried": carried,
             "running_checks": engine.running_checks(),
             "mid_turn": engine.taking_mid_turn(),
             "waiting": engine.waiting().iter().map(card_json).collect::<Vec<_>>(),
             "room_notices": notices_json(&engine.room_notices()),
             "watch_conversation_starts": true,
-        })),
+            "chat_changes": engine.chat_changes(),
+            });
+            if request["memoryChanges"] == true {
+                reads["memory_changes"] = memory_changes_json(&engine.memory_changes());
+            }
+            Ok(reads)
+        }
+        "undo-checkpoint" => engine.undo_checkpoint(Path::new(&needed(request, "folder")?), &needed(request, "mission")?),
+        "put-back-checkpoint" => engine.put_back_checkpoint(Path::new(&needed(request, "folder")?), &strings(&request["turns"])),
         "ping" => Ok(Value::from("engine")),
         other => Err(format!("The engine does not know the request {other}.")),
     })();
@@ -507,7 +528,7 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(request) if request["op"] == WATCH_STARTS => {
-                conversation_starts::serve(root, id, stream, &mut reader);
+                conversation_starts::serve(root, id, stream, &mut reader, request["runEvents"] == true);
                 return;
             }
             Ok(request) => answer(engine, &request),
@@ -565,6 +586,8 @@ pub struct Server {
     accepted: Arc<std::sync::atomic::AtomicUsize>,
     // Held for the server's life: dropping it lets another engine start.
     _lock: std::fs::File,
+    engine: Arc<dyn EngineApi>,
+    chat_startup: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Server {
@@ -600,6 +623,7 @@ impl Server {
         let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (open_for, accepted_for) = (open.clone(), accepted.clone());
         let root = dir.to_path_buf();
+        let owner = engine.clone();
         let thread = std::thread::Builder::new()
             .name("locust-engine".into())
             .spawn(move || {
@@ -621,7 +645,13 @@ impl Server {
                 }
             })
             .map_err(|e| format!("The engine could not start: {e}"))?;
-        Ok(Server { socket, stopping, thread: Some(thread), open, accepted, _lock: lock })
+        // Only after the private socket and sole engine lock are secured. Loading kept
+        // chat credentials can wait on the keychain/provider, not the accept loop.
+        let worker = owner.clone();
+        let chat_startup = std::thread::Builder::new().name("chat-owner-startup".into())
+            .spawn(move || worker.chat_startup()).ok();
+        Ok(Server { socket, stopping, thread: Some(thread), open, accepted, _lock: lock,
+            engine: owner, chat_startup })
     }
 
     pub fn socket(&self) -> &Path {
@@ -653,6 +683,8 @@ impl Drop for Server {
             conversation_starts::close(root);
         }
         let _ = std::fs::remove_file(&self.socket);
+        self.engine.chat_shutdown();
+        if let Some(worker) = self.chat_startup.take() { let _ = worker.join(); }
     }
 }
 
@@ -710,7 +742,9 @@ struct Reads {
     mid_turn: Vec<String>,
     checks: Vec<(String, String)>,
     waiting: Vec<Request>,
+    chat_changes: u64,
     fingerprint: u64,
+    end_attention: Option<(Vec<String>, Vec<String>)>,
 }
 
 #[cfg(test)]
@@ -724,7 +758,8 @@ impl Clone for Reads {
         WHOLE_READ_COPIES.with(|n| n.set(n.get() + 1));
         Self {
             running: self.running.clone(), mid_turn: self.mid_turn.clone(),
-            checks: self.checks.clone(), waiting: self.waiting.clone(), fingerprint: self.fingerprint,
+            checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, fingerprint: self.fingerprint,
+            end_attention: self.end_attention.clone(),
         }
     }
 }
@@ -765,6 +800,27 @@ fn notices_json(notices: &[crate::room_tasks::RoomNotice]) -> Value {
     Value::Array(notices.iter().map(|n| json!({"roomId": n.room_id, "roomName": n.room_name, "message": n.message})).collect())
 }
 
+fn memory_changes_json(rows: &[crate::people::MemoryChanged]) -> Value {
+    Value::Array(rows.iter().map(|row| json!({"by": row.by, "kept": row.kept, "proposed": row.proposed, "forgotten": row.forgotten, "rewritten": row.rewritten, "proposed_changes": row.proposed_changes, "proposed_forgets": row.proposed_forgets, "proposed_tidy": row.proposed_tidy, "tidy_refused": row.tidy_refused, "about_you_suggested": row.about_you_suggested})).collect())
+}
+
+fn memory_changes_from(v: &Value) -> Vec<crate::people::MemoryChanged> {
+    v.as_array().into_iter().flatten().filter_map(|row| {
+        Some(crate::people::MemoryChanged {
+                by: row["by"].as_str()?.to_owned(),
+                kept: strings(&row["kept"]),
+                proposed: strings(&row["proposed"]),
+                forgotten: strings(&row["forgotten"]),
+                rewritten: strings(&row["rewritten"]),
+                proposed_changes: strings(&row["proposed_changes"]),
+                proposed_forgets: strings(&row["proposed_forgets"]),
+                proposed_tidy: row["proposed_tidy"].as_u64()?.try_into().ok()?,
+                tidy_refused: strings(&row["tidy_refused"]),
+                about_you_suggested: strings(&row["about_you_suggested"]),
+        })
+    }).collect()
+}
+
 /// The engine's answer to `reads`: what the window reads, and the room notices it hands over once.
 fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     // Told apart by content, not order: a list the engine builds from a map may come back in another order unchanged.
@@ -774,16 +830,20 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         items
     };
     let mut fingerprint = DefaultHasher::new();
-    for field in ["running", "running_checks", "waiting"] {
+    for field in ["running", "running_checks", "waiting", "end_unsaid", "end_carried"] {
         sorted(&v[field]).hash(&mut fingerprint);
     }
+    let chat_changes = v["chat_changes"].as_u64().unwrap_or_default();
+    chat_changes.hash(&mut fingerprint);
+    v["end_unsaid"].is_array().hash(&mut fingerprint);
     let fingerprint = fingerprint.finish();
     let reads = Reads {
         running: strings(&v["running"]),
         mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|c| card_from(c).ok()).collect(),
-        fingerprint,
+        chat_changes, fingerprint,
+        end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))
 }
@@ -803,6 +863,7 @@ struct Inner {
     reads: std::sync::Mutex<Option<Arc<Reads>>>,
     /// Room notices the engine handed over, until the window takes them.
     notices: std::sync::Mutex<Vec<crate::room_tasks::RoomNotice>>,
+    memory_changes: std::sync::Mutex<Vec<crate::people::MemoryChanged>>,
     reader: AtomicBool,
     /// Set once the window asked the engine to shut down: from then on nothing starts it again and the reader stops.
     shut: AtomicBool,
@@ -814,6 +875,10 @@ struct Inner {
     /// A second connection only for the window: data pushes arrive even between ordinary engine reads.
     conversation_starts: std::sync::Mutex<Option<conversation_starts::Subscription>>,
     observe_starts: AtomicBool,
+    // 0: not a window; 1: in front; 2: away. Sent with existing bundled reads.
+    chat_away: std::sync::atomic::AtomicU8,
+    #[cfg(test)]
+    test_address: Option<std::net::SocketAddr>,
 }
 
 /// [`EngineApi`] over the socket of an engine in another process. A read (`running`, `owns`, `waiting`, the room
@@ -845,6 +910,7 @@ impl Client {
                 kept: std::sync::Mutex::new(Vec::new()),
                 reads: std::sync::Mutex::new(None),
                 notices: std::sync::Mutex::new(Vec::new()),
+                memory_changes: std::sync::Mutex::new(Vec::new()),
                 reader: AtomicBool::new(false),
                 shut: AtomicBool::new(false),
                 changes: std::sync::atomic::AtomicU64::new(0),
@@ -852,8 +918,23 @@ impl Client {
                 wake: std::sync::Mutex::new(None),
                 conversation_starts: std::sync::Mutex::new(None),
                 observe_starts: AtomicBool::new(false),
+                chat_away: std::sync::atomic::AtomicU8::new(0),
+                #[cfg(test)]
+                test_address: None,
             }),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resting_for_test(socket: PathBuf) -> Self {
+        Self::with(socket, None, Duration::from_secs(3600))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chat_loopback(address: std::net::SocketAddr) -> Self {
+        let mut client = Self::resting_for_test(PathBuf::new());
+        Arc::get_mut(&mut client.inner).unwrap().test_address = Some(address);
+        client
     }
 
     /// Does an engine answer on this socket?
@@ -871,6 +952,7 @@ impl Client {
         let (reads, notices) = reads_from(&said);
         let reads = Arc::new(reads);
         crate::invariants::lock(&self.inner.notices).extend(notices);
+        crate::invariants::lock(&self.inner.memory_changes).extend(memory_changes_from(&said["memory_changes"]));
         let mut held = crate::invariants::lock(&self.inner.reads);
         // Kept only if no change was asked meanwhile (on another thread); either way this caller gets what it asked.
         if self.inner.changes.load(Ordering::Relaxed) == asked_after {
@@ -949,6 +1031,18 @@ impl Inner {
     /// One request, one reply. A request that changes something goes on a connection of its own and is never retried:
     /// whether a send that failed midway started a turn is for the ledger to say, not for a second attempt to find out.
     fn call(&self, request: Value) -> Result<Value, String> {
+        #[cfg(test)]
+        if let Some(address) = self.test_address {
+            use std::io::{BufRead, Write};
+            let mut socket = chat_owner_tests::connect(address).map_err(|e| e.to_string())?;
+            writeln!(socket, "{}", request).map_err(|e| e.to_string())?;
+            let mut line = String::new();
+            std::io::BufReader::new(socket).read_line(&mut line).map_err(|e| e.to_string())?;
+            let reply: Value = serde_json::from_str(&line).map_err(|_| "Unreadable engine reply.")?;
+            return match reply.get("error").and_then(Value::as_str) {
+                Some(error) => Err(error.to_owned()), None => Ok(reply["ok"].clone()),
+            };
+        }
         let reply = if only_reads(&request) { self.read(&request)? } else { Line::open(self.connect()?)?.exchange(&request)? };
         match reply.get("error").and_then(Value::as_str) {
             Some(error) => Err(error.to_owned()),
@@ -982,7 +1076,13 @@ impl Inner {
 
     /// Everything the window reads, in one round trip; asked one by one of an engine too old to know `reads`.
     fn fetch(&self) -> Result<Value, String> {
-        match self.call(json!({"op": "reads"})) {
+        let mut request = json!({"op": "reads", "memoryChanges": self.observe_starts.load(Ordering::Relaxed)});
+        match self.chat_away.load(Ordering::Relaxed) {
+            1 => request["chatAway"] = json!(false),
+            2 => request["chatAway"] = json!(true),
+            _ => {}
+        }
+        match self.call(request) {
             Err(e) if e.contains("does not know the request reads") => Ok(json!({
                 "running": self.call(json!({"op": "running"}))?,
                 "running_checks": self.call(json!({"op": "running_checks"}))?,
@@ -1019,7 +1119,7 @@ impl Inner {
         let Ok(mut stream) = UnixStream::connect(&self.socket) else { return };
         let Ok(keep) = stream.try_clone() else { return };
         let _ = stream.set_write_timeout(Some(REPLY_WAIT));
-        if writeln!(stream, "{}", json!({"op": WATCH_STARTS})).is_err() {
+        if writeln!(stream, "{}", json!({"op": WATCH_STARTS, "runEvents":true})).is_err() {
             return;
         }
         *held = Some(conversation_starts::Subscription(keep));
@@ -1029,6 +1129,10 @@ impl Inner {
                 if weak.upgrade().is_some_and(|client| !client.shut.load(Ordering::Relaxed)) {
                     crate::engine_api::conversation_starts_changed();
                 }
+            }, |notice| {
+                let Some(client) = weak.upgrade().filter(|c| !c.shut.load(Ordering::Relaxed)) else { return };
+                let Some(root) = client.socket.parent() else { return };
+                deliver_run_notice(root, notice);
             });
             if let Some(client) = weak.upgrade() {
                 crate::invariants::lock(&client.conversation_starts).take();
@@ -1041,7 +1145,9 @@ impl Inner {
     fn accept_reads(&self, asked_after: u64, said: &Value) {
         let (reads, notices) = reads_from(said);
         // Notices are handed over once by the engine, so they are kept whatever happens to the rest of the answer.
-        let heard = !notices.is_empty();
+        let memory = memory_changes_from(&said["memory_changes"]);
+        let heard = !notices.is_empty() || !memory.is_empty();
+        crate::invariants::lock(&self.memory_changes).extend(memory);
         crate::invariants::lock(&self.notices).extend(notices);
         let changed = {
             let mut held = crate::invariants::lock(&self.reads);
@@ -1063,6 +1169,30 @@ impl Inner {
             }
         }
     }
+}
+
+fn deliver_run_notice(root: &Path, notice: conversation_starts::RunNotice) {
+    match notice {
+        conversation_starts::RunNotice::Ready => crate::scout::host::reconcile_at(root),
+        conversation_starts::RunNotice::Ended(mission) => crate::scout::host::ended_at(root, &mission),
+        conversation_starts::RunNotice::Refused(mission, why) => crate::scout::host::refused_at(root, &mission, &why),
+    }
+    crate::engine_api::changed();
+}
+
+// Linux's isolated builder cannot create AF_UNIX sockets. Its tests use the same notice
+// writer/parser/dispatcher over a private loopback stream; the real Server/Client test uses Unix.
+#[cfg(test)]
+pub(crate) fn scout_notice_stream_for_test(root: &Path, run_events: bool) -> std::io::BufReader<std::net::TcpStream> {
+    conversation_starts::tests::test_stream(root, run_events)
+}
+#[cfg(test)]
+pub(crate) fn scout_notice_line_for_test(root: &Path, line: &str) {
+    conversation_starts::read(line.as_bytes(), || {}, |notice| deliver_run_notice(root, notice));
+}
+#[cfg(test)]
+pub(crate) fn close_notice_streams_for_test(root: &Path) {
+    conversation_starts::close(root);
 }
 
 fn handoff_request(route: native::live_handoff::Request) -> Value {
@@ -1186,6 +1316,22 @@ impl EngineApi for Client {
         let v = self.changing(self.call(req))?;
         Ok((needed(&v, "conversation")?, text(&v, "folder"), text(&v, "mode").unwrap_or_default()))
     }
+    fn chat(&self, app: crate::chat_apps::ChatAppId, change: crate::chat_host::ChatChange)
+        -> Result<crate::chat_apps::ChatAppSettings, String> {
+        self.call(crate::chat_host::wire::request(app, change))
+            .map_err(|why| if why.contains("does not know the request chat-app") {
+                crate::chat_host::UNSUPPORTED.into()
+            } else { why })
+            .and_then(|v| crate::chat_host::wire::settings_from(&v))
+    }
+    fn chat_changes(&self) -> u64 {
+        // A paint/poll never reads a socket here. The existing reader wakes when
+        // the bundled revision changes, including when the engine restarts.
+        crate::invariants::lock(&self.inner.reads).as_ref().map_or(0, |r| r.chat_changes)
+    }
+    fn chat_away(&self, away: bool) {
+        self.inner.chat_away.store(if away { 2 } else { 1 }, Ordering::Relaxed);
+    }
     fn shut_down(&self) {
         // Asked from the UI thread as the window closes, which must not wait: the request goes on its own thread, and
         // its reply (once every ending is written) is what `wait_for_shutdown` waits for.
@@ -1213,6 +1359,21 @@ impl EngineApi for Client {
         self.inner.restarted.swap(false, Ordering::Relaxed).then(|| {
             "Locust's engine had stopped, so it was started again. A turn it was running shows where it stopped.".to_string()
         })
+    }
+    fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> {
+        std::mem::take(&mut *crate::invariants::lock(&self.inner.memory_changes))
+    }
+    fn may_tell_of_end(&self, mission: &str) -> Option<bool> {
+        let reads = self.reads()?;
+        let (unsaid, carried) = reads.end_attention.as_ref()?;
+        if unsaid.iter().any(|id| id == mission) { return None; }
+        Some(!carried.iter().any(|id| id == mission))
+    }
+    fn undo_checkpoint(&self, folder: &Path, mission: &str) -> Result<Value, String> {
+        self.call(json!({"op": "undo-checkpoint", "folder": folder, "mission": mission}))
+    }
+    fn put_back_checkpoint(&self, folder: &Path, turns: &[String]) -> Result<Value, String> {
+        self.call(json!({"op": "put-back-checkpoint", "folder": folder, "turns": turns}))
     }
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
         // The first read hands over what the engine holds; after that the reader collects them.
@@ -1279,3 +1440,38 @@ mod kept_tests;
 #[cfg(test)]
 #[path = "auto_compact_engine_tests.rs"]
 mod auto_compact_tests;
+
+#[cfg(test)]
+mod chat_owner_tests {
+    use super::*;
+
+    /// The stand-in owner's own connection, kept here so the network list holds only what the app itself opens.
+    pub(super) fn connect(address: std::net::SocketAddr) -> std::io::Result<std::net::TcpStream> {
+        std::net::TcpStream::connect(address)
+    }
+
+    #[test]
+    fn the_chat_revision_changes_the_existing_read_fingerprint() {
+        let (a, _) = reads_from(&json!({"chat_changes":1}));
+        let (b, _) = reads_from(&json!({"chat_changes":2}));
+        assert_ne!(a.fingerprint, b.fingerprint, "the existing reader wakes on a changed chat even with no run");
+    }
+
+    #[test]
+    fn an_older_engine_refuses_chat_settings_without_a_local_owner() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut socket).read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["op"], "chat-app");
+            writeln!(socket, "{{\"error\":\"The engine does not know the request chat-app.\"}}").unwrap();
+        });
+        let client = Client::chat_loopback(address);
+        assert_eq!(client.chat(crate::chat_apps::ChatAppId::Telegram, crate::chat_host::ChatChange::Read),
+            Err(crate::chat_host::UNSUPPORTED.into()));
+        worker.join().unwrap();
+    }
+}

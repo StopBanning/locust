@@ -1440,6 +1440,32 @@ fn continues_a_restored_windows_conversation_in_the_chosen_mac_folder() {
     assert_eq!(head["workspaceId"], ws_there);
 }
 
+/// codex-mission.ts:1788-1804: a column's `cwd` is only where it runs. The run is filed under the person's folder, so a
+/// kept answer carries on there, from that folder or any other, once the copy is gone.
+#[test]
+fn a_comparisons_column_is_filed_under_the_persons_folder_not_its_copy() {
+    let t = Temp::new();
+    let (here, there, _) = folder_setup(&t, "/nowhere", &[]);
+    let copy = t.0.join("copies/cmp-a");
+    fs::create_dir_all(&copy).unwrap();
+    let _hook = hooks::install(t.store(), codex_commands_hook(&t));
+    let started = send_from(folder_job(&t, &there, None, "Try it"), Origin {
+        folder: Some(there.clone()),
+        slot: Some(SlotOrigin { key: "compare:cmp:a".into(), cwd: Some(copy.clone()), ..Default::default() }),
+        ..Default::default()
+    }).unwrap();
+    finished(&started.conversation_id);
+    let head = header(&path_of(&t, &started.conversation_id));
+    assert_eq!(head["command"]["cwd"], copy.to_string_lossy().as_ref());
+    assert_eq!(head["workspaceId"], crate::workspace_settings::workspace_id_for(&there));
+
+    fs::remove_dir_all(&copy).unwrap();
+    let next = send(folder_job(&t, &here, Some(&started.conversation_id), "Carry on")).unwrap();
+    finished(next.turn.as_deref().unwrap_or(&next.conversation_id));
+    let head = header(&path_of(&t, next.turn.as_deref().unwrap_or(&next.conversation_id)));
+    assert_eq!(head["command"]["cwd"], there.to_string_lossy().as_ref());
+}
+
 #[test]
 fn a_new_conversation_still_starts_in_the_windows_folder() {
     let t = Temp::new();

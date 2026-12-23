@@ -335,8 +335,14 @@ fn the_limit_card_offers_the_other_signed_in_account_first() {
     assert!(words(&rt.elements()).iter().any(|line| line == "Carry on with Claude Code · Work"), "{:?}", words(&rt.elements()));
     let ready = vec!["claude".to_owned(), "codex".to_owned()];
     let chosen = locust_core::carry_on::PlanRunsOut { runtime: "codex".into(), model: None, automatic: false };
-    assert_eq!(crate::carry_offer_route(&rt.state, "claude", "plan", Some(SPENT), Some(&chosen), &ready), Some(("codex".into(), None, None)));
-    assert_eq!(crate::carry_offer_route(&rt.state, "claude", "process", Some(SPENT), None, &ready), Some(("codex".into(), None, None)));
+    assert_eq!(crate::carry_offer_route(&rt.state, "claude", Some(SPENT), Some(&chosen), &ready), Some(("codex".into(), None, None)));
+    // App.tsx:6590 asks for the other account whatever stopped the turn, and `carryOnReady` leaves out an agent at its limit.
+    assert_eq!(crate::carry_offer_route(&rt.state, "claude", Some(SPENT), None, &ready), Some(("claude".into(), None, Some(WORK.into()))));
+    rt.state.limited_runtimes.insert("codex".into(), "resets at 6pm".into());
+    assert_eq!(crate::carry_offer_route(&rt.state, "claude", Some(SPENT), Some(&chosen), &ready), Some(("claude".into(), None, Some(WORK.into()))));
+    rt.state.agent_accounts.accounts.clear();
+    assert_eq!(crate::carry_offer_route(&rt.state, "claude", Some(SPENT), Some(&chosen), &ready), None);
+    rt.state.limited_runtimes.clear();
     let (x, y) = rt.find("carry-on-button").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);

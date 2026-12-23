@@ -828,7 +828,36 @@ pub fn tools_from_anywhere(store: Store) -> impl Fn(&str, &Value) -> crate::door
     }
 }
 
+/// The receiving routine owner checks an outside request with the same door rules again. Read the engine's
+/// current switches on the private engine socket (or the saved switches in the in-process test seam). Do not
+/// trust an asserted permission in a callback request or start an altered routine just because the sender
+/// validated an older saved row. The owner's local runner is already present, so this does not call back out.
+pub(crate) fn run_on_routine_owner(store: &Store, request: &Value) -> Result<Value, String> {
+    let settings = if crate::engine_api::shared() {
+        crate::engine_api::api().door(crate::engine_api::DoorChange::Read)?.settings
+    } else {
+        std::fs::read_to_string(store.root().join(SETTINGS_FILE))
+            .ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .map(|v| Settings::parse(&v)).unwrap_or_default()
+    };
+    if !settings.enabled {
+        return Err("This Locust does not offer routines to other apps. Nothing was started.".into());
+    }
+    if let Some(why) = crate::org_policy::feature_refusal(Some(&crate::org_policy::current()), "otherApps") {
+        return Err(why);
+    }
+    let tools = Tools::new(Engine { store: store.clone(), settings: Arc::new(Mutex::new(settings)), voice: false });
+    let answer = tools.call("run_routine", &json!({"routine":request["routine"], "values":request["values"]}));
+    if answer.is_error {
+        return Err(answer.text);
+    }
+    serde_json::from_str::<Value>(&answer.text).ok()
+        .and_then(|v| v["first_conversation_id"].as_str().map(|id| Value::String(id.to_owned())))
+        .ok_or_else(|| "Locust's routine runner did not return the first conversation. The request was not retried.".to_owned())
+}
+
 /// The saved routines, only when the window offered its runner: the door with no window offers none.
+#[cfg(test)]
 fn routines_if_offered(store: &Store, offered: bool) -> Option<Vec<Value>> {
     if !offered {
         return None;
@@ -1081,24 +1110,21 @@ impl Locust for Engine {
 
     /// The routines, only where the window offered its runner (door_routines): the door with no window has none.
     fn routines(&self) -> Option<Vec<Value>> {
-        routines_if_offered(&self.store, crate::door_routines::runner().is_some())
+        crate::door_routines::list(&self.store)
     }
 
     /// The routine card's own Run (index.ts `runRoutine`): the runner checks the values against the routine's inputs,
     /// and its refusal is passed on word for word.
     fn run_routine(&self, routine_id: &str, values: Option<&Value>) -> Result<String, String> {
-        let runner = crate::door_routines::runner().ok_or("This Locust does not offer routines to other apps. Nothing was started.")?;
-        runner.run_with_inputs(routine_id, None, values, None)?.map(|begun| begun.mission_id)
+        crate::door_routines::run(&self.store, routine_id, values)
     }
 
     fn routine_steps(&self) -> Vec<(String, u64, u64, String)> {
-        crate::door_routines::runner()
-            .map(|runner| runner.running().into_iter().map(|p| (p.routine_id, p.step, p.of, p.mission_id)).collect())
-            .unwrap_or_default()
+        crate::door_routines::steps(&self.store)
     }
 
     fn routine_last_step(&self, routine_id: &str) -> Option<String> {
-        crate::door_routines::last_step(routine_id)
+        crate::door_routines::last(&self.store, routine_id)
     }
 
     fn usage(&self) -> Result<(std::collections::HashMap<String, String>, std::collections::HashMap<String, String>), String> {

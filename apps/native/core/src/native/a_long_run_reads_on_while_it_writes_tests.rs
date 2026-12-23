@@ -271,3 +271,47 @@ fn a_codex_run_that_floods_far_past_its_queue_is_written_whole_and_in_order() {
     let numbers: Vec<u64> = events.iter().map(|r| r["event"]["sequence"].as_u64().unwrap()).collect();
     assert_eq!(numbers, (1..=numbers.len() as u64).collect::<Vec<_>>());
 }
+
+/// A window told of a refusal reads the turn's record to see it, so the record is on disk first, even while an append is
+/// slow. The announcement is watched for from inside the refusal's own append, before it is written.
+#[test]
+fn a_provider_refusal_is_on_disk_before_a_scout_window_hears_of_it() {
+    use std::io::BufRead;
+    let temp = Temp::new();
+    let store = temp.store();
+    let mission = "mission_refused_look";
+    let mut wire = crate::engine_process::scout_notice_stream_for_test(store.root(), true);
+    let mut line = String::new();
+    while !line.contains("\"ready\"") {
+        line.clear();
+        assert!(wire.read_line(&mut line).unwrap() > 0);
+    }
+    wire.get_ref().set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let wire = Mutex::new(wire);
+    let early = Mutex::new(None);
+    let mut writer =
+        LedgerWriter::create_runtime(&store, mission, "Look.", "account-default", "opencode", "opencode", &[], None).unwrap();
+    let path = writer.path.clone();
+    let (give, given_events) = mpsc::channel();
+    let refusal = json!({"code": "opencode.runtime_error", "detail": "The provider is out of room.", "given": 1});
+    give.send(Event { kind: "adapter.diagnostic".into(), payload: refusal, thread: None }).unwrap();
+    give.send(given(2, "run.completed")).unwrap();
+    let before_append = |batch: &[Event]| {
+        if batch.iter().any(|e| e.kind == "adapter.diagnostic") {
+            let mut heard = String::new();
+            let _ = wire.lock().unwrap().read_line(&mut heard);
+            *early.lock().unwrap() = Some(heard);
+        }
+    };
+    let mut runtime = Paced { given: given_events, taken: Arc::default() };
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut registered = Some(Registered(Vec::new(), None, None));
+    let pipe = Pipe { max_waiting: MAX_WAITING_EVENTS, before_append: &before_append };
+    drive_runtime_with(&mut runtime, &mut writer, &flag, &mut registered, &Channel::new(), mission, &store, pipe);
+    assert_eq!(early.lock().unwrap().as_deref(), Some(""), "nothing is announced while the refusal is still unwritten");
+    let mut heard = String::new();
+    wire.lock().unwrap().read_line(&mut heard).unwrap();
+    assert!(heard.contains(mission) && heard.contains("The provider is out of room."), "{heard}");
+    assert!(kinds_on_disk(&path).contains(&"adapter.diagnostic".to_owned()));
+    crate::engine_process::close_notice_streams_for_test(store.root());
+}

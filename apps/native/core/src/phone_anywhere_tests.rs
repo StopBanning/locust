@@ -707,7 +707,13 @@ impl RoomState {
                         _ => None,
                     })
                     .collect();
-                self.send_to(peer_id, json!({ "t": "ok", "as": "pc", "devices": online }));
+                // room-core.ts accountOf: a relay that offers GitHub always says the room's account, or that it has none.
+                let mut ok = json!({ "t": "ok", "as": "pc", "devices": online });
+                if self.github_forget.is_some() {
+                    ok["github"] = self.github_account.as_ref()
+                        .map_or(json!(false), |(user, login, ..)| json!({ "user": user, "login": login }));
+                }
+                self.send_to(peer_id, ok);
                 let others: Vec<u64> = self
                     .peers
                     .iter()
@@ -3033,6 +3039,47 @@ fn refuses_another_account_or_a_token_github_does_not_know_and_pairs_nothing() {
     }
     assert!(pc.settings().devices.is_empty());
     pc.dispose();
+}
+
+// phone-anywhere.ts:683: a sign-in finished in the browser while this computer was away is known when its line is back,
+// and one let go meanwhile is forgotten.
+#[test]
+fn a_github_sign_in_finished_while_the_line_was_down_is_known_when_it_is_back() {
+    let relay = MemoryRelay::with_github(Arc::new(|_, _| {}));
+    let (dir, pc, _) = github_pc(&relay);
+    let start = pc.github_link().expect("github_link URL");
+    let named = |key: &str| {
+        start.split_once('?').unwrap().1.split('&').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('=')).unwrap().to_owned()
+    };
+    pc.dispose();
+    assert_eq!(relay.github_linked(&named("room"), &named("link"), 42, "octo").0, 200);
+    let again = |expected: Option<&str>| {
+        let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+            directory: dir.path().clone(),
+            calls: FakeCalls::new(),
+            relay: Arc::new(|| "https://relay.test".to_owned()),
+            refusal: None,
+            changed: None,
+            connect: relay.connector(),
+            now: None,
+            protect_file: Some(Arc::new(|_| Ok(()))),
+            retry_ms: Some(Arc::new(|_| 20)),
+            away: None,
+            hooks: None,
+            desk: None,
+            notes: None,
+            github_user: None,
+            computer_name: None,
+            mcp: None,
+        });
+        pc.load();
+        until(3_000, || pc.connected() && pc.settings().github_login.as_deref() == expected);
+        assert_eq!(pc.settings().github_login.as_deref(), expected);
+        pc.dispose();
+    };
+    again(Some("octo"));
+    relay.room.lock().unwrap().github_account = None;
+    again(None);
 }
 
 #[test]

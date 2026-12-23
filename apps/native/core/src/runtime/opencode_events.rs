@@ -545,15 +545,8 @@ impl Normalizer {
             if self.error.as_ref().is_some_and(ErrorFacts::session_ended) {
                 p["sessionEnded"] = json!(true);
             }
-            let mut out = vec![];
-            if let Some(k) = self.error.as_ref().and_then(ErrorFacts::limit) {
-                out.push(self.emit(
-                    "route.limit_detected",
-                    json!({"kind":k,"message":text(&message,16384)}),
-                ));
-            }
-            out.push(self.emit("run.failed", p));
-            return out;
+            // Only the failure, as opencode-events.ts `finish`: a free model running out is not the account's limit.
+            return vec![self.emit("run.failed", p)];
         }
         if self.saw_tokens {
             let mut u =
@@ -639,3 +632,6 @@ mod opencode_error_tests;
 #[cfg(test)]
 #[path = "opencode_events_case_tests.rs"]
 mod opencode_events_case_tests;
+#[cfg(test)]
+#[path = "opencode_free_limit_tests.rs"]
+mod opencode_free_limit_tests;

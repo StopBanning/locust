@@ -101,6 +101,7 @@ impl SinceBrief {
 pub struct Kept {
     pub comments: Option<CommentWatch>,
     pub comment_turns: HashMap<String, CommentTurn>,
+    pub(super) pending_looks: HashMap<String, super::PendingLook>,
     pub settings: ScoutSettings,
     pub cards: Vec<ScoutCard>,
     pub seen: Vec<String>,
@@ -211,6 +212,9 @@ impl Kept {
             }
             obj.insert("commentTurns".into(), Value::Object(turns));
         }
+        if !self.pending_looks.is_empty() {
+            obj.insert("pendingLooks".into(), Value::Object(self.pending_looks.iter().map(|(id, look)| (id.clone(), look.to_json())).collect()));
+        }
         obj.insert("settings".into(), self.settings.to_json());
         obj.insert(
             "cards".into(),
@@ -270,6 +274,10 @@ impl Kept {
                     .collect()
             })
             .unwrap_or_default();
+        let pending_looks = parsed.get("pendingLooks").and_then(Value::as_object).map(|obj| {
+            obj.iter().filter(|(id, _)| crate::ledger::safe_id(id))
+                .filter_map(|(id, value)| super::PendingLook::from_json(value).map(|look| (id.clone(), look))).collect()
+        }).unwrap_or_default();
         let cards = parsed
             .get("cards")
             .and_then(Value::as_array)
@@ -347,6 +355,7 @@ impl Kept {
         Self {
             comments,
             comment_turns,
+            pending_looks,
             settings,
             cards,
             seen,

@@ -142,12 +142,12 @@ fn one_line(text: &str) -> String {
     }
 }
 
+/// Counted as JavaScript counts a string's length, which is how the ledger checks a prompt it is given.
 fn bounded(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
+    if text.encode_utf16().count() <= max {
         text.to_owned()
     } else {
-        let prefix: String = text.chars().take(max.saturating_sub(1)).collect();
-        format!("{prefix}…")
+        format!("{}…", crate::groups::utf16_prefix(text, max.saturating_sub(1)))
     }
 }
 
@@ -295,9 +295,11 @@ fn claude_session(path: &Path, bytes: u64, mtime_ms: i64, now_ms: i64) -> Option
 
 fn codex_names(codex_home: &Path) -> HashMap<String, String> {
     let mut names = HashMap::new();
-    let Ok(text) = fs::read_to_string(codex_home.join("session_index.jsonl")) else {
+    // Read with replacement, as session-import.ts does: one torn line does not cost every name.
+    let Ok(bytes) = fs::read(codex_home.join("session_index.jsonl")) else {
         return names;
     };
+    let text = String::from_utf8_lossy(&bytes);
     for line in text.lines() {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -622,14 +624,21 @@ fn slim_codex(entry: &Value) -> Option<Value> {
 
 pub fn session_exchanges(runtime: ImportRuntime, path: &Path) -> io::Result<Vec<Exchange>> {
     let file = File::open(path)?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
     let mut kept = String::new();
-    for line in reader.lines() {
-        let line = line?;
+    // session-import.ts reads as UTF-8 with replacement: a line with half a character is skipped, not the session.
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if reader.read_until(b'\n', &mut bytes)? == 0 {
+            break;
+        }
+        let raw = String::from_utf8_lossy(&bytes);
+        let line = raw.trim_end_matches('\n').trim_end_matches('\r');
         if line.is_empty() {
             continue;
         }
-        let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         let slim = match runtime {
@@ -1078,10 +1087,10 @@ pub fn cursor_exchanges(home: &Path, session_id: &str, cwd: &str) -> Result<Vec<
                     continue;
                 }
                 close(&mut prompt, &mut answer, &mut finished, &mut exchanges);
-                prompt = Some(text.chars().take(MAX_PROMPT).collect());
+                prompt = Some(crate::groups::utf16_prefix(&text, MAX_PROMPT));
             } else if role == "assistant" && prompt.is_some() {
                 let combined = format!("{answer}\n{}", extract_words(&message["content"]));
-                answer = combined.trim().chars().take(MAX_ANSWER).collect();
+                answer = crate::groups::utf16_prefix(combined.trim(), MAX_ANSWER);
                 finished = !message["content"]
                     .as_array()
                     .is_some_and(|arr| arr.iter().any(|p| p["type"] == "tool-call"));
@@ -1201,7 +1210,7 @@ pub fn open_code_exchanges(text: &str, session_id: &str) -> Result<Vec<Exchange>
                 let idx = order.len();
                 order.push(PromptAcc {
                     id: msg_id.to_owned(),
-                    text: words.chars().take(MAX_PROMPT).collect(),
+                    text: crate::groups::utf16_prefix(&words, MAX_PROMPT),
                     started_at,
                     answer: String::new(),
                     finished_at: None,
@@ -1218,7 +1227,7 @@ pub fn open_code_exchanges(text: &str, session_id: &str) -> Result<Vec<Exchange>
             };
             let acc = &mut order[idx];
             let combined = format!("{}\n{words}", acc.answer);
-            acc.answer = combined.trim().chars().take(MAX_ANSWER).collect();
+            acc.answer = crate::groups::utf16_prefix(combined.trim(), MAX_ANSWER);
             let is_stop = info.get("finish").and_then(|v| v.as_str()) == Some("stop");
             let has_error = info.get("error").is_some_and(|v| !v.is_null());
             if is_stop && !has_error {
@@ -1262,18 +1271,36 @@ pub trait OpenCodeRunner {
 
 pub struct SystemOpenCodeRunner;
 
+/// agent-session-import.ts createOpenCodeSessionReader: an OpenCode that says nothing for 30 seconds is stopped.
+const OPENCODE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A command's whole output, or None when it could not start or was still going at `limit` (it and what it started are
+/// then ended).
+fn output_within(command: &mut Command, limit: std::time::Duration) -> Option<std::process::Output> {
+    use std::process::Stdio;
+    let child = crate::runtime::process::spawn(command, Stdio::null(), Stdio::piped()).ok()?;
+    let pid = child.id();
+    let (done, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(child.wait_with_output());
+    });
+    match said.recv_timeout(limit) {
+        Ok(output) => output.ok(),
+        Err(_) => {
+            crate::runtime::process::end_terminal_tree(pid);
+            None
+        }
+    }
+}
+
 impl OpenCodeRunner for SystemOpenCodeRunner {
     fn run_opencode(&self, args: &[&str]) -> Result<Option<String>, String> {
         let Ok(exe) = crate::runtime::discovery::find_named("opencode") else {
             return Ok(None);
         };
-        let out = Command::new(exe)
-            .args(args)
-            .output()
-            .map_err(|_| "OpenCode could not read its sessions. Nothing was imported.".to_owned())?;
-        if !out.status.success() {
-            return Err("OpenCode could not read its sessions. Nothing was imported.".into());
-        }
+        let out = output_within(Command::new(exe).args(args), OPENCODE_LIMIT)
+            .filter(|out| out.status.success())
+            .ok_or("OpenCode could not read its sessions. Nothing was imported.")?;
         Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
     }
 }

@@ -1621,21 +1621,24 @@ fn push_issue(issues: &mut Vec<&'static str>, code: &'static str) {
     }
 }
 
-fn phase_after_event(current: &'static str, event_type: Option<&str>) -> &'static str {
-    match event_type {
-        Some("run.started" | "mission.started") => "running",
-        Some("run.completed" | "mission.completed") => "completed",
-        Some("run.failed" | "mission.failed") => "failed",
-        Some("run.cancelled" | "mission.aborted") => "cancelled",
-        _ => current,
-    }
+/// index.ts phaseFor: the runtime's own last word decides, whatever Locust recorded after it; with none, a failure to start
+/// or keep the runtime; with neither, no ending is recorded.
+fn phase_for(events: &[Value], host_failures: &[Value]) -> &'static str {
+    let ended = events.iter().rev().find_map(|event| match event["type"].as_str() {
+        Some("run.completed" | "mission.completed") => Some("completed"),
+        Some("run.failed" | "mission.failed") => Some("failed"),
+        Some("run.cancelled" | "mission.aborted") => Some("cancelled"),
+        _ => None,
+    });
+    ended.unwrap_or(if host_failures.is_empty() { "interrupted" } else { "failed" })
 }
 
 /// Rebuild a `RecoveredMission`-shaped JSON value from a single `.jsonl` ledger file on disk.
 /// Matches `packages/mission-store`'s `readLedgerFile` shape so `mission_record_markdown` and
 /// `raw_record_json` read strictly what was recorded on disk.
 pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    // index.ts reads the file as UTF-8 with replacement: a last line cut inside a character costs that line only.
+    let raw = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
     if raw.trim().is_empty() {
         return None;
     }
@@ -1661,9 +1664,14 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
     let mut peer_links: Vec<Value> = Vec::new();
     let mut edit_checks: Vec<Value> = Vec::new();
     let mut approvals: Vec<Value> = Vec::new();
-    let mut phase: &'static str = "pending";
     let mut last_updated_at = String::new();
     let mut ledger_sequence: u64 = 0;
+    // index.ts readLedgerFile: each record carries the next ledgerSequence (when the file numbers them at all), and the
+    // first record that does not, or that cannot be read, is kept out with everything after it.
+    let mut numbered: Option<bool> = None;
+    let mut expected: u64 = 1;
+    // The turn's own events count from 1 too: one missing or written twice keeps it and its tail out.
+    let mut events_numbered: Option<bool> = None;
 
     for line in complete_slice.lines() {
         let trimmed = line.trim();
@@ -1672,8 +1680,13 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
         }
         let Ok(rec) = serde_json::from_str::<Value>(trimmed) else {
             push_issue(&mut issues, "invalid-record");
-            continue;
+            break;
         };
+        if *numbered.get_or_insert(rec.get("ledgerSequence").is_some()) && rec["ledgerSequence"].as_u64() != Some(expected) {
+            push_issue(&mut issues, "invalid-record");
+            break;
+        }
+        expected += 1;
         let kind = rec
             .get("recordType")
             .or_else(|| rec.get("type"))
@@ -1690,17 +1703,24 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     metadata = Some(meta.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.event") => {
                 if let Some(event) = rec.get("event").filter(|v| v.is_object()) {
+                    if *events_numbered.get_or_insert(event.get("sequence").is_some())
+                        && event["sequence"].as_u64() != Some(events.len() as u64 + 1)
+                    {
+                        push_issue(&mut issues, "invalid-record");
+                        break;
+                    }
                     if let Some(at) = event.get("occurredAt").and_then(Value::as_str) {
                         last_updated_at = at.to_owned();
                     }
-                    phase = phase_after_event(phase, event.get("type").and_then(Value::as_str));
                     events.push(event.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.host_failure") => {
@@ -1708,10 +1728,10 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     if let Some(at) = failure.get("occurredAt").and_then(Value::as_str) {
                         last_updated_at = at.to_owned();
                     }
-                    phase = "failed";
                     host_failures.push(failure.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.checkpoint") => {
@@ -1727,6 +1747,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     checkpoints.push(cp.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.peer") => {
@@ -1741,6 +1762,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     peer_links.push(peer.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.edit_check") => {
@@ -1757,6 +1779,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                     edit_checks.push(check.clone());
                 } else {
                     push_issue(&mut issues, "invalid-record");
+                    break;
                 }
             }
             Some("mission.approval") => {
@@ -1776,7 +1799,10 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
                 }
                 approvals.push(approval.clone());
             }
-            _ => push_issue(&mut issues, "invalid-record"),
+            _ => {
+                push_issue(&mut issues, "invalid-record");
+                break;
+            }
         }
         if let Some(seq) = rec
             .get("ledgerSequence")
@@ -1788,9 +1814,7 @@ pub fn recover_mission_from_path(path: &std::path::Path) -> Option<Value> {
     }
 
     let metadata = metadata?;
-    if phase == "running" {
-        phase = "interrupted";
-    }
+    let phase = phase_for(&events, &host_failures);
     Some(json!({
         "metadata": metadata,
         "events": events,
@@ -3163,6 +3187,119 @@ mod tests {
         assert!(md.contains("Checked from disk."));
         assert!(md.contains("**Finished.**"));
         assert!(md.contains("truncated-tail") || md.contains("incomplete"));
+    }
+
+    /// The header and events of a small turn, each record as the writer numbers it.
+    fn turn_lines(id: &str) -> (Vec<String>, Events) {
+        let meta = make_metadata(id, "Check the ledger.", "codex", iso(0, 1));
+        let mut ev = Events::new(&meta);
+        let record = |sequence: u64, at: String, event: Value| {
+            json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": sequence, "occurredAt": at, "event": event})
+                .to_string()
+        };
+        let lines = vec![
+            json!({"recordType": "mission.created", "schemaVersion": 22, "ledgerSequence": 1, "occurredAt": iso(0, 1), "metadata": meta})
+                .to_string(),
+            record(2, iso(0, 0), ev.started(0)),
+            record(3, iso(0, 5), ev.said("Checked from disk.", 0, "msg_1")),
+        ];
+        (lines, ev)
+    }
+
+    #[test]
+    fn a_tail_cut_inside_a_character_keeps_the_turn() {
+        // index.ts readLedgerFile reads the file as UTF-8 with replacement, then drops only the unfinished last line.
+        let dir = TestDir::new("torn-character");
+        let path = dir.0.join("m_1.jsonl");
+        let (lines, _) = turn_lines("m_1");
+        let mut bytes = format!("{}\n", lines.join("\n")).into_bytes();
+        // The app stopped while writing a line with a curly quote in it: only the quote's first two bytes landed.
+        bytes.extend_from_slice(b"{\"recordType\":\"mission.event\",\"text\":\"it\xE2\x80");
+        std::fs::write(&path, bytes).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("the turn is still read");
+        assert_eq!(recovered["issues"], json!(["truncated-tail"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_gap_in_the_ledger_is_not_called_readable() {
+        // index.ts readLedgerFile: a record out of sequence is "noncontiguous", and it and its tail are ignored.
+        let dir = TestDir::new("gap");
+        let path = dir.0.join("m_1.jsonl");
+        let (mut lines, mut ev) = turn_lines("m_1");
+        // Record 4 is lost; 5 and 6 follow.
+        lines.push(json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": 5, "occurredAt": iso(0, 30),
+            "event": ev.said(" After the gap.", 0, "msg_2")}).to_string());
+        lines.push(json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": 6, "occurredAt": iso(1, 0),
+            "event": ev.completed(1, Some("Done"))}).to_string());
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("recovered mission");
+        assert_eq!(recovered["issues"], json!(["invalid-record"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
+        let md = mission_record_markdown(&RecordSource {
+            missions: &[recovered],
+            teammate: Some("Wren"),
+            folder: None,
+            locust_version: "0.1.0",
+            saved_at: SAVED_AT,
+            missing_parent: None,
+        });
+        assert!(md.contains("record incomplete"), "{md}");
+        assert!(!md.contains("record readable"), "{md}");
+        assert!(!md.contains("After the gap."), "{md}");
+    }
+
+    #[test]
+    fn an_event_missing_between_two_good_records_is_not_called_readable() {
+        // index.ts readLedgerFile checks the event's own number as well as the record's.
+        let dir = TestDir::new("event-gap");
+        let path = dir.0.join("m_1.jsonl");
+        let (mut lines, mut ev) = turn_lines("m_1");
+        let _lost = ev.said(" Never written.", 0, "msg_2");
+        lines.push(json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": 4, "occurredAt": iso(0, 30),
+            "event": ev.said(" After the gap.", 0, "msg_2")}).to_string());
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("recovered mission");
+        assert_eq!(recovered["issues"], json!(["invalid-record"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn how_a_turn_ended_is_the_runtimes_own_last_word() {
+        // index.ts phaseFor. A turn that was only created read "(pending)", and one that finished before Locust failed to
+        // keep the runtime read as failed.
+        let dir = TestDir::new("phases");
+        let path = dir.0.join("m_1.jsonl");
+        let (lines, mut ev) = turn_lines("m_1");
+        let phase_of = |lines: &[String]| {
+            std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+            recover_mission_from_path(&path).expect("recovered mission")["phase"].clone()
+        };
+        let failure = |at: u64| json!({"recordType": "mission.host_failure", "schemaVersion": 22, "ledgerSequence": at, "occurredAt": iso(1, 10),
+            "failure": {"kind": "host", "message": "The runtime could not be kept.", "occurredAt": iso(1, 10)}}).to_string();
+        assert_eq!(phase_of(&lines[..1]), "interrupted", "only created");
+        assert_eq!(phase_of(&lines), "interrupted", "started and cut off");
+        assert_eq!(phase_of(&[lines[0].clone(), failure(2)]), "failed", "never started");
+        let done = json!({"recordType": "mission.event", "schemaVersion": 22, "ledgerSequence": 4, "occurredAt": iso(1, 0),
+            "event": ev.completed(1, Some("Done"))}).to_string();
+        let mut finished = lines.clone();
+        finished.push(done);
+        assert_eq!(phase_of(&finished), "completed");
+        finished.push(failure(5));
+        assert_eq!(phase_of(&finished), "completed", "a host failure after the runtime's own ending");
+    }
+
+    #[test]
+    fn a_record_written_twice_is_not_kept_twice() {
+        // The same ledgerSequence again is out of sequence too: the answer is not doubled.
+        let dir = TestDir::new("twice");
+        let path = dir.0.join("m_1.jsonl");
+        let (mut lines, _) = turn_lines("m_1");
+        lines.push(lines[2].clone());
+        std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+        let recovered = recover_mission_from_path(&path).expect("recovered mission");
+        assert_eq!(recovered["issues"], json!(["invalid-record"]));
+        assert_eq!(recovered["events"].as_array().unwrap().len(), 2);
     }
 
     #[test]

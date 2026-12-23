@@ -250,7 +250,9 @@ pub(crate) fn carry_decision_with_account(
             "This turn did not stop on its plan running out or its provider or process failing, so there is nothing to carry on.".into()
         });
     }
-    let other_account = reason == Some(Reason::Plan) && also.account.as_deref()
+    // carry-on.ts `sameAccount`: a failed or a finished turn may move to another account of its agent too, not only one whose
+    // plan ran out.
+    let other_account = also.account.as_deref()
         .is_some_and(|id| crate::agent_accounts::is_account_id(id) && Some(id) != spent_account);
     if to_runtime == from && !cut_off && !other_account {
         let name = display_name(from);
@@ -392,7 +394,8 @@ fn action_name(p: &Value) -> String {
         Some(w) if !w.is_empty() && w != name => format!("{head}: {w}"),
         _ => head,
     };
-    full.chars().take(300).collect()
+    // checkpoint.ts `.slice(0, 300)` counts UTF-16 units, as the reader does.
+    crate::ledger_write::utf16_cut(&full, 300)
 }
 
 /// reconcileMission: the checkpoint a stopped turn gets, from its ledger alone. `incomplete` is a ledger that stopped
@@ -445,7 +448,8 @@ pub fn reconcile(metadata: &Value, events: &[Value], incomplete: bool, reason: &
             e["type"].as_str().unwrap_or("")
         ));
     }
-    let summary: String = latest_final(events).unwrap_or_default().replace('\0', "").chars().take(MAX_CHECKPOINT_SUMMARY_LENGTH).collect();
+    // boundedSummary counts UTF-16 units, as the reader does: a reply full of emoji still gives a checkpoint it keeps.
+    let summary = crate::ledger_write::utf16_cut(&latest_final(events).unwrap_or_default().replace('\0', ""), MAX_CHECKPOINT_SUMMARY_LENGTH);
     let mut checkpoint = json!({
         "schemaVersion": 1,
         "missionId": metadata["missionId"],

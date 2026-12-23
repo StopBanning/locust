@@ -1217,7 +1217,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let system = std::env::var("SystemRoot").ok();
         // Composer.tsx:2618 `disabled={running || ...}`: no mode is chosen while a turn runs; it keeps the muted ink
         // (`.lc-control:disabled`, shell.css:9153-9156).
-        let mode_locked = composer_running(s);
+        // The mode of a comparison on screen is that comparison's, and fixed (Composer.tsx:1142-1147).
+        let mode_locked = composer_running(s) || crate::compare_view::asked(s).is_some();
         let mut mode_btn = crate::look::controls::composer_footer_chip(&l, None, mode_word, true, 6.0, s.mode_chip_hover && !mode_locked)
             .key("mode-chip")
             .expanded(s.mode_menu)
@@ -1336,13 +1337,18 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
 
         // Home sits above the message box, which stays at the window's foot (Electron: FirstLaunch in App's thread
         // column, the composer under it). Drawing Home in place of the whole column left no message box (live hour).
-        if crate::pages::is(s, crate::pages::Page::Home) {
+        let above = if crate::pages::is(s, crate::pages::Page::Home) {
+            Some(crate::home_panel::home_view(s, p))
+        } else {
+            crate::compare_view::on_screen(s).map(|_| crate::compare_view::view(s, p))
+        };
+        if let Some(above) = above {
             return col()
                 .grow(1.0)
                 .shrink()
                 .h_full()
                 .child(menus_press_away(s))
-                .child(crate::home_panel::home_view(s, p))
+                .child(above)
                 // App.tsx:10758,10837–10838: full main-column diagnostic, then the composer.
                 .children(keychain_note())
                 .child(column(picker, width))
@@ -2046,13 +2052,13 @@ fn picker_card(l: &crate::look::controls::Look, list: El, foot: Option<El>) -> E
 
 fn picker_card_with(l: &crate::look::controls::Look, head: Option<El>, list: El, foot: Option<El>) -> El {
     // `.lc-picker` (shell.css:14080): 420 wide, 11 round and clipped, as `.lc-menu` is.
-    let mut card = keeps_its_presses(col()
+    let mut card = col()
         .w(PICKER_W)
         .radius(MENU_RADIUS)
         .clip_rounded(MENU_RADIUS)
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
-        .border_layout());
+        .border_layout();
     for shadow in l.t.shadows("shadow-menu") {
         card = card.box_shadow(shadow);
     }
@@ -2223,7 +2229,7 @@ pub(crate) fn menu_item(l: &crate::look::controls::Look, key: &str, name: &str, 
 /// Settings first.
 fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, current: &str) -> El {
     let runtime = mode_menu_runtime(s, teammate);
-    let mut menu = crate::window_glass::frosted_surface(s, l.dark, keeps_its_presses(menu_card(l, "mode-menu", MENU_W, "mode-chip"))).label("Permission mode");
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark, menu_card(l, "mode-menu", MENU_W, "mode-chip")).label("Permission mode");
     // Your own agent's modes in its own words, in place of Locust's five, once it has offered some at a session
     // (session/new `modes.availableModes`); the pick is set with session/set_mode at its next turn (row 50).
     let own = locust_core::mode_facts::own_agent_modes(&runtime);
@@ -2562,32 +2568,36 @@ pub(super) fn close_composer_menus(s: &mut State) {
     s.compare.model_menu = None;
     s.compare.effort_menu = None;
     s.effort_held = None;
-    // The menus go, and the pointer is over none of them.
-    s.compare.pointer_on_menu = false;
 }
 
-/// A press inside a menu over the box is the menu's own (useDismissOnOutsidePress.ts:39-43 leaves a press on the panel
-/// alone): the menu says while the pointer is over it, and the press-away below leaves such a press alone. Hover takes no
-/// press and no focus, so the menu's rows and the box keep theirs.
-pub(crate) fn keeps_its_presses(card: El) -> El {
-    card.on_hover_change(|s: &mut State, over, _| s.compare.pointer_on_menu = over)
-}
+/// The menus over the box, by key. A press inside one is that menu's own (useDismissOnOutsidePress.ts:39-43).
+const BOX_MENUS: [&str; 6] = ["model-picker", "compare-model-picker", "mode-menu", "comparison-mode-menu", "compare-mode-menu",
+    "compare-effort-menu"];
 
 /// A press on the workroom where nothing takes it puts the box's menus away (Composer.tsx:822-839,
 /// useDismissOnOutsidePress.ts:29-70). It lies under everything else in the column, so a press on a control is still that
 /// control's. It takes a press only while a menu is open, but it is always there: the page under it has no key, so a
 /// child that came and went before it would make the page a new one each time, and it would fade out and slide in again.
+/// A press on a menu's own padding reaches it too, since nothing there takes it, so it looks at what is drawn under the
+/// pointer and leaves a press inside one of the menus alone.
 fn menus_press_away(s: &State) -> El {
-    // The menus that keep their own presses (`keeps_its_presses`); the + and folder menus close as they did.
+    // The + and folder menus close as they did.
     let open = s.model_menu.is_some() || s.mode_menu || crate::compare_view::compare_menu_open(s);
     let layer = el().key("composer-press-away").absolute(0.0, 0.0).w_full().h_full().role("presentation");
     if !open {
         return layer;
     }
-    layer.cursor(rune::Cursor::Default).on_press(|s: &mut State| {
-        if !s.compare.pointer_on_menu {
-            close_composer_menus(s);
+    layer.cursor(rune::Cursor::Default).on_drag(|_: &mut State, drag: &mut rune::Drag, tx: &mut Tx| {
+        if drag.phase != rune::Phase::Up || drag.cancelled() {
+            return;
         }
+        let [x, y] = drag.window_point();
+        tx.element_at(x, y, |s: &mut State, picked, _| {
+            let on_menu = picked.is_some_and(|at| at.path().split('/').any(|part| BOX_MENUS.contains(&part)));
+            if !on_menu {
+                close_composer_menus(s);
+            }
+        });
     })
 }
 

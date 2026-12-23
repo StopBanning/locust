@@ -457,6 +457,8 @@ fn is_the_exact_command_the_exact_file_inside_the_folder_or_the_one_connector_to
     save_pending_rule(&h.ch, &waiting, RuleEffect::Allow).unwrap();
     h.ch.decide(Answer::Decision { approval_id: id, decision: Decision::ApproveOnce, reason: None }).unwrap();
     asking.join().unwrap().unwrap();
+    // The record says the card's answer saved a rule (index.ts:3896).
+    assert_eq!(h.ch.take_recorded().iter().map(|r| r.by.as_str()).collect::<Vec<_>>(), ["card-saving-a-rule"]);
     let saved = crate::approval_rule_store::list(&h.store).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(
@@ -599,8 +601,9 @@ fn refuses_a_rule_for_such_a_command_with_the_cards_own_sentence_and_none_for_an
     assert!(crate::approval_rule_store::list(&h.store).unwrap().is_empty());
 }
 
-// A saved deny tells the run which rule refused it, in the rule's own sentence (Electron's decideByRules gives
-// ruleSentence as the denial's reason), so the teammate can say why instead of retrying.
+// A saved deny tells the run which rule refused it, in the rule's own sentence after the host's own words (index.ts
+// answerByDecision, apps/desktop/src/main/index.ts:2564: `A rule the person saved says no: ${sentence}`), so the
+// teammate can say why instead of retrying.
 #[test]
 fn a_saved_deny_tells_the_run_which_rule_refused_it() {
     let h = host();
@@ -616,7 +619,10 @@ fn a_saved_deny_tells_the_run_which_rule_refused_it() {
     }
     match handle.join().unwrap().unwrap().0 {
         Answer::Decision { decision: Decision::Deny, reason: Some(reason), .. } => {
-            assert_eq!(reason, rule_sentence(&rule(RuleEffect::Deny, RuleKind::Command, "git push"), None));
+            assert_eq!(
+                reason,
+                format!("A rule the person saved says no: {}", rule_sentence(&rule(RuleEffect::Deny, RuleKind::Command, "git push"), None))
+            );
         }
         other => panic!("not a saved deny with its sentence: {other:?}"),
     }

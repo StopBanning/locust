@@ -4,7 +4,7 @@
 use super::*;
 use locust_core::chat_apps::{ChatAppId, ChatAppSettings, SlackTokens, spaced_code};
 use locust_core::chat_discord_fmt::DISCORD_DEVELOPER_PORTAL;
-use locust_core::chat_host;
+use locust_core::chat_host::{self, ChatChange};
 use locust_core::chat_link::TokenInput;
 use locust_core::chat_slack_fmt::slack_manifest_link;
 
@@ -125,9 +125,16 @@ pub(super) fn reload(s: &mut State) {
             Some(chat_host::settings(app))
         };
         #[cfg(not(test))]
-        let answer = chat_host::settings_available().then(|| chat_host::settings(app));
+        let answer = match chat_host::request(app, ChatChange::Read) {
+            Ok(settings) => Some(settings),
+            Err(refusal) if refusal == chat_host::UNSUPPORTED => {
+                s.chat_apps.failures.insert(app, chat_host::UNSUPPORTED);
+                continue;
+            }
+            Err(_) => None,
+        };
         if let Some(settings) = answer {
-            if s.chat_apps.failures.get(&app) == Some(&READ_FAILED) {
+            if s.chat_apps.failures.get(&app) == Some(&READ_FAILED) || s.chat_apps.failures.get(&app) == Some(&chat_host::UNSUPPORTED) {
                 s.chat_apps.failures.remove(&app);
             }
             s.chat_apps.set_settings(app, settings);
@@ -143,6 +150,7 @@ fn busy_for(s: &State, app: ChatAppId) -> bool {
 
 fn editable(s: &State, app: ChatAppId) -> bool {
     !busy_for(s, app) && !s.chat_apps.managed
+        && s.chat_apps.failures.get(&app) != Some(&chat_host::UNSUPPORTED)
 }
 
 fn has_input(s: &State, app: ChatAppId) -> bool {
@@ -211,23 +219,21 @@ fn start_telegram_change(s: &mut State, work: impl FnOnce() -> Option<ChatAppSet
 #[cfg(not(test))]
 fn run_telegram_change(change: Change, drawn: ChatAppSettings, input: Option<TokenInput>) -> Option<ChatAppSettings> {
     let app = ChatAppId::Telegram;
-    if chat_host::managed_refusal().is_some() || !chat_host::settings_available() {
-        return None;
-    }
-    // The host may have heard a pairing or changed policy after the press, while queued.
-    let current = chat_host::settings(app);
+    if chat_host::managed_refusal().is_some() { return None; }
+    // The owner may have heard a pairing or changed policy after the press, while queued.
+    let current = chat_host::request(app, ChatChange::Read).ok()?;
     if target_of(&current) != target_of(&drawn)
         || matches!(change, Change::Pair) && (current.link != drawn.link || current.code != drawn.code)
         || matches!(change, Change::Alerts(_)) && current.alerts != drawn.alerts
     {
         return Some(current);
     }
-    Some(match change {
-        Change::Connect => chat_host::set_token(app, input?),
-        Change::Pair => chat_host::new_link(app),
-        Change::Remove => chat_host::remove(app),
-        Change::Alerts(on) => chat_host::set_alerts(app, on),
-    })
+    chat_host::request(app, match change {
+        Change::Connect => ChatChange::Token(input?),
+        Change::Pair => ChatChange::Pair,
+        Change::Remove => ChatChange::Remove,
+        Change::Alerts(on) => ChatChange::Alerts(on),
+    }).ok()
 }
 
 fn finish_telegram_change(s: &mut State) -> bool {
@@ -251,14 +257,14 @@ fn finish_telegram_change(s: &mut State) -> bool {
 
 fn execute_change(s: &mut State, app: ChatAppId, change: Change) -> Option<ChatAppSettings> {
     // The native host remains the authority if policy changed after the Settings snapshot was read.
-    let allowed = chat_host::managed_refusal().is_none() && chat_host::settings_available();
+    let allowed = chat_host::managed_refusal().is_none();
     execute_change_with(s, app, change, allowed)
 }
 
 /// `execute_change` once the host has answered whether a change is allowed now.
 fn execute_change_with(s: &mut State, app: ChatAppId, change: Change, allowed: bool) -> Option<ChatAppSettings> {
     let allowed = || allowed;
-    Some(match change {
+    let request = match change {
         Change::Connect => {
             let take = |value: &mut TextEdit| {
                 let mut submitted = std::mem::take(value);
@@ -274,13 +280,14 @@ fn execute_change_with(s: &mut State, app: ChatAppId, change: Change, allowed: b
                 ChatAppId::Telegram => TokenInput::Single(take(&mut a.telegram_token)),
             };
             // Electron clears the password inputs after submission even when the host refuses.
-            return allowed().then(|| chat_host::set_token(app, input));
+            return if allowed() { chat_host::request(app, ChatChange::Token(input)).ok() } else { None };
         }
-        Change::Pair if allowed() => chat_host::new_link(app),
-        Change::Remove if allowed() => chat_host::remove(app),
-        Change::Alerts(on) if allowed() => chat_host::set_alerts(app, on),
+        Change::Pair if allowed() => ChatChange::Pair,
+        Change::Remove if allowed() => ChatChange::Remove,
+        Change::Alerts(on) if allowed() => ChatChange::Alerts(on),
         _ => return None,
-    })
+    };
+    chat_host::request(app, request).ok()
 }
 
 pub(super) fn chat_status(state: &ChatAppSettings) -> String {
@@ -452,12 +459,12 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return completed;
     }
     let (changed, wait) = follow(s, chat_host::changes(), chrono::Utc::now().timestamp_millis());
-    // The host has no waker into the window: look again within a second while the section is up.
-    tx.wake_after(wait.unwrap_or(FOLLOW_EVERY).min(FOLLOW_EVERY));
+    // The engine's existing bundled reader and the local owner's changed callback
+    // both wake this section on a new revision. Only the pairing expiry needs a deadline.
+    if let Some(wait) = wait { tx.wake_after(wait); }
     changed || completed
 }
 
-const FOLLOW_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// `poll` at a given change count and time: whether anything was read or asked, and how long until the next
 /// pairing runs out.

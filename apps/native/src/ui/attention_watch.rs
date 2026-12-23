@@ -39,7 +39,7 @@ pub(super) fn poll_ended(
     for id in ended {
         // main/index.ts runs 'carry on' before 'attention', and attention says nothing for a turn carried on: a turn
         // whose ending has not yet said so is looked at again next time, and one carried on is not told of.
-        match native::may_tell_of_end(&id) {
+        match locust_core::engine_api::api().may_tell_of_end(&id) {
             None => {
                 s.live_turns.insert(id);
                 continue;

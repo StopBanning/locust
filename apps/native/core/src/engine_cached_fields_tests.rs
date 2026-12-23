@@ -77,3 +77,60 @@ fn the_reader_wakes_for_content_or_a_notice_but_not_reordering() {
     assert_eq!(client.room_notices()[0].message, "A notice");
     assert!(client.room_notices().is_empty());
 }
+
+#[test]
+fn the_end_attention_state_changes_the_read_key_before_any_other_read_changes() {
+    let mut first = response();
+    first["end_unsaid"] = json!(["turn_a"]);
+    first["end_carried"] = json!([]);
+    let before = reads_from(&first).0.fingerprint;
+    first["end_unsaid"] = json!([]);
+    first["end_carried"] = json!(["turn_a"]);
+    assert_ne!(before, reads_from(&first).0.fingerprint, "a carried turn must wake the window even without another running-list change");
+}
+
+#[test]
+fn an_engine_memory_update_wakes_the_window_once_even_on_a_stale_read() {
+    let client = Client::new(PathBuf::new());
+    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&wakes);
+    *crate::invariants::lock(&client.inner.wake) = Some(Arc::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    }));
+    client.inner.changes.store(1, Ordering::Relaxed);
+    let mut said = response();
+    let memory = crate::people::MemoryChanged {
+        by: "fixture".into(), kept: vec!["fact".into()], proposed: vec!["proposal".into()],
+        forgotten: vec!["forgotten".into()], rewritten: vec!["rewritten".into()],
+        proposed_changes: vec!["changed".into()], proposed_forgets: vec!["forget".into()],
+        proposed_tidy: 2, tidy_refused: vec!["refused".into()], about_you_suggested: vec!["about".into()],
+    };
+    said["memory_changes"] = memory_changes_json(&[memory.clone()]);
+    client.inner.accept_reads(0, &said);
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    assert_eq!(client.memory_changes(), vec![memory]);
+    assert!(client.memory_changes().is_empty());
+    assert!(crate::invariants::lock(&client.inner.reads).is_none(), "stale snapshot is not retained");
+}
+
+#[test]
+fn the_window_uses_the_engines_carried_and_undecided_missions() {
+    let client = Client::new(PathBuf::new());
+    let mut said = response();
+    said["end_unsaid"] = json!(["turn_a"]);
+    said["end_carried"] = json!(["turn_b"]);
+    client.inner.accept_reads(0, &said);
+    assert_eq!(client.may_tell_of_end("turn_a"), None);
+    assert_eq!(client.may_tell_of_end("turn_b"), Some(false));
+    assert_eq!(client.may_tell_of_end("turn_c"), Some(true));
+    said["end_unsaid"] = json!([]);
+    client.inner.accept_reads(0, &said);
+    assert_eq!(client.may_tell_of_end("turn_a"), Some(true));
+}
+
+#[test]
+fn checkpoint_changes_are_never_retried_after_an_unknown_reply() {
+    for op in ["undo-checkpoint", "put-back-checkpoint"] {
+        assert!(!only_reads(&json!({"op": op})));
+    }
+}

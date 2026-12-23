@@ -121,6 +121,7 @@ struct TestFixDeps {
     started: Mutex<Vec<RecordedStart>>,
     stopped: Mutex<Vec<String>>,
     ends: Mutex<HashMap<String, FixTurnEnd>>,
+    durable_ends: std::sync::atomic::AtomicBool,
 }
 
 impl TestFixDeps {
@@ -133,6 +134,7 @@ impl TestFixDeps {
             started: Mutex::new(Vec::new()),
             stopped: Mutex::new(Vec::new()),
             ends: Mutex::new(HashMap::new()),
+            durable_ends: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }
@@ -173,6 +175,10 @@ impl ScoutFixDeps for TestFixDeps {
 
     fn stop(&self, run_id: &str) {
         self.stopped.lock().unwrap().push(run_id.to_owned());
+    }
+
+    fn has_ended(&self, mission_id: &str) -> bool {
+        self.durable_ends.load(std::sync::atomic::Ordering::SeqCst) && self.ends.lock().unwrap().contains_key(mission_id)
     }
 
     fn end_of(&self, mission_id: &str) -> FixTurnEnd {
@@ -961,4 +967,60 @@ fn one_fix_at_a_time_and_a_stop_ends_the_one_under_way_with_its_reason() {
     let stopped = deps.stopped.lock().unwrap().clone();
     assert!(!stopped.is_empty() && stopped.iter().all(|r| r == "run_1"), "{stopped:?}");
     assert!(!fixes.busy());
+}
+
+// The same durable record is visible when the transient run-end feed was absent
+// before registration, or when it dropped while a fix was already waiting.
+#[test]
+fn a_scout_fix_reads_its_completed_record_even_when_no_end_notice_arrived() {
+    let (_top, folder, root) = project();
+    let (deps, scheduler, fixes) = fixes_with(&root, Arc::new(|cwd, _| {
+        fs::write(cwd.join("answer.txt"), "42\n").unwrap();
+        WorkAction::End(FixTurnEnd { phase: FixTurnPhase::Completed, said: Some("Fixed".into()), failed: None, asked: false })
+    }));
+    deps.durable_ends.store(true, std::sync::atomic::Ordering::SeqCst);
+    // A lost feed cannot fire the mocked transient callback; its record is already complete.
+    *deps.fixes_slot.lock().unwrap() = None;
+    let handle = std::thread::spawn(move || fixes.prepare(&FixPrepareInput {
+        fix_id: new_fix_id(), teammate_id: "tm_wren".into(), name: "Wren".into(),
+        command: "synthetic check".into(), folder,
+    }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !handle.is_finished() && scheduler.pending_count() == 0 {
+        assert!(std::time::Instant::now() < deadline, "the fix did not reach its wait");
+        std::thread::yield_now();
+    }
+    // If the catch-up check was lost, advance the virtual answer deadline to expose
+    // the refusal instead of leaving the failing test parked forever.
+    scheduler.advance_ms(SCOUT_FIX_MS);
+    assert!(matches!(handle.join().unwrap(), ScoutFixOutcome::Ready { mission_id, .. } if mission_id == "mission_1"));
+    assert!(deps.stopped.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_scout_fix_waiting_during_a_dropped_feed_rejoins_from_its_record() {
+    let (_top, folder, root) = project();
+    let (deps, scheduler, fixes) = fixes_with(&root, Arc::new(|cwd, _| {
+        fs::write(cwd.join("answer.txt"), "42\n").unwrap();
+        WorkAction::Hang
+    }));
+    deps.durable_ends.store(true, std::sync::atomic::Ordering::SeqCst);
+    *deps.fixes_slot.lock().unwrap() = None;
+    let worker = fixes.clone();
+    let handle = std::thread::spawn(move || worker.prepare(&FixPrepareInput {
+        fix_id: new_fix_id(), teammate_id: "tm_wren".into(), name: "Wren".into(),
+        command: "synthetic check".into(), folder,
+    }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while scheduler.pending_count() == 0 {
+        assert!(std::time::Instant::now() < deadline && !handle.is_finished(), "the fix did not reach its wait");
+        std::thread::yield_now();
+    }
+    deps.ends.lock().unwrap().insert("mission_1".into(), FixTurnEnd {
+        phase: FixTurnPhase::Completed, said: Some("Fixed".into()), failed: None, asked: false,
+    });
+    fixes.reconcile_waiting(); // the same entry point Scout's feed-ready reconciliation uses
+    scheduler.advance_ms(SCOUT_FIX_MS);
+    assert!(matches!(handle.join().unwrap(), ScoutFixOutcome::Ready { mission_id, .. } if mission_id == "mission_1"));
+    assert!(deps.stopped.lock().unwrap().is_empty());
 }

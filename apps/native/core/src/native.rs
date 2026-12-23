@@ -154,7 +154,7 @@ pub mod hooks {
     pub(super) static ON_BEFORE_CHECKPOINT: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// Fired once on the turn's thread after the start is timed as starting the runtime, before the runtime is run.
     #[cfg(test)]
-    pub(super) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    pub(crate) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// Fired once with the new turn's ledger, after its record is made and before the messages it was shown are linked.
     #[cfg(test)]
     pub(super) static BEFORE_PEER_LINKS: Mutex<Option<Box<dyn FnOnce(&Path) + std::marker::Send>>> = Mutex::new(None);
@@ -990,6 +990,22 @@ fn resolve_run_folder(
         let _ = crate::folders::use_folder(store, &run_folder, &chrono::Utc::now().to_rfc3339());
     }
     own_branch_folder(store, teammate, runtime_name, run_folder)
+}
+
+/// The person's own folder for a run that works in a copy of it (a comparison's column, a Scout fix). The run is filed
+/// under that folder, never under the copy (codex-mission.ts:1788-1804: `slot.cwd` moves only where it runs): the copy
+/// goes away, and a conversation filed under it could not be carried on after Keep.
+fn slot_project_folder(store: &Store, electron: &Path, teammate: &Teammate, origin: &Origin, continues: Option<&str>) -> Option<PathBuf> {
+    origin.slot.as_ref()?.cwd.as_ref()?;
+    let named = origin.folder.clone()?;
+    let recorded = continues.and_then(turn_records).and_then(|earlier| earlier.metadata["workspaceId"].as_str().map(str::to_owned));
+    let project = match run_folder_choice(store, electron, teammate, Some(named.clone()), recorded.as_deref()) {
+        Ok(RunFolder::Here(folder)) => folder,
+        _ => named,
+    };
+    // Known from here on, so the conversation carries on there from any other folder.
+    let _ = crate::folders::learn(store, &[(crate::workspace_settings::workspace_id_for(&project), project.to_string_lossy().into_owned())]);
+    Some(project)
 }
 
 /// Conversation cwd: teammate folder, else Electron's last workspace, else ~/Documents/Locust.
@@ -2193,6 +2209,13 @@ pub fn may_tell_of_end(mission: &str) -> Option<bool> {
         return None;
     }
     Some(!crate::invariants::lock(&CARRIED).iter().any(|m| m == mission))
+}
+
+/// Attention is decided in the process that ends and carries turns, not the window's local statics.
+pub(crate) fn end_attention_state() -> (Vec<String>, Vec<String>) {
+    let unsaid = crate::invariants::lock(&UNSAID);
+    let carried = crate::invariants::lock(&CARRIED);
+    (unsaid.clone(), carried.clone())
 }
 
 /// main/carry-on.ts `carry`: carry a turn that stopped on its plan, its provider or its process on to another agent.
@@ -4030,7 +4053,8 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         }
     }
     // The mode and sandbox the turn really runs in, where it stands, and who started it, as Electron records them.
-    let turn_workspace_id = crate::workspace_settings::workspace_id_for(repository_root.as_deref().unwrap_or(&folder));
+    let filed_under = slot_project_folder(&store, &electron, &job.teammate, &origin, continues_folder_mission.as_deref());
+    let turn_workspace_id = crate::workspace_settings::workspace_id_for(repository_root.as_deref().or(filed_under.as_deref()).unwrap_or(&folder));
     let resolved_route_id = route_id_at_start(runtime_name, model.as_deref(), effective_account.as_deref());
     let mut extra = json!({
         "mode": mode.as_str(),
@@ -4501,6 +4525,24 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                         }),
                     )],
                 );
+            } else {
+                // A side question releases the same pool slot as any turn.
+                // Only the slot is news to relay and rooms: its mission,
+                // owner and private reply must not be handed to either.
+                run_end.ended(
+                    || Ok(()),
+                    || {
+                        relay().on_slot_released();
+                        Ok(())
+                    },
+                    vec![(
+                        "room tasks",
+                        Box::new(|| {
+                            crate::rooms::on_slot_released(&memory_store);
+                            Ok(())
+                        }),
+                    )],
+                );
             }
             // After the relay's and rooms' own endings, before Scout's (main/index.ts run-end steps).
             crate::approval_record_note::on_run_ended(&memory_store, &memory_id);
@@ -4775,6 +4817,17 @@ fn flush_approvals(writer: &mut LedgerWriter, channel: &Channel, mission_id: &st
     write_approvals(writer, mission_id, channel.take_recorded_for(mission_id));
 }
 
+/// Electron records every admitted answer in answerApproval (main/index.ts:2467-2470, 2499-2527).
+/// Our runtime writes those answers in order, but the last flush can race with a person answering a still-waiting
+/// card. Close admission first (release and decide use the same lock), then write all accepted answers still owed.
+/// A refused write takes the existing unwritten-answers run-end path. No channel lock is held across disk writes.
+fn release_and_flush_approvals(writer: &mut LedgerWriter, channel: &Channel, mission_id: &str) {
+    channel.release(mission_id);
+    #[cfg(test)]
+    approval_order_tests::after_closing_approval_admission();
+    flush_approvals(writer, channel, mission_id);
+}
+
 /// An approval flush in a run that streams (streamed-event-batches.ts): the text that came before the cards is written
 /// first, so their records stand after it. `drive_runtime` takes what the runtime already holds into `text` first.
 fn flush_approvals_after_text(
@@ -4909,8 +4962,7 @@ fn run_turn(
                   registered: &mut Option<Registered>,
                   channel: &Channel,
                   mission_id: &str| {
-        flush_approvals(writer, channel, mission_id);
-        channel.release(mission_id);
+        release_and_flush_approvals(writer, channel, mission_id);
         drop(registered.take());
     };
     // codex-mission.ts:3192-3208 and 3243: a run stopped before its runtime is launched (while the folder was read,
@@ -5329,7 +5381,7 @@ fn drive_loop(
             }
             pass_on_denials(runtime, channel, mission_id);
             finish_steer();
-            channel.release(mission_id);
+            release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
             drop(registered.take());
             return;
         }
@@ -5387,15 +5439,18 @@ fn drive_loop(
         }
         match event {
             Ok(Some(event)) => {
-                if event.kind == "adapter.diagnostic" {
-                    crate::scout::host::on_diagnostic(store, mission_id, &event.payload);
-                }
+                // A Scout refusal is visible to a reconnecting window before it is announced.
+                let scout_diagnostic = (event.kind == "adapter.diagnostic"
+                    && crate::scout::host::provider_refusal(&event.payload).is_some()).then(|| event.payload.clone());
                 let done = terminal(&event.kind);
                 let now = std::time::Instant::now();
                 let written = written.and_then(|()| text.push_on(vec![event], now, disk)).and_then(|()| {
                     // The run's end, and the bound (codex-mission.ts:1233): everything waiting lands before more is read.
-                    if done || text.pending_count() >= max_waiting { text.flush_on(disk) } else { Ok(()) }
+                    if done || scout_diagnostic.is_some() || text.pending_count() >= max_waiting { text.flush_on(disk) } else { Ok(()) }
                 });
+                if written.is_ok() && let Some(payload) = scout_diagnostic {
+                    crate::scout::host::on_diagnostic(store, mission_id, &payload);
+                }
                 // A record that cannot be written stops the run (returning drops the runtime, which ends its process),
                 // and the thread says so in ledgerFailure.ts's words: the run was stopped, never held.
                 if let Err(error) = &written {
@@ -5408,9 +5463,11 @@ fn drive_loop(
                     write_approvals(&mut writer, mission_id, std::mem::take(&mut held));
                     flush_approvals(&mut writer, channel, mission_id);
                     drop(writer);
+                    #[cfg(test)]
+                    approval_order_tests::after_terminal_approval_flush();
                     pass_on_denials(runtime, channel, mission_id);
                     finish_steer();
-                    channel.release(mission_id);
+                    release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                     drop(registered.take());
                     return;
                 }
@@ -5426,7 +5483,7 @@ fn drive_loop(
                     drop(writer);
                     pass_on_denials(runtime, channel, mission_id);
                     finish_steer();
-                    channel.release(mission_id);
+                    release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                     drop(registered.take());
                     return;
                 }
@@ -5439,7 +5496,7 @@ fn drive_loop(
                 drop(writer);
                 pass_on_denials(runtime, channel, mission_id);
                 finish_steer();
-                channel.release(mission_id);
+                release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                 drop(registered.take());
                 return;
             }

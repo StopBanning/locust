@@ -485,3 +485,41 @@ fn the_admitted_issue_survives_the_engine_request_and_copies_only_to_its_success
     let other = other["ok"]["conversationId"].as_str().unwrap_or_else(|| panic!("{other}"));
     assert_eq!(crate::github_issues::remembered(&store, other), None);
 }
+
+#[test]
+fn a_window_read_hears_the_engines_memory_change_without_a_second_reader() {
+    let t = Temp::new();
+    let _guard = native::hooks::install(t.store(), None);
+    native::push_memory_changed(crate::people::MemoryChanged {
+        by: "fixture".into(), kept: vec!["fixture memory".into()], ..Default::default()
+    });
+    let ordinary = answer(&crate::engine_api::InProcess, &json!({"op": "reads"}));
+    assert!(ordinary["ok"]["memory_changes"].is_null(), "{ordinary}");
+    let window = answer(&crate::engine_api::InProcess, &json!({"op": "reads", "memoryChanges": true}));
+    assert!(window["ok"]["memory_changes"].as_array().is_some_and(|rows| rows.iter().any(|row| row["by"] == "fixture" && row["kept"] == json!(["fixture memory"]))), "{window}");
+    let next = answer(&crate::engine_api::InProcess, &json!({"op": "reads", "memoryChanges": true}));
+    assert_eq!(next["ok"]["memory_changes"], json!([]));
+}
+
+#[test]
+fn checkpoint_mutations_use_the_engines_running_folder_gate() {
+    let t = Temp::new();
+    let store = t.store();
+    let _guard = native::hooks::install(store.clone(), None);
+    let folder = t.0.join("work");
+    let file = folder.join("note.txt");
+    std::fs::write(&file, "before").unwrap();
+    let saved = crate::checkpoints::Turn::begin(&store, &folder);
+    std::fs::write(&file, "after").unwrap();
+    saved.finish(&store, "mission_old").unwrap();
+    let active = crate::checkpoints::Turn::begin(&store, &folder);
+    for op in ["undo-checkpoint", "put-back-checkpoint"] {
+        let said = answer(&crate::engine_api::InProcess, &json!({"op": op, "folder": folder, "mission": "mission_old", "turns": ["mission_old"]}));
+        assert_eq!(said["error"], "A turn is still running in this folder.", "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+    }
+    drop(active);
+    let said = answer(&crate::engine_api::InProcess, &json!({"op": "undo-checkpoint", "folder": folder, "mission": "mission_old"}));
+    assert_eq!(said["ok"]["restored"], json!(["note.txt"]), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+}

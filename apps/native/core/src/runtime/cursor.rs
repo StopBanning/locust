@@ -389,7 +389,8 @@ impl<R: std::io::Read> std::io::Read for ProjectedOutput<R> {
 
 impl Cursor {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::null())?;
+        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
+        let stderr = super::records::KeptStderr::of(&mut child);
         // spawn configured a piped stdin; no prior take occurs.
         let mut stdin = child
             .stdin
@@ -480,7 +481,7 @@ impl Cursor {
             input,
             control,
             lines,
-            normal: CursorNormalizer::default(),
+            normal: CursorNormalizer::default().with_stderr(stderr),
             queued: VecDeque::new(),
             stopping: None,
             cancel: None,
@@ -602,6 +603,9 @@ impl Runtime for Cursor {
         refusal(turn.mode, turn.effort.as_deref()).map_or(Ok(()), |why| Err(err(why)))?;
         if turn.prompt.trim().is_empty() {
             return Err(err("Prompt must be nonempty"));
+        }
+        if let Some(stderr) = &mut self.normal.stderr {
+            stderr.hide(&turn.prompt);
         }
         // Prompt on stdin, then close (process-runner default transport).
         self.send(turn.prompt.as_bytes().to_vec())?;

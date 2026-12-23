@@ -92,7 +92,9 @@ fn epoch_ms() -> u64 {
 
 pub(super) fn conversation_draft_key(s: &State) -> Option<String> {
     let target = composer_target(s)?;
-    Some(composer::draft_key(target.conversation_id(), &target.teammate.id))
+    // Under a comparison the box is the conversation's behind it (App.tsx:8399-8400), not a new one's.
+    let compared = crate::compare_view::asked(s).and_then(crate::compare_view::asked_conversation);
+    Some(composer::draft_key(compared.or(target.conversation_id()), &target.teammate.id))
 }
 
 pub(super) fn sync_draft_key(s: &mut State) {
@@ -365,7 +367,11 @@ pub(super) fn composer_placeholder(s: &State) -> String {
 }
 
 pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'_>>) -> String {
-    // Electron 3f8b2e0b2 Composer.tsx:1153 gives the selected send destination precedence over the local status.
+    // Electron 3f8b2e0b2 Composer.tsx:1153 gives the selected send destination precedence over the local status, and a
+    // comparison on screen comes before every one of them (`asking === undefined` in each).
+    if let Some(cmp) = crate::compare_view::asked(s) {
+        return composer::asking_placeholder(crate::compare_view::asked_columns(cmp));
+    }
     if crate::background_runs::chosen(s) {
         return crate::background_runs::PLACEHOLDER.into();
     }
@@ -939,6 +945,23 @@ pub(super) fn cycle_mode(s: &mut State) {
     }
 }
 
+/// App.tsx:5127-5136 `askCompare`: the words leave the box once a column has them, and come back with the reason when
+/// none would take them.
+fn ask_comparison(s: &mut State, typed: &str) {
+    let (words, files) = crate::page_points_ui::with_points(s, typed, &s.attached);
+    let prompt = composer::with_attachments(&words, &files);
+    if let Err(why) = crate::compare_view::ask_compare(s, &prompt) {
+        s.composer_note = Some(why);
+        return;
+    }
+    crate::tag_send::send_tags(s, &composer::with_attachments(typed, &s.attached));
+    crate::page_points_ui::sent(s);
+    s.composer_note = None;
+    s.draft.clear();
+    s.attached.clear();
+    s.tagged.clear();
+}
+
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
     s.decision_press = None;
@@ -978,6 +1001,12 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         terminal_panel::run_command(s);
         return;
     }
+    // App.tsx:5127-5136: every column of the comparison on screen gets it, before any other way to send.
+    if crate::compare_view::asked(s).is_some() {
+        ask_comparison(s, &typed);
+        return;
+    }
+    crate::compare_view::leave_kept(s);
     if crate::background_runs::pending(s) {
         return;
     }

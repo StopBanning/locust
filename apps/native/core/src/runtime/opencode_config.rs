@@ -114,9 +114,14 @@ pub fn with_parent_git(mut config: Value, mode: Mode, repository_root: &str) -> 
             allowed.entry("*").or_insert(json!("deny"));
         }
         None => {
+            // Anywhere else stays as the mode says: Approve each asks (commands.ts:2222-2224), the rest refuse.
+            let elsewhere = match config["permission"]["external_directory"].as_str() {
+                Some("ask") => "ask",
+                _ => "deny",
+            };
             let mut allowed = serde_json::Map::new();
             allowed.insert(pattern, json!("allow"));
-            allowed.insert("*".into(), json!("deny"));
+            allowed.insert("*".into(), json!(elsewhere));
             config["permission"]["external_directory"] = Value::Object(allowed);
         }
     }

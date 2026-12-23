@@ -16,6 +16,19 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[path = "chat_host_wire.rs"]
+pub(crate) mod wire;
+
+/// The Settings operations addressed exclusively to the engine that owns these links.
+pub enum ChatChange {
+    Read,
+    Token(TokenInput),
+    Pair,
+    Remove,
+    Alerts(bool),
+}
+pub const UNSUPPORTED: &str = wire::UNSUPPORTED;
+
 struct NoopHttp;
 impl HttpClient for NoopHttp {
     fn send(&self, _req: HttpRequest) -> Result<HttpResponse, String> {
@@ -32,9 +45,22 @@ pub struct ChatHost {
     pub discord: Arc<ChatLink>,
     pub slack: Arc<ChatLink>,
     pub telegram: Arc<ChatLink>,
+    stop_watch: Arc<AtomicBool>,
+    watcher: Mutex<Option<std::thread::JoinHandle<()>>>,
+    // An in-process fallback also holds this lease. A second process cannot create
+    // chat transports even when it could not reach the existing owner's socket.
+    _lease: Option<std::fs::File>,
 }
 
 impl ChatHost {
+    fn dispose(&self) {
+        self.stop_watch.store(true, Ordering::SeqCst);
+        for app in crate::chat_apps::CHAT_APPS { self.for_app(app).dispose(); }
+        if let Some(watcher) = crate::invariants::lock(&self.watcher).take() {
+            let _ = watcher.join();
+        }
+    }
+
     pub fn for_app(&self, app: ChatAppId) -> &Arc<ChatLink> {
         match app {
             ChatAppId::Discord => &self.discord,
@@ -45,15 +71,31 @@ impl ChatHost {
 }
 
 static HOST: OnceLock<Mutex<Option<Arc<ChatHost>>>> = OnceLock::new();
+static CLOSING: AtomicBool = AtomicBool::new(false);
+// A Settings mutation, including replacing a token, cannot interleave another mutation.
+static MUTATION: Mutex<()> = Mutex::new(());
 
 /// Bumped each time a chat app's link reports a change of its own (a pairing, a dropped connection), the way
 /// Electron's `onChanged` pushes it to the Settings row (ChatAppRow.tsx:16-18). The open App section reads again
 /// when this moves.
 static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static OWNER_EPOCH: OnceLock<u64> = OnceLock::new();
 
 /// How many changes the chat app links have reported so far.
-pub fn changes() -> u64 {
-    CHANGES.load(std::sync::atomic::Ordering::Relaxed)
+pub fn changes() -> u64 { crate::engine_api::api().chat_changes() }
+
+pub(crate) fn local_changes() -> u64 {
+    // A restarted engine must be a different revision, even when no callback has
+    // yet fired. The existing bundled reader compares this scalar, never a token.
+    OWNER_EPOCH.get().copied().unwrap_or_default().wrapping_add(CHANGES.load(Ordering::Relaxed))
+}
+
+fn owner_started() {
+    OWNER_EPOCH.get_or_init(|| {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        ((at.as_nanos() as u64).rotate_left(17) ^ u64::from(std::process::id())).max(1)
+    });
+    crate::engine_api::changed();
 }
 
 fn build_options(dir: std::path::PathBuf) -> ChatLinkOptions {
@@ -81,7 +123,10 @@ fn build_options(dir: std::path::PathBuf) -> ChatLinkOptions {
                 native::answer_approval(&approval_id, answers).is_ok()
             }
         }),
-        changed: Some(Arc::new(|_| { CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed); })),
+        changed: Some(Arc::new(|_| {
+            CHANGES.fetch_add(1, Ordering::Relaxed);
+            crate::engine_api::changed();
+        })),
         note: None,
         now: None,
         typing_ms: None,
@@ -122,7 +167,7 @@ fn read_team() -> Vec<ChatTeammate> {
         .unwrap_or_default()
 }
 
-fn start_turn(teammate_id: &str, text: &str, follow_up_of: Option<&str>) -> ChatStart {
+pub(crate) fn start_turn(teammate_id: &str, text: &str, follow_up_of: Option<&str>) -> ChatStart {
     let Some(store) = native::store() else {
         return ChatStart::Err { message: "Locust's data folder could not be found.".into() };
     };
@@ -150,7 +195,7 @@ fn start_turn(teammate_id: &str, text: &str, follow_up_of: Option<&str>) -> Chat
         model: None,
         effort: None,
     }) {
-        Ok(started) => ChatStart::Ok { mission_id: started.conversation_id },
+        Ok(started) => ChatStart::admitted(started.conversation_id, started.turn),
         Err(message) => ChatStart::Err { message },
     }
 }
@@ -204,15 +249,31 @@ fn is_mission_live(mission_id: &str) -> bool {
 }
 
 fn host() -> Option<Arc<ChatHost>> {
-    if cfg!(test) {
-        return None;
-    }
+    if CLOSING.load(Ordering::SeqCst) || crate::engine_api::shared() { return None; }
     let lock = HOST.get_or_init(|| Mutex::new(None));
     let mut guard = crate::invariants::lock(lock);
+    if CLOSING.load(Ordering::SeqCst) { return None; }
     if let Some(ref h) = *guard {
         return Some(h.clone());
     }
+    #[cfg(test)]
+    if let Some(h) = tests::process_test_host() {
+        *guard = Some(h.clone());
+        owner_started();
+        return Some(h);
+    }
+    if cfg!(test) { return None; }
     let dir = native::store()?.root().to_path_buf();
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut open = std::fs::OpenOptions::new();
+    open.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let lease = open.open(dir.join("chat-host.lock")).ok()?;
+    lease.try_lock().ok()?;
     #[cfg(target_os = "macos")]
     let (http, ws): (Arc<dyn HttpClient>, Arc<dyn WsClient>) = {
         let client = Arc::new(crate::chat_http::mac::MacUrlSessionClient::new());
@@ -240,8 +301,10 @@ fn host() -> Option<Arc<ChatHost>> {
     discord.load();
     slack.load();
     telegram.load();
-    let h = Arc::new(ChatHost { discord, slack, telegram });
+    let h = Arc::new(ChatHost { discord, slack, telegram, stop_watch: Arc::new(AtomicBool::new(false)),
+        watcher: Mutex::new(None), _lease: Some(lease) });
     *guard = Some(h.clone());
+    owner_started();
     watch_cards(&h, store_ledger_dir());
     Some(h)
 }
@@ -261,10 +324,12 @@ const GONE_AFTER_LOOKS: u32 = 60;
 
 /// Whether Locust's window is behind another app or minimized (index.ts phoneAlerts `away`). Nothing is said to a chat
 /// app while it is in front: the window shows the card.
-static WINDOW_AWAY: AtomicBool = AtomicBool::new(false);
+static WINDOW_AWAY: AtomicBool = AtomicBool::new(true);
 
 /// The window says whether it is away (behind another app, or minimized), as phoneAlerts' `away` asks.
-pub fn window_away(away: bool) {
+pub fn window_away(away: bool) { crate::engine_api::api().chat_away(away); }
+
+pub(crate) fn local_away(away: bool) {
     WINDOW_AWAY.store(away, Ordering::SeqCst);
 }
 
@@ -426,37 +491,61 @@ fn watch_cards(h: &Arc<ChatHost>, ledger_dir: Option<std::path::PathBuf>) {
         crate::scout::scheduler::RealScheduler::new(),
     );
     let mut hook = CardHook::new(links, alerts);
-    let _ = std::thread::Builder::new().name("chat-cards".into()).spawn(move || {
-        loop {
+    let stop = h.stop_watch.clone();
+    let watcher = std::thread::Builder::new().name("chat-cards".into()).spawn(move || {
+        while !stop.load(Ordering::SeqCst) {
             watch_once(&mut hook, &native::approvals_channel(), ledger_dir.as_deref(), &read_team, &is_mission_live);
             std::thread::sleep(std::time::Duration::from_millis(WATCH_MS));
         }
-    });
+    }).ok();
+    *crate::invariants::lock(&h.watcher) = watcher;
 }
 
-/// Distinguishes an unavailable settings host from a connected host that reports an app as Off.
-pub fn settings_available() -> bool {
-    host().is_some()
+/// Start once in the process that owns turns (Electron index.ts:10788-10807).
+/// The caller runs this outside the UI and socket accept loops.
+pub(crate) fn start_local() { let _ = host(); }
+
+/// Quit joins any initializing host before it leaves its lease. Nothing can
+/// initialize after CLOSING, and a new engine never connects beside the old one.
+pub(crate) fn stop_local() {
+    if cfg!(test) && std::env::var_os("LOCUST_TEST_CHAT_OWNER_ROOT").is_none() && HOST.get().is_none_or(|h| crate::invariants::lock(h).is_none()) { return; }
+    CLOSING.store(true, Ordering::SeqCst);
+    let _mutating = crate::invariants::lock(&MUTATION);
+    let h = HOST.get().and_then(|h| crate::invariants::lock(h).take());
+    if let Some(h) = h { h.dispose(); }
 }
 
+/// All window operations pass the selected engine. There is deliberately no
+/// local fallback when an installed engine cannot answer.
+pub fn request(app: ChatAppId, change: ChatChange) -> Result<ChatAppSettings, String> {
+    crate::engine_api::api().chat(app, change)
+}
+
+pub(crate) fn local_request(app: ChatAppId, change: ChatChange) -> Result<ChatAppSettings, String> {
+    if matches!(change, ChatChange::Read) {
+        return host().map(|h| h.for_app(app).settings()).ok_or_else(|| "Chat apps are unavailable.".into());
+    }
+    let _mutating = crate::invariants::lock(&MUTATION);
+    let h = host().ok_or("Chat apps are unavailable.")?;
+    // Re-check policy after admission; the window may show an older Settings row.
+    if let Some(why) = managed_refusal() {
+        let mut out = h.for_app(app).settings();
+        out.message = Some(why);
+        return Ok(out);
+    }
+    let link = h.for_app(app);
+    Ok(match change {
+        ChatChange::Read => unreachable!(),
+        ChatChange::Token(input) => link.set_token(input),
+        ChatChange::Pair => link.new_link(),
+        ChatChange::Remove => link.remove(),
+        ChatChange::Alerts(on) => link.set_alerts(on),
+    })
+}
+
+/// The in-process test/fixture view of a disabled host still reads Off.
 pub fn settings(app: ChatAppId) -> ChatAppSettings {
-    host().map(|h| h.for_app(app).settings()).unwrap_or_default()
-}
-
-pub fn set_token(app: ChatAppId, input: TokenInput) -> ChatAppSettings {
-    host().map(|h| h.for_app(app).set_token(input)).unwrap_or_default()
-}
-
-pub fn new_link(app: ChatAppId) -> ChatAppSettings {
-    host().map(|h| h.for_app(app).new_link()).unwrap_or_default()
-}
-
-pub fn remove(app: ChatAppId) -> ChatAppSettings {
-    host().map(|h| h.for_app(app).remove()).unwrap_or_default()
-}
-
-pub fn set_alerts(app: ChatAppId, on: bool) -> ChatAppSettings {
-    host().map(|h| h.for_app(app).set_alerts(on)).unwrap_or_default()
+    request(app, ChatChange::Read).unwrap_or_default()
 }
 
 pub fn managed_refusal() -> Option<String> {

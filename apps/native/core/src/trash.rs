@@ -209,6 +209,12 @@ pub fn empty_trash(store: &Store) -> Result<usize, String> {
         let copy_root = crate::compare_copies::compare_root(store);
         for compare in crate::compare::compares_gone_with(&compares, &trashed) {
             let _ = cmp_store.remove(&compare.compare_id);
+            // index.ts:10079 `discardCompareTrees`, before the copies: a folder only deleted leaves its worktree record
+            // in the person's repository, and the `locust/` branch a column's work went on.
+            if compare.changes && compare.changes_in.is_none() {
+                let slots: Vec<_> = compare.slots.iter().map(|column| column.slot).collect();
+                crate::compare_copies::discard_compare_worktrees_of(&compare.compare_id, &slots, &copy_root);
+            }
             let _ = crate::compare_copies::remove_compare_copies(&compare.compare_id, &copy_root);
         }
     }
