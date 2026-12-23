@@ -244,3 +244,36 @@ fn settings_chat_a_closed_wake_channel_names_the_pending_job() {
     );
     assert_eq!(result.unwrap_err(), "wake channel closed while waiting for the global folder open: read pending false; 1 folder opens pending");
 }
+
+#[test]
+fn settings_chat_reflows_command_descriptions_beside_a_fixed_folder_button() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    assert!(css.contains("flex-wrap: wrap;\n  gap: var(--lc-space-2) var(--lc-space-4);"));
+    assert!(css.contains(".lc-commandlist .lc-settingrow > .lc-button {\n  flex: none;"));
+    assert!(tokens.contains("--lc-space-4: 8px;"));
+    let (dir, s) = command_fixtures::state();
+    let description = "Reviews the changes made in this folder";
+    command_fixtures::write(&dir.0.join("electron/commands/team/review.md"),
+        &format!("---\ndescription: {description}\n---\nReview\n"));
+    let mut rt = window(s);
+    take_jobs(&mut rt, "the described command");
+    let command = "/team/review";
+    let get = |rt: &Runtime<State>, words: &str| rt.elements().into_iter()
+        .find(|node| node.text.as_deref() == Some(words)).unwrap();
+    let name = get(&rt, command);
+    let note = get(&rt, description);
+    let button = item(&rt, "chat-commands-open-global");
+    assert!((note.rect[0] - name.rect[0] - name.rect[2] - 8.0).abs() < 0.25);
+
+    rt.set_viewport((535.0, 800.0), 1.0);
+    for _ in 0..12 { rt.frame(0.05); }
+    let name = get(&rt, command);
+    let note = get(&rt, description);
+    let narrow_button = item(&rt, "chat-commands-open-global");
+    assert!(note.rect[1] >= name.rect[1] + name.rect[3]);
+    assert!((note.rect[0] - name.rect[0]).abs() < 0.25);
+    assert!(note.rect[0] + note.rect[2] <= narrow_button.rect[0] - 15.75);
+    assert!((narrow_button.rect[2] - button.rect[2]).abs() < 0.25);
+    assert!(narrow_button.focusable);
+}
