@@ -457,6 +457,8 @@ fn is_the_exact_command_the_exact_file_inside_the_folder_or_the_one_connector_to
     save_pending_rule(&h.ch, &waiting, RuleEffect::Allow).unwrap();
     h.ch.decide(Answer::Decision { approval_id: id, decision: Decision::ApproveOnce, reason: None }).unwrap();
     asking.join().unwrap().unwrap();
+    // The record says the card's answer saved a rule (index.ts:3896).
+    assert_eq!(h.ch.take_recorded().iter().map(|r| r.by.as_str()).collect::<Vec<_>>(), ["card-saving-a-rule"]);
     let saved = crate::approval_rule_store::list(&h.store).unwrap();
     assert_eq!(saved.len(), 1);
     assert_eq!(

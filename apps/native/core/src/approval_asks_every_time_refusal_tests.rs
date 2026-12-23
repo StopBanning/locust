@@ -34,6 +34,7 @@ fn always_refusal_on_asks_every_time_card_names_allow_once() {
             run_id: "run_browser_every_time".into(),
             item_id: None,
             steers_reason: false,
+            saved_as_rule: false,
         },
     );
 

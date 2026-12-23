@@ -919,6 +919,8 @@ struct Pending {
     item_id: Option<String>,
     /// A denial's reason goes to the run as its next input (Codex, ACP), not in the reply.
     steers_reason: bool,
+    /// This card's own "don't ask again" saved a rule: its answer is recorded as that (index.ts:3896).
+    saved_as_rule: bool,
 }
 
 /// Bounded per-run Always keys (`createRunAlways` in Electron `who-decides.ts`): least-recently-used runs are evicted
@@ -1414,13 +1416,15 @@ impl Channel {
                 };
                 let mut record = record_of(&request, &answer);
                 record.by = "earlier-always".into();
+                // In the record, not the thread: the person chose this on a card already (index.ts:2555-2558).
+                record.words = request.always_covers.as_ref().map(|covers| format!("The Always given earlier in this run allows {covers}."));
                 guard.recorded.push(record);
                 return Ok((answer, "locust"));
             }
             if guard.pending.len() >= MAX_PENDING {
                 return Err(format!("Locust denied an action because {MAX_PENDING} approvals are already waiting on you. Answer some of them and ask again."));
             }
-            guard.pending.insert(id.clone(), Pending { request, tx, run_id: run_id.to_owned(), item_id, steers_reason });
+            guard.pending.insert(id.clone(), Pending { request, tx, run_id: run_id.to_owned(), item_id, steers_reason, saved_as_rule: false });
         }
         let answer = wait_answer(&rx, cancel);
         // If wait ended without decide(), drop the pending entry.
@@ -1537,6 +1541,9 @@ impl Channel {
         let mut recorded = record_of(&pending.request, &answer);
         if enforced_note.is_some() {
             recorded.words = enforced_note;
+        }
+        if pending.saved_as_rule {
+            recorded.by = "card-saving-a-rule".into();
         }
         guard.recorded.push(recorded.clone());
         let denied = matches!(&answer, Answer::Decision { decision: Decision::Deny, .. });
@@ -2088,10 +2095,11 @@ fn save_pending_rule(
     card: &Request,
     effect: crate::approval_rules::RuleEffect,
 ) -> Result<(), String> {
-    let guard = crate::invariants::lock(&channel.inner);
+    let mut guard = crate::invariants::lock(&channel.inner);
+    let approval_id = card.approval_id.clone();
     let card = &guard
         .pending
-        .get(&card.approval_id)
+        .get(&approval_id)
         .ok_or("That approval is no longer waiting.")?
         .request;
     let teammate_id = guard
@@ -2123,6 +2131,9 @@ fn save_pending_rule(
         }
     };
     crate::approval_rule_store::add(&store, draft)?;
+    if let Some(waiting) = guard.pending.get_mut(&approval_id) {
+        waiting.saved_as_rule = true;
+    }
     Ok(())
 }
 
@@ -2539,7 +2550,10 @@ mod tests {
                 .unwrap()["behavior"],
             "allow"
         );
-        assert_eq!(ch.take_recorded_for("m")[1].by, "earlier-always");
+        let kept = ch.take_recorded_for("m");
+        assert_eq!(kept[0].by, "card", "an Always is an answer on the card, not a saved rule");
+        assert_eq!(kept[1].by, "earlier-always");
+        assert_eq!(kept[1].words.as_deref(), Some("The Always given earlier in this run allows every Write call."));
         let worker = ch.clone();
         let handle = std::thread::spawn(move || {
             worker.ask_claude("r", "m", "c", "Bash", &json!({}), "/tmp", &|| false)
