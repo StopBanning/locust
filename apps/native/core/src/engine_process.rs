@@ -946,6 +946,9 @@ impl Client {
         client
     }
 
+    #[cfg(test)]
+    pub(crate) fn refresh_for_capabilities_test(&self) { self.inner.refresh(); }
+
     /// Does an engine answer on this socket?
     pub fn answers(&self) -> bool {
         self.inner.call(json!({"op": "ping"})).ok().and_then(|v| v.as_str().map(|s| s == "engine")).unwrap_or(false)
