@@ -25,6 +25,7 @@ pub(crate) struct QueueIo {
     closing: bool,
     flush_result: Option<Result<(), String>>,
     returning: Vec<TrackedStart>,
+    known_refusals: Vec<String>,
     deferred: std::collections::VecDeque<Intent>,
     #[cfg(test)]
     read_hook: Option<ReadHook>,
@@ -211,7 +212,7 @@ fn write(s: &mut State, rows: Rows, intent: Intent) {
     s.queue_io.writing = Some(intent);
     #[cfg(test)]
     let hook = s.queue_io.write_hook.clone();
-    s.queue_io.answer.request((store, rows, originals), move |(store, rows, originals)| {
+    s.queue_io.answer.request((store, rows, originals), move |(store, mut rows, originals)| {
         #[cfg(test)]
         if let Some(write) = hook {
             // The seam holds the removal itself, not the original-word receipt.
@@ -224,7 +225,7 @@ fn write(s: &mut State, rows: Rows, intent: Intent) {
         let reply = if let Some(originals) = originals {
             composer::queue_store::write_dispatch(&store, &rows, &originals)
         } else {
-            composer::write_queue(&store, &rows).map(|_| ())
+            composer::write_queue(&store, &rows).map(|saved| carry_uncertainty(&mut rows, &saved))
         };
         Answer::Written(rows, reply)
     });
@@ -306,14 +307,14 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
 /// flight, a Stop, cancellation, or another start never clears this receipt.
 /// Detached first starts supply their matching admitted-row attempt too.
 fn finish_proven_receipts(s: &mut State) {
-    if s.queue_io.blocked() || s.queue_io.returning.is_empty() { return; }
+    if s.queue_io.blocked() || (s.queue_io.returning.is_empty() && s.queue_io.known_refusals.is_empty()) { return; }
     let Some(store) = s.data.clone() else { return; };
     let on_screen = s.flight.as_ref().and_then(|f| f.conversation_id.as_deref())
         .is_some_and(|conversation| crate::send_away::turn_on_screen(s, conversation).is_some());
     let attempt = s.send_starts;
     let page_visit = s.page_visit;
     let admitted = &s.send_admitted_rows;
-    let mut ids = Vec::new();
+    let mut ids = std::mem::take(&mut s.queue_io.known_refusals);
     s.queue_io.returning.retain(|entry| {
         // No navigation means the same Start remains on screen. Opening an
         // older detached Start always increments page_visit (send_away.rs).
@@ -327,6 +328,22 @@ fn finish_proven_receipts(s: &mut State) {
     s.queue_io.answer.request((store, ids), move |(store, ids)| {
         Answer::Finished(composer::queue_store::finish_dispatch(&store, &ids))
     });
+}
+
+/// Carry the one new durable hold into visible rows without dropping host
+/// rows or changing other ephemeral queue state.
+pub(super) fn carry_uncertainty(rows: &mut Rows, saved: &[composer::QueuedRow]) {
+    for row in rows {
+        if saved.iter().any(|item| item.id == row.id && item.held.as_deref() == Some(composer::queue::QUEUE_UNCERTAIN_NOTE)) {
+            row.held = Some(composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+        }
+    }
+}
+
+pub(super) fn finish_known_refusal(s: &mut State, ids: Vec<String>) {
+    s.queue_io.returning.retain(|entry| !entry.ids.iter().any(|id| ids.contains(id)));
+    s.queue_io.known_refusals.extend(ids);
+    finish_proven_receipts(s);
 }
 
 fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
@@ -554,6 +571,7 @@ mod job201_recovery_tests {
         ]));
         let (mut s, ready) = boot(&disk);
         s.browser.initialized = true;
+        let _host = native::hooks::install(disk.1.clone(),None);
         // The real send path, with only the host boundary replaced.
         s.test_send = Some(Arc::new(|target, prompt| {
             assert_eq!(target.as_deref(),Some("run_one"));

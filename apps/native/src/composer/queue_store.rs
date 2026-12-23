@@ -242,12 +242,17 @@ pub fn write_queue(store: &Store, rows: &[QueuedRow]) -> Result<Vec<QueuedRow>, 
     let mut saved = rows.to_vec();
     for row in &mut saved {
         if pending.iter().any(|entry| entry.id == row.id) {
-            row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+            // A restored explicit refusal or busy retry is known not to have
+            // started; its hold/retry stays as today. A row restored without
+            // either proof is uncertain until a person presses Send.
+            if row.held.is_none() && row.retry_at.is_none() {
+                row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+            }
             pending.retain(|entry| entry.id != row.id);
         }
     }
     write_file(store, &saved, &pending)?;
-    Ok(rows.iter().filter(|r| r.origin == Origin::Person).cloned().collect())
+    Ok(saved.into_iter().filter(|r| r.origin == Origin::Person).collect())
 }
 
 fn write_file(store: &Store, rows: &[QueuedRow], pending: &[QueuedRow]) -> Result<Vec<QueuedRow>, String> {
@@ -334,6 +339,52 @@ mod tests {
         assert!(parsed[0].restored);
         assert!(parse_queued_file("{}").is_err());
         assert!(parse_queued_file(r#"{"schemaVersion":2,"rows":[]}"#).is_err());
+    }
+
+    #[test]
+    fn job201_dispatch_receipt_and_remaining_queue_survive_one_atomic_replacement() {
+        // conversationQueue.ts:44–63 removes first and dispatches later; the unconfirmed
+        // interval now has its own durable originals, and reopening never starts them.
+        let root = std::env::temp_dir().join(format!("locust-job201-queue-{}-{}", std::process::id(), new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store = Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows = saved_queued_messages(&serde_json::json!([
+            {"id":"one","key":"run_one","text":"First","attachments":["note.txt"]},
+            {"id":"two","key":"run_one","text":"Second"},
+            {"id":"other","key":"run_other","text":"Other"}
+        ])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        write_dispatch(&store,&rows[2..],&rows[..2]).unwrap();
+        assert_eq!(read_queue(&store).unwrap(),rows[2..]);
+        // A distinct receipt can be acknowledged; never clear the other receipt.
+        finish_dispatch(&store,&["two".into()]).unwrap();
+        let reopened = recover_queue(&store).unwrap();
+        assert_eq!(reopened.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["one","other"]);
+        assert_eq!(reopened[0].text,"First");
+        assert_eq!(reopened[0].attachments,["note.txt"]);
+        assert_eq!(reopened[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        assert!(reopened[0].restored);
+        assert_eq!(recover_queue(&store).unwrap(),reopened);
+        // Explicitly removing it after reopening must not resurrect the receipt.
+        write_queue(&store,&reopened[1..]).unwrap();
+        assert_eq!(recover_queue(&store).unwrap(),reopened[1..]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job201_dispatch_receipt_before_removal_is_not_duplicated_on_recovery() {
+        let root = std::env::temp_dir().join(format!("locust-job201-queue-{}-{}",std::process::id(),new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store = Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows = saved_queued_messages(&serde_json::json!([
+            {"id":"one","key":"run_one","text":"First"}
+        ])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        write_dispatch(&store,&rows,&rows).unwrap();
+        let recovered = recover_queue(&store).unwrap();
+        assert_eq!(recovered.len(),1);
+        assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
