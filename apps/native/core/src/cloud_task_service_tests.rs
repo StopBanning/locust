@@ -275,3 +275,208 @@ fn says_any_other_refusal_in_codexs_words_with_no_cloud_computer_offer() {
         assert_eq!(started, CloudStartResult::Err { message: "Codex Cloud did not start the task: Error: rate limited, try later".into(), no_environment: None });
     });
 }
+
+#[cfg(unix)]
+fn with_cloud_exec_program(
+    stdout: &str,
+    stderr: &str,
+    exit_code: i32,
+    test: impl FnOnce(&CloudTaskService<'_>, &Path),
+) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("locust-cloud-exec");
+    let program = dir.path.join("codex");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then\n  echo probe >> calls\n  echo 'codex-cli 0.179.0'\n  exit 0\nfi\nprintf '%s\\n' launch \"$#\" \"$@\" >> calls\ncat reply\ncat error-reply >&2\nexit $(cat exit-code)\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(dir.path.join("reply"), stdout).unwrap();
+    std::fs::write(dir.path.join("error-reply"), stderr).unwrap();
+    std::fs::write(dir.path.join("exit-code"), exit_code.to_string()).unwrap();
+    let git = |args: &[&str], _: &Path| {
+        Ok(Ran::ok(match args[0] {
+            "remote" => "https://github.com/acme/widgets.git",
+            "rev-parse" => "topic",
+            _ => "",
+        }))
+    };
+    let service = CloudTaskService::from_runners(
+        dir.path.join("cloud-tasks.json"),
+        |args, cwd| super::run_codex(&program, args, cwd),
+        git,
+    )
+    .with_cli_check(|cwd| super::installed_cli(&program, cwd));
+    test(&service, &dir.path);
+}
+
+#[cfg(unix)]
+#[test]
+fn cloud_exec_uses_the_thread_events_and_disables_legacy_commands() {
+    use crate::cloud_tasks::CloudEnvironment;
+
+    with_cloud_exec_program(
+        concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"12345678-1234-4321-8123-123456789abc\"}\n",
+            "{\"type\":\"turn.started\"}\n",
+            "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"cached_input_tokens\":0,\"cache_write_input_tokens\":0,\"output_tokens\":2,\"reasoning_output_tokens\":0}}\n",
+        ),
+        "",
+        0,
+        |service, folder| {
+            assert_eq!(service.environment("acme/widgets", folder), CloudEnvironment::Unknown);
+            let started = service.start(CloudStartInput {
+                folder: folder.to_string_lossy().into_owned(),
+                prompt: "--help; do the work".into(),
+                teammate_id: None,
+            });
+            let CloudStartResult::Ok { task, .. } = started else {
+                panic!("expected a Cloud thread, got {started:?}");
+            };
+            assert_eq!(task.task_id, "12345678-1234-4321-8123-123456789abc");
+            assert_eq!(task.branch, None);
+            assert!(task.url.is_empty());
+            assert_eq!(task.status.state, CloudState::Ready);
+            assert_eq!(service.list(None), vec![task.clone()]);
+            assert_eq!(service.refresh(&task.task_id), Some(task.clone()));
+            assert!(service.diff(&task.task_id).is_none());
+            assert!(matches!(service.apply(&task.task_id), CloudApplyResult::Err { .. }));
+            assert_eq!(
+                std::fs::read_to_string(folder.join("calls")).unwrap(),
+                "probe\nlaunch\n5\nexec\n--cloud\n--json\n--\n--help; do the work\n",
+            );
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cloud_exec_lost_receipt_is_reported_without_relaunching() {
+    with_cloud_exec_program("", "app-server disconnected: lost reply", 1, |service, folder| {
+        let answer = service.start(CloudStartInput {
+            folder: folder.to_string_lossy().into_owned(),
+            prompt: "Do the work".into(),
+            teammate_id: None,
+        });
+        assert!(matches!(
+            answer,
+            CloudStartResult::Err { message, no_environment: None } if message.contains("may have started")
+        ));
+        assert!(service.list(None).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("calls")).unwrap(),
+            "probe\nlaunch\n5\nexec\n--cloud\n--json\n--\nDo the work\n",
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn cloud_exec_shows_codex_approval_words_and_keeps_the_thread() {
+    let approval = "Cloud thread 12345678-1234-4321-8123-123456789abc is waiting for approval or user input. Open it in an interactive client to continue.";
+    with_cloud_exec_program(
+        "{\"type\":\"thread.started\",\"thread_id\":\"12345678-1234-4321-8123-123456789abc\"}\n",
+        &format!("Error: {approval}\n"),
+        1,
+        |service, folder| {
+            let result = service.start(CloudStartInput {
+                folder: folder.to_string_lossy().into_owned(),
+                prompt: "Do the work".into(),
+                teammate_id: None,
+            });
+            let CloudStartResult::Ok { task, notes } = result else {
+                panic!("expected a Cloud thread, got {result:?}");
+            };
+            assert_eq!(task.status.state, CloudState::Unknown);
+            assert!(notes.iter().any(|note| note == approval));
+            assert_eq!(service.list(None), vec![task]);
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cloud_exec_shows_codex_sign_in_refusal() {
+    let sign_in = "Sign in with ChatGPT and reopen Codex to use Cloud.";
+    with_cloud_exec_program("", &format!("Error: {sign_in}\n"), 1, |service, folder| {
+        let result = service.start(CloudStartInput {
+            folder: folder.to_string_lossy().into_owned(),
+            prompt: "Do the work".into(),
+            teammate_id: None,
+        });
+        assert_eq!(result, CloudStartResult::Err { message: sign_in.into(), no_environment: None });
+        assert!(service.list(None).is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn cloud_cli_is_checked_again_after_executable_replacement() {
+    with_cloud_exec_program("", "", 0, |service, folder| {
+        assert!(!service.supports_legacy_cloud(folder));
+        let program = folder.join("codex");
+        let source = std::fs::read_to_string(&program).unwrap();
+        std::fs::write(&program, source.replace("0.179.0", "0.174.0+older")).unwrap();
+        std::fs::write(
+            folder.join("reply"),
+            "https://chatgpt.com/codex/tasks/task_e_old\n",
+        )
+        .unwrap();
+        let result = service.start(CloudStartInput {
+            folder: folder.to_string_lossy().into_owned(),
+            prompt: "--help is the prompt".into(),
+            teammate_id: None,
+        });
+        let CloudStartResult::Ok { task, .. } = result else {
+            panic!("expected a legacy task, got {result:?}");
+        };
+        assert_eq!(task.task_id, "task_e_old");
+        assert_eq!(task.branch.as_deref(), Some("topic"));
+        assert_eq!(
+            std::fs::read_to_string(folder.join("calls")).unwrap(),
+            "probe\nprobe\nlaunch\n8\ncloud\nexec\n--env\nacme/widgets\n--branch\ntopic\n--\n--help is the prompt\n",
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn cloud_exec_stream_disconnect_can_leave_the_turn_running() {
+    let disconnect = "Error: app-server stream disconnected: Cloud stream ended. Reopen the conversation to reconnect.\n";
+    for stdout in [
+        "",
+        concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"12345678-1234-4321-8123-123456789abc\"}\n",
+            "{\"type\":\"turn.started\"}\n",
+        ),
+    ] {
+        with_cloud_exec_program(stdout, disconnect, 1, |service, folder| {
+            let result = service.start(CloudStartInput {
+                folder: folder.to_string_lossy().into_owned(),
+                prompt: "Do the work".into(),
+                teammate_id: None,
+            });
+            if stdout.is_empty() {
+                let CloudStartResult::Err { message, no_environment: None } = result else {
+                    panic!("expected an uncertain launch, got {result:?}");
+                };
+                assert!(message.contains("may have started"));
+                assert!(message.contains("may still be running"));
+                assert!(service.list(None).is_empty());
+            } else {
+                let CloudStartResult::Ok { task, notes } = result else {
+                    panic!("expected the retained Cloud thread, got {result:?}");
+                };
+                assert_eq!(task.status.state, CloudState::Unknown);
+                assert!(notes.iter().any(|note| note.contains("may still be running")));
+                assert_eq!(service.refresh(&task.task_id), Some(task));
+            }
+            assert_eq!(
+                std::fs::read_to_string(folder.join("calls")).unwrap(),
+                "probe\nlaunch\n5\nexec\n--cloud\n--json\n--\nDo the work\n",
+            );
+        });
+    }
+}
