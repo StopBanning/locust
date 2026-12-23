@@ -199,4 +199,27 @@ fn a_start_phase_is_kept_in_the_cached_read_bundle_by_its_exact_send() {
     assert_eq!(client.start_label(&two), None, "a refused or abandoned start leaves no phase behind");
     client.inner.accept_reads(0, &json!({}));
     assert_eq!(client.start_label(&one), None, "an older engine leaves the renderer's generic fallback");
+
+    // In the window's own process nothing reads a bundle: the start itself wakes the window, once for each new phase and
+    // once when the runtime speaks. The wake is put in place directly, without the look at Electron's folder that
+    // `on_change` begins.
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let heard = told.clone();
+    *crate::invariants::lock(&crate::engine_api::ON_CHANGE) = Some(Arc::new(move || {
+        heard.fetch_add(1, Ordering::Relaxed);
+    }));
+    let third = Clock::sent();
+    third.track(Some(&key("three")), "codex");
+    let count = |what: &str, expected| assert_eq!(told.load(Ordering::Relaxed), expected, "{what}");
+    third.mark(Phase::Looking);
+    count("the first phase wakes the window", 1);
+    third.mark(Phase::Looking);
+    count("the same phase again changes nothing on screen", 1);
+    third.mark(Phase::Briefing);
+    count("the next phase wakes it again", 2);
+    third.began();
+    count("the runtime's first word takes the starting line away", 3);
+    third.began();
+    count("and only once", 3);
+    *crate::invariants::lock(&crate::engine_api::ON_CHANGE) = None;
 }

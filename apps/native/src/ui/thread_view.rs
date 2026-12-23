@@ -3,6 +3,12 @@ use super::*;
 /// Keeps where the reply's viewport was last laid out; the window builds again when that moved.
 fn note_reply_box(s: &mut State, r: [f32; 4], tx: &mut Tx) {
     let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
+    // SelectionAsk.tsx:74 hides its floating offer on window resize.
+    // Even a height-only resize may leave the selected reply's own rect unchanged.
+    if changed && s.prompt_rail.viewport_rect[2] > 0.0 {
+        s.selection_ask = None;
+        s.selection_ask_rect = None;
+    }
     s.prompt_rail.viewport_rect = r;
     if !changed {
         tx.live_only();
@@ -414,6 +420,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             } else {
                 button.on_press_tx(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             };
+        } else {
+            // A disabled button keeps its press from the box behind it (Composer.tsx:1403, `closest('button')`).
+            button = button.hit();
         }
         if stopping {
             let mode = crate::look::stop_beam::mode(cancelling, s.reduced_motion.get());
@@ -688,7 +697,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                     }),
                                 ),
                         )
-                        .on_press(move |s: &mut State| run_slash_command(s, &cmd)),
+                        // Composer.tsx:1006–1011: a runtime's command leaves the actual
+                        // text field focused, so the next words become its arguments.
+                        .on_press_tx(move |s: &mut State, tx| {
+                            run_slash_command(s, &cmd);
+                            if matches!(cmd.action, composer::SlashAction::Runtime) {
+                                tx.focus_key("composer");
+                            }
+                        }),
                 );
             }
             composer_stack = composer_stack.child(crate::window_glass::frosted_surface(s, p.dark, menu));
@@ -757,7 +773,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                 )
                                 .key(format!("tag-choice-{id}"))
                                 .help(tag_title)
-                                .on_press(move |s: &mut State| pick_at_choice(s, picked.clone())),
+                                // Composer.tsx:949–954,963–980: the clicked completion closes
+                                // and the next typing belongs to the message field.
+                                .on_press_tx(move |s: &mut State, tx| {
+                                    pick_at_choice(s, picked.clone());
+                                    tx.focus_key("composer");
+                                }),
                         );
                     }
                     AtChoice::File { path } => {
@@ -799,7 +820,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                         .child(text(base).font(type_::LABEL).color(p.text))
                                         .child(text(detail).font(type_::LABEL).color(p.muted)),
                                 )
-                                .on_press(move |s: &mut State| pick_at_choice(s, picked.clone())),
+                                // Composer.tsx:949–954,963–980: the clicked completion closes
+                                // and the next typing belongs to the message field.
+                                .on_press_tx(move |s: &mut State, tx| {
+                                    pick_at_choice(s, picked.clone());
+                                    tx.focus_key("composer");
+                                }),
                         );
                     }
                 }
@@ -1306,6 +1332,16 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(
                 // shell.css:25131: four pixels from the box to the row of quiet controls.
                 col().key("composer-form-layout").w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
+                    // Composer.tsx:1387–1396: a press on the box itself (its
+                    // text field and actionable children own their own presses)
+                    // focuses the field at the end, unless typing is disabled.
+                    .on_press_tx(|s: &mut State, tx| {
+                        if !(composer_running(s) && queue_front(s).is_some()) {
+                            let end = s.draft.text.len();
+                            s.draft.set_selection(end, end);
+                            tx.focus_key("composer");
+                        }
+                    }).role("group").cursor(rune::Cursor::Text) // shell.css:8707
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)
@@ -2651,7 +2687,8 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
         .focusable(!running)
         .disabled(running);
     if running {
-        plus = plus.opacity(PLUS_DISABLED);
+        // Off, it keeps its press from the box behind it (Composer.tsx:1403).
+        plus = plus.opacity(PLUS_DISABLED).hit();
         if s.plus_menu {
             // This marker only mounts for the transition from open to disabled. It
             // clears the held state even though no satellites survive that draw.

@@ -253,3 +253,20 @@ fn usage_limit_card_long_account_and_window_names_wrap_inside_card() {
     assert!(window_label.rect[3] > type_::BODY.line_height * 1.5, "window name wraps onto multiple lines: {window_label:?}");
     assert!(figure.rect[0] + figure.rect[2] <= inner_right + 0.5, "percent figure stays inside card: {figure:?} in {card:?}");
 }
+
+/// A window's long name wraps in its card, and what is left stays inside the card's edge.
+#[test]
+fn a_long_window_name_wraps_beside_what_is_left() {
+    let mut rt = Runtime::with_text(State::default(), |_: &State, _| {
+        let l = crate::look::controls::Look::new(true);
+        let long = "weekly window shared by every model on this account".to_owned();
+        col().w_full().h_full().child(col().key("narrow").w(200.0).child(plan_meter(&l, "acc", UsageWindow { name: long, percent: 20, remaining: None, resets: None, expired: false })))
+    }, (400.0, 300.0), Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    rt.frame(0.0);
+    let els = rt.elements();
+    let card = keyed(&els, "narrow").rect;
+    let name = els.iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Weekly window"))).expect("the name").rect;
+    let left = words(&els, &format!("80{USAGE_PERCENT_LEFT}")).rect;
+    assert!(name[3] > 24.0, "the name takes more than one line: {name:?}");
+    assert!(name[0] + name[2] <= left[0] + 0.5 && left[0] + left[2] <= card[0] + card[2] + 0.5, "{name:?} {left:?} in {card:?}");
+}

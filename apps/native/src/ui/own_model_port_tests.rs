@@ -279,3 +279,34 @@ fn return_adds_one_model_via_the_live_form_and_refuses_an_incomplete_form() {
     assert!(store(&rt.state).unwrap().list().unwrap().iter().any(|m| m.name == "Another model"));
     assert!(rt.state.own_models.name.text.is_empty());
 }
+
+#[test]
+fn the_model_form_is_capped_and_keeps_two_equal_tracks_when_the_pane_narrows() {
+    let selector = ".lc-settings__pane .lc-settings__section,\n.lc-settings__pane .lc-settings__section--line {";
+    let section = SHELL.rsplit_once(selector).unwrap().1.split_once('}').unwrap().0;
+    let cap = css(section, "max-width").trim_end_matches("px").parse::<f32>().unwrap();
+    let form = SHELL.split_once(".lc-ownmodel__form {").unwrap().1.split_once('}').unwrap().0;
+    assert_eq!(css(form, "grid-template-columns"), "repeat(2, minmax(0, 1fr))");
+    let (_dir, mut rt, _, _) = window(false);
+    for width in [1200.0, 750.0] {
+        rt.set_viewport((width, 1350.0), 1.0);
+        settle(&mut rt);
+        let [x, _, w, _] = element(&rt, "own-model-form").rect;
+        let name = element(&rt, "own-model-name").rect;
+        let model = element(&rt, "own-model-model").rect;
+        let address = element(&rt, "own-model-address").rect;
+        let key = element(&rt, "own-model-key").rect;
+        let near = |a: f32, b: f32| assert!((a-b).abs() < 0.35, "{a} vs {b}");
+        if width == 1200.0 { near(w, cap); } else { assert!(w < cap); }
+        near(name[0] - x, 13.0);
+        near(name[2], model[2]);
+        near(model[0] - name[0] - name[2], 8.0);
+        near(address[2], w - 26.0);
+        near(key[2], address[2]);
+        for control in ["own-model-test-draft", "own-model-add"] {
+            let button = element(&rt, control);
+            assert!(!button.focusable);
+            assert!(button.rect[0] + button.rect[2] <= x + w - 12.75);
+        }
+    }
+}

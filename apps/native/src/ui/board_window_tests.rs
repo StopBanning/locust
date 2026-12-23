@@ -350,3 +350,51 @@ fn job182_a47_done_only_board_leads_with_the_inline_columns_note() {
     job182_a47_near(detail.rect[0] - glyph[0] - glyph[2], l.t.px("space-3"));
     job182_a47_near(done[1] - note[1] - note[3], 13.0);
 }
+
+// App.tsx:10758 mounts the keychain note beside, not around, the current screen.
+#[test]
+fn a_keychain_notice_does_not_replace_the_conversations_scroller() {
+    // Done on Board is capped at twelve cards in a wrapping grid and may
+    // all fit. Conversations has a bounded viewport and one row per entry.
+    let rows = (0..40).map(|i| conversation(&format!("done-{i}"), &format!("Done conversation {i}"), "completed", i)).collect();
+    let mut s = state(rows, |_| {});
+    crate::pages::show(&mut s, crate::pages::Page::Missions);
+    s.demo = true;
+    s.reduced_motion.set(true);
+    let mut rt = rune::Runtime::new(s, crate::view, (1219.0, 600.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.016);
+    let position = |rt: &rune::Runtime<State>| {
+        let all = elements(rt);
+        rect(&all, "missions-rows")[1] - rect(&all, "missions-scroll")[1]
+    };
+    let at_top = position(&rt);
+    let [x,y,w,h] = rect(&elements(&rt), "missions-scroll");
+    assert!(rect(&elements(&rt), "missions-rows")[3] > h + 230.0, "fixture has more than one viewport of rows");
+    rt.wheel(x + w / 2.0, y + h / 2.0, -230.0);
+    rt.settle_all();
+    rt.frame(0.016);
+    let scrolled = position(&rt);
+    assert!(scrolled < at_top - 20.0, "fixture must really have scrolled: {scrolled} vs {at_top}");
+    for asking in [true, false] {
+        rt.update(|s, _| s.keychain_asking = asking);
+        rt.settle_all();
+        rt.frame(0.016);
+        assert_eq!(rt.find("keychain-note").is_some(), asking);
+        assert!((position(&rt) - scrolled).abs() < 1.0, "the existing reader stays at the same scroll offset");
+    }
+}
+
+/// shell.css:12113-12124 `.lc-boardwait__command { max-height: 9.5em; overflow: auto }`: a long command scrolls in its box.
+#[test]
+fn a_long_command_scrolls_inside_nine_and_a_half_lines_of_its_own_size() {
+    let long = (0..40).map(|n| format!("step {n}")).collect::<Vec<_>>().join("\n");
+    for (command, scrolls) in [(long.as_str(), true), ("pnpm test", false)] {
+        let mut s = busy_board();
+        s.home.asks.insert("asks".into(), ask("asks", Some(command)));
+        let all = elements(&runtime(s, 1400.0));
+        let boxed = rect(&all, "board-command-box-ap_asks")[3];
+        let most = 9.5 * crate::look::type_::BOARD_COMMAND.size;
+        assert!(if scrolls { (boxed - most).abs() < 0.6 } else { boxed < most / 2.0 }, "{boxed} of {most}");
+    }
+}

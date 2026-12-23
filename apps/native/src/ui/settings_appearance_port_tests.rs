@@ -189,3 +189,54 @@ fn open_memory_in_settings_opens_the_memory_page_not_team() {
     assert!(crate::pages::is(&rt.state, crate::pages::Page::Team), "the people page opens");
     assert!(rt.state.people_panel.memory_tab && rt.state.people_panel.tab == 1, "on Memory, not Team");
 }
+
+#[test]
+fn the_appearance_disclosures_turn_on_the_css_duration_at_both_widths() {
+    let transition = css(".lc-settings__more > summary::before {", "transition");
+    let duration = transition.strip_prefix("transform ").unwrap()
+        .strip_suffix("ms ease").unwrap().parse::<f64>().unwrap() / 1000.0;
+    let quarter = std::f32::consts::FRAC_PI_2;
+    for width in [947.0, 620.0] {
+        let mut rt = window(rune::FontSmoothing::Off);
+        rt.set_viewport((width, 3500.0), 1.0);
+        for _ in 0..16 { rt.frame(0.05); }
+        for (id, parent, inset) in [
+            ("reply-size", "settings-line-reply-size", 0.0),
+            ("send-button", "settings-send-button", 16.0),
+            ("boot-screen", "settings-line-boot-screen", 16.0),
+        ] {
+            let summary = format!("how-it-works-{id}");
+            let marker = format!("settings-{id}-more-marker");
+            near(elem(&rt, &summary).rect[0] - elem(&rt, parent).rect[0], inset);
+            let angle = |rt: &Runtime<State>| rt.presented_pose(&marker).unwrap().rotation();
+            near(angle(&rt), 0.0);
+            let (x, y) = rt.find(&summary).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+            rt.frame(duration / 2.0);
+            assert!(angle(&rt) > 0.0 && angle(&rt) < quarter, "{id} should still be turning");
+            for _ in 0..3 { rt.frame(duration / 2.0); }
+            near(angle(&rt), quarter);
+        }
+    }
+}
+
+#[test]
+fn boot_screen_is_a_standalone_box_at_wide_and_narrow_widths() {
+    let selector = ".lc-settings__pane .lc-settings__section--line {\n  max-width";
+    let radius = px(selector, "border-radius");
+    let inset = px(".lc-settings__pane {\n  --lc-settings-box:", "--lc-settings-box-pad");
+    for width in [947.0, 620.0] {
+        let mut rt = window(rune::FontSmoothing::Off);
+        rt.set_viewport((width, 2500.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let card = elem(&rt, "settings-line-boot-screen");
+        let row = elem(&rt, "settings-line-boot-screen-row");
+        near(card.radius, radius);
+        near(row.rect[0] - card.rect[0], inset);
+        near(row.rect[1] - card.rect[1], 14.0);
+        near(card.rect[2] - row.rect[2], 2.0 * inset);
+        assert!(rt.find("settings-line-boot-screen-hairline").is_none());
+    }
+}

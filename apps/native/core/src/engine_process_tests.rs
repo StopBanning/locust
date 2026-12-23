@@ -394,6 +394,29 @@ fn a_window_send_is_correlated_in_history_before_the_window_takes_its_receipt() 
     }
 }
 
+/// Electron's startPhase.ts:13-45 carries a start's phase over from the send to the mission once it has a name. The turn is
+/// held just before its runtime starts, so its phase stands still while it is read.
+#[test]
+fn a_real_start_keeps_its_phase_under_its_conversation_once_it_has_one() {
+    let temp = Temp::new();
+    let _hook = native::hooks::install(temp.store(), fake("success"));
+    let (reached, at_runtime) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    *crate::invariants::lock(&native::hooks::ON_BEFORE_RUNTIME) = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = held.recv_timeout(crate::load_waits::UNDER_LOAD);
+    }));
+    let send = "window_7_31";
+    let job = Send { teammate: codec(&temp, "ask"), conversation: None, prompt: "Synthetic prompt".into(), model: None, effort: None };
+    let started = native::send_from(job, Origin { window_send_id: Some(send.into()), ..Default::default() }).unwrap();
+    at_runtime.recv_timeout(crate::load_waits::UNDER_LOAD).expect("the turn reaches its runtime");
+    let by_send = crate::start_timing::live_label(send);
+    let by_conversation = crate::start_timing::live_label(&started.conversation_id);
+    let _ = release.send(());
+    assert_eq!(by_send.as_deref(), Some("Starting Codex"));
+    assert_eq!(by_conversation, by_send, "the conversation shows the step its send had reached");
+}
+
 // apps/desktop/src/main/a-runtime-command-is-sent-as-typed.test.ts:190–194;
 // apps/desktop/src/main/codex-mission.ts:2671–2673
 #[test]

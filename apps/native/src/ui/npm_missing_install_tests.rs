@@ -87,3 +87,79 @@ fn with_npm_there_or_never_asked_install_runs_and_its_end_asks_npm_again() {
         assert_eq!(NPM_STAND_IN.with(|c| c.get()), None, "an install that finished drops what npm said");
     }
 }
+
+#[test]
+fn disabled_install_buttons_show_electrons_reason_when_hovered() {
+    let screens = include_str!("../../../desktop/src/renderer/src/components/Screens.tsx");
+    let first_launch = include_str!("../../../desktop/src/renderer/src/components/FirstLaunch.tsx");
+    let missing = "Node.js is not on this machine, and this installs through npm.";
+    assert!(screens.contains(missing) && first_launch.contains(missing));
+    assert!(screens.contains("Waiting for the ${installing} install to finish"));
+    let mut rt = window(Some(true));
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    rt.update(|s, _| {
+        s.agents_install.id = Some("codex".into());
+        s.agents_install_job.request(hold, |hold| {
+            let _ = hold.recv();
+            ("codex".into(), Err(locust_core::agent_install::Failure {
+                what: "Fixture ended".into(), next: String::new(), command: None, restart: false,
+            }))
+        });
+    });
+    for (npm, expected) in [(false, missing), (true, "Waiting for the codex install to finish")] {
+        set_npm_stand_in(Some(npm));
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(!install_offered(&rt));
+        let (x, y) = rt.find("agents-install-opencode").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some(expected));
+        rt.pointer_leave();
+        rt.frame(0.0);
+    }
+    drop(release);
+    set_npm_stand_in(None);
+}
+
+#[test]
+fn settings_install_paints_the_runtime_button_instead_of_the_generic_control() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let base = css.split_once("\n.lc-runtimecell__install {").unwrap().1.split_once('}').unwrap().0;
+    let hover = css.split_once(".lc-runtimecell__install:hover:not(:disabled) {").unwrap().1.split_once('}').unwrap().0;
+    let disabled = css.split_once(".lc-runtimecell__install:disabled {").unwrap().1.split_once('}').unwrap().0;
+    assert!(base.contains("padding: 4px 12px;") && base.contains("background: var(--lc-bg-control);"));
+    assert!(hover.contains("border-color: var(--lc-border-hover);"));
+    assert!(disabled.contains("color: var(--lc-text-muted);"));
+    let l = crate::look::controls::Look::new(true);
+    for missing in [false, true] {
+        let mut rt = window(Some(!missing));
+        let key = "agents-install-opencode";
+        let button = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some(key)).unwrap();
+        let ink = |rt: &rune::Runtime<State>| {
+            let parent = button(rt).path;
+            rt.elements().into_iter().find(|e| e.path.starts_with(&format!("{parent}/"))
+                && e.text.as_deref() == Some("Install")).unwrap()
+        };
+        let at_rest = button(&rt);
+        let label = ink(&rt);
+        assert!((at_rest.rect[2] - label.rect[2] - 26.0).abs() < 0.25);
+        assert!((at_rest.rect[3] - label.rect[3] - 10.0).abs() < 0.25);
+        assert_eq!(at_rest.opacity, 1.0);
+        assert_eq!(at_rest.fill, l.c("bg-control"));
+        assert_eq!(at_rest.radius, l.t.px("radius-control"));
+        assert_eq!(at_rest.border, l.c("border-control"));
+        assert_eq!(at_rest.focusable, !missing);
+        assert_eq!(label.text_color, Some(l.c(if missing { "text-muted" } else { "text-control-fg" })));
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert_eq!(button(&rt).border, l.c(if missing { "border-control" } else { "border-hover" }));
+        assert_eq!(ink(&rt).text_color, Some(l.c(if missing { "text-muted" } else { "text-primary" })));
+        let painted = rt.painted_fill(key).unwrap().premul(1.0);
+        assert!(painted.into_iter().zip(l.c("bg-control").premul(1.0)).all(|(a, b)| (a-b).abs() < 0.002));
+    }
+    set_npm_stand_in(None);
+}

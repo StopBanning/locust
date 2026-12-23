@@ -731,14 +731,28 @@ fn forget_npm() {
 
 /// What a NOT INSTALLED row npm installs offers: Install, npm's latest line while it runs, and how it ended. While npm
 /// cannot be run, Install is off and the row says why; its line stays there to run by hand.
-fn install_part(s: &State, l: &crate::look::controls::Look, f: &Found, command: String) -> El {
+fn install_part(s: &State, l: &crate::look::controls::Look, f: &Found, command: String, for_home: bool) -> El {
     let mine = s.agents_install.id.as_deref() == Some(f.id.as_str());
     let running = s.agents_install_job.is_pending();
     let npm_missing = npm_missing();
     let mut part = col().gap(6.0);
     let (id, name) = (f.id.clone(), f.display_name.clone());
     let label = if running && mine { "Installing\u{2026}" } else { "Install" };
-    part = part.child(crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, running || npm_missing).key(format!("agents-install-{}", f.id)).label(format!("Install {}", f.display_name)).self_start().on_press(move |s: &mut State| install(s, id.clone(), name.clone())));
+    let key = format!("agents-install-{}", f.id);
+    let disabled = running || npm_missing;
+    let mut button = if for_home {
+        crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, disabled)
+            .key(key).self_start()
+    } else {
+        runtime_install_button(s, l, key, label, disabled)
+    }.label(format!("Install {}", f.display_name));
+    // Screens.tsx:2495–2501 and FirstLaunch.tsx:811–816.
+    if npm_missing {
+        button = button.help("Node.js is not on this machine, and this installs through npm.");
+    } else if running && !mine && let Some(installing) = &s.agents_install.id {
+        button = button.help(format!("Waiting for the {installing} install to finish"));
+    }
+    part = part.child(button.on_press(move |s: &mut State| install(s, id.clone(), name.clone())));
     if npm_missing {
         part = part.child(text(locust_core::npm_check::NPM_MISSING.to_owned()).font(l.ty.body).color(l.c("amber-text")).wrap().key(format!("agents-install-npm-{}", f.id)));
     }
@@ -1011,18 +1025,16 @@ fn quiet_sign_in(s: &State, l: &crate::look::controls::Look, words: &'static str
     }
 }
 
-/// The framed action is SignInButton's .lc-runtimecell__install, not .lc-button
-/// (shell.css:5820–5841). Keep the general Install, Update and other controls unchanged.
-fn first_sign_in(s: &State, l: &crate::look::controls::Look, key: String, disabled: bool) -> El {
-    const WORDS: &str = "Sign in"; // SignInButton.tsx:111.
+/// The framed .lc-runtimecell__install action (shell.css:5820–5842).
+fn runtime_install_button(s: &State, l: &crate::look::controls::Look, key: String, words: &str, disabled: bool) -> El {
     let hot = !disabled && s.hover.is_open(&key);
     let hover_key = key.clone();
     let ink = if disabled { "text-muted" } else if hot { "text-primary" } else { "text-control-fg" };
-    let action = row().key(key).child(text(WORDS).font(type_::BODY).color(l.c(ink)).single_line())
+    let action = row().key(key).child(text(words.to_owned()).font(type_::BODY).color(l.c(ink)).single_line())
         .self_start().center_y().px(12.0).py(4.0)
         .radius(l.t.px("radius-control")).fill(l.c("bg-control"))
         .border(1.0, l.c(if hot { "border-hover" } else { "border-control" })).border_layout()
-        .label(WORDS).role("button").focusable(!disabled).disabled(disabled)
+        .label(words.to_owned()).role("button").focusable(!disabled).disabled(disabled)
         .focus_ring(2.0, 2.0, l.c("focus-ring"));
     if disabled { action } else {
         action.cursor(rune::Cursor::Pointer)
@@ -1075,7 +1087,7 @@ pub(super) fn sign_in_part(
     };
     let choice = |disabled| {
         if again { quiet_sign_in(s, l, "Sign in again", key.clone(), disabled) }
-        else { first_sign_in(s, l, key.clone(), disabled) }
+        else { runtime_install_button(s, l, key.clone(), "Sign in", disabled) }
     };
     let receipt_in_slot = |receipt: El| {
         if in_thread { row().grow(1.0).min_w(0.0).child(receipt) } else { receipt }
@@ -1330,7 +1342,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
         if status.tag == "NOT INSTALLED"
             && let Some(command) = agents::install_command(&f.id)
         {
-            words = words.child(install_part(s, &l, &f, command));
+            words = words.child(install_part(s, &l, &f, command, for_home));
         } else if for_home && status.tag == "NOT INSTALLED"
             && let Some(agents::RuntimeInstallFacts { install: agents::RuntimeInstall::Vendor(url), .. }) =
                 agents::runtime_install_facts(&f.id)

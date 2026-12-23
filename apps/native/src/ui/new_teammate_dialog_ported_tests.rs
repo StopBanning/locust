@@ -729,6 +729,9 @@ fn choosing_a_voice_saves_it_and_talks_own_takes_it_off_an_edit() {
     assert!(has(&rt, "team-voice-maple"), "the list opens");
     press_at(&mut rt, "team-voice-maple");
     assert!(!has(&rt, "team-voice-maple"), "the list closes on a choice");
+    let select = include_str!("../../../desktop/src/renderer/src/components/Select.tsx");
+    assert!(select.contains("setOpen(false)\n    buttonRef.current?.focus()"));
+    assert!(info(&rt, "team-voice").focused, "the mouse choice leaves keyboard focus on the select");
     assert_eq!(voice_shown(&rt), "Maple \u{2014} Cheerful and candid");
     assert_eq!(build_entry_from_form(&rt.state).unwrap()["voice"], "maple", "Save writes it");
     press_at(&mut rt, "team-voice");
@@ -1065,4 +1068,44 @@ fn job185_waits_for_a_voice_and_mounts_no_play_without_a_host() {
     rt.frame(0.0);
     assert!(has(&rt, "team-voice"));
     assert!(!has(&rt, "team-voice-play"));
+}
+
+#[test]
+fn name_takes_focus_when_create_or_edit_opens() {
+    assert!(DIALOG_TSX.contains("nameRef.current?.focus()"));
+    for teammate in [None, Some(wren())] {
+        let creating = teammate.is_none();
+        let mut rt = draw_screen(state(teammate), (1120.0, 820.0));
+        let name = info(&rt, "person-field-0");
+        assert!(name.focused && name.caret.is_some());
+        if creating {
+            rt.key(rune::Key::Text("Ada".into()).into());
+            rt.frame(0.05);
+            assert_eq!(rt.state.people_panel.fields[0].text, "Ada");
+        }
+    }
+}
+
+#[test]
+fn the_teammates_folder_clamps_the_path_and_shows_it_in_full_on_hover() {
+    assert!(DIALOG_TSX.contains("title={initial?.folder ?? 'The project folder'}"));
+    assert_eq!(decl(".lc-folderrow__path", "-webkit-line-clamp"), "2");
+    let path = format!("/fixture/{}/project", "subfolder/".repeat(30));
+    let mut entry = wren();
+    entry["folder"] = json!(path);
+    let mut s = state(Some(entry));
+    s.engine = Some(Kind::Native);
+    let mut rt = draw_screen(s, (1120.0, 2700.0));
+    let node = info(&rt, "team-folder-path");
+    let paint = look();
+    assert!(same(node.fill, colour(&paint, ".lc-folderrow__path", "background")));
+    assert!(same(node.border, edge(&paint, ".lc-folderrow__path", "border")));
+    assert_eq!(node.help.as_deref(), Some(path.as_str()));
+    let [top, _, bottom, _] = sides(&paint, ".lc-folderrow__path");
+    assert!(node.rect[3] <= 2.0 * type_::BODY.line_height + top + bottom + 2.5);
+    let (x, y) = rt.find("team-folder-path").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(1.0);
+    assert_eq!(rt.help_tooltip().map(|(words, _)| words), Some(path.as_str()));
 }

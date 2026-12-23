@@ -256,3 +256,146 @@ fn the_slash_rows_the_arrows_reach_are_fully_visible_in_both_wrap_directions() {
     assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref()==Some("composer") && e.focused),
         "the slash menu's scrolling never takes focus from the textarea");
 }
+
+// Composer.tsx:949–954,963–980,1006–1011: clicking a completion returns
+// the real keyboard to the message field. The next typed words belong there.
+fn completion_window() -> Runtime<State> {
+    let mut s = State::default();
+    crate::scenes::composer_base_scene(&mut s, false);
+    s.browser.initialized = true;
+    let mut rt = Runtime::new(s, crate::view, (1200., 1200.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    rt
+}
+
+fn completion_press(rt: &mut Runtime<State>, rect: [f32; 4]) {
+    let [x, y, w, h] = rect;
+    rt.pointer_down(x + w/2., y + h/2.);
+    rt.pointer_up(x + w/2., y + h/2.);
+    rt.frame(0.016);
+}
+
+fn completion_type(rt: &mut Runtime<State>, query: &str) {
+    let field = find(&rt.elements(), "composer").rect;
+    completion_press(rt, field);
+    rt.paste(query);
+    for _ in 0..20 { rt.frame(0.05); }
+    assert_eq!(rt.state.draft.text, query);
+    assert!(find(&rt.elements(), "composer").focused);
+}
+
+fn still_typing_after_completion(rt: &mut Runtime<State>, before: &str) {
+    assert_eq!(rt.state.draft.text, before, "the selected row ran its actual action");
+    assert!(find(&rt.elements(), "composer").focused, "the actual composer must keep the keys");
+    rt.key(rune::KeyEvent::from(rune::Key::Text("next".into())));
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, format!("{before}next"));
+}
+
+#[test]
+fn a_pointer_picked_teammate_completion_returns_the_message_keyboard() {
+    let mut rt = completion_window();
+    completion_type(&mut rt, "Ask @Arg");
+    let row = find(&rt.elements(), "tag-choice-argon").rect;
+    completion_press(&mut rt, row);
+    assert_eq!(rt.state.tagged, ["argon"]);
+    still_typing_after_completion(&mut rt, "Ask ");
+}
+
+#[test]
+fn a_pointer_picked_file_completion_returns_the_message_keyboard() {
+    let mut rt = completion_window();
+    completion_type(&mut rt, "Read @README");
+    // The file completion has no key on base: use the actual drawn name
+    // and its centre, just as a pointer in the window can.
+    let all = rt.elements();
+    let label = words(&all, "README.md");
+    let row = label.rect;
+    completion_press(&mut rt, row);
+    assert_eq!(rt.state.attached, ["README.md"]);
+    still_typing_after_completion(&mut rt, "Read ");
+}
+
+#[test]
+fn a_pointer_picked_runtime_command_returns_the_keyboard_for_arguments() {
+    let mut rt = completion_window();
+    rt.update(|s, _| {
+        s.runtime_commands.by_runtime.insert("codex".into(), vec![
+            locust_core::runtime_commands::CommandInfo {
+                name: "review".into(), description: "Review a change".into(), argument_hint: "what to review".into(),
+            },
+        ]);
+    });
+    completion_type(&mut rt, "/rev");
+    let index = crate::composer_wiring::slash_choices_now(&rt.state).iter()
+        .position(|c| c.name == "review" && matches!(c.action, composer::SlashAction::Runtime)).unwrap();
+    let row = find(&rt.elements(), &crate::composer_wiring::slash_row_key(index)).rect;
+    completion_press(&mut rt, row);
+    assert!(crate::composer_wiring::slash_choices_now(&rt.state).is_empty(), "the command takes arguments now");
+    still_typing_after_completion(&mut rt, "/review ");
+}
+
+// Composer.tsx:1387–1396: only a press on a non-control part of the
+// message box focuses the textarea at the end, not a press on its controls.
+#[test]
+fn clicking_the_composer_padding_focuses_at_the_end_but_not_the_plus_button() {
+    let mut rt = completion_window();
+    rt.update(|s, tx| {
+        s.draft.replace_text("Keep these words");
+        s.draft.set_selection(1, 3);
+        tx.blur();
+    });
+    rt.frame(0.016);
+    assert!(!find(&rt.elements(), "composer").focused);
+    let [x, y, _, h] = find(&rt.elements(), "composer-box").rect;
+    // 8px inset on the box: a point within its own padding, not its field
+    // or +. Read the hit target to ensure this actually witnesses that path.
+    let at = (x + 4., y + h/2.);
+    let hit = rt.element_at(at.0, at.1).expect("the box's padding is drawn");
+    assert_eq!(hit.key(), Some("composer-box"));
+    rt.pointer_down(at.0, at.1);
+    rt.pointer_up(at.0, at.1);
+    rt.frame(0.016);
+    assert!(find(&rt.elements(), "composer").focused);
+    assert_eq!((rt.state.draft.anchor, rt.state.draft.focus), (16, 16));
+    rt.key(rune::KeyEvent::from(rune::Key::Text("!".into())));
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "Keep these words!");
+
+    // Ordinary text input presses must keep their own caret placement.
+    let [x, y, _, h] = find(&rt.elements(), "composer").rect;
+    rt.pointer_down(x + 1., y + h/2.);
+    rt.pointer_up(x + 1., y + h/2.);
+    rt.frame(0.016);
+    assert!(rt.state.draft.focus < rt.state.draft.text.len(), "a press inside the field is not a jump to the end");
+    let caret = rt.state.draft.focus;
+
+    // The + is an interactive child; it opens its own menu and must not
+    // execute the box's move-to-end action.
+    let plus = find(&rt.elements(), "plus").rect;
+    completion_press(&mut rt, plus);
+    assert!(rt.state.plus_menu, "the child got its real press");
+    assert_eq!(rt.state.draft.focus, caret);
+}
+
+/// Composer.tsx:1403: a press on any of the box's buttons, disabled ones too, is not a press on the box. The box shows
+/// the I-beam (shell.css:8707) and a disabled button the arrow.
+#[test]
+fn a_press_on_the_disabled_send_does_not_start_typing() {
+    let mut rt = completion_window();
+    rt.update(|s, tx| {
+        s.draft.replace_text("");
+        tx.blur();
+    });
+    rt.frame(0.016);
+    rt.settle_all();
+    let send = find(&rt.elements(), "send").rect;
+    completion_press(&mut rt, send);
+    assert!(!find(&rt.elements(), "composer").focused, "the disabled Send keeps its press");
+    assert_eq!(rt.cursor(), rune::Cursor::Default);
+    let [x, y, _, h] = find(&rt.elements(), "composer-box").rect;
+    rt.pointer_move(x + 4., y + h / 2.);
+    rt.frame(0.016);
+    assert_eq!(rt.cursor(), rune::Cursor::Text);
+}

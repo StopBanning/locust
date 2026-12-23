@@ -526,6 +526,7 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
     }
     let l = crate::look::controls::Look::of(p);
     let selected_text = ask.text.clone();
+    let selected_scope = ask.scope.clone();
     let mut chip = el().key("selection-ask");
     // In Liquid glass the frosted ground holds under the pointer (shell.css:25494 outweighs `.lc-selectionask:hover`).
     if !crate::window_glass::liquid(s) {
@@ -557,6 +558,9 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
             // Electron's App: the quote goes into the conversation's own message box (Composer `quoteIn`), above
             // whatever is being written there. The side chat opens from its own button.
             .on_press(move |s: &mut State| {
+                if s.selection_ask.as_ref().is_none_or(|ask| ask.scope != selected_scope || ask.text != selected_text) {
+                    return;
+                }
                 let quote = quote_of(&selected_text);
                 let next = if s.draft.text.trim().is_empty() {
                     format!("{quote}\n\n")
@@ -566,6 +570,7 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
                 s.draft.replace_text(next);
                 s.draft.focused = true;
                 s.selection_ask = None;
+                s.selection_ask_rect = None;
             }),
     ))
 }

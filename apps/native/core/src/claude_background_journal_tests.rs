@@ -443,3 +443,24 @@ fn a_run_only_just_asked_for_is_not_called_absent_and_an_earlier_start_time_is_s
     assert!(!says(row("2026-10-06T22:00:00Z"), "2026-10-06T22:02:00.000Z"), "rounded down to the second, it is still that launch");
     assert!(says(row("2026-10-06T21:58:00Z"), "2026-10-06T22:02:00.000Z"), "a run from well before it is another one");
 }
+
+/// Claude's list is read with the journal let go, so another window may answer for the same reservation meanwhile. What
+/// it wrote is not this look's to clear, and no second launch is made on the strength of it.
+#[test]
+fn a_reservation_that_changes_while_claude_is_asked_is_left_alone_and_refuses_the_send() {
+    let dir = Scratch::new();
+    let file = dir.0.join("claude-background.json");
+    let run = |id: &str, prompt: &str| BackgroundRun::from_json(&json!({"id":id,"account":ACCOUNT,"folder":dir.0,"prompt":prompt,
+        "startedAt":"2026-10-06T22:00:00.400Z","state":"working"})).unwrap();
+    drop(journal::Admission::begin(&file, &run("000000", "Read it."), |_| panic!("nothing was reserved before")).unwrap());
+    let path = pending_path(&dir.0);
+    let known = json!({"run": run("ad39859a", "Read it.").to_json(), "idKnown": true});
+    let asked = journal::Admission::begin(&file, &run("000000", "Write it."), |earlier| {
+        assert_eq!(earlier.id, "000000");
+        fs::write(&path, known.to_string()).unwrap();
+        true
+    });
+    assert_eq!(asked.err().as_deref(), Some(journal::UNCLEAR));
+    let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(kept, known, "the receipt the other window wrote is still there");
+}

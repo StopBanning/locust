@@ -192,3 +192,21 @@ fn repeated_question_ids_do_not_move_focus_or_answers_into_the_other_card() {
     assert!(rt.elements().iter().any(|e| e.focused && e.path.contains("/approval-ap_q/")
         && e.key.as_deref() == Some("question-q2-option-0")));
 }
+
+/// Only the first question waiting takes an empty message box; one that arrives behind it leaves the cursor there.
+#[test]
+fn a_second_question_leaves_the_message_box_alone() {
+    let mut rt = window();
+    let (x, y) = rt.find("composer").expect("the message field");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    let in_the_box = |rt: &Runtime<State>| rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer"));
+    assert!(in_the_box(&rt));
+    let mut other = card();
+    other.approval_id = "ap_other".into();
+    rt.update(move |s, _| s.pending_approvals.push(other));
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| e.path.contains("/approval-ap_other/")), "the second question is drawn");
+    assert!(in_the_box(&rt), "and the cursor is still in the message box");
+}

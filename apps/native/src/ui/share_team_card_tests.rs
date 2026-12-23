@@ -415,3 +415,63 @@ fn the_shared_team_preview_and_export_draw_the_teammates_worn_pet() {
     let (export, _) = art.presented(key).expect("the exported picture draws the same pet");
     assert_eq!([export[2], export[3]], [size, size]);
 }
+
+/// The saved picture is drawn on a worker, where the window's pets are not: Save image hands them over with the rest.
+#[test]
+fn save_image_takes_the_pets_the_window_has_drawn() {
+    let mut rt = window();
+    rt.update(|s, _| {
+        s.people_panel.share_card_payload["teammates"][0]["avatar"]["pet"] = json!({"id": "hoodie-cat", "source": "bundled"});
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.rgba(2, 2, vec![255; 16]);
+        s.pet_faces.sheets.borrow_mut().insert("bundled/hoodie-cat".into(), crate::pet_faces::Sheet::Ready {
+            cells: [((0, 0), image)].into(), rows: 11, tweens: 1, puppet: None,
+        });
+    });
+    frame(&mut rt);
+    let (began, started) = mpsc::channel();
+    rt.state.people_panel.share_card_draw = Some(std::sync::Arc::new(move |picture, _| {
+        began.send(picture.clone()).unwrap();
+        Err(std::io::Error::other("only the picture is wanted here"))
+    }));
+    press(&mut rt, "team-card-save");
+    rt.resolve_file_dialog(Some(std::env::temp_dir().join(format!("locust-pets-{}.png", locust_core::invariants::unique_nanos())))).unwrap();
+    frame(&mut rt);
+    let picture = started.recv_timeout(Duration::from_secs(10)).expect("the export worker was given the picture");
+    assert!(share_card_frame(&picture).0.presented("pet-team-share-face-tm_share_0").is_some(), "the saved picture draws the pet");
+}
+
+#[test]
+fn the_team_header_actions_use_electrons_ghost_hover_fill_and_tooltips() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let hover = css.split_once(".lc-ghostbutton:hover {").unwrap().1.split_once('}').unwrap().0;
+    let fill = hover.split_once("background: var(--lc-").unwrap().1.split_once(");").unwrap().0;
+    let look = crate::look::controls::Look::new(true);
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    s.people_panel.team = json!({"teammates": [{"teammateId":"fixture","name":"Wren","role":"Custom"}]});
+    let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)),
+        (852.0, 900.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    for (key, title) in [
+        ("team-import-image", "Add the teammates on a Locust team card"),
+        ("team-share", "Save your team as an image anyone with Locust can add"),
+    ] {
+        let (x, y) = rt.find(key).unwrap();
+        let rest = rt.painted_fill(key).unwrap().premul(1.0);
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.05);
+        let mid = rt.painted_fill(key).unwrap().premul(1.0);
+        let end = look.c(fill).premul(1.0);
+        assert_ne!(mid, rest);
+        assert_ne!(mid, end);
+        for _ in 0..12 { rt.frame(0.05); }
+        let painted = rt.painted_fill(key).unwrap().premul(1.0);
+        assert!(painted.into_iter().zip(end).all(|(a,b)| (a-b).abs() < 0.002));
+        rt.frame(1.0);
+        assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some(title));
+        rt.pointer_leave();
+        for _ in 0..8 { rt.frame(0.05); }
+    }
+}

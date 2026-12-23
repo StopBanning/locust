@@ -18,7 +18,6 @@ pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_MARKER: f32 = 8.0;
 pub(crate) const ACTIVITY_DRAWERS_PLAN_CARD_SURFACE: f32 = 10.0;
 pub(crate) const ACTIVITY_DRAWERS_REACH_BADGE_BADGE: f32 = 5.0;
 pub(crate) const ACTIVITY_DRAWERS_SANDBOX_BADGE_BADGE: f32 = 5.0;
-pub(crate) const ADD_CONNECTOR_SECTION_ADD_CONNECTOR_TRACK: f32 = 9.0;
 pub(crate) const ADD_CONNECTOR_SECTION_CORNER: f32 = 7.0;
 pub(crate) const AGENTS_SECTION_COPY_LINE_CORNER: f32 = 4.0;
 /// `.lc-code__lang` border-radius, shell.css:16291: the file viewer's language chip.
@@ -51,8 +50,6 @@ pub(crate) const AGENT_ACCOUNTS_CARD_REMOVE_CONFIRMATION_ASKED: f32 = 8.0;
 pub(crate) const ATTACHMENT_SATELLITE_LABEL: f32 = 9.0;
 pub(crate) const BACKGROUND_RUNS_RUN_ROW_BG_DOT: f32 = 3.5;
 pub(crate) const BACKUP_SECTION_ACTION_BUTTON_CORNER: f32 = 6.0;
-pub(crate) const BACKUP_SECTION_BACKUP_PREVIEW: f32 = 8.0;
-pub(crate) const BACKUP_SECTION_DANGER_BUTTON_CORNER: f32 = 6.0;
 // Existing Electron reference: shell.css:13177–13218.
 pub(crate) const BACKUP_SECTION_NETWORK_RECEIPT_PRIVACY_NETWORK_FOLD: f32 = 4.0;
 pub(crate) const BENCHMARKS_PANEL_RENDER_ROW_BENCHMARK_METER: f32 = 2.0;

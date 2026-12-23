@@ -158,8 +158,9 @@ pub fn chip(l: &Look, label: &str, on: bool) -> El {
         .center_y()
         .radius(crate::look::shape::CONTROLS_CHIP_PILL)
         .fill(fill)
-        .border(1.0, l.c(border))
-        .child(text(label.to_owned()).font(TextStyle::new(crate::look::type_::CONTROL_TAG_PX, 400.0).mono()).color(l.c(ink)));
+        .border(1.0, l.c(border)).border_layout()
+        .child(text(label.to_owned()).font(TextStyle::new(crate::look::type_::CONTROL_TAG_PX, 400.0)
+            .lh(crate::look::type_::CONTROL_TAG_PX * crate::look::type_::LEADING).mono()).color(l.c(ink)));
     // The equally specific .lc-chip.is-on follows :hover in the cascade.
     // shell.css:16033–16053; only the unselected background can change.
     let e = if on { e } else {

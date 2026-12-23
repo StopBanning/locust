@@ -355,3 +355,47 @@ fn job182_a34_ready_and_waiting_pdf_figures_fill_the_inset_with_electron_spacing
         job182_a34_near(more.rect[1] - figures[1].rect[1] - figures[1].rect[3], stack_gap);
     }
 }
+
+// FileViewer.tsx:337,350–352 keeps the chosen reader mounted; a failed local
+// disk action must not reset where the person is reading that PDF.
+#[test]
+fn a_refused_file_save_keeps_the_open_pdf_at_its_scroll_position() {
+    let dir = temp("scroll-refusal");
+    let path = "Book.pdf";
+    keep(&dir.0, path, crate::pdf::ReadablePdf {
+        pdf: path.into(), text: None,
+        pictures: (0..6).map(|i| format!("waiting-{i}.png")).collect(), pages: 6,
+    });
+    let mut s = State::default();
+    crate::scenes::thread_rich_scene(&mut s);
+    s.browser.initialized = true;
+    s.reduced_motion.set(true);
+    s.ledger.as_mut().unwrap().header.folder = Some(dir.0.to_string_lossy().into_owned());
+    crate::reply_actions::install_view(&mut s, crate::reply_actions::FileTarget {
+        path: path.into(), start: 1, end: 1,
+    }, Ok("the cached PDF".into()), Some(&dir.0));
+    let mut rt = rune::Runtime::new(s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..6 { rt.frame(0.016); }
+    let measure = |rt: &rune::Runtime<State>| {
+        let all = rt.elements();
+        let stack = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some("pdf-pages")).unwrap();
+        let viewport = &all[stack.parent.unwrap()];
+        (stack.rect[1] - viewport.rect[1], viewport.rect)
+    };
+    let (top, [x,y,w,h]) = measure(&rt);
+    rt.wheel(x + w / 2.0, y + h / 2.0, -230.0);
+    rt.settle_all();
+    rt.frame(0.016);
+    let (scrolled, _) = measure(&rt);
+    assert!(scrolled < top - 20.0, "fixture actually scrolled: {scrolled} vs {top}");
+    // The earlier read is still drawn, but there is no file on disk. Save's
+    // actual press is refused before any file dialog or write can take place.
+    let (x,y) = rt.find("file-reader/save").unwrap();
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    rt.settle_all();
+    rt.frame(0.016);
+    assert!(texts(&rt).iter().any(|t| t == "Locust could not reach that file. Nothing was changed."));
+    assert!((measure(&rt).0 - scrolled).abs() < 1.0, "the refusal is a sibling, not a replacement for the reader");
+}

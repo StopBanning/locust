@@ -520,6 +520,7 @@ pub(super) fn handle_escape(s: &mut State) -> bool {
         return true;
     }
     if s.rooms.adding_task {
+        s.rooms.new_task_draft.replace_text("");
         s.rooms.adding_task = false;
         return true;
     }
@@ -1522,9 +1523,13 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .child(
                     button(l, "Add a task", Tone::Neutral, false)
                         .key("room-task-add-open")
-                        .on_press(|s: &mut State| {
+                        .on_press_tx(|s: &mut State, tx| {
                             s.rooms.adding_task = !s.rooms.adding_task;
                             s.rooms.new_task_draft.replace_text("");
+                            if s.rooms.adding_task {
+                                // RoomScreen.tsx:1543, autoFocus.
+                                tx.focus_key("room-task-add-input");
+                            }
                         }),
                 ),
         );
@@ -1549,6 +1554,13 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                         .color(p.text)
                         .placeholder("What needs doing?", p.muted)
                         .on_edit(|s: &mut State| &mut s.rooms.new_task_draft)
+                        // RoomScreen.tsx:1533–1539 discards the draft on Escape.
+                        .on_input_key(|s: &mut State, event, _| {
+                            if event.key != Key::Escape { return false; }
+                            s.rooms.new_task_draft.replace_text("");
+                            s.rooms.adding_task = false;
+                            true
+                        })
                         .on_submit(move |s: &mut State, _| {
                             let text = s.rooms.new_task_draft.text.trim().to_owned();
                             if !text.is_empty() {
@@ -2386,8 +2398,10 @@ fn view_answer_card(
         button(l, "Reply", Tone::Neutral, false)
             .key(format!("room-answer-reply-{}-{}", post.post_id, ans.teammate_id))
             .label(format!("Reply to {}", ans.name))
-            .on_press(move |s: &mut State| {
+            .on_press_tx(move |s: &mut State, tx| {
                 s.rooms.ask_to = vec![tid_reply.clone()];
+                // RoomScreen.tsx:579–582 — Reply returns the keyboard to the post.
+                tx.focus_key("room-composer");
             }),
     );
     if ans.phase == "completed" {
@@ -2397,10 +2411,12 @@ fn view_answer_card(
                     "room-answer-build-{}-{}",
                     post.post_id, ans.teammate_id
                 ))
-                .on_press(move |s: &mut State| {
+                .on_press_tx(move |s: &mut State, tx| {
                     let (to, next) = build_on_draft(&name_build);
                     s.rooms.ask_to = to;
                     s.rooms.draft.replace_text(&next);
+                    // RoomScreen.tsx:592–595.
+                    tx.focus_key("room-composer");
                 }),
         );
         if completed_count >= 2 {
@@ -2410,10 +2426,12 @@ fn view_answer_card(
                         "room-answer-merge-{}-{}",
                         post.post_id, ans.teammate_id
                     ))
-                    .on_press(move |s: &mut State| {
+                    .on_press_tx(move |s: &mut State, tx| {
                         let (to, next) = merge_by_draft(&tid_merge);
                         s.rooms.ask_to = to;
                         s.rooms.draft.replace_text(&next);
+                        // RoomScreen.tsx:597–600.
+                        tx.focus_key("room-composer");
                     }),
             );
         }
@@ -2517,6 +2535,10 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .map(|m| mention_choices(&room_members, &s.rooms.ask_to, &m.query))
         .unwrap_or_default();
 
+    // RoomScreen.tsx:1578–1652 inserts the @ menu and recipient strip
+    // into the form's layout without a position transition. While they
+    // are shown, the mounted input must not cover the new options as it
+    // moves. Leave ordinary draft growth and hover colour springs alone.
     let mut box_col = col()
         .key("room-composer-box")
         .w_full()
@@ -2525,6 +2547,9 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .gap(8.0)
         .fill(p.bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline);
+    if !choices.is_empty() || !s.rooms.ask_to.is_empty() {
+        box_col = box_col.instant_changes();
+    }
 
     if let Some(m) = &mention
         && !choices.is_empty()
@@ -2602,8 +2627,10 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .help(if ask_names.len() == 1 {
                         format!("Only {tname} is asked. Remove to ask everyone in {}.", room.name)
                     } else { format!("Remove {tname}") })
-                    .on_press(move |s: &mut State| {
+                    .on_press_tx(move |s: &mut State, tx| {
                         s.rooms.ask_to.retain(|id| id != &rm_id);
+                        // RoomScreen.tsx:1620–1622.
+                        tx.focus_key("room-composer");
                     }),
             );
         }
@@ -2613,7 +2640,9 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     let members_for_edit = room_members.clone();
     let members_for_keys = room_members;
     let can_post = !s.rooms.draft.text.trim().is_empty() && !s.rooms.action_job.is_pending();
-    let input_row = row()
+    // The mention popup and recipient strip can arrive above this row. The
+    // input's keyed identity includes its parent's path; keep the row too.
+    let input_row = row().key("room-composer-input-row")
         .w_full()
         .gap(8.0)
         .center_y()
@@ -3034,6 +3063,33 @@ mod tests {
         assert!(job107_item(&rt, "room-composer").focused);
     }
 
+    // RoomScreen.tsx:1578–1597,1651: the menu is a sibling of the existing input.
+    #[test]
+    fn room_mention_popup_keeps_the_mounted_mid_draft_input_identity() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-composer");
+        rt.paste("tail");
+        rt.frame(0.016);
+        for _ in 0..4 { rt.key(Key::Left.into()); rt.frame(0.016); }
+        assert_eq!(rt.state.rooms.draft.focus, 0);
+        let before = job107_item(&rt, "room-composer").path;
+        rt.paste("@Wr");
+        rt.frame(0.016);
+        // The look-ahead menu must not remount the actual input while typing.
+        assert!(rt.find("room-mention-popup").is_some());
+        let after = job107_item(&rt, "room-composer");
+        assert_eq!(after.path, before, "opening a menu must not replace the input's identity");
+        assert!(after.focused);
+        assert_eq!((rt.state.rooms.draft.text.as_str(), rt.state.rooms.draft.focus), ("@Wrtail", 3));
+        rt.key(Key::Escape.into());
+        rt.frame(0.016);
+        assert!(rt.find("room-mention-popup").is_none());
+        assert_eq!(job107_item(&rt, "room-composer").path, before);
+        rt.paste("!");
+        rt.frame(0.016);
+        assert_eq!((rt.state.rooms.draft.text.as_str(), rt.state.rooms.draft.focus), ("@Wr!tail", 4));
+    }
+
     // case: RoomScreen.tsx:678–680,1651 — plain Enter still posts outside a mention; Shift+Enter adds a line instead.
     #[test]
     fn room_normal_enter_posts_without_a_mention_while_shift_enter_keeps_a_new_line() {
@@ -3102,6 +3158,84 @@ mod tests {
             .filter(|line| !line.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    // RoomScreen.tsx:579–600: all three answer actions return the keyboard to
+    // the room's draft, so the next key becomes part of that post, not a button.
+    #[test]
+    fn job206_room_answer_actions_put_the_keyboard_in_the_actual_draft() {
+        const BUILD: &str = "Build on Wren’s answer above: ";
+        const MERGE: &str = "Merge the answers to my last post into one: keep what they agree on, say plainly where they differ, and name whose each part was.";
+        for (verb, expected, recipient) in [
+            ("reply", "A further thought", Some("tm_wren")),
+            ("build", BUILD, None),
+            ("merge", MERGE, Some("tm_wren")),
+        ] {
+            let room = PublicRoom {
+                room_id: "room_answer_keys".into(), name: "Room".into(),
+                teammate_ids: vec!["tm_wren".into(), "tm_pip".into()],
+                created_at: "2026-09-27T05:00:00.000Z".into(),
+                posts: vec![RoomPost {
+                    post_id: "post".into(), text: "Two approaches".into(),
+                    at: "2026-09-27T05:01:00.000Z".into(),
+                    missions: BTreeMap::from([("tm_wren".into(), "first".into()), ("tm_pip".into(), "second".into())]),
+                    queued: vec![], refused: BTreeMap::new(), to: vec![],
+                }], tasks: vec![],
+            };
+            let mut rt = render_room_texts(room, vec![tm("tm_wren", "Wren"), tm("tm_pip", "Pip")],
+                HashMap::from([("first".into(), tr("First answer", "completed")),
+                               ("second".into(), tr("Second answer", "completed"))]), false);
+            rt.set_viewport((1100.0, 1200.0), 1.0);
+            rt.frame(0.016);
+            rt.update(|s, _| s.rooms.draft.replace_text("A further thought"));
+            rt.frame(0.016);
+            let button = format!("room-answer-{verb}-post-tm_wren");
+            job107_press(&mut rt, &button);
+            assert!(job107_item(&rt, "room-composer").focused, "{verb} puts the keys in the mounted room draft");
+            assert_eq!(rt.state.rooms.draft.text, expected, "{verb} prepares the words, not a send");
+            assert_eq!(rt.state.rooms.ask_to.first().map(String::as_str), recipient);
+            rt.key(Key::End.into());
+            rt.key(Key::Text("!".into()).into());
+            rt.frame(0.016);
+            assert_eq!(rt.state.rooms.draft.text, format!("{expected}!"));
+            assert!(!rt.state.rooms.action_job.is_pending());
+        }
+    }
+
+    // RoomScreen.tsx:1620–1622: removing the recipient returns focus to the
+    // same draft, retaining the current selection instead of taking the keys.
+    #[test]
+    fn job206_room_remove_recipient_returns_the_keys_to_the_draft() {
+        let mut rt = job107_room_window();
+        rt.update(|s, _| {
+            s.rooms.draft.replace_text("word");
+            s.rooms.ask_to = vec!["tm_wren".into()];
+        });
+        rt.frame(0.016);
+        job107_press(&mut rt, "room-ask-chip-tm_wren");
+        assert!(job107_item(&rt, "room-composer").focused, "removing the tile restores the keyboard");
+        assert!(rt.find("room-ask-chip-tm_wren").is_none());
+        rt.key(Key::End.into());
+        rt.key(Key::Text("!".into()).into());
+        rt.frame(0.016);
+        assert_eq!(rt.state.rooms.draft.text, "word!");
+    }
+
+    // RoomScreen.tsx:1527–1550: the new task's input autofocuses; typing
+    // and then Escape cancels the in-progress text rather than saving it.
+    #[test]
+    fn job206_room_add_task_focuses_and_escape_discards_the_typed_task() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-task-add-open");
+        assert!(job107_item(&rt, "room-task-add-input").focused, "Add a task hands focus to its input");
+        rt.key(Key::Text("temporary".into()).into());
+        rt.frame(0.016);
+        assert_eq!(rt.state.rooms.new_task_draft.text, "temporary");
+        rt.key(Key::Escape.into());
+        rt.frame(0.016);
+        assert!(rt.find("room-task-add-input").is_none(), "Escape dismisses the mounted task form");
+        assert!(rt.state.rooms.new_task_draft.text.is_empty(), "Escape discards the typed words");
+        assert!(!rt.state.rooms.action_job.is_pending(), "nothing was posted");
     }
 
     // --- room-answer-is-whole.test.ts (3) ---

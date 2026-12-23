@@ -478,21 +478,13 @@ fn reply_size_line(s: &State, l: &crate::look::controls::Look, p: &Palette, firs
         components::segmented(l, "settings-reply-size", "How big to set a reply", choices))
 }
 
-/// Words left of a one-line setting: its name as a heading, and what the choice now does.
-fn line_words(l: &crate::look::controls::Look, heading: &str, lede: &str) -> El {
-    col()
-        .gap(4.0)
-        .child(text(heading.to_owned()).role("heading").level(2).font(l.ty.control).color(l.c("text-primary")))
-        .child(text(lede.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap())
-}
-
 /// Screens.tsx "Plans" (Teammates): whether teammates that can keep a todo list are asked to. Read by the brief
 /// (`people.rs`, `briefing::standing_formats`) from the saved settings.
 pub(super) const PLANS_ON: &str =
     "Asking for a plan. Teammates that can keep a todo list are asked to, and the board fills in as they work.";
 pub(super) const PLANS_OFF: &str = "Not asking. A teammate keeps a list only if it decides to on its own.";
 
-fn plans_line(s: &State, p: &Palette, first: bool) -> El {
+fn plans_line(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let on = s.settings_panel.settings.keep_a_todo_list;
     let said = if on { "Stop asking teammates to keep a todo list" } else { "Ask teammates to keep a todo list" };
@@ -500,7 +492,7 @@ fn plans_line(s: &State, p: &Palette, first: bool) -> El {
         s.settings_panel.settings.keep_a_todo_list = !s.settings_panel.settings.keep_a_todo_list;
         persist(s);
     });
-    line(&l, "settings-line-plans", 10.0, first, line_words(&l, "Plans", if on { PLANS_ON } else { PLANS_OFF }), knob)
+    teammates_line(s, &l, "settings-line-plans", "plans", true, components::line_words(&l, "Plans", if on { PLANS_ON } else { PLANS_OFF }), knob)
 }
 
 /// Screens.tsx "Your skills" (Teammates): whether Claude Code teammates may use the person's own skills. Read when a
@@ -508,7 +500,7 @@ fn plans_line(s: &State, p: &Palette, first: bool) -> El {
 pub(super) const OWN_SKILLS_ON: &str = "Lent. Claude Code teammates can use your own skills as well as the folder's.";
 pub(super) const OWN_SKILLS_OFF: &str = "Not lent. Claude Code teammates use the folder's skills, not yours.";
 
-fn own_skills_line(s: &State, p: &Palette, first: bool) -> El {
+fn own_skills_line(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let on = s.settings_panel.settings.claude_own_skills;
     let said = if on { "Stop lending your skills to Claude Code teammates" } else { "Lend your skills to Claude Code teammates" };
@@ -517,12 +509,12 @@ fn own_skills_line(s: &State, p: &Palette, first: bool) -> El {
         persist(s);
     });
     let lede = if on { OWN_SKILLS_ON } else { OWN_SKILLS_OFF };
-    line(&l, "settings-line-own-skills", 10.0, first, line_words(&l, "Your skills", lede), knob)
+    teammates_line(s, &l, "settings-line-own-skills", "own-skills", true, components::line_words(&l, "Your skills", lede), knob)
 }
 
 /// Screens.tsx "Boot screen" (Appearance): how much of the boot screen to draw. Home's glass reads it
 /// (`home_cover::lighting_plan`).
-fn boot_screen_line(s: &State, p: &Palette, first: bool) -> El {
+fn boot_screen_line(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let tube = s.settings_panel.settings.tube.as_str();
     let lede = match tube {
@@ -539,34 +531,22 @@ fn boot_screen_line(s: &State, p: &Palette, first: bool) -> El {
                 }
             })
     });
-    appearance_line(&l, "settings-line-boot-screen", first,
+    components::setting_row("settings-line-boot-screen-row",
         components::line_words(&l, "Boot screen", lede),
         components::segmented(&l, "settings-boot-screen", "How much of the boot screen to draw", choices))
 }
 
-/// A setting that is one control, drawn as one line (`.lc-settings__section--line` > `.lc-settingline`): a hairline
-/// above it (dropped when `first`, matching Electron's `:first-child`), no card and no fill, the name and description
-/// on the left (`words`) and the control on the right. The line is `key`; its hairline (when drawn) is `<key>-hairline`
-/// and the row under it `<key>-row`.
-pub(crate) fn line(l: &crate::look::controls::Look, key: &str, indent: f32, first: bool, words: El, control: El) -> El {
-    let mut wrap = col().key(key.to_owned()).w_full().pb(14.0);
-    if !first {
-        wrap = wrap.child(el().key(format!("{key}-hairline")).w_full().h(1.0).fill(l.c("border-hairline")));
+/// A line inside the Teammates box (Screens.tsx:2859–2984).
+fn teammates_line(s: &State, l: &crate::look::controls::Look, key: &str, fold: &'static str, divided: bool, words: El, control: El) -> El {
+    let mut line = col().key(key.to_owned()).w_full().py(14.0);
+    if divided {
+        // The inset gradient is paint and adds no height (shell.css:25649–25655).
+        line = line.child(el().key(format!("{key}-hairline")).pin(Some(0.0), Some(0.0), Some(0.0), None)
+            .h(1.0).fill(l.c("text-primary").alpha(0.08)));
     }
-    let row_el = row()
-        .key(format!("{key}-row"))
-        .w_full()
-        .gap(24.0)
-        .px(10.0)
-        .pl(indent)
-        .center_y()
-        .child(words.grow(1.0).shrink().min_w(0.0))
-        .child(control);
-    if first {
-        wrap.child(row_el)
-    } else {
-        wrap.child(col().w_full().pt(14.0).child(row_el))
-    }
+    line.child(components::setting_row(&format!("{key}-row"), words.grow(1.0).shrink().min_w(0.0), control))
+        // The more specific --line rule at shell.css:13155–13158 wins.
+        .child(components::section_more(s, l, fold).mt(2.0))
 }
 
 /// In the pane, Electron's former subrow inset is reset to 0 with an inset
@@ -696,13 +676,13 @@ fn toggle_conversations(s: &mut State) {
 pub(super) const AUTO_ON: &str = "On. A run started in Auto goes ahead without asking and is not kept to the project folder.";
 pub(super) const AUTO_OFF: &str = "Off. Teammates may change files inside the project folder and nowhere else.";
 
-fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
+fn auto_mode_section(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let managed = !locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), "auto");
     let on = s.settings_panel.settings.auto_mode;
-    let mut words = col()
-        .gap(4.0)
-        .child(text("Auto mode").role("heading").level(2).font(l.ty.control).color(l.c("text-primary")));
+    let mut words = col().gap(1.0)
+        .child(text("Auto mode").role("heading").level(2)
+            .font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(l.c("text-primary")).wrap());
     if managed {
         // ManagedPolicyNote in organizationPolicy.tsx:7–9 is a Settings note, without punctuation.
         words = words.child(components::note(&l, "Set by your organization"));
@@ -715,20 +695,8 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
             persist(s);
         });
     }
-    col()
-        .w_full()
-        .child(line(&l, "settings-line-auto-mode", 10.0, first, words, knob))
-        .child(more(s, p, "auto-mode"))
+    teammates_line(s, &l, "settings-line-auto-mode", "auto-mode", false, words, knob)
 }
-
-/// The section's "How it works" (`how_it_works::FOLDS` under `key`), kept open or closed in `settings_panel.folds`.
-fn more(s: &State, p: &Palette, key: &'static str) -> El {
-    let l = crate::look::controls::Look::of(p);
-    crate::how_it_works::fold(&l, &s.settings_panel.folds, key, crate::how_it_works::words(key), move |s: &mut State| {
-        s.settings_panel.folds.toggle(key)
-    })
-}
-
 
 /// What the fold under a switch says (review change 6): the switch shows on or off, so its line says only what it does,
 /// and the rules and exceptions its paragraph used to give wait behind this.
@@ -1206,20 +1174,12 @@ fn updates_section(s: &State, p: &Palette) -> El {
     }
     check_btn = check_btn.on_press_tx(settings_updates_job::check);
 
-    let mut row_el = row()
-        .w_full()
-        .gap(10.0)
-        .center_y()
-        .flex_wrap()
-        .child(
-            text(line_text)
-                .key("settings-update-line")
-                .font(type_::LABEL)
-                .color(if phase == AppUpdatePhase::Failed { p.red } else { p.secondary })
-                .grow(1.0)
-                .wrap(),
-        )
-        .child(check_btn);
+    // Screens.tsx:1322–1329, shell.css:15985–15998 and 25744–25750.
+    let status = components::setting_lede(&l, "settings-update-line", line_text)
+        .shrink().min_w(0.0);
+    let status = if phase == AppUpdatePhase::Failed { status.color(l.c("red-text")) } else { status };
+    let mut row_el = row().key("settings-update-control-row").w_full().gap(l.t.px("space-3"))
+        .center_y().flex_wrap().child(status).child(check_btn);
 
     if phase == AppUpdatePhase::Available
         && let Some(url) = update.download_url.clone()
@@ -1243,44 +1203,31 @@ fn updates_section(s: &State, p: &Palette) -> El {
         );
     }
 
-    let mut section = col()
-        .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .child(text("Updates".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(
-            text("Locust checks for a new version on its own and downloads it quietly.".to_owned())
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        )
-        .child(more(s, p, "updates"))
-        .child(row_el);
-
+    let stack_space = l.t.px("space-4");
+    let mut controls = col().w_full().gap(stack_space).mt(stack_space).child(row_el);
     if let Some(refusal) = &s.settings_panel.update_refusal {
-        section = section.child(
-            text(refusal.clone())
-                .key("settings-update-refusal")
-                .font(type_::LABEL)
-                .color(p.red)
-                .wrap(),
-        );
+        controls = controls.child(components::setting_lede(&l, "settings-update-refusal", refusal.clone())
+            .color(l.c("red-text")));
     }
+
+    let mut section = col().w_full()
+        .child(text("Updates").key("settings-update-heading").role("heading").level(2)
+            .font(type_::TITLE.lh(type_::BODY.line_height)).color(p.text).wrap().mb(4.0))
+        .child(components::setting_lede(&l, "settings-update-lede",
+            "Locust checks for a new version on its own and downloads it quietly.").mb(10.0))
+        .child(components::section_more(s, &l, "updates"))
+        .child(controls);
 
     if phase != AppUpdatePhase::Unsupported {
         let every_build = update.every_build;
-        section = section.child(
-            row()
-                .w_full()
-                .gap(16.0)
-                .center_y()
-                .child(text("Beta builds".to_owned()).font(type_::LABEL).color(p.secondary).grow(1.0))
-                .child(
-                    controls::switch(&l, every_build, "Beta builds", false)
-                        .key("settings-update-beta-builds")
-                        .on_press_tx(settings_updates_job::choose_lane),
-                ),
-        );
+        section = section.child(components::setting_row(
+            "settings-update-beta-row",
+            text("Beta builds").font(type_::BODY.lh(type_::BODY.size * 1.42)).color(p.text)
+                .grow(1.0).shrink().min_w(0.0).wrap(),
+            controls::switch(&l, every_build, "Beta builds", false)
+                .key("settings-update-beta-builds")
+                .on_press_tx(settings_updates_job::choose_lane),
+        ).gap(l.t.px("space-6")).min_h(44.0).py(11.0).mt(4.0));
     }
 
     let version = if !s.home.current_version.is_empty() {
@@ -1290,29 +1237,26 @@ fn updates_section(s: &State, p: &Palette) -> El {
     } else {
         "this version"
     };
-    section.child(
-        row()
-            .w_full()
-            .gap(4.0)
-            .center_y()
-            .flex_wrap()
-            .child(
-                text(format!("This is {version}. Every version, and what it changed, is in"))
-                    .font(type_::LABEL)
-                    .color(p.secondary),
-            )
-            .child(
-                text("What\u{2019}s new".to_owned())
-                    .key("settings-update-whats-new")
-                    .role("button")
-                    .label("What\u{2019}s new")
-                    .font(type_::LABEL)
-                    .color(p.text)
-                    .on_press(|s: &mut State| {
-                        s.settings_panel.page = Some(SettingsPageId::WhatsNew);
-                    }),
-            ),
-    )
+    // The final note is a paragraph whose inline button inherits the note's face.
+    let note_face = type_::LABEL.lh(type_::LABEL.size * 1.42);
+    let space = rune::text::advance(" ", note_face);
+    let secondary = l.c("text-secondary");
+    let primary = l.c("text-primary");
+    let link = row().key("settings-update-whats-new").items_baseline()
+        .role("button").label("What’s new")
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
+        .child(text("What’s new").key("settings-update-whats-new-ink")
+            .font(note_face).color(secondary).group_color(primary))
+        .child(el().key("settings-update-whats-new-underline").pin(Some(0.0), None, Some(0.0), Some(1.0))
+            .h(1.0).fill(primary).group_opacity(0.0, 1.0))
+        .on_press(|s: &mut State| s.settings_panel.page = Some(SettingsPageId::WhatsNew));
+    let receipt = row().key("settings-update-receipt").w_full()
+        .max_w(58.0 * rune::text::advance("0", note_face))
+        .items_baseline().gap(space).flex_wrap().mt(note_face.line_height)
+        .child(text(format!("This is {version}. Every version, and what it changed, is in"))
+            .font(note_face).color(secondary).shrink().min_w(0.0).wrap())
+        .child(row().items_baseline().child(link).child(text(".").font(note_face).color(secondary)));
+    components::settings_box(&l, "settings-updates-box", section.child(receipt))
 }
 
 fn deferred(heading: &str, p: &Palette) -> El {
@@ -1642,10 +1586,11 @@ fn look_line(s: &State, l: &crate::look::controls::Look) -> El {
 }
 
 fn appearance_more(s: &State, l: &crate::look::controls::Look, key: &'static str, heading: &'static str) -> El {
-    crate::how_it_works::fold(l, &s.settings_panel.folds, key, crate::how_it_works::words(key), move |s: &mut State| {
+    // shell.css:25771–25778: the disclosure starts at the section's left inset.
+    components::section_more_with(s, l, key, crate::how_it_works::words(key), move |s| {
         if appearance_row_active(s, heading) { s.settings_panel.folds.toggle(key); }
-    // shell.css:25618,25757: attach More after a 6px gap inside the section padding.
-    }).mt(6.0).px(16.0).pb(14.0)
+    // Both rows are `--line` sections, where shell.css:13156 (one class more) keeps 2px over 25771's 6px.
+    }).mt(2.0).pb(14.0)
 }
 
 // Screens.tsx:3301–3424, App.tsx:1714–1740. Four controls, one shared workspace setting write.
@@ -1725,9 +1670,9 @@ fn send_metal_card(s: &State, l: &crate::look::controls::Look) -> El {
     } else {
         format!("On hover. {name}, still until you point at it.")
     };
-    let more = crate::how_it_works::fold(l, &s.settings_panel.folds, "send-button", SEND_METAL_MORE, |s: &mut State| {
+    let more = components::section_more_with(s, l, "send-button", SEND_METAL_MORE, |s| {
         if appearance_row_active(s, "Send button") { s.settings_panel.folds.toggle("send-button"); }
-    }).px(0.0).pb(0.0);
+    });
     use SendMetalField::*;
     let fields: [(SendMetalField, &str, &str, &str, &[(&str, &str)]); 4] = [
         (Preset, "metal", "Which metal", "Which metal", SEND_METALS),
@@ -1814,8 +1759,10 @@ fn appearance_body(s: &State, p: &Palette) -> El {
         page = page.child(col().key(section_key("Send button")).w_full().mt(20.0).child(send_metal_card(s, &l)));
     }
     if boot {
-        page = page.child(col().key(section_key("Boot screen")).w_full().max_w(680.0).mt(20.0)
-            .child(boot_screen_line(s, p, false).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen"))));
+        let content = col().w_full().child(boot_screen_line(s, p))
+            .child(appearance_more(s, &l, "boot-screen", "Boot screen").pb(0.0));
+        page = page.child(col().key(section_key("Boot screen")).w_full().mt(20.0)
+            .child(components::settings_box(&l, "settings-line-boot-screen", content)));
     }
     page
 }
@@ -1901,7 +1848,8 @@ fn between_teammates(s: &State, p: &Palette) -> El {
         [2u32, 4, 8, 12, 16, 24].into_iter().map(|opt| {
             // shell.css:3624–3649, 3679–3683; tokens.css:565. Only this control's numerals are mono.
             let chosen = cap == opt;
-            let style = rune::TextStyle { weight: 500.0, ..type_::SIDEBAR_MONO_CAPTION.lh(11.5 * 1.55) };
+            let style = rune::TextStyle { weight: 500.0, ..type_::SIDEBAR_MONO_CAPTION
+                .lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING).features("'tnum' 1") };
             let words = opt.to_string();
             let mut button = row().key(format!("settings-relay-cap-{opt}")).role("radio").label(words.clone())
                 .checked(chosen).focusable(relay).disabled(!relay).focus_ring(1.0, 0.0, l.c("focus-ring"))
@@ -1918,7 +1866,11 @@ fn between_teammates(s: &State, p: &Palette) -> El {
             }
             if relay {
                 let cap_root = store_root.clone();
-                button.on_press(move |s: &mut State| change_relay(s, RelayChange::Limit(opt), cap_root.as_deref()))
+                let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+                button.hover_motion(hover, hover)
+                    .press_scale(crate::look::motion::SEGMENT_PRESS_SCALE)
+                    .press_motion(rune::Anim::INSTANT)
+                    .on_press(move |s: &mut State| change_relay(s, RelayChange::Limit(opt), cap_root.as_deref()))
             } else {
                 // shell.css:710–713.
                 button.opacity(0.5).help(RELAY_FIRST)
@@ -1959,29 +1911,15 @@ fn between_teammates(s: &State, p: &Palette) -> El {
     // Screens.tsx:1395–1401,2227–2246; shell.css:12435–12469,13125–13131,25771–25778.
     const FOLD: &str = "between-teammates";
     let open = s.settings_panel.folds.is_open(FOLD);
-    let ink = l.c("text-muted");
-    let hover = l.c("text-secondary");
-    let mut explanation = col().w_full().child(
-        row().key("how-it-works-between-teammates").role("button").label(crate::settings_pages::HOW_IT_WORKS)
-            .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
-            .gap(6.0).center_y()
-            .child(components::more_marker(&l, FOLD, open))
-            .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(ink).group_color(hover))
-            .on_press(move |s: &mut State| {
-                if crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Relay)
-                    && s.settings_panel.folds.is_open(FOLD) == open
-                {
-                    s.settings_panel.folds.toggle(FOLD);
-                }
-            }),
+    let explanation = components::section_more_with(
+        s, &l, FOLD, crate::how_it_works::words(FOLD), move |s| {
+            if crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Relay)
+                && s.settings_panel.folds.is_open(FOLD) == open
+            {
+                s.settings_panel.folds.toggle(FOLD);
+            }
+        },
     );
-    if open {
-        explanation = explanation.child(col().key("how-it-works-between-teammates-text").w_full()
-            .gap(l.t.px("space-3")).mt(l.t.px("space-3")).children(
-                crate::how_it_works::words(FOLD).iter()
-                    .map(|words| text(*words).font(type_::BODY).color(ink).pretty_lines()),
-            ));
-    }
     // shell.css:25628–25632,25719–25725: the first named section loses top/horizontal padding, not bottom.
     // Its more specific first-section box rule (25894–25906) keeps the 10px margin before that padding (25909).
     col().w_full().pb(14.0)
@@ -2009,30 +1947,7 @@ fn connector_settings_header(
         .self_start().pretty_lines().mb(10.0);
     // Screens.tsx:1395–1400; shell.css:12435–12469,13125–13131,25757–25764.
     // The lede's 10px block margin and the details' 6px top margin collapse.
-    let open = s.settings_panel.folds.is_open(key);
-    let more_type = type_::LABEL;
-    let summary = row().key(format!("how-it-works-{key}")).role("button").label(settings_pages::HOW_IT_WORKS)
-        .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .center_y().gap(6.0).hover_group()
-        .child(components::more_marker(l, key, open))
-        .child(text(settings_pages::HOW_IT_WORKS).font(more_type).color(l.c("text-muted")).group_color(l.c("text-secondary")))
-        .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
-    // The inline-flex summary still occupies one anonymous line of its
-    // block details parent. That line inherits the 13px description and
-    // prose leading, not the summary's 12px override (shell.css:12435–12452,
-    // 25761–25764). Its baseline strut is part of the flow above the account.
-    let line = row().w_full().min_h(type_::BODY.line_height).center_y().child(summary);
-    let mut header = col().w_full().child(heading).child(lede).child(line);
-    if open {
-        let gap = l.t.px("space-3");
-        let mut words = col().key(format!("how-it-works-{key}-text")).w_full().pt(gap).gap(gap);
-        for paragraph in crate::how_it_works::words(key) {
-            words = words.child(text(*paragraph).font(type_::BODY)
-                .color(l.c("text-muted")).wrap().pretty_lines());
-        }
-        header = header.child(words);
-    }
-    header
+    col().w_full().child(heading).child(lede).child(components::section_more(s, l, key))
 }
 
 fn github_settings_box(s: &State, p: &Palette) -> El {
@@ -2138,10 +2053,18 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 } else {
                     section = section.child(deferred(heading, p));
                 }
+                // Screens.tsx:3562–3689,3782–3807 and shell.css:25628–25636:
+                // the standalone tail has 20px between sections, including after Scout.
+                if matches!(heading, "Startup" | "Updates" | "Report a problem" | help_section::HEADING) {
+                    section = section.mt(12.0); // The General stack already contributes 8px.
+                }
                 body = body.child(section.key(section_key(heading)));
             }
         }
         SettingsPageId::Privacy => {
+            // Screens.tsx:3692–3779 uses three standalone sections. Their winning
+            // margin is 20px (shell.css:25628–25636), including the first section.
+            body = body.gap(20.0);
             looped = true;
             for heading in headings {
                 let mut section = col().w_full().gap(8.0);
@@ -2171,7 +2094,8 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 }
                 let mut section = col().w_full().gap(8.0);
                 if heading == "Connectors" {
-                    section = section.child(crate::connectors_section::settings_section(s, p));
+                    // Like the GitHub section, leave 20px before the next box.
+                    section = section.child(crate::connectors_section::settings_section(s, p)).mb(12.0);
                 } else if heading == "Add a connector" {
                     body = body.child(add_connector_settings_box(s, p));
                     continue;
@@ -2200,21 +2124,22 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             }
         }
         SettingsPageId::Teammates => {
-            let mut first_section = true;
+            let l = crate::look::controls::Look::of(p);
+            let joined = col().w_full()
+                .child(col().key(section_key("Auto mode")).w_full().child(auto_mode_section(s, p)))
+                .child(col().key(section_key("Plans")).w_full().child(plans_line(s, p)))
+                .child(col().key(section_key("Your skills")).w_full().child(own_skills_line(s, p)));
+            // OnTheComputer renders a fragment in the desktop view. The first three
+            // sections therefore join, with one outer edge and no intervening margins.
+            let joined = components::settings_box(&l, "settings-teammates-switches", joined).py(0.0);
+            let skills = crate::skills_from_github::HEADING;
             looped = true;
-            for heading in headings {
-                let mut section = col().w_full().gap(8.0);
-                let first = std::mem::replace(&mut first_section, false);
-                match heading {
-                    "Saved approvals" => section = section.child(crate::people_panel::saved_approvals(s, p)),
-                    "Auto mode" => section = section.child(auto_mode_section(s, p, first)),
-                    "Plans" => section = section.child(plans_line(s, p, first)).child(more(s, p, "plans")),
-                    "Your skills" => section = section.child(own_skills_line(s, p, first)).child(more(s, p, "own-skills")),
-                    crate::skills_from_github::HEADING => section = section.child(crate::skills_from_github::section(s, p)).child(more(s, p, "skills-from-github")),
-                    _ => section = section.child(deferred(heading, p)),
-                }
-                body = body.child(section.key(section_key(heading)));
-            }
+            body = body.gap(20.0)
+                .child(joined)
+                .child(col().key(section_key(skills)).w_full()
+                    .child(crate::skills_from_github::section(s, p))
+                    .child(components::section_more(s, &l, "skills-from-github").px(10.0).mt(6.0)))
+                .child(col().key(section_key("Saved approvals")).w_full().child(crate::people_panel::saved_approvals(s, p)));
         }
         SettingsPageId::Chat => {
             looped = true;
@@ -2242,7 +2167,8 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
         SettingsPageId::Models => {
             // Screens.tsx:2563–2585; shell.css:25696–25711,25730–25740.
             let l = crate::look::controls::Look::of(p);
-            body = body.gap(0.0)
+            // The first-section exception clears its box paint and padding, not its 680px cap.
+            body = body.gap(0.0).max_w(680.0)
                 .child(first_section_heading("Your own models", p))
                 .child(components::setting_lede(&l, "own-models-lede",
                     "A model your company runs, or one on this machine, in every teammate’s model list under its own name.")

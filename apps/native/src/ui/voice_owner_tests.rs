@@ -300,6 +300,27 @@ fn allow_opens_the_microphone_only_if_the_same_box_is_still_there() {
 }
 
 #[test]
+// the same box, but Stop was pressed while Allow was being written: that press is over
+fn allow_does_not_open_the_microphone_after_a_stop() {
+    let mut f = fixture(false);
+    in_a_conversation(&mut f);
+    click(&mut f.rt, "voice-typing");
+    pump(&mut f.rt, "the ask", |s| s.voice.consent_for.is_some());
+    f.rt.frame(0.3);
+    f.rt.poll = None;
+    click(&mut f.rt, "voice-consent-allow");
+    assert!(f.rt.state.voice.consenting.is_some());
+    host(&mut f.rt.state).unwrap().cancel_now();
+    f.rt.poll = Some(tick);
+    pump(&mut f.rt, "the consent", |s| s.voice.consenting.is_none());
+    for _ in 0..5 {
+        f.rt.frame(0.05);
+    }
+    assert_eq!(f.opened.load(Ordering::SeqCst), 0, "the microphone opened after Stop");
+    assert!(f.rt.state.voice.capture.is_none());
+}
+
+#[test]
 // Allow, with the settings held by a save in the keychain: the press waits on nothing, and the microphone opens after
 fn allow_waits_on_nothing_while_the_settings_are_held() {
     let mut f = fixture(false);

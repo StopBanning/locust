@@ -700,6 +700,7 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
         };
         let mut filename = disclosure(key.clone(), label, open, p).grow(1.0).shrink().self_center();
         if authority.here == Some(false) { filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}")); }
+        filename = authority.file_menu(s, &entry.file.path, filename);
         let mut heading = row().w_full().center_y().gap(6.0)
             .child(row().grow(1.0).min_w(0.0).center_y().gap(crate::look::controls::Look::of(p).t.px("space-5"))
                 .child(file_badge(&entry.file.path, p)).child(filename));
@@ -796,20 +797,22 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
         // (ActivityCard.tsx:949–1012). Keep the steps and finished receipt in the same words.
         if matches!(name.as_str(), "write_file" | "edit_file") {
             let reported_by = (!detail.reported_by.is_empty()).then_some(detail.reported_by.as_str());
-            return unreported_file_row(item, path, folder, p, reported_by.map(locust_core::carry_on::display_name).or(runtime), authority.here.is_some(), detail.finished || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
+            let row = unreported_file_row(item, path, folder, p, reported_by.map(locust_core::carry_on::display_name).or(runtime), authority.here.is_some(), detail.finished || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running));
+            return if crate::file_menu::looks_like_file_path(path) { authority.file_menu(s, path, row) } else { row };
         }
         let words = if detail.runtime_status == "result too large to keep" { "result too large to keep".into() }
         else if *status == ledger::Status::Running { "not confirmed".into() }
         else if authority.here.is_some() { "changed on your cloud computer".into() }
         else { runtime.map_or_else(|| "change not reported".into(), |name| format!("{name} did not report the change")) };
-        return row().w_full().items_start().gap(crate::look::controls::Look::of(p).t.px("space-5"))
+        let row = row().w_full().items_start().gap(crate::look::controls::Look::of(p).t.px("space-5"))
             .child(reported_file_badge(path, name, p))
             .child(text(format!("{shown} · {words}")).font(type_::LABEL).color(p.muted).grow(1.0).shrink().wrap_anywhere());
+        return if crate::file_menu::looks_like_file_path(path) { authority.file_menu(s, path, row) } else { row };
     }
 
     let mut line = row().key(format!("{scope}/seen/{path}")).w_full().gap(6.0).center_y()
         .child(file_badge(path, p))
-        .child(text(shown.clone()).font(type_::LABEL).color(p.text));
+        .child(authority.file_menu(s, path, text(shown.clone()).font(type_::LABEL).color(p.text)));
     let tool = locust_core::activity_entries::file_tool_word(name);
     if detail.runtime_status.starts_with("reported by the runtime") && !matches!(tool, "" | "changed" | "observed_edit" | "edit") {
         line = line.child(text(tool.to_owned()).font(type_::LABEL).color(p.muted));
@@ -948,6 +951,12 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                 .wrap_anywhere(),
         )
     };
+    let heading = match item {
+        ledger::Item::Tool { name, summary, .. }
+            if !is_shell_tool(name) && crate::file_menu::looks_like_file_path(summary) =>
+                authority.file_menu(s, summary, heading),
+        _ => heading,
+    };
     let mut card = col().w_full().gap(4.0);
     if matches!(item, ledger::Item::Plan { .. }) {
         card = card.radius(crate::look::shape::ACTIVITY_DRAWERS_ACTIVITY_ITEM_WITH_FILES_CARD).border(1.0, p.hairline);
@@ -990,9 +999,8 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                     body = body.child(text("What the helper did").font(type_::LABEL).color(p.muted).key(format!("{key}/helper-calls")));
                 }
                 for child in &d.children {
-                    body = body.child(if authority.column.is_some() {
-                        activity_item_with_files(child, p, s, &key, locust_core::activity_entries::files(child), authority, false)
-                    } else { activity_item(child, p, s, &key) });
+                    body = body.child(activity_item_with_files(child, p, s, &key,
+                        locust_core::activity_entries::files(child), authority, false));
                 }
             }
             ledger::Item::Plan { steps, finished: ended, .. } => {
@@ -1265,6 +1273,10 @@ impl CloudFileAuthority {
         }
     }
 
+    fn file_menu(&self, s: &State, path: &str, item: El) -> El {
+        super::reply_actions::activity_file_menu(item, s, path, self.mission.as_deref(), self.column.as_ref())
+    }
+
     fn picture(&self, s: &State, path: &str, after_preview: bool, p: &Palette) -> Option<El> {
         if let Some(column) = &self.column {
             super::step_pictures::column_activity_picture(s, column, path, after_preview, p)
@@ -1484,7 +1496,7 @@ fn finished_file_row(
     if let Some((added, removed)) = entry.row_counts() {
         expand = expand.child(super::changes_panel::line_count_marks(added, removed, p));
     }
-    expand = expand.child(files_chevron(&l, open, &key));
+    expand = guard.file_authority.file_menu(s, path, expand.child(files_chevron(&l, open, &key)));
     let mut heading = row().key(format!("{key}/line")).w_full().center_y().hover(l.c("hover-surface")).child(expand);
     // ActivityCard.tsx:609-646: Open, Copy and Show on every counted file, whatever the window knows of the folder; a
     // file it cannot reach is refused in words (ActivityCard.tsx:67 `readWholeFile`), never a press that does nothing.
@@ -1588,7 +1600,7 @@ fn unreported_file_row(item: &ledger::Item, path: &str, workspace: Option<&str>,
 /// ActivityCard.tsx:906-943: a file the host saw change and could not diff is a file row like the counted ones, padded
 /// as `.lc-filerow` (shell.css:2127-2140), named by its name after its FileTypeIcon, the runtime's own word unless it is
 /// "changed", then "changed · seen on disk"; Open and Show at the right edge, and no Copy (it has no text it read).
-fn finished_seen_row(item: &ledger::Item, path: &str, duplicate: bool, guard: &FilesPress, p: &Palette, scope: &str) -> El {
+fn finished_seen_row(item: &ledger::Item, path: &str, duplicate: bool, guard: &FilesPress, p: &Palette, s: &State, scope: &str) -> El {
     use crate::look::icons;
     let ledger::Item::Tool { name: tool, .. } = item else { return el() };
     let l = crate::look::controls::Look::of(p);
@@ -1598,9 +1610,9 @@ fn finished_seen_row(item: &ledger::Item, path: &str, duplicate: bool, guard: &F
     let caption = type_::SIDEBAR_MONO_CAPTION.lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING);
     let mut line = row().grow(1.0).min_w(0.0).center_y().gap(l.t.px("space-5")).px(l.t.px("space-5")).py(l.t.px("space-4"))
         .child(file_badge(path, p).a11y_hidden())
-        .child(text(crate::file_menu::file_base_name(path))
+        .child(guard.file_authority.file_menu(s, path, text(crate::file_menu::file_base_name(path))
             .font(rune::TextStyle { weight: 500.0, ..type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING) })
-            .color(l.c("text-primary")).shrink().truncate().help(tooltip));
+            .color(l.c("text-primary")).shrink().truncate().help(tooltip)));
     if duplicate {
         if let Some(dir) = shown.rsplit(|c| c == '/' || c == '\\').filter(|part| !part.is_empty()).nth(1) {
             line = line.child(text(dir.to_owned()).font(type_::BODY).color(l.c("text-muted")).shrink().truncate());
@@ -1696,10 +1708,13 @@ pub(super) fn turn_foot_card(turn: &[ledger::Item], p: &Palette, s: &State, scop
                     let dup = named[&crate::file_menu::file_base_name(&entry.file.path).to_lowercase()] > 1;
                     finished_file_row(entry, page.as_deref(), dup, &guard, p, s, scope)
                 }
-                Row::Unreported { at, path, observed } if !observed => unreported_file_row(&turn[*at], path, guard.workspace.as_deref(), p, turn_runtime(turn), guard.file_authority.here.is_some(), true),
+                Row::Unreported { at, path, observed } if !observed => {
+                    let row = unreported_file_row(&turn[*at], path, guard.workspace.as_deref(), p, turn_runtime(turn), guard.file_authority.here.is_some(), true);
+                    if crate::file_menu::looks_like_file_path(path) { guard.file_authority.file_menu(s, path, row) } else { row }
+                },
                 Row::Unreported { at, path, .. } => {
                     let dup = named[&crate::file_menu::file_base_name(path).to_lowercase()] > 1;
-                    finished_seen_row(&turn[*at], path, dup, &guard, p, scope)
+                    finished_seen_row(&turn[*at], path, dup, &guard, p, s, scope)
                 }
             };
             let picture_path = match row {
@@ -2315,6 +2330,55 @@ mod tests {
         let mut rt = rune::Runtime::new(s, view, (600.0, 400.0), rune::Env::new(true, 1.0));
         rt.frame(0.0);
         rt
+    }
+
+    // ActivityCard.tsx:1108,1138: a helper's file and file-like tool result expose the
+    // same secondary-click menu as its parent's calls. Nonpath commands do not.
+    #[test]
+    fn job206_helper_path_rows_have_the_shared_file_menu() {
+        let mut s = State::default();
+        crate::scenes::thread_files_turn(&mut s, false);
+        let mut rt = rune::Runtime::new(s, |s, _| {
+            let mut helper = sample_tool("helper-menu", "Agent", "Inspect the folder", false);
+            let mut changed = sample_tool("file-menu", "Edit", "notes/changed.txt", false);
+            if let ledger::Item::Tool { detail, .. } = &mut changed {
+                detail.patch = Some(locust_core::activity_entries::Patch {
+                    text: "diff --git a/notes/changed.txt b/notes/changed.txt\n--- a/notes/changed.txt\n+++ b/notes/changed.txt\n@@ -1 +1 @@\n-before\n+after\n".into(),
+                    added: 1, removed: 1, truncated: false,
+                });
+            }
+            let found = sample_tool("path-menu", "Read", "notes/found.txt", false);
+            let nonpath = sample_tool("plain-menu", "Search", "ordinary words", false);
+            if let ledger::Item::Tool { detail, .. } = &mut helper {
+                detail.helper = true;
+                detail.helper_type = "Explore".into();
+                detail.children = vec![changed, found, nonpath];
+            }
+            let p = Palette::new(true);
+            col().w_full().h_full().child(activity_item(&helper, &p, s, "conv"))
+                .children(crate::context_menu::view(s, &p, (800.0, 1000.0), None))
+        }, (800.0, 1000.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (x, y) = rt.find("fold/conv/helper-menu").unwrap();
+        rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.05);
+        rt.settle_all(); rt.frame(0.05);
+        for (words, name) in [("notes/changed.txt", "changed.txt"), ("notes/found.txt", "found.txt")] {
+            let node = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(words)))
+                .unwrap_or_else(|| panic!("missing helper path {words}"));
+            let [x, y, w, h] = node.rect;
+            rt.secondary_down(x + w / 2.0, y + h / 2.0);
+            rt.secondary_up(x + w / 2.0, y + h / 2.0);
+            rt.frame(0.05);
+            assert_eq!(rt.state.row_menu.as_ref().map(|m| m.title.as_str()), Some(name));
+            assert!(rt.elements().into_iter().any(|e| e.role == "menuitem" && e.label.as_deref() == Some("Copy file name")));
+            rt.update(|s, _| s.row_menu = None);
+            rt.frame(0.05);
+        }
+        let node = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("ordinary words"))).unwrap();
+        let [x, y, w, h] = node.rect;
+        rt.secondary_down(x + w / 2.0, y + h / 2.0); rt.secondary_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.05);
+        assert!(rt.state.row_menu.is_none());
     }
 
     // case: count on the helper row and stay folded until it is pressed

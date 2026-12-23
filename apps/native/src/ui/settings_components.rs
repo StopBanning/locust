@@ -340,7 +340,10 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
         if checked { e = e.child(rune::icon(&crate::look::icons::CHECK, 13.0).color(l.c("text-secondary")).a11y_hidden()); }
         if active { e = e.fill(l.c("hover-surface-strong")); }
         if !disabled {
-            e = e.hover(l.c("hover-surface-strong")).on_hover(move |s: &mut State| s.settings_panel.select.active = i as i64)
+            // Select.tsx:244–249 ends the choice on the trigger. Options do
+            // not take keyboard focus, so keep it there during the mouse press.
+            e = e.hover(l.c("hover-surface-strong")).preserve_focus_on_press(true)
+                .on_hover(move |s: &mut State| s.settings_panel.select.active = i as i64)
                 .on_press(move |s: &mut State| {
                     s.settings_panel.select.open = None;
                     if !checked { choose(s, i); }
@@ -365,7 +368,7 @@ mod select_accessibility_tests;
 /// The marker in Electron's Settings More component (shell.css:12454–12460).
 pub(super) fn more_marker(l: &Look, key: &str, open: bool) -> El {
     text("›").key(format!("settings-{key}-more-marker")).font(type_::LABEL).w(10.0)
-        .color(l.c("text-muted")).group_color(l.c("text-secondary"))
+        .color(l.c("text-muted"))
         .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
         .rotate_motion(rune::Curve::tween(crate::look::motion::SETTINGS_MORE_DISCLOSURE_SECONDS, rune::Easing::EASE))
         .a11y_hidden()
@@ -375,21 +378,28 @@ pub(super) fn more_marker(l: &Look, key: &str, open: bool) -> El {
 /// The caller owns the collapsed top margin (e.g. the lede's 10px wins over
 /// details' 6px). The inline summary sits in a description-size line strut.
 pub(crate) fn section_more(s: &State, l: &Look, key: &'static str) -> El {
+    section_more_with(s, l, key, crate::how_it_works::words(key), move |s| s.settings_panel.folds.toggle(key))
+}
+
+pub(super) fn section_more_with(
+    s: &State, l: &Look, key: &'static str, paragraphs: &[&str], toggle: impl Fn(&mut State) + 'static,
+) -> El {
     let open = s.settings_panel.folds.is_open(key);
     let muted = l.c("text-muted");
-    let hover = l.c("text-secondary");
+    // The later pane-scoped color (shell.css:25775–25778) wins over :hover (12461).
     let summary = row().key(format!("how-it-works-{key}")).role("button")
         .label(crate::settings_pages::HOW_IT_WORKS).expanded(open).focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(l.t.px("space-3")).hover_group()
         .child(more_marker(l, key, open))
-        .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(muted).group_color(hover))
-        .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
+        .child(text(crate::settings_pages::HOW_IT_WORKS).key(format!("settings-{key}-more-label"))
+            .font(type_::LABEL).color(muted))
+        .on_press(toggle);
     let mut details = col().w_full()
         .child(row().w_full().min_h(type_::BODY.line_height).center_y().child(summary));
     if open {
         let gap = l.t.px("space-3");
         let mut words = col().key(format!("how-it-works-{key}-text")).w_full().mt(gap).gap(gap);
-        for paragraph in crate::how_it_works::words(key) {
+        for paragraph in paragraphs {
             words = words.child(text(*paragraph).font(type_::BODY).color(muted).wrap().pretty_lines());
         }
         details = details.child(words);

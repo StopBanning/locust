@@ -3173,3 +3173,7 @@ mod phone_mcp_generation_tests;
 #[cfg(test)]
 #[path = "phone_mcp_refused_open_tests.rs"]
 mod phone_mcp_refused_open_tests;
+
+#[cfg(test)]
+#[path = "phone_anywhere_guard_tests.rs"]
+mod phone_anywhere_guard_tests;

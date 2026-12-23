@@ -321,7 +321,7 @@ pub fn install(engine: Arc<dyn EngineApi>) -> Result<(), String> {
 /// A window's wake: the same shape as Rune's `Waker`, so the window hands its own over.
 pub type Wake = Arc<dyn Fn() + std::marker::Send + Sync>;
 
-static ON_CHANGE: std::sync::Mutex<Option<Wake>> = std::sync::Mutex::new(None);
+pub(crate) static ON_CHANGE: std::sync::Mutex<Option<Wake>> = std::sync::Mutex::new(None);
 static CONVERSATION_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// An admitted host start has a readable ledger and its owner. Announce the start separately from the running IDs:

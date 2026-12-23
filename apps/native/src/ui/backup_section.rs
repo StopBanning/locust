@@ -114,16 +114,6 @@ fn action_button(label: &str, p: &Palette) -> El {
         .radius(crate::look::shape::BACKUP_SECTION_ACTION_BUTTON_CORNER)
 }
 
-fn danger_button(label: &str, p: &Palette) -> El {
-    text(label.to_owned())
-        .font(type_::LABEL)
-        .color(p.red)
-        .px(10.0)
-        .py(6.0)
-        .fill(p.field)
-        .radius(crate::look::shape::BACKUP_SECTION_DANGER_BUTTON_CORNER)
-}
-
 fn request_retention(
     store: Option<&Store>,
     days: Option<f64>,
@@ -452,7 +442,7 @@ fn retention_more(s: &State, l: &crate::look::controls::Look) -> El {
 pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
     let priv_state = &s.settings_panel.privacy;
     let l = crate::look::controls::Look::of(p);
-    let mut section = col().key("privacy-storage-section").w_full().pb(14.0)
+    let section = col().key("privacy-storage-section").w_full().pb(14.0)
         .child(crate::settings_panel::first_section_heading("Privacy & local data", p))
         .child(crate::settings_panel::components::setting_lede(&l, "privacy-record-lede", LOCAL_RECORD_LEDE))
         // The DL's 1em (13px) margins beat the adjacent 10px and 6px margins in CSS block layout.
@@ -461,7 +451,7 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
 
     // Screens.tsx:1135–1160; shell.css:15984–16005,16033–16053: retain the
     // host-confirmation flow, and put the choices and Review button on its own wrapping row.
-    let mut row_el = row().key("privacy-retention").flex_wrap().gap(6.0).center_y().mt(8.0)
+    let mut row_el = row().key("privacy-retention").flex_wrap().gap(6.0).center_y()
         .child(crate::settings_panel::components::note(&l, "Delete finished turns older than"));
     for choice in RETENTION_CHOICES {
         let label = if choice == 365 {
@@ -472,7 +462,7 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
         let selected = priv_state.retention_days == choice;
         row_el = row_el.child(
             crate::look::controls::chip(&l, &label, selected)
-                .key(format!("retention-days-{choice}")).px(11.0).h(11.0 * type_::LEADING + 8.0).checked(selected)
+                .key(format!("retention-days-{choice}")).checked(selected)
                 .on_press(move |s: &mut State| {
                     s.settings_panel.privacy.retention_days = choice;
                     s.settings_panel.privacy.retention = RetentionUiState::Idle;
@@ -482,70 +472,64 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
     let review_disabled = priv_state.storage.as_ref()
         .is_some_and(|report| report.as_ref().is_ok_and(|report| report.mission_count == 0));
     let mut review = crate::look::controls::button(&l, "Review", crate::look::controls::Tone::Neutral, review_disabled)
-        .key("retention-review").px(13.0);
+        .key("retention-review");
     if !review_disabled {
         review = review.on_press(|s: &mut State| preview_retention(s));
     }
     row_el = row_el.child(review);
-    section = section.child(row_el);
+    let mut controls = col().w_full().mt(l.t.px("space-4")).gap(l.t.px("space-4")).child(row_el);
 
     match &priv_state.retention {
         RetentionUiState::Idle => {}
         RetentionUiState::Preview { summary, ids, .. } => {
             let mut plan = row()
                 .key("retention-plan")
-                .gap(8.0)
-                .align(rune::Align::Center)
-                .child(text(summary.clone()).font(type_::LABEL).color(p.secondary).wrap());
+                .w_full().center_y().flex_wrap().gap(l.t.px("space-3"))
+                .padding(l.t.px("space-4")).radius(l.t.px("radius-control"))
+                .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
+                .child(crate::settings_panel::components::setting_lede(&l, "retention-preview-summary", summary.clone())
+                    .min_w(0.0).shrink());
             if !ids.is_empty() {
                 plan = plan.child(
-                    danger_button("Delete them for good", p)
+                    crate::look::controls::button(&l, "Delete them for good", crate::look::controls::Tone::Danger, false)
                         .key("retention-confirm")
                         .on_press(|s: &mut State| confirm_retention(s)),
                 );
             }
-            section = section.child(plan);
+            controls = controls.child(plan);
         }
         RetentionUiState::Done(msg) => {
-            section = section.child(
-                text(msg.clone())
-                    .key("retention-done")
-                    .font(type_::LABEL)
-                    .color(p.secondary),
+            controls = controls.child(
+                crate::settings_panel::components::setting_lede(&l, "retention-done", msg.clone()),
             );
         }
         RetentionUiState::Error(msg) => {
-            section = section.child(
-                text(msg.clone())
-                    .key("retention-error")
-                    .font(type_::LABEL)
-                    .color(p.red),
+            controls = controls.child(
+                crate::settings_panel::components::setting_lede(&l, "retention-error", msg.clone()).color(l.c("red-text")),
             );
         }
     }
 
-    section
+    section.child(controls)
 }
 
 pub(super) fn backup_section(s: &State, p: &Palette) -> El {
+    use crate::look::controls::{Look, Tone, button};
+    use crate::settings_panel::components::{setting_lede, settings_box};
+    let l = Look::of(p);
     let priv_state = &s.settings_panel.privacy;
-    let mut section = col()
-        .key("privacy-backup-section")
-        .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .child(text("Back up and restore").role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(
-            text("A backup is a folder you choose, holding your teammates, routines, memories, saved approvals and conversations. Your own model keys are never in it.")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        );
+    let mut section = col().w_full().gap(l.t.px("space-4"))
+        .child(col().w_full()
+            .child(text("Back up and restore").key("settings-backup-title").role("heading").level(2)
+                .font(type_::TITLE.lh(type_::BODY.line_height)).color(p.text).mb(4.0))
+            .child(setting_lede(&l, "settings-backup-lede",
+                "A backup is a folder you choose, holding your teammates, routines, memories, saved approvals and conversations. Your own model keys are never in it.")));
 
+    // Screens.tsx:1227–1235 and shell.css:686–713,16009–16021.
     let busy = matches!(priv_state.backup, BackupUiState::Restarting);
-    let mut buttons = row().gap(8.0);
-    let back_up_btn = action_button("Back up…", p).key("backup-choose");
-    let restore_btn = action_button("Restore from a backup…", p).key("backup-restore-choose");
+    let mut buttons = row().key("settings-backup-controls").w_full().center_y().gap(l.t.px("space-3")).flex_wrap();
+    let back_up_btn = button(&l, "Back up…", Tone::Neutral, busy).key("backup-choose");
+    let restore_btn = button(&l, "Restore from a backup…", Tone::Neutral, busy).key("backup-restore-choose");
     if !busy {
         buttons = buttons
             .child(back_up_btn.on_press_tx(|_s: &mut State, tx| pick_backup_destination(tx)))
@@ -579,40 +563,33 @@ pub(super) fn backup_section(s: &State, p: &Palette) -> El {
                 "{} by Locust {}",
                 made_at(&reading.manifest.created_at), reading.manifest.app_version
             );
+            // Screens.tsx:1238–1265: the same flush receipt as Help, in a raised plan.
+            let facts = [("Backup", folder_label), ("Made", made_line), ("Holds", holds_line), ("Replaces", replaces_line)];
+            let term_face = rune::TextStyle { weight: 600.0, ..type_::BODY };
+            let label_width = facts.iter().map(|(term, _)| rune::text::advance(term, term_face)).fold(0.0, f32::max);
+            let value_width = 60.0 * rune::text::advance("0", type_::BODY);
+            let secondary = l.c("text-secondary");
+            let receipt = col().key("backup-preview-receipt").w_full().gap(l.t.px("space-3"))
+                .mt(type_::BODY.size).mb(type_::BODY.size)
+                .children(facts.into_iter().map(|(term, value)| {
+                    let face = if term == "Backup" { type_::BODY.mono() } else { type_::BODY };
+                    row().w_full().gap(l.t.px("space-6"))
+                        .child(text(term).font(term_face).color(secondary).w(label_width))
+                        .child(text(value).key(format!("backup-preview-{term}")).font(face).color(secondary)
+                            .grow(1.0).shrink().min_w(0.0).max_w(value_width).wrap_anywhere())
+                }));
             section = section.child(
-                col()
-                    .key("backup-preview")
-                    .w_full()
-                    .gap(6.0)
-                    .padding(10.0)
-                    .fill(p.field)
-                    .radius(crate::look::shape::BACKUP_SECTION_BACKUP_PREVIEW)
-                    .child(text(format!("Backup: {folder_label}")).font(type_::LABEL).color(p.text))
-                    .child(text(format!("Made: {made_line}")).font(type_::LABEL).color(p.secondary))
-                    .child(text(format!("Holds: {holds_line}")).font(type_::LABEL).color(p.secondary))
-                    .child(text(format!("Replaces: {replaces_line}")).font(type_::LABEL).color(p.secondary))
-                    .child(
-                        text("Locust restarts to restore it. What is here now is moved aside in its profile folder, not deleted, so this can be undone. Your own model keys are never in a backup, and stay as they are.")
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .wrap(),
-                    )
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .child(
-                                danger_button("Restore and restart", p)
-                                    .key("backup-restore-confirm")
-                                    .on_press(|s: &mut State| confirm_restore(s)),
-                            )
-                            .child(
-                                action_button("Cancel", p)
-                                    .key("backup-restore-cancel")
-                                    .on_press(|s: &mut State| {
-                                        s.settings_panel.privacy.backup = BackupUiState::Idle;
-                                    }),
-                            ),
-                    ),
+                col().key("backup-preview").w_full().gap(l.t.px("space-3"))
+                    .padding(l.t.px("space-4")).fill(l.c("bg-raised")).radius(l.t.px("radius-control"))
+                    .border(1.0, l.c("border-card")).border_layout()
+                    .child(receipt)
+                    .child(setting_lede(&l, "backup-preview-note",
+                        "Locust restarts to restore it. What is here now is moved aside in its profile folder, not deleted, so this can be undone. Your own model keys are never in a backup, and stay as they are."))
+                    .child(row().key("backup-preview-actions").w_full().center_y().flex_wrap().gap(l.t.px("space-3"))
+                        .child(button(&l, "Restore and restart", Tone::Danger, false).key("backup-restore-confirm")
+                            .on_press(|s: &mut State| confirm_restore(s)))
+                        .child(button(&l, "Cancel", Tone::Neutral, false).key("backup-restore-cancel")
+                            .on_press(|s: &mut State| s.settings_panel.privacy.backup = BackupUiState::Idle))),
             );
         }
         BackupUiState::Restarting => {
@@ -634,7 +611,7 @@ pub(super) fn backup_section(s: &State, p: &Palette) -> El {
         }
     }
 
-    section
+    settings_box(&l, "privacy-backup-section", section)
 }
 
 #[cfg(test)]
@@ -748,7 +725,8 @@ mod electron_backup_tests {
         );
         rt.frame(0.0);
         let preview: Vec<_> = rt.elements().into_iter().filter_map(|item| item.text).collect();
-        assert!(preview.iter().any(|line| line == "Holds: 1 teammate · 15 KB"), "{preview:?}");
+        // Screens.tsx:1246-1249: a term and its value, `<dt>Holds</dt><dd>…</dd>`.
+        assert!(preview.windows(2).any(|pair| pair[0] == "Holds" && pair[1] == "1 teammate · 15 KB"), "{preview:?}");
         // Screens.tsx:1244: when it was made reads as a person's clock here, never the record's UTC line.
         let here = chrono::DateTime::parse_from_rfc3339("2026-11-03T10:00:00Z").unwrap().with_timezone(&chrono::Local);
         let made = format!("{} by Locust 0.882.0", here.format("%-m/%-d/%Y, %-I:%M:%S %p"));

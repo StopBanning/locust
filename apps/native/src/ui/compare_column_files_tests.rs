@@ -272,3 +272,56 @@ fn a_compared_replys_link_shows_its_host_in_the_line() {
     let words = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect::<Vec<_>>().join("\n");
     assert!(words.contains("his essay (example.com) first."), "{words}");
 }
+
+// ActivityCard.tsx:570,1108 and CompareView.tsx:431–449: the file menu belongs to
+// the column that ran the call, not the conversation behind the comparison.
+#[test]
+fn job206_activity_file_menu_copies_the_second_columns_path_and_rejects_a_removed_copy() {
+    let (f, mut rt) = window();
+    open_activity(&mut rt);
+    let file = key(&rt, FILE).expect("disclosed file");
+    let open_menu = |rt: &mut Runtime<State>| {
+        let (x, y) = rt.find(&file).expect("actual file disclosure");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(rt);
+        assert_eq!(rt.state.row_menu.as_ref().map(|m| m.title.as_str()), Some("same.txt"));
+    };
+    let menu_key = |rt: &Runtime<State>, label: &str| rt.elements().into_iter()
+        .find(|e| !e.exiting && e.role == "menuitem" && e.label.as_deref() == Some(label))
+        .and_then(|e| e.key).expect("drawn menu choice");
+    open_menu(&mut rt);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    let copy_path = menu_key(&rt, "Copy path");
+    press(&mut rt, &copy_path);
+    for _ in 0..8 { rt.frame(0.016); }
+    let copied = board.text().expect("path copied").to_string();
+    assert_eq!(Path::new(&copied).canonicalize().unwrap(), f.worktree.join("same.txt"));
+    open_menu(&mut rt);
+    let attach = menu_key(&rt, "Add to my next message");
+    f.store.keep(&f.compare, CompareSlotId::A, None).unwrap();
+    press(&mut rt, &attach);
+    assert!(rt.state.attached.is_empty(), "the retained menu cannot act on a copy that was kept away");
+}
+
+/// With no conversation behind the comparison there is no message to add a file to, so the menu does not offer it.
+#[test]
+fn a_columns_file_menu_offers_no_message_where_there_is_none() {
+    let (_f, mut rt) = window();
+    open_activity(&mut rt);
+    for conversation in [true, false] {
+        if !conversation {
+            rt.update(|s, _| { s.row_menu = None; s.ledger = None; s.teammates.clear(); });
+            settle(&mut rt);
+        }
+        assert_eq!(crate::composer_wiring::conversation_draft_key(&rt.state).is_some(), conversation);
+        let file = key(&rt, FILE).expect("disclosed file");
+        let (x, y) = rt.find(&file).expect("actual file disclosure");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(&mut rt);
+        let menu = rt.state.row_menu.as_ref().expect("the file's menu");
+        assert_eq!(menu.items.iter().any(|item| item.label == "Add to my next message"), conversation);
+    }
+}

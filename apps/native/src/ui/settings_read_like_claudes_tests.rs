@@ -123,7 +123,10 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         let line = keyed(&all, key);
         let row = keyed(&all, &format!("{key}-row"));
         // Electron shell.css:25614–25624 supersedes the 0.393 flat first pass. Only the inner row is bare.
-        if *name == "Voice typing" {
+        if matches!(*name, "Voice typing" | "Boot screen") {
+            // Screens.tsx:3427–3475: Boot screen is a line section after the standalone Send button.
+            // shell.css:25628–25636 applies to it, and the adjacent-line dividers at 25642–25659 do not.
+            assert!(!all.iter().any(|e| e.key.as_deref() == Some(&format!("{key}-hairline"))));
             assert_eq!(line.fill, crate::look::tokens(true).color("text-primary").alpha(0.035));
             assert_eq!(line.radius, 12.0);
             assert_eq!(line.rect[2], 680.0);
@@ -140,11 +143,15 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         }
         let rule = all.iter().find(|e| e.key.as_deref() == Some(&format!("{key}-hairline")));
         if first {
-            assert!(rule.is_none(), "{name}: the first line on a page drops its hairline (:first-child)");
-            assert!(row.rect[1] - line.rect[1] < 1.0, "{name}: first-child drops top padding too");
+            assert!(rule.is_none(), "{name}: no divider before the first joined section");
+            // shell.css:25632,25705–25707 keeps the 14px top inset on the first line.
+            assert_eq!(row.rect[1] - line.rect[1], 14.0);
         } else {
             let rule = rule.unwrap_or_else(|| panic!("no {key}-hairline"));
-            assert_eq!(rule.fill, hairline, "{name}: the hairline");
+            let ink = if *page == SettingsPageId::Teammates {
+                crate::look::tokens(true).color("text-primary").alpha(0.08)
+            } else { hairline };
+            assert_eq!(rule.fill, ink, "{name}: the hairline");
             assert_eq!(rule.rect[3], 1.0, "{name}: one point");
             assert_eq!(rule.rect[2], line.rect[2], "{name}: across the line");
             assert!(rule.rect[1] <= row.rect[1], "{name}: the hairline is above its row");
@@ -185,11 +192,12 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         // Round 3 (Electron shell.css:25614–25624) draws these real boxes. Nothing else may add one.
         let expected: &[&str] = match page.id {
             // Screens.tsx:3301–3424: Send button is a section box, not a card around an individual row.
-            SettingsPageId::Appearance => &["settings-theme", "settings-send-button"],
+            SettingsPageId::Appearance => &["settings-theme", "settings-send-button", "settings-line-boot-screen"],
             // Screens.tsx:3480–3489,3521–3542,3562–3632,3782–3788 with shell.css:25620–25637 enclose these
-            // entire groups, never their individual settings.
-            SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting", "settings-startup-box", "settings-problem-report-box"],
-            SettingsPageId::Teammates => &["saved-approvals"],
+            // entire groups, never their individual settings. Screens.tsx:3635–3689 gives Updates its own box.
+            SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting", "settings-startup-box", "settings-updates-box", "settings-problem-report-box", "settings-help"],
+            // Screens.tsx:2859–2984 joins the three lines into one box (shell.css:25642–25659).
+            SettingsPageId::Teammates => &["settings-teammates-switches", "saved-approvals"],
             // Screens.tsx:2088–2108,2135–2210,3018–3065 and shell.css:25628–25636,25890–25906:
             // only these complete sections are grouped; the setting rows inside still sit on the section.
             SettingsPageId::Chat => &["settings-section-your-commands", "settings-section-how-to-write-one"],
@@ -197,7 +205,8 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             SettingsPageId::Memory => &["settings-memory-card"],
             // Screens.tsx:3754–3762 and shell.css:25628–25636 enclose the whole Trash section,
             // not the individual rows in it (shell.css:6116–6153).
-            SettingsPageId::Privacy => &["trash-section"],
+            // Screens.tsx:3765–3779 uses the same standalone section for Backup.
+            SettingsPageId::Privacy => &["trash-section", "privacy-backup-section"],
             // Screens.tsx:2246–2332 and shell.css:25892–25906: one shared box, never boxes on the inner rows.
             SettingsPageId::Relay => &["settings-relay-box"],
             // OwnModels.tsx:122 and shell.css:12665–12680: this exact form is a card.
@@ -415,4 +424,81 @@ fn plans_your_skills_and_boot_screen_are_lines_that_save_what_is_picked() {
     assert!(said(&rt).iter().any(|t| t == "Off. Locust goes straight to the workspace while it finds your AI agents."));
     assert_eq!(saved(dir).tube, "off");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn teammates_how_it_works_turns_the_electron_marker_at_both_widths() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let marker_rule = css.split_once(".lc-settings__more > summary::before {").unwrap().1;
+    let ms: f64 = marker_rule.split_once("transition: transform ").unwrap().1
+        .split_once("ms ease;").unwrap().0.parse().unwrap();
+    let glyph = marker_rule.split_once("width: ").unwrap().1
+        .split_once("px;").unwrap().0.parse::<f32>().unwrap();
+    for width in [1200.0, 640.0] {
+        let mut s = State::default();
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(SettingsPageId::Teammates);
+        let mut rt = Runtime::new(s, view, (width, 5000.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for key in ["auto-mode", "plans", "own-skills", "skills-from-github"] {
+            let summary = format!("how-it-works-{key}");
+            let marker = format!("settings-{key}-more-marker");
+            let elements = shown(&rt);
+            assert!((keyed(&elements, &marker).rect[2] - glyph).abs() < 0.25);
+            let angle = |rt: &Runtime<State>| rt.presented_pose(&marker).unwrap().rotation();
+            assert_eq!(angle(&rt), 0.0);
+            let (x, y) = rt.find(&summary).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+            rt.frame(ms / 2000.0);
+            let quarter = std::f32::consts::FRAC_PI_2;
+            assert!(angle(&rt) > 0.0 && angle(&rt) < quarter);
+            for _ in 0..3 { rt.frame(ms / 2000.0); }
+            assert!((angle(&rt) - quarter).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn teammates_joins_three_sections_with_inset_dividers_and_the_line_summary_margin() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let specific = ".lc-settings__pane .lc-settings__section--line .lc-settings__more {";
+    let rule = css.split_once(specific).unwrap().1.split_once('}').unwrap().0;
+    let summary_margin: f32 = rule.split_once("margin-top: ").unwrap().1
+        .split_once("px;").unwrap().0.parse().unwrap();
+    let inset: f32 = css.split_once("--lc-settings-box-pad: ").unwrap().1
+        .split_once("px;").unwrap().0.parse().unwrap();
+    assert!(css.contains("margin-bottom: 0;\n  border-bottom-left-radius: 0;"));
+    for width in [1200.0, 620.0] {
+        let mut rt = window(SettingsPageId::Teammates);
+        // At 620px the 208px navigation, 72px shell spacing, 16px pane padding,
+        // and 32px box inset leave 292px before any scrollbar lane. The switch
+        // and 24px row gap leave room for the lede to wrap.
+        rt.set_viewport((width, 4000.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let all = shown(&rt);
+        let card = keyed(&all, "settings-teammates-switches");
+        let near = |a: f32, b: f32| assert!((a-b).abs() < 0.25, "{a} vs {b}");
+        near(card.radius, 12.0);
+        let mut bottom = card.rect[1];
+        for (i, (key, fold)) in [("auto-mode", "auto-mode"), ("plans", "plans"), ("own-skills", "own-skills")].into_iter().enumerate() {
+            let line = keyed(&all, &format!("settings-line-{key}"));
+            let row = keyed(&all, &format!("settings-line-{key}-row"));
+            let more = keyed(&all, &format!("how-it-works-{fold}"));
+            let slot = rt.elements()[more.parent.expect("summary line")].rect;
+            near(line.rect[1], bottom);
+            near(row.rect[0] - card.rect[0], inset);
+            near(card.rect[0] + card.rect[2] - row.rect[0] - row.rect[2], inset);
+            near(slot[1] - row.rect[1] - row.rect[3], summary_margin);
+            if i > 0 {
+                let divider = keyed(&all, &format!("settings-line-{key}-hairline"));
+                near(divider.rect[0], row.rect[0]);
+                near(divider.rect[1], bottom);
+                near(divider.rect[2], row.rect[2]);
+            }
+            bottom = line.rect[1] + line.rect[3];
+        }
+        near(bottom, card.rect[1] + card.rect[3]);
+    }
 }

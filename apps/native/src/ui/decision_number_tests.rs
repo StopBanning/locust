@@ -216,3 +216,17 @@ fn a_number_sends_the_decision_reply_to_the_same_conversation_once() {
     assert!(received.try_recv().is_err(), "only one choice is dispatched");
     release.send(()).unwrap();
 }
+
+/// The letter that goes to the chat box takes the keyboard with it, so the next one lands there too.
+#[test]
+fn a_typed_letter_puts_the_cursor_in_the_chat_box() {
+    let mut rt = rune::Runtime::new(asked(), |s, _| col().w(700.0)
+        .child(card(s, &Palette::new(true)).expect("a decision card"))
+        .child(el().key("composer").size(200.0, 30.0).focusable(true)), (800.0, 600.0), rune::Env::new(true, 1.0));
+    rt.on_key = Some(|s, event, tx| handle_key(s, event, tx));
+    rt.frame(0.0);
+    rt.key(key("k"));
+    for _ in 0..3 { rt.frame(0.016); }
+    assert_eq!(rt.state.draft.text, "k");
+    assert_eq!(rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key).as_deref(), Some("composer"));
+}

@@ -413,3 +413,76 @@ fn job180_own_models_title_lede_and_more_lead_the_empty_form() {
         assert!(detail.target[1] + detail.target[3] <= element(&rt, "own-model-form").target[1]);
     }
 }
+
+#[test]
+fn connector_boxes_keep_the_late_css_section_margin_at_both_widths() {
+    let selector = ".lc-settings__pane .lc-settings__section,\n.lc-settings__pane .lc-settings__section--line";
+    let margin: f32 = rule(selector, "margin").strip_prefix("0 0 ").unwrap()
+        .strip_suffix("px").unwrap().parse().unwrap();
+    for width in [976.0, 640.0] {
+        let mut rt = window(SettingsPageId::Connectors, true, FontSmoothing::Off);
+        rt.set_viewport((width, 1500.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let boxes = ["settings-section-github", "settings-connectors-box", "settings-section-add-a-connector"]
+            .map(|key| element(&rt, key).rect);
+        for pair in boxes.windows(2) {
+            near(pair[1][1] - pair[0][1] - pair[0][3], margin);
+        }
+    }
+}
+
+#[test]
+fn general_and_appearance_fit_with_the_full_sidebar_at_minimum_window_width() {
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let token = |name: &str| -> f32 {
+        tokens.split_once(name).unwrap().1.split_once("px;").unwrap().0.trim().parse().unwrap()
+    };
+    let outer_sidebar = token("--lc-sidebar-width:");
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - outer_sidebar;
+    for (page, pairs) in [
+        (SettingsPageId::App, [
+            ("settings-updates-box", "settings-update-check"),
+            ("settings-updates-box", "settings-update-install"),
+        ]),
+        (SettingsPageId::Appearance, [
+            ("settings-theme", "settings-reply-size"),
+            ("settings-line-boot-screen", "settings-boot-screen"),
+        ]),
+    ] {
+        let mut rt = window(page, true, FontSmoothing::Off);
+        rt.update(|s, _| {
+            s.settings_panel.update.phase = locust_core::updates::AppUpdatePhase::Ready;
+            s.settings_panel.update.available_version = Some("1.2.3".into());
+        });
+        rt.set_viewport((width, 3500.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let nav = element(&rt, "settings-nav");
+        let pane = element(&rt, "settings-pane");
+        near(nav.rect[2], px(".lc-settings__nav", "width"));
+        near(pane.rect[0] - nav.rect[0] - nav.rect[2], token("--lc-space-7:"));
+        for (card, control) in pairs {
+            let card = element(&rt, card).rect;
+            let control = element(&rt, control).rect;
+            assert!(control[0] >= card[0] + 15.75);
+            assert!(control[0] + control[2] <= card[0] + card[2] - 15.75);
+        }
+        if page == SettingsPageId::App {
+            let row = element(&rt, "settings-update-control-row").rect;
+            let status = element(&rt, "settings-update-line").rect;
+            let check = element(&rt, "settings-update-check").rect;
+            let install = element(&rt, "settings-update-install").rect;
+            // The wrapped status and the buttons may share a line only when
+            // their combined widths and both CSS gaps fit that line.
+            let gap = token("--lc-space-3:");
+            let mut lines: Vec<(f32, f32, f32)> = vec![];
+            for part in [status, check, install] {
+                let (top, bottom) = (part[1], part[1] + part[3]);
+                match lines.last_mut().filter(|line| top < line.1 && bottom > line.0) {
+                    Some(line) => *line = (line.0.min(top), line.1.max(bottom), line.2 + gap + part[2]),
+                    None => lines.push((top, bottom, part[2])),
+                }
+            }
+            assert!(lines.iter().all(|line| line.2 <= row[2] + 0.25), "{lines:?} in {row:?}");
+        }
+    }
+}

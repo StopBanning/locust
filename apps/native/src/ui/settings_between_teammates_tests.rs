@@ -209,7 +209,19 @@ fn how_it_works_stays_under_the_lede_and_opens_the_three_explanations() {
     let mut rt = window(&root.open(), true, true, FontSmoothing::Off);
     let closed_y = rt.elements().iter().find(|n| n.key.as_deref() == Some("settings-relay-box")).unwrap().rect[1];
     assert!(rt.find("how-it-works-between-teammates-text").is_none());
-    press(&mut rt, "how-it-works-between-teammates");
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let (summary, _) = css.rsplit_once(".lc-settings__pane .lc-settings__more > summary {").unwrap();
+    assert!(summary.contains("transition: transform 120ms ease;"));
+    let (x, y) = rt.find("how-it-works-between-teammates").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.frame(0.060);
+    let marker = "settings-between-teammates-more-marker";
+    let angle = rt.presented_pose(marker).unwrap().rotation();
+    assert!(angle > 0.0 && angle < std::f32::consts::FRAC_PI_2);
+    for _ in 0..4 { rt.frame(0.06); }
+    assert!((rt.presented_pose(marker).unwrap().rotation() - std::f32::consts::FRAC_PI_2).abs() < 0.001);
     assert!(rt.find("how-it-works-between-teammates-text").is_some());
     let tree = rt.elements();
     assert!(tree.iter().any(|n| n.text.as_deref().is_some_and(|t| t.starts_with("When a teammate writes to another"))));
@@ -233,6 +245,49 @@ fn the_first_section_heading_uses_the_same_tracked_type_as_a_page_heading() {
             let (width, height) = text_metrics("Between teammates", PAGE_HEAD, smoothing);
             assert!((title.rect[2] - width).abs() < 0.2);
             assert!((title.rect[3] - height).abs() < 0.2);
+        }
+    }
+}
+
+#[test]
+fn relay_choices_fit_a_narrow_pane_and_draw_the_enabled_and_disabled_states() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let active = css.split_once(".lc-button:active:not(:disabled) {").unwrap().1;
+    let scale: f32 = active.split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse().unwrap();
+    let switch = css.split_once(".lc-switch:disabled {").unwrap().1.split_once('}').unwrap().0;
+    assert!(switch.contains("opacity: 0.45;"));
+    assert!(css.contains(".lc-button:disabled {\n  opacity: 0.5;"));
+    let root = StoreFixture::new();
+    for enabled in [true, false] {
+        let mut rt = window(&root.open(), enabled, true, FontSmoothing::Off);
+        // A 750px Settings surface leaves roughly 422px inside the box before
+        // scrollbar lanes. Six 34–39px segments plus track padding and gaps
+        // occupy about 232px, leaving over 150px for the label and its 16px gap.
+        rt.set_viewport((750.0, 900.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let nodes = rt.elements();
+        let read = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+        let [x, _, width, _] = read("settings-relay-row-cap").rect;
+        let words = read("settings-relay-words-cap").rect;
+        let track = read("settings-relay-caps").rect;
+        assert!(words[0] + words[2] + 15.75 <= track[0]);
+        assert!(track[0] + track[2] <= x + width + 0.25);
+        let selected = read("settings-relay-cap-12");
+        let knob = read("settings-relay-interrupt");
+        let look = crate::look::controls::Look::new(true);
+        assert_eq!(selected.fill, look.c("segment-thumb"));
+        assert_eq!(selected.opacity, if enabled { 1.0 } else { 0.5 });
+        assert_eq!(knob.opacity, if enabled { 1.0 } else { 0.45 });
+        assert_eq!(knob.focusable, enabled);
+        assert_eq!(selected.focusable, enabled);
+        if enabled {
+            let key = "settings-relay-cap-24";
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.frame(0.0);
+            let pressed = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+            assert!((pressed.scale - scale).abs() < 0.001);
+            assert_eq!(rt.state.settings_panel.settings.relay_hop_cap, 12);
         }
     }
 }
