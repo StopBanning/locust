@@ -57,7 +57,11 @@ fn a_window_browser_answers_a_separately_started_turn() {
         assert_eq!(tabs[0]["id"], "tab_1");
         return;
     }
-    let root = std::env::temp_dir().join(format!("browser-split-{}", crate::native::uuid_v4().unwrap()));
+    // The isolated runner gives us a canonical, short /tmp root. Do not
+    // append a UUID to its nested TMPDIR: engine.sock must fit macOS SUN_LEN.
+    let test_root = PathBuf::from(std::env::var_os("LOCUST_TEST_ROOT").unwrap());
+    let root = test_root.join(format!("br-{}-{:x}", std::process::id(), crate::invariants::unique_nanos() % 0xffff_ffff_ffff));
+    assert!(root.join("native").join(crate::engine_process::SOCKET).as_os_str().len() < 104);
     fs::create_dir_all(root.join("native")).unwrap();
     let mut window = child("window", &root).spawn().unwrap();
     let until = Instant::now() + Duration::from_secs(30);
