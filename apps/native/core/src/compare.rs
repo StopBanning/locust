@@ -816,6 +816,21 @@ pub struct CompareStore {
     copy_root: Option<PathBuf>,
 }
 
+/// The receipt has already been admitted by the engine, even if its comparison is now gone.
+pub fn admitted_receipt_problem(mission_id: &str) -> String {
+    format!("Conversation {mission_id} started, but Locust could not record it in the comparison.")
+}
+
+fn record_turn_error(mission_id: &str, why: String) -> String {
+    // Preserve the store's established validation errors for callers which did not admit a turn.
+    // Actual admission callers use admitted_receipt_problem even for a vanished column.
+    if matches!(why.as_str(), "That comparison has no such column." | "That comparison is no longer here.") {
+        why
+    } else {
+        admitted_receipt_problem(mission_id)
+    }
+}
+
 impl CompareStore {
     pub fn new(root_dir: PathBuf, copy_root: Option<PathBuf>) -> Result<Self, String> {
         if !root_dir.is_absolute() {
@@ -1007,7 +1022,7 @@ impl CompareStore {
                 col.mission_ids.drain(0..col.mission_ids.len() - MAX_TURNS_PER_SLOT);
             }
             Ok(c)
-        }).map_err(|_| format!("Conversation {mission_id} started, but Locust could not record it in the comparison."))
+        }).map_err(|why| record_turn_error(mission_id, why))
     }
 
     pub fn retry(&self, compare_id: &str, slot: CompareSlotId, mission_id: &str) -> Result<Compare, String> {
@@ -1026,7 +1041,7 @@ impl CompareStore {
             }
             col.mission_ids.push(mission_id.to_owned());
             Ok(c)
-        }).map_err(|_| format!("Conversation {mission_id} started, but Locust could not record it in the comparison."))
+        }).map_err(|why| record_turn_error(mission_id, why))
     }
 
     pub fn refuse(&self, compare_id: &str, slot: CompareSlotId, why: &str) -> Result<Compare, String> {

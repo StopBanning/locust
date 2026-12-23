@@ -1078,7 +1078,7 @@ fn create_and_start_columns(
             Ok(started) => {
                 match cmp_store.add_turn(&current.compare_id, col.slot, &started.conversation_id) {
                     Ok(updated) => current = updated,
-                    Err(why) => receipt_problems.push(why),
+                    Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
                 }
             }
             Err(why) => {
@@ -1774,7 +1774,8 @@ pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
     let (_, origin) = slot_origin_for(&cmp, &col, folder.as_deref(), &copy_root, auto_is_on(&store));
     match send_column_turn(tm, &col.route, &cmp.prompt, follow_id, origin) {
         Ok(started) => {
-            s.compare.problem = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id).err();
+            s.compare.problem = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id).err()
+                .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id));
             reload_compares(s);
         }
         Err(why) => {
@@ -1821,8 +1822,8 @@ fn ask_compare_with(
         let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(&store));
         match send(tm, &col.route, prompt, follow_id, origin) {
             Ok(started) => {
-                if let Err(why) = cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id) {
-                    receipt_problems.push(why);
+                if cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id).is_err() {
+                    receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id));
                 }
             }
             Err(why) => {
@@ -1910,7 +1911,8 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
         };
         match send_column_turn(tm, &col.route, &added.prompt, None, origin) {
             Ok(started) => {
-                s.compare.problem = cmp_store.add_turn(&added.compare_id, col.slot, &started.conversation_id).err();
+                s.compare.problem = cmp_store.add_turn(&added.compare_id, col.slot, &started.conversation_id).err()
+                    .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id));
             }
             Err(why) => {
                 let _ = cmp_store.refuse(&added.compare_id, col.slot, &why);
@@ -2003,9 +2005,9 @@ struct NativeRerunsHost {
 }
 
 impl NativeRerunsHost {
-    fn report_receipt(&self, result: Result<Compare, String>) {
-        if let Err(why) = result {
-            self.receipt_problems.lock().unwrap_or_else(|e| e.into_inner()).push(why);
+    fn report_receipt(&self, mission_id: &str, result: Result<Compare, String>) {
+        if result.is_err() {
+            self.receipt_problems.lock().unwrap_or_else(|e| e.into_inner()).push(locust_core::compare::admitted_receipt_problem(mission_id));
             self.dirty.store(true, Ordering::Release);
         }
     }
@@ -2034,7 +2036,7 @@ impl CompareRerunsHost for NativeRerunsHost {
             let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root, auto_is_on(&self.store));
             match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
                 Ok(started) => {
-                    self.report_receipt(self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id));
+                    self.report_receipt(&started.conversation_id, self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id));
                 }
                 Err(why) => {
                     let _ = self.cmp_store.refuse(&compare.compare_id, col.slot, &why);
@@ -2206,7 +2208,7 @@ impl CompareRerunsHost for NativeRerunsHost {
         };
         match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
             Ok(started) => {
-                self.report_receipt(self.cmp_store.retry(&compare.compare_id, slot, &started.conversation_id));
+                self.report_receipt(&started.conversation_id, self.cmp_store.retry(&compare.compare_id, slot, &started.conversation_id));
                 None
             }
             Err(why) => Some(why),
