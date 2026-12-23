@@ -200,3 +200,59 @@ fn the_picker_lists_routes_and_nothing_before_them() {
     let all = drawn(crate::scenes::menu_model_scene);
     assert!(!all.iter().any(|e| e.text.as_deref() == Some("Teammate’s own")), "RoutePicker.tsx has no row before the routes");
 }
+
+// Composer.tsx:765–775,1486–1499: the selected slash row scrolls into
+// view and its arrows wrap in both directions, while the box owns keys.
+#[test]
+fn the_slash_rows_the_arrows_reach_are_fully_visible_in_both_wrap_directions() {
+    let mut s = State::default();
+    crate::composer_slash_scene(&mut s);
+    let names: Vec<_> = crate::composer_wiring::slash_choices_now(&s).iter().map(|command| {
+        match &command.hint {
+            Some(hint) => format!("/{} {hint}", command.name),
+            None => format!("/{}", command.name),
+        }
+    }).collect();
+    assert!(names.len() > 5, "the witness needs a long real menu");
+    let mut rt = Runtime::new(s, crate::view, (1500.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let (x,y) = rt.find("composer").expect("the actual textarea");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    fn row(rt: &Runtime<State>, name: &str) -> rune::ElementInfo {
+        let all = rt.elements();
+        let label = all.iter().find(|e| !e.exiting && e.text.as_deref() == Some(name)).unwrap_or_else(|| panic!("missing {name}"));
+        let text_group = label.parent.expect("row words");
+        all[all[text_group].parent.expect("row itself")].clone()
+    }
+    fn visible(rt: &Runtime<State>, name: &str) {
+        let row = row(rt, name);
+        assert!(row.visible[3] + 0.75 >= row.rect[3], "{name} row is clipped: {:?} vs {:?}", row.visible, row.rect);
+    }
+    fn arrow(rt: &mut Runtime<State>, key: Key) {
+        rt.key(KeyEvent { key, mods: rune::Mods::default() });
+        for _ in 0..8 { rt.frame(0.05); }
+    }
+    visible(&rt, &names[0]);
+    let last = row(&rt, names.last().unwrap());
+    assert!(last.visible[3] + 0.75 < last.rect[3], "the final row must need a reveal in this fixture");
+    // Up from the first wraps to the last; Down returns to the first.
+    arrow(&mut rt, Key::Up);
+    assert_eq!(rt.state.slash_at, names.len() - 1);
+    visible(&rt, names.last().unwrap());
+    arrow(&mut rt, Key::Down);
+    assert_eq!(rt.state.slash_at, 0);
+    visible(&rt, &names[0]);
+    // Walk down through the overflowing rows, then wrap from bottom to top.
+    for (i,name) in names.iter().enumerate().skip(1) {
+        arrow(&mut rt, Key::Down);
+        assert_eq!(rt.state.slash_at, i);
+        visible(&rt, name);
+    }
+    arrow(&mut rt, Key::Down);
+    assert_eq!(rt.state.slash_at, 0);
+    visible(&rt, &names[0]);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref()==Some("composer") && e.focused),
+        "the slash menu's scrolling never takes focus from the textarea");
+}
