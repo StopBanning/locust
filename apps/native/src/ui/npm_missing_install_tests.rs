@@ -6,6 +6,10 @@ use locust_core::agents::{Auth, Probe};
 use locust_core::npm_check::NPM_MISSING;
 
 fn window(npm: Option<bool>) -> rune::Runtime<State> {
+    window_at(npm, 1100.0, false)
+}
+
+fn window_at(npm: Option<bool>, width: f32, whole_settings: bool) -> rune::Runtime<State> {
     NPM_STAND_IN.with(|c| c.set(npm));
     let mut s = State::default();
     s.settings_panel.agents = Some(vec![Found {
@@ -20,7 +24,17 @@ fn window(npm: Option<bool>) -> rune::Runtime<State> {
         through_cli: false,
         checking: false,
     }]);
-    let mut rt = rune::Runtime::new(s, |s, _| section(s, &Palette::new(true)), (1100.0, 1400.0), rune::Env::new(true, 1.0));
+    if whole_settings {
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    }
+    let view: fn(&State, &mut rune::Cx<State>) -> El = if whole_settings {
+        |s, _| crate::settings_panel::view(s, &Palette::new(true))
+    } else {
+        |s, _| section(s, &Palette::new(true))
+    };
+    let mut rt = rune::Runtime::with_text(s, view, (width, 1400.0), rune::Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
     settle(&mut rt);
     rt
 }
@@ -162,4 +176,62 @@ fn settings_install_paints_the_runtime_button_instead_of_the_generic_control() {
         assert!(painted.into_iter().zip(l.c("bg-control").premul(1.0)).all(|(a, b)| (a-b).abs() < 0.002));
     }
     set_npm_stand_in(None);
+}
+
+#[test]
+fn settings_places_install_beside_status_and_reports_progress_then_refusal() {
+    for width in [1240.0, 947.0] {
+        let mut rt = window_at(Some(true), width, true);
+        let (release, hold) = std::sync::mpsc::channel();
+        rt.update(|s, _| {
+            s.agents_install.id = Some("opencode".into());
+            s.agents_install.started = Some(std::time::Instant::now());
+            s.agents_install_job.request(hold, |hold| {
+                hold.recv().unwrap();
+                ("opencode".into(), Err(locust_core::agent_install::Failure {
+                    what: "npm could not reach the registry.".into(),
+                    next: "Check this machine's connection and try again.".into(),
+                    command: None, restart: false,
+                }))
+            });
+        });
+        let (wake, woke) = std::sync::mpsc::channel();
+        rt.state.agents_install_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        rt.settle_all();
+        rt.frame(0.0);
+        let all = rt.elements();
+        let get = |key| all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+        let button = get("agents-install-opencode");
+        let progress = get("agents-install-line-opencode");
+        let tag = get("agents-status-opencode");
+        assert_eq!(button.parent, tag.parent);
+        assert!(button.rect[0] >= tag.rect[0] + tag.rect[2]);
+        assert!(progress.rect[0] + progress.rect[2] <= tag.rect[0]);
+        assert_eq!(progress.text.as_deref(), Some("0s · checking for npm…"));
+
+        let (tick, ticked) = std::sync::mpsc::channel();
+        rt.state.agents_install.clock.set_waker(std::sync::Arc::new(move || { let _ = tick.send(()); }));
+        rt.update(|s, _| {
+            s.agents_install.started = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(2));
+            *s.agents_install.line.lock().unwrap() = "fetching opencode-ai".into();
+            s.agents_install.clock.request((), |()| ());
+        });
+        ticked.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.0);
+        assert!(words(&rt).contains("2s · fetching opencode-ai"));
+        release.send(()).unwrap();
+        woke.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        rt.update(|s, _| { poll(s); });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!rt.state.agents_install.clock.is_pending());
+        assert!(rt.find("agents-install-line-opencode").is_none());
+        let all = rt.elements();
+        let get = |key| all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+        let list = get("agents-runtime-list");
+        let refusal = get("agents-install-refusal");
+        assert!(refusal.rect[1] >= list.rect[1] + list.rect[3]);
+        assert_eq!(refusal.text.as_deref(), Some("npm could not reach the registry. Check this machine's connection and try again."));
+    }
 }

@@ -1200,6 +1200,8 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.runtime_commands.breakdown_job.set_waker(waker.clone());
     s.runtime_commands.compact_choice_job.set_waker(waker.clone());
     s.settings_panel.agents_recheck.set_waker(waker.clone());
+    s.agents_install.set_waker(waker.clone());
+    s.agents_install_job.set_waker(waker.clone());
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
     s.exchange_stop_job.set_waker(waker.clone());
