@@ -55,7 +55,10 @@ impl Rig {
         std::fs::create_dir_all(store.root()).unwrap();
         locust_core::away::write_attention_mark(&store, "2026-10-02T08:00:00.000Z").unwrap();
         let created = Local.with_ymd_and_hms(2026, 10, 2, 8, 0, 0).single().unwrap().to_rfc3339();
-        let routine = |name, at, paused| serde_json::json!({
+        let routine = |name: &str, at: &str, paused: bool| serde_json::json!({
+            // What every saved routine carries: a row without them is not read back (Electron routine-store.ts).
+            "routineId": format!("rt_{}", at.replace(':', "_")), "teammateId": "codec", "steps": ["Read"], "runs": 0,
+            "learnedFrom": [], "route": {"runtime": "codex", "mode": "ask"},
             "name": name, "schedule": {"kind":"daily","at":at}, "createdAt":created, "paused":paused,
         });
         let routines = [routine("Later", "10:00", false), routine("Paused", "07:30", true), routine("Morning digest", "08:00", false)];
