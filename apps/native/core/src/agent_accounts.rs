@@ -29,6 +29,7 @@ pub const MOVED: &str = "The account folder has moved. Nothing was removed or st
 pub const MOVED_ADD: &str = "The account folder has moved. Nothing was added.";
 pub const BUSY_REMOVE: &str = "This agent is busy. Stop its runs and sign-in before removing the account.";
 pub const BUSY_LOGIN: &str = "This agent is busy. Finish its runs before signing in again.";
+const CLOSING: &str = "Locust is closing. No sign-in was started.";
 pub const NO_SIGN_IN: &str = "The agent could not open its sign-in. Your other accounts are unchanged.";
 pub const OTHER_AGENT: &str = "That account belongs to another agent. Nothing was started.";
 pub const OTHER_AGENT_FOR_NEW: &str = "That account belongs to another agent. New conversations are unchanged.";
@@ -160,6 +161,7 @@ pub type Login = dyn Fn(Agent, &Path, &[(&'static str, String)], Box<dyn FnOnce(
 struct Live {
     /// Sign-ins under way, by account, each with its own number so a stale answer changes nothing.
     pending: HashMap<String, (u64, Option<Cancel>)>,
+    closed: bool,
     next: u64,
     removing: HashSet<String>,
 }
@@ -383,6 +385,9 @@ impl Accounts {
         let home = self.owned_home(&account.id)?;
         let job = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.closed {
+                return Err(CLOSING.into());
+            }
             live.next += 1;
             let job = live.next;
             live.pending.insert(account.id.clone(), (job, None));
@@ -409,16 +414,33 @@ impl Accounts {
         });
         match (self.login)(account.agent, &home, &env_for(account.agent, &home), done) {
             Ok(cancel) => {
-                let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some((j, slot)) = live.pending.get_mut(&account.id)
-                    && *j == job
-                {
-                    *slot = Some(cancel);
+                let stop = {
+                    let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+                    if live.closed {
+                        // Dispose may have drained the pending job while the CLI's
+                        // start was returning the handle. It still owns that process.
+                        Some(cancel)
+                    } else {
+                        if let Some((j, slot)) = live.pending.get_mut(&account.id)
+                            && *j == job
+                        {
+                            *slot = Some(cancel);
+                        }
+                        None
+                    }
+                };
+                if let Some(cancel) = stop {
+                    cancel();
+                    return Err(CLOSING.into());
                 }
                 Ok(())
             }
             Err(_) => {
                 let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+                if live.closed {
+                    // Do not write a failure to the next owner's saved list after dispose.
+                    return Err(CLOSING.into());
+                }
                 live.pending.remove(&account.id);
                 Self::set_state(&self.root, &live, &account.id, AccountState::Failed, None);
                 Err(NO_SIGN_IN.into())
@@ -497,7 +519,11 @@ impl Accounts {
 
     /// Locust is quitting: every sign-in under way stops.
     pub fn dispose(&self) {
-        let jobs: Vec<Cancel> = self.live.lock().unwrap_or_else(|e| e.into_inner()).pending.drain().filter_map(|(_, (_, c))| c).collect();
+        let jobs: Vec<Cancel> = {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.closed = true;
+            live.pending.drain().filter_map(|(_, (_, c))| c).collect()
+        };
         for cancel in jobs {
             cancel();
         }
