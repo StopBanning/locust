@@ -159,6 +159,52 @@ fn tracks_waiting_success_cancellation_and_interrupted_sign_ins() {
     assert_eq!(state(&later), AccountState::Failed);
 }
 
+// Electron agent-accounts.ts:142 disposes the owner's pending sign-ins on quit.
+#[test]
+fn closing_the_owner_stops_a_pending_sign_in_and_ignores_its_late_success() {
+    let s = scratch();
+    let (accounts, sign) = accounts(&s.0);
+    let a = accounts.add("codex", "Work").unwrap();
+    accounts.login(&a.id).unwrap();
+    accounts.dispose();
+    assert!(sign.cancelled.load(Ordering::SeqCst));
+    (sign.dones.lock().unwrap().remove(0))(true);
+    assert_eq!(accounts.list().unwrap()[0].state, AccountState::Failed);
+    assert!(accounts.login(&a.id).is_err(), "closing cannot start another sign-in");
+    assert_eq!(sign.started.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn closing_the_owner_also_cancels_a_sign_in_handle_returned_after_quit() {
+    use std::sync::mpsc;
+    let s = scratch();
+    let (entered, in_start) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled_by_login = cancelled.clone();
+    let login: Arc<Login> = Arc::new(move |_, _, _, done: Done| {
+        entered.send(done).unwrap();
+        held.lock().unwrap().recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+        let cancelled = cancelled_by_login.clone();
+        Ok(Box::new(move || cancelled.store(true, Ordering::SeqCst)) as Cancel)
+    });
+    let accounts = Accounts::new(&s.0, login, Box::new(|| None), Box::new(|_, _| false));
+    let a = accounts.add("codex", "Work").unwrap();
+    std::thread::scope(|threads| {
+        let worker = threads.spawn(|| accounts.login(&a.id));
+        let done = in_start.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+        accounts.dispose();
+        // Let the opening job hand back its process handle only now.
+        release.send(()).unwrap();
+        let _ = worker.join().unwrap();
+        done(true);
+    });
+    assert!(cancelled.load(Ordering::SeqCst), "a handle that arrived after dispose must be cancelled");
+    assert_eq!(accounts.list().unwrap()[0].state, AccountState::Failed);
+    assert!(accounts.for_new("codex").unwrap().is_none());
+}
+
 #[test]
 fn a_sign_in_that_cannot_start_says_so_without_the_agents_own_words() {
     let s = scratch();
