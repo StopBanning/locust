@@ -1204,3 +1204,30 @@ fn narrow_teammate_editor_tabs_through_the_mounted_dialog_in_both_directions() {
     }
     assert!(info(&rt, "team-dialog-error").rect[2] <= dialog.rect[2] - 36.0 + 0.25);
 }
+
+#[test]
+fn narrow_inline_model_picker_enters_search_and_keeps_change_before_it() {
+    let mut s = state(Some(wren()));
+    s.engine = Some(Kind::Native);
+    s.demo = true;
+    s.models.insert(LEDGER_TARGET.into(), vec![locust_core::engine::Models {
+        teammate: None, runtime: "codex".into(), model: None, effort: None, models: vec![
+            locust_core::engine::Model { id: "gpt-5".into(), name: "GPT-5".into(), efforts: vec![] },
+        ],
+    }]);
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (947.0, 780.0), Env::new(true, 1.0), fonts);
+    rt.set_tab_visits_controls(true);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    press(&mut rt, "team-model-change");
+    let field = info(&rt, "model-search");
+    assert!(field.focused, "RoutePicker.tsx:421–430 autofocuses its inline search");
+    let bounds = info(&rt, "team-dialog-body").rect;
+    for key in ["model-search", "model-menu"] {
+        let [x, _, width, _] = info(&rt, key).rect;
+        assert!(x >= bounds[0] - 0.25 && x + width <= bounds[0] + bounds[2] + 0.25, "{key}");
+    }
+}
