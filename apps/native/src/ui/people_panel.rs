@@ -1084,12 +1084,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .font(type_::BODY).color(l.c("text-muted")))
         .child(rune::spacer());
     let mut header_actions = row().gap(l.t.px("space-3")).center_y()
-        .child(team_ghost(&l, "Add team from image").help("Add the teammates on a Locust team card").key("team-import-image").on_press_tx(|s: &mut State, tx: &mut Tx| {
+        .child(crate::look::controls::ghost_button(&l, "Add team from image").border_layout().help("Add the teammates on a Locust team card").key("team-import-image").on_press_tx(|s: &mut State, tx: &mut Tx| {
             // App.tsx:8028: a new try clears what the last one said.
             if team_is_shown(s) { s.people_panel.team_notice = None; import_team_from_image(tx); }
         }));
     if count > 0 {
-        header_actions = header_actions.child(team_ghost(&l, "Share team").help("Save your team as an image anyone with Locust can add").key("team-share").on_press(|s: &mut State| {
+        header_actions = header_actions.child(crate::look::controls::ghost_button(&l, "Share team").border_layout().help("Save your team as an image anyone with Locust can add").key("team-share").on_press(|s: &mut State| {
             if !team_is_shown(s) || s.people_panel.share_card_open
                 || s.people_panel.team["teammates"].as_array().is_none_or(Vec::is_empty) { return; }
             open_share_card(s);
@@ -1115,15 +1115,6 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 fn team_is_shown(s: &State) -> bool {
     crate::pages::is(s, crate::pages::Page::Team) && !s.people_panel.memory_tab && s.people_panel.tab != 2
         && !s.people_panel.form_open && !s.people_panel.share_card_open
-}
-
-/// The ghost button used by Team (shell.css:11272–11290).
-fn team_ghost(l: &crate::look::controls::Look, label: impl Into<String>) -> El {
-    let label = label.into();
-    row().role("button").label(label.clone()).focusable(true).h(32.0).px(15.0).center_y()
-        .radius(l.t.px("radius-control")).border(1.0, l.c("border-strong")).border_layout()
-        .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border"))
-        .child(text(label).font(type_::SIDEBAR_HEAD).color(l.c("text-secondary")))
 }
 
 /// Electron's agoLabel: "just now", "5 minutes ago", "1 week ago".
