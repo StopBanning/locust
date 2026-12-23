@@ -43,6 +43,8 @@ pub(crate) struct WindowTray {
     mount: Mount,
     mounted: Option<Mounted>,
     background_start: bool,
+    dock_count: usize,
+    set_badge: Box<dyn Fn(&str)>,
     waker: Option<Waker>,
     words: Latest<Words>,
     now_local: fn() -> chrono::DateTime<chrono::Local>,
@@ -59,7 +61,7 @@ impl WindowTray {
     fn new(window: impl Window + 'static, mount: impl Fn(Pick) -> Result<Host, String> + 'static, background_start: bool) -> Self {
         Self {
             window: Box::new(window), mount: Box::new(mount), mounted: None,
-            background_start, waker: None, words: Latest::default(), now_local: chrono::Local::now,
+            background_start, dock_count: 0, set_badge: Box::new(|_| {}), waker: None, words: Latest::default(), now_local: chrono::Local::now,
         }
     }
 
@@ -82,6 +84,13 @@ impl WindowTray {
         Ok(())
     }
 
+    fn badge(&mut self, count: usize) {
+        if count != self.dock_count {
+            self.dock_count = count;
+            (self.set_badge)(&if count == 0 { String::new() } else { count.to_string() });
+        }
+    }
+
     fn leave(&mut self) {
         self.mounted = None;
         self.words.cancel();
@@ -100,7 +109,10 @@ pub(crate) fn application(app: rune::App<State>, background: bool) -> rune::App<
     let handle = app.handle();
     let app = app.init(move || {
         let mut s = State::default();
-        s.quit_guard.tray = Some(WindowTray::new(handle, |pick| crate::os_hosts::menu_bar(pick), background));
+        let tray = WindowTray::new(handle, |pick| crate::os_hosts::menu_bar(pick), background);
+        #[cfg(target_os = "macos")]
+        let tray = WindowTray { set_badge: Box::new(crate::os_hosts::set_dock_badge), ..tray };
+        s.quit_guard.tray = Some(tray);
         s
     }).on_close_request(close_requested).on_reopen(reopen);
     // The windowless host still runs setup and poll. Normal closes are intercepted and only
@@ -148,7 +160,7 @@ pub(crate) fn hide(s: &mut State) -> bool {
 }
 
 /// The window closed with nothing to ask about: it goes, and Locust stays in the Dock with no menu bar icon.
-/// The Dock icon brings the same window back (Rune's own reopening: `reopen` below answers only for the icon).
+/// Rune restores a quiet window on Dock reopen; a waiting conversation can also direct the reopen.
 pub(crate) fn close_to_dock(s: &mut State) -> bool {
     let Some(tray) = &s.quit_guard.tray else { return false };
     let was_visible = tray.window.visible();
@@ -161,11 +173,45 @@ pub(crate) fn close_to_dock(s: &mut State) -> bool {
     true
 }
 
-pub(crate) fn reopen(s: &mut State, _has_visible: bool, _: &mut Tx) -> bool {
-    let Some(tray) = s.quit_guard.tray.as_mut().filter(|tray| tray.mounted.is_some()) else { return false };
-    act(OPEN, &RefCell::new(tray));
-    s.quit_guard.kept_in_background = false;
-    true
+/// Use the same list as the title bar. The existing data wake also runs while the window is hidden.
+pub(crate) fn sync_badge(s: &mut State) {
+    if s.quit_guard.tray.is_some() {
+        let count = crate::rail::needs_you_items(s).len();
+        if let Some(tray) = &mut s.quit_guard.tray {
+            tray.badge(count);
+        }
+    }
+}
+
+/// Electron main/index.ts:11240–11252,11508–11516 and App.tsx:8684–8687: a Dock activation
+/// opens the first conversation wait, even with the window already visible. Tray menu Open is separate.
+pub(crate) fn reopen(s: &mut State, _has_visible: bool, tx: &mut Tx) -> bool {
+    use locust_core::needs_you::NeedsYouItem;
+
+    let waiting = crate::rail::needs_you_items(s).into_iter().find_map(|item| match item {
+        NeedsYouItem::Approval { mission_id, .. } | NeedsYouItem::Decision { mission_id, .. } => Some(mission_id),
+        _ => None,
+    });
+    if let Some(id) = waiting.as_deref() {
+        let already_open = crate::pages::is(s, crate::pages::Page::Conversation)
+            && (s.ledger.as_ref().is_some_and(|pane| pane.snapshot.tip == id)
+                || crate::selected_conversation(s).is_some_and(|(_, conv)| conv.conversation_id.as_deref() == Some(id)));
+        if !already_open {
+            crate::open_pressed_notification(s, tx, Some(id.to_owned()));
+        }
+    }
+    let Some(tray) = &mut s.quit_guard.tray else { return false };
+    if tray.mounted.is_some() {
+        act(OPEN, &RefCell::new(tray));
+        s.quit_guard.kept_in_background = false;
+        return true;
+    }
+    if waiting.is_some() && !tray.window.visible() {
+        tray.window.show();
+        tray.window.focus();
+        return true;
+    }
+    false
 }
 
 fn read_words(
@@ -244,6 +290,7 @@ pub(crate) fn dispose(s: &mut State) -> bool {
     let Some(tray) = &mut s.quit_guard.tray else { return false };
     let was_visible = tray.window.visible();
     tray.leave();
+    tray.badge(0);
     was_visible
 }
 

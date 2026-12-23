@@ -3571,6 +3571,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     phone_section::mirror_desk(s);
+    #[cfg(any(test, target_os = "macos"))]
+    menu_bar::window::sync_badge(s);
     changed
 }
 

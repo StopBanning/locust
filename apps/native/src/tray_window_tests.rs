@@ -11,6 +11,7 @@ struct Seen {
     tips: RefCell<Vec<String>>,
     menus: RefCell<Vec<Vec<MenuItem>>>,
     pick: RefCell<Option<Pick>>,
+    badges: RefCell<Vec<String>>,
 }
 
 impl Window for Rc<Seen> {
@@ -73,6 +74,8 @@ impl Rig {
             Ok(MenuBar::new(Box::new(FakeTray(door.clone()))))
         }, start_in_background);
         tray.now_local = clock;
+        let badge = seen.clone();
+        tray.set_badge = Box::new(move |label| badge.badges.borrow_mut().push(label.to_owned()));
         let mut s = State::default();
         crate::team_scene(&mut s);
         s.teammates[0].name = "Wren".into();
@@ -283,4 +286,60 @@ fn a_failed_routine_read_still_updates_the_tray_tooltip_at_the_next_poll() {
     assert_eq!(*rig.seen.tips.borrow(), ["Locust: Wren is working.", "Locust: Sable is working."],
         "failed routines must not suppress the new owner tooltip");
     assert_eq!(*rig.seen.menus.borrow(), menu, "a failed routine read leaves the built menu alone");
+}
+
+// Electron App.tsx:8684–8687 sends the full Needs You count, including non-conversation items.
+// main/index.ts:11245–11252 paints that count and uses an empty label for zero.
+#[test]
+fn dock_badge_tracks_needs_you_changes_and_clears_on_quit() {
+    let mut rig = Rig::new(false, false, false);
+    let s = &mut rig.rt.state;
+    sync_badge(s);
+    assert!(rig.seen.badges.borrow().is_empty());
+
+    s.people_panel.memories = serde_json::json!({"memories": [{"status": "proposed"}, {"status": "proposed"}]});
+    assert!(close_to_dock(s));
+    sync_badge(s);
+    sync_badge(s);
+    assert_eq!(*rig.seen.badges.borrow(), ["1"], "two proposals form one Needs You row, even while hidden");
+
+    s.people_panel.memories = serde_json::Value::Null;
+    sync_badge(s);
+    s.people_panel.memories = serde_json::json!({"memories": [{"status": "proposed"}]});
+    sync_badge(s);
+    dispose(s);
+    assert_eq!(*rig.seen.badges.borrow(), ["1", "", "1", ""]);
+}
+
+// Electron App.tsx:8684–8687 chooses the first conversation wait, and main/index.ts:11508–11516
+// opens it whether or not the window needs restoring.
+#[test]
+fn dock_reopen_opens_the_first_waiting_conversation_from_a_visible_or_hidden_window() {
+    for hidden in [false, true] {
+        let mut rig = Rig::new(false, false, false);
+        rig.rt.state.demo = true;
+        rig.rt.state.people_panel.memories = serde_json::json!({"memories": [{"status": "proposed"}]});
+        rig.rt.update(|s, tx| assert!(!reopen(s, true, tx), "memory alone leaves the current page alone"));
+        let card = |mission: &str| locust_core::approval::Request {
+            approval_id: format!("approval-{mission}"), mission_id: mission.into(), runtime: "codex".into(),
+            kind: locust_core::approval::Kind::Command, summary: "Check storage".into(), detail: String::new(),
+            cwd: None, requested_at: String::new(), always_covers: None, always_key: None,
+            data_sent_says: None, reversible_says: None, patch: None, claude_input: None, skippable: false,
+            answer_in: None, questions: Vec::new(),
+        };
+        rig.rt.state.pending_approvals = vec![card("first"), card("second")];
+        rig.rt.state.recent = ["first", "second"].map(|id| crate::ConversationRow {
+            id: id.into(), title: id.into(), teammate: "Wren".into(), state: "running".into(),
+            started_by: "native".into(), updated: "2026-11-10T08:00:00Z".into(),
+        }).into();
+        rig.rt.update(|s, tx| {
+            if hidden { assert!(close_to_dock(s)); }
+            assert_eq!(reopen(s, !hidden, tx), hidden);
+        });
+        assert!(rig.seen.visible.get());
+        assert_eq!(crate::selected_conversation(&rig.rt.state).and_then(|(_, conv)| conv.conversation_id.as_deref()), Some("first"));
+        rig.rt.state.draft.replace_text("A reply in progress");
+        rig.rt.update(|s, tx| assert!(!reopen(s, true, tx)));
+        assert_eq!(rig.rt.state.draft.text, "A reply in progress");
+    }
 }
