@@ -66,6 +66,8 @@ fn save_a_copy_is_offered_beside_the_reveal() {
     let els = drawn(vec![report()], false);
     let save = els.iter().find(|e| e.key.as_deref() == Some("handed-file-save-r1-0")).expect("Save a copy");
     assert_eq!(save.label.as_deref(), Some("Save a copy of docs/report.md"));
+    // Thread.tsx:194: the desktop title is independent of the accessible file name.
+    assert_eq!(save.help.as_deref(), Some("Save a copy…"));
     assert_eq!(save.role, "button");
     assert!(pill(&els).role == "button", "the reveal is still there");
 }
