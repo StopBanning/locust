@@ -2994,6 +2994,18 @@ pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> 
         if cmp.blind { CompareComposerMode::Blind } else { CompareComposerMode::Compare }
     });
     let label = if background_on { "Background" } else if cloud_on { "Cloud" } else { mode.label() };
+    // Composer.tsx:504–514,2496: the chip titles the route's description.
+    let help = if background_on {
+        crate::background_runs::DESCRIPTION
+    } else if cloud_on {
+        if s.cloud.on { CLAUDE_CLOUD_DESC } else { CODEX_CLOUD_DESC }
+    } else {
+        match mode {
+            CompareComposerMode::Direct => "Chat with one model at a time",
+            CompareComposerMode::Compare => "Two or three models of your choice, side by side",
+            CompareComposerMode::Blind => "Compare with the names hidden until you keep one",
+        }
+    };
     // Composer.tsx `lc-control--chatmode`: the mode's glyph at 14 (a speech bubble for Direct), its name beside it only
     // when it is not Direct, and a chevron; named "Chat mode: ..." for a screen reader (Colin's look of 28 Nov, row 51).
     let glyph = if background_on {
@@ -3020,6 +3032,7 @@ pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> 
         .on_hover_change(|s: &mut State, over, _| s.chat_mode_chip_hover = over)
         .role("button")
         .label(format!("Chat mode: {label}"))
+        .help(help)
         .disabled(locked);
     if locked {
         return chip;

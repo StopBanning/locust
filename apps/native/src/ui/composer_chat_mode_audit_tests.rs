@@ -48,6 +48,7 @@ fn css_rule<'a>(source: &'a str, selector: &str) -> &'a str {
 #[test]
 fn chat_mode_menu_uses_electrons_name_and_explains_its_three_local_choices() {
     run_windows(|rt, _| {
+        assert_eq!(node(rt, "compare-mode-chip").help.as_deref(), Some("Chat with one model at a time"));
         click(rt, "compare-mode-chip");
         assert_eq!(node(rt, "compare-mode-menu").label.as_deref(), Some("Direct or compare"));
         assert!(COMPOSER.contains("aria-label=\"Direct or compare\""));
