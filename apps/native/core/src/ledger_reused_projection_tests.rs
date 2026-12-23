@@ -51,7 +51,7 @@ fn reused_projection_rechecks_carry_on_handoff_and_plan_dependencies() {
         row("root",None,"first"),
         event(1,"plan.updated",plan("in_progress")),
         delta(2,"First answer","replace",true),
-        event(3,"run.completed",json!({})),
+        event(3,"run.failed",json!({"kind":"authentication-failed","message":"Provider needs sign-in"})),
     ]);
     let mut kept = read(&temp);
     equivalent(&temp,&mut kept);
@@ -62,9 +62,11 @@ fn reused_projection_rechecks_carry_on_handoff_and_plan_dependencies() {
     let stitched = equivalent(&temp,&mut kept);
     assert!(stitched.items.iter().any(|i|matches!(i,Item::Handoff{..})));
     assert_eq!(stitched.turn_metas.last().unwrap().mission_id,"switch");
+    assert!(stitched.items.iter().any(|i| matches!(i,Item::Handoff{to,..} if to.carried_on_for.is_some())));
     // A new receipt on the already drained ancestor changes the carried plan
     // for the handoff. The prefix and its dependent handoff must both refresh.
     append(&temp,"root",event(4,"plan.updated",plan("completed")));
+    append(&temp,"root",event(5,"run.completed",json!({})));
     let revised = equivalent(&temp,&mut kept);
     assert_ne!(stitched,revised);
 }
@@ -74,7 +76,7 @@ fn reused_projection_rechecks_late_compaction_and_receipt_on_an_ancestor() {
     let temp = Temp::new();
     write(&temp.path("root"), &[
         row("root",None,"first"),
-        event(1,"usage.updated",json!({"usage":{"contextTokens":100,"contextWindow":200,"inputTokens":9,"costUsd":0.25}})),
+        event(1,"run.completed",json!({"usage":{"contextTokens":100,"contextWindow":200,"inputTokens":9,"costUsd":0.25}})),
         delta(2,"First answer","replace",true),
         event(3,"run.completed",json!({})),
     ]);
@@ -85,7 +87,7 @@ fn reused_projection_rechecks_late_compaction_and_receipt_on_an_ancestor() {
     append(&temp,"root",event(4,"adapter.diagnostic",json!({"code":"codex.context_compacted","message":"Compacted","severity":"info"})));
     let compact = equivalent(&temp,&mut kept);
     assert!(compact.context.is_none(),"{compact:?}");
-    append(&temp,"root",event(5,"usage.updated",json!({"usage":{"contextTokens":50,"contextWindow":200,"inputTokens":7,"costUsd":0.5}})));
+    append(&temp,"root",event(5,"run.completed",json!({"usage":{"contextTokens":50,"contextWindow":200,"inputTokens":7,"costUsd":0.5}})));
     let receipt = equivalent(&temp,&mut kept);
     assert_ne!(receipt,compact);
     assert!(receipt.context.is_some());
