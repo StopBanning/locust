@@ -2432,7 +2432,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if issue_list::key(s, event) {
         return true;
     }
-    if file_view_page::escape(s, event) || page_points_ui::key(s, event) {
+    if file_view_page::escape(s, event) || page_points_ui::key(s, event, tx.key_repeat()) {
         return true;
     }
     if thread_view::mode_menu_digit(s, event) {

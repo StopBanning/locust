@@ -82,16 +82,23 @@ fn push(s: &State, tab: u64, command: crate::browser::Command) {
 }
 
 /// Ctrl+Shift+C (⌘⇧C) points while the browser is open.
-pub(super) fn key(s: &mut State, event: &KeyEvent) -> bool {
+pub(super) fn key(s: &mut State, event: &KeyEvent, repeat: bool) -> bool {
+    // BrowserPanel.tsx:154–166 handles the visible browser's Escape and
+    // ignores OS repeats of the shortcut before invoking pointRef.
+    if !crate::invariants::lock(&s.browser.host).open { return false; }
+    if event.key == Key::Escape && s.page_points.waiting.is_some() {
+        toggle(s);
+        return true;
+    }
     let c = match &event.key {
         Key::Command(k) => *k,
         Key::Text(t) if event.mods.ctrl => t.chars().next().unwrap_or(' '),
         _ => return false,
     };
-    if !is_browser_point_shortcut(event.mods.ctrl, event.mods.cmd, event.mods.shift, event.mods.alt, c) || !crate::invariants::lock(&s.browser.host).open {
+    if !is_browser_point_shortcut(event.mods.ctrl, event.mods.cmd, event.mods.shift, event.mods.alt, c) {
         return false;
     }
-    toggle(s);
+    if !repeat { toggle(s); }
     true
 }
 
