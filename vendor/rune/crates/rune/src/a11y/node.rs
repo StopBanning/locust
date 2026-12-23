@@ -87,6 +87,8 @@ impl<S: 'static> Runtime<S> {
         let r = rect(self.drawn[i], w.shift);
         [r.x0, r.y0, r.x1, r.y1].map(f64::to_bits).hash(&mut h);
         w.scrolled.hash(&mut h);
+        w.clip_bounds.hash(&mut h);
+        w.clip.map(|clip| clip.map(f32::to_bits)).hash(&mut h);
         self.env.scale.to_bits().hash(&mut h);
         self.drawn_scale.get(i).map(|v| v.to_bits()).hash(&mut h);
         (n.vis.pixels.is_some(), n.vis.surface.is_some()).hash(&mut h);
@@ -195,7 +197,9 @@ impl<S: 'static> Runtime<S> {
             let [x, y] = self.content_to_window(i, st.drawn);
             shift = [shift[0] + x, shift[1] + y];
             node.set_transform(Affine::translate((-f64::from(x), -f64::from(y))));
-            node.set_clips_children();
+            // The macOS consumer only uses this flag to filter out offscreen descendants.
+            // Explicit hit bounds leave those descendants available to navigation and scrolling.
+            if !w.clip_bounds { node.set_clips_children(); }
             node.set_scroll_y(st.offset);
             node.set_scroll_y_min(0.0);
             node.set_scroll_y_max(st.max.max(0.0));
@@ -205,7 +209,7 @@ impl<S: 'static> Runtime<S> {
                 node.set_scroll_x_max(st.x.max);
             }
         }
-        node.set_bounds(rect(self.drawn[i], shift));
+        node.set_bounds(w.clipped(rect(self.drawn[i], shift), shift));
         // What a pointer or keyboard user can do to it, routed to the same handlers.
         if actionable {
             if handlers.is_some_and(|h| h.on_press.is_some()) || input.is_some() { node.add_action(Ak::Click); }
