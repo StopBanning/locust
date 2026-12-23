@@ -1241,3 +1241,37 @@ mod tests {
         assert!(parse_routine_file(daily_md).is_err());
     }
 }
+
+#[cfg(test)]
+mod yaml_import_regressions {
+    use crate::routine_io::RoutineIO;
+
+    /// The same import preview as the UI, fed a portable Markdown file using
+    /// the forms emitted/read by Electron routine-file.ts:152–163, 170–178.
+    fn preview(text: &str) -> crate::routine_io::RoutineImportPreview {
+        RoutineIO::new().preview_file_text(text, None, &["mcp:github".into()]).unwrap()
+    }
+
+    #[test]
+    fn markdown_import_preserves_literal_block_scalar_defaults() {
+        let file = "---\nlocust-routine: 1\ninputs:\n  - key: note\n    label: Note\n    kind: long-text\n    required: true\n    default: |-\n      Read this.\n\n      Then read this.\n---\n\n# Notes\n\n## Step 1\n\nSummarize {{note}}.\n";
+        assert_eq!(preview(file).inputs[0].default.as_deref(), Some("Read this.\n\nThen read this."));
+    }
+
+    #[test]
+    fn markdown_import_treats_colon_without_space_as_list_item_text() {
+        let file = "---\nlocust-routine: 1\nconnectors:\n  - mcp:github\n---\n\n# Notes\n\n## Step 1\n\nLook up the issue.\n";
+        let ready = preview(file);
+        assert_eq!(ready.connectors.len(), 1);
+        assert_eq!(ready.connectors[0].name, "mcp:github");
+        assert!(ready.connectors[0].present);
+    }
+
+    #[test]
+    fn markdown_import_reads_flow_list_choices_as_text_values() {
+        let file = "---\nlocust-routine: 1\ninputs:\n  - key: tone\n    label: Tone\n    kind: choice\n    required: false\n    choices: [A, 'B, C', \"D: E\"]\n    default: 'B, C'\n---\n\n# Notes\n\n## Step 1\n\nWrite in {{tone}} tone.\n";
+        let ready = preview(file);
+        assert_eq!(ready.inputs[0].choices.as_deref().unwrap(), ["A", "B, C", "D: E"]);
+        assert_eq!(ready.inputs[0].default.as_deref(), Some("B, C"));
+    }
+}
