@@ -420,6 +420,9 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             } else {
                 button.on_press_tx(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             };
+        } else {
+            // A disabled button keeps its press from the box behind it (Composer.tsx:1403, `closest('button')`).
+            button = button.hit();
         }
         if stopping {
             let mode = crate::look::stop_beam::mode(cancelling, s.reduced_motion.get());
@@ -1338,7 +1341,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             s.draft.set_selection(end, end);
                             tx.focus_key("composer");
                         }
-                    }).role("group")
+                    }).role("group").cursor(rune::Cursor::Text) // shell.css:8707
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)
@@ -2684,7 +2687,8 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
         .focusable(!running)
         .disabled(running);
     if running {
-        plus = plus.opacity(PLUS_DISABLED);
+        // Off, it keeps its press from the box behind it (Composer.tsx:1403).
+        plus = plus.opacity(PLUS_DISABLED).hit();
         if s.plus_menu {
             // This marker only mounts for the transition from open to disabled. It
             // clears the held state even though no satellites survive that draw.

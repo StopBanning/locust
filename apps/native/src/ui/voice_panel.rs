@@ -948,9 +948,10 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
         // VoiceButton.tsx:150 prevents pointer focus theft, but keyboard activation still works.
         .keeps_text_selection().preserve_focus_on_press(true)
         .focusable(!disabled).checked(recording)
+        // Off, it still takes its own press (`hit`), as a disabled button does: the box behind it starts typing on one.
         // The CSS flex gap still exists during consent: VoiceButton.tsx:152 emits an empty span.
         .children(s.voice.consent_for.is_some().then(|| el().size(0.0, 0.0)));
-    let mut controls = vec![if disabled { mic_button.disabled(true) } else { mic_button.on_press_tx(mic) }];
+    let mut controls = vec![if disabled { mic_button.disabled(true).hit() } else { mic_button.on_press_tx(mic) }];
     // A call that is on keeps its button, which ends it.
     if !unavailable && (s.voice.call.is_some() || call_refusal(s).is_none()) {
         let on = s.voice.call.as_ref().is_some_and(|call| !matches!(call.state, TalkState::Closing(_)));

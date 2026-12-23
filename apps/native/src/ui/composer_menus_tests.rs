@@ -378,3 +378,26 @@ fn clicking_the_composer_padding_focuses_at_the_end_but_not_the_plus_button() {
     assert!(rt.state.plus_menu, "the child got its real press");
     assert_eq!(rt.state.draft.focus, caret);
 }
+
+/// Composer.tsx:1403: a press on any of the box's buttons, disabled ones too, is not a press on the box. The box shows
+/// the I-beam (shell.css:8707) and a disabled button the arrow.
+#[test]
+fn a_press_on_the_disabled_send_does_not_start_typing() {
+    let mut rt = completion_window();
+    rt.update(|s, tx| {
+        s.draft.replace_text("");
+        tx.blur();
+    });
+    rt.frame(0.016);
+    rt.settle_all();
+    let send = find(&rt.elements(), "send").rect;
+    let at = (send[0] + send[2] / 2., send[1] + send[3] / 2.);
+    assert_eq!(rt.element_at(at.0, at.1).expect("the send").key(), Some("send"));
+    completion_press(&mut rt, send);
+    assert!(!find(&rt.elements(), "composer").focused, "the disabled Send keeps its press");
+    assert_eq!(rt.cursor(), rune::Cursor::Default);
+    let [x, y, _, h] = find(&rt.elements(), "composer-box").rect;
+    rt.pointer_move(x + 4., y + h / 2.);
+    rt.frame(0.016);
+    assert_eq!(rt.cursor(), rune::Cursor::Text);
+}
