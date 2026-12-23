@@ -409,7 +409,9 @@ fn job207_a_warm_thread_paints_without_rebuilding_the_recorded_step_projection()
     let mut f = Fixture::new();
     f.write("m_first");
     let ready = waker(&f.state);
-    let _ = stage_with(&mut f.state, batch(["m_first"]), read);
+    let listed = stage_with(&mut f.state, batch(["m_first"]), read);
+    f.state.recent = listed.rows;
+    f.state.ledger_summaries = listed.summaries.into();
     land(&mut f.state, ready);
     let mut rt = Box::new(rune::Runtime::new(std::mem::take(&mut f.state), thread, (1215., 800.), rune::Env::new(true, 1.)));
     rt.frame(0.0);
