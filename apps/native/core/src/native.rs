@@ -4986,8 +4986,12 @@ fn run_turn(
             }
         };
         let started = runtime.start(&turn);
-        // What the agent offered is kept for the mode menu, whether or not the turn could start in the chosen mode.
-        crate::runtime::acp_modes::remember_offered("acp", runtime.modes_offered());
+        // A genuine session offering supersedes the old one even when the
+        // chosen mode is refused. A startup failure before that answer does
+        // not replace a chosen read-only mode with the agent's default.
+        if let Some(modes) = runtime.observed_modes() {
+            crate::runtime::acp_modes::remember_offered("acp", modes);
+        }
         if let Err(e) = started {
             record_failure(&mut writer, flag.load(Ordering::Relaxed), &e);
             return finish(&mut writer, &mut registered, &channel, &mission_id);
