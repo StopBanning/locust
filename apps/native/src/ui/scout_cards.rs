@@ -47,6 +47,9 @@ pub(super) enum ActionOutcome {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FixAction { Apply, Skip, Again }
+
 pub(super) struct Panel {
     pub host: Option<Arc<ScoutHost>>,
     pub host_root: Option<PathBuf>,
@@ -75,6 +78,10 @@ pub(super) struct Panel {
     pub notes_pending: Option<String>,
     pub post_edits: HashMap<String, TextEdit>,
     pub post_busy: HashSet<String>,
+    // FixLine in Electron keeps an independent busy interval per card.
+    fix_jobs: HashMap<String, Latest<()>>,
+    #[cfg(test)]
+    fix_work_for_test: Option<Arc<dyn Fn(FixAction, String) + Send + Sync>>,
     pub post_errors: HashMap<String, String>,
     pub pending_send_card_id: Option<String>,
     pub composer_card: Option<(String, String, Option<String>)>,
@@ -115,6 +122,9 @@ impl Default for Panel {
             notes_pending: None,
             post_edits: HashMap::new(),
             post_busy: HashSet::new(),
+            fix_jobs: HashMap::new(),
+            #[cfg(test)]
+            fix_work_for_test: None,
             post_errors: HashMap::new(),
             pending_send_card_id: None,
             composer_card: None,
@@ -133,6 +143,9 @@ impl Default for Panel {
 pub(super) fn setup_wakers(s: &mut State, waker: &rune::Waker) {
     s.scout.state_job.set_waker(waker.clone());
     s.scout.action_job.set_waker(waker.clone());
+    for work in s.scout.fix_jobs.values() {
+        work.set_waker(waker.clone());
+    }
     s.scout.log_job.set_waker(waker.clone());
     s.scout.opencode_job.set_waker(waker.clone());
 }
@@ -310,6 +323,12 @@ pub(super) fn poll(s: &mut State) -> bool {
             }
         }
     }
+
+    // The host publishes its current state via state_seq. A completed fix only releases
+    // its own controls; do not overwrite a newer state with its old answer.
+    let held = s.scout.fix_jobs.len();
+    s.scout.fix_jobs.retain(|_, work| work.is_pending());
+    changed |= held != s.scout.fix_jobs.len();
 
     if let Some(res) = s.scout.log_job.take() {
         s.scout.log_loading = false;
@@ -614,25 +633,39 @@ pub(super) fn tune_card(s: &mut State, card_id: String) {
     }
 }
 
-pub(super) fn apply_fix(s: &mut State, card_id: String) {
+// ScoutCards.tsx:37–64 — one action in flight on this card holds all its FixLine buttons.
+fn request_fix(s: &mut State, card_id: String, action: FixAction) {
+    if s.scout.fix_jobs.contains_key(&card_id) {
+        return;
+    }
+    let job = s.scout.action_job.sibling::<()>();
+    #[cfg(test)]
+    if let Some(work) = s.scout.fix_work_for_test.clone() {
+        job.request(card_id.clone(), move |card_id| work(action, card_id));
+        s.scout.fix_jobs.insert(card_id, job);
+        return;
+    }
     let Some(host) = ensure_host(s) else { return };
-    s.scout.action_job.request((), move |()| {
-        ActionOutcome::State(host.scout.apply_fix(&card_id))
+    job.request(card_id.clone(), move |card_id| {
+        match action {
+            FixAction::Apply => { host.scout.apply_fix(&card_id); }
+            FixAction::Skip => { host.scout.skip_fix(&card_id); }
+            FixAction::Again => { host.scout.fix_again(&card_id); }
+        }
     });
+    s.scout.fix_jobs.insert(card_id, job);
+}
+
+pub(super) fn apply_fix(s: &mut State, card_id: String) {
+    request_fix(s, card_id, FixAction::Apply);
 }
 
 pub(super) fn skip_fix(s: &mut State, card_id: String) {
-    let Some(host) = ensure_host(s) else { return };
-    s.scout.action_job.request((), move |()| {
-        ActionOutcome::State(host.scout.skip_fix(&card_id))
-    });
+    request_fix(s, card_id, FixAction::Skip);
 }
 
 pub(super) fn fix_again(s: &mut State, card_id: String) {
-    let Some(host) = ensure_host(s) else { return };
-    s.scout.action_job.request((), move |()| {
-        ActionOutcome::State(host.scout.fix_again(&card_id))
-    });
+    request_fix(s, card_id, FixAction::Again);
 }
 
 pub(super) fn open_target(s: &mut State, open: ScoutOpen, tx: &mut Tx) {
@@ -749,7 +782,7 @@ fn chip_colors(tone: ScoutTone, l: &Look) -> (Color, Color, Color) {
     }
 }
 
-fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look) -> El {
+fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look, busy: bool) -> El {
     let mut box_el = col()
         .w_full()
         .gap(6.0)
@@ -797,12 +830,17 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look) -> El {
             mission_id: mid.to_owned(),
             label: label.to_owned(),
         };
+        let id = card_id.to_owned();
         btns = btns.child(
-            controls::button(l, label, Tone::Neutral, false)
+            controls::button(l, label, Tone::Neutral, busy)
                 .role("button")
                 .label(label)
                 .key(format!("scout-fix-review-{card_id}"))
-                .on_press_tx(move |s: &mut State, tx| open_target(s, open.clone(), tx)),
+                .on_press_tx(move |s: &mut State, tx| {
+                    if !s.scout.fix_jobs.contains_key(&id) {
+                        open_target(s, open.clone(), tx);
+                    }
+                }),
         );
     }
 
@@ -813,7 +851,7 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look) -> El {
             let id_skip = card_id.to_owned();
             btns = btns
                 .child(
-                    controls::button(l, "Apply", Tone::Active, false)
+                    controls::button(l, "Apply", Tone::Active, busy)
                         .role("button")
                         .label("Apply")
                         .key(format!("scout-fix-apply-{card_id}"))
@@ -821,6 +859,7 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look) -> El {
                 )
                 .child(
                     controls::ghost_button(l, "Skip")
+                        .disabled(busy).focusable(!busy)
                         .role("button")
                         .label("Skip")
                         .key(format!("scout-fix-skip-{card_id}"))
@@ -831,7 +870,7 @@ fn render_fix_line(card_id: &str, fix: &ScoutFix, l: &Look) -> El {
             has_btns = true;
             let id_again = card_id.to_owned();
             btns = btns.child(
-                controls::button(l, "Prepare again", Tone::Neutral, false)
+                controls::button(l, "Prepare again", Tone::Neutral, busy)
                     .role("button")
                     .label("Prepare again")
                     .key(format!("scout-fix-again-{card_id}"))
@@ -1028,7 +1067,7 @@ fn render_card(
     }
 
     if let Some(fix) = &card.fix {
-        box_el = box_el.child(render_fix_line(&card.card_id, fix, l));
+        box_el = box_el.child(render_fix_line(&card.card_id, fix, l, panel.fix_jobs.contains_key(&card.card_id)));
     }
 
     if view::card_shows_draft(card)
@@ -1727,6 +1766,70 @@ pub(super) mod tests {
             notes: Vec::new(),
         });
         s
+    }
+
+    // ScoutCards.tsx:37–64: the four FixLine buttons share only this card's busy interval.
+    #[test]
+    fn a_fix_action_holds_its_card_buttons_until_the_worker_replies() {
+        use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}, mpsc};
+        use std::time::{Duration, Instant};
+        let mut s = base_state(true);
+        let mut ready = make_card("ready", ScoutUrgency::Now, "A fix is ready.");
+        ready.fix = Some(ScoutFix::Ready {
+            fix_id: "fix-1".into(), name: "Wren".into(), files: vec!["example.rs".into()],
+            added: Some(1), removed: None, mission_id: "m_fix".into(),
+        });
+        let mut stale = make_card("stale", ScoutUrgency::Now, "A stale fix.");
+        stale.fix = Some(ScoutFix::Stale {
+            fix_id: "fix-2".into(), name: "Wren".into(), files: vec!["example.rs".into()],
+            mission_id: "m_stale".into(),
+        });
+        s.scout.state.as_mut().unwrap().cards = vec![ready, stale];
+        crate::pages::show(&mut s, crate::pages::Page::Home);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started, began) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Arc::new(Mutex::new(held));
+        s.scout.fix_work_for_test = Some(Arc::new({
+            let calls = calls.clone();
+            move |kind, id| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let _ = started.send((kind, id));
+                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            }
+        }));
+        let mut rt = render_state(s, home_sec_el);
+        let disabled = |rt: &Runtime<State>, key: &str| {
+            rt.accessibility_tree().nodes.into_iter()
+                .find(|(_, n)| n.author_id() == Some(key))
+                .expect("the real fix control").1.is_disabled()
+        };
+        click_key(&mut rt, "scout-fix-apply-ready");
+        assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), (FixAction::Apply, "ready".into()));
+        for key in ["scout-fix-review-ready", "scout-fix-skip-ready", "scout-fix-apply-ready"] {
+            assert!(disabled(&rt, key), "{key} holds");
+            click_key(&mut rt, key);
+        }
+        assert!(crate::pages::is(&rt.state, crate::pages::Page::Home), "Review cannot navigate while applying");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!disabled(&rt, "scout-fix-again-stale"), "the other card stays available");
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.fix_jobs.contains_key("ready") {
+            rt.update(|s, _| { poll(s); });
+            assert!(Instant::now() < deadline, "the fix reply was not taken");
+            std::thread::yield_now();
+        }
+        rt.frame(0.0);
+        assert!(!disabled(&rt, "scout-fix-skip-ready"));
+
+        click_key(&mut rt, "scout-fix-again-stale");
+        assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), (FixAction::Again, "stale".into()));
+        assert!(disabled(&rt, "scout-fix-again-stale"));
+        click_key(&mut rt, "scout-fix-again-stale");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!disabled(&rt, "scout-fix-apply-ready"));
+        release.send(()).unwrap();
     }
 
     fn make_card(id: &str, urgency: ScoutUrgency, said: &str) -> ScoutCard {

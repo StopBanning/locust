@@ -11,7 +11,7 @@ struct Harness {
     fix: ScoutFix,
 }
 fn view(h: &Harness, _: &mut Cx<Harness>) -> El {
-    col().w_full().child(render_fix_line("card_1", &h.fix, &Look::new(true)))
+    col().w_full().child(render_fix_line("card_1", &h.fix, &Look::new(true), false))
 }
 /// The line's words, and its presses in the order drawn.
 fn draw(fix: ScoutFix) -> (String, Vec<String>) {
