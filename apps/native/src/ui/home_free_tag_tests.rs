@@ -60,7 +60,8 @@ fn a_free_model_that_fits_electrons_card_is_not_cut_here() {
         assert_eq!(name.text.as_deref(), Some("DeepSeek V4.1 Flash"));
         let go = keyed(&rt, "home-card-go-tm_scout").expect("the way in").rect;
         let free = keyed(&rt, "home-card-free-tm_scout").expect("the tag").rect;
-        assert!(free[0] + free[2] <= go[0] - 8.0, "clear of the chevron: {free:?} {go:?}");
+        // The chevron waits 3 points to the left of where it shows.
+        assert!(free[0] + free[2] <= go[0] - 6.0, "clear of the chevron: {free:?} {go:?}");
         (name.rect[2], keyed(&rt, "home-card-tm_scout").expect("the card").rect[2])
     };
     for scale in [1.0, 2.0] {
