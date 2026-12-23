@@ -416,3 +416,37 @@ fn plans_your_skills_and_boot_screen_are_lines_that_save_what_is_picked() {
     assert_eq!(saved(dir).tube, "off");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn teammates_how_it_works_turns_the_electron_marker_at_both_widths() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let marker_rule = css.split_once(".lc-settings__more > summary::before {").unwrap().1;
+    let ms: f64 = marker_rule.split_once("transition: transform ").unwrap().1
+        .split_once("ms ease;").unwrap().0.parse().unwrap();
+    let glyph = marker_rule.split_once("width: ").unwrap().1
+        .split_once("px;").unwrap().0.parse::<f32>().unwrap();
+    for width in [1200.0, 640.0] {
+        let mut s = State::default();
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(SettingsPageId::Teammates);
+        let mut rt = Runtime::new(s, view, (width, 5000.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for key in ["auto-mode", "plans", "own-skills", "skills-from-github"] {
+            let summary = format!("how-it-works-{key}");
+            let marker = format!("settings-{key}-more-marker");
+            let elements = shown(&rt);
+            assert!((keyed(&elements, &marker).rect[2] - glyph).abs() < 0.25);
+            let angle = |rt: &Runtime<State>| rt.presented_pose(&marker).unwrap().rotation();
+            assert_eq!(angle(&rt), 0.0);
+            let (x, y) = rt.find(&summary).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+            rt.frame(ms / 2000.0);
+            let quarter = std::f32::consts::FRAC_PI_2;
+            assert!(angle(&rt) > 0.0 && angle(&rt) < quarter);
+            for _ in 0..3 { rt.frame(ms / 2000.0); }
+            assert!((angle(&rt) - quarter).abs() < 0.001);
+        }
+    }
+}

@@ -478,14 +478,6 @@ fn reply_size_line(s: &State, l: &crate::look::controls::Look, p: &Palette, firs
         components::segmented(l, "settings-reply-size", "How big to set a reply", choices))
 }
 
-/// Words left of a one-line setting: its name as a heading, and what the choice now does.
-fn line_words(l: &crate::look::controls::Look, heading: &str, lede: &str) -> El {
-    col()
-        .gap(4.0)
-        .child(text(heading.to_owned()).role("heading").level(2).font(l.ty.control).color(l.c("text-primary")))
-        .child(text(lede.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap())
-}
-
 /// Screens.tsx "Plans" (Teammates): whether teammates that can keep a todo list are asked to. Read by the brief
 /// (`people.rs`, `briefing::standing_formats`) from the saved settings.
 pub(super) const PLANS_ON: &str =
@@ -500,7 +492,7 @@ fn plans_line(s: &State, p: &Palette, first: bool) -> El {
         s.settings_panel.settings.keep_a_todo_list = !s.settings_panel.settings.keep_a_todo_list;
         persist(s);
     });
-    line(&l, "settings-line-plans", 10.0, first, line_words(&l, "Plans", if on { PLANS_ON } else { PLANS_OFF }), knob)
+    line(&l, "settings-line-plans", 10.0, first, components::line_words(&l, "Plans", if on { PLANS_ON } else { PLANS_OFF }), knob)
 }
 
 /// Screens.tsx "Your skills" (Teammates): whether Claude Code teammates may use the person's own skills. Read when a
@@ -517,7 +509,7 @@ fn own_skills_line(s: &State, p: &Palette, first: bool) -> El {
         persist(s);
     });
     let lede = if on { OWN_SKILLS_ON } else { OWN_SKILLS_OFF };
-    line(&l, "settings-line-own-skills", 10.0, first, line_words(&l, "Your skills", lede), knob)
+    line(&l, "settings-line-own-skills", 10.0, first, components::line_words(&l, "Your skills", lede), knob)
 }
 
 /// Screens.tsx "Boot screen" (Appearance): how much of the boot screen to draw. Home's glass reads it
@@ -700,9 +692,9 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
     let l = crate::look::controls::Look::of(p);
     let managed = !locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), "auto");
     let on = s.settings_panel.settings.auto_mode;
-    let mut words = col()
-        .gap(4.0)
-        .child(text("Auto mode").role("heading").level(2).font(l.ty.control).color(l.c("text-primary")));
+    let mut words = col().gap(1.0)
+        .child(text("Auto mode").role("heading").level(2)
+            .font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(l.c("text-primary")).wrap());
     if managed {
         // ManagedPolicyNote in organizationPolicy.tsx:7–9 is a Settings note, without punctuation.
         words = words.child(components::note(&l, "Set by your organization"));
@@ -724,9 +716,7 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
 /// The section's "How it works" (`how_it_works::FOLDS` under `key`), kept open or closed in `settings_panel.folds`.
 fn more(s: &State, p: &Palette, key: &'static str) -> El {
     let l = crate::look::controls::Look::of(p);
-    crate::how_it_works::fold(&l, &s.settings_panel.folds, key, crate::how_it_works::words(key), move |s: &mut State| {
-        s.settings_panel.folds.toggle(key)
-    })
+    components::section_more(s, &l, key).px(10.0)
 }
 
 
