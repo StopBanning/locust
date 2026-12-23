@@ -142,6 +142,17 @@ fn checkpoint_changes_are_never_retried_after_an_unknown_reply() {
 fn a_start_phase_is_kept_in_the_cached_read_bundle_by_its_exact_send() {
     use crate::start_timing::{Clock, Phase};
 
+    // The real bundled answer also drains room notices; isolate it from
+    // other native tests in this process, rather than draining their mail.
+    const CHILD: &str = "LOCUST_TEST_START_PHASE_READS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "engine_process::cached_fields_tests::a_start_phase_is_kept_in_the_cached_read_bundle_by_its_exact_send", "--nocapture"])
+            .env(CHILD, "1").status().unwrap();
+        assert!(status.success());
+        return;
+    }
+
     let key = |kind| format!("phase_{kind}_{}", crate::invariants::unique_nanos());
     let (one, two, mission) = (key("one"), key("two"), key("mission"));
     let first = Clock::sent();
@@ -151,7 +162,7 @@ fn a_start_phase_is_kept_in_the_cached_read_bundle_by_its_exact_send() {
     second.track(Some(&two), "claude");
     second.mark(Phase::Briefing);
     let client = Client::new(PathBuf::new());
-    let snapshot = || json!({"start_labels": crate::engine_api::InProcess.start_labels()});
+    let snapshot = || answer_chat_loopback(&json!({"op":"reads"}))["ok"].clone();
     let first_response = snapshot();
     client.inner.accept_reads(0, &first_response);
     assert_eq!(client.start_label(&one).as_deref(), Some("Looking for Codex"));
