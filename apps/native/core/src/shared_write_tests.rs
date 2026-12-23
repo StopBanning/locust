@@ -70,9 +70,13 @@ fn a_writer_child() {
     if side == "b" {
         let probe = fs::OpenOptions::new().create(true).truncate(false).write(true)
             .open(store.root().join(format!("{file}.lock"))).unwrap();
-        if probe.try_lock().is_err() {
-            // Parent may now let the first writer finish; don't wait for our save under contention.
-            signal(&root, "b-waiting");
+        match probe.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                // Parent may now let the first writer finish; don't wait for our save under contention.
+                signal(&root, "b-waiting");
+            }
+            Err(error) => panic!("could not probe test gate: {error}"),
         }
         drop(probe);
     }
