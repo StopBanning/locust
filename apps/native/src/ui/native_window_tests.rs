@@ -722,6 +722,8 @@ fn the_live_thread_says_looking_for_the_agent_while_readiness_is_held() {
     use std::sync::{Arc, Mutex, mpsc};
     let (_dirs, store, mut s) = setup();
     s.data = Some(store.clone());
+    // Same saved Home route as the real fake-app-server Home send tests.
+    save_home_fixture_route(&mut s, &store);
     s.browser.initialized = true;
     s.selected_ready = true;
     s.route_can_run = true;
@@ -750,13 +752,17 @@ fn the_live_thread_says_looking_for_the_agent_while_readiness_is_held() {
             sweep_only: Default::default(),
         }
     )));
-    s.draft.replace_text("Check the fixture");
+    // The fake app-server's existing success witness accepts this prompt.
+    s.draft.replace_text("Synthetic prompt");
     let mut rt = rune::Runtime::new(s, view, (1215.0, 800.0), rune::Env::new(true, 1.0));
     for _ in 0..8 { rt.frame(0.05); }
+    assert!(can_send(&rt.state), "the mounted Home composer can send");
     let (x, y) = rt.find("send").expect("the Home Send button");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    // Rune dispatches pointer handlers on the next frame, not at pointer_up.
     rt.frame(0.05);
+    assert!(rt.state.flight.is_some(), "the actual press created a flight: {}", rt.state.status);
     arrived.recv_timeout(Duration::from_secs(30)).expect("the actual send reached its readiness check");
     assert!(rt.update_if(|s, _| send_away::poll(s)), "a phase-only data wake invalidates the mounted line");
     rt.frame(0.05);
