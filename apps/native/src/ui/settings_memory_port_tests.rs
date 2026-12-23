@@ -167,3 +167,34 @@ fn settings_memory_rows_use_settingrow_gap_and_minimum_height() {
         );
     }
 }
+
+#[test]
+fn settings_memory_open_button_lifts_border_on_hover() {
+    // Screens.tsx:3060; shell.css:11272–11288: `.lc-ghostbutton:hover` lifts both fill and border-color.
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let hover_rule = css.split_once("\n.lc-ghostbutton:hover {").unwrap().1.split_once('}').unwrap().0;
+    assert!(hover_rule.contains("background: var(--lc-hover-surface-strong);"));
+    assert!(hover_rule.contains("border-color: var(--lc-hover-border);"));
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3);
+    for dark in [false, true] {
+        let look = Look::new(dark);
+        let mut rt = render(dark, FontSmoothing::Off, |_| {});
+        let rect = node(&rt, "open-memory-from-settings").rect;
+        let border_of = |rt: &Runtime<State>| {
+            rt.instances
+                .iter()
+                .find(|i| (0..4).all(|k| (i.rect[k] - rect[k]).abs() < 0.75) && i.border[3] > 0.0)
+                .expect("open-memory-from-settings border instance")
+                .border
+        };
+        assert!(near(border_of(&rt), look.c("border-strong").premul(1.0)), "dark {dark}: border-strong at rest");
+        let (x, y) = rt.find("open-memory-from-settings").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(near(border_of(&rt), look.c("hover-border").premul(1.0)), "dark {dark}: hover-border on hover");
+        let fill = rt.painted_fill("open-memory-from-settings").unwrap().premul(1.0);
+        assert!(near(fill, look.c("hover-surface-strong").premul(1.0)), "dark {dark}: hover-surface-strong on hover");
+    }
+}

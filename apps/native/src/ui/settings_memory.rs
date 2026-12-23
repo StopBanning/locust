@@ -63,7 +63,9 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     let row_gap = l.t.px("space-6");
     let policy = components::setting_row("settings-memory-policy", note("settings-memory-label", MEMORY_WHEN.to_owned()), modes)
         .min_h(44.0).gap(row_gap).py(11.0);
+    // Screens.tsx:3060, shell.css:11285–11288: `.lc-ghostbutton:hover` lifts border-color to `--lc-hover-border`.
     let browse = ghost_button(&l, "Open memory").key("open-memory-from-settings")
+        .hover_border(l.c("hover-border"))
         .help(crate::keyboard_shortcuts::keys_on("Ctrl 5", if cfg!(target_os = "macos") { "darwin" } else { "" }, false))
         .on_press(|s: &mut State| {
             if is_showing(s) { crate::people_panel::open_memory(s); }
