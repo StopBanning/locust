@@ -536,6 +536,32 @@ impl El {
         self.handlers.on_selection_change = Some(Rc::new(move |s, change, tx| f(downcast::<S>(s), change, tx)));
         self
     }
+    /// Finds words in the texts drawn inside this element and marks them where they are drawn, over their own
+    /// backgrounds and under a selection, without touching the texts (as CSS's Highlight API does). A control's words,
+    /// a field's, what is hidden from accessibility, folded away, leaving or secret, and what is inside
+    /// [`El::find_skip`] are not looked at. One element at a time: the first in the tree. [`El::on_found`] hears the
+    /// matches and [`Tx::reveal_found`] scrolls to the one the reader is on.
+    pub fn find_text(mut self, find: crate::FindText) -> Self {
+        self.handlers.find = Some(Rc::new(find));
+        self
+    }
+    /// Calls `f` when the matches of this element's [`El::find_text`] change: other words are asked for, or a commit
+    /// changed the texts. It runs in the frame that changed them, before anything is drawn.
+    pub fn on_found<S: 'static>(mut self, f: impl Fn(&mut S, &crate::Found, &mut Tx) + 'static) -> Self {
+        self.handlers.on_found = Some(Rc::new(move |s, found, tx| f(downcast::<S>(s), found, tx)));
+        self
+    }
+    /// Marks every text drawn in here, this element's own included, as [`El::find_text`] marks the match a reader is on:
+    /// `fill` around the letters, the letters in `ink`, nothing laid out again.
+    pub fn mark_text(mut self, fill: Color, ink: Color) -> Self {
+        self.handlers.mark_text = Some((fill, ink));
+        self
+    }
+    /// Keeps the texts in here out of an [`El::find_text`] around it.
+    pub fn find_skip(mut self) -> Self {
+        self.handlers.find_skip = true;
+        self
+    }
     /// Draws and lays out, but the pointer and keyboard pass through this element and
     /// everything inside it, as with HTML's `inert`: a press, hover, scroll, drop or tooltip
     /// goes to whatever is under it (an ancestor or an element drawn below), along with that

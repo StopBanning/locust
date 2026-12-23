@@ -621,13 +621,17 @@ pub(super) struct State {
     pub(super) prompt_rail: prompt_rail::PromptRailState,
     pub(super) thread_away: bool,
     pub(super) jump_hover: bool,
-    pub(super) find_hits: Vec<thread_find::FindHit>,
+    /// The matches marked in the conversation, as the page last found them.
+    pub(super) find_hits: Vec<rune::FindSpan>,
     pub(super) find_index: usize,
-    /// The query `find_index` was stepped for: a changed query starts again at its first hit.
-    pub(super) find_hits_query: String,
+    pub(super) find_show: Option<thread_find_bar::FindShow>,
+    /// The message box had the cursor when the bar opened, and gets it back.
+    pub(super) find_return_to_draft: bool,
+    /// The conversation a bar drawn alone looks in.
+    #[cfg(test)]
     pub(super) find_pieces: Vec<String>,
+    #[cfg(test)]
     pub(super) find_earlier_turns: usize,
-    pub(super) find_show_earlier: bool,
     pub(super) palette_open: bool,
     pub(super) palette_query: TextEdit,
     pub(super) palette_index: usize,
@@ -1018,10 +1022,12 @@ impl Default for State {
             jump_hover: false,
             find_hits: Vec::new(),
             find_index: 0,
-            find_hits_query: String::new(),
+            find_show: None,
+            find_return_to_draft: false,
+            #[cfg(test)]
             find_pieces: Vec::new(),
+            #[cfg(test)]
             find_earlier_turns: 0,
-            find_show_earlier: false,
             palette_open: false,
             palette_query: TextEdit::new(""),
             palette_index: 0,

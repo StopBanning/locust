@@ -130,6 +130,11 @@ mod visible;
 mod links;
 #[path = "runtime/selection/selectable.rs"]
 pub(crate) mod selectable;
+#[path = "runtime/selection/find.rs"]
+mod find;
+#[cfg(test)]
+#[path = "runtime/find_text_tests.rs"]
+mod find_text_tests;
 #[path = "runtime/selection/click.rs"]
 mod input_click;
 #[path = "runtime/input/help.rs"]
@@ -228,6 +233,7 @@ use props::*;
 pub(crate) use scroll_x::{SHIFT_TURNS_WHEEL, wheel_delta};
 pub(crate) use scroll_offset::ScrollRequest;
 pub(crate) use reveal::ScrollReveal;
+pub use find::{FindSpan, FindText, Found};
 pub use selectable::{SelectedText, SelectionChange, TextSelection};
 #[cfg(test)]
 #[path = "runtime/timer_wake_tests.rs"]
@@ -668,6 +674,8 @@ pub struct Runtime<S: 'static> {
     sel_snapshot: std::cell::RefCell<Option<selectable::Snapshot>>,
     /// What each `El::on_selection_change` element (by path) last heard.
     sel_heard: selectable::Heard,
+    /// `El::find_text`'s matches in the texts of the last commit.
+    finding: find::Finding,
     /// Multi-click and drag selection state for `text_input`.
     input_click: input_click::InputClick,
     /// Modifier keys held now, as the window last reported them (`Tx::mods`).
@@ -1013,6 +1021,7 @@ impl<S: 'static> Runtime<S> {
             text_sel: Default::default(),
             sel_snapshot: Default::default(),
             sel_heard: Default::default(),
+            finding: Default::default(),
             input_click: Default::default(),
             held_mods: Default::default(),
             help: Default::default(),

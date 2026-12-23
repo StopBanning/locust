@@ -2668,9 +2668,9 @@ mod review_tests {
         assert!(on_key(&mut s, &event(Key::Enter, false), &mut tx));
         assert!(!s.palette_open);
         s.find_open = true;
-        s.find_pieces = vec!["word word".into()];
-        s.find_show_earlier = true;
         s.find_query.replace_text("word");
+        s.find_query.focused = true;
+        s.find_hits = vec![rune::FindSpan { from: (0, 0), to: (0, 4) }, rune::FindSpan { from: (0, 5), to: (0, 9) }];
         on_key(&mut s, &event(Key::Enter, false), &mut tx);
         assert_eq!(s.find_index, 1);
         on_key(&mut s, &event(Key::Enter, true), &mut tx);

@@ -49,6 +49,10 @@ impl Tx {
     pub fn scroll_to_bottom_instant(&mut self, key: impl Into<String>) {
         self.scroll_bottom.push((key.into(), false));
     }
+    /// Scrolls to the match an [`El::find_text`](crate::El::find_text) is on
+    /// ([`FindText::current`](crate::FindText::current), as this frame's commit leaves it) unless it already shows: a jump
+    /// that lands it a third of the way down its viewport.
+    pub fn reveal_found(&mut self) { self.reveal_found = true; }
     /// Page the scroll viewport keyed `key` (or the one containing it) by `pages` pages, down
     /// for positive, as Page Up and Page Down do: a page is 90% of its height, the move is
     /// instant and clamped, and a `stick_bottom` viewport that lands on its end follows it

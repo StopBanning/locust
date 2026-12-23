@@ -3,15 +3,13 @@
 /// The most hits looked for: a one-letter search in a long conversation still answers at once.
 pub const MAX_FIND_HITS: usize = 2000;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FindHit {
-    /// The piece the match starts in, and the offset of its first letter there.
-    pub from: (usize, usize),
-    /// The piece it ends in, and the offset just past its last letter there.
-    pub to: (usize, usize),
+/// Where each match is in the pieces run together, letters' case aside: the piece it starts in and the byte of its first
+/// letter there, the piece it ends in and the byte just past its last. At most [`MAX_FIND_HITS`].
+pub fn find_spans(pieces: &[&str], query: &str) -> Vec<rune::FindSpan> {
+    spans(pieces, query, MAX_FIND_HITS)
 }
 
-pub fn find_in(pieces: &[&str], query: &str, max: usize) -> Vec<FindHit> {
+fn spans(pieces: &[&str], query: &str, max: usize) -> Vec<rune::FindSpan> {
     if query.trim().is_empty() || pieces.is_empty() {
         return Vec::new();
     }
@@ -37,16 +35,30 @@ pub fn find_in(pieces: &[&str], query: &str, max: usize) -> Vec<FindHit> {
         while piece + 1 < pieces.len() && start >= starts[piece] + pieces[piece].len() {
             piece += 1;
         }
+        // The end belongs to the piece holding the match's last letter, so an end at a piece's edge stays in that piece.
         let mut last = piece;
         while last + 1 < pieces.len() && end > starts[last] + pieces[last].len() {
             last += 1;
         }
-        hits.push(FindHit {
-            from: (piece, text[starts[piece]..start].encode_utf16().count()),
-            to: (last, text[starts[last]..end].encode_utf16().count()),
-        });
+        hits.push(rune::FindSpan { from: (piece, start - starts[piece]), to: (last, end - starts[last]) });
     }
     hits
+}
+
+/// A match as threadFind.ts says it, its offsets counted in UTF-16 as JavaScript counts them: what its tests compare.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindHit {
+    /// The piece the match starts in, and the offset of its first letter there.
+    pub from: (usize, usize),
+    /// The piece it ends in, and the offset just past its last letter there.
+    pub to: (usize, usize),
+}
+
+#[cfg(test)]
+pub fn find_in(pieces: &[&str], query: &str, max: usize) -> Vec<FindHit> {
+    let utf16 = |(piece, byte): (usize, usize)| (piece, pieces[piece][..byte].encode_utf16().count());
+    spans(pieces, query, max).into_iter().map(|s| FindHit { from: utf16(s.from), to: utf16(s.to) }).collect()
 }
 
 /// "3 of 12", "No matches", or nothing before anything is asked.

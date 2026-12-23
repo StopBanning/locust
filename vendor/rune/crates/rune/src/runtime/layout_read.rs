@@ -277,7 +277,7 @@ pub(crate) fn moved(a: Option<[f32; 4]>, b: Option<[f32; 4]>) -> bool {
 
 impl<S: 'static> Runtime<S> {
     /// Node `i`'s laid-out rect `[x, y, w, h]` in window points, after its viewports' scrolling.
-    fn laid_out(&self, nodes: &[Node], i: usize) -> [f32; 4] {
+    pub(super) fn laid_out(&self, nodes: &[Node], i: usize) -> [f32; 4] {
         self.placed(nodes, i, true)
     }
 

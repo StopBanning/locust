@@ -599,6 +599,12 @@ impl<S: 'static> Runtime<S> {
         }
         #[cfg(debug_assertions)]
         { self.live_check = None; }
+        // What the commit found is heard now, so the count and the marks are never a frame behind the words typed.
+        if self.hear_find(&mut tx) {
+            self.latch_requests(&mut tx);
+            self.schedule_wakes(tx.wakes.drain(..));
+            self.commit_for(&tx, CommitWhy::INPUT);
+        }
         tx.keep_on_screen.clear();
         let mut scroll_to = std::mem::take(&mut tx.scroll_to);
         for (path, v) in &mut self.virtuals {
@@ -613,6 +619,7 @@ impl<S: 'static> Runtime<S> {
         let mut scroll_bottom = std::mem::take(&mut tx.scroll_bottom);
         let scroll_pages = std::mem::take(&mut tx.scroll_pages);
         let mut scroll_offsets = std::mem::take(&mut tx.scroll_offsets);
+        if std::mem::take(&mut tx.reveal_found) { scroll_offsets.extend(self.find_scroll()); }
         if tx.instant {
             for (_, animated) in &mut scroll_bottom { *animated = false; }
             for r in &mut scroll_offsets { r.glide = None; }

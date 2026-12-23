@@ -496,6 +496,8 @@ impl std::fmt::Debug for PickRead {
 pub(crate) type SelectionCopy = Rc<dyn Fn(&crate::TextSelection) -> Option<String>>;
 /// `El::on_selection_change`.
 pub(crate) type SelectionChangeFn = Rc<dyn Fn(crate::states::States<'_>, &crate::SelectionChange, &mut Tx)>;
+/// `El::on_found`.
+pub(crate) type FoundFn = Rc<dyn Fn(crate::states::States<'_>, &crate::Found, &mut Tx)>;
 
 /// A scroll viewport's content-aware edges: `El::scroll_edge_fade`, `El::scroll_margin` and
 /// `El::scroll_anchor`.

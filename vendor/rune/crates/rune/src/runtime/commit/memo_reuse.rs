@@ -325,6 +325,10 @@ fn same_handlers(
         on_scroll_offset,
         selection_copy,
         on_selection_change,
+        find,
+        on_found,
+        find_skip,
+        mark_text,
         cursor,
         press_scale,
         #[cfg(debug_assertions)]
@@ -380,6 +384,10 @@ fn same_handlers(
         && opt_rc_eq(&a.on_scroll_offset, on_scroll_offset)
         && opt_rc_eq(&a.selection_copy, selection_copy)
         && opt_rc_eq(&a.on_selection_change, on_selection_change)
+        && opt_rc_eq(&a.find, find)
+        && opt_rc_eq(&a.on_found, on_found)
+        && a.find_skip == *find_skip
+        && a.mark_text == *mark_text
         && a.cursor == *cursor
         && a.press_scale == *press_scale
 }

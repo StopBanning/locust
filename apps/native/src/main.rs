@@ -2085,8 +2085,6 @@ fn detach(s: &mut State) {
     s.selection_ask = None;
     s.left_out_by_you.clear();
     s.exchange_stopping = false;
-    s.find_show_earlier = false;
-    s.find_pieces.clear();
     send_away::park_stop(s);
     let awaiting_host = send_away::detach(s);
     if !awaiting_host { s.sending.cancel(); }
@@ -2591,10 +2589,9 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
-    if s.find_open && event.key == Key::Enter {
-        s.find_pieces = find_pieces_now(s);
-        refresh_find_hits(s);
-        s.find_index = thread_find::step_hit(s.find_index, s.find_hits.len(), event.mods.shift);
+    // ThreadFind.tsx:165-168: Enter in the bar's own field; anywhere else it is that place's Enter.
+    if s.find_open && s.find_query.focused && event.key == Key::Enter {
+        step_find(s, event.mods.shift, tx);
         return true;
     }
     if prompt_rail::handle_key(s, event, tx) {
@@ -2662,8 +2659,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if event.is_command('f') {
-        // Seed find pieces from the open conversation's visible text.
-        s.find_pieces = find_pieces_now(s);
         open_find(s);
         return true;
     }
@@ -2740,28 +2735,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     false
-}
-
-fn find_pieces_now(s: &State) -> Vec<String> {
-    if !s.find_pieces.is_empty() && (s.find_show_earlier || s.demo) {
-        return s.find_pieces.clone();
-    }
-    let mut pieces = Vec::new();
-    if let Some((_, conversation)) = selected_conversation(s) {
-        for (who, body) in &conversation.turns {
-            pieces.push(format!("{who}: {body}"));
-        }
-    }
-    if let Some(pane) = &s.ledger {
-        for item in &pane.items {
-            match item {
-                ledger::Item::User(text) => pieces.push(text.clone()),
-                ledger::Item::Assistant { text, .. } => pieces.push(text.clone()),
-                _ => {}
-            }
-        }
-    }
-    pieces
 }
 
 // Locust supplies UTC ISO timestamps. Fractional seconds are irrelevant here.
@@ -3016,6 +2989,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if let Some(wake) = look::orb::tick(s, now) { tx.paint_after(wake); }
         if let Some(wake) = look::send_metal::tick(s, now) { tx.paint_after(wake); }
     }
+    poll_find(s, now, tx);
     let mut changed = home_panel::poll_cover(s, tx);
     if data {
         changed |= poll_data(s, now, tx);
@@ -3924,7 +3898,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(thread.grow(1.0).min_h(0.0))
             .children(crate::keychain_note::view(true, p.dark).map(|note| note.shrink_weight(0.0)));
     }
-    if let Some(find) = thread_find_bar(s, &p) {
+    if page == pages::Page::Conversation && let Some(find) = thread_find_bar(s, &p) {
         thread = col()
             .grow(1.0)
             .h_full()
