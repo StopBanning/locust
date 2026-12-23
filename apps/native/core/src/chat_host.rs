@@ -248,6 +248,21 @@ fn is_mission_live(mission_id: &str) -> bool {
         .is_some_and(|snap| snap.running)
 }
 
+/// The one owner of a data folder's chat apps: held while the returned file is open, refused to everyone else until then.
+fn owner_lease(dir: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let mut open = std::fs::OpenOptions::new();
+    open.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let lease = open.open(dir.join("chat-host.lock")).ok()?;
+    lease.try_lock().ok()?;
+    Some(lease)
+}
+
 fn host() -> Option<Arc<ChatHost>> {
     if CLOSING.load(Ordering::SeqCst) || crate::engine_api::shared() { return None; }
     let lock = HOST.get_or_init(|| Mutex::new(None));
@@ -264,16 +279,7 @@ fn host() -> Option<Arc<ChatHost>> {
     }
     if cfg!(test) { return None; }
     let dir = native::store()?.root().to_path_buf();
-    std::fs::create_dir_all(&dir).ok()?;
-    let mut open = std::fs::OpenOptions::new();
-    open.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        open.mode(0o600);
-    }
-    let lease = open.open(dir.join("chat-host.lock")).ok()?;
-    lease.try_lock().ok()?;
+    let lease = owner_lease(&dir)?;
     #[cfg(target_os = "macos")]
     let (http, ws): (Arc<dyn HttpClient>, Arc<dyn WsClient>) = {
         let client = Arc::new(crate::chat_http::mac::MacUrlSessionClient::new());
