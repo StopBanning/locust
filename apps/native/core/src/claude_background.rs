@@ -887,6 +887,16 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         self.load().clone()
     }
 
+    fn finish_definite_refusal(&mut self, admission: &journal::Admission) {
+        if admission.definitely_refused().is_err() {
+            self.save_problem = Some(journal::UNCLEAR);
+        } else if self.save_problem == Some(journal::UNCLEAR) && !journal::known_runs(&self.file).1 {
+            // Only the older unresolved-launch warning has been settled;
+            // never erase an independent ordinary-list save problem.
+            self.save_problem = None;
+        }
+    }
+
     pub fn start(&mut self, mut request: StartBackgroundRequest) -> StartBackgroundOutcome {
         let refuse = |message| StartBackgroundOutcome::Refused { message, needs_trust: false };
         if crate::model_lists::free_routes_only_now() {
@@ -989,7 +999,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         let answer = match self.host.start_observation(&args, Path::new(&run.folder), run.account.as_deref()) {
             Ok(answer) => answer,
             Err(why) => {
-                admission.definitely_refused();
+                self.finish_definite_refusal(&admission);
                 return refused_start(&why);
             }
         };
@@ -997,7 +1007,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         let said = format!("{}\n{}", ran.stdout, ran.stderr);
         let id = background_id_from(&said).filter(|id| is_valid_session_id(id));
         if needs_trust(&said) && id.is_none() {
-            admission.definitely_refused();
+            self.finish_definite_refusal(&admission);
             return StartBackgroundOutcome::Refused {
                 needs_trust: true,
                 message: "Claude Code has not been told to trust this folder, so it will not work here in the background yet. Open Claude Code in this folder once, answer its question, then send again.".to_string(),
@@ -1009,7 +1019,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             // Electron claude-background-runs.ts:187–198: a normally
             // returned nonzero exit without acknowledgement is a refusal.
             if answer.returned && ran.code != 0 {
-                admission.definitely_refused();
+                self.finish_definite_refusal(&admission);
                 return refused_start(&said);
             }
             self.save_problem = Some(journal::UNCLEAR);

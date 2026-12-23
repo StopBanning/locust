@@ -361,6 +361,15 @@ fn an_unidentified_candidate_or_incomplete_listing_never_authorizes_a_second_sen
         assert!(named_account_in_use(&dir.0, ACCOUNT));
     }
     assert_eq!(host.looks.get(), 3, "each press asks once, no extra probe");
+    // A short ID reused by this account cannot hide a new candidate either:
+    // the older receipt predates the pending launch, the provider row does not.
+    let mut old = row(ACCOUNT);
+    old["startedAt"] = json!("2026-10-06T21:00:00.000Z");
+    fs::write(&file, json!([old]).to_string()).unwrap();
+    *host.list.borrow_mut() = json!([{"id":"deadbeef","kind":"background","cwd":folder,
+        "startedAt":"2026-10-06T22:01:00.000Z","state":"done"}]).to_string();
+    assert!(matches!(BackgroundRuns::new(file.clone(), &host).start(request(&folder)), StartBackgroundOutcome::Refused { .. }));
+    assert_eq!(host.launches.get(), 1);
     // Only a receipt for the same exact provider ID AND exact sign-in
     // allows this candidate to be excluded from the new-unknown test.
     fs::write(&file, json!([row(ACCOUNT)]).to_string()).unwrap();
@@ -368,6 +377,42 @@ fn an_unidentified_candidate_or_incomplete_listing_never_authorizes_a_second_sen
         "startedAt":"2026-10-06T22:01:00.000Z","state":"done"}]).to_string();
     let mut again = BackgroundRuns::new(file, &host);
     assert!(matches!(again.start(request(&folder)), StartBackgroundOutcome::Started(_)));
-    assert_eq!(host.looks.get(), 4);
+    assert_eq!(host.looks.get(), 5);
     assert_eq!(host.launches.get(), 2);
+}
+
+#[test]
+fn a_reconciled_reservation_followed_by_a_definite_refusal_clears_only_the_old_warning() {
+    struct RefusalAfterLook { starts: Cell<usize> }
+    impl BackgroundHost for &RefusalAfterLook {
+        fn run_claude(&self, args: &[String], _: &Path, account: Option<&str>) -> ClaudeCliOutput {
+            assert_eq!(args, ["agents", "--json", "--all"]);
+            assert_eq!(account, Some(ACCOUNT));
+            ClaudeCliOutput { code: 0, stdout: "[]".into(), stderr: String::new() }
+        }
+        fn start_observation(&self, _: &[String], _: &Path, _: Option<&str>) -> Result<BackgroundLaunchAnswer, String> {
+            self.starts.set(self.starts.get()+1);
+            if self.starts.get() == 1 {
+                Ok(BackgroundLaunchAnswer { output: ClaudeCliOutput { code: 0, stdout: String::new(), stderr: String::new() }, returned: true })
+            } else {
+                Err("fixture local refusal".into())
+            }
+        }
+        fn session_of(&self, _: &str, _: Option<&str>) -> Option<String> { None }
+        fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { BringInOutcome::Refused("fixture".into()) }
+    }
+    let dir = Scratch::new();
+    let host = RefusalAfterLook { starts: Cell::new(0) };
+    let file = dir.0.join("claude-background.json");
+    let mut runs = BackgroundRuns::new(file.clone(), &host);
+    assert!(matches!(runs.start(request(&dir.0)), StartBackgroundOutcome::Refused { .. }));
+    assert_eq!(runs.save_problem(), Some(journal::UNCLEAR));
+    assert!(matches!(runs.start(request(&dir.0)), StartBackgroundOutcome::Refused { .. }));
+    assert!(runs.save_problem().is_none());
+    assert!(!pending_path(&dir.0).exists());
+
+    // An independent save warning must survive a definite refusal.
+    runs.save_problem = Some(SAVE_PROBLEM);
+    assert!(matches!(runs.start(request(&dir.0)), StartBackgroundOutcome::Refused { .. }));
+    assert_eq!(runs.save_problem(), Some(SAVE_PROBLEM));
 }

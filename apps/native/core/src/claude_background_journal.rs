@@ -69,14 +69,20 @@ fn tell_list_contention() {
 pub(super) fn list_lock(file: &Path) -> io::Result<File> {
     let parent = file.parent().ok_or_else(|| io::Error::other("No receipt folder"))?;
     fs::create_dir_all(parent)?;
-    let locked = open_lock(&file.with_extension("json.lock"))?;
+    bounded_lock(&file.with_extension("json.lock"), true)
+}
+
+fn bounded_lock(path: &Path, list: bool) -> io::Result<File> {
+    let locked = open_lock(path)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
     loop {
         match locked.try_lock() {
             Ok(()) => return Ok(locked),
             Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 #[cfg(test)]
-                tell_list_contention();
+                if list { tell_list_contention(); }
+                #[cfg(not(test))]
+                let _ = list;
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Err(e) => return Err(io::Error::other(e.to_string())),
@@ -128,9 +134,11 @@ impl Admission {
     }
     fn pending(&self) -> PathBuf { self.dir.join("pending.json") }
     /// A definite pre-launch trust refusal has no detached process.
-    pub(super) fn definitely_refused(&self) {
-        if let Ok(_locked) = lock_file(&self.dir.join("launch.lock")) {
-            let _ = fs::remove_file(self.pending());
+    pub(super) fn definitely_refused(&self) -> io::Result<()> {
+        let _locked = bounded_lock(&self.dir.join("launch.lock"), false)?;
+        match fs::remove_file(self.pending()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
         }
     }
     pub(super) fn known(&self, run: &BackgroundRun) -> io::Result<()> {
@@ -236,9 +244,16 @@ pub(super) fn proves_no_unidentified_launch(file: &Path, pending: &BackgroundRun
     let Ok(folder) = fs::canonicalize(&pending.folder) else { return false };
     let Ok(when) = DateTime::parse_from_rfc3339(&pending.started_at) else { return false };
     for agent in agents {
-        if saved.iter().chain(&known).any(|run| run.account == pending.account && run.id == agent.id) {
-            continue;
-        }
+        let known_receipt = saved.iter().chain(&known).any(|run| {
+            if run.account != pending.account || run.id != agent.id { return false; }
+            // Short IDs may be reused. If the receipt was for a run before
+            // the pending launch but Claude's row started after it, these
+            // cannot be the same known observation.
+            let prior = DateTime::parse_from_rfc3339(&run.started_at).ok();
+            let actual = agent.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+            !matches!((prior, actual), (Some(prior), Some(actual)) if prior < when && actual >= when)
+        });
+        if known_receipt { continue; }
         let Some(agent_folder) = agent.cwd.as_deref().filter(|cwd| Path::new(cwd).is_absolute())
             .and_then(|cwd| fs::canonicalize(cwd).ok()) else { return false };
         let Some(agent_when) = agent.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
