@@ -13,6 +13,14 @@ impl El {
         }
         self
     }
+    /// Observe a pointer press outside this element's drawn bounds before
+    /// its normal action is delivered. Unlike a modal, it does not take
+    /// the press or trap focus. The optional path is its actual press seat.
+    /// A transient panel may close while allowing the control pressed to act.
+    pub fn on_press_outside<S: 'static>(mut self, f: impl Fn(&mut S, Option<&str>, &mut Tx) + 'static) -> Self {
+        self.handlers.on_press_outside = Some(Rc::new(move |s, target, tx| f(downcast::<S>(s), target, tx)));
+        self
+    }
     /// Runs on the second of two presses on this element, as a double-click does: the second
     /// press lands within the system double-click interval of the first and within 4 pt of it,
     /// and releases inside. `on_press` still runs for each press, the first one right away, so a

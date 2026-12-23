@@ -10,6 +10,7 @@ pub(super) enum Action {
     /// The pointer entered a `focus_highlight` row (`Some`) or left every such row.
     HoverFocus(Option<String>),
     Dismiss(String),
+    OutsidePress(String, Option<String>),
     PointerMove(String, PointerEvent),
     Hover(String),
     HoverChange(String, bool),
@@ -165,6 +166,7 @@ fn handler_name(action: &Action) -> &'static str {
         Action::Physical(..) => "on_key",
         Action::FocusControl(_) | Action::HoverFocus(_) | Action::Focus(..) | Action::Blur => "a focus change",
         Action::Dismiss(_) => "a modal's dismiss",
+        Action::OutsidePress(..) => "on_press_outside",
         Action::AtBottom(..) => "on_at_bottom",
         Action::FarFromBottom(..) => "on_far_from_bottom",
         Action::VisibleRows(..) => "on_visible_rows",
@@ -181,7 +183,7 @@ fn handler_name(action: &Action) -> &'static str {
 #[cfg(debug_assertions)]
 fn stall_path(action: &Action) -> Option<&str> {
     match action {
-        Action::Dismiss(path) | Action::AtBottom(path, _) | Action::FarFromBottom(path, _) | Action::VisibleRows(path, _)
+        Action::Dismiss(path) | Action::OutsidePress(path, _) | Action::AtBottom(path, _) | Action::FarFromBottom(path, _) | Action::VisibleRows(path, _)
         | Action::Layout(path, _) | Action::ScreenLayout(path, _) | Action::Focus(path, ..) | Action::FocusControl(path) => Some(path),
         _ => action_path(action),
     }
@@ -347,6 +349,11 @@ impl<S: 'static> Runtime<S> {
                 let Some(f) = self.node(&path).and_then(|n| n.handlers.modal.as_ref().map(|m| m.dismiss.clone())) else { return false };
                 self.set_focus(None, self.keyboard_focus);
                 f(states!(self), &mut one);
+                true
+            }
+            Action::OutsidePress(path, target) => {
+                let Some(f) = self.node(&path).and_then(|n| n.handlers.on_press_outside.clone()) else { return false };
+                f(states!(self), target.as_deref(), &mut one);
                 true
             }
             Action::PointerMove(path, point) => {

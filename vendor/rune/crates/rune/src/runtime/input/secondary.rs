@@ -30,6 +30,7 @@ impl<S: 'static> Runtime<S> {
         self.keyboard_focus = false;
         self.dismiss_help();
         self.secondary_capture = self.secondary_target(x, y).map(str::to_owned);
+        self.outside_press(x, y, self.secondary_capture.clone());
         self.secondary_region_down(x, y, self.secondary_capture.is_some());
         let i = self.secondary_capture.as_ref().and_then(|p| self.nodes.iter().position(|n| &n.path == p));
         self.secondary_link_down(i, x, y);
