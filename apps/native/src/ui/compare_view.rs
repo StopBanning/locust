@@ -195,6 +195,7 @@ pub(super) struct CompareState {
     pub(super) reruns: Option<Arc<CompareReruns>>,
     pub(super) rerun_progress: Arc<Mutex<Vec<RerunProgress>>>,
     pub(super) rerun_dirty: Arc<AtomicBool>,
+    rerun_receipt_problems: Arc<Mutex<Vec<String>>>,
     benchmark_problem: Option<(String, String)>,
     benchmark_using: Option<compare_benchmark::SettingModel>,
     add_model_pick: Option<(String, String)>,
@@ -807,6 +808,7 @@ struct FileRequest {
 struct FileReceipt {
     compare: Compare,
     initial_list: Option<Vec<Compare>>,
+    receipt_problems: Vec<String>,
 }
 
 enum FileAction {
@@ -849,7 +851,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
         && request.draft_key == crate::composer_wiring::conversation_draft_key(s)
         && request.compare == s.compare.active_id;
     match answer {
-        Some(Ok(Some(FileReceipt { compare, initial_list }))) => {
+        Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems }))) => {
             // The original poll does its initial file read only when the list is absent. Carry
             // that first list with the worker receipt so landing cannot fall into its git scan.
             if !s.compare.loaded && let Some(list) = initial_list {
@@ -884,7 +886,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
                         carry_kept_route(s, &compare, slot);
                     }
                 }
-                s.compare.problem = None;
+                s.compare.problem = (!receipt_problems.is_empty()).then(|| receipt_problems.join("\n"));
             }
         }
         Some(Err(why)) if request.draft_words.is_some() => {
@@ -982,6 +984,7 @@ fn create_and_start_columns(
         .map_err(|_| "Could not open comparisons store.".to_owned())?;
     let created = cmp_store.create(input)?;
     let copy_root = compare_root(&store);
+    let mut receipt_problems = Vec::new();
     let mut current = created;
 
     for (col, tm) in current.slots.clone().into_iter().zip(teammates) {
@@ -1073,8 +1076,9 @@ fn create_and_start_columns(
         );
         match res {
             Ok(started) => {
-                if let Ok(updated) = cmp_store.add_turn(&current.compare_id, col.slot, &started.conversation_id) {
-                    current = updated;
+                match cmp_store.add_turn(&current.compare_id, col.slot, &started.conversation_id) {
+                    Ok(updated) => current = updated,
+                    Err(why) => receipt_problems.push(why),
                 }
             }
             Err(why) => {
@@ -1085,7 +1089,7 @@ fn create_and_start_columns(
         }
     }
 
-    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten() })
+    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems })
 }
 
 fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
@@ -1160,7 +1164,7 @@ fn keep_files(
         discard_compare_worktrees(f, &cmp.compare_id, &slots, &copy_root);
     }
     let _ = remove_compare_copies(&cmp.compare_id, &copy_root);
-    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten() }))
+    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new() }))
 }
 
 /// What the chat box carries on with once a column is kept (status.ts `routeAfterKeep`, KEEP CARRIES THE WHOLE CHOICE,
@@ -1770,8 +1774,7 @@ pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
     let (_, origin) = slot_origin_for(&cmp, &col, folder.as_deref(), &copy_root, auto_is_on(&store));
     match send_column_turn(tm, &col.route, &cmp.prompt, follow_id, origin) {
         Ok(started) => {
-            let _ = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id);
-            s.compare.problem = None;
+            s.compare.problem = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id).err();
             reload_compares(s);
         }
         Err(why) => {
@@ -1811,13 +1814,16 @@ fn ask_compare_with(
     let folder = active_folder(s);
     let copy_root = compare_root(&store);
     let mut refused: Vec<String> = Vec::new();
+    let mut receipt_problems = Vec::new();
     for col in &cmp.slots {
         let tm = synthetic_teammate(s, cmp.teammate_id.as_deref(), &col.route);
         let follow_id = col.mission_ids.last().cloned();
         let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(&store));
         match send(tm, &col.route, prompt, follow_id, origin) {
             Ok(started) => {
-                let _ = cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id);
+                if let Err(why) = cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id) {
+                    receipt_problems.push(why);
+                }
             }
             Err(why) => {
                 // main/index.ts:7988 says it of the column.
@@ -1836,7 +1842,7 @@ fn ask_compare_with(
     if !cmp.slots.is_empty() && refused.len() >= cmp.slots.len() {
         return Err(refused.swap_remove(0));
     }
-    s.compare.problem = None;
+    s.compare.problem = (!receipt_problems.is_empty()).then(|| receipt_problems.join("\n"));
     Ok(())
 }
 
@@ -1884,6 +1890,7 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
             return;
         }
     };
+    s.compare.problem = None;
     if let Some(col) = added.slots.last() {
         let folder = active_folder(s);
         let tm = synthetic_teammate(s, added.teammate_id.as_deref(), &col.route);
@@ -1903,7 +1910,7 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
         };
         match send_column_turn(tm, &col.route, &added.prompt, None, origin) {
             Ok(started) => {
-                let _ = cmp_store.add_turn(&added.compare_id, col.slot, &started.conversation_id);
+                s.compare.problem = cmp_store.add_turn(&added.compare_id, col.slot, &started.conversation_id).err();
             }
             Err(why) => {
                 let _ = cmp_store.refuse(&added.compare_id, col.slot, &why);
@@ -1911,7 +1918,6 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
         }
     }
     s.compare.add_model_pick = None;
-    s.compare.problem = None;
     reload_compares(s);
 }
 
@@ -1993,6 +1999,16 @@ struct NativeRerunsHost {
     teammates: Vec<locust_core::engine::Teammate>,
     progress: Arc<Mutex<Vec<RerunProgress>>>,
     dirty: Arc<AtomicBool>,
+    receipt_problems: Arc<Mutex<Vec<String>>>,
+}
+
+impl NativeRerunsHost {
+    fn report_receipt(&self, result: Result<Compare, String>) {
+        if let Err(why) = result {
+            self.receipt_problems.lock().unwrap_or_else(|e| e.into_inner()).push(why);
+            self.dirty.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl CompareRerunsHost for NativeRerunsHost {
@@ -2018,7 +2034,7 @@ impl CompareRerunsHost for NativeRerunsHost {
             let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root, auto_is_on(&self.store));
             match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
                 Ok(started) => {
-                    let _ = self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id);
+                    self.report_receipt(self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id));
                 }
                 Err(why) => {
                     let _ = self.cmp_store.refuse(&compare.compare_id, col.slot, &why);
@@ -2190,9 +2206,7 @@ impl CompareRerunsHost for NativeRerunsHost {
         };
         match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
             Ok(started) => {
-                let _ = self
-                    .cmp_store
-                    .retry(&compare.compare_id, slot, &started.conversation_id);
+                self.report_receipt(self.cmp_store.retry(&compare.compare_id, slot, &started.conversation_id));
                 None
             }
             Err(why) => Some(why),
@@ -2233,6 +2247,7 @@ fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
         teammates: s.teammates.clone(),
         progress: Arc::clone(&s.compare.rerun_progress),
         dirty: Arc::clone(&s.compare.rerun_dirty),
+        receipt_problems: Arc::clone(&s.compare.rerun_receipt_problems),
     });
     let runner = Arc::new(CompareReruns::new(cmp_store, host));
     s.compare.reruns = Some(Arc::clone(&runner));
@@ -2271,6 +2286,11 @@ pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = compare_benchmark::poll_use_model(s) | receipt_ended;
     if !s.compare.loaded || s.compare.rerun_dirty.swap(false, Ordering::AcqRel) {
         reload_compares(s);
+        changed = true;
+    }
+    let receipt_problems = std::mem::take(&mut *s.compare.rerun_receipt_problems.lock().unwrap_or_else(|e| e.into_inner()));
+    if !receipt_problems.is_empty() {
+        s.compare.problem = Some(receipt_problems.join("\n"));
         changed = true;
     }
     let Ok(ledger_dir) = store.ledger_dir() else { return changed };

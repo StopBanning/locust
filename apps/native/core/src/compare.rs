@@ -1007,7 +1007,7 @@ impl CompareStore {
                 col.mission_ids.drain(0..col.mission_ids.len() - MAX_TURNS_PER_SLOT);
             }
             Ok(c)
-        })
+        }).map_err(|_| format!("Conversation {mission_id} started, but Locust could not record it in the comparison."))
     }
 
     pub fn retry(&self, compare_id: &str, slot: CompareSlotId, mission_id: &str) -> Result<Compare, String> {
@@ -1026,7 +1026,7 @@ impl CompareStore {
             }
             col.mission_ids.push(mission_id.to_owned());
             Ok(c)
-        })
+        }).map_err(|_| format!("Conversation {mission_id} started, but Locust could not record it in the comparison."))
     }
 
     pub fn refuse(&self, compare_id: &str, slot: CompareSlotId, why: &str) -> Result<Compare, String> {
