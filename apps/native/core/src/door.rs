@@ -1577,3 +1577,7 @@ mod an_app_turn_after_carry_on_tests;
 #[cfg(test)]
 #[path = "door_background_window_tests.rs"]
 mod door_background_window_tests;
+
+#[cfg(test)]
+#[path = "door_workspace_scope_tests.rs"]
+mod door_workspace_scope_tests;
