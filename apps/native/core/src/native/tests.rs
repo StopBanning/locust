@@ -4785,6 +4785,17 @@ fn a_run_holds_its_selected_reference_before_binding_the_conversation() {
 mod quit_receipt_tests;
 #[test]
 fn job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn() {
+    // Owns the process-wide running map briefly, so do not overlap a different test's
+    // run admission (which also counts these entries).
+    if std::env::var_os("LOCUST_JOB200_KEEP_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native::tests::job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn", "--nocapture"])
+            .env("LOCUST_JOB200_KEEP_CHILD", "1")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
     // routine-runner.ts:590–600, routine-store.ts:584–599: reconcile before keeping;
     // like the public routines::keep check, the actual storage entry must refuse live turns.
     let t = Temp::new();

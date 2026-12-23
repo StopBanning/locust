@@ -3343,8 +3343,8 @@ mod renderer_unowned_tests {
         s.teammates = native::parse_roster(&team.to_string()).unwrap();
         edit(&mut s, crate::routines::list(&store).unwrap()["routines"][0].clone());
         let mut rt = runtime(s);
-        let (x,y) = rt.find("routine-input-remove-0").expect("the saved input has Remove");
-        rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.03);
+        assert!(rt.accessibility_action("routine-input-remove-0", rune::accesskit::Action::Click, None));
+        rt.frame(0.03);
         assert!(rt.state.routines.input_rows.is_empty());
         press_save(&mut rt);
         assert!(rt.state.routines.error.is_empty(), "{}", rt.state.routines.error);
