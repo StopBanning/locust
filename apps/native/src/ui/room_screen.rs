@@ -1198,6 +1198,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
             .hover(l.c("hover-surface"))
             .focusable(true)
             .role("checkbox")
+            .checked(on)
             .label(tm.name.clone())
             .child(worn_face(
                 s,
