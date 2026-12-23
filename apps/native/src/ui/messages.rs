@@ -2762,21 +2762,27 @@ mod renderer_newest_scroll_tests {
     // both manual and automatic loading, rather than jumping to the new rows.
     #[test]
     fn job207_loading_earlier_turns_holds_the_readers_old_line() {
+        fn items() -> Vec<ledger::Item> {
+            (0..21).flat_map(|n| std::iter::once(ledger::Item::User(format!("Question number {n}.")))
+                .chain((0..60).map(move |at| ledger::Item::Assistant { item_id: format!("m_{n}_{at}"), text: format!("Answer {n}.{at}"), r#final: true }))).collect()
+        }
+        fn view(s: &State, automatic: bool) -> El {
+            let port = col().key("messages").w_full().h_full().scroll(ScrollSpec { stick_bottom: true })
+                .on_layout_tx(|s: &mut State, r, _| s.prompt_rail.viewport_rect = r);
+            let port = if automatic { port.on_at_bottom(|s: &mut State, at| s.thread_away = !at) } else { port };
+            port.child(message_column(&items(), "", &Palette::new(true), s))
+        }
         for automatic in [false, true] {
-            let items = || (0..21).flat_map(|n| std::iter::once(ledger::Item::User(format!("Question number {n}.")))
-                .chain((0..60).map(move |at| ledger::Item::Assistant { item_id: format!("m_{n}_{at}"), text: format!("Answer {n}.{at}"), r#final: true }))).collect::<Vec<_>>();
             let s = State::default();
             let (first, _) = held_back(&s, &items());
             assert!(first > 0);
             let key = format!("{}-person-bubble", item_key(&s, first));
-            let mut rt = Box::new(rune::Runtime::new(s, move |s, _| {
-                let port = col().key("messages").w_full().h_full().scroll(ScrollSpec { stick_bottom: true })
-                    .on_layout_tx(|s: &mut State, r, _| s.prompt_rail.viewport_rect = r);
-                // Also exercise the actual button without the intersection
-                // observer pre-empting its press at the top of this fixture.
-                let port = if automatic { port.on_at_bottom(|s: &mut State, at| s.thread_away = !at) } else { port };
-                port.child(message_column(&items(), "", &Palette::new(true), s))
-            }, (1000.0, 600.0), rune::Env::new(true, 1.0)));
+            let view: fn(&State, &mut rune::Cx<State>) -> El = if automatic {
+                |s, _| view(s, true)
+            } else {
+                |s, _| view(s, false)
+            };
+            let mut rt = Box::new(rune::Runtime::new(s, view, (1000.0, 600.0), rune::Env::new(true, 1.0)));
             let rect = |rt: &rune::Runtime<State>, key: &str| {
                 rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).expect(key).rect
             };
