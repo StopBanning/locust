@@ -354,6 +354,7 @@ impl CliSessions {
         let sweeper = sessions.shared.sweeper.clone();
         let every = Duration::from_millis(sessions.shared.options.lease_ms.clamp(1, 1_000));
         let _ = std::thread::Builder::new().name("locust-editor-sessions".into()).spawn(move || {
+            #[cfg(test)]
             let done_weak = weak.clone();
             sweep_loop(weak, sweeper, every);
             #[cfg(test)]
@@ -362,8 +363,6 @@ impl CliSessions {
             {
                 let _ = tx.send(());
             }
-            #[cfg(not(test))]
-            let _ = done_weak;
         });
         sessions
     }

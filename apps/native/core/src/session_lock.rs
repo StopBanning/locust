@@ -437,6 +437,7 @@ mod beater {
         });
     }
 
+    #[cfg(test)]
     pub(super) fn beat_loop(every: std::time::Duration, stop: impl Fn() -> bool) {
         beat_loop_on(&HELD, &WAKE, every, stop, None);
     }
@@ -456,11 +457,7 @@ mod beater {
             if stop() {
                 return;
             }
-            list.retain(|w| {
-                w.upgrade()
-                    .is_some_and(|i| !i.released.load(Ordering::SeqCst) && !i.lost.load(Ordering::SeqCst))
-            });
-            if list.is_empty() {
+            if still_held(&mut list).is_empty() {
                 // Sleep until `watch` adds a lock (or stop signals `wake`).
                 list = wake.wait(list).unwrap_or_else(|e| e.into_inner());
                 continue;
@@ -469,21 +466,24 @@ mod beater {
             if stop() {
                 return;
             }
-            let due: Vec<Arc<Inner>> = {
-                list.retain(|w| {
-                    w.upgrade()
-                        .is_some_and(|i| !i.released.load(Ordering::SeqCst) && !i.lost.load(Ordering::SeqCst))
-                });
-                list.iter().filter_map(Weak::upgrade).collect()
-            };
+            let held_now = still_held(&mut list);
             drop(list);
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| beat_list(&due)));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| beat_list(&held_now)));
+            drop(held_now);
             list = crate::invariants::lock(held);
         }
     }
 
+    /// Drops the locks that were let go of or lost, and gives back the rest.
+    fn still_held(list: &mut Vec<Weak<Inner>>) -> Vec<Arc<Inner>> {
+        list.retain(|w| w.upgrade().is_some_and(|i| !i.released.load(Ordering::SeqCst) && !i.lost.load(Ordering::SeqCst)));
+        list.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(super) fn beat_due() {
-        beat_due_on(&HELD);
+        let held = still_held(&mut crate::invariants::lock(&HELD));
+        beat_list(&held);
     }
 
     pub(super) fn beat_list(held: &[Arc<Inner>]) {
@@ -494,15 +494,6 @@ mod beater {
                 }
             }));
         }
-    }
-
-    fn beat_due_on(list_lock: &Mutex<Vec<Weak<Inner>>>) {
-        let held: Vec<Arc<Inner>> = {
-            let mut list = crate::invariants::lock(list_lock);
-            list.retain(|w| w.upgrade().is_some_and(|i| !i.released.load(Ordering::SeqCst) && !i.lost.load(Ordering::SeqCst)));
-            list.iter().filter_map(Weak::upgrade).collect()
-        };
-        beat_list(&held);
     }
 }
 

@@ -1353,5 +1353,3 @@ fn watch_loop_wakes_at_once_on_stop_without_extra_wakeups() {
     link.dispose();
     let _ = std::fs::remove_dir_all(&root);
 }
-
-

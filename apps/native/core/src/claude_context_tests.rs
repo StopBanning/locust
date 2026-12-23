@@ -410,4 +410,3 @@ fn deadline_watcher_sleeps_until_stopped_or_finished_without_polling() {
     let wakes3 = stop3.wakes.load(Ordering::SeqCst);
     assert!((1..=2).contains(&wakes3), "expected 1..=2 wakes for deadline expiry, got {wakes3}");
 }
-
