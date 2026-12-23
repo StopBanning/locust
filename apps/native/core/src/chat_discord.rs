@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DISCORD_FILE: &str = "discord.json";
@@ -180,6 +180,9 @@ struct DiscordTransport {
     local: bool,
     stopped: AtomicBool,
     gw: Mutex<GatewayState>,
+    wake: Condvar,
+    #[cfg(test)]
+    wait_wakes: std::sync::atomic::AtomicUsize,
 }
 
 struct WsHandler {
@@ -218,15 +221,45 @@ impl DiscordTransport {
                 backoff_ms: 1_000,
                 quiet_for_ms: None,
             }),
+            wake: Condvar::new(),
+            #[cfg(test)]
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
         });
         let t2 = t.clone();
         std::thread::spawn(move || t2.open());
         t
     }
 
-    fn stop_beats(gw: &mut GatewayState) {
+    fn stop_beats(&self, gw: &mut GatewayState) {
         if let Some(flag) = gw.beat_stop.take() {
             flag.store(true, Ordering::SeqCst);
+            self.wake.notify_all();
+        }
+    }
+
+    /// Sleep for `delay` unless `self.stopped` or `beat_stop` becomes true.
+    fn wait_for(&self, delay: Duration, beat_stop: Option<&AtomicBool>) -> bool {
+        let deadline = std::time::Instant::now() + delay;
+        let mut gw = crate::invariants::lock(&self.gw);
+        loop {
+            #[cfg(test)]
+            self.wait_wakes.fetch_add(1, Ordering::Relaxed);
+            if self.stopped.load(Ordering::SeqCst)
+                || beat_stop.is_some_and(|f| f.load(Ordering::SeqCst))
+            {
+                return false;
+            }
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return true;
+            };
+            if left.is_zero() {
+                return true;
+            }
+            gw = self
+                .wake
+                .wait_timeout(gw, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 
@@ -333,12 +366,8 @@ impl DiscordTransport {
         }
         let t = self.clone();
         std::thread::spawn(move || {
-            let steps = (ms / 50).max(1);
-            for _ in 0..steps {
-                if t.stopped.load(Ordering::SeqCst) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(50));
+            if !t.wait_for(Duration::from_millis(ms), None) {
+                return;
             }
             t.open();
         });
@@ -364,7 +393,7 @@ impl DiscordTransport {
                     if gw.conn_id != conn_id {
                         return;
                     }
-                    Self::stop_beats(&mut gw);
+                    self.stop_beats(&mut gw);
                     gw.acked = true;
                     let flag = Arc::new(AtomicBool::new(false));
                     gw.beat_stop = Some(flag.clone());
@@ -380,14 +409,10 @@ impl DiscordTransport {
                 }
                 let t = self.clone();
                 std::thread::spawn(move || {
-                    let steps = (interval / 100).max(1);
-                    let step_ms = if interval < 100 { interval.max(1) } else { 100 };
+                    let wait = Duration::from_millis(interval.max(1));
                     loop {
-                        for _ in 0..steps {
-                            if beat_stop.load(Ordering::SeqCst) || t.stopped.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            std::thread::sleep(Duration::from_millis(step_ms));
+                        if !t.wait_for(wait, Some(&beat_stop)) {
+                            return;
                         }
                         let (ws, seq, acked) = {
                             let mut gw = crate::invariants::lock(&t.gw);
@@ -627,7 +652,7 @@ impl DiscordTransport {
             // It can close before `connect` has handed it back: the next id keeps `open_once` from then storing a dead
             // socket, which would make the retry below think it is connected and stay silent until Locust restarts.
             gw.conn_id += 1;
-            Self::stop_beats(&mut gw);
+            self.stop_beats(&mut gw);
             gw.socket = None;
             if self.stopped.load(Ordering::SeqCst) {
                 return;
@@ -675,7 +700,8 @@ impl ChatTransport for DiscordTransport {
         self.stopped.store(true, Ordering::SeqCst);
         let ws = {
             let mut gw = crate::invariants::lock(&self.gw);
-            Self::stop_beats(&mut gw);
+            self.stop_beats(&mut gw);
+            self.wake.notify_all();
             gw.socket.take()
         };
         if let Some(ws) = ws {
@@ -1210,5 +1236,92 @@ mod tests {
         );
         link.dispose();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discord_later_and_heartbeat_waits_do_not_poll_and_stop_immediately() {
+        use std::sync::mpsc;
+
+        struct NoopEvents;
+        impl ChatEvents for NoopEvents {
+            fn connected(&self) {}
+            fn trouble(&self, _: &str, _: bool) {}
+            fn problem(&self, _: &str) {}
+            fn note(&self, _: &str) {}
+            fn message(&self, _: ChatIncoming) {}
+            fn press(&self, _: ChatPress) {}
+            fn offset(&self) -> Option<i64> { None }
+            fn set_offset(&self, _: i64) {}
+        }
+
+        let make = || {
+            let fake = FakeDiscord::new();
+            Arc::new(DiscordTransport {
+                token: fake.token.clone(),
+                options: DiscordOptions { http: fake.clone(), ws: fake, api: None, version: None },
+                events: Arc::new(NoopEvents),
+                local: false,
+                stopped: AtomicBool::new(false),
+                gw: Mutex::new(GatewayState {
+                    socket: None,
+                    conn_id: 1,
+                    gateway: None,
+                    session: None,
+                    seq: None,
+                    acked: true,
+                    ready_conn: None,
+                    beat_stop: None,
+                    backoff_ms: 1_000,
+                    quiet_for_ms: None,
+                }),
+                wake: Condvar::new(),
+                wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+            })
+        };
+
+        // 1. Reconnect backoff wait (line 341): stays asleep across 250 ms, wakes at once on stop().
+        let t = make();
+        let (done_tx, done_rx) = mpsc::channel();
+        let t_bg = t.clone();
+        let h = std::thread::spawn(move || {
+            let ran = t_bg.wait_for(Duration::from_secs(60), None);
+            let _ = done_tx.send(ran);
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(250)).is_err(), "backoff wait must not end early");
+        let wakes = t.wait_wakes.load(Ordering::Relaxed);
+        assert!(wakes >= 1, "backoff wait must have entered before measuring wake-ups");
+        assert!(wakes <= 2, "discord backoff wait woke {wakes} times in 250 ms instead of sleeping");
+        t.stop();
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(false),
+            "stop() must end a 60 s Discord backoff wait immediately"
+        );
+        h.join().unwrap();
+
+        // 2. Heartbeat wait (line 390): stays asleep across 250 ms, wakes at once on stop_beats().
+        let t2 = make();
+        let beat_stop = Arc::new(AtomicBool::new(false));
+        crate::invariants::lock(&t2.gw).beat_stop = Some(beat_stop.clone());
+        let (done_tx2, done_rx2) = mpsc::channel();
+        let t2_bg = t2.clone();
+        let h2 = std::thread::spawn(move || {
+            let ran = t2_bg.wait_for(Duration::from_millis(41_250), Some(&beat_stop));
+            let _ = done_tx2.send(ran);
+        });
+        assert!(done_rx2.recv_timeout(Duration::from_millis(250)).is_err(), "heartbeat wait must not end early");
+        let wakes2 = t2.wait_wakes.load(Ordering::Relaxed);
+        assert!(wakes2 >= 1, "heartbeat wait must have entered before measuring wake-ups");
+        assert!(wakes2 <= 2, "discord heartbeat wait woke {wakes2} times in 250 ms instead of sleeping");
+        {
+            let mut gw = crate::invariants::lock(&t2.gw);
+            t2.stop_beats(&mut gw);
+        }
+        assert_eq!(
+            done_rx2.recv_timeout(Duration::from_secs(2)),
+            Ok(false),
+            "stop_beats() must end a 41 s Discord heartbeat wait immediately"
+        );
+        h2.join().unwrap();
     }
 }
