@@ -1,7 +1,7 @@
 //! index.ts:3058–3061: keeping a changed runtime list tells an already-open window.
 use super::*;
 use crate::{runtime_commands::{self, CommandInfo}, store::Store};
-use std::{io::{BufReader, BufRead, Write}, net::{TcpListener, TcpStream}, process::Command, time::Duration};
+use std::{io::{BufReader, BufRead, Write}, net::{TcpListener, TcpStream}, process::Command, time::{Duration, Instant}};
 
 const CHILD: &str = "LOCUST_JOB201_COMMANDS_WINDOW";
 const TEST: &str = "engine_process::conversation_starts::command_feed_tests::a_learning_engine_tells_a_resting_window_without_another_read";
@@ -59,8 +59,20 @@ fn a_learning_engine_tells_a_resting_window_without_another_read() {
     let mut child = Command::new(std::env::current_exe().unwrap()).args(["--exact", TEST, "--nocapture"])
         .env(CHILD, listener.local_addr().unwrap().to_string())
         .env("LOCUST_JOB201_COMMANDS_ROOT", &dir).spawn().unwrap();
-    let result = std::panic::catch_unwind(|| {
-        let (stream, _) = listener.accept().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let (stream, _) = loop {
+            match listener.accept() {
+                Ok(peer) => break peer,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    assert!(child.try_wait().unwrap().is_none(), "the window exited before connecting");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("the window did not connect: {e}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
         let mut input = BufReader::new(stream.try_clone().unwrap());
         attach_window(store.root(), 1, stream);
@@ -70,8 +82,16 @@ fn a_learning_engine_tells_a_resting_window_without_another_read() {
         assert!(runtime_commands::for_store(&store).set("claude", &rows).unwrap());
         assert!(!runtime_commands::for_store(&store).set("claude", &rows).unwrap());
         announce(store.root());
-        assert!(child.wait().unwrap().success());
-    });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(Instant::now() < deadline, "the window never finished");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }));
     let _ = child.kill();
     let _ = child.wait();
     close(store.root());
