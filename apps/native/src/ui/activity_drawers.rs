@@ -2385,6 +2385,15 @@ mod tests {
                     added: 1, removed: 1, truncated: false,
                 });
             }
+            // An absolute recorded path must not be replaced by the shortened
+            // display name in this nested title (ActivityCard.tsx:1108).
+            let mut absolute = sample_tool("absolute-menu", "Edit", "/fixture/project/attachments/far.txt", false);
+            if let ledger::Item::Tool { detail, .. } = &mut absolute {
+                detail.patch = Some(locust_core::activity_entries::Patch {
+                    text: "diff --git a//fixture/project/attachments/far.txt b//fixture/project/attachments/far.txt\n--- a//fixture/project/attachments/far.txt\n+++ b//fixture/project/attachments/far.txt\n@@ -1 +1 @@\n-old\n+new\n".into(),
+                    added: 1, removed: 1, truncated: false,
+                });
+            }
             let found = sample_tool("path-menu", "Read", "notes/found.txt", false);
             let nonpath = sample_tool("plain-menu", "Search", "ordinary words", false);
             let mut shell = sample_tool("shell-menu", "Bash", "Try a command", false);
@@ -2396,7 +2405,7 @@ mod tests {
             if let ledger::Item::Tool { detail, .. } = &mut helper {
                 detail.helper = true;
                 detail.helper_type = "Explore".into();
-                detail.children = vec![changed, found, nonpath, shell];
+                detail.children = vec![changed, absolute, found, nonpath, shell];
             }
             let p = Palette::new(true);
             col().w_full().h_full().child(activity_item(&helper, &p, s, "conv"))
@@ -2410,7 +2419,7 @@ mod tests {
         // the described command's hover still names the whole command. The
         // refusal's own badge says what the recorded refusal reported.
         let items = rt.elements();
-        for title in ["notes/changed.txt", "notes/found.txt", "ordinary words",
+        for title in ["notes/changed.txt", "/fixture/project/attachments/far.txt", "notes/found.txt", "ordinary words",
             "echo one && echo two", "Refused before it ran: Not allowed here"] {
             assert!(items.iter().any(|e| !e.exiting && e.help.as_deref() == Some(title)), "missing helper hover: {title}");
         }
