@@ -516,7 +516,7 @@ pub(crate) fn start_local() { let _ = host(); }
 pub(crate) fn stop_local() {
     if cfg!(test) && std::env::var_os("LOCUST_TEST_CHAT_OWNER_ROOT").is_none() && HOST.get().is_none_or(|h| crate::invariants::lock(h).is_none()) { return; }
     CLOSING.store(true, Ordering::SeqCst);
-    let _mutating = crate::invariants::lock(&MUTATION);
+    let _mutating = crate::invariants::gate(&MUTATION);
     let h = HOST.get().and_then(|h| crate::invariants::lock(h).take());
     if let Some(h) = h { h.dispose(); }
 }
@@ -531,7 +531,7 @@ pub(crate) fn local_request(app: ChatAppId, change: ChatChange) -> Result<ChatAp
     if matches!(change, ChatChange::Read) {
         return host().map(|h| h.for_app(app).settings()).ok_or_else(|| "Chat apps are unavailable.".into());
     }
-    let _mutating = crate::invariants::lock(&MUTATION);
+    let _mutating = crate::invariants::gate(&MUTATION);
     let h = host().ok_or("Chat apps are unavailable.")?;
     // Re-check policy after admission; the window may show an older Settings row.
     if let Some(why) = managed_refusal() {

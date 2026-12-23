@@ -82,6 +82,28 @@ pub fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .expect("internal state mutation must not panic")
 }
 
+/// Takes a serialization gate that holds no data. There is no guarded value to leave half changed,
+/// so an earlier panic under the gate must not lock out later callers until a restart.
+pub fn gate(mutex: &std::sync::Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+mod gate_tests {
+    #[test]
+    fn gate_still_opens_after_a_panic_under_it() {
+        let m = std::sync::Mutex::new(());
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _g = super::gate(&m);
+                panic!("boom under gate");
+            }))
+            .is_err()
+        );
+        let _g = super::gate(&m);
+    }
+}
+
 /// Nanoseconds since 1970 that never repeat within this process: the clock, or one past the last value handed out,
 /// whichever is later. Names and ids built from the clock alone collided when two were made in the same tick: two
 /// approval cards raised together got the same id, the second overwrote the first, and both turns failed with

@@ -915,7 +915,7 @@ impl CompareStore {
     where
         F: FnOnce(Compare) -> Result<Compare, String>,
     {
-        let writes = crate::invariants::lock(&COMPARE_WRITES);
+        let writes = crate::invariants::gate(&COMPARE_WRITES);
         let mut compares = self.read_all()?;
         let pos = compares
             .iter()
@@ -956,7 +956,7 @@ impl CompareStore {
                 "A comparison is {MIN_COMPARE_SLOTS} or {MAX_COMPARE_SLOTS} models."
             ));
         }
-        let writes = crate::invariants::lock(&COMPARE_WRITES);
+        let writes = crate::invariants::gate(&COMPARE_WRITES);
         let mut compares = self.read_all()?;
         let compare_id = new_compare_id();
         let created_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -1200,7 +1200,7 @@ impl CompareStore {
     }
 
     pub fn remove(&self, compare_id: &str) -> Result<(), String> {
-        let _writes = crate::invariants::lock(&COMPARE_WRITES);
+        let _writes = crate::invariants::gate(&COMPARE_WRITES);
         let mut compares = self.read_all()?;
         compares.retain(|c| c.compare_id != compare_id);
         self.write_all(&compares)

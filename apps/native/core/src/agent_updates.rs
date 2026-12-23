@@ -619,7 +619,7 @@ impl Updates {
                 let _g = e.into_inner();
                 self.run()
             }
-            Err(std::sync::TryLockError::WouldBlock) => drop(lock(&self.ticking)),
+            Err(std::sync::TryLockError::WouldBlock) => drop(crate::invariants::gate(&self.ticking)),
         }
     }
 
@@ -636,7 +636,7 @@ impl Updates {
     /// The person pressed Update: this agent, now, unless something is using it. One lock for both (L12): this waits for
     /// a tick, then holds the lock itself, so a tick meanwhile waits for it.
     pub fn update_now(&self, runtime: &str) -> State {
-        let _g = lock(&self.ticking);
+        let _g = crate::invariants::gate(&self.ticking);
         self.press_update(runtime)
     }
 

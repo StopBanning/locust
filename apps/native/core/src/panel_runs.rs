@@ -51,7 +51,7 @@ impl PanelRuns {
 
     /// Lists a run once, as the newest, dropping the oldest past the limit; written whole through a scratch file.
     pub fn add(&self, mission_id: &str) -> io::Result<()> {
-        let _one = crate::invariants::lock(&self.writing);
+        let _one = crate::invariants::gate(&self.writing);
         let mut ids: Vec<String> = self.list().into_iter().filter(|id| id != mission_id).collect();
         ids.push(mission_id.to_owned());
         let skip = ids.len().saturating_sub(self.keep);

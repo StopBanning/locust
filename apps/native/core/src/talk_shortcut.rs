@@ -76,7 +76,7 @@ fn settings(store: &Store) -> Value {
 
 fn keep(store: &Store, key: &str, value: Value) -> Result<(), String> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _write = crate::invariants::lock(&LOCK);
+    let _write = crate::invariants::gate(&LOCK);
     let mut settings = settings(store);
     settings[key] = value;
     store.save_json(FILE, &settings)

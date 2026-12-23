@@ -145,7 +145,7 @@ fn write_marks(path: &Path, marks: &[Mark]) -> Result<(), String> {
 /// A started session is recorded under its id with the time it started: the engine counts its ids from 1 in every
 /// run, so an id alone could name another session after a restart.
 fn remember(path: &Path, session: &ClaudeCloudSession) -> Result<(), String> {
-    let _guard = crate::invariants::lock(&WRITES);
+    let _guard = crate::invariants::gate(&WRITES);
     let mut marks: Vec<Mark> = read_marks(path).into_iter().filter(|m| m.id != session.id).collect();
     // The task itself is the first exchange.
     marks.insert(0, Mark { id: session.id.clone(), started_at: session.started_at.clone(), seen: 1, pending: 0 });
@@ -199,7 +199,7 @@ pub fn chat_with(claude: &ClaudeCloud<'_>, marks: &Path, id: &str) -> Option<Clo
 
 /// Change what the door remembers of one session, only while the record is of that very session.
 fn update(path: &Path, session: &ClaudeCloudSession, change: impl FnOnce(&mut Mark)) {
-    let _guard = crate::invariants::lock(&WRITES);
+    let _guard = crate::invariants::gate(&WRITES);
     let mut marks = read_marks(path);
     if let Some(mark) = marks.iter_mut().find(|m| m.id == session.id && m.started_at == session.started_at) {
         change(mark);

@@ -828,7 +828,7 @@ impl PhoneAnywhere {
     }
 
     pub fn settings(&self) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         self.inner.settings_snapshot()
     }
 
@@ -852,7 +852,7 @@ impl PhoneAnywhere {
     }
 
     pub fn load(&self) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         {
             let st = self.inner.state.lock().unwrap();
             if st.disposed || st.saved.is_some() {
@@ -878,7 +878,7 @@ impl PhoneAnywhere {
     }
 
     pub fn set_enabled(&self, enabled: bool) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         if self.inner.disposed_flag.load(Ordering::SeqCst) {
             return self.inner.settings_snapshot();
         }
@@ -979,7 +979,7 @@ impl PhoneAnywhere {
     }
 
     pub fn new_code(&self) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         let ok = {
             let st = self.inner.state.lock().unwrap();
             !st.disposed && st.saved.as_ref().is_some_and(|s| !s.closing)
@@ -993,7 +993,7 @@ impl PhoneAnywhere {
     /// Open in your browser (0.838): makes a one-time code for the full window (`desk: true`), opened at the relay.
     pub fn desk_code(&self) -> Option<String> {
         let made = {
-            let _guard = self.inner.serial_lock.lock().unwrap();
+            let _guard = crate::invariants::gate(&self.inner.serial_lock);
             let ok = {
                 let st = self.inner.state.lock().unwrap();
                 !st.disposed && st.saved.as_ref().is_some_and(|s| !s.closing)
@@ -1075,7 +1075,7 @@ impl PhoneAnywhere {
 
     /// No browser signs in with GitHub any more. Browsers already let in stay paired until removed.
     pub fn github_sign_out(&self) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         let has_github = {
             let st = self.inner.state.lock().unwrap();
             !st.disposed && st.saved.as_ref().is_some_and(|s| s.github.is_some())
@@ -1103,7 +1103,7 @@ impl PhoneAnywhere {
     }
 
     pub fn set_desk(&self, device: &str, on: bool) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         let found = {
             let mut st = self.inner.state.lock().unwrap();
             if st.disposed {
@@ -1136,7 +1136,7 @@ impl PhoneAnywhere {
 
     /// phone-anywhere.ts:1032–1037. The choice lives on the saved phone link.
     pub fn set_night_approvals(&self, on: bool) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         {
             let mut st = self.inner.state.lock().unwrap();
             if st.disposed {
@@ -1156,7 +1156,7 @@ impl PhoneAnywhere {
     }
 
     pub fn remove(&self, device: &str) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         let (found, is_connected) = {
             let mut st = self.inner.state.lock().unwrap();
             if st.disposed {
@@ -1454,7 +1454,7 @@ impl PhoneAnywhere {
 
     pub fn dispose(&self) {
         self.inner.disposed_flag.store(true, Ordering::SeqCst);
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         {
             let mut st = self.inner.state.lock().unwrap();
             st.disposed = true;
@@ -1599,7 +1599,7 @@ impl PhoneAnywhereInner {
     }
 
     fn persist(&self) -> Result<(), String> {
-        let _w = self.write_lock.lock().unwrap();
+        let _w = crate::invariants::gate(&self.write_lock);
         let held = {
             let st = self.state.lock().unwrap();
             st.saved.clone()
@@ -1761,7 +1761,7 @@ impl PhoneAnywhereInner {
             st.refused_by_relay = false;
             st.mcp_room_occupied = false;
         }
-        let _w = self.write_lock.lock().unwrap();
+        let _w = crate::invariants::gate(&self.write_lock);
         let _ = fs::remove_file(&self.file);
     }
 
@@ -1896,7 +1896,7 @@ impl PhoneAnywhereInner {
                 };
                 if closing {
                     self.spawn_tracked(|this| {
-                        let _g = this.serial_lock.lock().unwrap();
+                        let _g = crate::invariants::gate(&this.serial_lock);
                         this.let_go();
                         this.tell();
                     });
@@ -2077,7 +2077,7 @@ impl PhoneAnywhereInner {
                     self.stop_socket();
                     if closing {
                         self.spawn_tracked(|this| {
-                            let _g = this.serial_lock.lock().unwrap();
+                            let _g = crate::invariants::gate(&this.serial_lock);
                             this.let_go();
                             this.tell();
                         });
@@ -2387,7 +2387,7 @@ impl PhoneAnywhereInner {
                     .or_insert_with(|| Arc::new(Mutex::new(()))),
             )
         };
-        let _dev_guard = dev_lock.lock().unwrap();
+        let _dev_guard = crate::invariants::gate(&dev_lock);
 
         let (room, link) = {
             let st = self.state.lock().unwrap();

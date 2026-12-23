@@ -723,7 +723,7 @@ pub fn catch_up(anchor: &str) -> Result<usize, String> {
 /// newest turn, recorded as the next turns of the conversation, owned by its teammate. The newest tip and the durable
 /// watermark keep anything from coming back twice.
 pub fn catch_up_with(anchor: &str, facts: &CatchUpFacts) -> Result<CaughtUp, String> {
-    let _one = crate::invariants::lock(&CATCHING_UP);
+    let _one = crate::invariants::gate(&CATCHING_UP);
     let unchanged = CaughtUp { imported: 0, latest: anchor.to_owned(), owners: Default::default() };
     let newest = crate::native::real_tip(anchor)?;
     // A running turn is its conversation's newest: nothing continues one.

@@ -171,7 +171,7 @@ pub fn editable(store: &Store, tip: &str, runtime: &str) -> bool {
 
 pub(crate) fn choose(store: &Store, tip: &str, runtime: &str, window: Option<u64>, level: Level) -> Result<(), String> {
     static CHOICES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _choice = crate::invariants::lock(&CHOICES);
+    let _choice = crate::invariants::gate(&CHOICES);
     if !levels(window).any(|choice| choice == level) || !editable(store, tip, runtime) {
         return Err("That auto-compact level is no longer available for this conversation.".into());
     }

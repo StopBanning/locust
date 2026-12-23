@@ -173,7 +173,7 @@ impl RuntimeCommands<'_> {
         if !COMMAND_RUNTIMES.contains(&runtime) {
             return Err(format!("{runtime} lists no commands of its own."));
         }
-        let _writing = crate::invariants::lock(&WRITING);
+        let _writing = crate::invariants::gate(&WRITING);
         let mut held = self.held();
         if held.get(runtime).map(Vec::as_slice).unwrap_or(&[]) == commands {
             return Ok(false);

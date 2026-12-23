@@ -990,7 +990,7 @@ impl ChatLink {
     }
 
     fn persist_snapshot(&self, _snapshot: Option<Saved>) -> std::io::Result<()> {
-        let _guard = crate::invariants::lock(&self.persist_lock);
+        let _guard = crate::invariants::gate(&self.persist_lock);
         // Serialize the current receipt, not a caller's earlier clone: an end may
         // consume its turn while another thread is waiting to publish its snapshot.
         let snapshot = crate::invariants::lock(&self.state).saved.clone();
@@ -1233,7 +1233,7 @@ impl ChatLink {
         if (self.options.refusal)().is_some() {
             return;
         }
-        let _guard = crate::invariants::lock(&self.turn_lock);
+        let _guard = crate::invariants::gate(&self.turn_lock);
         for (req, name) in &said.cards {
             self.post_card(req, name.as_deref(), false);
         }
@@ -2076,7 +2076,7 @@ impl ChatLink {
     }
 
     pub fn handle_message(self: &Arc<Self>, incoming: ChatIncoming) {
-        let _guard = crate::invariants::lock(&self.turn_lock);
+        let _guard = crate::invariants::gate(&self.turn_lock);
         if !incoming.direct || incoming.bot || incoming.from.is_empty() {
             return;
         }
@@ -2357,7 +2357,7 @@ impl ChatLink {
     }
 
     pub fn handle_press(self: &Arc<Self>, press: ChatPress) {
-        let _guard = crate::invariants::lock(&self.turn_lock);
+        let _guard = crate::invariants::gate(&self.turn_lock);
         if crate::invariants::lock(&self.state).disposed || !self.paired_from(&press.from, &press.place) {
             (press.answer)(None);
             return;

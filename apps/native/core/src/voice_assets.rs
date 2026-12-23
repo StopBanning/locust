@@ -87,7 +87,7 @@ pub fn download(
     fetch: impl FnOnce(&str) -> io::Result<Box<dyn Read>>,
     mut progress: impl FnMut(u64),
 ) -> io::Result<()> {
-    let _install = crate::invariants::lock(&INSTALL);
+    let _install = crate::invariants::gate(&INSTALL);
     let leaf = path.file_name().ok_or(io::Error::new(
         io::ErrorKind::InvalidInput,
         "The voice typing file has no name.",

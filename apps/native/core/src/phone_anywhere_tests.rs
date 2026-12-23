@@ -3184,3 +3184,51 @@ fn github_link_returns_none_with_not_connected_message_before_relay_connects() {
     );
     pc.dispose();
 }
+
+#[test]
+fn a_phone_request_still_works_after_a_panic_under_serial_lock() {
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-serial-lock-panic");
+    let calls = FakeCalls::new();
+    let panic_once = Arc::new(AtomicBool::new(true));
+    let panic_flag = Arc::clone(&panic_once);
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(),
+        calls,
+        relay: Arc::new(move || {
+            if panic_flag.swap(false, Ordering::SeqCst) {
+                panic!("boom under serial_lock");
+            }
+            "https://relay.test".to_owned()
+        }),
+        refusal: None,
+        changed: None,
+        connect: relay.connector(),
+        now: None,
+        protect_file: Some(Arc::new(|_| Ok(()))),
+        retry_ms: Some(Arc::new(|_| 20)),
+        away: None,
+        hooks: None,
+        desk: None,
+        notes: None,
+        github_user: None,
+        computer_name: None,
+        mcp: None,
+    });
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pc.set_enabled(true);
+        }))
+        .is_err()
+    );
+    let on = pc.set_enabled(true);
+    assert!(on.enabled);
+    let url = on.code.as_ref().unwrap().url.clone();
+    until(3_000, || pc.settings().connected);
+    let phone = pair_phone(&relay, &url, None).unwrap();
+    until(3_000, || pc.settings().devices.len() == 1);
+    let mut device = PhoneSession::open(&relay, &phone, 0);
+    let (state_res, _) = device.ask("/api/state", None);
+    assert_eq!(state_res["status"], 200);
+    pc.dispose();
+}

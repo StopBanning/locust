@@ -307,7 +307,7 @@ impl KeeperInner {
 
     fn give_back(&self, path: &Path, mine: &[String]) {
         let lock = self.lock_for(path);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::invariants::gate(&lock);
         let (original, last) = {
             let mut folders = self.folders.lock().unwrap_or_else(|e| e.into_inner());
             let Some(folder) = folders.get_mut(path) else { return };
@@ -373,7 +373,7 @@ impl CursorConnectorKeeper {
         }
         let path = workspace.join(CURSOR_PROJECT_CONFIG);
         let lock = self.inner.lock_for(&path);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::invariants::gate(&lock);
         let text = match self.inner.io.read_file(&path) {
             Ok(t) => Some(t),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -454,7 +454,7 @@ impl CursorConnectorKeeper {
         let mut changed = Vec::new();
         for (path, held) in &stored {
             let lock = self.inner.lock_for(path);
-            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = crate::invariants::gate(&lock);
             if self.inner.folders.lock().unwrap_or_else(|e| e.into_inner()).contains_key(path) {
                 continue;
             }
