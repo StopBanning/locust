@@ -278,3 +278,44 @@ fn job207_plus_satellite_press_is_not_an_outside_press() {
     rt.frame(0.016);
     assert!(rt.state.plus_menu, "a cancelled satellite click did not choose anything");
 }
+
+
+// Composer.tsx:1733–1773,2274: the + is disabled from request through the
+// file picker's answer, including cancellation. A press cannot leak into
+// the composer's press target.
+#[test]
+fn job208_attachment_picker_holds_plus_until_its_answer() {
+    let mut rt = drawn(true, false);
+    click_plus_control(&mut rt, "plus-attach", |_| {});
+    assert_eq!(rt.file_dialog().unwrap().1.title, "Attach a file");
+    let disabled = |rt: &Rt| rt.accessibility_tree().nodes.iter()
+        .find(|(_, n)| n.author_id() == Some("plus")).unwrap().1.is_disabled();
+    assert!(disabled(&rt), "an open picker disables the +");
+    rt.update(|s, tx| {
+        s.draft.replace_text("Keep these words");
+        s.draft.set_selection(1, 3);
+        tx.blur();
+    });
+    rt.frame(0.016);
+    let (x, y) = rt.find("plus").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(active_satellites(&rt).is_empty(), "the picker still owns the +");
+    assert!(rt.file_dialog().is_some(), "the one pending dialog stays open");
+    assert!(!plus_info(&rt, "composer").focused, "the disabled + cannot focus the field underneath");
+    assert_eq!(rt.cursor(), rune::Cursor::Default);
+    assert_eq!((rt.state.draft.anchor, rt.state.draft.focus), (1, 3));
+
+    rt.resolve_file_dialog(None).unwrap();
+    rt.frame(0.016);
+    assert!(!disabled(&rt), "cancelling the picker restores the +");
+    click_plus_control(&mut rt, "plus", |_| {});
+    click_plus_control(&mut rt, "plus-attach", |_| {});
+    let picked = std::path::PathBuf::from("fixture.png");
+    rt.resolve_file_dialog(Some(picked)).unwrap();
+    rt.frame(0.016);
+    assert!(rt.state.attached.iter().any(|a| a == "fixture.png"), "an answer for the current draft attaches");
+    assert!(!disabled(&rt), "a successful pick also restores the +");
+}

@@ -2670,12 +2670,17 @@ fn menus_press_away(s: &State) -> El {
     })
 }
 
+fn plus_disabled(s: &State) -> bool {
+    // Composer.tsx:2274: disabled={running || attaching}.
+    turn_running(s) || s.attaching
+}
+
 fn plus_is_open(s: &State) -> bool {
-    s.plus_menu && !turn_running(s)
+    s.plus_menu && !plus_disabled(s)
 }
 
 fn toggle_plus(s: &mut State) {
-    if turn_running(s) {
+    if plus_disabled(s) {
         return;
     }
     let open = !s.plus_menu;
@@ -2686,7 +2691,7 @@ fn toggle_plus(s: &mut State) {
 /// PlusMenu.tsx:153–155,207–215; Composer.tsx:2281–2286. A running turn disables
 /// both the trigger and its satellites, and closes the menu for the next idle turn.
 fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
-    let running = turn_running(s);
+    let disabled = plus_disabled(s);
     let open = plus_is_open(s);
     let glyph = crate::look::controls::glyph(l, &PLUS_GLYPH, DROPLET_ICON, Some(l.c("chip-text")))
         .rotate(if open { PLUS_OPEN_TURN } else { 0.0 });
@@ -2696,9 +2701,9 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
         .role("button")
         .label(if open { "Close the menu" } else { "Attach files or choose a folder" })
         .expanded(open)
-        .focusable(!running)
-        .disabled(running);
-    if running {
+        .focusable(!disabled)
+        .disabled(disabled);
+    if disabled {
         // Off, it keeps its press from the box behind it (Composer.tsx:1403).
         plus = plus.opacity(PLUS_DISABLED).hit();
         if s.plus_menu {
@@ -2706,7 +2711,7 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
             // clears the held state even though no satellites survive that draw.
             plus = plus.child(el().key("plus-close-for-run").absolute(0.0, 0.0).size(0.0, 0.0).a11y_hidden()
                 .on_layout(|s: &mut State, _| {
-                    if turn_running(s) {
+                    if plus_disabled(s) {
                         s.plus_menu = false;
                     }
                 }));
@@ -2747,12 +2752,15 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
                 return;
             }
             s.plus_menu = false;
+            s.attaching = true;
             let options = rune::FileDialogOptions {
                 title: "Attach a file".into(),
                 directory: folder.clone().map(std::path::PathBuf::from),
                 ..Default::default()
             };
             tx.open_file(options, |s: &mut State, answer, _tx| {
+                // Composer.tsx:1773 clears attaching on every answer.
+                s.attaching = false;
                 if let Ok(Some(path)) = answer {
                     crate::composer_wiring::attach_dropped_paths(s, &[path]);
                 }
