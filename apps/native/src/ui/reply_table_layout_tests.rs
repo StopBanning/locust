@@ -40,9 +40,9 @@ fn a_reply_table_scales_with_prose_and_does_not_carry_an_outer_frame() {
 fn each_wide_table_scrolls_its_cells_without_moving_the_other_table() {
     let wrap = last_rule(".lc-tablewrap", "overflow-x");
     assert_eq!(value(wrap, "overflow-x"), "auto");
-    assert_eq!(value(rule(SHELL_CSS, ".lc-table th,\n.lc-table td", 0), "white-space"), "nowrap");
-    let long = "keep this text on a single line ".repeat(50) + "far end";
-    let second = "second table has its own line ".repeat(50) + "other end";
+    // A word nothing can break is what still makes a table scroll; words that can wrap do (the test under this one).
+    let long = "x".repeat(400);
+    let second = "y".repeat(400);
     let reply = format!("| First |\n| --- |\n| {long} |\n\nBetween.\n\n| Second |\n| --- |\n| {second} |");
     let mut rt = window(&reply);
     let first = words(&rt, &long).rect;
@@ -55,6 +55,27 @@ fn each_wide_table_scrolls_its_cells_without_moving_the_other_table() {
     assert_ne!(words(&rt, &long).rect[0], first[0]);
     assert_eq!(words(&rt, &second).rect, other);
     assert_eq!(words(&rt, "Between.").rect, between);
+}
+
+// Colin's call, 23 Dec 2026, not Electron's `white-space: nowrap` (shell.css:19070): a long cell wraps inside the reply,
+// as Claude and ChatGPT draw it, so nothing has to be scrolled to be read.
+#[test]
+fn a_long_cell_in_a_reply_wraps_inside_the_reply_at_every_size() {
+    let long = "This sentence is far too long for one line of a reply, so it goes on under itself. ".repeat(4);
+    let long = long.trim_end();
+    let before = "A paragraph that is long enough to fill its line from one side of the reply to the other, and then some more. ".repeat(3);
+    for size in ["standard", "large", "largest"] {
+        let rt = window_with(&format!("{before}\n\n| Part | What it does | State |\n| --- | --- | --- |\n| Queue | {long} | Done |\n| Dock | Short. | Next |"), 1280.0, size);
+        let (part, cell, state) = (words(&rt, "Queue").rect, words(&rt, long).rect, words(&rt, "Done").rect);
+        let prose = words(&rt, before.trim_end()).rect;
+        assert!(cell[3] > 2.5 * part[3], "{size}: several lines: {cell:?}");
+        assert!(state[0] + state[2] <= prose[0] + prose[2] + 1.0, "{size}: the last column is in the reply: {state:?} {prose:?}");
+        near(part[1], cell[1], "cells of a row share their top");
+        near(words(&rt, "What it does").rect[0], cell[0], "the heading over its own column");
+        near(words(&rt, "Short.").rect[0], cell[0], "one left edge down the column");
+        near(words(&rt, "Next").rect[0], state[0], "one left edge down the last column");
+        assert!(words(&rt, "Dock").rect[1] >= cell[1] + cell[3], "{size}: the next row is under the last line");
+    }
 }
 
 // case: reads a table as columns

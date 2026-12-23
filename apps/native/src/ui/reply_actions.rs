@@ -1435,7 +1435,9 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .syntax(Syntax::Type, t.color("violet-text"))
         .body_font(type_::prose(reply_size))
         .emphasis_weight(REPLY_EMPHASIS_WEIGHT)
+        // Colin, 23 Dec: long cells wrap, as Claude and ChatGPT draw them; Electron keeps each on one line (shell.css:19070).
         .table_unwrapped()
+        .table_wraps(true)
         .table_font(type_::reply_table(reply_size))
         .table_cell_padding(6.0, 4.0)
         .table_header_weight(500.0)
