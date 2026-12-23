@@ -1323,6 +1323,16 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(
                 // shell.css:25131: four pixels from the box to the row of quiet controls.
                 col().key("composer-form-layout").w_full().gap(4.0).child(crate::window_glass::liquid_composer(s, p.dark, crate::look::controls::composer_box(&l)).key("composer-box")
+                    // Composer.tsx:1387–1396: a press on the box itself (its
+                    // text field and actionable children own their own presses)
+                    // focuses the field at the end, unless typing is disabled.
+                    .on_press_tx(|s: &mut State, tx| {
+                        if !(composer_running(s) && queue_front(s).is_some()) {
+                            let end = s.draft.text.len();
+                            s.draft.set_selection(end, end);
+                            tx.focus_key("composer");
+                        }
+                    }).role("group")
                     // The + in a slot as tall as the send, so on the last line both share the line's centre.
                     .child(row().h(crate::look::controls::SEND_SIZE).center_y().child(plus_seat(s, &l)))
                     .child(composer)

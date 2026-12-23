@@ -335,3 +335,46 @@ fn a_pointer_picked_runtime_command_returns_the_keyboard_for_arguments() {
     assert!(crate::composer_wiring::slash_choices_now(&rt.state).is_empty(), "the command takes arguments now");
     still_typing_after_completion(&mut rt, "/review ");
 }
+
+// Composer.tsx:1387–1396: only a press on a non-control part of the
+// message box focuses the textarea at the end, not a press on its controls.
+#[test]
+fn clicking_the_composer_padding_focuses_at_the_end_but_not_the_plus_button() {
+    let mut rt = completion_window();
+    rt.update(|s, tx| {
+        s.draft.replace_text("Keep these words");
+        s.draft.set_selection(1, 3);
+        tx.blur();
+    });
+    rt.frame(0.016);
+    assert!(!find(&rt.elements(), "composer").focused);
+    let [x, y, _, h] = find(&rt.elements(), "composer-box").rect;
+    // 8px inset on the box: a point within its own padding, not its field
+    // or +. Read the hit target to ensure this actually witnesses that path.
+    let at = (x + 4., y + h/2.);
+    let hit = rt.element_at(at.0, at.1).expect("the box's padding is drawn");
+    assert_eq!(hit.key(), Some("composer-box"));
+    rt.pointer_down(at.0, at.1);
+    rt.pointer_up(at.0, at.1);
+    rt.frame(0.016);
+    assert!(find(&rt.elements(), "composer").focused);
+    assert_eq!((rt.state.draft.anchor, rt.state.draft.focus), (16, 16));
+    rt.key(rune::KeyEvent::from(rune::Key::Text("!".into())));
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "Keep these words!");
+
+    // Ordinary text input presses must keep their own caret placement.
+    let [x, y, _, h] = find(&rt.elements(), "composer").rect;
+    rt.pointer_down(x + 1., y + h/2.);
+    rt.pointer_up(x + 1., y + h/2.);
+    rt.frame(0.016);
+    assert!(rt.state.draft.focus < rt.state.draft.text.len(), "a press inside the field is not a jump to the end");
+    let caret = rt.state.draft.focus;
+
+    // The + is an interactive child; it opens its own menu and must not
+    // execute the box's move-to-end action.
+    let plus = find(&rt.elements(), "plus").rect;
+    completion_press(&mut rt, plus);
+    assert!(rt.state.plus_menu, "the child got its real press");
+    assert_eq!(rt.state.draft.focus, caret);
+}
