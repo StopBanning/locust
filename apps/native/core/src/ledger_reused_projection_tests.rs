@@ -103,6 +103,14 @@ fn reused_projection_rechecks_late_compaction_and_receipt_on_an_ancestor() {
     let linked = equivalent(&temp,&mut kept);
     assert_eq!(linked.peer_links.len(),1);
     assert_eq!(linked.peer_link_index.as_ref().unwrap()["root"],[0]);
+    append(&temp,"tip",json!({"schemaVersion":27,"recordType":"mission.peer","ledgerSequence":1,"occurredAt":"2026-01-01T00:00:01Z","link":{
+        "direction":"received","messageId":"wm_tip","peerTeammateId":"tm_peer","occurredAt":"2026-01-01T00:00:01Z"
+    }}));
+    let tip_link = equivalent(&temp,&mut kept);
+    assert_eq!(tip_link.peer_link_index.as_ref().unwrap()["root"],[0]);
+    assert_eq!(tip_link.peer_link_index.as_ref().unwrap()["tip"],[1]);
+    append(&temp,"tip",delta(2,"A fresh reply","replace",false));
+    assert_eq!(equivalent(&temp,&mut kept).peer_link_index,tip_link.peer_link_index);
 }
 
 #[test]

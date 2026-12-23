@@ -2740,6 +2740,9 @@ impl ProjectionBoundary {
             *last = old.clone();
         }
         snapshot.peer_links.truncate(self.links);
+        if let Some(index) = &mut snapshot.peer_link_index {
+            index.remove(&snapshot.tip);
+        }
         snapshot.turn_edits.remove(&snapshot.tip);
         snapshot.context.clone_from(&self.context);
         snapshot.cost.clone_from(&self.cost);
@@ -3267,10 +3270,13 @@ impl Session {
                     *snapshot.turn_metas.last_mut().unwrap() = shown;
                 } else { snapshot.turn_metas.push(m.clone()); }
             }
+            let links_begin = snapshot.peer_links.len();
             for link in &reader.transcript.peer_links {
-                snapshot
-                    .peer_links
-                    .push((reader.id.clone(), link.clone()));
+                snapshot.peer_links.push((reader.id.clone(), link.clone()));
+            }
+            if links_begin < snapshot.peer_links.len() {
+                snapshot.peer_link_index.get_or_insert_with(HashMap::new)
+                    .insert(reader.id.clone(), (links_begin..snapshot.peer_links.len()).collect());
             }
             // What the conversation has cost so far: the turns before this one, and this one's receipt.
             snapshot.cost = crate::relay::conversation_cost([snapshot.cost.take()], reader.transcript.cost.clone());
@@ -3352,7 +3358,7 @@ impl Session {
         snapshot.started_label = crate::time_marker::started_label(
             snapshot.started_marker_at(), now.with_timezone(&chrono::Local).naive_local(),
         );
-        snapshot.index_peer_links();
+        snapshot.peer_link_index.get_or_insert_with(HashMap::new);
         // The public Snapshot is owned, so callers receive one final clone.
         // No settled item was reassembled or copied within Session itself.
         self.prefix = Some(prefix);
