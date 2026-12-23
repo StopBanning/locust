@@ -2200,9 +2200,14 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     .on_edit(|s: &mut State| &mut s.sidebar_query)
                     // Sidebar.tsx:1120–1126: the focused field has first
                     // refusal; when empty it lets Escape reach the window.
-                    .on_input_key(|s: &mut State, event, _| {
-                        if event.key != Key::Escape || s.sidebar_query.text.is_empty() {
-                            return false;
+                    .on_input_key(|s: &mut State, event, tx| {
+                        if event.key != Key::Escape { return false; }
+                        if s.sidebar_query.text.is_empty() {
+                            // Rune's default text editor consumes Escape as
+                            // blur before the window key handler. Give the
+                            // next Escape to the window explicitly, just as
+                            // Sidebar.tsx lets the empty input's key bubble.
+                            return crate::on_key(s, event, tx);
                         }
                         s.sidebar_query.clear();
                         true

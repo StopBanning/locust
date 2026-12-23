@@ -540,8 +540,13 @@ fn job207_naming_window() -> (crate::org::tests::Temp, store::Store, Runtime<Sta
 fn job207_fill_name(rt: &mut Runtime<State>, key: &str, words: &str) {
     for _ in 0..6 { rt.frame(0.05); }
     press(rt, key);
-    rt.key(KeyEvent { key: Key::Command('a'), mods: rune::Mods { cmd: true, logo: true, ..Default::default() } });
+    // Rune's logical Command key without extra modifiers is platform
+    // primary (Ctrl on Linux, Cmd on Mac); the logo key on Linux is
+    // Super, not select-all.
+    rt.key(Key::Command('a').into());
     rt.frame(0.05);
+    assert_eq!(rt.state.rename_draft.range(), (0, rt.state.rename_draft.text.len()),
+        "select all really chose the old name before typing its replacement");
     rt.paste(words);
     for _ in 0..6 { rt.frame(0.05); }
     assert_eq!(rt.state.rename_draft.text, words);
@@ -704,7 +709,12 @@ fn job207_teammate_menu_edit_opens_the_real_target_teammate_form() {
     let (_dir,_store,mut rt) = job207_teammate_menu_window("compact",false);
     job207_open_teammate_menu(&mut rt,"rail-tm_sage");
     press(&mut rt,"row-menu-item-edit");
-    assert_eq!(rt.state.people_panel.editing.as_deref(),Some("tm_sage"));
+    // people_panel::edit loads the complete saved record into entry; the
+    // old editing Option is not set by this form. Check its exact record and
+    // the drawn name field, not that unused option.
+    assert_eq!(rt.state.people_panel.entry["teammateId"], "tm_sage");
+    assert_eq!(rt.state.people_panel.fields[0].text, "Sage");
     assert!(rt.find("team-dialog-title").is_some(), "the real existing teammate form mounts");
+    assert!(rt.find("person-field-0").is_some(), "the actual target name input is mounted");
     assert!(rt.find("row-menu").is_none());
 }
