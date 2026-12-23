@@ -10,13 +10,11 @@ use std::collections::HashMap;
 pub(super) struct Answers {
     pub chosen: HashMap<String, String>,
     pub typed: HashMap<String, TextEdit>,
-    /// The question whose option was pressed last: where the card's focus is, so a number key answers it again.
-    pub focused: Option<String>,
 }
 
 /// A number key on the card (questionKeys.ts, 0.801): 1 to 9 choose that option of the question the focus is in, else
 /// of the first still without a choice. Not while a field takes the typing, nor with Ctrl, Alt or Cmd held.
-pub(super) fn handle_key(s: &mut State, event: &KeyEvent) -> bool {
+pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     // ApprovalCard.tsx:57–72 gives number keys only to the first rendered question form.
     let Some(card) = crate::approval_card::active_approvals(s).find(|card| !card.questions.is_empty() && card.answer_in.is_none())
         .filter(|card| !s.approval_replies.contains_key(&card.approval_id)) else { return false };
@@ -34,11 +32,21 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent) -> bool {
         .iter()
         .map(|q| locust_core::question_keys::NumberKeyQuestion { id: &q.id, options: q.options.iter().map(|o| o.label.as_str()).collect() })
         .collect();
-    let answer = locust_core::question_keys::number_key_answer(key, modified, typing, &questions, &inputs.chosen, inputs.focused.as_deref());
+    // ApprovalCard.tsx:80: the focused question comes from the actual control,
+    // and only an element inside this card can name it.
+    let focused = tx.focused().filter(|_| tx.focus_within(&format!("approval-{id}")))
+        .and_then(|key| questions.iter().find(|q| key.starts_with(&format!("question-{}-option-", q.id))))
+        .map(|q| q.id);
+    let answer = locust_core::question_keys::number_key_answer(key, modified, typing, &questions, &inputs.chosen, focused);
     let Some((question, label)) = answer else { return false };
-    let inputs = &mut s.approval_forms.entry(id).or_default().answers;
-    inputs.chosen.insert(question.clone(), label);
-    inputs.focused = Some(question);
+    let mut chosen = inputs.chosen.clone();
+    chosen.insert(question.clone(), label.clone());
+    let next = questions.iter().find(|q| !q.options.is_empty() && !chosen.contains_key(q.id))
+        .map(|q| format!("question-{}-option-0", q.id))
+        .unwrap_or_else(|| "send-answers".into());
+    s.approval_forms.entry(id).or_default().answers.chosen.insert(question, label);
+    // ApprovalCard.tsx:86–91: the next unanswered option, otherwise Send.
+    tx.focus_key(next);
     true
 }
 
@@ -142,6 +150,11 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
     let blank = Answers::default();
     let inputs = target.inputs(s).unwrap_or(&blank);
     let busy = matches!(target, Target::Main { .. }) && s.approval_replies.contains_key(&card.approval_id);
+    let first = !busy && matches!(target, Target::Main { .. })
+        && crate::approval_card::active_approvals(s)
+            .find(|card| !card.questions.is_empty() && card.answer_in.is_none())
+            .is_some_and(|first| first.approval_id == card.approval_id);
+    let initial_question = card.questions.iter().find(|q| !q.options.is_empty()).map(|q| q.id.as_str());
     let mut out = col().w_full().gap(10.0).key("questions");
     for question in &card.questions {
         let mut block = col().w_full().gap(6.0).key(format!("question-{}", question.id));
@@ -168,15 +181,20 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
                     .border(1.0, if on { p.amber } else { p.hairline })
                     .key(format!("question-{}-option-{index}", question.id))
                     .role("radio")
+                    .focusable(!busy)
                     .disabled(busy)
                     .label(option.label.clone())
                     .on_press(move |s: &mut State| {
                         if pick.current(s).is_some() && !matches!(&pick, Target::Main { approval_id, .. } if s.approval_replies.contains_key(approval_id)) {
                             let inputs = pick.inputs_mut(s);
                             inputs.chosen.insert(qid.clone(), label.clone());
-                            inputs.focused = Some(qid.clone());
                         }
                     });
+                // ApprovalCard.tsx:61–68: only the first visible question form takes
+                // an idle/empty message box, and only on its initial availability.
+                if first && index == 0 && initial_question == Some(question.id.as_str()) {
+                    line = line.focus_on_change_if_idle(card.approval_id.clone(), "composer");
+                }
                 if index < 9 {
                     line = line.child(text(format!("{}", index + 1)).font(type_::LABEL.mono()).color(p.muted));
                 }
@@ -213,10 +231,17 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
     let ready = card.questions.iter().all(|q| !answers_for(inputs, q).is_empty());
     let label = if card.questions.len() > 1 { "Send answers" } else { "Send answer" };
     let submit = target.clone();
+    let enter = target.clone();
     let mut buttons = row().gap(8.0).child(
         crate::look::controls::primary_button(&l, label, busy || !ready)
             .key("send-answers")
-            .on_press(move |s| send(s, &submit)),
+            .on_press(move |s| send(s, &submit))
+            .on_key(move |s: &mut State, event, tx| {
+                // ApprovalCard.tsx:86: Enter sends only after focus has reached Send.
+                if event.key != Key::Enter || event.mods != Default::default() { return false; }
+                if !tx.key_repeat() { send(s, &enter); }
+                true
+            }),
     );
     if card.skippable {
         buttons = buttons.child(

@@ -189,11 +189,12 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if !digit {
         // A typed letter goes to the chat box (DecisionCard.tsx): the person is replying in their own words, which
         // the card says they may.
-        if ch == ' ' || ch.is_control() {
+        if ch == ' ' || ch.is_control() || (tx.focused().is_some() && !tx.focus_within("decision-card")) {
             return false;
         }
         s.draft.focused = true;
         s.draft.insert(&ch.to_string());
+        tx.focus_key("composer");
         return true;
     }
     let idx = (ch as u8 - b'1') as usize;
@@ -313,7 +314,9 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         .label("A decision is needed to continue")
         .focusable(true)
         .tab_index(-1)
-        .no_focus_ring();
+        .no_focus_ring()
+        // DecisionCard.tsx:56–63: the card takes an empty composer, never option one.
+        .focus_on_change_if_idle(format!("{:?}", decision.source), "composer");
     for shadow in l.t.shadows("shadow-pending") {
         card = card.box_shadow(shadow);
     }

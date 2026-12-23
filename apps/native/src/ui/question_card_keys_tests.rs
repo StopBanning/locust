@@ -102,11 +102,11 @@ fn a_number_typed_into_the_cards_own_field_or_the_message_box_is_typing_not_a_ch
         field.focused = true;
         s.approval_forms.entry(s.pending_approvals[0].approval_id.clone()).or_default().answers.typed.insert("q1".into(), field);
     });
-    assert!(!question_card::handle_key(&mut rt.state, &KeyEvent::from(Key::Text("1".into()))));
+    assert!(!question_card::handle_key(&mut rt.state, &KeyEvent::from(Key::Text("1".into())), &mut Tx::default()));
     assert_eq!(chosen(&rt, "q1"), None);
     let mut rt = window();
     rt.state.draft.focused = true;
-    assert!(!question_card::handle_key(&mut rt.state, &KeyEvent::from(Key::Text("1".into()))));
+    assert!(!question_card::handle_key(&mut rt.state, &KeyEvent::from(Key::Text("1".into())), &mut Tx::default()));
 }
 
 #[test]
@@ -114,15 +114,15 @@ fn a_number_with_a_modifier_or_past_the_options_or_with_no_question_card_is_left
     let mut rt = window();
     let mut held = KeyEvent::from(Key::Text("1".into()));
     held.mods.cmd = true;
-    assert!(!question_card::handle_key(&mut rt.state, &held));
-    assert!(!question_card::handle_key(&mut rt.state, &KeyEvent::from(Key::Text("4".into()))));
+    assert!(!question_card::handle_key(&mut rt.state, &held, &mut Tx::default()));
+    assert!(!question_card::handle_key(&mut rt.state, &KeyEvent::from(Key::Text("4".into())), &mut Tx::default()));
     assert!(rt.state.approval_forms.get(&rt.state.pending_approvals[0].approval_id).is_none_or(|form| form.answers.chosen.is_empty()));
     // An approval with no questions leaves numbers to the decision card.
     let mut plain = State::default();
     let mut asked = card();
     asked.questions.clear();
     plain.pending_approvals = vec![asked];
-    assert!(!question_card::handle_key(&mut plain, &KeyEvent::from(Key::Text("1".into()))));
+    assert!(!question_card::handle_key(&mut plain, &KeyEvent::from(Key::Text("1".into())), &mut Tx::default()));
 }
 
 // ApprovalCard.tsx:61–68: the first card takes an empty composer, not a draft.
