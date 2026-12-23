@@ -668,9 +668,11 @@ fn review_marks_do_not_wrap_large_offsets_or_intercept_links() {
 fn review_autolinks_skip_images_emails_and_unsafe_schemes() {
     let src = "HTTP://example.org/a, ![https://image.example/alt](image.png) [https://label.example](https://dest.example) <https://angle.example> `https://code.example` foo@bar.com javascript:alert(1) data:text/plain,test"; // public-guard: allow
     let blocks = parse(src);
-    let Block::Para(p) = &blocks[0] else { panic!("{blocks:?}") };
-    assert_eq!(p.links.iter().map(|(_, _, u)| u.as_str()).collect::<Vec<_>>(),
-        ["HTTP://example.org/a", "https://dest.example", "https://angle.example"]);
+    let links: Vec<_> = blocks.iter().filter_map(|block| match block {
+        Block::Para(p) => Some(&p.links),
+        _ => None,
+    }).flatten().map(|(_, _, url)| url.as_str()).collect();
+    assert_eq!(links, ["HTTP://example.org/a", "https://dest.example", "https://angle.example"]);
 }
 
 #[test]

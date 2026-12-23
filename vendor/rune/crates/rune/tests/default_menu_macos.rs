@@ -32,9 +32,12 @@ fn main() {
         let root = default_macos::ensure(&app);
         let menu = root.itemAtIndex(0).unwrap().submenu().unwrap();
         let name = NSProcessInfo::processInfo().processName().to_string();
-        let titles: Vec<_> = (0..menu.numberOfItems()).map(|i| menu.itemAtIndex(i).unwrap().title().to_string()).collect();
-        assert_eq!(titles, [format!("About {name}"), "".into(), "Services".into(), format!("Hide {name}"),
-            "Hide Others".into(), "Show All".into(), "".into(), format!("Quit {name}")]);
+        let titles: Vec<_> = (0..menu.numberOfItems()).map(|i| {
+            let item = menu.itemAtIndex(i).unwrap();
+            (!item.isSeparatorItem()).then(|| item.title().to_string())
+        }).collect();
+        assert_eq!(titles, [Some(format!("About {name}")), None, Some("Services".into()), Some(format!("Hide {name}")),
+            Some("Hide Others".into()), Some("Show All".into()), None, Some(format!("Quit {name}"))]);
         let command = Flags::NSEventModifierFlagCommand;
         for (index, selector, key, modifiers) in [
             (0, sel!(orderFrontStandardAboutPanel:), "", command),
