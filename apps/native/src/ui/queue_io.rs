@@ -410,6 +410,36 @@ mod job201_recovery_tests {
     }
 
     #[test]
+    fn job201_kill_between_queue_removal_and_start_answer_recovers_every_word_held() {
+        // Electron conversationQueue.ts:44–63 has the same remove/dispatch gap.
+        // The app's real Send now starts a durable removal. Reopen without taking
+        // its answer (as if the process had died after the write).
+        let disk = Disk::new(serde_json::json!([
+            {"id":"one","key":"run_one","text":"First words.","attachments":["note.txt"]},
+            {"id":"two","key":"run_one","text":"Second words."},
+            {"id":"other","key":"run_other","text":"Other words."}
+        ]));
+        let (mut s, ready) = boot(&disk);
+        let (sent, heard) = mpsc::channel();
+        s.queue_io.dispatch_hook = Some(Arc::new(move |_, _| { let _ = sent.send(()); "Fixture refusal".into() }));
+        press_queue_send(&mut s, &mut Tx::default(), "run_one", "one", false);
+        ready.recv_timeout(Duration::from_secs(30)).expect("the removal landed");
+        assert_eq!(disk.rows().iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["other"]);
+        drop(s);
+        assert!(heard.try_recv().is_err(),"the old window didn't take the removal answer");
+        let (mut reopened, _ready) = boot(&disk);
+        assert_eq!(reopened.queue_rows.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["one","two","other"]);
+        assert_eq!(reopened.queue_rows[0].attachments,["note.txt"]);
+        for row in &reopened.queue_rows[..2] {
+            assert!(row.held.as_deref().is_some_and(|note|note.contains("may already have been sent")));
+        }
+        drain_queue_after_turn(&mut reopened,&mut Tx::default());
+        assert!(reopened.queue_in_flight.is_none() && !reopened.queue_io.writing(),"unknown receipt must never replay");
+        let (again, _) = boot(&disk);
+        assert_eq!(again.queue_rows, reopened.queue_rows, "held words survive another restart");
+    }
+
+    #[test]
     fn job201_quit_flushes_the_last_deferred_queue_write_before_returning() {
         // Electron index.ts:11581 flushes before missionService.dispose().
         // Isolate on_quit's process-wide teardown from unrelated tests.
