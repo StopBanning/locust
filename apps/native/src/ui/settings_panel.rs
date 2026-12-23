@@ -827,7 +827,7 @@ fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
         if let Some(card) = crate::claude_app_card::section(s, p)
             .filter(|_| !managed || matches!(s.claude_app.connection, Some(locust_core::claude_app::Connection::Added { .. })))
         {
-            section = section.child(card);
+            section = section.child(card.transition(rune::Transition::none()));
         }
         return section.key("door-card");
     }
@@ -885,7 +885,7 @@ fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
             ));
     }
     if let Some(card) = crate::claude_app_card::section(s, p) {
-        section = section.child(card);
+        section = section.child(card.transition(rune::Transition::none()));
     }
     if set.enabled {
         section = section.child(by_hand_fold(s, &l, door));
@@ -2069,6 +2069,10 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     match page {
         SettingsPageId::Appearance => return appearance_body(s, p),
         SettingsPageId::App => {
+            // LocustMcpSettings.tsx mounts the Claude-app row after its read.
+            // Lay out the General stack in the same frame as an inserted row,
+            // including the sections after it, so their old positions cannot overlap it.
+            body = body.motion(rune::Spring::NONE);
             let check_command = active_project_folder(s).and_then(|folder| {
                 let ws = workspace_settings::workspace_id_for(std::path::Path::new(&folder));
                 s.settings_panel.settings.check_commands.get(&ws).cloned()

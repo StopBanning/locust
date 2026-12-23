@@ -212,3 +212,26 @@ fn the_settings_copy_shows_the_shared_receipt_beside_the_copy_glyph() {
         assert_eq!(copy.help.as_deref(), Some("Copied"));
     }
 }
+
+// LocustMcpSettings.tsx:16–21,100–123 inserts the row at its full footprint after the read.
+#[test]
+fn the_late_claude_app_row_never_overlaps_the_settings_rows_around_it() {
+    for dark in [true, false] {
+        let mut rt = window(state(dark), rune::FontSmoothing::Off, true);
+        assert!(rt.find("claude-app-card").is_none());
+        let old_y = keyed(&rt, "door-by-hand-fold").rect[1];
+        // The job's result, as claude_app_card::poll publishes it to the mounted page.
+        rt.update(|s, _| {
+            s.claude_app.connection = Some(Connection::Added { restart: true, stale: false });
+        });
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+            let [_, y, _, h] = keyed(&rt, "claude-app-card").rect;
+            let manual = keyed(&rt, "door-by-hand-fold").rect;
+            assert!(manual[1] > old_y, "the following row makes room on the first frame");
+            assert!(y + h <= manual[1] + 0.5, "Claude app {y}–{}, By hand at {}", y + h, manual[1]);
+            let lede = keyed(&rt, "claude-app-lede").rect;
+            assert!(lede[1] + lede[3] <= manual[1] + 0.5, "the description clears the following hairline");
+        }
+    }
+}
