@@ -3,6 +3,7 @@ use rune::{El, Env, Runtime, TextEdit, TextStyle, col, text_input};
 
 struct S {
     draft: TextEdit,
+    build: fn(&S) -> El,
 }
 
 const LINE: f32 = 20.0;
@@ -15,7 +16,7 @@ fn field(s: &S, name: &str) -> El {
 fn caret_middle(build: fn(&S) -> El) -> f32 {
     let mut draft = TextEdit::new("words");
     draft.focused = true;
-    let mut rt = Runtime::new(S { draft }, move |s: &S, _: &mut rune::Cx<S>| col().padding(10.0).child(build(s)),
+    let mut rt = Runtime::new(S { draft, build }, |s: &S, _: &mut rune::Cx<S>| col().padding(10.0).child((s.build)(s)),
         (300.0, 200.0), Env::new(true, 2.0));
     rt.frame(0.0);
     let el = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("field")).unwrap();
@@ -42,8 +43,8 @@ fn a_field_of_many_lines_starts_at_its_top() {
 
 #[test]
 fn a_press_on_the_centred_words_puts_the_caret_there() {
-    let mut rt = Runtime::new(S { draft: TextEdit::new("words") },
-        |s: &S, _: &mut rune::Cx<S>| col().padding(10.0).child(field(s, "field").single_line().h(60.0)),
+    let mut rt = Runtime::new(S { draft: TextEdit::new("words"), build: |s| field(s, "field").single_line().h(60.0) },
+        |s: &S, _: &mut rune::Cx<S>| col().padding(10.0).child((s.build)(s)),
         (300.0, 200.0), Env::new(true, 2.0));
     rt.frame(0.0);
     rt.pointer_down(11.0, 40.0);
