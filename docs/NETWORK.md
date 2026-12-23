@@ -38,7 +38,7 @@ until it is listed here.
 | Skills from GitHub | `api.github.com` and `raw.githubusercontent.com`, for the public repository you name | When you press Look, Look for changes, or Keep in Settings > Teammates |
 | Voice typing's one-time files | `github.com/ggml-org/whisper.cpp`, `huggingface.co/ggerganov/whisper.cpp`, and their download CDNs | On Windows x64, only when you press Download in the microphone's first-use prompt |
 | OpenAI voice typing | `https://api.openai.com/v1/audio/transcriptions` | Only after choosing Your OpenAI account, saving your API key, allowing audio upload, and recording with the microphone |
-| A web page a teammate made, open in the preview | eight public hosts, for libraries and fonts only | While the page is open |
+| A web page a teammate made, open in the preview | Electron: eight public hosts, for libraries and fonts only; Rust: none | While the page is open |
 | A voice call (Talk, beside the microphone) | OpenAI's voice service, at the media address the call's answer names | On Windows, only while a call you started is on |
 | Scout's looks (a teammate that keeps watch) | GitHub, through your own GitHub CLI; then Scout's own model, through its agent (free: OpenCode's) | Only after you turn Scout on, every 10, 30 or 60 minutes while Locust runs, and its model only when something is new |
 | Pictures on a GitHub issue | `github.com/user-attachments` and `githubusercontent.com` only | When you choose an issue, so its pictures can sit in the chat box |
@@ -191,6 +191,8 @@ itself -- never the agent -- commits just that change on a new branch with the
 codespace's own GitHub sign-in, pushes it to the repository, and opens the pull
 request with your GitHub CLI here (`gh pr create`).
 
+**Native cloud computer (experimental core only).** Native does not mount this service in the window. Its core owner is off unless `LOCUST_NATIVE_CLOUD=1`: off makes no file, process, or GitHub CLI lookup. If explicitly enabled by a future caller, the same GitHub CLI and loopback probes described above are used; creating a computer additionally requires a separate confirmed Set up request. A refresh or turn retry cannot create one. No browser or agent runtime is attached by the core owner itself. If an owned computer disappears from the listing, Native may ask `github.com` through the same GitHub CLI for the signed-in account, the exact named codespace and the repository’s own codespaces. Only account-bound, permitted and complete evidence of absence clears a receipt; a new computer still requires a separate confirmed Set up. The provider account ID and per-repository outstanding create markers stay in the local receipt file. No token is stored in that file and the agent is not given these credentials.
+
 **Claude Code and Codex on your cloud computer (0.768).** Off until you pick
 Cloud computer for a Claude Code or Codex teammate. Locust installs that agent
 on the codespace from npm (`@anthropic-ai/claude-code` or `@openai/codex`, the
@@ -216,12 +218,17 @@ connectors and no add-ons. The greeting that comes back is kept on this
 computer, in Locust's own folder, and every play after that is the kept one,
 sending nothing.
 
-**A web page in the preview.** A page a teammate made runs inside Locust. It may
-load libraries, stylesheets and fonts -- GET and HEAD over https only -- from
+**A web page in the preview.** A page a teammate made runs inside Locust.
+In the Electron app it may load libraries, stylesheets and fonts -- GET and
+HEAD over https only -- from
 `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`, `esm.sh`,
 `cdn.tailwindcss.com`, `code.jquery.com`, `fonts.googleapis.com` and
 `fonts.gstatic.com`. Everything else it asks of the web is refused, so what it
-reads of your folder stays on this machine.
+reads of your folder stays on this machine. The Rust preview on the Mac
+loads from the same eight hosts, and only a script, a stylesheet or a font:
+a page there cannot fetch data or show a picture from them. A request to one of
+those hosts carries the address the page asked for, and a script module's also
+names the preview it came from (a random name, not your folder's).
 
 ## What stays on this machine
 
@@ -517,8 +524,9 @@ browser tabs in Locust keep all of WebKit's usual features.
 may run it in a separate, nonpersistent local preview surface. Page and
 Reload use the same workspace-checked `locust-page` handler; Source closes
 the running surface. This surface does not join the browser or its
-teammate tools, does not use browser sign-ins, and does not allow external
-subresources, navigation, pop-up windows or a network destination. A web
+teammate tools, does not use browser sign-ins, and loads nothing from the web
+but the libraries, stylesheets and fonts described under **A web page in the
+preview**. It allows no navigation or pop-up window. A web
 link the page opens in a new window is shown to you first, with its whole
 address or its first 300 characters, and opens in your browser only if you
 press **Open in your browser**. A file the page offers is saved only where

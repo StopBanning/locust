@@ -675,9 +675,65 @@ struct RelayState {
     spent_by_exchange: HashMap<String, usize>,
     spent_order: VecDeque<String>,
     deferred: HashMap<String, DeferredReply>,
+    /// Missions whose messages are starting teammates now: who waits for whom is recorded once every start has returned.
+    opening: Vec<String>,
+    /// What a run those starts began has already said or ended with, held until that record is made. A fast turn
+    /// ended before it, found nobody waiting, and its answer never went back (22 Dec 2026).
+    early: Vec<Early>,
+    /// The runs whose held news is being handled, so what they say next keeps its place behind it.
+    replaying: Vec<String>,
+}
+
+/// News from a run that came before the relay had recorded who is waiting for it.
+#[derive(Clone, Debug)]
+enum Early {
+    Shared(SharingMission, Vec<RelayedMessage>),
+    Ended(EndedMission),
+}
+
+impl Early {
+    fn mission_id(&self) -> &str {
+        match self {
+            Early::Shared(m, _) => &m.mission_id,
+            Early::Ended(m) => &m.mission_id,
+        }
+    }
+
+    fn relay(&self) -> Option<&RelayOrigin> {
+        match self {
+            Early::Shared(m, _) => m.relay.as_ref(),
+            Early::Ended(m) => m.relay.as_ref(),
+        }
+    }
 }
 
 impl RelayState {
+    /// Whether a mission that is still starting teammates began the run this news is from.
+    fn opened_by_a_start_under_way(&self, news: &Early) -> bool {
+        news.relay().is_some_and(|r| r.last_mission_of.iter().any(|(_, m)| self.opening.contains(m)))
+    }
+
+    /// Holds news that came too early, or whose run has earlier news still held. Gives back what can be handled now.
+    fn hold(&mut self, news: Early) -> Option<Early> {
+        let behind = self.replaying.iter().any(|m| m == news.mission_id())
+            || self.early.iter().any(|e| e.mission_id() == news.mission_id());
+        if behind || self.opened_by_a_start_under_way(&news) {
+            self.early.push(news);
+            return None;
+        }
+        Some(news)
+    }
+
+    /// The first held news whose turn has come. Its run is `replaying` until [`Marked`] is dropped.
+    fn next_early(&mut self) -> Option<Early> {
+        let at = self.early.iter().position(|e| {
+            !self.opened_by_a_start_under_way(e) && !self.replaying.iter().any(|m| m == e.mission_id())
+        })?;
+        let news = self.early.remove(at);
+        self.replaying.push(news.mission_id().to_owned());
+        Some(news)
+    }
+
     fn spend_of(&self, root: Option<&str>, hop: usize) -> usize {
         let recorded = root
             .and_then(|r| self.spent_by_exchange.get(r).copied())
@@ -1069,6 +1125,7 @@ impl<H: RelayHost> Relay<H> {
             return;
         }
         let prompt = entry.prompt_for(spent + 1);
+        let opening = self.opening(&entry.asker_mission_id);
         let outcome = self.start_for(
             &entry.recipient,
             &prompt,
@@ -1118,6 +1175,8 @@ impl<H: RelayHost> Relay<H> {
                 }
             }
         }
+        drop(opening);
+        self.take_early();
     }
 
     fn return_answer(&self, exchange: &OpenExchange, ended: &EndedMission) -> bool {
@@ -1288,10 +1347,43 @@ impl<H: RelayHost> Relay<H> {
         }
     }
 
+    /// Marks a mission as starting teammates until the guard is dropped; [`Relay::take_early`] follows it.
+    fn opening(&self, mission_id: &str) -> Marked<'_> {
+        self.state.lock().unwrap().opening.push(mission_id.to_owned());
+        Marked { state: &self.state, list: |st| &mut st.opening, mission_id: mission_id.to_owned() }
+    }
+
+    /// Handles what was held while a start was being recorded, in the order it came.
+    fn take_early(&self) {
+        loop {
+            let Some(news) = self.state.lock().unwrap().next_early() else { return };
+            let _replaying = Marked { state: &self.state, list: |st| &mut st.replaying, mission_id: news.mission_id().to_owned() };
+            match news {
+                Early::Shared(mission, posted) => self.shared_now(&mission, &posted),
+                Early::Ended(mission) => self.ended_now(&mission),
+            }
+        }
+    }
+
     pub fn on_shared(&self, mission: &SharingMission, posted: &[RelayedMessage]) {
         if posted.is_empty() {
             return;
         }
+        let news = Early::Shared(mission.clone(), posted.to_vec());
+        if self.state.lock().unwrap().hold(news).is_none() {
+            return;
+        }
+        self.shared_now(mission, posted);
+    }
+
+    fn shared_now(&self, mission: &SharingMission, posted: &[RelayedMessage]) {
+        let opening = self.opening(&mission.mission_id);
+        self.start_the_shared(mission, posted);
+        drop(opening);
+        self.take_early();
+    }
+
+    fn start_the_shared(&self, mission: &SharingMission, posted: &[RelayedMessage]) {
         if matches!(mission.started_by, Some(MissionStarter::Mcp)) {
             let message =
                 "Shares from another app are visible in Locust. No teammate was started automatically."
@@ -1618,6 +1710,13 @@ impl<H: RelayHost> Relay<H> {
     }
 
     pub fn on_run_ended(&self, mission: &EndedMission) {
+        if self.state.lock().unwrap().hold(Early::Ended(mission.clone())).is_none() {
+            return;
+        }
+        self.ended_now(mission);
+    }
+
+    fn ended_now(&self, mission: &EndedMission) {
         let (exchange, others) = {
             let mut st = self.state.lock().unwrap();
             let ex = st.exchanges.remove(&mission.mission_id);
@@ -1733,6 +1832,24 @@ impl<H: RelayHost> Relay<H> {
         };
         for other in other_deferred {
             self.deliver_deferred(&other);
+        }
+    }
+}
+
+/// A mission's place in `opening` or `replaying`, given up when dropped, so a panic on the way holds nobody's news for good.
+struct Marked<'a> {
+    state: &'a Mutex<RelayState>,
+    list: fn(&mut RelayState) -> &mut Vec<String>,
+    mission_id: String,
+}
+
+impl Drop for Marked<'_> {
+    fn drop(&mut self) {
+        // A poisoned lock is left alone: panicking again while a panic unwinds would end the whole app.
+        let Ok(mut st) = self.state.lock() else { return };
+        let list = (self.list)(&mut st);
+        if let Some(at) = list.iter().position(|m| *m == self.mission_id) {
+            list.remove(at);
         }
     }
 }

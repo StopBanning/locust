@@ -163,6 +163,25 @@ fn a_page_that_could_not_run_is_tried_in_another_conversation() {
 }
 
 #[test]
+fn a_page_that_could_not_run_is_tried_again_on_coming_back_to_it() {
+    let (_t, mut rt) = thread("refused-back", &[("index.html", PAGE)]);
+    {
+        let mut host = host(&rt.state);
+        let tab = host.tabs[0].id;
+        host.cannot_show(tab, locust_core::page_preview::rules::NOT_ISOLATED);
+    }
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(running(&rt.state).is_empty(), "it could not run");
+    for mission in ["mission_other", "mission_page"] {
+        rt.update(|s, _| s.ledger = Some(pane(s, mission, turn(&[("index.html", PAGE)]))));
+        settle(&mut rt);
+    }
+    assert_eq!(running(&rt.state).len(), 1, "a refusal goes with its card");
+    assert!(!texts(&rt).contains(locust_core::page_preview::rules::NOT_ISOLATED));
+}
+
+#[test]
 fn a_page_that_cannot_run_says_why_in_its_place() {
     let (_t, mut rt) = thread("refused", &[("index.html", PAGE)]);
     {

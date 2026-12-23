@@ -615,8 +615,8 @@ fn page(
             crate::invariants::lock(shared).cannot_show(id, rules::NOT_ISOLATED);
             view.setHidden(true);
         } else if preview {
-            // Fail closed: block every network resource, including subframes and sockets.
-            // CDN exceptions require a request-method-aware transport; do not weaken to host-only rules.
+            // Fail closed: block every network resource, including subframes and sockets, but for the libraries,
+            // stylesheets and fonts `BLOCK_RULES` names. Never host-only: a page could then send to those hosts.
             let controller = controller.clone();
             let ready2 = ready.clone();
             let host = shared.clone();

@@ -581,11 +581,17 @@ pub(super) fn view<S: 'static>(
         .center()
         .fill(l.c("overlay-scrim"))
         .backdrop_blur(l.t.px("scrim-blur"))
-        .transition(entry(rune::Transition::opacity(), motion::COMMAND_PALETTE_SCRIM_ENTRY))
+        .transition(entry(
+            rune::Transition::opacity(),
+            crate::look::motion::COMMAND_PALETTE_SCRIM_ENTRY,
+        ))
         .child(
             frame.transition(entry(
                 rune::Transition::opacity()
-                    .combined(rune::Transition::offset(0., motion::COMMAND_PALETTE_ENTRY_Y))
+                    .combined(rune::Transition::offset(
+                        0.,
+                        crate::look::motion::COMMAND_PALETTE_ENTRY_Y,
+                    ))
                     .combined(rune::Transition::scale(motion::COMMAND_PALETTE_ENTRY_SCALE)),
                 crate::look::motion::ROUTINE_DIALOG_ENTRY,
             )),

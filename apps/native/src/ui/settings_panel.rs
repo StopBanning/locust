@@ -102,6 +102,8 @@ pub(super) struct Panel {
     pub update_service: Option<AppUpdates>,
     /// The service of a copy with a feed, being made away from the window's thread.
     update_making: Latest<AppUpdates>,
+    /// The newer release a copy that cannot replace itself is told about (update_banner.rs).
+    pub(super) by_hand: crate::update_banner::ByHand,
     update_jobs: settings_updates_job::UpdateJobs,
     /// "Voice typing": the model picked, whether a key is kept, and the key field.
     pub voice: crate::voice_settings::Line,
@@ -183,6 +185,10 @@ fn build_update_service(s: &mut State) {
     let version = if s.home.current_version.is_empty() { env!("CARGO_PKG_VERSION").to_owned() } else { s.home.current_version.clone() };
     let waker = s.send_waker.clone();
     let lane_file = settings_updates_job::lane_file(s.data.as_ref());
+    if let Some(feed) = feed.clone() {
+        let version = version.clone();
+        s.settings_panel.by_hand.start(waker.clone(), move || locust_core::mac_self_update::by_hand(&feed, &version));
+    }
     build_update_service_with(s, feed, move |feed| {
         locust_core::updates::this_copys_update_service(
             feed,
@@ -240,6 +246,7 @@ pub(super) fn keep_update_service(from: &mut State, to: &mut State) {
     to.update = std::mem::take(&mut from.update);
     to.update_service = from.update_service.take();
     to.update_making = std::mem::take(&mut from.update_making);
+    to.by_hand = std::mem::take(&mut from.by_hand);
 }
 
 fn active_project_folder(s: &State) -> Option<String> {
