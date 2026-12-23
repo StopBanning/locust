@@ -187,3 +187,45 @@ fn general_leaves_electrons_section_margin_between_the_standalone_settings() {
         assert!((gap - margin).abs() < 0.25, "expected {margin}px, drew {gap}px");
     }
 }
+
+#[test]
+fn configured_general_controls_stay_inside_their_sections_at_minimum_width() {
+    use locust_core::your_account::AccountSyncState;
+
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - 268.0;
+    for (sync, phone_on, scout_on) in [
+        (AccountSyncState::Off, false, false),
+        (AccountSyncState::On, true, true),
+    ] {
+        let mut s = State::default();
+        crate::settings_reference_scenes::general(&mut s);
+        s.settings_panel.account.status.sync = sync;
+        s.settings_panel.account.status.syncing = phone_on;
+        let phone = s.settings_panel.phone.as_mut().unwrap();
+        phone.enabled = phone_on;
+        phone.url = phone_on.then(|| "http://example.invalid:47740/#example".into());
+        s.scout.state.as_mut().unwrap().settings.on = scout_on;
+
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = rune::Runtime::with_text(s, |s, _| view(s, &Palette::new(true)),
+            (width, 3400.0), rune::Env::new(true, 1.0), fonts);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let nodes = rt.elements();
+        let get = |key: &str| nodes.iter().find(|n| n.key.as_deref() == Some(key)).unwrap();
+        for (section, key) in [
+            ("settings-section-your-account", "account-switch"),
+            ("settings-section-your-phone", "phone-switch"),
+            ("settings-section-scout-keeps-watch", "scout-setting-switch"),
+        ] {
+            let section = get(section);
+            let control = get(key);
+            assert!(control.rect[0] >= section.rect[0] + 15.75, "{key}");
+            assert!(control.rect[0] + control.rect[2] <= section.rect[0] + section.rect[2] - 15.75, "{key}");
+        }
+        if phone_on {
+            assert!(!get("account-sync-now").focusable);
+        }
+    }
+}
