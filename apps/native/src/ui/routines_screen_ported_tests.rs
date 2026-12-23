@@ -126,7 +126,8 @@ fn saved_ids(s: &State) -> Vec<String> {
 
 fn routine(id: &str, name: &str, schedule: Option<Value>) -> Value {
     let mut r = json!({"routineId": id, "name": name, "teammateId": "codec", "steps": ["Review changes"], "runs": 1,
-        "createdAt": "2026-11-01T00:00:00.000Z", "learnedFrom": []});
+        "createdAt": "2026-11-01T00:00:00.000Z", "learnedFrom": [],
+        "route": {"runtime": "codex", "mode": "ask"}});
     if let Some(schedule) = schedule {
         r["schedule"] = schedule;
     }
