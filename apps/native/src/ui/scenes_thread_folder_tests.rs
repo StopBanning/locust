@@ -106,3 +106,18 @@ fn a_conversation_whose_folder_is_unknown_shows_no_other_folders_changes() {
         assert_eq!(crate::thread_view::conversation_folder(&s), s.home.folder_path.as_ref().map(std::path::PathBuf::from));
     }
 }
+
+/// The same folder for what a reply opens beside the thread and for a page in the browser there: a file it names is read
+/// where the conversation ran, not in the window's folder (App.tsx:2268-2274 reads it in the active workspace).
+#[test]
+fn a_file_a_reply_names_opens_from_the_folder_the_conversation_ran_in() {
+    let mut s = State::default();
+    thread_folder_scene(&mut s);
+    let ran = crate::thread_view::conversation_folder(&s).expect("the conversation's folder is known");
+    let open = std::path::PathBuf::from(s.home.folder_path.clone().unwrap());
+    std::fs::write(ran.join("same-name.txt"), "from the conversation").unwrap();
+    std::fs::write(open.join("same-name.txt"), "from the window").unwrap();
+    crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: "same-name.txt".into(), start: 0, end: 0 });
+    let (_, body) = s.file_view.as_ref().expect("the viewer opened");
+    assert!(body.as_ref().is_ok_and(|text| text.contains("from the conversation")), "{body:?}");
+}

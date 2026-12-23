@@ -312,12 +312,7 @@ pub(super) fn open_file(s: &mut State, target: FileTarget) {
     let root = if locust_core::image_files::is_image_path(&target.path) {
         crate::activity_drawers::foot_workspace(s).map(PathBuf::from)
     } else {
-        selected_conversation(s).and_then(|(t, _)| {
-            t.folder.as_deref().map(PathBuf::from).or_else(|| {
-                locust_core::page_preview::is_page_path(Path::new(&target.path))
-                    .then(|| s.data.as_ref().and_then(|store| native::folder_for(t, store.electron()).ok())).flatten()
-            })
-        })
+        crate::thread_view::conversation_folder(s)
     };
     open_file_in(s, target, root.as_deref());
 }

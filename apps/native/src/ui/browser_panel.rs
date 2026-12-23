@@ -346,7 +346,7 @@ fn keep_up(s: &mut State) -> Duration {
         // The folder a page may read from: looked up for a newly selected teammate at once, else with the sign-ins.
         // Falls back to the home folder when comparing without a selected teammate (compare_view::active_folder).
         let key = selected_conversation(s)
-            .map(|(t, _)| (t.id.clone(), t.folder.clone()))
+            .map(|(t, _)| (t.id.clone(), crate::thread_view::recorded_workspace(s, None).or_else(|| t.folder.clone())))
             .or_else(|| {
                 s.home
                     .folder_path
@@ -357,25 +357,7 @@ fn keep_up(s: &mut State) -> Duration {
         if due || key != s.browser.workspace_for {
             #[cfg(test)]
             READS.with(|n| n.set(n.get() + 1));
-            h.workspace = selected_conversation(s)
-                .and_then(|(t, _)| {
-                    s.data
-                        .as_ref()
-                        .and_then(|store| native::folder_for(t, store.electron()).ok())
-                        .or_else(|| {
-                            t.folder
-                                .as_deref()
-                                .filter(|f| !f.is_empty())
-                                .map(std::path::PathBuf::from)
-                        })
-                })
-                .or_else(|| {
-                    s.home
-                        .folder_path
-                        .as_deref()
-                        .filter(|f| !f.is_empty())
-                        .map(std::path::PathBuf::from)
-                });
+            h.workspace = crate::thread_view::conversation_folder(s);
             s.browser.workspace_for = key;
         }
     }

@@ -492,10 +492,8 @@ mod talk_choice_tests;
 
 fn call_options(s: &State, store: &store::Store) -> Option<CallOptions> {
     let (teammate, conversation) = selected_conversation(s)?;
-    let folder = teammate
-        .folder
-        .as_deref()
-        .or(s.home.folder_path.as_deref())?;
+    // Where the conversation runs, as its other panels have it (App.tsx hands the call its own workspace).
+    let folder = crate::thread_view::conversation_folder(s)?;
     let voice_teammate = (!native::is_nobody(teammate)).then(|| {
         let voice = locust_core::people::team(store).ok().and_then(|team| {
             team["teammates"]
@@ -523,7 +521,7 @@ fn call_options(s: &State, store: &store::Store) -> Option<CallOptions> {
         }
     });
     Some(CallOptions {
-        folder: folder.into(),
+        folder,
         offer: String::new(),
         teammate: voice_teammate,
         voice: Some(locust_core::talk_shortcut::chosen_voice(store)
@@ -548,7 +546,7 @@ fn call_refusal(s: &State) -> Option<String> {
     if let Some(managed) = codex_voice::call_policy_refusal(false) {
         return Some(managed);
     }
-    if s.ledger.as_ref().is_none_or(|pane| pane.header.folder.is_none()) && s.home.folder_path.is_none() {
+    if crate::thread_view::conversation_folder(s).is_none() && s.ledger.as_ref().is_none_or(|pane| pane.header.folder.is_none()) && s.home.folder_path.is_none() {
         return Some("Pick a folder first.".into());
     }
     // Still being checked, or not asked yet, is not ready: Electron draws nothing until the answer is in.

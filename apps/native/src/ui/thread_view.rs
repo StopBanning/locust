@@ -2678,7 +2678,8 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
 /// folder; a file outside it is attached as the drop path attaches one) and Choose a folder (Home's folder dialog), each
 /// a droplet with its words beside it on the liquid's own surface, outside the liquid.
 fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) -> El {
-    let folder = teammate.folder.clone().or_else(|| s.home.folder_path.clone());
+    let folder = conversation_folder(s).map(|path| path.to_string_lossy().into_owned())
+        .or_else(|| teammate.folder.clone()).or_else(|| s.home.folder_path.clone());
     let attach = {
         let folder = folder.clone();
         move |s: &mut State, tx: &mut rune::Tx| {
@@ -2786,7 +2787,7 @@ pub(crate) fn conversation_folders(s: &State, teammate: Option<&Teammate>) -> (n
 }
 
 /// The folder the open conversation's last turn recorded, by its id.
-fn recorded_workspace(s: &State, teammate: Option<&Teammate>) -> Option<String> {
+pub(crate) fn recorded_workspace(s: &State, teammate: Option<&Teammate>) -> Option<String> {
     s.ledger
         .as_ref()
         .filter(|pane| teammate.is_none_or(|t| pane.header.id == t.id))

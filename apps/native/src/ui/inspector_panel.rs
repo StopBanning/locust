@@ -69,17 +69,13 @@ fn reports_for_state(s: &State) -> Vec<RunReport> {
     let Some(pane) = &s.ledger else {
         return Vec::new();
     };
-    let workspace = pane
-        .header
-        .folder
-        .as_deref()
-        .or(s.home.folder_path.as_deref());
+    let workspace = crate::thread_view::conversation_folder(s).map(|path| path.to_string_lossy().into_owned());
     let inputs = pane
         .worker
         .as_ref()
         .map(|w| w.inspector_inputs())
         .unwrap_or_default();
-    build_conversation_reports(&inputs, workspace)
+    build_conversation_reports(&inputs, workspace.as_deref())
 }
 
 fn tone_color(tone: SignalTone, l: &Look) -> Color {
