@@ -186,7 +186,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed |= refresh_edit_skills(s);
     }
     // What a finished reply did to memory (memory-reader.ts `memory-changed`): the newest says the Memory screen's notice.
-    for update in locust_core::native::take_memory_changes() {
+    for update in locust_core::engine_api::api().memory_changes() {
         heard_memory_changed(s, &update);
         changed = true;
     }

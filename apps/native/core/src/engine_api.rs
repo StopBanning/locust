@@ -90,6 +90,16 @@ pub trait EngineApi: std::marker::Send + Sync {
     {
         Err("This engine cannot keep auto-compact levels.".into())
     }
+    /// Chat transports belong to the same engine as turns and approval cards.
+    /// An older or unsupported engine must refuse rather than open a local bot.
+    fn chat(&self, _app: crate::chat_apps::ChatAppId, _change: crate::chat_host::ChatChange)
+        -> Result<crate::chat_apps::ChatAppSettings, String> {
+        Err(crate::chat_host::UNSUPPORTED.into())
+    }
+    fn chat_changes(&self) -> u64 { 0 }
+    fn chat_away(&self, _away: bool) {}
+    fn chat_startup(&self) {}
+    fn chat_shutdown(&self) {}
     /// Ask every running turn to stop and record its ending, without waiting.
     fn shut_down(&self);
     /// Wait until the endings asked for by [`EngineApi::shut_down`] are written.
@@ -113,6 +123,19 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn relay_live_state(&self, mission_ids: &[String]) -> native::RelayLiveState {
         let _ = mission_ids;
         native::RelayLiveState::default()
+    }
+    /// Memory updates from finished turns, handed over to the window once.
+    fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { Vec::new() }
+    /// The carry-on decision for a turn that has left the running list.
+    fn may_tell_of_end(&self, _mission: &str) -> Option<bool> { Some(true) }
+    /// Read bundle's authoritative ending and carried-on mission ids.
+    fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { Default::default() }
+    /// File restoration must share its running-folder gate with the turn owner.
+    fn undo_checkpoint(&self, _folder: &std::path::Path, _mission: &str) -> Result<serde_json::Value, String> {
+        Err("This engine cannot undo a checkpoint.".into())
+    }
+    fn put_back_checkpoint(&self, _folder: &std::path::Path, _turns: &[String]) -> Result<serde_json::Value, String> {
+        Err("This engine cannot put back changes.".into())
     }
     /// Pending room notices (drained room queue wakeups, completion notices, board moves).
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice>;
@@ -187,17 +210,37 @@ impl EngineApi for InProcess {
         let store = native::store().ok_or("Native data folder is unavailable.")?;
         native::choose_auto_compact(&store, conversation, tip, runtime, window, level)
     }
+    fn chat(&self, app: crate::chat_apps::ChatAppId, change: crate::chat_host::ChatChange)
+        -> Result<crate::chat_apps::ChatAppSettings, String> {
+        crate::chat_host::local_request(app, change)
+    }
+    fn chat_changes(&self) -> u64 { crate::chat_host::local_changes() }
+    fn chat_away(&self, away: bool) { crate::chat_host::local_away(away); }
+    fn chat_startup(&self) { crate::chat_host::start_local(); }
+    fn chat_shutdown(&self) { crate::chat_host::stop_local(); }
     fn shut_down(&self) {
         native::shutdown_in_background();
     }
     fn wait_for_shutdown(&self) {
         native::wait_for_shutdown();
+        self.chat_shutdown();
     }
     fn account_in_use(&self, agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
         native::account_in_use(agent, account_id)
     }
     fn relay_live_state(&self, mission_ids: &[String]) -> native::RelayLiveState {
         native::relay_live_state(mission_ids)
+    }
+    fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { native::take_memory_changes() }
+    fn may_tell_of_end(&self, mission: &str) -> Option<bool> { native::may_tell_of_end(mission) }
+    fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { native::end_attention_state() }
+    fn undo_checkpoint(&self, folder: &std::path::Path, mission: &str) -> Result<serde_json::Value, String> {
+        let store = native::store().ok_or("Locust's store is not available.")?;
+        crate::checkpoints::undo_here(&store, folder, mission).map_err(|e| e.to_string())
+    }
+    fn put_back_checkpoint(&self, folder: &std::path::Path, turns: &[String]) -> Result<serde_json::Value, String> {
+        let store = native::store().ok_or("Locust's store is not available.")?;
+        crate::checkpoints::put_back_here(&store, folder, turns).map_err(|e| e.to_string())
     }
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
         native::take_room_notices()

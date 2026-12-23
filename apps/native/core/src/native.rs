@@ -2195,6 +2195,13 @@ pub fn may_tell_of_end(mission: &str) -> Option<bool> {
     Some(!crate::invariants::lock(&CARRIED).iter().any(|m| m == mission))
 }
 
+/// Attention is decided in the process that ends and carries turns, not the window's local statics.
+pub(crate) fn end_attention_state() -> (Vec<String>, Vec<String>) {
+    let unsaid = crate::invariants::lock(&UNSAID);
+    let carried = crate::invariants::lock(&CARRIED);
+    (unsaid.clone(), carried.clone())
+}
+
 /// main/carry-on.ts `carry`: carry a turn that stopped on its plan, its provider or its process on to another agent.
 /// The new turn continues the conversation in the stopped turn's mode (and an app's folder), told what was done.
 /// Returns the new turn's id, the folder it works in and the mode it runs in.

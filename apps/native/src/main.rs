@@ -1092,7 +1092,13 @@ pub(crate) fn join_engine(window: bool) {
             }
             let _ = locust_core::engine_api::install(engine);
         }
-        Err(why) => eprintln!("{why} Turns run in this process instead."),
+        Err(why) => {
+            eprintln!("{why} Turns run in this process instead.");
+            if window {
+                let _ = std::thread::Builder::new().name("chat-local-startup".into())
+                    .spawn(|| locust_core::engine_api::api().chat_startup());
+            }
+        }
     }
 }
 
@@ -2989,6 +2995,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return data && poll_data(s, now, tx);
     }
     let stood = s.frame_clock;
+    #[cfg(not(test))]
+    if !s.demo && s.engine == Some(Kind::Native) {
+        locust_core::chat_host::window_away(!s.window_focused || !tx.shown());
+    }
     s.frame_clock = working_shimmer::on_step(now);
     if tx.shown() {
         if let Some(wake) = look::orb::tick(s, now) { tx.paint_after(wake); }
@@ -4064,6 +4074,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Locust taps you on the shoulder only while its window is elsewhere (attention.ts shouldNotify).
         .on_window_focus(|s: &mut State, focused: bool, _tx: &mut Tx| {
             s.window_focused = focused;
+            #[cfg(not(test))]
+            if !s.demo && s.engine == Some(Kind::Native) {
+                locust_core::chat_host::window_away(!focused || !_tx.shown());
+            }
             // Back from a sign-in window: its row offers the button again and the agents are asked again.
             if focused {
                 agents_section::window_focused(s, std::time::Instant::now());
