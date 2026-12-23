@@ -1205,6 +1205,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.rooms.load_job.set_waker(waker.clone());
     scout_cards::setup_wakers(s, &waker);
     phone_section::setup(s, waker.clone());
+    s.rooms.change_job.set_waker(waker.clone());
     s.rooms.action_job.set_waker(waker);
     if !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && !s.demo && s.session_places.is_none() {
         s.session_places = locust_core::session_import::SessionPlaces::from_env();

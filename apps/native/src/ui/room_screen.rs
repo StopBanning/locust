@@ -84,7 +84,11 @@ pub(super) struct RoomsState {
     pub readable: bool,
     pub transcripts: HashMap<String, RoomTranscriptView>,
     pub load_job: Latest<Result<RoomsSnapshot, String>>,
+    /// A post on its way: seconds, while every member is asked.
     pub action_job: Latest<Result<RoomActionOutcome, String>>,
+    /// Everything else done to a room. Its own job, so a rename or a task ticked while a post goes out is not dropped
+    /// (Electron holds only the post box meanwhile, RoomScreen.tsx:1648).
+    pub change_job: Latest<Result<RoomActionOutcome, String>>,
     pub last_refresh: Option<Instant>,
     answer_clock_ms: Option<i64>,
     /// The second the running answer clocks have a wake for (`working_shimmer::next_grid_wake`).
@@ -492,6 +496,8 @@ pub(super) fn open_room(s: &mut State, room_id: String) {
     s.rooms.open_task_menu = None;
     s.rooms.confirming_task_remove = None;
     s.rooms.error = None;
+    // What one room said is not said in another (App.tsx:9748).
+    s.rooms.notice = None;
     refresh(s);
 }
 
@@ -748,7 +754,11 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         }
     }
 
-    if let Some(res) = s.rooms.action_job.take() {
+    let posted = s.rooms.action_job.take().map(|res| (true, res));
+    let done = s.rooms.change_job.take().map(|res| (false, res));
+    // Each read the rooms as it ended: with both in at once, or one still out, the screen reads them again.
+    need_refresh |= (posted.is_some() && done.is_some()) || (done.is_some() && s.rooms.action_job.is_pending());
+    for (is_post, res) in posted.into_iter().chain(done) {
         changed = true;
         match res {
             Ok(RoomActionOutcome::Created { room, snapshot }) => {
@@ -756,6 +766,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 s.rooms.active = RoomView::Room(room.room_id);
                 apply_snapshot(s, snapshot);
                 s.rooms.create_error = None;
+                s.rooms.error = None;
                 s.rooms.create_name.replace_text("");
                 s.rooms.create_picks.clear();
             }
@@ -792,7 +803,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
             }
             Err(e) => {
                 // Theirs to try again with, unless they have written something else since (RoomScreen.tsx:573).
-                if let Some(words) = s.rooms.sending.take() && s.rooms.draft.text.is_empty() {
+                if is_post && let Some(words) = s.rooms.sending.take() && s.rooms.draft.text.is_empty() {
                     s.rooms.draft.replace_text(words);
                 }
                 if matches!(s.rooms.active, RoomView::New | RoomView::List) {
@@ -874,12 +885,12 @@ pub(super) fn submit_create(s: &mut State) {
         s.rooms.create_error = Some(reason);
         return;
     }
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         let room = room_store::create(&store, &name, &picks)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::Created { room, snapshot })
@@ -895,12 +906,12 @@ pub(super) fn submit_rename(s: &mut State, room_id: String) {
         s.rooms.error = Some("Give the room a name.".to_owned());
         return;
     }
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         room_store::rename(&store, &room_id, &name)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::Renamed { snapshot })
@@ -911,12 +922,12 @@ pub(super) fn submit_remove(s: &mut State, room_id: String) {
     let Some(store) = s.data.clone() else {
         return;
     };
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         room_store::remove(&store, &room_id)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::Removed { snapshot })
@@ -960,12 +971,12 @@ pub(super) fn submit_task(s: &mut State, request: RoomTaskRequest) {
     let Some(store) = s.data.clone() else {
         return;
     };
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         room_store::update_task(&store, request)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::TaskUpdated { snapshot })
@@ -1279,7 +1290,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
                 .shrink(),
         )
         .child(
-            button(l, "Create room", Tone::Active, blocked.is_some() || s.rooms.action_job.is_pending())
+            button(l, "Create room", Tone::Active, blocked.is_some() || s.rooms.change_job.is_pending())
                 .key("room-create-submit")
                 .on_press(|s: &mut State| submit_create(s)),
         );
@@ -2803,12 +2814,12 @@ mod tests {
         assert_eq!((remove.role, remove.label.as_deref(), remove.focusable), ("menuitem", Some("Remove this room"), true));
         job107_press(&mut rt, "room-remove-btn");
         assert_eq!(job107_item(&rt, "room-remove-confirm").label.as_deref(), Some("Remove for good?"));
-        assert!(rt.state.rooms.confirming_remove && !rt.state.rooms.action_job.is_pending());
+        assert!(rt.state.rooms.confirming_remove && !rt.state.rooms.change_job.is_pending());
         rt.key(Key::Escape.into());
         rt.frame(0.016);
         assert!(rt.find("room-menu").is_none());
         assert!(!rt.state.rooms.confirming_remove);
-        assert!(!rt.state.rooms.action_job.is_pending());
+        assert!(!rt.state.rooms.change_job.is_pending());
     }
 
     // case: RoomScreen.tsx:1578–1597,1636–1638 — options at the actual caret, with a role beside the selected teammate.

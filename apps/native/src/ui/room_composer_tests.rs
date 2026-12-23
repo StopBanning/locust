@@ -126,3 +126,77 @@ fn a_rooms_error_outlasts_the_next_read_of_the_rooms() {
     assert!(rt.find("room-error").is_some(), "the error line is still drawn");
     assert_eq!(rt.state.rooms.error.as_deref(), Some("Give the room a name."));
 }
+
+/// A room made from the form opens without the last room's error line (open_room clears it the same way).
+#[test]
+fn a_new_room_opens_without_the_last_rooms_error() {
+    let (_temp, store) = crate::org::tests::temp_store();
+    let first = room_store::create(&store, "The Library", &["tm_gone".into()]).unwrap();
+    let mut rt = room_window(store, &first.room_id);
+    rt.update(|s, _| {
+        s.rooms.rename_draft.replace_text("   ");
+        submit_rename(s, first.room_id.clone());
+    });
+    assert_eq!(rt.state.rooms.error.as_deref(), Some("Give the room a name."));
+    let (send, done) = channel();
+    rt.update(|s, _| {
+        open_new(s);
+        s.rooms.create_name.replace_text("The Annex");
+        s.rooms.create_picks = vec!["tm_gone".into()];
+        s.rooms.change_job.set_waker(Arc::new(move || {
+            let _ = send.send(());
+        }));
+        submit_create(s);
+    });
+    wait(&done);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+    });
+    rt.frame(0.016);
+    assert!(matches!(&rt.state.rooms.active, RoomView::Room(id) if *id != first.room_id));
+    assert_eq!(rt.state.rooms.error, None);
+    assert!(rt.find("room-error").is_none());
+}
+
+/// A post can be seconds on its way. A rename meanwhile is done, not dropped, and a refused one leaves the post's words
+/// alone; opening another room drops what this one said (App.tsx:9748).
+#[test]
+fn a_room_can_be_changed_while_a_post_goes_out() {
+    let (_temp, store) = crate::org::tests::temp_store();
+    let room = room_store::create(&store, "The Library", &["tm_gone".into()]).unwrap();
+    let mut rt = room_window(store.clone(), &room.room_id);
+    let (hold, held) = channel::<()>();
+    let (send, done) = channel();
+    rt.update(|s, _| {
+        s.rooms.change_job.set_waker(Arc::new(move || {
+            let _ = send.send(());
+        }));
+        s.rooms.sending = Some("On its way.".into());
+        s.rooms.action_job.request((), move |()| {
+            let _ = held.recv_timeout(Duration::from_secs(8));
+            Err("late".into())
+        });
+        s.rooms.rename_draft.replace_text("The Annex");
+        submit_rename(s, room.room_id.clone());
+    });
+    wait(&done);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+    });
+    assert_eq!(room_store::get(&store, &room.room_id).unwrap().unwrap().name, "The Annex");
+
+    rt.update(|s, _| submit_rename(s, "room_gone".into()));
+    wait(&done);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+    });
+    assert!(rt.state.rooms.error.is_some());
+    assert_eq!((rt.state.rooms.sending.as_deref(), rt.state.rooms.draft.text.as_str()), (Some("On its way."), ""));
+    let _ = hold.send(());
+
+    rt.update(|s, _| {
+        s.rooms.notice = Some("Wren could not start.".into());
+        open_room(s, "room_other".into());
+    });
+    assert_eq!(rt.state.rooms.notice, None);
+}
