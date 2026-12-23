@@ -117,3 +117,31 @@ fn a_pixel_buddy_answers_a_pat_the_sessions_and_the_hand() {
     assert_eq!(doing(&s, 1_150), Doing::Landed);
     assert!(matches!(doing(&s, 1_600), Doing::Act(_)));
 }
+
+#[test]
+fn ascii_is_a_switch_for_the_furry_ghost_and_every_pixel_buddy() {
+    let mut s = with_pixel_buddies();
+    assert!(!s.settings.ascii, "off until asked for");
+    dot_picked(&mut s, "ascii", None);
+    assert!(matches!(&s.sheet, PetSheet::Ascii(id) if id == "furry") && s.ghost_activity().is_none());
+    for pet in s.pets.clone() {
+        dot_picked(&mut s, &format!("avatar:buddy:{}", pet.id), None);
+        assert!(matches!(&s.sheet, PetSheet::Ascii(id) if *id == pet.id), "{}", pet.name);
+        assert_eq!(s.buddy_stance(0).expect("it stands").pose, Pose::Stand);
+    }
+    // Off again, the picture is back; and the furry ghost is himself.
+    dot_picked(&mut s, "ascii", None);
+    assert!(matches!(s.sheet, PetSheet::Buddy(_)));
+    dot_picked(&mut s, "avatar:furry", None);
+    assert!(matches!(s.sheet, PetSheet::None) && s.ghost_activity().is_some());
+}
+
+#[test]
+fn an_installed_pet_has_no_ascii_switch_and_stays_a_picture() {
+    let settings = BuddySettings { pet: chosen("gallery", "rocky"), ascii: true, ..BuddySettings::default() };
+    let menu = dot_menu_named(&Board::new(), &settings, None, &Status::Absent, &HashMap::new(), &[pet("gallery", "rocky", "Rocky")]);
+    assert!(menu.iter().all(|item| item.id != "ascii"));
+    let mut s = State::new(settings);
+    crate::buddy::pet_changed(&mut s, None);
+    assert!(!matches!(s.sheet, PetSheet::Ascii(_)));
+}

@@ -460,6 +460,8 @@ pub const BUDDY_PILL_WORDS: TextStyle = TextStyle::new(14.0, 500.0);
 pub const BUDDY_PILL_NAME: TextStyle = TextStyle::new(14.0, 600.0);
 pub const BUDDY_PILL_OPEN: TextStyle = TextStyle::new(13.0, 600.0);
 pub const BUDDY_ASK_MONO: TextStyle = TextStyle::new(12.5, 450.0).mono();
+/// A buddy drawn in characters: 7.2 points a character, thirteen across the pet.
+pub const BUDDY_ASCII: TextStyle = TextStyle::new(12.0, 600.0).mono();
 pub const BUDDY_ROW_NAME: TextStyle = TextStyle::new(13.0, 600.0);
 
 /// Compare's mono record label: shell.css:14524–14530 and tokens.css:566 at Electron 3f8b2e0b2.

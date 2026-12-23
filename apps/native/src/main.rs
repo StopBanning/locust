@@ -419,6 +419,7 @@ mod conversation_board;
 mod team_board;
 mod quick;
 mod buddy;
+mod buddy_ascii;
 mod buddy_dot;
 mod buddy_float;
 mod buddy_open;

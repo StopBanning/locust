@@ -81,6 +81,10 @@ pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<boo
     };
     menu.push(item("pet", "Show the pet", settings.look == Look::Pet));
     menu.extend(avatar_items(settings, pets));
+    // An installed pet is a picture only.
+    if settings.pet.as_ref().is_none_or(|(source, _)| source == crate::buddy_pixel::SOURCE) {
+        menu.push(item("ascii", "ASCII style", settings.ascii));
+    }
     menu.extend([
         item("corner", "Move to the next corner", false),
         item("speak", "Speak alerts", settings.speak),
@@ -139,6 +143,12 @@ pub fn dot_picked(s: &mut State, id: &str, store: Option<&Store>) -> DotEffect {
     match id {
         "pet" => s.settings.look = if s.settings.look == Look::Pet { Look::DotOnly } else { Look::Pet },
         "speak" => s.settings.speak = !s.settings.speak,
+        "ascii" => {
+            s.settings.ascii = !s.settings.ascii;
+            // Turned on while hidden, it comes out.
+            s.settings.look = Look::Pet;
+            crate::buddy::pet_changed(s, store.map(crate::pet_picks::library_for));
+        }
         "volume" => s.settings.volume = s.settings.volume.next(),
         _ if id.starts_with("avatar:") => {
             let pick = if id == FURRY_ID { None } else { s.pets.iter().find(|pet| avatar_id(&pet.source, &pet.id) == id).map(|pet| (pet.source.clone(), pet.id.clone())) };

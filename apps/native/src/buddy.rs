@@ -184,6 +184,15 @@ pub enum PetSheet {
     Ready { cells: HashMap<(u32, u32), rune::Image>, rows: u8, tweens: u8 },
     /// A pixel buddy's poses (`buddy_pixel`), moved by `buddy::moves`.
     Buddy(Vec<rune::Pixels>),
+    /// A buddy in characters (`buddy_ascii`), by its drawing's name, moved the same way.
+    Ascii(String),
+}
+
+impl PetSheet {
+    /// Whether `buddy::moves` moves it.
+    fn moves(&self) -> bool {
+        matches!(self, PetSheet::Buddy(_) | PetSheet::Ascii(_))
+    }
 }
 
 /// What the sweep needs to know from outside, gathered off the UI thread: which pids are still running, and when each
@@ -359,7 +368,7 @@ impl State {
     /// What a pixel buddy does at `now_ms` and for how long already; `None` when none is drawn. The hand that carries
     /// it comes first, then a pat or another act, then what the sessions are at.
     pub(crate) fn buddy_doing(&self, now_ms: u64) -> Option<(Doing, u64)> {
-        if self.settings.look != Look::Pet || !matches!(self.sheet, PetSheet::Buddy(_)) {
+        if self.settings.look != Look::Pet || !self.sheet.moves() {
             return None;
         }
         if let Some(doing) = self.in_hand(now_ms).or_else(|| self.play.doing(now_ms)) {
@@ -401,7 +410,7 @@ impl State {
 
     /// Whether a pixel buddy has nothing to do, so it may doze off.
     fn buddy_rests(&self, now_ms: u64) -> bool {
-        self.settings.look == Look::Pet && matches!(self.sheet, PetSheet::Buddy(_)) && match self.board.top() {
+        self.settings.look == Look::Pet && self.sheet.moves() && match self.board.top() {
             BuddyState::Idle => true,
             top @ BuddyState::Ready => self.pet_since.0 == top && now_ms.saturating_sub(self.pet_since.1) >= DONE_SHOW_MS,
             _ => false,
@@ -440,7 +449,7 @@ impl State {
     /// face does (faceState.ts), except that a finish shows Done's happy eyes for `DONE_SHOW_MS` and then rests. Colin,
     /// 2 Dec, on the eyes never moving: he nearly always has a session working or finished, and both held still.
     pub(crate) fn ghost_activity_at(&self, now_ms: u64) -> Option<FaceActivity> {
-        if self.settings.look != Look::Pet || self.drawn_cell().is_some() || matches!(self.sheet, PetSheet::Buddy(_)) {
+        if self.settings.look != Look::Pet || self.drawn_cell().is_some() || self.sheet.moves() {
             return None;
         }
         let top = self.board.top();
@@ -1291,6 +1300,15 @@ pub(crate) fn pet_changed(s: &mut State, library: Option<locust_core::pet_librar
     s.sheet = PetSheet::None;
     s.sheet_job.cancel();
     s.float_offset.set([0.0, 0.0]);
+    // In characters: the furry ghost and the pixel buddies have a drawing.
+    let drawing = match &s.settings.pet {
+        None => Some(crate::buddy_ascii::FURRY),
+        Some((source, id)) => (source == crate::buddy_pixel::SOURCE).then_some(id.as_str()),
+    };
+    if let Some(name) = drawing.filter(|name| s.settings.ascii && locust_core::buddy::ascii::lines(name, moves::Pose::Stand).is_some()) {
+        s.sheet = PetSheet::Ascii(name.to_owned());
+        return;
+    }
     // A pixel buddy is in the app and small, so it is there at once.
     if let Some((_, id)) = s.settings.pet.as_ref().filter(|(source, _)| source == crate::buddy_pixel::SOURCE) {
         s.sheet = crate::buddy_pixel::poses(id).map_or(PetSheet::None, PetSheet::Buddy);
