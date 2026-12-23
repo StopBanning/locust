@@ -1574,14 +1574,15 @@ fn job189_detached_start_has_a_real_row_before_the_recent_read() {
     is_on_screen_after_receipt(&rt, SECOND);
     let mate = rt.state.flight.as_ref().unwrap().teammate_id.clone();
     rt.update(|s, _| s.sidebar_face_filter = Some(mate));
-    // Twice on GitHub's Linux (PR 294) the row was in the list and not in the first frame after the filter: give it a
-    // second of frames, and if it still is not drawn say what the filtered list held and which rows were leaving.
+    // Three times on GitHub's Linux the row was in the list and never drawn: a read of the list had failed, and a failed
+    // read hid every row (sidebar_unread_list_tests.rs). If it is not drawn again, say what the list held.
     for _ in 0..20 {
         rt.frame(0.05);
         if rt.find("conversation-open-first-start").is_some() { break; }
     }
     let (x, y) = rt.find("conversation-open-first-start").unwrap_or_else(|| panic!(
-        "admitted row stays under its own face filter: {:?}, filtered {:?}, leaving {:?}, recent {:?}, drawn {:?}",
+        "admitted row stays under its own face filter: error {:?}, {:?}, filtered {:?}, leaving {:?}, recent {:?}, drawn {:?}",
+        rt.state.recent_error,
         recent_as_missions(&rt.state).iter().map(|row| (row.mission_id.clone(), row.owner_id.clone())).collect::<Vec<_>>(),
         crate::sidebar::sidebar_missions_now(&rt.state).iter().map(|row| row.mission_id.clone()).collect::<Vec<_>>(),
         rt.elements().iter().filter(|e| e.exiting).filter_map(|e| e.key.clone()).filter(|key| key.starts_with("conversation-open")).collect::<Vec<_>>(),
