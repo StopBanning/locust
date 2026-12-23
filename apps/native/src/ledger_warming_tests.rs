@@ -478,9 +478,13 @@ fn job207_the_prepared_thread_draws_the_exact_cold_rows() {
         std::fs::write(f.dir.join(format!("{id}.jsonl")), format!("{lines}\n")).unwrap();
     };
     row("m_first",None,ASK,"run.completed");
-    row("m_stopped",Some(("m_first","follow-up")),"Check again","run.cancelled");
-    row("m_retry",Some(("m_stopped","follow-up")),"Check again","run.failed");
-    row("m_handoff",Some(("m_retry","route-switch")),"Carry on","run.completed");
+    // Keep the handoff and resend as two independent logical turns. A
+    // stitched handoff replaces its turn metadata with the carry-on starter
+    // (ledger.rs), whose own prompt is not a person's bubble.
+    row("m_before_handoff",Some(("m_first","follow-up")),"Prepare another sample","run.failed");
+    row("m_handoff",Some(("m_before_handoff","route-switch")),"Carry on","run.completed");
+    row("m_stopped",Some(("m_handoff","follow-up")),"Check again","run.cancelled");
+    row("m_retry",Some(("m_stopped","follow-up")),"Check again","run.completed");
     let ready = waker(&f.state);
     let listed = stage_with(&mut f.state, batch(["m_first"]), read);
     f.state.recent = listed.rows;
