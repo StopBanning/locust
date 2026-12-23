@@ -125,3 +125,91 @@ fn a_waiting_member_keeps_waiting_while_the_team_cannot_be_read() {
     assert_eq!(post.queued, ids(&["tm_wren"]));
     assert!(post.refused.is_empty(), "{:?}", post.refused);
 }
+
+/// The persisted room queue survives the old owner. The first engine startup
+/// is the only wake: no unrelated mission has to finish to release its wait.
+/// Electron room-tasks.ts:75-111 and index.ts:4636-4673 use the same slot drain.
+#[test]
+fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::ledger_write::LedgerWriter;
+    use std::time::{Duration, Instant};
+    const CHILD: &str = "LOCUST_TEST_ROOM_RESTART_OWNER";
+    const NAME: &str = "rooms::rooms_run_end_tests::the_restarted_owner_wakes_only_members_that_did_not_already_start";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = std::path::PathBuf::from(root);
+        let store = Store::new(root.join("root"), root.join("electron")).unwrap();
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("scripts/fixtures/m1-app-server.py");
+        let _hooks = native::hooks::install(store.clone(), Some(("python3".into(), vec![fixture.to_string_lossy().into_owned(), "success".into()])));
+        native::set_open_folder(&store, &root.join("work")).unwrap();
+        // The production owner's startup entry, without any run ending in this process.
+        InProcess.chat_startup();
+        let rooms = room_store::list(&store).unwrap();
+        let posts = &rooms[0].posts;
+        assert!(posts[0].queued.is_empty(), "the new engine left a waiting member asleep: {:?}", posts[0]);
+        let new = posts[0].missions.get("tm_wren").expect("the member with no receipt now ran");
+        assert_eq!(posts[0].missions.get("tm_booty").map(String::as_str), Some("m_admitted"), "recover an already admitted member, never start it again");
+        assert_eq!(posts[0].missions.get("tm_saved").map(String::as_str), Some("m_saved"), "do not touch recorded members");
+        assert!(posts[1].queued.is_empty() && posts[1].refused.contains_key("tm_unclear"), "an ambiguous admitted start is not put back into the queue");
+        assert!(posts[1].missions.is_empty());
+        assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 4,
+            "exactly one new conversation was admitted");
+        let end = Instant::now() + crate::load_waits::UNDER_LOAD;
+        while native::owns(new) {
+            assert!(Instant::now() < end, "the fake room turn did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        InProcess.chat_shutdown();
+        return;
+    }
+
+    let t = temp();
+    let work = t.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let members = ["tm_wren", "tm_booty", "tm_saved", "tm_unclear"];
+    t.1.save_json("teammates.json", &json!({
+        "schemaVersion":1,
+        "teammates":members.iter().enumerate().map(|(i, id)| json!({
+            "teammateId":id,"name":(["Wren","Booty","Saved","Unclear"][i]),"role":"Code & Migrations","hue":"lime",
+            "createdAt":"2026-01-01T00:00:00Z","folder":work.to_string_lossy(),"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}
+        })).collect::<Vec<_>>(),
+        "missionOwners":{},"settings":{}
+    })).unwrap();
+    let room = room_store::create(&t.1, "Release", &ids(&members)).unwrap();
+    let first = room_store::add_post(&t.1, &room.room_id, NewPostInput {
+        text: "Check the fixture.".into(), missions: BTreeMap::from([("tm_saved".into(), "m_saved".into())]),
+        queued: ids(&["tm_wren", "tm_booty"]), refused: BTreeMap::new(), to: Vec::new()
+    }).unwrap();
+    let second = room_store::add_post(&t.1, &room.room_id, NewPostInput {
+        text: "Check another fixture.".into(), missions: BTreeMap::new(),
+        queued: ids(&["tm_unclear"]), refused: BTreeMap::new(), to: ids(&["tm_unclear"])
+    }).unwrap();
+    for (id, post) in [("m_admitted",&first), ("m_saved",&first), ("m_unclear",&second)] {
+        let mut writer = LedgerWriter::create_runtime_with(&t.1, id, &post.text, "synthetic-model", "codex", "codex", &[], None,
+            &json!({"startedBy":{"kind":"room","roomId":room.room_id,"postId":post.post_id}})).unwrap();
+        writer.append("run.started", json!({}), None).unwrap();
+        writer.append("run.completed", json!({}), None).unwrap();
+    }
+    crate::people::record_owner(&t.1, "m_admitted", "tm_booty").unwrap();
+    crate::people::record_owner(&t.1, "m_saved", "tm_saved").unwrap();
+    // m_unclear ended between recording its ledger and keeping its owner;
+    // a new owner has no evidence that it would be safe to start it again.
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"]).env(CHILD, &t.0).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            // A child whose fixture name no longer matches can report success with zero tests.
+            assert!(status.success(), "the restarted engine did not recover the waiting members");
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the restarted engine did not finish");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let room = room_store::get(&t.1, &room.room_id).unwrap().unwrap();
+    assert!(room.posts[0].missions.contains_key("tm_wren"), "the child actually executed the startup");
+}
