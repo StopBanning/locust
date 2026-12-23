@@ -1198,6 +1198,7 @@ fn set_own_browser(s: &mut State, id: &str, on: bool) {
         people::save_teammate(store, record)
     });
     if result.is_ok() {
+        if !on { crate::browser_panel::forget_sign_ins(s, id); }
         if on { s.people_panel.entry["ownBrowser"] = json!(true); } else if let Some(obj) = s.people_panel.entry.as_object_mut() { obj.remove("ownBrowser"); }
     }
     done(s, result);
@@ -2040,8 +2041,12 @@ fn confirm_team_removal(s: &mut State, id: &str, tx: &Tx) {
     if !settled { return; }
     disarm_team_removal(s, id);
     let result = s.data.as_ref().ok_or("No native data folder".into())
-        .and_then(|store| people::remove_teammate(store, id));
-    done(s, result);
+        .and_then(|store| {
+            let own = people::team(store)?["teammates"].as_array().is_some_and(|rows| rows.iter().any(|r| r["teammateId"] == id && r["ownBrowser"] == true));
+            people::remove_teammate(store, id).map(|()| own)
+        });
+    if result == Ok(true) { crate::browser_panel::forget_sign_ins(s, id); }
+    done(s, result.map(|_| ()));
 }
 
 fn team_age(s: &State, iso: &str) -> Option<String> {
@@ -5080,3 +5085,7 @@ mod share_team_card_tests;
 #[cfg(test)]
 #[path = "job170_chrome_tests.rs"]
 mod job170_chrome_tests;
+
+#[cfg(test)]
+#[path = "people_panel_sign_ins_tests.rs"]
+mod people_panel_sign_ins_tests;
