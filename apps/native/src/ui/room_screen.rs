@@ -2713,6 +2713,30 @@ mod tests {
         assert_eq!(rt.state.rooms.active, RoomView::Room("room_created".into()));
     }
 
+    // RoomScreen.tsx create (:527-537) clears the form's error as it tries again: a room made after a refused one
+    // leaves no refusal under Create room for the next time the list is open
+    #[test]
+    fn a_room_made_after_a_refused_one_leaves_no_refusal_under_create_room() {
+        let mut rt = room_creation_window();
+        let (ready, result_ready) = std::sync::mpsc::channel();
+        rt.state.rooms.action_job.set_waker(std::sync::Arc::new(move || {
+            let _ = ready.send(());
+        }));
+        rt.state.rooms.action_job.request((), |()| Err("Rooms could not be saved.".to_owned()));
+        result_ready.recv_timeout(Duration::from_secs(5)).expect("room job completed");
+        rt.update(|s, tx| {
+            assert!(poll_at(s, tx, 0));
+        });
+        assert_eq!(rt.state.rooms.create_error.as_deref(), Some("Rooms could not be saved."), "the refusal is under the form");
+        finish_creating_a_room(&mut rt);
+        // "All rooms" in the room's menu.
+        rt.update(|s, _| {
+            s.rooms.active = RoomView::List;
+            open_list(s);
+        });
+        assert_eq!(rt.state.rooms.create_error, None, "the room was made: no refusal is left for the list's form");
+    }
+
     // case: App.tsx makeRoom remembers the created room without taking the current screen
     #[test]
     fn a_room_created_after_navigation_is_selected_the_next_time_rooms_opens() {
