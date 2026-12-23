@@ -1345,17 +1345,24 @@ impl ChatLink {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 let Some(link) = weak.upgrade() else { return };
-                if let Some(refused) = (link.options.refusal)() {
-                    {
-                        let mut s = crate::invariants::lock(&link.state);
-                        s.message = Some(refused);
+                let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Some(refused) = (link.options.refusal)() {
+                        {
+                            let mut s = crate::invariants::lock(&link.state);
+                            s.message = Some(refused);
+                        }
+                        link.stop_transport();
+                        let settings = link.settings();
+                        link.emit_changed(settings);
+                        return true;
                     }
-                    link.stop_transport();
-                    let settings = link.settings();
-                    link.emit_changed(settings);
+                    link.refresh_commands(false);
+                    false
+                }))
+                .unwrap_or(false);
+                if stop {
                     return;
                 }
-                link.refresh_commands(false);
             }
         });
     }
@@ -1580,44 +1587,86 @@ impl ChatLink {
         };
         let weak = Arc::downgrade(self);
         std::thread::spawn(move || {
+            struct ClearTyping {
+                weak: std::sync::Weak<ChatLink>,
+                flag: Arc<AtomicBool>,
+            }
+            impl Drop for ClearTyping {
+                fn drop(&mut self) {
+                    if let Some(link) = self.weak.upgrade() {
+                        let mut s = crate::invariants::lock(&link.state);
+                        if s.typing_stop.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &self.flag)) {
+                            s.typing_stop = None;
+                        }
+                    }
+                }
+            }
+            let _guard = ClearTyping { weak: weak.clone(), flag: stop_flag.clone() };
+            let sleep_step = Duration::from_millis(25).min(Duration::from_millis(interval_ms.max(1)));
             loop {
                 let Some(link) = weak.upgrade() else { return };
                 if stop_flag.load(Ordering::SeqCst) {
                     return;
                 }
-                let now = link.now();
-                let waiting_on: HashSet<String> = (link.options.waiting)()
-                    .into_iter()
-                    .map(|(req, _)| req.mission_id)
-                    .collect();
-                let (place, transport, done) = {
-                    let mut s = crate::invariants::lock(&link.state);
-                    let mut working_any = false;
-                    let mut empty = true;
-                    if let Some(sv) = s.saved.as_mut() {
-                        sv.turns.retain(|t| now.saturating_sub(t.at) <= 12 * 60 * 60_000 || (link.options.live)(&t.mission_id));
-                        empty = sv.turns.is_empty();
-                        working_any = sv.turns.iter().any(|t| (link.options.live)(&t.mission_id) && !waiting_on.contains(&t.mission_id));
-                    }
-                    if empty {
-                        s.typing_stop = None;
-                        (None, None, true)
-                    } else {
-                        let place = if working_any {
-                            s.saved.as_ref().and_then(|sv| sv.chat.as_ref()).map(|c| c.place.clone())
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let now = link.now();
+                    let waiting_on: HashSet<String> = (link.options.waiting)()
+                        .into_iter()
+                        .map(|(req, _)| req.mission_id)
+                        .collect();
+                    let turn_ids: Vec<String> = {
+                        let s = crate::invariants::lock(&link.state);
+                        s.saved
+                            .as_ref()
+                            .map(|sv| sv.turns.iter().map(|t| t.mission_id.clone()).collect())
+                            .unwrap_or_default()
+                    };
+                    let live_ids: HashSet<String> = turn_ids
+                        .into_iter()
+                        .filter(|id| (link.options.live)(id))
+                        .collect();
+                    let (place, transport, done) = {
+                        let mut s = crate::invariants::lock(&link.state);
+                        let mut working_any = false;
+                        let mut empty = true;
+                        if let Some(sv) = s.saved.as_mut() {
+                            sv.turns.retain(|t| now.saturating_sub(t.at) <= 12 * 60 * 60_000 || live_ids.contains(&t.mission_id));
+                            empty = sv.turns.is_empty();
+                            working_any = sv.turns.iter().any(|t| live_ids.contains(&t.mission_id) && !waiting_on.contains(&t.mission_id));
+                        }
+                        if empty {
+                            if s.typing_stop.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &stop_flag)) {
+                                s.typing_stop = None;
+                            }
+                            (None, None, true)
                         } else {
-                            None
-                        };
-                        (place, s.transport.clone(), false)
+                            let place = if working_any {
+                                s.saved.as_ref().and_then(|sv| sv.chat.as_ref()).map(|c| c.place.clone())
+                            } else {
+                                None
+                            };
+                            (place, s.transport.clone(), false)
+                        }
+                    };
+                    if done {
+                        return true;
                     }
-                };
+                    if let (Some(p), Some(t)) = (place, transport) {
+                        t.typing(&p);
+                    }
+                    false
+                }))
+                .unwrap_or(false);
                 if done {
                     return;
                 }
-                if let (Some(p), Some(t)) = (place, transport) {
-                    t.typing(&p);
+                let deadline = std::time::Instant::now() + Duration::from_millis(interval_ms);
+                while std::time::Instant::now() < deadline {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(sleep_step);
                 }
-                std::thread::sleep(Duration::from_millis(interval_ms));
             }
         });
     }
@@ -2479,4 +2528,177 @@ fn parse_card_press(data: &str) -> Option<(char, String, Option<usize>)> {
         Some(_) => return None,
     };
     Some((kind, key.to_owned(), opt_idx))
+}
+
+#[cfg(test)]
+mod typing_loop_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    struct PlainSecretBox;
+    impl SecretBox for PlainSecretBox {
+        fn available(&self) -> bool { true }
+        fn seal(&self, text: &str) -> Result<String, String> { Ok(format!("s:{text}")) }
+        fn open(&self, sealed: &str) -> Result<String, String> {
+            sealed.strip_prefix("s:").map(str::to_owned).ok_or_else(|| "bad".into())
+        }
+    }
+
+    struct PanickingTypingTransport {
+        typing_calls: Arc<AtomicUsize>,
+    }
+
+    impl ChatTransport for PanickingTypingTransport {
+        fn stop(&self) {}
+        fn send(&self, _place: &str, _text: &str, _extra: &ChatSendExtra) -> Option<String> {
+            Some("msg_1".into())
+        }
+        fn edit(&self, _place: &str, _message: &str, _text: &str) {}
+        fn has_typing(&self) -> bool { true }
+        fn typing_ms(&self) -> Option<u64> { Some(20) }
+        fn typing(&self, _place: &str) {
+            if self.typing_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("boom in typing tick");
+            }
+        }
+    }
+
+    struct TypingTestApp {
+        words: ChatWords,
+        transport: Arc<PanickingTypingTransport>,
+    }
+
+    impl ChatApp for TypingTestApp {
+        fn id(&self) -> ChatAppId { ChatAppId::Discord }
+        fn file(&self) -> &'static str { "typing-test.json" }
+        fn escape(&self, text: &str) -> String { text.to_owned() }
+        fn bold(&self, text: &str) -> String { format!("**{text}**") }
+        fn italic(&self, text: &str) -> String { format!("*{text}*") }
+        fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> { vec![format!("{name}: {markdown}")] }
+        fn whole(&self, text: &str, _room: usize) -> String { text.to_owned() }
+        fn card_max(&self) -> usize { 2_000 }
+        fn parse(&self, text: &str, _bot: &ChatBot) -> Option<ParsedCommand> {
+            let rest = text.trim().strip_prefix('/')?;
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            Some(ParsedCommand {
+                command: parts.next()?.to_lowercase(),
+                rest: parts.next().unwrap_or("").trim().to_owned(),
+            })
+        }
+        fn code_in(&self, text: &str, _bot: &ChatBot) -> Option<String> {
+            (text.trim() == "12345678").then(|| "12345678".to_owned())
+        }
+        fn fresh_code(&self) -> String { "12345678".into() }
+        fn pairing(&self, _bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {
+            (None, Some(ChatAppCode { code: code.to_owned(), until: until.to_owned() }))
+        }
+        fn shown(&self, bot: &ChatBot) -> ChatAppBot {
+            ChatAppBot { username: bot.username.clone(), name: bot.name.clone(), invite: None, team: None, open: None }
+        }
+        fn shape(&self, given: &TokenInput) -> Result<String, String> {
+            match given {
+                TokenInput::Single(s) => Ok(s.clone()),
+                _ => Err("bad".into()),
+            }
+        }
+        fn verify(&self, _secret: &str) -> Result<ChatBot, String> {
+            Ok(ChatBot { id: "bot_1".into(), username: "bot".into(), name: "Bot".into(), extra: BTreeMap::new() })
+        }
+        fn keeps(&self, _secret: &str) -> bool { true }
+        fn connect(&self, _secret: &str, _bot: &ChatBot, events: Arc<dyn ChatEvents>) -> Arc<dyn ChatTransport> {
+            events.connected();
+            self.transport.clone()
+        }
+        fn words(&self) -> &ChatWords { &self.words }
+    }
+
+    #[test]
+    fn typing_loop_keeps_sending_typing_after_a_panicking_tick_and_stops_on_dispose() {
+        let dir = std::env::temp_dir().join(format!("locust-chat-typing-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let typing_calls = Arc::new(AtomicUsize::new(0));
+        let transport = Arc::new(PanickingTypingTransport { typing_calls: typing_calls.clone() });
+        let app = Arc::new(TypingTestApp {
+            words: ChatWords {
+                address: |cmd, _| format!("/{cmd}"),
+                own: |cmd| format!("/{cmd}"),
+                who_line: |cmd, name, role| format!("/{cmd} {name}, {role}"),
+                carry_on: "Reply to carry on.",
+                reply_to_card_or_own: "Reply.",
+                reply_to_card_only: "Reply.",
+                wrong_code: "Wrong code.",
+                help_more: None,
+                no_token: "No token.",
+                unreadable: "Unreadable.",
+            },
+            transport,
+        });
+        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        let link = create_chat_link(
+            app,
+            ChatLinkOptions {
+                directory: dir.clone(),
+                secrets: Arc::new(PlainSecretBox),
+                refusal: Arc::new(|| None),
+                computer: Arc::new(|| "DESK-PC".into()),
+                team: Arc::new(|| vec![ChatTeammate { teammate_id: "t_ada".into(), name: "Ada".into(), role: "Research".into() }]),
+                start: Arc::new(|_, _, _| ChatStart::Ok { mission_id: "mission_1".into() }),
+                read: Arc::new(|_| None),
+                live: Arc::new(|id| id == "mission_1"),
+                carried: Arc::new(|_| false),
+                waiting: Arc::new(|| vec![]),
+                decide: Arc::new(|_| false),
+                changed: None,
+                note: None,
+                now: Some(Arc::new(move || now_ms)),
+                typing_ms: Some(20),
+            },
+        );
+        let settings = link.set_token(TokenInput::Single("tok".into()));
+        let code = settings.code.unwrap().code;
+        link.handle_message(ChatIncoming {
+            from: "u_1".into(),
+            bot: false,
+            place: "dm_1".into(),
+            direct: true,
+            id: "1".into(),
+            text: Some(code),
+            sent_at: now_ms,
+            reply_to: None,
+            answer_to: Some("1".into()),
+            name: Some("Sam".into()),
+            username: Some("sam".into()),
+            command: None,
+            respond: None,
+        });
+        link.handle_message(ChatIncoming {
+            from: "u_1".into(),
+            bot: false,
+            place: "dm_1".into(),
+            direct: true,
+            id: "2".into(),
+            text: Some("/ada hello".into()),
+            sent_at: now_ms,
+            reply_to: None,
+            answer_to: Some("2".into()),
+            name: Some("Sam".into()),
+            username: Some("sam".into()),
+            command: None,
+            respond: None,
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_millis(800);
+        while typing_calls.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            typing_calls.load(Ordering::SeqCst) >= 3,
+            "typing loop should survive first panicking tick (got {} calls)",
+            typing_calls.load(Ordering::SeqCst)
+        );
+        link.dispose();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
