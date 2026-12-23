@@ -1149,3 +1149,47 @@ fn discord_guard_closed_still_reconnects_when_trouble_callback_panics() {
     transport.stop();
 }
 
+
+/// Its first connection is closed before `connect` returns, as a lost network does; the next ones stay open.
+struct DiscordClosesFirst {
+    inner: DiscordGuardWsClient,
+    closed_one: std::sync::atomic::AtomicBool,
+}
+
+impl WsClient for DiscordClosesFirst {
+    fn connect(&self, url: &str, callbacks: Arc<dyn WsCallbacks>) -> Result<Arc<dyn WsConnection>, String> {
+        if !self.closed_one.swap(true, Ordering::SeqCst) {
+            callbacks.on_close(1006);
+            return Ok(Arc::new(DiscordGuardWsConn));
+        }
+        self.inner.connect(url, callbacks)
+    }
+}
+
+#[test]
+fn discord_reconnects_when_a_connection_closes_before_it_is_handed_back() {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let (ws_tx, ws_rx) = std::sync::mpsc::channel();
+    let events = Arc::new(DiscordGuardEvents {
+        connected_tx: Mutex::new(conn_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_trouble_once: std::sync::atomic::AtomicBool::new(false),
+    });
+    let ws = Arc::new(DiscordClosesFirst {
+        inner: DiscordGuardWsClient { ws_tx: Mutex::new(ws_tx), auto_ready: std::sync::atomic::AtomicBool::new(true) },
+        closed_one: std::sync::atomic::AtomicBool::new(false),
+    });
+    let opts = DiscordOptions {
+        http: Arc::new(DiscordGuardHttp { panic_open_once: std::sync::atomic::AtomicBool::new(false) }),
+        ws,
+        api: Some(Arc::new(|| "http://127.0.0.1:9999".into())),
+        version: None,
+    };
+    let transport = DiscordTransport::start("discord-guard-token".into(), opts, events);
+    let callbacks = ws_rx.recv_timeout(Duration::from_secs(5)).expect("discord opens a second connection");
+    conn_rx.recv_timeout(Duration::from_secs(2)).expect("discord is connected");
+    callbacks.on_message(discord_guard_message(2, "after the lost one"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "after the lost one");
+    transport.stop();
+}

@@ -624,6 +624,9 @@ impl DiscordTransport {
             if gw.conn_id != conn_id {
                 return;
             }
+            // It can close before `connect` has handed it back: the next id keeps `open_once` from then storing a dead
+            // socket, which would make the retry below think it is connected and stay silent until Locust restarts.
+            gw.conn_id += 1;
             Self::stop_beats(&mut gw);
             gw.socket = None;
             if self.stopped.load(Ordering::SeqCst) {

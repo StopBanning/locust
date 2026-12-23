@@ -1079,3 +1079,52 @@ fn slack_guard_closed_still_reconnects_when_trouble_callback_panics() {
     transport.stop();
 }
 
+
+/// Its first connection is closed before `connect` returns, as a lost network does; the next ones stay open.
+struct SlackClosesFirst {
+    inner: SlackGuardWsClient,
+    closed_one: std::sync::atomic::AtomicBool,
+}
+
+impl WsClient for SlackClosesFirst {
+    fn connect(&self, url: &str, callbacks: Arc<dyn WsCallbacks>) -> Result<Arc<dyn WsConnection>, String> {
+        if !self.closed_one.swap(true, Ordering::SeqCst) {
+            callbacks.on_close(1006);
+            return Ok(Arc::new(SlackGuardWsConn { acked: self.inner.acked.clone(), panic_send_once: self.inner.panic_send_once.clone() }));
+        }
+        self.inner.connect(url, callbacks)
+    }
+}
+
+#[test]
+fn slack_reconnects_when_a_connection_closes_before_it_is_handed_back() {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let (ws_tx, ws_rx) = std::sync::mpsc::channel();
+    let events = Arc::new(SlackGuardEvents {
+        connected_tx: Mutex::new(conn_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_message_once: std::sync::atomic::AtomicBool::new(false),
+        panic_trouble_once: std::sync::atomic::AtomicBool::new(false),
+    });
+    let ws = Arc::new(SlackClosesFirst {
+        inner: SlackGuardWsClient {
+            ws_tx: Mutex::new(ws_tx),
+            acked: Arc::new(Mutex::new(Vec::new())),
+            panic_send_once: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            auto_hello: std::sync::atomic::AtomicBool::new(true),
+        },
+        closed_one: std::sync::atomic::AtomicBool::new(false),
+    });
+    let opts = SlackOptions {
+        http: Arc::new(SlackGuardHttp { panic_open_once: std::sync::atomic::AtomicBool::new(false) }),
+        ws,
+        api: Some(Arc::new(|| "http://127.0.0.1:9998/api".into())),
+    };
+    let transport = SlackTransport::start(slack_guard_tokens(), &slack_guard_bot(), opts, events);
+    let callbacks = ws_rx.recv_timeout(Duration::from_secs(5)).expect("slack opens a second connection");
+    conn_rx.recv_timeout(Duration::from_secs(2)).expect("slack is connected");
+    callbacks.on_message(slack_guard_event("env_after", "after the lost one"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "after the lost one");
+    transport.stop();
+}

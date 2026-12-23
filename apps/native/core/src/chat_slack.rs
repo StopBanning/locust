@@ -375,6 +375,9 @@ impl SlackTransport {
             if s.conn_id != conn_id {
                 return;
             }
+            // It can close before `connect` has handed it back: the next id keeps `open_once` from then storing a dead
+            // socket, which would make the retry below think it is connected and stay silent until Locust restarts.
+            s.conn_id += 1;
             s.socket = None;
             if self.stopped.load(Ordering::SeqCst) {
                 return;
