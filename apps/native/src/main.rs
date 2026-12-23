@@ -3365,6 +3365,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         }
                     }
                     edit_message::sent(s, &started.conversation_id);
+                    send_away::settle_queue_on_screen(s);
                     s.queue_in_flight = None;
                     s.queue_originals.clear();
                     // The acknowledged start replaces only its own temporary queue address.
