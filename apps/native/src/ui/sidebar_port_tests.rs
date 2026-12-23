@@ -823,3 +823,27 @@ fn the_team_pill_has_the_selected_surface_on_team_and_not_elsewhere() {
         assert_eq!(button.fill == chosen_ground, page == Page::Team, "Team selected surface follows the current page");
     }
 }
+
+// shell.css:19933–19941 and 20081–20089: focus reveals Actions without lighting the old row.
+#[test]
+fn the_sidebar_focus_stays_on_the_pressed_row_when_another_conversation_opens() {
+    for dark in [true, false] {
+        let mut rt = list_during_conversation_open(dark, rune::FontSmoothing::On, (1215.0, 800.0), false, false);
+        click_and_watch_sidebar(&mut rt, "still-01", "still-00");
+        rt.update(|s, tx| {
+            let other = s.recent.iter().find(|row| row.id == "still-02").unwrap().clone();
+            open_recent(s, other, tx);
+        });
+        settle(&mut rt);
+        let p = Palette::new(dark);
+        let l = crate::window_glass::sidebar_look(&rt.state, dark);
+        assert_eq!(rt.painted_fill("recent-still-01"), Some(crate::window_glass::sidebar_row_ground(&rt.state, &p)));
+        assert_eq!(rt.painted_fill("conversation-open-still-01"), Some(Color::TRANSPARENT));
+        assert_eq!(rt.painted_fill("recent-still-02"), Some(l.c("bg-selected")));
+        assert_eq!(info(&rt, "org-menu-open-still-01").opacity, 1.0, "Actions still follows focus");
+        let (x, y) = rt.find("conversation-open-still-02").unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.painted_fill("conversation-open-still-02"), Some(Color::TRANSPARENT), "selection wins over hover");
+    }
+}

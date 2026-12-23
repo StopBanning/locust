@@ -767,6 +767,10 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let open_from_key = enter_on_conversation_button(open.clone());
     let actions_from_key = show_actions.clone();
     // M1: the row takes the press, so its wash goes on the title, over the row's own hover (look::press).
+    // The title button takes pointer hover. The enclosing group also sees focus,
+    // which reveals Actions and hides the age without painting a row wash.
+    let title = if picked { title } else { title.hover(l.c("hover-surface")) };
+    let title = crate::look::press::hover_fade(title, crate::look::press::Fade::CONVERSATION_ROW);
     let title = crate::look::press::pressed_wash(&l, title, l.c("hover-surface"))
         .key(open_key)
         .role("button")
@@ -802,7 +806,6 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         .w_full()
         .radius(ROW_RADIUS)
         .fill(if picked { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
-        .hover(l.c("hover-surface"))
         .hover_group_focus_within()
         .help(hover)
         .child(title)
