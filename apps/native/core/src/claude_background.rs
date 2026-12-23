@@ -709,6 +709,9 @@ fn replacement_busy(error: &std::io::Error) -> bool {
 
 const SAVE_PROBLEM: &str = "A background run goes on outside Locust, but Locust could not write it down.";
 
+#[cfg(any(test, feature = "test-hooks"))]
+type ReceiptReplacer = std::sync::Arc<dyn Fn(&Path, &Path) -> std::io::Result<()> + Send + Sync>;
+
 pub struct BackgroundRuns<H: BackgroundHost> {
     file: PathBuf,
     host: H,
@@ -717,6 +720,8 @@ pub struct BackgroundRuns<H: BackgroundHost> {
     watch: BackgroundWatch,
     asked_accounts: Vec<Option<String>>,
     save_problem: Option<&'static str>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    receipt_replacer: Option<ReceiptReplacer>,
 }
 
 impl<H: BackgroundHost> BackgroundRuns<H> {
@@ -729,6 +734,8 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             watch: BackgroundWatch::new(),
             asked_accounts: Vec::new(),
             save_problem: None,
+            #[cfg(any(test, feature = "test-hooks"))]
+            receipt_replacer: None,
         }
     }
 
@@ -760,6 +767,21 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
 
     pub fn save_problem(&self) -> Option<&str> {
         self.save_problem
+    }
+
+    /// The actual receipt rename boundary, per manager, for a window test
+    /// to hold or refuse without touching another test's manager.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_receipt_replacer(&mut self, replace: ReceiptReplacer) {
+        self.receipt_replacer = Some(replace);
+    }
+
+    fn replace_receipt(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(replace) = &self.receipt_replacer {
+            return replace(from, to);
+        }
+        self.host.replace_receipt(from, to)
     }
 
     /// The memory list remains authoritative during this window's lifetime:
@@ -812,7 +834,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         // Electron replace-file.ts:12–26, used by claude-background-runs.ts:89–101:
         // retry EPERM, EACCES, EBUSY 20 times, 100ms apart. Never rerun Claude.
         for attempt in 1..=20 {
-            match self.host.replace_receipt(&temp, &self.file) {
+            match self.replace_receipt(&temp, &self.file) {
                 Ok(()) => {
                     self.receipt_baseline = runs.clone();
                     return Ok(());
