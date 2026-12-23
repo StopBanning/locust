@@ -154,11 +154,17 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
         assert!(posts[1].missions.is_empty());
         assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 4,
             "exactly one new conversation was admitted");
+        let first_record = std::fs::read_to_string(store.ledger_dir().unwrap().join(format!("{new}.jsonl"))).unwrap();
+        let header: Value = serde_json::from_str(first_record.lines().next().unwrap()).unwrap();
+        assert_eq!(header["metadata"]["roomMemberId"], "tm_wren", "admission records the member before the separate owner receipt");
         let end = Instant::now() + crate::load_waits::UNDER_LOAD;
         while native::owns(new) {
             assert!(Instant::now() < end, "the fake room turn did not finish");
             std::thread::sleep(Duration::from_millis(5));
         }
+        InProcess.chat_startup();
+        assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 4,
+            "repeating startup is not another wake or admission");
         InProcess.chat_shutdown();
         return;
     }
