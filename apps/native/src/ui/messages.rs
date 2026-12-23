@@ -33,8 +33,8 @@ fn thread_face(s: &State, key: &str, size: f32, p: &Palette) -> El {
     let id = owner.map_or(LEDGER_TARGET, |t| t.id.as_str());
     let look = owner.and_then(|t| s.looks.get(&t.id)).or_else(|| owner.is_none().then_some(&plain));
     let (shape, _, hue) = crate::look::faces::bot_of(id, look);
-    crate::look::faces::face(s.image_cache.as_deref(), id, "", look, size,
-        s.settings_panel.settings.terminal_faces, &crate::look::controls::Look::of(p))
+    // One slot for the whole transcript: however many messages it said, its pet keeps one clock.
+    crate::look::faces::worn_face(s, &format!("thread-said-{id}"), id, "", look, size, &crate::look::controls::Look::of(p))
         .key(format!("thread-face-{key}-{shape}-{hue}"))
 }
 

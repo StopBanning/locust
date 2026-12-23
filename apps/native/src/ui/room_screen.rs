@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::look::controls::{Look, Tone, button, chip, label};
-use crate::look::faces::face;
+use crate::look::faces::worn_face;
 use chrono::{DateTime, Utc};
 use locust_core::ledger::{self, Item};
 use locust_core::relay::{ExchangeMission, ExchangePeerMessage, exchange_across};
@@ -1220,13 +1220,13 @@ fn new_room_card(s: &State, l: &Look) -> El {
             .focusable(true)
             .role("checkbox")
             .label(tm.name.clone())
-            .child(face(
-                s.image_cache.as_deref(),
+            .child(worn_face(
+                s,
+                &format!("room-create-{}", tm.id),
                 &tm.id,
                 &tm.name,
                 s.looks.get(&tm.id),
                 20.0,
-                s.settings_panel.settings.terminal_faces,
                 l,
             ))
             .child(text(tm.name.clone()).font(l.ty.body).color(l.c(ink)));
@@ -1871,13 +1871,13 @@ fn view_post(
         let mut pip = row()
             .key(format!("room-posthead-face-{}-{}", post.post_id, st.teammate_id))
             .label(a11y)
-            .child(face(
-                s.image_cache.as_deref(),
+            .child(worn_face(
+                s,
+                &format!("room-posthead-{}-{}", post.post_id, st.teammate_id),
                 &st.teammate_id,
                 &st.name,
                 s.looks.get(&st.teammate_id),
                 20.0,
-                s.settings_panel.settings.terminal_faces,
                 l,
             ));
         if matches!(st.state, MemberPostState::NotAsked | MemberPostState::Absent) {
@@ -2219,13 +2219,13 @@ fn view_exchange(
                 .w(gutter_w)
                 .label(name.to_owned())
                 .help(name.to_owned())
-                .child(face(
-                    s.image_cache.as_deref(),
+                .child(worn_face(
+                    s,
+                    &format!("room-exchange-{}-{key}", post.post_id),
                     teammate_id,
                     name,
                     s.looks.get(teammate_id),
                     gutter_w,
-                    s.settings_panel.settings.terminal_faces,
                     l,
                 ))
         };
@@ -2448,13 +2448,13 @@ fn view_answer_card(
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(face(
-            s.image_cache.as_deref(),
+        .child(worn_face(
+            s,
+            &format!("room-answer-{}-{}", post.post_id, ans.teammate_id),
             ans.teammate_id,
             &ans.name,
             s.looks.get(ans.teammate_id),
             24.0,
-            s.settings_panel.settings.terminal_faces,
             l,
         ))
         .child(
@@ -2578,13 +2578,13 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .on_hover_change(move |s: &mut State, over, _| {
                         if over { s.rooms.mention_index = index; }
                     })
-                    .child(face(
-                        s.image_cache.as_deref(),
+                    .child(worn_face(
+                        s,
+                        &format!("room-mention-{cid}"),
                         &cid,
                         &cname,
                         s.looks.get(&cid),
                         20.0,
-                        s.settings_panel.settings.terminal_faces,
                         l,
                     ))
                     .child(text(cname).font(l.ty.body).color(p.text))

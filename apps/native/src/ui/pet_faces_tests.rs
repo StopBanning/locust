@@ -60,6 +60,37 @@ fn draw(s: State, look: FaceLook, activity: FaceActivity, presence: Option<Prese
     rt
 }
 
+/// Puts the cat on `id`, its sheet read (or gone), for a window test elsewhere.
+pub(crate) fn wear_the_cat(s: &mut State, id: &str, ready: bool) {
+    let from = with_sheet(ready.then_some(()));
+    let sheets = std::mem::take(&mut *from.pet_faces.sheets.borrow_mut());
+    s.pet_faces.sheets.borrow_mut().extend(sheets);
+    s.looks.insert(id.to_owned(), look(None));
+}
+
+// Every place Electron stands a teammate it uses the one pet-aware `TeammateBot`. The still bot (`faces::face`) knows no
+// pets, so only these may call it: `worn_face` itself, Board cards with no pet, the look picker's bots, the plain
+// chat's face, and the two drawn from a record with no window behind them (the team picture and the quick window).
+#[test]
+fn only_faces_with_no_pet_to_wear_are_drawn_as_the_still_bot() {
+    fn walk(at: &std::path::Path, seen: &mut Vec<String>) {
+        for entry in std::fs::read_dir(at).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() { walk(&path, seen); continue; }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") { continue; }
+            let code = std::fs::read_to_string(&path).unwrap();
+            let calls = code.lines().filter(|line| !line.trim_start().starts_with("//"))
+                .filter(|line| line.contains("faces::face(") || line.contains("use crate::look::faces::face;")).count();
+            if calls > 0 { seen.push(name); }
+        }
+    }
+    let mut seen = Vec::new();
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut seen);
+    seen.sort();
+    assert_eq!(seen, ["home_panel.rs", "look_picker.rs", "people_panel.rs", "quick.rs", "thread_view.rs"]);
+}
+
 #[test]
 fn draws_the_pet_where_the_bot_was_saying_what_it_is_doing() {
     let rt = draw(with_sheet(Some(())), look(None), FaceActivity::Working, None);

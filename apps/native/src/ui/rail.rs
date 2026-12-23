@@ -434,7 +434,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         .pt(12.0)
         .px(12.0)
         .pb(10.0)
-        .child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 30.0, s.settings_panel.settings.terminal_faces, &l))
+        .child(crate::look::faces::worn_face(s, "rail-flyout", &teammate.id, &teammate.name, s.looks.get(&teammate.id), 30.0, &l))
         .child(
             col()
                 .grow(1.0)

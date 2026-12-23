@@ -1426,15 +1426,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
         Some(m) => (m.id.as_str(), m.name.as_str(), s.looks.get(&m.id)),
         None => ("scout", "Scout", None),
     };
-    let face = crate::look::faces::face(
-        s.image_cache.as_deref(),
-        face_id,
-        face_name,
-        face_look,
-        26.0,
-        s.settings_panel.settings.terminal_faces,
-        l,
-    );
+    let face = crate::look::faces::worn_face(s, &format!("scout-card-{}", card.card_id), face_id, face_name, face_look, 26.0, l);
 
     // BoardScreen.tsx:210–217: the card's open button contains the fact, face and status.
     let focus_id = card.card_id.clone();

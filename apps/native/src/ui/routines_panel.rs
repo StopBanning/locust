@@ -660,8 +660,8 @@ fn runner_choice(s: &State, p: &Palette) -> El {
         line.push('.');
         let l = crate::look::controls::Look::of(p);
         return row().gap(l.t.px("space-2")).center_y()
-            .child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name,
-                s.looks.get(&teammate.id), 22.0, s.settings_panel.settings.terminal_faces, &l)
+            .child(crate::look::faces::worn_face(s, "routine-runner", &teammate.id, &teammate.name,
+                s.looks.get(&teammate.id), 22.0, &l)
                 .key("routine-runner-face"))
             .child(text(line).key("routine-runs-it").font(type_::LABEL).color(p.secondary).wrap().shrink());
     }
@@ -1370,7 +1370,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     actions = actions.child(remove);
     let mut face = el().size(22.0, 22.0).key(format!("routine-face-{id}"));
     if let Some(mate) = owner {
-        face = crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 22.0, s.settings_panel.settings.terminal_faces, l)
+        face = crate::look::faces::worn_face(s, &format!("routine-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), 22.0, l)
             .key(format!("routine-face-{id}"));
     }
     let mut line = row().key(format!("routine-line-{id}")).w_full().gap(gap).items_start();
@@ -1663,7 +1663,7 @@ fn empty_shelf(s: &State, p: &Palette, templates: &[locust_core::routine_templat
             // The owner's face at `BOT_SIZE.savableRow` (AutomationsScreen.tsx:240-243, botSizes.ts:51).
             if let Some(mate) = s.teammates.iter().find(|t| t.id == item.row.teammate) {
                 line = line.child(
-                    crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, s.settings_panel.settings.terminal_faces, &l)
+                    crate::look::faces::worn_face(s, &format!("routine-savable-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, &l)
                         .key(format!("routine-savable-face-{id}")),
                 );
             }
@@ -2248,8 +2248,7 @@ pub(super) fn board_wait_card(s: &State, id: &str, name: &str, l: &crate::look::
     let mut card = row().w_full().gap(12.0).padding(10.0).radius(crate::look::shape::ROUTINES_PANEL_BOARD_WAIT_CARD_BOARD_ROUTINE).fill(l.c("amber-tint")).border(1.0, l.c("amber-border"))
         .key(format!("board-routine-{id}"));
     if let Some(mate) = mate {
-        card = card.child(crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 26.0,
-            s.settings_panel.settings.terminal_faces, l));
+        card = card.child(crate::look::faces::worn_face(s, &format!("board-routine-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), 26.0, l));
     }
     card.child(col().grow(1.0).shrink().gap(6.0)
             .child(text(name.to_owned()).font(type_::BODY).color(l.c("text-primary")).wrap().key(format!("board-routine-name-{id}")))

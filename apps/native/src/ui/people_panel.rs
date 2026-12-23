@@ -3182,7 +3182,7 @@ fn memory_meta(s: &State, memory: &Value, id: &str, l: &crate::look::controls::L
                 .center_y()
                 .shrink()
                 .min_w(0.0)
-                .child(crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), MEMORY_AUTHOR, s.settings_panel.settings.terminal_faces, l).key(format!("memory-author-{id}")))
+                .child(crate::look::faces::worn_face(s, &format!("memory-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), MEMORY_AUTHOR, l).key(format!("memory-author-{id}")))
                 .child(line),
         ),
         None => meta.child(line),

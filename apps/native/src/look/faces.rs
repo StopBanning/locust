@@ -259,6 +259,38 @@ pub fn face(
     lit_bot(&body, drawn, size).key(key).a11y_hidden()
 }
 
+/// A resting face as Electron draws it everywhere a teammate stands (`TeammateBot`, activity idle): the pet they wear
+/// in the bot's place (TeammateBot.tsx:397-415), and the still bot for everyone else, or while a pet's sheet is not
+/// ready. `slot_key` names where it stands; faces that share one move as one.
+pub fn worn_face(
+    s: &crate::State,
+    slot_key: &str,
+    id: &str,
+    name: &str,
+    look: Option<&FaceLook>,
+    size: f32,
+    l: &super::controls::Look,
+) -> El {
+    let terminal_faces = s.settings_panel.settings.terminal_faces;
+    if let Some(pet) = look.and_then(|look| look.pet.as_ref()) {
+        if !is_codex_buddy(look)
+            && let Some((puppet, image)) = crate::pet_faces::worn_puppet(s, pet, terminal_faces)
+        {
+            #[cfg(test)]
+            DRAWN_PUPPET.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), puppet.id.to_owned()));
+            return super::puppets::puppet_face(s, slot_key, id, puppet, &image, size, &BotFaceOpts::default(), !l.k.dark);
+        }
+        if (!is_codex_buddy(look) || crate::pet_faces::buddy_uses_own_sheet(s, pet))
+            && let Some(drawn) = crate::pet_faces::pet_face(s, slot_key, pet, FaceActivity::Idle, size, None, !l.k.dark)
+        {
+            #[cfg(test)]
+            DRAWN_PET.with(|drawn| drawn.borrow_mut().insert(slot_key.to_owned(), pet.id.clone()));
+            return drawn;
+        }
+    }
+    face(s.image_cache.as_deref(), id, name, look, size, terminal_faces, l)
+}
+
 /// Live animated vector rig face wired to `State.bot_stage`, workspace settings, and reduced motion.
 pub fn bot_face(
     s: &crate::State,

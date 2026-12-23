@@ -130,6 +130,20 @@ fn rooms_there_are_are_cards_under_your_rooms_above_the_new_room_card() {
     assert!(!any_words(&rt, "No rooms yet"));
 }
 
+// RoomScreen.tsx:785 draws each chip's face with `TeammateBot`, which draws the pet a teammate wears (TeammateBot.tsx:397-415).
+#[test]
+fn a_teammate_who_wears_a_pet_wears_it_in_the_new_room_card() {
+    for ready in [true, false] {
+        let mut s = rooms_screen(Vec::new());
+        crate::pet_faces::tests::wear_the_cat(&mut s, "argon", ready);
+        let rt = window(s);
+        assert_eq!(crate::look::faces::drawn_pet("room-create-argon").as_deref(), ready.then_some("hoodie-cat"));
+        // A pet that cannot be drawn leaves its bot, never an empty chip; nobody else's face changes.
+        assert_eq!(rt.find("bot-static-argon-20").is_none(), ready);
+        assert!(rt.find("bot-static-codec-20").is_some());
+    }
+}
+
 #[test]
 fn pressing_a_room_card_opens_that_room() {
     // RoomScreen.tsx:695-703: each card in Your rooms is a button that opens its room.
