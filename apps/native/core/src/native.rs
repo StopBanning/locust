@@ -4346,6 +4346,10 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             let memory_completion = registered;
             let _reference_lease = reference_lease;
             let _browser_registration = browser_registration;
+            let panic_channel = channel.clone();
+            // The run's end in order, each step on its own (run-end.ts): memory first and once, then the relay.
+            let mut run_end = crate::run_end::RunEnd::new(memory_id.clone(), |line| eprintln!("{line}"));
+            let turn_body = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             {
                 let hook = crate::invariants::lock(&hooks::ON_BEFORE_CHECKPOINT).take();
@@ -4432,8 +4436,6 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             let observed = if check_mode.sandbox() == "read-only" { None } else { seen_changes };
             let mut completed = false;
             let mut posted_relayed = Vec::new();
-            // The run's end in order, each step on its own (run-end.ts): memory first and once, then the relay.
-            let mut run_end = crate::run_end::RunEnd::new(memory_id.clone(), |line| eprintln!("{line}"));
             // Read once, and kept for the own-branch receipt below (O74).
             let mut ended_transcript = None;
             if let Ok(path) = memory_store.write_path(&memory_id) {
@@ -4547,6 +4549,46 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             if !is_side && !is_slot && let Some(root) = &checkpoint_root {
                 checkpoint_turn(&memory_store, &memory_id, root, &check_teammate, &checkpoint_prompt, &check_runtime, check_model.as_deref(), ended_transcript.as_ref());
             }
+            (posted_relayed, checked_turn, check_result, edited)
+            }));
+            let (posted_relayed, checked_turn, check_result, edited, panicked) = match turn_body {
+                Ok((posted_relayed, checked_turn, check_result, edited)) => {
+                    (posted_relayed, Some(checked_turn), check_result, edited, false)
+                }
+                Err(_) => {
+                    panic_channel.release(&memory_id);
+                    // A turn that panicked before writing its own end must not stay running forever
+                    // or be retried: record run.failed saying its outcome is unknown.
+                    if let Ok(path) = memory_store.write_path(&memory_id)
+                        && ledger::read_transcript(&path).running
+                    {
+                        let event = Normalizer::default().finish(
+                            false,
+                            "This turn stopped unexpectedly before it finished; its outcome is unknown.",
+                        );
+                        if let Err(refused) = crate::ledger_write::append_events(
+                            &path,
+                            |run, mission, adapter, sequence, at| {
+                                vec![json!({
+                                    "id": format!("{run}:app:{sequence}"),
+                                    "runId": run,
+                                    "missionId": mission,
+                                    "sequence": sequence,
+                                    "occurredAt": at,
+                                    "sourceAdapter": adapter,
+                                    "type": event.kind,
+                                    "payload": event.payload,
+                                })]
+                            },
+                        ) {
+                            for line in crate::ledger_failure::lines(Some(&format!("{refused}.")), None, false) {
+                                push_relay_notice(&memory_id, &line, "warning");
+                            }
+                        }
+                    }
+                    (Vec::new(), None, None, None, true)
+                }
+            };
             // The turn is no longer this window's: a carry-on or check-fix may now continue its conversation,
             // and the relay may hand off posted messages or return unanswered questions.
             #[cfg(any(test, feature = "test-hooks"))]
@@ -4638,37 +4680,39 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                     hold(&memory_id);
                 }
             }
-            if person_sent && !switching {
+            if person_sent && !switching && !panicked {
                 carry_on_without_asking(&memory_store, &memory_id);
             }
             // The window may tell of this turn now (main/index.ts: 'attention' runs after 'carry on').
             drop(unsaid);
-            if let Some(result) = check_result {
-                run_check_fix(
-                    &memory_store,
-                    &checked_turn,
-                    crate::edit_check::CheckFixResultOrNoEdits::Result(result),
-                    &check_teammate,
-                    &memory_folder,
-                    check_mode,
-                    &check_runtime,
-                    check_model.as_deref(),
-                    check_effort.as_deref(),
-                );
-            } else if check_started_by_kind.as_deref() == Some("check-fix")
-                && edited == Some(false)
-            {
-                run_check_fix(
-                    &memory_store,
-                    &checked_turn,
-                    crate::edit_check::CheckFixResultOrNoEdits::NoEdits,
-                    &check_teammate,
-                    &memory_folder,
-                    check_mode,
-                    &check_runtime,
-                    check_model.as_deref(),
-                    check_effort.as_deref(),
-                );
+            if let Some(checked_turn) = checked_turn {
+                if let Some(result) = check_result {
+                    run_check_fix(
+                        &memory_store,
+                        &checked_turn,
+                        crate::edit_check::CheckFixResultOrNoEdits::Result(result),
+                        &check_teammate,
+                        &memory_folder,
+                        check_mode,
+                        &check_runtime,
+                        check_model.as_deref(),
+                        check_effort.as_deref(),
+                    );
+                } else if check_started_by_kind.as_deref() == Some("check-fix")
+                    && edited == Some(false)
+                {
+                    run_check_fix(
+                        &memory_store,
+                        &checked_turn,
+                        crate::edit_check::CheckFixResultOrNoEdits::NoEdits,
+                        &check_teammate,
+                        &memory_folder,
+                        check_mode,
+                        &check_runtime,
+                        check_model.as_deref(),
+                        check_effort.as_deref(),
+                    );
+                }
             }
         })
         .map_err(|e| format!("Could not start the turn: {e}"))?;
