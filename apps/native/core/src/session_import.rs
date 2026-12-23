@@ -884,13 +884,20 @@ fn json_number_ms(val: &Value) -> Option<i64> {
 }
 
 pub fn list_cursor_sessions(home: &Path, now_ms: Option<i64>) -> Vec<ImportableSession> {
+    checked_cursor_sessions(home, now_ms).unwrap_or_default()
+}
+
+fn checked_cursor_sessions(home: &Path, now_ms: Option<i64>) -> io::Result<Vec<ImportableSession>> {
     let now_ms = now_ms.unwrap_or_else(now_utc_ms);
     let mut sessions = Vec::new();
     let chats = home.join("chats");
-    let Ok(projects) = fs::read_dir(&chats) else {
-        return sessions;
+    let projects = match fs::read_dir(&chats) {
+        Ok(projects) => projects,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(sessions),
+        Err(error) => return Err(error),
     };
-    for project_entry in projects.flatten() {
+    for project_entry in projects {
+        let project_entry = project_entry?;
         let project_name = project_entry.file_name();
         if !is_hex32(&project_name.to_string_lossy()) {
             continue;
@@ -948,7 +955,7 @@ pub fn list_cursor_sessions(home: &Path, now_ms: Option<i64>) -> Vec<ImportableS
             });
         }
     }
-    sessions
+    Ok(sessions)
 }
 
 fn fetch_cursor_blobs(db_path: &Path, ids: &[String]) -> Result<HashMap<String, Vec<u8>>, String> {
@@ -1618,7 +1625,14 @@ pub fn list_all_for_window(
     }
 
     if let Some(cursor_home) = &places.cursor_home {
-        other_sessions.extend(list_cursor_sessions(cursor_home, now_ms));
+        // index.ts:5394: a failed Cursor listing need not hide the other sessions,
+        // and the warning never exposes the underlying filesystem error or path.
+        match checked_cursor_sessions(cursor_home, now_ms) {
+            Ok(list) => other_sessions.extend(list),
+            Err(_) => warnings.push(
+                "Cursor Agent sessions could not be listed. Your other sessions are still shown.".into(),
+            ),
+        }
     }
 
     let skip = held_session_ids(store);
