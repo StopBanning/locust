@@ -259,9 +259,14 @@ fn write_file(store: &Store, rows: &[QueuedRow], pending: &[QueuedRow]) -> Resul
     let path = queue_path(store).map_err(|e| e.to_string())?;
     let mut text = serialize_queued(rows)?;
     if !pending.is_empty() {
-        let total = rows.iter().filter(|r| r.origin == Origin::Person).count()
-            + pending.iter().filter(|r| r.origin == Origin::Person && !rows.iter().any(|q| q.id == r.id)).count();
-        if total > 256 { return Err("Invalid queue".into()); }
+        // Bound the recovered form as well as the live form: adding the
+        // explicit uncertainty marker must never make the next open unreadable.
+        let mut recovered = pending.to_vec();
+        for row in &mut recovered {
+            row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+        }
+        recovered.extend(rows.iter().filter(|r| !pending.iter().any(|q| q.id == r.id)).cloned());
+        let _ = serialize_queued(&recovered)?;
         let mut value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         let journal: serde_json::Value = serde_json::from_str(&serialize_queued(pending)?).map_err(|e| e.to_string())?;
         value["dispatching"] = journal["rows"].clone();
