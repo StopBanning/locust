@@ -22,7 +22,7 @@ fn followed(s: &State) -> (Vec<SidebarMission>, usize) {
 #[test]
 fn a_long_conversation_is_one_row_and_each_of_its_turns_is_followed_once() {
     let mut s = State::default();
-    for at in 0..300 {
+    for at in 0..300usize {
         let parent = at.checked_sub(1).map(|before| format!("m_{before}"));
         turn(&mut s, &format!("m_{at}"), parent.as_deref(), at);
     }
