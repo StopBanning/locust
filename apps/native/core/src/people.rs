@@ -466,7 +466,7 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
         r["teammateId"] != entry["teammateId"]
             && r["name"]
                 .as_str()
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))
+                .is_some_and(|n| n.trim().to_lowercase() == name.to_lowercase())
     }) {
         return Err(format!(
             "Another teammate is already called {}. Pick another name.",
