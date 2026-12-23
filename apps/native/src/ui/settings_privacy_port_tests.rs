@@ -381,3 +381,45 @@ fn the_trash_danger_button_uses_its_own_width_and_electrons_pressed_scale() {
     assert!((element(&rt, DELETE).scale - pressed).abs() < 0.001);
     assert!(!rt.state.settings_panel.privacy.trash.armed);
 }
+
+#[test]
+fn the_backup_preview_has_electrons_receipt_and_raised_plan() {
+    use locust_core::profile_backup::{BackupCounts, BackupManifest, BackupReading};
+    let rule = CSS.split_once(".lc-backup__plan {").unwrap().1.split_once('}').unwrap().0;
+    assert!(rule.contains("border: 1px solid var(--lc-border-card);"));
+    assert!(rule.contains("border-radius: var(--lc-radius-control);"));
+    let mut rt = fixture(true, FontSmoothing::Off, |s| {
+        s.settings_panel.privacy.backup = crate::backup_section::BackupUiState::Preview {
+            reading: BackupReading {
+                folder: "fixture-backup".into(),
+                manifest: BackupManifest {
+                    schema: 1, app: "Locust".into(), app_version: "1.2.3".into(),
+                    created_at: "2026-12-23T09:00:00Z".into(),
+                    counts: BackupCounts::default(), files: vec![], left_out: vec![],
+                },
+                bytes: 1024,
+            },
+            current: BackupCounts::default(),
+        };
+    });
+    rt.set_viewport((750.0, 1350.0), 1.0);
+    for _ in 0..12 { rt.frame(0.05); }
+    let plan = element(&rt, "backup-preview");
+    let receipt = element(&rt, "backup-preview-receipt");
+    let l = crate::look::controls::Look::new(true);
+    assert_eq!(plan.fill, l.c("bg-raised"));
+    assert_eq!(plan.border, l.c("border-card"));
+    near(plan.radius, l.t.px("radius-control"));
+    near(receipt.rect[0] - plan.rect[0], 9.0);
+    let x = element(&rt, "backup-preview-Backup").rect[0];
+    for label in ["Backup", "Made", "Holds", "Replaces"] {
+        near(element(&rt, &format!("backup-preview-{label}")).rect[0], x);
+    }
+    let restore = element(&rt, "backup-restore-confirm");
+    let cancel = element(&rt, "backup-restore-cancel");
+    assert_eq!(restore.fill, l.c("red-tint"));
+    assert!(restore.focusable && cancel.focusable);
+    let row = element(&rt, "backup-preview-actions");
+    assert!(restore.rect[2] + cancel.rect[2] + 6.0 <= row.rect[2]);
+    near(cancel.rect[0] - restore.rect[0] - restore.rect[2], 6.0);
+}
