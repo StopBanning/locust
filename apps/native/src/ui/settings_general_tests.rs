@@ -116,7 +116,13 @@ fn updates_mounts_the_box_and_wraps_the_controls_inside_it() {
         assert!(check.focusable && install.focusable);
         if width == 1200.0 {
             assert!((card.rect[2] - 680.0).abs() < 0.25);
-            assert!((install.rect[0] - check.rect[0] - check.rect[2] - 6.0).abs() < 0.25, "{:?} {:?} {:?}", by_key("settings-update-line").rect, check.rect, install.rect);
+            // The words stop at 58ch, so words, 93, 131 and two gaps of 6 are wider than the card's 648: the second
+            // button wraps to a line of its own, as a wrapping row does in the browser.
+            let words = by_key("settings-update-line");
+            assert!(words.rect[2] + 6.0 + check.rect[2] + 6.0 + install.rect[2] > 648.0);
+            assert!((check.rect[0] - words.rect[0] - words.rect[2] - 6.0).abs() < 0.25);
+            assert!((install.rect[0] - words.rect[0]).abs() < 0.25);
+            assert!((install.rect[1] - words.rect[1] - words.rect[3] - 6.0).abs() < 0.25);
         } else {
             assert!(install.rect[1] >= check.rect[1] + check.rect[3]);
             for control in [check, install] {

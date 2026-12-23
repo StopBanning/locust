@@ -192,6 +192,8 @@ fn an_apps_queued_message_is_read_from_its_file_and_discard_takes_it_out() {
     rt.frame(0.016);
     assert!(drawn(&rt, "Then run the tests.").is_some(), "read from the file");
     let id = queue.list().unwrap()[0].id.clone();
+    // The card slides up from behind the message box, which takes the presses on what it still covers.
+    rt.settle_all();
     press(&mut rt, &format!("app-queued-discard-{id}"));
     assert!(queue.list().unwrap().is_empty(), "out of the file");
     assert!(drawn(&rt, "Then run the tests.").is_none(), "and off the card");

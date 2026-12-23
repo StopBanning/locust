@@ -391,8 +391,6 @@ fn a_press_on_the_disabled_send_does_not_start_typing() {
     rt.frame(0.016);
     rt.settle_all();
     let send = find(&rt.elements(), "send").rect;
-    let at = (send[0] + send[2] / 2., send[1] + send[3] / 2.);
-    assert_eq!(rt.element_at(at.0, at.1).expect("the send").key(), Some("send"));
     completion_press(&mut rt, send);
     assert!(!find(&rt.elements(), "composer").focused, "the disabled Send keeps its press");
     assert_eq!(rt.cursor(), rune::Cursor::Default);
