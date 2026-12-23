@@ -113,7 +113,46 @@ fn pet(s: &State, light_theme: bool) -> El {
     // The ghost moves a fraction of a pixel a frame (the float, the rig's bob and tilt): snapped to whole device pixels
     // it stepped one pixel every six or seven frames, which read as ~9 frames a second (Colin, 2 Dec: "it doesn't even
     // look like it's at 15 frames"). Unsnapped it glides, as Electron's canvas draws it.
-    col().size(PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM).justify_end().items_center().pixel_snap(false).child(el().key(PET_KEY).size(PET, PET).live_offset(&s.float_offset).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_pressed).on_drag(buddy::pet_dragged))
+    let slot = col().size(PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM).justify_end().items_center().pixel_snap(false).child(el().key(PET_KEY).size(PET, PET).live_offset(&s.float_offset).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_clicked).on_drag(buddy::pet_dragged));
+    match hearts(s) {
+        Some(hearts) => slot.child(hearts),
+        None => slot,
+    }
+}
+
+/// The hearts a pat sends up from the pet's head, over it and never pressed; `None` with none in the air.
+fn hearts(s: &State) -> Option<El> {
+    let hearts = s.hearts();
+    if hearts.is_empty() {
+        return None;
+    }
+    let (w, h) = (PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM);
+    let mut shape = rune::Shape::new();
+    for heart in hearts {
+        let r = HEART_R * heart.size as f32;
+        // From its forehead to the top of the window, kept whole inside it.
+        let x = (w / 2.0 + heart.x as f32 * w * 0.42).clamp(HEART_R, w - HEART_R);
+        let y = HEART_FROM + (HEART_R + 1.0 - HEART_FROM) * heart.up as f32;
+        shape = shape.fill_path(&heart_path(x, y, r), HEART.alpha(heart.alpha as f32));
+    }
+    Some(canvas(shape).key("buddy-hearts").size(w, h).absolute(0.0, 0.0).a11y_hidden())
+}
+
+/// Half a heart's width at its fullest, in points, and how far down the window they start.
+const HEART_R: f32 = 8.0;
+const HEART_FROM: f32 = 66.0;
+/// A warm pink that reads on a light and a dark wallpaper.
+const HEART: Color = Color { r: 1.0, g: 0.13, b: 0.29, a: 1.0 };
+
+fn heart_path(x: f32, y: f32, r: f32) -> rune::Path {
+    let at = |dx: f32, dy: f32| [x + dx * r, y + dy * r];
+    rune::Path::new()
+        .move_to(at(0.0, 0.9))
+        .cubic_to(at(-0.6, 0.45), at(-1.0, 0.05), at(-1.0, -0.35))
+        .cubic_to(at(-1.0, -0.95), at(-0.25, -1.05), at(0.0, -0.45))
+        .cubic_to(at(0.25, -1.05), at(1.0, -0.95), at(1.0, -0.35))
+        .cubic_to(at(1.0, 0.05), at(0.6, 0.45), at(0.0, 0.9))
+        .close()
 }
 
 /// The ghost on the bot rig, its face a screen: the stage steps it and redraws the drawing the window shows, so a

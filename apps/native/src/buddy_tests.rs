@@ -456,6 +456,12 @@ fn a_dragged_pet_stays_where_it_is_dropped_on_any_screen() {
     assert_eq!((x + PET_BOX.side, y + PET_BOX.above, width, height), (1700.0, 100.0, size.0, size.1));
 }
 
+/// A lone click on the pet, and the poll once its wait for a second is over.
+fn click(s: &mut State, at_ms: u64) {
+    pet_clicked_at(s, at_ms);
+    step_play(s, at_ms + locust_core::buddy::play::DOUBLE_CLICK_MS);
+}
+
 #[test]
 fn dragging_the_pet_does_not_open_its_list() {
     let mut s = on_two_screens();
@@ -463,16 +469,16 @@ fn dragging_the_pet_does_not_open_its_list() {
     pet_drag_moved(&mut s, (1000.0, 500.0));
     pet_drag_ended(&mut s, false, None);
     // Its release lands on the pet, which presses it too: that press opens nothing.
-    pet_pressed(&mut s);
+    click(&mut s, T0 + 10000);
     assert_eq!(s.panel, Panel::None);
     // Control: the next plain click opens the list, and a press that barely moved is a click too.
-    pet_pressed(&mut s);
+    click(&mut s, T0 + 20000);
     assert_eq!(s.panel, Panel::List);
-    pet_pressed(&mut s);
+    click(&mut s, T0 + 30000);
     pet_drag_began(&mut s, (0.0, 0.0), (1000.0, 500.0));
     pet_drag_moved(&mut s, (1001.0, 501.0));
     pet_drag_ended(&mut s, false, None);
-    pet_pressed(&mut s);
+    click(&mut s, T0 + 40000);
     assert_eq!(s.panel, Panel::List);
     assert_eq!(s.settings.spot, Some(Spot { x: 1000.0, y: 500.0 }), "a nudge under the click distance moves nothing");
 }
@@ -1107,4 +1113,131 @@ fn the_window_has_room_above_the_pet_for_its_hops() {
     let open = all.iter().find(|e| e.key.as_deref() == Some("buddy-open")).expect("the bubble's Open");
     let (pet_mid, open_mid) = (pet.rect[1] + pet.rect[3] / 2.0, open.rect[1] + open.rect[3] / 2.0);
     assert!((pet_mid - open_mid).abs() < 1.0, "pet middle {pet_mid}, the bubble's Open {open_mid}");
+}
+
+/// Steps the running helper's poll parts from `from_ms` for `span_ms`: what the pet does, then its rig.
+fn live(rt: &mut rune::Runtime<State>, from_ms: u64, span_ms: u64) -> Vec<(u64, f64)> {
+    let mut tx = rune::Tx::default();
+    let mut lifts = Vec::new();
+    for ms in (from_ms..from_ms + span_ms).step_by(33) {
+        rt.frame(1.0 / 30.0);
+        let again = step_play(&mut rt.state, ms);
+        rt.state.now_ms = ms;
+        if step_ghost(&mut rt.state, (ms - T0) as f64 / 1000.0, &mut tx) | again {
+            rt.update(|_, _| {});
+        }
+        lifts.push((ms, rt.state.bot_stage.drawn_pose(GHOST_SLOT).map_or(0.0, |p| p.y)));
+    }
+    lifts
+}
+
+fn face_key(rt: &rune::Runtime<State>) -> String {
+    rt.state.bot_stage.face_key(GHOST_SLOT).expect("a ghost")
+}
+
+fn ghost_at(s: State) -> rune::Runtime<State> {
+    let mut rt = rune::Runtime::new(s, |s, cx| crate::buddy_view::view(s, cx), SCENE_SIZE, rune::Env::new(true, 1.0));
+    rt.state.now_ms = T0;
+    rt.frame(0.0);
+    rt
+}
+
+fn hearts_drawn(rt: &rune::Runtime<State>) -> bool {
+    rt.elements().iter().any(|e| e.key.as_deref() == Some("buddy-hearts"))
+}
+
+#[test]
+fn two_quick_clicks_pet_the_ghost_with_hearts_and_open_nothing() {
+    let mut rt = ghost_at(new_state());
+    live(&mut rt, T0, 300);
+    pet_clicked_at(&mut rt.state, T0 + 300);
+    pet_clicked_at(&mut rt.state, T0 + 450);
+    live(&mut rt, T0 + 450, 300);
+    assert!(face_key(&rt).ends_with(":squeeze"), "{}", face_key(&rt));
+    live(&mut rt, T0 + 750, 300);
+    assert!(face_key(&rt).starts_with("act:") && !face_key(&rt).ends_with(":squeeze"), "{}", face_key(&rt));
+    assert!(hearts_drawn(&rt));
+    assert_eq!(rt.state.panel, Panel::None);
+    live(&mut rt, T0 + 1_050, 3_000);
+    assert_eq!(face_key(&rt), "idle", "then its everyday face again");
+    assert!(!hearts_drawn(&rt));
+    assert_eq!(rt.state.panel, Panel::None);
+    // Control: one click opens the list and sends no hearts.
+    pet_clicked_at(&mut rt.state, T0 + 6_000);
+    live(&mut rt, T0 + 6_000, 600);
+    assert_eq!((rt.state.panel, hearts_drawn(&rt)), (Panel::List, false));
+}
+
+#[test]
+fn the_fourth_pat_flips_it_off_the_ground_and_a_stuck_ghost_still_answers() {
+    let highest = |lifts: Vec<(u64, f64)>| lifts.into_iter().map(|(_, y)| y).fold(0.0, f64::min);
+    let mut rt = ghost_at(new_state());
+    pet_clicked_at(&mut rt.state, T0);
+    let mut ms = T0 + 100;
+    for _ in 0..4 {
+        pet_clicked_at(&mut rt.state, ms);
+        live(&mut rt, ms, 330);
+        ms += 330;
+    }
+    // Head over heels, once: upside down on the way, and the right way up again after.
+    let (mut lift, mut furthest) = (0.0_f64, 0.0_f64);
+    for step in 0..55 {
+        lift = lift.min(highest(live(&mut rt, ms + step * 33, 33)));
+        furthest = furthest.max(rt.state.bot_stage.drawn_pose(GHOST_SLOT).expect("a ghost").roll.abs());
+    }
+    assert!(lift < -10.0, "the flip lifted it only {lift}");
+    assert!(furthest > 1.7 * std::f64::consts::PI, "it turned only {furthest} radians");
+    let after = rt.state.bot_stage.drawn_pose(GHOST_SLOT).expect("a ghost").roll;
+    assert!(after.abs() < 0.3, "it ended tipped by {after}");
+    // A stuck ghost is motionless, but not to a pat.
+    let mut s = new_state();
+    on_event(&mut s, fixture(PROMPT), None, &at(T0, NOON));
+    on_event(&mut s, json!({ "session_id": SESSION, "cwd": "/a", "hook_event_name": "StopFailure", "error": "rate_limit" }), None, &at(T0, NOON));
+    s.pet_since = (BuddyState::Blocked, T0);
+    let mut rt = ghost_at(s);
+    assert!(rt.state.ghost_still());
+    pet_clicked_at(&mut rt.state, T0);
+    pet_clicked_at(&mut rt.state, T0 + 100);
+    live(&mut rt, T0 + 100, 700);
+    assert!(face_key(&rt).starts_with("act:"));
+    live(&mut rt, T0 + 800, 3_000);
+    assert_eq!((face_key(&rt).as_str(), rt.state.ghost_still()), ("blocked", true), "and it is stuck again after");
+}
+
+#[test]
+fn a_dozing_ghost_costs_nothing_and_wakes_when_you_are_back() {
+    let mut s = new_state();
+    s.idle_ms = || Some(10 * 60_000);
+    let mut rt = ghost_at(s);
+    live(&mut rt, T0, 8_000);
+    assert!(face_key(&rt).ends_with(":doze"), "{}", face_key(&rt));
+    let (wakes, paints) = (rt.state.bot_stage.wake_count(), rt.state.bot_stage.body_warps(GHOST_SLOT));
+    live(&mut rt, T0 + 8_000, 10_000);
+    assert_eq!((rt.state.bot_stage.wake_count(), rt.state.bot_stage.body_warps(GHOST_SLOT)), (wakes, paints), "asleep, its rig asks for no frame");
+    rt.state.idle_ms = || Some(0);
+    live(&mut rt, T0 + 18_000, 400);
+    assert!(face_key(&rt).ends_with(":back"), "{}", face_key(&rt));
+    // Control: with less motion asked for it keeps its resting face, and nobody looks whether you are there.
+    let mut s = new_state();
+    s.idle_ms = || Some(10 * 60_000);
+    s.reduced_motion.set(true);
+    step_play(&mut s, T0);
+    assert_eq!((s.play.face(T0), next_wake_ms(&s, T0)), (None, None));
+}
+
+#[test]
+fn a_pet_from_a_sheet_waves_when_petted_and_goes_back_to_work() {
+    let mut s = new_state();
+    s.sheet = PetSheet::Ready { cells: HashMap::new(), rows: 9, tweens: 1 };
+    on_event(&mut s, fixture(PROMPT), None, &at(T0, NOON));
+    s.pet_since = (BuddyState::Working, T0);
+    s.now_ms = T0;
+    let shown = |s: &State| s.drawn_cell().expect("a pet").shown;
+    pet_clicked_at(&mut s, T0);
+    pet_clicked_at(&mut s, T0 + 100);
+    assert_eq!(shown(&s), PetState::Waving);
+    assert!(next_wake_ms(&s, T0 + 100).is_some_and(|next| next <= T0 + 100 + GHOST_STEP_MS));
+    s.now_ms = T0 + 5_000;
+    step_play(&mut s, T0 + 5_000);
+    assert_eq!(shown(&s), PetState::Running);
 }

@@ -24,6 +24,25 @@ pub fn screens() -> Vec<Area> {
     Vec::new()
 }
 
+/// How long since the person last pressed a key or moved the pointer, in milliseconds. Only the time: macOS says nothing
+/// of what was pressed, and asks for no permission.
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn idle_ms() -> Option<u64> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
+    }
+    // kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType.
+    // SAFETY: a plain read of the window server's counter, callable from any thread.
+    let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+    (seconds.is_finite() && seconds >= 0.0).then_some((seconds * 1000.0) as u64)
+}
+
+#[cfg(not(all(target_os = "macos", not(test))))]
+pub fn idle_ms() -> Option<u64> {
+    None
+}
+
 /// Where the pointer is now. The main thread only.
 #[cfg(all(target_os = "macos", not(test)))]
 pub fn pointer() -> Option<(f32, f32)> {

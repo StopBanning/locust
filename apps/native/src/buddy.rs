@@ -9,6 +9,7 @@ use locust_core::bot_rig::{FaceActivity, BOT_FRAMES_PER_SECOND};
 use locust_core::bot_spec::PetSource;
 use locust_core::buddy::hook_setup::{self, Status};
 use locust_core::buddy::settings::{self, Corner, Look};
+use locust_core::buddy::play::{Around, Heart, Play, TRICK};
 use locust_core::buddy::spot::{self, Area, PetBox, Spot};
 use locust_core::buddy::answer::{self, Buttons};
 use locust_core::buddy::{
@@ -16,6 +17,7 @@ use locust_core::buddy::{
     Board, Bubble, BuddySettings, BuddyState, Change, Key, StartError, SWEEP_EVERY_MS,
 };
 use locust_core::login_item::{HostLoginItemSettings, LoginItem, LoginItemHost, LoginItemQuery};
+use locust_core::pets::PetState;
 use locust_core::pet_motion::{pet_cell_on, pet_next_change_on, pet_state_for, PetCell};
 use crate::buddy_open;
 use crate::look::bot_stage::BotStage;
@@ -249,6 +251,10 @@ pub struct State {
     pub holds: Vec<Held>,
     /// The screens' visible areas, the main screen first: the Mac's in the running helper, a test's own in tests.
     pub screens: fn() -> Vec<Area>,
+    /// What it does for its own sake: petting, a startle, a look at a long tool, a doze.
+    pub play: Play,
+    /// How long the person has been away: the Mac's own count in the running helper, a test's own in tests.
+    pub idle_ms: fn() -> Option<u64>,
     /// The placement last given to the overlay.
     placed: Option<OverlayPlacement>,
     /// A drag of the pet under way.
@@ -305,6 +311,8 @@ impl State {
             float_layer: None,
             holds: Vec::new(),
             screens: crate::buddy_place::screens,
+            play: Play::default(),
+            idle_ms: crate::buddy_place::idle_ms,
             placed: None,
             drag: None,
             dragged: false,
@@ -320,10 +328,20 @@ impl State {
         self.reduced_motion.set(reduced);
     }
 
+    /// The hearts in the air now, hanging still when the person asked for less motion.
+    pub(crate) fn hearts(&self) -> Vec<Heart> {
+        self.play.hearts(self.now_ms, !self.still())
+    }
+
     /// The cell the pet shows now, when a pet sheet is ready.
     fn drawn_cell(&self) -> Option<PetCell> {
         let PetSheet::Ready { rows, tweens, .. } = &self.sheet else { return None };
         let top = self.board.top();
+        // Petted, it waves, or jumps for the trick; then it is back at what it was doing.
+        if let Some((since, trick)) = self.play.petted(self.now_ms).filter(|_| !self.still()) {
+            let state = if trick { PetState::Jumping } else { PetState::Waving };
+            return Some(pet_cell_on(state, self.now_ms.saturating_sub(since) as f64, *rows, *tweens, false));
+        }
         let elapsed = if self.pet_since.0 == top { self.now_ms.saturating_sub(self.pet_since.1) } else { 0 };
         Some(pet_cell_on(pet_state_for(face_for(top)), elapsed as f64, *rows, *tweens, self.still()))
     }
@@ -354,7 +372,11 @@ impl State {
     /// needs the person, bobs and looks about while one works, and at rest blinks and looks about with a moment now and
     /// then (Colin, 2 Dec, comparing it with Electron's ghost: "the other one used to look around").
     pub(crate) fn ghost_still_at(&self, now_ms: u64) -> bool {
-        self.still() || matches!(self.ghost_activity_at(now_ms), None | Some(FaceActivity::Blocked))
+        self.still() || match self.ghost_activity_at(now_ms) {
+            None => true,
+            // Stuck, it still answers a pat.
+            Some(activity) => activity == FaceActivity::Blocked && self.play.face(now_ms).is_none(),
+        }
     }
 
     /// Whether the ghost floats on a slow bob, as Home's cover ghost does (`lcBotFloat`): in every mood but a waiting
@@ -507,6 +529,8 @@ pub fn on_event_held(s: &mut State, body: Value, pid: Option<i32>, at: &Moment, 
         changes.push(Change::Asked { key: key.clone(), ask: Ask { kind: AskKind::Question, what: question.clone() } });
     }
     let effects = on_changes(s, changes, pid, at);
+    let working = s.board.top() == BuddyState::Working;
+    s.play.heard(&body, working, at.now_ms);
     if let Some(new) = &mut held {
         // A newer held ask from the session takes the place of the one before it.
         s.holds.retain(|old| old.key != new.key);
@@ -618,11 +642,36 @@ pub fn bubble_pressed(s: &mut State) {
     }
 }
 
-/// Clicking the pet opens or closes the list; opening it checks for sessions that ended unannounced.
-pub fn pet_pressed(s: &mut State) {
-    if std::mem::take(&mut s.dragged) {
-        return;
+/// A click on the pet, as Rune reports it.
+pub fn pet_clicked(s: &mut State) {
+    pet_clicked_at(s, epoch_ms());
+}
+
+/// Two quick clicks pet it. One opens or closes the list, once no second has come (`Play::list_due`). The press a
+/// drag's release makes does neither.
+pub fn pet_clicked_at(s: &mut State, now_ms: u64) {
+    if !std::mem::take(&mut s.dragged) {
+        s.play.click(now_ms);
+        s.now_ms = s.now_ms.max(now_ms);
     }
+}
+
+/// Steps what the pet does for its own sake to `now_ms`. True when the view must be built again for it.
+pub(crate) fn step_play(s: &mut State, now_ms: u64) -> bool {
+    let listed = s.play.list_due(now_ms);
+    if listed {
+        pet_pressed(s);
+    }
+    let flying = !s.hearts().is_empty();
+    // Only the ghost has a sleeping face; asked for less motion, or with a pet drawn, nobody looks whether you are there.
+    let resting = s.ghost_activity_at(now_ms) == Some(FaceActivity::Idle) && !s.still();
+    let idle_ms = if resting { (s.idle_ms)() } else { None };
+    s.play.step(now_ms, Around { working: s.board.top() == BuddyState::Working, resting, idle_ms });
+    listed || flying || !s.play.hearts(now_ms, !s.still()).is_empty()
+}
+
+/// A lone click on the pet opens or closes the list; opening it checks for sessions that ended unannounced.
+pub fn pet_pressed(s: &mut State) {
     if s.panel == Panel::List {
         s.panel = Panel::None;
     } else {
@@ -941,7 +990,10 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
     let moving = s.ghost_activity_at(now_ms).is_some_and(|a| a == FaceActivity::Waiting || in_view) && !s.ghost_still_at(now_ms);
     let ghost = moving.then_some(now_ms + GHOST_STEP_MS);
     let done = s.done_ends_at(now_ms).map(|at| at.max(now_ms + 1));
-    [sweep, pet, ghost, done].into_iter().flatten().min()
+    let play = s.play.next_wake(now_ms, !s.still(), GHOST_STEP_MS).filter(|_| s.settings.look == Look::Pet);
+    // A petted sheet pet steps through its wave.
+    let waving = (s.drawn_cell().is_some() && !s.still() && s.play.petted(now_ms).is_some()).then_some(now_ms + GHOST_STEP_MS);
+    [sweep, pet, ghost, done, play, waving].into_iter().flatten().min()
 }
 
 /// Where the overlay sits for a corner: the screen's top or bottom edge, at its start or end.
@@ -983,6 +1035,13 @@ fn scene_event(s: &mut State, event: &str, extra: Value, at_ms: u64) {
 }
 
 fn idle_scene(_: &mut State) {}
+
+/// Petted a moment ago, its hearts halfway up.
+fn petted_scene(s: &mut State) {
+    s.play.click(1_000);
+    s.play.click(1_100);
+    s.now_ms = 1_650;
+}
 
 fn asking_scene(s: &mut State) {
     scene_event(s, "UserPromptSubmit", json!({}), 1_000);
@@ -1037,6 +1096,7 @@ pub fn scenes() -> AppSpec<State> {
     AppSpec {
         scenes: &[
             ("buddy-idle", idle_scene),
+            ("buddy-petted", petted_scene),
             ("buddy-asking", asking_scene),
             ("buddy-allow", allow_scene),
             ("buddy-question", question_scene),
@@ -1338,6 +1398,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         s.sweep_due_ms = None;
     }
     let before = (s.drawn_cell(), s.ghost_activity());
+    changed |= step_play(s, now);
     s.now_ms = now;
     let top = s.board.top();
     if s.pet_since.0 != top {
@@ -1375,7 +1436,11 @@ pub(crate) fn step_ghost(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     // 30 steps a second, Electron's drawing beat (`FLOAT_FPS`).
     s.bot_stage.step_at(crate::buddy_view::FLOAT_FPS as f64);
     // Only a ghost that needs you jumps; in every other mood its hops are a gentle bob.
-    s.bot_stage.set_grounded(GHOST_SLOT, s.ghost_activity() != Some(FaceActivity::Waiting));
+    // A pat's bounce or flip leaves the ground too.
+    let act = s.play.act(s.now_ms);
+    let leaps = act.is_some_and(|act| act.leaps);
+    s.bot_stage.set_grounded(GHOST_SLOT, !leaps && s.ghost_activity() != Some(FaceActivity::Waiting));
+    s.bot_stage.wear(GHOST_SLOT, s.play.face(s.now_ms).filter(|_| !s.still()), act == Some(TRICK));
     // The slow float: Core Animation's while the ghost is alone (`buddy_float`); else set on the rig's own step, so the
     // two land on the same frame (as a loop of its own at the same rate they took turns, a big step then a small one),
     // as a live offset that alone only redraws. Both on Core Animation's clock, so the hand-over never jumps.
