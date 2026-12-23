@@ -109,7 +109,7 @@ pub(crate) fn application(app: rune::App<State>, background: bool) -> rune::App<
 }
 
 pub(crate) fn close_requested(s: &mut State, tx: &mut Tx) -> bool {
-    crate::quit_guard_dialog::request_close(s, tx);
+    crate::quit_guard_dialog::request_window_close(s, tx);
     true
 }
 
@@ -145,6 +145,20 @@ pub(crate) fn hide(s: &mut State) -> bool {
             false
         }
     }
+}
+
+/// The window closed with nothing to ask about: it goes, and Locust stays in the Dock with no menu bar icon.
+/// The Dock icon brings the same window back (Rune's own reopening: `reopen` below answers only for the icon).
+pub(crate) fn close_to_dock(s: &mut State) -> bool {
+    let Some(tray) = &s.quit_guard.tray else { return false };
+    let was_visible = tray.window.visible();
+    tray.window.hide();
+    if let Some(wake) = &tray.waker { wake(); }
+    if was_visible {
+        crate::home_panel::save_attention(s);
+        crate::save_window_bounds();
+    }
+    true
 }
 
 pub(crate) fn reopen(s: &mut State, _has_visible: bool, _: &mut Tx) -> bool {

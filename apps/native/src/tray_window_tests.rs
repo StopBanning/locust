@@ -159,6 +159,38 @@ fn a_window_set_to_keep_running_hides_and_the_real_tray_beat_names_the_next_rout
     assert_eq!(rig.seen.mounts.get(), 0);
 }
 
+// Electron main/index.ts:11497-11499: on a Mac the last window closing does not quit the app, so a routine due later
+// still runs. Only a quit (Command-Q, the menu, the updater) ends it.
+#[test]
+fn closing_a_quiet_window_leaves_locust_in_the_dock_and_only_a_quit_ends_it() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let command = |letter: char| rune::KeyEvent {
+        key: rune::Key::Command(letter), mods: rune::Mods { cmd: true, ..Default::default() },
+    };
+    for by_key in [false, true] {
+        let mut rig = Rig::new(false, false, false);
+        let mark = |rig: &Rig| std::fs::read_to_string(rig.rt.state.data.as_ref().unwrap().root().join(locust_core::away::AWAY_FILE)).unwrap();
+        let before = mark(&rig);
+        if by_key { rig.rt.key(command('w')); } else { rig.close(); }
+        assert!(!rig.seen.visible.get(), "the window goes, by_key={by_key}");
+        assert_eq!(*rig.seen.doors.borrow(), ["hide"], "hidden, not quit");
+        assert_eq!(rig.seen.mounts.get(), 0, "Keep running is off: no menu bar icon");
+        assert!(!rig.rt.state.quit_guard.quit_requested && !rig.rt.state.quit_guard.open, "nothing asked and nothing torn down");
+        assert_ne!(mark(&rig), before, "the visit that just ended is remembered");
+        rig.wake.try_recv().expect("the hidden window's work goes on");
+        assert_eq!(rig.rt.state.draft.text, "Draft remains in this window");
+        rig.rt.update(|s, tx| assert!(!reopen(s, false, tx), "the Dock icon uses the system's own way back to the window"));
+        assert!(!rig.rt.state.quit_guard.kept_in_background);
+    }
+    let mut rig = Rig::new(false, false, false);
+    rig.rt.key(command('q'));
+    assert!(rig.rt.state.quit_guard.quit_requested, "Command-Q quits");
+    let mut rig = Rig::new(false, false, false);
+    rig.rt.state.quit_guard.quit_requested = true;
+    rig.close();
+    assert!(rig.seen.visible.get(), "a quit under way is not turned into a hidden window");
+}
+
 // This is the live-window companion to the existing named quit-guard.test.ts:54 cases in
 // quit_guard_tray_parity_tests.rs (including 2 named owners and anonymous live runs).
 #[test]

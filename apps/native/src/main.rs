@@ -2605,7 +2605,11 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if decision_card::handle_key(s, event, tx) {
         return true;
     }
-    if !event.mods.shift && !event.mods.alt && (event.is_command('q') || event.is_command('w')) {
+    if !event.mods.shift && !event.mods.alt && event.is_command('w') {
+        quit_guard_dialog::request_window_close(s, tx);
+        return true;
+    }
+    if !event.mods.shift && !event.mods.alt && event.is_command('q') {
         quit_guard_dialog::request_close(s, tx);
         return true;
     }
