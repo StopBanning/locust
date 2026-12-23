@@ -22,6 +22,11 @@ use crate::cloud_tasks::{
 const KEEP: usize = 200;
 static TASK_FILE_WRITE: Mutex<()> = Mutex::new(());
 
+const CLOUD_STREAM_DISCONNECTED: &str =
+    "app-server stream disconnected: Cloud stream ended. Reopen the conversation to reconnect.";
+const CLOUD_MAY_STILL_BE_RUNNING: &str =
+    "The Cloud task may still be running. Reopen the conversation in Codex to reconnect.";
+
 fn valid_task_id_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^task_[A-Za-z0-9_]+$").expect("task id regex"))
@@ -330,7 +335,17 @@ impl<'a> CloudTaskService<'a> {
                     Ok(ran) => ran,
                     Err(_) => return uncertain_start(),
                 };
+                let stream_disconnected = ran.stderr.lines().any(|line| {
+                    let line = line.trim();
+                    line.strip_prefix("Error: ").unwrap_or(line) == CLOUD_STREAM_DISCONNECTED
+                });
                 let Some((id, state)) = cloud_exec_receipt(&ran.stdout) else {
+                    if stream_disconnected {
+                        return CloudStartResult::Err {
+                            message: "The Cloud task may have started and may still be running. Check your Cloud threads in Codex before sending again.".into(),
+                            no_environment: None,
+                        };
+                    }
                     if ran.code != 0 && ran.stderr.lines().any(|line| {
                         line.trim() == CLOUD_SIGN_IN
                             || line.trim().strip_prefix("Error: ") == Some(CLOUD_SIGN_IN)
@@ -346,7 +361,9 @@ impl<'a> CloudTaskService<'a> {
                     let approval = format!(
                         "Cloud thread {id} is waiting for approval or user input. Open it in an interactive client to continue."
                     );
-                    if ran.stderr.contains(&approval) {
+                    if stream_disconnected {
+                        notes.push(CLOUD_MAY_STILL_BE_RUNNING.into());
+                    } else if ran.stderr.contains(&approval) {
                         notes.push(approval);
                     } else {
                         notes.push(CLOUD_START_UNCERTAIN.into());
