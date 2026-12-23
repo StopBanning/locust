@@ -34,7 +34,7 @@ Native status evidence: each cell names its module or round notes; the engine is
 | Expandable tool arguments/output | `renderer/src/components/ActivityCard.tsx`, `renderer/src/components/ThreadItems.tsx` | **partial** — per-item argument/output drawers, elapsed times and bounded output expansion implemented; a run of plain tool calls folds into one row naming them (core/src/tool_fold.rs, foldPlainToolRuns); the rest of missionView's tool classification and group-label grammar remains | yes | no | no |
 | Interactive step/plan progress | `renderer/src/components/ActivityCard.tsx`, `renderer/src/components/Thread.tsx` | **partial** — expandable structured plan with live step states/counts implemented; Electron animated plan header and live-line plan peek remain | yes | no | no |
 | Diagnostic/rate-limit notes and cancellation receipts | `renderer/src/components/CancellationCard.tsx`, `renderer/src/ledgerFailure.ts` | **partial** — the stopped run's receipt (core/src/cancellation.rs and src/ui/cancellation_card.rs, Electron's cancellationSummary and CancellationCard: what reported finishing, what was open, the latest plan counted so it adds up, the workspace root left out, OpenCode's unreported-command warning, "You stopped this run" only for a Stop pressed in this window, and the warning a stop cannot promise only where something started); diagnostic and rate-limit notes are still plain | yes | no | no |
-| Watch two conversations beside one another | `renderer/src/App.tsx`, `renderer/src/components/BesideConversation.tsx` | **done** — read-only beside panel with Electron chrome words; Open it here / Close; synthetic tests and scenes | yes | no | no |
+| Watch two conversations beside one another | `renderer/src/App.tsx`, `renderer/src/components/BesideConversation.tsx` | **partial** — read-only beside panel with Electron chrome words, formatted replies, kept up while it runs; Open it here / Close; not yet Electron's whole Thread: opening a step or a file there stays in the middle | yes | no | no |
 | Pin, rename, settle/snooze, delete and project grouping | `renderer/src/components/Sidebar.tsx`, `renderer/src/App.tsx`, `renderer/src/conversationList.ts`, `main/mission-history.ts` | **done** — pin/rename/settle/snooze/project membership, `Project settings…`, `Move to project`, group folding/removal, and trash (`core/src/trash.rs`, `ui/trash_section.rs`: Delete, Put back, Empty the trash) persist via native `teammates.json`/`groups.json` (Electron read-only merge); `notes/GROUPS-NOTES.md` | yes | no | yes |
 | Find within conversation | `renderer/src/components/ThreadFind.tsx`, `renderer/src/threadFind.ts` | **done** — find bar with Electron words; hit count/step; matches marked over the drawn text and brought into view | yes | no | no |
 | Sidebar search by title, ID, teammate and user messages across turns | `renderer/src/components/Sidebar.tsx`, `renderer/src/status.ts` | **done** — `missionsMatching` port; Search conversations field and narrowing line | yes | no | no |
@@ -283,7 +283,7 @@ Computed from Section 1 only; removed claims, engine inventory and native-only u
 
 | # | Area | Done | Partial | Missing | Total | Alone | Live |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | Conversations & Thread Rendering | 18 | 10 | 0 | 28 | 28 | 3 |
+| 1 | Conversations & Thread Rendering | 17 | 11 | 0 | 28 | 28 | 3 |
 | 2 | Composer & Input | 11 | 3 | 0 | 14 | 14 | 2 |
 | 3 | Teammates, Rooms, Memory & Skills | 9 | 5 | 0 | 14 | 14 | 0 |
 | 4 | Runtimes, Routing & Fallback | 8 | 4 | 0 | 12 | 12 | 5 |
@@ -298,7 +298,7 @@ Computed from Section 1 only; removed claims, engine inventory and native-only u
 | 13 | Onboarding, Home, Updates & CLI | 7 | 6 | 0 | 13 | 13 | 2 |
 | 14 | Pets, Bots & Look / Window Chrome | 3 | 4 | 0 | 7 | 7 | 1 |
 | 15 | Documents, Diagrams & File Viewer | 1 | 6 | 0 | 7 | 7 | 0 |
-| | **TOTAL** | **78** | **78** | **2** | **158** | **155** | **15** |
+| | **TOTAL** | **77** | **79** | **2** | **158** | **155** | **15** |
 
 Source-size context: physical lines including blanks/comments; TypeScript excludes test/spec/declaration files. Rust production lines stop before each trailing cfg(test) module. Files serve multiple areas, so the draft's exact per-area allocations and additive engine counts have been withdrawn.
 
