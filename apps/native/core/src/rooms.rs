@@ -613,11 +613,20 @@ fn startup_receipt(store: &Store, room: &PublicRoom, post: &RoomPost, member: &s
         .get(&(store.root().to_path_buf(), room.room_id.clone(), post.post_id.clone(), member.to_owned())).cloned()
 }
 
-struct RecoveringRooms(std::path::PathBuf);
+pub(crate) struct RecoveringRooms(std::path::PathBuf);
 impl Drop for RecoveringRooms {
     fn drop(&mut self) {
         crate::invariants::lock(&RECOVERING_ROOMS).remove(&self.0);
     }
+}
+
+/// Reserve the gate before the socket accepts requests, even if the owner
+/// worker has not been scheduled yet. Dropping the unstarted worker releases
+/// it; recovery itself releases it before its peerless wake.
+pub(crate) fn reserve_owner_startup(root: &std::path::Path) -> RecoveringRooms {
+    let recovering = RecoveringRooms(root.to_path_buf());
+    crate::invariants::lock(&RECOVERING_ROOMS).insert(recovering.0.clone());
+    recovering
 }
 
 /// The sole turn owner wakes the durable room queue at startup, without a
@@ -627,8 +636,7 @@ pub(crate) fn resume_after_restart(store: &Store) {
     static OWNERS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>> =
         std::sync::LazyLock::new(Default::default);
     if !crate::invariants::lock(&OWNERS).insert(store.root().to_path_buf()) { return; }
-    let recovering = RecoveringRooms(store.root().to_path_buf());
-    crate::invariants::lock(&RECOVERING_ROOMS).insert(recovering.0.clone());
+    let recovering = reserve_owner_startup(store.root());
     let Ok(rooms) = room_store::list(store) else { return; };
     let receipts = room_receipts(store, &rooms);
     let mut repairs = Vec::new();

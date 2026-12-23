@@ -142,7 +142,32 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
         let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("scripts/fixtures/m1-app-server.py");
         let _hooks = native::hooks::install(store.clone(), Some(("python3".into(), vec![fixture.to_string_lossy().into_owned(), "success".into()])));
         native::set_open_folder(&store, &root.join("work")).unwrap();
-        // The production owner's startup entry, without any run ending in this process.
+        // The production owner scheduler must reserve its gate before it can
+        // dispatch a run end. Hold the worker itself, not an arbitrary sleep,
+        // and deliver a peerless wake during that interval.
+        #[cfg(unix)]
+        {
+            let failed = crate::engine_process::start_owner_worker(store.root(), std::sync::Arc::new(InProcess), |_| {
+                Err(std::io::Error::other("synthetic worker refused"))
+            });
+            assert!(failed.is_err());
+            let before = room_store::list(&store).unwrap();
+            assert!(startup_receipt(&store, &before[0], &before[0].posts[0], "tm_wren").is_none(),
+                "the reservation was released when the worker could not start");
+            let (go, held) = std::sync::mpsc::channel();
+            let worker = crate::engine_process::start_owner_worker(store.root(), std::sync::Arc::new(InProcess), |work| {
+                std::thread::Builder::new().spawn(move || {
+                    held.recv_timeout(Duration::from_secs(30)).unwrap();
+                    work();
+                })
+            }).unwrap();
+            on_slot_released(&store);
+            assert_eq!(room_store::list(&store).unwrap(), before,
+                "an end before the owner worker is scheduled is not permission to replay a queued start");
+            go.send(()).unwrap();
+            worker.join().unwrap();
+        }
+        #[cfg(not(unix))]
         InProcess.chat_startup();
         let rooms = room_store::list(&store).unwrap();
         let posts = &rooms[0].posts;
