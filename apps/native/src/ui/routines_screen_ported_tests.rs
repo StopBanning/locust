@@ -359,7 +359,7 @@ fn last_run_is_amber_and_the_wait_is_muted() {
     let mut failed = routine("rt_a", "Alpha", None);
     failed["lastFailed"] = json!("the check still failed");
     let mut waits = routine("rt_b", "Beta", Some(daily()));
-    waits["route"] = json!({"mode": "approve-each"});
+    waits["route"] = json!({"runtime": "codex", "mode": "approve-each"});
     let (s, _root) = on_disk(json!([failed, waits.clone()]));
     let rt = window(s);
     let line = info(&rt, "routine-failed-rt_a");
