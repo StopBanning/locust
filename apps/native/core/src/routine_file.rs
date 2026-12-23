@@ -528,6 +528,121 @@ fn parse_yaml_scalar(raw: &str) -> Result<String, ()> {
     Ok(t.to_owned())
 }
 
+// Electron parses front matter with YAML's failsafe schema (routine-file.ts:177–178):
+// values stay text, sequences stay lists. We need the flow sequences and block
+// scalars that its writer emits too, not a general YAML object deserializer.
+fn flow_text_list(raw: &str) -> Result<Value, ()> {
+    let body = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')).ok_or(())?;
+    let mut values = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut chars = body.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match quote {
+            Some('"') if c == '\\' => { chars.next().ok_or(())?; }
+            Some('\'') if c == '\'' && chars.peek().is_some_and(|(_, c)| *c == '\'') => { chars.next(); }
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if matches!(c, '"' | '\'') && body[start..i].trim().is_empty() => quote = Some(c),
+            None if c == ',' => {
+                let part = body[start..i].trim();
+                if part.is_empty() { return Err(()); }
+                values.push(Value::String(parse_yaml_scalar(part)?));
+                start = i + 1;
+            }
+            // A nested collection is not a text choice/connector.
+            None if matches!(c, '[' | ']' | '{' | '}') => return Err(()),
+            None => {}
+        }
+    }
+    if quote.is_some() { return Err(()); }
+    let part = body[start..].trim();
+    if !part.is_empty() {
+        values.push(Value::String(parse_yaml_scalar(part)?));
+    }
+    Ok(Value::Array(values))
+}
+
+fn block_text(lines: &[&str], i: &mut usize, indent: usize, raw: &str) -> Result<String, ()> {
+    let mut header = raw.split_whitespace().next().ok_or(())?.chars();
+    let folded = match header.next() {
+        Some('|') => false,
+        Some('>') => true,
+        _ => return Err(()),
+    };
+    let mut chomp = None;
+    let mut explicit = None;
+    for c in header {
+        match c {
+            '+' | '-' if chomp.is_none() => chomp = Some(c),
+            '1'..='9' if explicit.is_none() => explicit = c.to_digit(10).map(|n| indent + n as usize),
+            _ => return Err(()),
+        }
+    }
+    let after = raw.split_once(char::is_whitespace).map(|(_, tail)| tail.trim()).unwrap_or("");
+    if !after.is_empty() && !after.starts_with('#') { return Err(()); }
+    *i += 1;
+    let start = *i;
+    let spaces = |line: &str| line.bytes().take_while(|b| *b == b' ').count();
+    while *i < lines.len() {
+        let line = lines[*i];
+        if !line.trim().is_empty() && spaces(line) <= indent { break; }
+        *i += 1;
+    }
+    let block = &lines[start..*i];
+    let width = explicit.or_else(|| block.iter().find(|line| !line.trim().is_empty()).map(|line| spaces(line))).unwrap_or(indent + 1);
+    if width <= indent { return Err(()); }
+    let mut content = Vec::new();
+    for line in block {
+        let n = spaces(line);
+        if n < width && !line.trim().is_empty() { return Err(()); }
+        content.push(&line[n.min(width)..]);
+    }
+    // Each front-matter line ends before the next field or closing fence.
+    // Literal blocks preserve all those breaks; folded blocks join ordinary
+    // adjacent non-empty lines, but retain breaks at indented or blank lines.
+    let mut out = String::new();
+    let mut at = 0;
+    while at < content.len() {
+        let line = content[at];
+        out.push_str(line);
+        if folded && !line.is_empty() {
+            let mut next = at + 1;
+            while next < content.len() && content[next].is_empty() { next += 1; }
+            if next < content.len() && !line.starts_with([' ', '\t']) && !content[next].starts_with([' ', '\t']) {
+                if next == at + 1 { out.push(' '); }
+                else { out.push_str(&"\n".repeat(next - at - 1)); }
+                at = next;
+                continue;
+            }
+        }
+        out.push('\n');
+        at += 1;
+    }
+    match chomp {
+        Some('-') => out.truncate(out.trim_end_matches('\n').len()),
+        Some('+') => {}
+        _ => {
+            let end = out.trim_end_matches('\n').len();
+            out.truncate(end);
+            if end != 0 { out.push('\n'); }
+        }
+    }
+    Ok(out)
+}
+
+fn yaml_field_value(lines: &[&str], i: &mut usize, indent: usize, raw: &str) -> Result<Value, ()> {
+    if raw.starts_with(['|', '>']) {
+        return block_text(lines, i, indent, raw).map(Value::String);
+    }
+    *i += 1;
+    if raw.starts_with('[') {
+        flow_text_list(raw)
+    } else {
+        parse_yaml_scalar(raw).map(Value::String)
+    }
+}
+
 fn parse_frontmatter_yaml(lines: &[&str]) -> Result<Map<String, Value>, ()> {
     let mut root = Map::new();
     let mut i = 0;
@@ -572,21 +687,23 @@ fn parse_frontmatter_yaml(lines: &[&str]) -> Result<Map<String, Value>, ()> {
                     return Err(());
                 }
                 let after_dash = sub_trim.strip_prefix('-').unwrap().trim();
-                if after_dash.contains(':') && !after_dash.starts_with('"') && !after_dash.starts_with('\'') {
+                let separator = after_dash.char_indices().find_map(|(at, c)| {
+                    (c == ':'
+                        && after_dash[at + 1..].chars().next().is_none_or(char::is_whitespace))
+                    .then_some(at)
+                });
+                if let Some(c) = separator.filter(|_| !after_dash.starts_with(['"', '\''])) {
                     // Map item in list (e.g. inputs entry).
                     let item_indent = sub_indent + 2;
                     let mut obj = Map::new();
-                    let Some(c) = after_dash.find(':') else {
-                        return Err(());
-                    };
                     let k0 = after_dash[..c].trim();
                     let v0 = after_dash[c + 1..].trim();
                     if v0.is_empty() {
                         obj.insert(k0.into(), Value::Array(Vec::new()));
+                        i += 1;
                     } else {
-                        obj.insert(k0.into(), Value::String(parse_yaml_scalar(v0)?));
+                        obj.insert(k0.into(), yaml_field_value(lines, &mut i, item_indent, v0)?);
                     }
-                    i += 1;
                     while i < lines.len() {
                         let prop = lines[i];
                         let prop_trim = prop.trim();
@@ -623,30 +740,17 @@ fn parse_frontmatter_yaml(lines: &[&str]) -> Result<Map<String, Value>, ()> {
                             }
                             obj.insert(pk.into(), Value::Array(sub_list));
                         } else {
-                            obj.insert(pk.into(), Value::String(parse_yaml_scalar(pv)?));
-                            i += 1;
+                            obj.insert(pk.into(), yaml_field_value(lines, &mut i, prop_indent, pv)?);
                         }
                     }
                     items.push(Value::Object(obj));
                 } else {
-                    items.push(Value::String(parse_yaml_scalar(after_dash)?));
-                    i += 1;
+                    items.push(yaml_field_value(lines, &mut i, sub_indent, after_dash)?);
                 }
             }
             root.insert(key.into(), Value::Array(items));
-        } else if rest.starts_with('[') && rest.ends_with(']') {
-            let inner = rest[1..rest.len() - 1].trim();
-            let mut items = Vec::new();
-            if !inner.is_empty() {
-                for part in inner.split(',') {
-                    items.push(Value::String(parse_yaml_scalar(part)?));
-                }
-            }
-            root.insert(key.into(), Value::Array(items));
-            i += 1;
         } else {
-            root.insert(key.into(), Value::String(parse_yaml_scalar(rest)?));
-            i += 1;
+            root.insert(key.into(), yaml_field_value(lines, &mut i, indent, rest)?);
         }
     }
     if root.is_empty() {
