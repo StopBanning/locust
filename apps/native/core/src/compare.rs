@@ -1237,6 +1237,24 @@ mod tests {
     }
 
     // Electron main/compare-store.ts:220–228,260–269: distinct comparisons still use
+    #[test]
+    fn an_admitted_compare_turn_whose_receipt_fails_names_its_conversation() {
+        let root = temp_dir("missing-receipt");
+        let store = CompareStore::new(root.clone(), None).unwrap();
+        let compare = store.create(CreateCompareInput {
+            teammate_id: None, prompt: "Read this".into(),
+            routes: vec![CompareRoute::new("codex", "a"), CompareRoute::new("codex", "b")],
+            changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+        }).unwrap();
+        // The engine has admitted mission_new; the store becomes unreadable before
+        // its receipt. Electron index.ts:7988–7991 records only after admission.
+        fs::write(store.file_path(), b"not JSON").unwrap();
+        let error = store.add_turn(&compare.compare_id, CompareSlotId::A, "mission_new").unwrap_err();
+        assert!(error.contains("mission_new") && error.contains("started") && error.contains("could not"), "{error}");
+        assert_eq!(fs::read(store.file_path()).unwrap(), b"not JSON");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     // the same write queue because they share one JSON file.
     #[test]
     fn overlapping_compare_writers_keep_both_receipts_in_the_shared_file() {

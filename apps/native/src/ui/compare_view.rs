@@ -1785,6 +1785,14 @@ pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
 /// COMPARE_ASK_CHANNEL (main/index.ts:8073-8083, `askEveryColumn`): the message box's words, sent to every column of the
 /// comparison on screen. `Err` is what the box says when no column took them.
 pub(super) fn ask_compare(s: &mut State, prompt: &str) -> Result<(), String> {
+    ask_compare_with(s, prompt, send_column_turn)
+}
+
+fn ask_compare_with(
+    s: &mut State,
+    prompt: &str,
+    mut send: impl FnMut(locust_core::engine::Teammate, &CompareRoute, &str, Option<String>, Origin) -> Result<locust_core::engine::Started, String>,
+) -> Result<(), String> {
     const NOT_ASKED: &str = "The comparison could not be asked. Nothing was started.";
     let prompt = prompt.trim();
     if prompt.is_empty() {
@@ -1807,7 +1815,7 @@ pub(super) fn ask_compare(s: &mut State, prompt: &str) -> Result<(), String> {
         let tm = synthetic_teammate(s, cmp.teammate_id.as_deref(), &col.route);
         let follow_id = col.mission_ids.last().cloned();
         let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(&store));
-        match send_column_turn(tm, &col.route, prompt, follow_id, origin) {
+        match send(tm, &col.route, prompt, follow_id, origin) {
             Ok(started) => {
                 let _ = cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id);
             }
@@ -5638,6 +5646,40 @@ mod tests {
     use locust_core::tune::TuneSkill;
 
     // case: one clock for a run: a column adds up each run's own first event to last, never the wait between them
+    #[test]
+    fn admitted_compare_ask_keeps_the_draft_sent_and_shows_each_missing_receipt() {
+        let root = std::env::temp_dir().join(format!("locust-compare-ask-missing-{}", locust_core::invariants::unique_nanos()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let cmp_store = locust_core::compare::CompareStore::from_store(&store).unwrap();
+        let cmp = cmp_store.create(CreateCompareInput {
+            teammate_id: None, prompt: "Read this".into(),
+            routes: vec![CompareRoute::new("codex", "a"), CompareRoute::new("codex", "b")],
+            changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+        }).unwrap();
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.compare.active_id = Some(cmp.compare_id.clone());
+        s.compare.compares = vec![cmp];
+        let file = store.root().join("compares.json");
+        let mut calls = 0;
+        // Receipt arrives from engine after admission, index.ts:7988–7991.
+        // Sacrifice the fake store before add_turn; no real providers or global hooks.
+        let answer = ask_compare_with(&mut s, "Follow up", |_, _, _, _, _| {
+            calls += 1;
+            std::fs::write(&file, b"not JSON").unwrap();
+            Ok(locust_core::engine::Started {
+                conversation_id: format!("mission_{calls}"), mode: "ask".into(), turn: None,
+            })
+        });
+        assert!(answer.is_ok(), "an admitted ask must not return its words for another send");
+        assert_eq!(calls, 2);
+        let problem = s.compare.problem.unwrap();
+        assert!(problem.contains("mission_1") && problem.contains("mission_2"), "{problem}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"not JSON");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_columns_time_adds_up_each_runs_own_span_and_never_the_wait_between_turns() {
         let turn = |first: &str, last: &str| locust_core::time_marker::TurnTiming {
