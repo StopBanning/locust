@@ -248,7 +248,8 @@ fn a_saved_voice_key_names_the_machines_secret_store() {
         locust_core::voice_typing::VoiceSettings::new(store, keychain.as_ref(), platform)
             .save(&serde_json::json!({"key": MADE_UP, "mode": "openai"})).unwrap();
         rt.update(|s, _| read(s));
-        rt.frame(0.05);
+        // The owner reads on a worker (round 43 B): the note is drawn once its answer is in.
+        answered(&mut rt);
         assert_eq!(keyed(&rt, "settings-voice-key-note").unwrap().text.as_deref(), Some(expected));
         assert!(!said(&rt).iter().any(|t| t.contains(MADE_UP)));
     }
