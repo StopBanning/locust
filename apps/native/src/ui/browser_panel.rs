@@ -642,6 +642,13 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .border_sides([0., 0., 1., 0.], l.c("border-hairline")).border_layout()
             .role("menu")
             .label("New tab")
+            // BrowserPanel.tsx:33–45: the capture-phase outside press leaves
+            // the pressed control's own action alive. The + itself toggles.
+            .on_press_outside(|s: &mut State, target, _| {
+                if !target.is_some_and(|path| path.split('/').any(|part| part == "browser-new-tab")) {
+                    s.browser.menu = false;
+                }
+            })
             .child(item("browser-new-tab-shared".into(), "New tab".into(), None).on_press(|s: &mut State| {
                 if !shown(s) || !s.browser.menu {
                     return;
