@@ -281,6 +281,8 @@ fn keeps_an_unsent_reference_after_a_failed_start_releases_its_lease() {
 }
 
 // case: does not follow a repository junction while counting bytes
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn does_not_follow_a_repository_link_while_counting_bytes() {
     let (dir, _store, picked) = fixture();

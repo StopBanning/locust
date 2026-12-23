@@ -788,7 +788,7 @@ impl Line {
 }
 
 /// Requests that only read: asked again after a lost reply, they change nothing.
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 fn only_reads(request: &Value) -> bool {
     matches!(request["op"].as_str(), Some("ping" | "reads" | "running" | "running_checks" | "waiting" | "owns" | "room-notices"))
 }

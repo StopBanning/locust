@@ -115,15 +115,19 @@ fn removes_only_the_home_locust_made_and_refuses_a_link_pointing_elsewhere() {
     assert_eq!(accounts.list().unwrap().iter().map(|x| x.id.clone()).collect::<Vec<_>>(), vec![b.id.clone()]);
     assert_eq!(accounts.launch_env("codex", Some(&a.id)), Err(REMOVED.into()));
     // A home swapped for a link to somewhere else: nothing there is touched.
-    let elsewhere = s.0.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    std::fs::write(elsewhere.join("keep.txt"), "mine").unwrap();
-    std::fs::remove_dir_all(accounts.home_for(&b.id)).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, accounts.home_for(&b.id)).unwrap();
-    assert_eq!(accounts.remove(&b.id), Err(MOVED.into()));
-    assert_eq!(accounts.launch_env("codex", Some(&b.id)), Err(MOVED.into()));
-    assert!(elsewhere.join("keep.txt").exists());
-    assert_eq!(accounts.list().unwrap().len(), 1);
+    // Creating symlinks without elevation is Unix-only.
+    #[cfg(unix)]
+    {
+        let elsewhere = s.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep.txt"), "mine").unwrap();
+        std::fs::remove_dir_all(accounts.home_for(&b.id)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, accounts.home_for(&b.id)).unwrap();
+        assert_eq!(accounts.remove(&b.id), Err(MOVED.into()));
+        assert_eq!(accounts.launch_env("codex", Some(&b.id)), Err(MOVED.into()));
+        assert!(elsewhere.join("keep.txt").exists());
+        assert_eq!(accounts.list().unwrap().len(), 1);
+    }
 }
 
 #[test]

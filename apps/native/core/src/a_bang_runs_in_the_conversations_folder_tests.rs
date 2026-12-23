@@ -1,6 +1,7 @@
 //! Electron's `main/a-bang-runs-in-the-conversations-folder.test.ts` (main 3dd0bca), the two cases on the host's own
 //! seams: the organization's word on the terminal, asked before anything runs, and a stop that ends the whole tree.
 use super::*;
+#[cfg(unix)]
 use std::sync::Mutex as StdMutex;
 
 fn folder(tag: &str) -> std::path::PathBuf {
@@ -9,6 +10,7 @@ fn folder(tag: &str) -> std::path::PathBuf {
     dir
 }
 
+#[cfg(unix)]
 fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
@@ -40,21 +42,27 @@ fn does_not_run_when_the_organization_turns_the_terminal_off() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 static RELEASED: StdMutex<Vec<u32>> = StdMutex::new(Vec::new());
+#[cfg(unix)]
 static NOT_RELEASED: StdMutex<Vec<u32>> = StdMutex::new(Vec::new());
 
 /// Says the tree was released and leaves it be, so only Running itself could end the shell.
+#[cfg(unix)]
 fn released(pid: u32) -> bool {
     RELEASED.lock().unwrap().push(pid);
     true
 }
 /// Could not release the tree: the shell is Running's to end.
+#[cfg(unix)]
 fn not_released(pid: u32) -> bool {
     NOT_RELEASED.lock().unwrap().push(pid);
     false
 }
 
 // case: stops everything the command started, and the shell itself only when that fails
+// Probes child liveness with libc::kill(pid, 0) and runs Unix `sleep 30`.
+#[cfg(unix)]
 #[test]
 fn stops_everything_the_command_started_and_the_shell_itself_only_when_that_fails() {
     // :91-121. `!npm run dev` kept its server after Stop when only the shell was killed (0.797).

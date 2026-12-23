@@ -429,6 +429,8 @@ fn a_window_joined_over_the_socket_hears_a_start_and_one_that_came_before_it() {
 // case: apps/desktop/src/main/index.ts:9768–9784 (the remove handler reads a fresh list before removing a worktree), over
 // the shared engine's own Unix socket: a turn admitted after the window's last read is in the fresh answer, and an
 // engine that has gone answers with a refusal at once, so the copy stays.
+// Runs the shared engine over a Unix domain socket with soak_tests's #!/bin/sh fake agent.
+#[cfg(unix)]
 #[test]
 fn a_removal_check_over_the_socket_sees_a_turn_the_cached_read_missed_and_refuses_when_the_engine_is_gone() {
     let t = crate::soak_tests::Temp::new("fresh-running");

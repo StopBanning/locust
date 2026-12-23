@@ -122,6 +122,8 @@ fn the_file_keeps_its_permissions() {
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_settings_file_that_is_a_link_is_written_at_its_target_and_stays_a_link() {
     let (s, file, entry) = claude_folder(None);

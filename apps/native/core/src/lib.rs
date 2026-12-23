@@ -201,7 +201,8 @@ pub mod ledger;
 pub mod ledger_fit;
 pub mod ledger_write;
 pub mod history_check;
-#[cfg(test)]
+// Soak tests spawn Unix-socket engine servers and signal them with libc.
+#[cfg(all(test, unix))]
 mod soak_tests;
 pub mod long_answer_batch;
 pub mod limits;
