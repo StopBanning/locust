@@ -262,6 +262,8 @@ fn open_comparison(s: &mut State, cid: &str, tx: &mut Tx) {
         crate::open_recent(s, item, tx);
     }
     crate::sidebar::open_comparison(s, cid);
+    // App.tsx:5468–5469 and CompareBenchmark.tsx:61–66: reveal this section once.
+    tx.scroll_key_to("compare-benchmark", 0.0);
 }
 
 #[cfg(test)]

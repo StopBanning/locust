@@ -3521,11 +3521,15 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         bar = bar.child(
             crate::look::controls::button(&l, words, crate::look::controls::Tone::Neutral, false)
                 .key("compare-back")
-                .on_press(move |s: &mut State| {
+                .on_press_tx(move |s: &mut State, tx| {
                     if origin.is_none() {
                         crate::pages::show(s, crate::pages::Page::Conversation);
                     }
                     s.compare.active_id = origin.clone();
+                    if origin.is_some() {
+                        // App.tsx:9880–9883, CompareBenchmark.tsx:61–66: land on the origin's section, once.
+                        tx.scroll_key_to("compare-benchmark", 0.0);
+                    }
                 }),
         );
     }
