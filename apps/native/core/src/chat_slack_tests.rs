@@ -815,3 +815,267 @@ fn electron_slack_pairing_and_encrypted_tokens_carry_over_to_rust() {
     h.end("mission_1", "Yes, Slack carried over.", "completed");
     assert!(h.sl.read_channel(PERSON_CHANNEL).last().unwrap().contains("Yes, Slack carried over."));
 }
+
+struct SlackGuardEvents {
+    connected_tx: Mutex<std::sync::mpsc::Sender<()>>,
+    msg_tx: Mutex<std::sync::mpsc::Sender<String>>,
+    panic_message_once: std::sync::atomic::AtomicBool,
+    panic_trouble_once: std::sync::atomic::AtomicBool,
+}
+
+impl ChatEvents for SlackGuardEvents {
+    fn message(&self, incoming: crate::chat_link::ChatIncoming) {
+        if self.panic_message_once.swap(false, Ordering::SeqCst) {
+            panic!("boom handling slack message");
+        }
+        let _ = self.msg_tx.lock().unwrap().send(incoming.text.unwrap_or_default());
+    }
+    fn press(&self, _press: crate::chat_link::ChatPress) {}
+    fn connected(&self) {
+        let _ = self.connected_tx.lock().unwrap().send(());
+    }
+    fn trouble(&self, _message: &str, _stop: bool) {
+        if self.panic_trouble_once.swap(false, Ordering::SeqCst) {
+            panic!("boom reporting slack trouble");
+        }
+    }
+    fn problem(&self, _message: &str) {}
+    fn note(&self, _detail: &str) {}
+    fn offset(&self) -> Option<i64> { None }
+    fn set_offset(&self, _offset: i64) {}
+}
+
+struct SlackGuardHttp {
+    panic_open_once: std::sync::atomic::AtomicBool,
+}
+
+impl HttpClient for SlackGuardHttp {
+    fn send(&self, req: HttpRequest) -> Result<HttpResponse, String> {
+        let method = req.url.rsplit('/').next().unwrap_or("");
+        if method == "apps.connections.open" && self.panic_open_once.swap(false, Ordering::SeqCst) {
+            panic!("boom opening slack socket url");
+        }
+        let body = json!({"ok": true, "url": "ws://127.0.0.1:9998/?app_id=A0GUARD"}).to_string();
+        Ok(HttpResponse { status: 200, headers: vec![], body: body.into_bytes() })
+    }
+}
+
+struct SlackGuardWsConn {
+    acked: Arc<Mutex<Vec<String>>>,
+    panic_send_once: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl WsConnection for SlackGuardWsConn {
+    fn send_text(&self, text: &str) -> Result<(), String> {
+        if self.panic_send_once.swap(false, Ordering::SeqCst) {
+            panic!("boom acknowledging slack envelope");
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(text) {
+            if let Some(eid) = v["envelope_id"].as_str() {
+                self.acked.lock().unwrap().push(eid.to_owned());
+            }
+        }
+        Ok(())
+    }
+    fn close(&self, _code: u16, _reason: &str) {}
+}
+
+struct SlackGuardWsClient {
+    ws_tx: Mutex<std::sync::mpsc::Sender<Arc<dyn WsCallbacks>>>,
+    acked: Arc<Mutex<Vec<String>>>,
+    panic_send_once: Arc<std::sync::atomic::AtomicBool>,
+    auto_hello: std::sync::atomic::AtomicBool,
+}
+
+impl WsClient for SlackGuardWsClient {
+    fn connect(&self, _url: &str, callbacks: Arc<dyn WsCallbacks>) -> Result<Arc<dyn WsConnection>, String> {
+        let _ = self.ws_tx.lock().unwrap().send(callbacks.clone());
+        if self.auto_hello.load(Ordering::SeqCst) {
+            let cb = callbacks.clone();
+            std::thread::spawn(move || cb.on_message(json!({"type": "hello"}).to_string()));
+        }
+        Ok(Arc::new(SlackGuardWsConn {
+            acked: self.acked.clone(),
+            panic_send_once: self.panic_send_once.clone(),
+        }))
+    }
+}
+
+fn slack_guard_event(eid: &str, text: &str) -> String {
+    json!({
+        "type": "events_api",
+        "envelope_id": eid,
+        "payload": {
+            "event": {
+                "type": "message",
+                "channel": PERSON_CHANNEL,
+                "channel_type": "im",
+                "user": PERSON_ID,
+                "text": text,
+                "ts": "1700000000.000100"
+            }
+        }
+    })
+    .to_string()
+}
+
+fn slack_guard_bot() -> crate::chat_link::ChatBot {
+    crate::chat_link::ChatBot {
+        id: "U0BOT01".into(),
+        username: "locust".into(),
+        name: "locust".into(),
+        extra: std::collections::BTreeMap::new(),
+    }
+}
+
+fn slack_guard_tokens() -> SlackTokens {
+    SlackTokens { bot: "xoxb-guard".into(), app: "xapp-guard".into() }
+}
+
+#[test]
+fn slack_guard_open_retries_and_delivers_messages_after_a_panicking_open() {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let (ws_tx, ws_rx) = std::sync::mpsc::channel();
+    let events = Arc::new(SlackGuardEvents {
+        connected_tx: Mutex::new(conn_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_message_once: std::sync::atomic::AtomicBool::new(false),
+        panic_trouble_once: std::sync::atomic::AtomicBool::new(false),
+    });
+    let http = Arc::new(SlackGuardHttp { panic_open_once: std::sync::atomic::AtomicBool::new(true) });
+    let ws = Arc::new(SlackGuardWsClient {
+        ws_tx: Mutex::new(ws_tx),
+        acked: Arc::new(Mutex::new(Vec::new())),
+        panic_send_once: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        auto_hello: std::sync::atomic::AtomicBool::new(true),
+    });
+    let opts = SlackOptions {
+        http,
+        ws,
+        api: Some(Arc::new(|| "http://127.0.0.1:9998/api".into())),
+    };
+    let transport = SlackTransport::start(slack_guard_tokens(), &slack_guard_bot(), opts, events);
+
+    let callbacks = ws_rx.recv_timeout(Duration::from_secs(4)).expect("slack should retry open after panic");
+    conn_rx.recv_timeout(Duration::from_secs(2)).expect("slack should connect after retry");
+    callbacks.on_message(slack_guard_event("env_retry", "after open panic"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "after open panic");
+    transport.stop();
+}
+
+#[test]
+fn slack_guard_received_delivers_message_and_next_ack_when_ack_panics() {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let (ws_tx, ws_rx) = std::sync::mpsc::channel();
+    let acked = Arc::new(Mutex::new(Vec::new()));
+    let panic_send_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let events = Arc::new(SlackGuardEvents {
+        connected_tx: Mutex::new(conn_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_message_once: std::sync::atomic::AtomicBool::new(false),
+        panic_trouble_once: std::sync::atomic::AtomicBool::new(false),
+    });
+    let http = Arc::new(SlackGuardHttp { panic_open_once: std::sync::atomic::AtomicBool::new(false) });
+    let ws = Arc::new(SlackGuardWsClient {
+        ws_tx: Mutex::new(ws_tx),
+        acked: acked.clone(),
+        panic_send_once: panic_send_once.clone(),
+        auto_hello: std::sync::atomic::AtomicBool::new(true),
+    });
+    let opts = SlackOptions {
+        http,
+        ws,
+        api: Some(Arc::new(|| "http://127.0.0.1:9998/api".into())),
+    };
+    let transport = SlackTransport::start(slack_guard_tokens(), &slack_guard_bot(), opts, events);
+    let callbacks = ws_rx.recv_timeout(Duration::from_secs(2)).expect("ws connected");
+    conn_rx.recv_timeout(Duration::from_secs(2)).expect("hello received");
+
+    panic_send_once.store(true, Ordering::SeqCst);
+    callbacks.on_message(slack_guard_event("env_1", "first message"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "first message");
+
+    callbacks.on_message(slack_guard_event("env_2", "second message"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "second message");
+    assert!(acked.lock().unwrap().contains(&"env_2".to_owned()));
+    transport.stop();
+}
+
+#[test]
+fn slack_guard_received_keeps_answering_next_message_when_one_dispatch_panics() {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let (ws_tx, ws_rx) = std::sync::mpsc::channel();
+    let acked = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::new(SlackGuardEvents {
+        connected_tx: Mutex::new(conn_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_message_once: std::sync::atomic::AtomicBool::new(true),
+        panic_trouble_once: std::sync::atomic::AtomicBool::new(false),
+    });
+    let http = Arc::new(SlackGuardHttp { panic_open_once: std::sync::atomic::AtomicBool::new(false) });
+    let ws = Arc::new(SlackGuardWsClient {
+        ws_tx: Mutex::new(ws_tx),
+        acked: acked.clone(),
+        panic_send_once: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        auto_hello: std::sync::atomic::AtomicBool::new(true),
+    });
+    let opts = SlackOptions {
+        http,
+        ws,
+        api: Some(Arc::new(|| "http://127.0.0.1:9998/api".into())),
+    };
+    let transport = SlackTransport::start(slack_guard_tokens(), &slack_guard_bot(), opts, events);
+    let callbacks = ws_rx.recv_timeout(Duration::from_secs(2)).expect("ws connected");
+    conn_rx.recv_timeout(Duration::from_secs(2)).expect("hello received");
+
+    callbacks.on_message(slack_guard_event("env_1", "panicking message"));
+    callbacks.on_message(slack_guard_event("env_2", "next message"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "next message");
+    assert_eq!(*acked.lock().unwrap(), vec!["env_1".to_owned(), "env_2".to_owned()]);
+    transport.stop();
+}
+
+#[test]
+fn slack_guard_closed_still_reconnects_when_trouble_callback_panics() {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let (ws_tx, ws_rx) = std::sync::mpsc::channel();
+    let events = Arc::new(SlackGuardEvents {
+        connected_tx: Mutex::new(conn_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_message_once: std::sync::atomic::AtomicBool::new(false),
+        panic_trouble_once: std::sync::atomic::AtomicBool::new(true),
+    });
+    let http = Arc::new(SlackGuardHttp { panic_open_once: std::sync::atomic::AtomicBool::new(false) });
+    let ws = Arc::new(SlackGuardWsClient {
+        ws_tx: Mutex::new(ws_tx),
+        acked: Arc::new(Mutex::new(Vec::new())),
+        panic_send_once: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        auto_hello: std::sync::atomic::AtomicBool::new(false),
+    });
+    let opts = SlackOptions {
+        http,
+        ws: ws.clone(),
+        api: Some(Arc::new(|| "http://127.0.0.1:9998/api".into())),
+    };
+    let transport = SlackTransport::start(slack_guard_tokens(), &slack_guard_bot(), opts, events);
+
+    let first_ws = ws_rx.recv_timeout(Duration::from_secs(2)).expect("first ws connected");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while transport.sock.lock().unwrap().socket.is_none() {
+        assert!(std::time::Instant::now() < deadline, "socket should be stored after connect returns");
+        std::thread::yield_now();
+    }
+    ws.auto_hello.store(true, Ordering::SeqCst);
+    first_ws.on_close(1006);
+
+    let second_ws = ws_rx.recv_timeout(Duration::from_secs(4)).expect("slack should reconnect after trouble panic");
+    conn_rx.recv_timeout(Duration::from_secs(2)).expect("reconnected slack should say hello");
+    second_ws.on_message(slack_guard_event("env_after_close", "recovered"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "recovered");
+    transport.stop();
+}
+
