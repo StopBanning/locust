@@ -986,7 +986,7 @@ impl<S: 'static> Runtime<S> {
             tab_visits_controls: false,
             modal_stack: Vec::new(),
             focus_before_commit: None,
-            focus_mounts: HashMap::new(),
+            focus_mounts: HashMap::default(),
             last_focused: None,
             unmounted_focused: Vec::new(),
             modal_index: None,
