@@ -76,3 +76,32 @@ fn messages_draws_a_damaged_tip_from_its_saved_receipt_but_not_another_turn() {
     );
     assert_eq!(std::fs::read(torn).unwrap(), original);
 }
+
+// Electron agentText.ts:219–224,420–424 keeps this blank line inside one text
+// block, and shell.css:1471,17152–17157 draws the two preserved newlines.
+#[test]
+fn the_saved_file_handover_leaves_one_written_blank_line_in_the_reply() {
+    let dir = TempDir::new();
+    let at = "2026-11-23T10:00:00Z";
+    let id = "m_handover";
+    let said = "### Issues\n\nOne paragraph.\n\n<locust-file>\nnotes/A.md :: a note\n</locust-file>\n\nREADY TO BUILD";
+    dir.write(id, &[
+        json!({"schemaVersion":27,"recordType":"mission.created","occurredAt":at,"metadata":{
+            "missionId":id,"runId":"run_handover","prompt":"Report the result","runtime":"codex","createdAt":at
+        }}),
+        json!({"schemaVersion":27,"recordType":"mission.event","occurredAt":at,"event":{
+            "id":"reply","missionId":id,"runId":"run_handover","sequence":1,"occurredAt":at,
+            "type":"message.delta","sourceAdapter":"codex","payload":{"itemId":"answer","text":said,"final":true}
+        }}),
+    ]);
+    let items = ledger::read_transcript(dir.0.join("m_handover.jsonl")).items;
+    assert_eq!(items.iter().filter(|item| matches!(item, ledger::Item::Assistant { .. })).count(), 1);
+    let mut rt = Runtime::with_text(items, |items, _| {
+        message_column(items, "Locust", &Palette::new(true), &State::default())
+    }, (800.0, 600.0), Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let top = |text| elements.iter().find(|e| e.text.as_deref() == Some(text)).unwrap().rect[1];
+    assert!((top("READY TO BUILD") - top("One paragraph.") - 2.0 * 15.0 * 1.7).abs() < 0.6);
+    assert!(!elements.iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains("<locust-file>"))));
+}
