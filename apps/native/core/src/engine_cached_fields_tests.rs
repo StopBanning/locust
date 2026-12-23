@@ -146,12 +146,19 @@ fn a_start_phase_is_kept_in_the_cached_read_bundle_by_its_exact_send() {
     // other native tests in this process, rather than draining their mail.
     const CHILD: &str = "LOCUST_TEST_START_PHASE_READS_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "engine_process::cached_fields_tests::a_start_phase_is_kept_in_the_cached_read_bundle_by_its_exact_send", "--nocapture"])
-            .env(CHILD, "1").status().unwrap();
-        assert!(status.success());
+            .env(CHILD, "1").output().unwrap();
+        let output = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && output.contains("1 passed"), "{output}\n{}", String::from_utf8_lossy(&child.stderr));
         return;
     }
+    let root = std::env::temp_dir().join(format!("locust-start-phase-{}", crate::invariants::unique_nanos()));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let folder = Cleanup(root.clone());
+    let store = crate::store::Store::new(folder.0.join("native"), folder.0.join("electron")).unwrap();
+    let _hooks = native::hooks::install(store, None);
 
     let key = |kind| format!("phase_{kind}_{}", crate::invariants::unique_nanos());
     let (one, two, mission) = (key("one"), key("two"), key("mission"));
