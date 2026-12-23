@@ -563,7 +563,7 @@ fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
             .radius(crate::look::shape::CHANGES_PANEL_MORE_MENU_CORNER)
             .hover(l.c(if beside { "bg-control" } else { "bg-selected" }))
             .hover_group()
-            .child(text(words.clone()).font(if beside { description(&l) } else { l.ty.control })
+            .child(text(words).font(if beside { description(&l) } else { l.ty.control })
                 .color(l.c(if beside { "text-secondary" } else { "text-primary" }))
                 .group_color(l.c("text-primary")))
             .role("menuitem")
