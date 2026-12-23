@@ -74,6 +74,7 @@ fn opening(s: &mut State) -> mpsc::Sender<Result<CaptureOpening, String>> {
     s.voice.capture = Some(Capture {
         cancel: Arc::default(),
         target: conversation_draft_key(s),
+        generation: 0,
         state: CaptureState::Opening(receive),
     });
     send
@@ -107,6 +108,7 @@ fn the_microphone_keeps_its_name_but_can_not_be_pressed_while_it_opens_or_types(
     s.voice.capture = Some(Capture {
         cancel: Arc::default(),
         target: conversation_draft_key(&s),
+        generation: 0,
         state: CaptureState::Transcribing(receive),
     });
     let rt = thread(s);
@@ -323,7 +325,7 @@ fn the_disabled_microphone_stays_muted_when_the_pointer_enters() {
             let (_sender, receive) = mpsc::channel();
             _transcribing = _sender;
             s.voice.capture = Some(Capture {
-                cancel: Arc::default(), target: conversation_draft_key(&s), state: CaptureState::Transcribing(receive),
+                cancel: Arc::default(), target: conversation_draft_key(&s), generation: 0, state: CaptureState::Transcribing(receive),
             });
             "Typing…"
         };

@@ -3638,6 +3638,8 @@ fn on_quit(s: &mut State, _: &mut Tx) {
         let was_visible = menu_bar::window::dispose(s);
         clear_closing_window(s, was_visible);
     }
+    // Voice typing's owner refuses new work and drops a late answer; nothing waits on the network.
+    voice_panel::dispose(s);
     // An explicit app quit can skip the window's on_close. Stop its terminal
     // host (including late creates) at this real before-quit hook as well.
     terminal_panel::dispose(s);

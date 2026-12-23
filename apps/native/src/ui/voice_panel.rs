@@ -6,7 +6,8 @@ use locust_core::{
     voice_audio::{self, Audio, AudioPeer, Recording},
     voice_call_rules::{Target, Teammate as VoiceTeammate},
     voice_transcript::{Speaker, Transcript},
-    voice_typing::{self, Mode, TranscriptionTransport, VoiceSettings},
+    voice_host::VoiceHost,
+    voice_typing::{self, Mode, TranscriptionTransport},
 };
 use std::sync::{
     Arc,
@@ -17,7 +18,18 @@ use std::sync::{
 struct Capture {
     cancel: Arc<AtomicBool>,
     target: Option<String>,
+    /// The owner's capture generation, taken on the window's thread when the audio was handed on: an answer from an
+    /// older one is dropped before it reaches the box.
+    generation: u64,
     state: CaptureState,
+}
+
+/// Allow's consent, written by a worker (voice_host.rs `consent`); the microphone opens only for the same box and
+/// generation.
+struct Consenting {
+    target: Option<String>,
+    generation: u64,
+    answer: Receiver<Result<(), String>>,
 }
 
 enum CaptureOpening {
@@ -234,6 +246,9 @@ pub(super) struct Panel {
     note: Option<String>,
     call_note: Option<String>,
     consent_for: Option<Option<String>>,
+    consenting: Option<Consenting>,
+    /// The window's one voice typing owner (core voice_host.rs), made once by `host`.
+    host: Option<Arc<VoiceHost>>,
     words: Option<LiveWords>,
     questions: Vec<PendingAsk>,
     call_name: Option<String>,
@@ -282,7 +297,41 @@ impl Drop for Panel {
         if let Some(service) = &self.service {
             service.dispose();
         }
+        if let Some(host) = &self.host {
+            host.dispose_now();
+        }
     }
+}
+
+/// The window's one voice typing owner (voice_host.rs), made once with the store, the keychain, the platform and the
+/// transport this window already chose; making it opens no file, keychain or connection. None without a store or a
+/// transcription service: then voice typing refuses as it did, and nothing reads the settings directly instead.
+pub(super) fn host(s: &mut State) -> Option<Arc<VoiceHost>> {
+    if s.voice.host.is_none() {
+        let store = s.data.clone()?;
+        let http = s.voice.transcriber.clone()?;
+        let secrets = s.voice.secrets.clone().unwrap_or_else(locust_core::own_models::secrets);
+        s.voice.host = Some(Arc::new(VoiceHost::new(store, secrets, platform(s), http)));
+    }
+    s.voice.host.clone()
+}
+
+/// Quit: the owner refuses new work and drops any late answer, without waiting on the network or a save.
+pub(super) fn dispose(s: &mut State) {
+    if let Some(capture) = s.voice.capture.take() {
+        capture.cancel.store(true, Ordering::Release);
+    }
+    s.voice.consenting = None;
+    if let Some(host) = &s.voice.host {
+        host.dispose_now();
+    }
+}
+
+/// Tests: the keychain and platform the owner is made with.
+#[cfg(test)]
+pub(crate) fn use_for_test(s: &mut State, secrets: Arc<dyn locust_core::own_models::SecretBox>, platform: &'static str) {
+    s.voice.secrets = Some(secrets);
+    s.voice.platform = Some(platform);
 }
 
 fn platform(s: &State) -> &'static str {
@@ -299,39 +348,33 @@ fn platform(s: &State) -> &'static str {
 const NO_WORDS: &str = "No words were heard. Your message is unchanged; try again.";
 
 fn mic(s: &mut State, tx: &mut Tx) {
-    let Some(store) = s.data.clone() else { return };
-    if s.voice.call.is_some() || s.voice.consent_for.is_some() {
+    if s.data.is_none() {
+        return;
+    }
+    if s.voice.call.is_some() || s.voice.consent_for.is_some() || s.voice.consenting.is_some() {
         return;
     }
     s.voice.note = None;
     match s.voice.capture.take() {
         Some(capture) => match capture.state {
             CaptureState::Recording(mode, recording, _) => {
-                let Some(http) = s.voice.transcriber.clone() else {
+                let Some(host) = host(s) else {
                     return;
                 };
-                let platform = platform(s);
+                // The generation is taken here, on the window's thread, before the audio leaves it.
+                let generation = host.capture_generation();
                 let cancel = capture.cancel.clone();
                 let (send, receive) = mpsc::channel();
-                let secrets = s
-                    .voice
-                    .secrets
-                    .clone()
-                    .unwrap_or_else(locust_core::own_models::secrets);
                 std::thread::spawn(move || {
                     let outcome = recording.finish().and_then(|samples| {
                         let wav = voice_typing::wav(&samples).ok_or(NO_WORDS)?;
-                        VoiceSettings::new(&store, secrets.as_ref(), platform).transcribe(
-                            &wav,
-                            mode,
-                            &cancel,
-                            http.as_ref(),
-                        )
+                        host.transcribe_at_generation(&wav, Some(mode), cancel, generation)
                     });
                     let _ = send.send(outcome);
                 });
                 s.voice.capture = Some(Capture {
                     state: CaptureState::Transcribing(receive),
+                    generation,
                     ..capture
                 });
             }
@@ -342,21 +385,24 @@ fn mic(s: &mut State, tx: &mut Tx) {
                 s.voice.note = Some("Voice typing needs native microphone support.".into());
                 return;
             };
-            if s.voice.transcriber.is_none() {
+            let Some(host) = host(s).filter(|_| s.voice.transcriber.is_some()) else {
                 s.voice.note = Some("Voice typing needs a transcription service in Locust.".into());
                 return;
-            }
+            };
             let cancel = Arc::new(AtomicBool::new(false));
             let cancelled = cancel.clone();
             let platform = platform(s);
+            let generation = host.capture_generation();
             let (send, receive) = mpsc::channel();
-            let secrets = s
-                .voice
-                .secrets
-                .clone()
-                .unwrap_or_else(locust_core::own_models::secrets);
             std::thread::spawn(move || {
-                let settings = VoiceSettings::new(&store, secrets.as_ref(), platform).settings();
+                // The owner reads the settings, on this worker (voice_host.rs `settings`).
+                let settings = match host.settings() {
+                    Ok(settings) => settings,
+                    Err(why) => {
+                        let _ = send.send(Err(why));
+                        return;
+                    }
+                };
                 let result = if settings.mode != Mode::OpenAi {
                     Err(voice_typing::local_only(platform))
                 } else if !settings.has_key {
@@ -372,6 +418,7 @@ fn mic(s: &mut State, tx: &mut Tx) {
             s.voice.capture = Some(Capture {
                 cancel,
                 target: conversation_draft_key(s),
+                generation,
                 state: CaptureState::Opening(receive),
             });
         }
@@ -387,20 +434,49 @@ fn allow_openai(s: &mut State, tx: &mut Tx) {
     if target != conversation_draft_key(s) || s.voice.call.is_some() {
         return;
     }
-    let Some(store) = s.data.clone() else { return };
-    let secrets = s.voice.secrets.clone().unwrap_or_else(locust_core::own_models::secrets);
-    match VoiceSettings::new(&store, secrets.as_ref(), platform(s)).consent() {
-        Ok(_) => mic(s, tx),
+    let Some(host) = host(s) else { return };
+    // Consent is written by a worker; the poll opens the microphone (`poll_consent`).
+    let generation = host.capture_generation();
+    let (send, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(host.consent().map(|_| ()));
+    });
+    s.voice.consenting = Some(Consenting { target, generation, answer });
+    tx.wake_after(Duration::from_millis(25));
+}
+
+/// Allow's answer: the microphone opens only if the same box and the same generation are still there.
+fn poll_consent(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(consenting) = &s.voice.consenting else { return false };
+    let answer = match consenting.answer.try_recv() {
+        Err(TryRecvError::Empty) => return false,
+        Ok(answer) => answer,
+        Err(TryRecvError::Disconnected) => Err("Voice typing could not open the microphone.".into()),
+    };
+    let Some(consenting) = s.voice.consenting.take() else { return false };
+    match answer {
+        Ok(()) => {
+            let same = consenting.target == conversation_draft_key(s)
+                && s.voice.host.as_ref().is_some_and(|host| host.capture_generation() == consenting.generation);
+            if same && s.voice.call.is_none() && s.voice.capture.is_none() {
+                mic(s, tx);
+            }
+        }
         Err(why) => s.voice.note = Some(why),
     }
+    true
 }
 
 #[cfg(test)]
 #[path = "voice_mic_consent_tests.rs"]
 mod mic_consent_tests;
 
+#[cfg(test)]
+#[path = "voice_owner_tests.rs"]
+mod voice_owner_tests;
+
 pub(super) fn cancel(s: &mut State) -> bool {
-    if s.voice.consent_for.take().is_some() {
+    if s.voice.consent_for.take().is_some() || s.voice.consenting.take().is_some() {
         s.voice.note = None;
         return true;
     }
@@ -408,6 +484,10 @@ pub(super) fn cancel(s: &mut State) -> bool {
         return false;
     };
     capture.cancel.store(true, Ordering::Release);
+    // Stop marks only the job running at this press, and waits for nothing (voice_host.rs `cancel_now`).
+    if let Some(host) = &s.voice.host {
+        host.cancel_now();
+    }
     s.voice.note = None;
     true
 }
@@ -446,6 +526,8 @@ fn poll_capture(s: &mut State, now: f64) -> bool {
             }
         },
         CaptureState::Transcribing(receive) => match receive.try_recv() {
+            // An answer from an older generation (a save or a Stop came since) puts nothing in the box.
+            Ok(Ok(_)) if s.voice.host.as_ref().is_some_and(|host| host.capture_generation() != capture.generation) => None,
             Ok(Ok(words)) if words.trim().is_empty() => Some(NO_WORDS.into()),
             Ok(Ok(words)) => {
                 let (start, end) = s.draft.range();
@@ -803,12 +885,16 @@ fn poll_call(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let consent = poll_consent(s, tx);
     let capture = poll_capture(s, now);
     let call = poll_call(s, now, tx);
-    if s.voice.capture.is_some() || s.voice.call.is_some() {
+    let settings = crate::voice_settings::poll(s);
+    if s.voice.capture.is_some() || s.voice.call.is_some() || s.voice.consenting.is_some()
+        || crate::voice_settings::waiting(s)
+    {
         tx.wake_after(Duration::from_millis(25));
     }
-    capture || call
+    consent || capture || call || settings
 }
 
 /// The live call belongs only to the conversation from which Talk was pressed.
@@ -840,7 +926,7 @@ pub(super) fn controls(s: &State, p: &Palette) -> Vec<El> {
     let capture = s.voice.capture.as_ref().map(|capture| &capture.state);
     let recording = matches!(capture, Some(CaptureState::Recording(..)));
     let busy = matches!(capture, Some(CaptureState::Opening(_) | CaptureState::Transcribing(_)))
-        || s.voice.consent_for.is_some();
+        || s.voice.consent_for.is_some() || s.voice.consenting.is_some();
     let queue_waiting = turn_running(s) && queue_key_now(s)
         .is_some_and(|key| s.queue_rows.iter().any(|row| row.key == key));
     let disabled = unavailable || s.voice.transcriber.is_none() || busy || queue_waiting;
