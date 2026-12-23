@@ -9,9 +9,8 @@ static WRITES: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 pub(crate) fn legacy_gate_is_available_for_test() -> bool { WRITES.try_lock().is_ok() }
 
-/// Compatibility guard for the raw Project-folder Settings writer in the window. New core writers
-/// take both this and the file-local system lock. This is not re-entrant.
-pub fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+/// This process's half of `hold_writes_for`. Not re-entrant.
+fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
     use std::sync::TryLockError;
     use std::time::{Duration, Instant};
     let until = Instant::now() + Duration::from_secs(2);
@@ -24,11 +23,10 @@ pub fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
         }
     }
 }
-/// The store-aware variant used by every core teammate writer, including workspace settings.
-/// Keep the local guard until the final old raw writer in the window can pass its store too.
+/// Every writer of teammates.json takes this, the window's project-folder settings included, so the window and the
+/// engine never write over each other. Not re-entrant: a holder calls none of this file's writers.
 pub fn hold_writes_for(store: &Store) -> Result<(std::sync::MutexGuard<'static, ()>, std::fs::File), String> {
     // An unrelated store must not wait for this store's cross-process contention.
-    // The old compatibility guard is only needed once our own file is available.
     let shared = crate::shared_write::lock(store, "teammates.json")?;
     let local = hold_writes()?;
     Ok((local, shared))
