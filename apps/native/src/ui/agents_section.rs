@@ -740,17 +740,24 @@ fn install_part(s: &State, l: &crate::look::controls::Look, f: &Found, command: 
     let label = if running && mine { "Installing\u{2026}" } else { "Install" };
     let key = format!("agents-install-{}", f.id);
     let disabled = running || npm_missing;
-    let mut button = if for_home {
-        crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, disabled)
-            .key(key).self_start()
+    if for_home && running && mine {
+        // FirstLaunch.tsx:786–787 gives the active install a plain status in the cell.
+        return part.child(text(label).key(key).font(type_::RUNTIME_INSTALL_TAG)
+            .color(l.c("text-muted")).single_line().role("status"));
+    }
+    let recommended = for_home && f.id == agents::FREE_START_RUNTIME;
+    let mut button = if for_home && !recommended {
+        home_quiet_action(s, l, key, label, disabled)
     } else {
-        runtime_install_button(s, l, key, label, disabled)
+        runtime_install_button(s, l, key, label, disabled, recommended)
     }.label(format!("Install {}", f.display_name));
     // Screens.tsx:2495–2501 and FirstLaunch.tsx:811–816.
     if npm_missing {
         button = button.help("Node.js is not on this machine, and this installs through npm.");
     } else if running && !mine && let Some(installing) = &s.agents_install.id {
         button = button.help(format!("Waiting for the {installing} install to finish"));
+    } else if for_home && !running {
+        button = button.help(agents::install_sentence(&f.id, &f.display_name));
     }
     part = part.child(button.on_press(move |s: &mut State| install(s, id.clone(), name.clone())));
     if npm_missing {
@@ -1025,15 +1032,32 @@ fn quiet_sign_in(s: &State, l: &crate::look::controls::Look, words: &'static str
     }
 }
 
+/// FirstLaunch's text-only actions (.lc-runtimecell__quiet).
+fn home_quiet_action(s: &State, l: &crate::look::controls::Look, key: String, words: &'static str, disabled: bool) -> El {
+    let hot = !disabled && s.hover.is_open(&key);
+    let ink = if disabled { "text-muted" } else if hot { "text-name" } else { "text-control-fg" };
+    let action = row().key(key.clone()).self_start().py(4.0)
+        .label(words).role("button").focusable(!disabled).disabled(disabled)
+        .focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .child(text(words).font(type_::BODY).color(l.c(ink)).single_line());
+    if disabled { action } else {
+        action.cursor(rune::Cursor::Pointer)
+            .on_hover_change(move |s: &mut State, on, _| s.hover.set(&key, on))
+    }
+}
+
 /// The framed .lc-runtimecell__install action (shell.css:5820–5842).
-fn runtime_install_button(s: &State, l: &crate::look::controls::Look, key: String, words: &str, disabled: bool) -> El {
+fn runtime_install_button(s: &State, l: &crate::look::controls::Look, key: String, words: &str, disabled: bool, recommended: bool) -> El {
     let hot = !disabled && s.hover.is_open(&key);
     let hover_key = key.clone();
-    let ink = if disabled { "text-muted" } else if hot { "text-primary" } else { "text-control-fg" };
+    let (edge, ink) = if disabled { ("border-control", "text-muted") }
+        else if hot { ("border-hover", "text-primary") }
+        else if recommended { ("lime-border", "lime-text") }
+        else { ("border-control", "text-control-fg") };
     let action = row().key(key).child(text(words.to_owned()).font(type_::BODY).color(l.c(ink)).single_line())
         .self_start().center_y().px(12.0).py(4.0)
         .radius(l.t.px("radius-control")).fill(l.c("bg-control"))
-        .border(1.0, l.c(if hot { "border-hover" } else { "border-control" })).border_layout()
+        .border(1.0, l.c(edge)).border_layout()
         .label(words.to_owned()).role("button").focusable(!disabled).disabled(disabled)
         .focus_ring(2.0, 2.0, l.c("focus-ring"));
     if disabled { action } else {
@@ -1087,7 +1111,7 @@ pub(super) fn sign_in_part(
     };
     let choice = |disabled| {
         if again { quiet_sign_in(s, l, "Sign in again", key.clone(), disabled) }
-        else { runtime_install_button(s, l, key.clone(), "Sign in", disabled) }
+        else { runtime_install_button(s, l, key.clone(), "Sign in", disabled, false) }
     };
     let receipt_in_slot = |receipt: El| {
         if in_thread { row().grow(1.0).min_w(0.0).child(receipt) } else { receipt }
@@ -1348,8 +1372,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
                 agents::runtime_install_facts(&f.id)
         {
             words = words.child(
-                crate::look::controls::button(&l, "Get it ↗", crate::look::controls::Tone::Neutral, false)
-                    .key(format!("agents-get-it-{}", f.id))
+                home_quiet_action(s, &l, format!("agents-get-it-{}", f.id), "Get it ↗", false)
                     .help(format!("Open {url} in your browser"))
                     .self_start()
                     .on_press(move |s: &mut State| open_vendor(s, url)),

@@ -47,7 +47,8 @@ pub(super) fn page(s: State) -> Runtime<State> {
     s.browser.initialized = true;
     crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Teammates);
-    let mut rt = Runtime::new(s, crate::view, (1400.0, 6000.0), Env::new(true, 1.0));
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (1400.0, 6000.0), Env::new(true, 1.0), fonts);
     rt.frame(0.0);
     rt
 }

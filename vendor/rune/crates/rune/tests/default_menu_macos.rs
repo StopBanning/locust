@@ -112,6 +112,16 @@ fn main() {
         assert_eq!(tops(&root).len(), 3, "adding twice changes nothing");
         assert_eq!(root.itemAtIndex(2).unwrap().submenu().unwrap().numberOfItems(), 2);
 
+        // Locust mounts its custom Delete after the standard items, with no accelerator.
+        let edit = root.itemAtIndex(1).unwrap().submenu().unwrap();
+        let delete = NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &NSString::from_str("Delete"),
+            Some(sel!(runeMenuAction:)), &NSString::from_str(""));
+        default_macos::adding(&app, || default_macos::insert_before_action(&edit, &delete, "selectAll:"));
+        assert_eq!(plan(&edit).iter().map(|item| item.0.as_str()).collect::<Vec<_>>(),
+            ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Delete", "Select All"]);
+        assert_eq!(delete.keyEquivalent().to_string(), "");
+        edit.removeItem(&delete);
+
         // An app's custom menus take the Mac order around the standard ones, and an item of
         // its own with a standard equivalent takes it from the standard item, set before or after.
         let key_of = |root: &NSMenu, menu: &str, title: &str| {

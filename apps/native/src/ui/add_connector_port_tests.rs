@@ -389,3 +389,25 @@ fn connector_kind_uses_the_segment_track_and_draws_the_pressed_scale() {
     assert!((keyed(&nodes, "add-connector-url").scale - scale).abs() < 0.001);
     assert_eq!(rt.state.connectors.add.kind, Kind::Command);
 }
+
+#[test]
+fn the_connector_busy_submit_dims_more_than_cancel_in_settings() {
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("connectors");
+    s.connectors.add.open = true;
+    s.connectors.add.installed = Some(vec!["codex".into()]);
+    s.connectors.add.busy = Some(Busy::Adding);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - 268.0; // tokens.css --lc-sidebar-width
+    let mut rt = Runtime::with_text(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
+        (width, 1800.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    let submit = keyed(&nodes, "add-connector-add");
+    let cancel = keyed(&nodes, "add-connector-cancel");
+    assert_eq!(submit.label.as_deref(), Some("Adding…"));
+    assert!(!submit.focusable && !cancel.focusable);
+    assert!((submit.opacity - 0.38).abs() < 0.01);
+    assert!((cancel.opacity - 0.5).abs() < 0.01);
+}

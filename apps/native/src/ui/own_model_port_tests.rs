@@ -52,7 +52,9 @@ fn window(fails: bool) -> (Temp, Runtime<State>, String, Receiver<()>) {
     use_fetch(&mut s, Arc::new(Host(fails)));
     let (tx, rx) = mpsc::channel();
     s.own_models.set_waker(Arc::new(move || { let _ = tx.send(()); }));
-    let mut rt = Runtime::new(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)), (1060.0, 1000.0), Env::new(true, 1.0));
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
+        (1060.0, 1000.0), Env::new(true, 1.0), fonts);
     settle(&mut rt);
     (root, rt, id, rx)
 }
@@ -308,5 +310,22 @@ fn the_model_form_is_capped_and_keeps_two_equal_tracks_when_the_pane_narrows() {
             assert!(!button.focusable);
             assert!(button.rect[0] + button.rect[2] <= x + w - 12.75);
         }
+    }
+}
+
+#[test]
+fn model_inputs_center_the_focused_line_and_the_disabled_submit_dims() {
+    let (_dir, mut rt, _, _) = window(false);
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - 268.0; // tokens.css --lc-sidebar-width
+    rt.set_viewport((width, 1050.0), 1.0);
+    settle(&mut rt);
+    let submit = element(&rt, "own-model-add");
+    assert!(!submit.focusable && (submit.opacity - 0.38).abs() < 0.01);
+    for key in ["own-model-name", "own-model-model", "own-model-address", "own-model-key"] {
+        press(&mut rt, key);
+        let entry = element(&rt, key);
+        let [_, y, _, height] = entry.rect;
+        let [_, caret_y, _, caret_height] = entry.caret.expect("the input takes focus");
+        assert!((caret_y + caret_height * 0.5 - (y + height * 0.5)).abs() < 2.0, "{entry:?}");
     }
 }

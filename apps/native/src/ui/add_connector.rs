@@ -361,6 +361,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             );
         }
         let count = picked.len();
+        let submit_disabled = busy || count == 0;
         let add_label = if form.busy == Some(Busy::Adding) {
             "Adding…".to_owned()
         } else {
@@ -421,7 +422,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                                 s.connectors.add.open = false;
                             }
                         }))
-                        .child(primary_button(&l, &add_label, busy || count == 0).key("add-connector-add").on_press(add)),
+                        .child(primary_button(&l, &add_label, submit_disabled)
+                            .opacity(if submit_disabled { 0.38 } else { 1.0 }).key("add-connector-add").on_press(add)),
                 ),
         );
     }

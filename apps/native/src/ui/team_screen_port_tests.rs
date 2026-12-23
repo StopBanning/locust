@@ -216,3 +216,17 @@ fn the_cards_ages_read_the_scenes_clock_not_the_wall_clock() {
     // Last run and the Recent row both: a day before the scene's clock, whatever today is.
     assert_eq!(said.iter().filter(|v| *v == "1 day ago").count(), 2, "{said:?}");
 }
+
+#[test]
+fn roster_actions_fade_in_when_the_pointer_reaches_the_card() {
+    let mut rt = mount(fixture(), FontSmoothing::Off);
+    let actions = |rt: &Runtime<State>| rt.presented("team-actions-tm_wren").unwrap().1;
+    let [x, y, _, _] = rect(&rt, "team-card-tm_wren");
+    assert!((actions(&rt) - 0.45).abs() < 0.01);
+    rt.pointer_move(x + 8.0, y + 8.0);
+    rt.frame(0.0);
+    rt.frame(0.04);
+    assert!(actions(&rt) > 0.45 && actions(&rt) < 1.0);
+    for _ in 0..4 { rt.frame(0.04); }
+    assert!((actions(&rt) - 1.0).abs() < 0.01);
+}

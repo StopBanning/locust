@@ -486,3 +486,35 @@ fn general_and_appearance_fit_with_the_full_sidebar_at_minimum_window_width() {
         }
     }
 }
+
+#[test]
+fn the_default_general_sections_keep_their_controls_inside_the_pane_at_minimum_width() {
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let sidebar = tokens.split_once("--lc-sidebar-width:").unwrap().1
+        .split_once("px;").unwrap().0.trim().parse::<f32>().unwrap();
+    let sections = [
+        "settings-section-let-your-other-ai-apps-use-locust", "settings-section-your-account",
+        "settings-section-your-phone", "settings-section-chat-apps", "settings-section-voice-typing",
+        "settings-section-scout-keeps-watch", "settings-section-startup", "settings-section-updates",
+        "settings-section-report-a-problem", "settings-section-help",
+    ];
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - sidebar;
+    let mut rt = window(SettingsPageId::App, true, FontSmoothing::On);
+    rt.set_viewport((width, 3500.0), 1.0);
+    for _ in 0..12 { rt.frame(0.05); }
+    let pane = element(&rt, "settings-pane");
+    let nodes = rt.elements();
+    let mut previous_end = pane.rect[1];
+    for key in sections {
+        let section = element(&rt, key);
+        assert!(section.rect[1] >= previous_end - 0.25, "{key} overlaps the preceding section");
+        previous_end = section.rect[1] + section.rect[3];
+        let prefix = format!("{}/", section.path);
+        for control in nodes.iter().filter(|e| !e.exiting && e.path.starts_with(&prefix)
+            && e.focusable && e.rect[2] > 0.0) {
+            assert!(control.rect[0] >= section.rect[0] - 0.25, "{key} clips {:?}", control.key);
+            assert!(control.rect[0] + control.rect[2] <= section.rect[0] + section.rect[2] + 0.25,
+                "{key} clips {:?}", control.key);
+        }
+    }
+}

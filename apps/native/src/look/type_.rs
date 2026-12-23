@@ -323,6 +323,8 @@ pub const COMPARE_COLUMN_NAME_PX: f32 = 13.5;
 pub const COMPARE_JUDGE_BADGE_PX: f32 = 11.0;
 /// Control tag. See Electron shell.css:16142–16150 (c39072cb9).
 pub const CONTROL_TAG_PX: f32 = 11.0;
+/// The exceptional first-launch runtime status (shell.css:6411–6417).
+pub const RUNTIME_INSTALL_TAG: TextStyle = TextStyle::new(10.0, 400.0).mono().lh(10.0 * LEADING).tracking(1.0);
 /// Dialog frame title. See Electron shell.css:10738–10744 (c39072cb9).
 pub const DIALOG_FRAME_TITLE_PX: f32 = 15.0;
 /// Github pairing code.

@@ -981,7 +981,8 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
     let mut body = col().key("saved-approvals").w_full().max_w(680.0).mb(20.0).px(16.0).py(14.0)
         .radius(crate::look::shape::PEOPLE_PANEL_SAVED_APPROVALS).fill(l.c("text-primary").alpha(0.035))
         .box_shadow(rune::Shadow { inset: true, spread: 0.5, color: l.c("text-primary").alpha(0.07), ..Default::default() })
-        .child(text(rules::SAVED_APPROVALS_HEADING).role("heading").level(2).font(type_::TITLE).color(p.text).mb(4.0))
+        .child(text(rules::SAVED_APPROVALS_HEADING).role("heading").level(2).key("saved-approvals-heading")
+            .font(rune::TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-primary")).mb(4.0))
         .child(saved_rule_note(&l, rules::SAVED_APPROVALS_LEDE).mb(12.0))
         .child(saved_rule_note(&l, rules::SAVED_APPROVALS_NOTE).mb(8.0));
     if let Some(problem) = &panel.rules_problem {
@@ -1601,6 +1602,7 @@ fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
     // shell.css:24–37,11140–11170: the name inherits the shell's leading. The
     // button centers its content in its grid slot, inside its border and padding.
     let name_style = l.ty.control.lh(l.t.px("text-control") * type_::LEADING);
+    let hover = crate::look::press::ease(crate::look::motion::CONTROL_HOVER_SECONDS);
     let card = |role: &'static str, desc: &'static str| {
         let on = chosen == role;
         row()
@@ -1615,6 +1617,8 @@ fn role_section(s: &State, l: &crate::look::controls::Look) -> El {
             .border_layout()
             .fill(l.c(if on { "lime-tint" } else { "bg-raised" }))
             .hover_border(if on { l.c("lime-border") } else { l.c("hover-border") })
+            .hover_motion(hover, hover)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .role("radio")
             .checked(on)
             .label(role)
@@ -2169,12 +2173,20 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     let mut card = col().key(format!("team-card-{id}")).w_full().min_w(0.0).gap(14.0).padding(l.t.px("space-6"))
         .radius(l.t.px("radius-card")).border(1.0, match section { Section::NeedsYou => l.c("amber-border"),
             Section::Finished => l.c("green-border"), _ => l.c("border-hairline") }).border_layout()
-        .fill(match section { Section::NeedsYou => l.c("amber-tint"),
-            Section::Finished => l.c("green-tint"), _ => l.c("bg-raised") })
-        .child(head);
+        .fill(l.c("bg-raised")).child(head);
+    // shell.css:12140–12148 layers the colored wash over the opaque card.
+    let tint = match section {
+        Section::NeedsYou => Some(l.c("amber-tint")),
+        Section::Finished => Some(l.c("green-tint")),
+        _ => None,
+    };
+    if let Some(tint) = tint {
+        card = card.gradient(tint, tint);
+    }
     if board {
         let inset = l.t.px("space-5");
-        card = card.hover_group_focus().child(actions.group_opacity(if panel.removing.as_deref() == Some(id) { 1.0 } else { 0.45 }, 1.0)
+        let fade = crate::look::press::ease(crate::look::motion::TEAM_ROSTER_ACTIONS_SECONDS);
+        card = card.hover_group_focus_within().hover_motion(fade, fade).child(actions.group_opacity(if panel.removing.as_deref() == Some(id) { 1.0 } else { 0.45 }, 1.0)
             .pin(None, Some(inset), Some(inset), None));
     }
     if !runtime.is_empty() && !model.is_empty() {
@@ -3324,10 +3336,10 @@ fn share_card_view(s: &State, p: &Palette) -> El {
     let generation = s.people_panel.share_card_generation;
     let mut body = col().w_full().gap(l.t.px("space-4"))
         .child(share_card_art(s, &picture, &l).self_center())
-        .child(text(TEAM_CARD_CLAIM).font(type_::LABEL).color(p.muted).wrap());
+        .child(text(TEAM_CARD_CLAIM).key("team-card-claim").font(type_::BODY).color(l.c("text-muted")).wrap());
     if let Some(said) = &s.people_panel.share_card_said {
-        body = body.child(text(said.clone()).key("team-card-said").font(type_::LABEL)
-            .color(p.secondary).role("status").wrap());
+        body = body.child(text(said.clone()).key("team-card-said").font(type_::BODY)
+            .color(l.c("text-secondary")).role("status").wrap());
     }
     let busy = s.people_panel.share_card_busy;
     let mut save = primary_button(&l, "Save image", busy).key("team-card-save");
