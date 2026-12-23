@@ -260,6 +260,9 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
     let awaiting_sends: Vec<&str> = awaiting_send_id(s).into_iter()
         .chain(s.detached_sends.iter().filter_map(|send| send.awaiting_send_id()))
         .collect();
+    // Where each conversation walked so far starts, or None while its own chain is being walked. Every turn of a chain
+    // starts where the first one walked did, so a parent is followed once: 300 turns used to follow 44,850 (job 203 C).
+    let mut root_of: HashMap<&str, Option<&str>> = HashMap::new();
     for item in &s.recent {
         // Electron's live row outranks the same history row (App.tsx:8360-8364). Until the
         // receipt gives this flight a mission id, only its exact Native send marker can match.
@@ -274,29 +277,37 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
         }
         let mut root = item.id.as_str();
         // The chain walked so far, oldest last; a parent already on it is a cycle, starting where it first stood.
-        // Chains are a few links long, so a scan of it beats a map made for every row.
-        let mut path = vec![root];
-        while let Some(parent) = s
-            .ledger_summaries
-            .get(root)
-            .and_then(|m| m.parent.as_deref())
-        {
-            if !by_id.contains_key(parent) {
-                break;
+        let mut path = Vec::new();
+        loop {
+            match root_of.get(root) {
+                Some(Some(known)) => {
+                    root = *known;
+                    break;
+                }
+                Some(None) => {
+                    // Electron groups such a record by its stored rootId (status.ts:1528–1569).
+                    // Native stores only parent links: use the oldest member of the cycle
+                    // (stable ID for equal timestamps), never a branch leading to it.
+                    let cycle_start = path.iter().position(|id| *id == root).unwrap_or(0);
+                    root = path[cycle_start..]
+                        .iter()
+                        .copied()
+                        .min_by_key(|id| (s.ledger_summaries.get(*id).map_or("", |m| m.created_at.as_str()), *id))
+                        .unwrap_or(root);
+                    break;
+                }
+                None => {}
             }
-            if let Some(cycle_start) = path.iter().position(|id| *id == parent) {
-                // Electron groups such a record by its stored rootId (status.ts:1528–1569).
-                // Native stores only parent links: use the oldest member of the cycle
-                // (stable ID for equal timestamps), never a branch leading to it.
-                root = path[cycle_start..]
-                    .iter()
-                    .copied()
-                    .min_by_key(|id| (s.ledger_summaries.get(*id).map_or("", |m| m.created_at.as_str()), *id))
-                    .unwrap_or(root);
-                break;
-            }
-            root = parent;
+            root_of.insert(root, None);
             path.push(root);
+            parent_followed();
+            match s.ledger_summaries.get(root).and_then(|m| m.parent.as_deref()) {
+                Some(parent) if by_id.contains_key(parent) => root = parent,
+                _ => break,
+            }
+        }
+        for id in path {
+            root_of.insert(id, Some(root));
         }
         if let Some(&at) = group_at.get(root) {
             groups[at].1.push(item);
@@ -3061,6 +3072,24 @@ fn recent_list_built() {
 
 #[cfg(not(test))]
 fn recent_list_built() {}
+
+#[cfg(test)]
+thread_local! {
+    /// How many parents this thread looked up while grouping the list into conversations.
+    static PARENTS_FOLLOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn parent_followed() {
+    PARENTS_FOLLOWED.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(not(test))]
+fn parent_followed() {}
+
+#[cfg(test)]
+#[path = "sidebar_long_chain_tests.rs"]
+mod sidebar_long_chain_tests;
 
 #[cfg(test)]
 #[path = "sidebar_deleted_org_tests.rs"]

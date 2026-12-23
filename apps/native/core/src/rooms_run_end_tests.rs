@@ -251,6 +251,10 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
     let damaged = std::fs::File::create(t.1.ledger_dir().unwrap().join("m_damaged.jsonl")).unwrap();
     damaged.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
     drop(damaged);
+    // Nor is an old file time proof that a post did not start a conversation: the clock may have gone back, or a
+    // backup put the file there. m_admitted is still found, and tm_booty is not started twice.
+    std::fs::File::options().append(true).open(t.1.ledger_dir().unwrap().join("m_admitted.jsonl")).unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
     // m_unclear ended between recording its ledger and keeping its owner;
     // a new owner has no evidence that it would be safe to start it again.
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())

@@ -538,8 +538,9 @@ fn room_receipts(store: &Store, rooms: &[PublicRoom]) -> Result<RoomReceipts, St
         .collect();
     let mut receipts = RoomReceipts::new();
     if wanted.is_empty() { return Ok(receipts); }
-    // A conversation last written before the oldest waiting post cannot be one that post started. Leaving it unread
-    // keeps one damaged old file from refusing every member still waiting. A second's room for coarse file times.
+    // Every conversation that can be read is read: a file's time follows the clock and a restored backup, so an old one
+    // is no proof that a waiting post did not start it (the dot, job 203). Age only excuses a DAMAGED file, so one from
+    // long before the oldest waiting post does not refuse every member. A second's room for coarse file times.
     let oldest = rooms.iter().flat_map(|room| &room.posts).filter(|post| !post.queued.is_empty())
         .map(|post| chrono::DateTime::parse_from_rfc3339(&post.at).ok())
         .try_fold(None::<std::time::SystemTime>, |oldest, at| {
@@ -557,7 +558,7 @@ fn room_receipts(store: &Store, rooms: &[PublicRoom]) -> Result<RoomReceipts, St
         for entry in entries {
             let entry = entry.map_err(|e| e.to_string())?;
             if entry.path().extension().and_then(|ext| ext.to_str()) != Some("jsonl") { continue; }
-            if oldest.is_some_and(|oldest| entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| at < oldest)) { continue; }
+            let long_ago = oldest.is_some_and(|oldest| entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| at < oldest));
             if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
                 return Err(UNKNOWN_START.into());
             }
@@ -567,13 +568,13 @@ fn room_receipts(store: &Store, rooms: &[PublicRoom]) -> Result<RoomReceipts, St
             let mut first = Vec::new();
             std::io::BufReader::new(file).take(crate::ledger::MAX_RECORD_BYTES as u64 + 2)
                 .read_until(b'\n', &mut first).map_err(|e| e.to_string())?;
-            if first.last() != Some(&b'\n') || first.len() > crate::ledger::MAX_RECORD_BYTES + 1 {
+            let whole = first.last() == Some(&b'\n') && first.len() <= crate::ledger::MAX_RECORD_BYTES + 1;
+            let header = whole.then(|| serde_json::from_slice::<Value>(&first).ok()).flatten()
+                .filter(|header| header["recordType"] == "mission.created" && header["metadata"].is_object());
+            let Some(header) = header else {
+                if long_ago { continue; }
                 return Err(UNKNOWN_START.into());
-            }
-            let header: Value = serde_json::from_slice(&first).map_err(|e| e.to_string())?;
-            if header["recordType"] != "mission.created" || !header["metadata"].is_object() {
-                return Err(UNKNOWN_START.into());
-            }
+            };
             let metadata = &header["metadata"];
             let origin = &metadata["startedBy"];
             if origin["kind"] != "room" { continue; }
