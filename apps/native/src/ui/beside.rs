@@ -339,10 +339,10 @@ pub struct BesideState {
     pub earlier_rows: Option<usize>,
     /// Its reader, away while a read of it is under way.
     pub reader: Option<ledger::Session>,
-    read: bool,
-    due: f64,
-    wait: f64,
-    disk_check_at: f64,
+    pub(super) read: bool,
+    pub(super) due: f64,
+    pub(super) wait: f64,
+    pub(super) disk_check_at: f64,
 }
 
 /// Never draw the conversation already in the middle a second time (Electron App.tsx).

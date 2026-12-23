@@ -1743,7 +1743,7 @@ impl PhoneAnywhereInner {
             st.retry_scheduled = true;
             st.attempt
         };
-        let mut guard = RetryGuard {
+        let guard = RetryGuard {
             inner: Arc::clone(self),
             active: true,
         };
@@ -1755,6 +1755,8 @@ impl PhoneAnywhereInner {
             .map(|f| f(attempt))
             .unwrap_or(default_delay);
         self.spawn_tracked(move |this| {
+            // Whole, not its flag alone: a closure takes only the fields it names, and the guard would end here.
+            let mut guard = guard;
             let deadline = std::time::Instant::now() + Duration::from_millis(delay);
             while std::time::Instant::now() < deadline {
                 if this.disposed_flag.load(Ordering::SeqCst) {
@@ -2768,27 +2770,30 @@ impl PhoneAnywhereInner {
             st.collecting_notes = true;
             st.collect_notes_again = false;
         }
-        let mut guard = CollectGuard {
+        let guard = CollectGuard {
             inner: Arc::clone(self),
             active: true,
         };
-        self.spawn_tracked(move |this| loop {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                this.collect_notes_once();
-            }));
-            let again = {
-                let mut st = this.state.lock().unwrap();
-                if st.collect_notes_again && st.connected && !st.disposed {
-                    st.collect_notes_again = false;
-                    true
-                } else {
-                    st.collecting_notes = false;
-                    guard.active = false;
-                    false
+        self.spawn_tracked(move |this| {
+            let mut guard = guard;
+            loop {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    this.collect_notes_once();
+                }));
+                let again = {
+                    let mut st = this.state.lock().unwrap();
+                    if st.collect_notes_again && st.connected && !st.disposed {
+                        st.collect_notes_again = false;
+                        true
+                    } else {
+                        st.collecting_notes = false;
+                        guard.active = false;
+                        false
+                    }
+                };
+                if !again {
+                    break;
                 }
-            };
-            if !again {
-                break;
             }
         });
     }
@@ -3128,7 +3133,7 @@ mod desk_code_guard_tests {
                 if retry_calls_in.fetch_add(1, Ordering::SeqCst) == 0 {
                     panic!("boom in retry_ms");
                 }
-                15
+                400
             })),
             away: None,
             hooks: None,
@@ -3146,9 +3151,11 @@ mod desk_code_guard_tests {
             "retry_scheduled must be cleared when reconnect_later unwinds"
         );
 
-        // Second connect panics, is caught, schedules a retry after 15 ms, and the third connect succeeds.
+        // Second connect panics, is caught, schedules a retry after 400 ms, and the third connect succeeds.
         pc.set_enabled(true);
-        let deadline = std::time::Instant::now() + Duration::from_millis(800);
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(pc.inner.state.lock().unwrap().retry_scheduled, "a retry that waits is still scheduled, so no second one starts");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !pc.connected() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }

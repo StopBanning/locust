@@ -305,7 +305,7 @@ pub(crate) fn stats(s: &State, entry: &Entry) -> String {
     if entry.members.len() > 1 {
         return format!("{} turns · {elapsed}", entry.members.len());
     }
-    match s.ledger_summaries.get(&entry.leaf).map_or(0, |m| m.checkpoint_unsettled.len()) {
+    match s.ledger_summaries.get(&entry.leaf).map_or(0, |m| m.checkpoints) {
         0 => elapsed,
         n => format!("{n} checkpoint{} · {elapsed}", if n == 1 { "" } else { "s" }),
     }

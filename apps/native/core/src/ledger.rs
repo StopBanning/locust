@@ -134,6 +134,8 @@ pub struct Summary {
     pub run_end: Option<RunEnd>,
     /// An unanswered decision in this turn’s final reply, kept in light history.
     pub waiting_question: Option<String>,
+    /// How many checkpoints its record holds (`checkpoints_in`).
+    pub checkpoints: usize,
     /// The strict history reader recovered the turn with an integrity issue.
     pub integrity_issues: bool,
     /// Its last end was a stop (`run.cancelled`): not failed, and not a run that finished either.
@@ -2403,6 +2405,13 @@ pub fn list_recent(dir: impl AsRef<Path>, limit: usize) -> Vec<Summary> {
     try_list_recent(dir.as_ref(), limit).unwrap_or_default()
 }
 
+/// How many checkpoints a record holds (`mission.checkpoints.length`), from however much of it was read: they are
+/// numbered from one with none left out (`checkpoint_reader::checkpoint_record_fits`), so the newest says how many.
+pub(crate) fn checkpoints_in(records: &[Record]) -> usize {
+    records.iter().filter(|r| r["recordType"] == "mission.checkpoint")
+        .filter_map(|r| r["checkpoint"]["epoch"].as_u64()).max().unwrap_or(0) as usize
+}
+
 pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(dir)? {
@@ -2472,6 +2481,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
         let cost = crate::relay::mission_cost_from_events(
             &events.values().copied().cloned().collect::<Vec<_>>(),
         );
+        let checkpoints = checkpoints_in(&records);
         let mut running = true;
         let mut failed = false;
         let mut cancelled = false;
@@ -2529,6 +2539,7 @@ pub fn try_list_recent(dir: &Path, limit: usize) -> io::Result<Vec<Summary>> {
             failed,
             run_end,
             waiting_question,
+            checkpoints,
             integrity_issues: false,
             cancelled,
             updated,

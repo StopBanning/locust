@@ -840,3 +840,30 @@ fn a_panicking_lister_unblocks_waiters_and_allows_the_next_refresh() {
     assert_eq!(second.as_deref(), Some("notion: ready\n"));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
+
+/// The first reader waits for Cursor's own answer, however long the listing takes, and nobody starts a second listing.
+#[test]
+fn a_listing_under_way_is_waited_for_and_never_started_twice() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&started);
+    let cache = Arc::new(CursorConnectorCache::new(
+        Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = held.lock().unwrap().recv_timeout(std::time::Duration::from_secs(20));
+            Some("linear: ready".into())
+        }),
+        Arc::new(|| 1),
+    ));
+    cache.warm();
+    let reader = std::thread::spawn({ let cache = Arc::clone(&cache); move || cache.cached_list() });
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert!(!reader.is_finished(), "the reader waits while the listing is under way");
+    cache.warm();
+    release.send(()).unwrap();
+    assert_eq!(reader.join().unwrap().as_deref(), Some("linear: ready"));
+    assert_eq!(started.load(Ordering::SeqCst), 1, "one listing");
+}

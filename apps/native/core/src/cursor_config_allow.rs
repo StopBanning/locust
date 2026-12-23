@@ -618,7 +618,7 @@ impl CursorConnectorCache {
         }
         s.refreshing = true;
         drop(s);
-        let mut guard = RefreshGuard {
+        let guard = RefreshGuard {
             state: Arc::clone(&self.state),
             active: true,
         };
@@ -628,6 +628,8 @@ impl CursorConnectorCache {
         let _ = std::thread::Builder::new()
             .name("cursor-mcp-list".into())
             .spawn(move || {
+                // Whole, not its flag alone: a closure takes only the fields it names, and the guard would end here.
+                let mut guard = guard;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let text = (lister)();
                     let ts = (now)();

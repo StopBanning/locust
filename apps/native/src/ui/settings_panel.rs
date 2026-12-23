@@ -283,7 +283,6 @@ fn reload(s: &mut State) {
                 .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
             s.settings_panel.carry_choices = locust_core::carry_on::installed_runtimes();
             let prefs = workspace_settings::load_appearance(store);
-            apply_theme(s, prefs.theme);
             s.settings_panel.look = prefs.look;
             s.settings_panel.glass_ground = prefs.glass_ground;
             s.settings_panel.keep_running = locust_core::keep_awake::read_keep_running(
@@ -292,6 +291,7 @@ fn reload(s: &mut State) {
             s.settings_panel.stay_awake = locust_core::keep_awake::read_stay_awake(
                 &store.root().join(locust_core::keep_awake::AWAKE_FILE),
             );
+            apply_theme(s, prefs.theme);
             read_login_item(s);
             crate::phone_section::read(s);
             crate::your_account_section::read(s);

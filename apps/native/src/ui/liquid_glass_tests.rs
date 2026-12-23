@@ -648,7 +648,7 @@ const STATUS_TABLE: &str = "| Task | Status |\n| --- | --- |\n| **Billing** rena
 /// Every surface that wears each class of Electron's frosted list (shell.css:25494-25497).
 fn drawn_as(selector: &str) -> Option<Drawn> {
     use crate::pages::{show, Page};
-    use Drawn::{Here, Native, Tested};
+    use Drawn::{Here, Tested};
     Some(match selector {
         ".lc-dialog" => Here(vec![
             float("keyboard-sheet", raised_2, nothing, |s| s.keyboard_sheet.open = true),

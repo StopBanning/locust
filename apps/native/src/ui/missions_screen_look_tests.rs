@@ -101,7 +101,12 @@ fn state(ids: &[&str]) -> State {
 }
 
 fn drawn(s: State, narrow: bool, width: f32) -> Runtime<State> {
-    let mut rt = Runtime::new(s, move |s, _| missions_screen::view_with_viewport(s, &Palette::new(true), narrow, 800.0), (width, 800.0), Env::new(true, 1.0));
+    let view: fn(&State, &mut rune::Cx<State>) -> El = if narrow {
+        |s, _| missions_screen::view_with_viewport(s, &Palette::new(true), true, 800.0)
+    } else {
+        |s, _| missions_screen::view_with_viewport(s, &Palette::new(true), false, 800.0)
+    };
+    let mut rt = Runtime::new(s, view, (width, 800.0), Env::new(true, 1.0));
     settle(&mut rt);
     rt
 }
@@ -223,8 +228,8 @@ fn a_conversation_waiting_on_the_person_says_what_for_under_its_title() {
 #[test]
 fn one_turn_says_its_checkpoints_and_none_says_nothing() {
     let mut s = state(&["a", "b", "c"]);
-    s.ledger_summaries.get_mut("a").unwrap().checkpoint_unsettled = [(1, 0)].into();
-    s.ledger_summaries.get_mut("b").unwrap().checkpoint_unsettled = [(1, 0), (2, 3)].into();
+    s.ledger_summaries.get_mut("a").unwrap().checkpoints = 1;
+    s.ledger_summaries.get_mut("b").unwrap().checkpoints = 2;
     let rt = drawn(s, false, 1500.0);
     let said = |id: &str| info(&rt, &format!("missions-stats-{id}")).text.unwrap();
     assert!(said("a").starts_with("1 checkpoint · "), "{}", said("a"));
