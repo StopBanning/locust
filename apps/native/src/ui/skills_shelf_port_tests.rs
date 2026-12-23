@@ -210,3 +210,23 @@ fn repository_field_focuses_in_the_middle_and_look_uses_the_button_states() {
     assert_eq!(waiting.label.as_deref(), Some(LOOKING));
     assert!(!waiting.focusable && (waiting.opacity - 0.5).abs() < 0.01);
 }
+
+#[test]
+fn preview_keeps_held_rows_visible_and_off_inside_the_css_frame() {
+    let mut state = State::default();
+    state.skills_from_github.preview = Some(preview());
+    let mut rt = page(state);
+    rt.settle_all();
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    let get = |key: &str| nodes.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+    let shell = get("skills-preview");
+    let head = get("skills-preview-head");
+    // shell.css:12783–12798 includes the border outside the 8px/12px padding.
+    assert!((head.rect[0] - shell.rect[0] - 13.0).abs() < 0.25);
+    assert!((head.rect[1] - shell.rect[1] - 9.0).abs() < 0.25);
+    assert!(get("skills-skill-review").focusable);
+    assert!(!get("skills-skill-held").focusable);
+    assert!(!get("skills-keep").focusable);
+    assert!(words(&rt).contains("That name is held."));
+}

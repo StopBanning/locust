@@ -412,12 +412,13 @@ fn skill_row(skill: &PreviewSkill, sha: &str, picked: bool, p: &Palette) -> El {
     if let Some(why) = &skill.held {
         c = c.child(text(why.clone()).font(type_::BODY).color(p.secondary).wrap());
     }
-    let mut r = row().gap(6.0).w_full().py(6.0).key(format!("skills-skill-{}", skill.name))
+    let mut r = row().gap(6.0).w_full().py(6.0).items_start().key(format!("skills-skill-{}", skill.name))
         .role("checkbox").disabled(held).checked(!held && picked).label(skill.name.clone())
         .child(check.mt(3.0).opacity(if held { 0.5 } else { 1.0 })).child(c);
     if !held {
         let name = skill.name.clone();
-        r = r.on_press(move |s: &mut State| {
+        let l = crate::look::controls::Look::of(p);
+        r = r.focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).on_press(move |s: &mut State| {
             let picked = &mut s.skills_from_github.picked;
             if let Some(at) = picked.iter().position(|n| *n == name) {
                 picked.remove(at);
@@ -550,7 +551,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         let picked = chosen(shelf);
         let runs = keepable.iter().filter(|k| picked.contains(&k.name) && k.files.iter().any(|f| f.runs)).count();
         let at = if preview.reference == preview.sha { short(&preview.sha).to_owned() } else { format!("{} @ {}", preview.reference, short(&preview.sha)) };
-        let mut header = row().gap(6.0).center_y().wrap()
+        let mut header = row().key("skills-preview-head").gaps(4.0, 6.0).items_baseline().flex_wrap()
             .child(text(preview.source.clone()).font(reading(type_::REPLY_HEADING_2)).color(p.text))
             .child(text(format!("{at} · {}", plural(preview.skills.len(), "skill"))).font(reading(type_::SIDEBAR_MONO_CAPTION)).color(p.muted));
         if keepable.len() > 1 {
@@ -565,7 +566,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             .px(12.0).py(8.0)
             .radius(crate::look::shape::SKILLS_FROM_GITHUB_SECTION_LIST)
             .fill(p.raised)
-            .border(1.0, card_rule(p))
+            .border(1.0, card_rule(p)).border_layout()
             .key("skills-preview")
             .label(format!("Skills in {}", preview.source))
             .child(header);
