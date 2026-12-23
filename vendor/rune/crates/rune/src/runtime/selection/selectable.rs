@@ -692,6 +692,54 @@ impl<S: 'static> Runtime<S> {
         }
     }
 
+    /// Extend the read-only selection from the last text click as the browser does
+    /// after Shift+arrows. The anchor stays where the person clicked; an input's
+    /// own editor has already had first refusal.
+    pub(super) fn selection_arrow(&mut self, ev: &KeyEvent) -> bool {
+        use crate::Key;
+        use unicode_segmentation::UnicodeSegmentation;
+        use virtual_selection::EndRef;
+        if !ev.mods.shift || ev.mods.cmd || ev.mods.alt || ev.mods.ctrl
+            || self.focused_input().is_some()
+            || !matches!(ev.key, Key::Left | Key::Right | Key::Up | Key::Down)
+        { return false; }
+        let Some(anchor @ EndRef::Mounted(_)) = self.selection_holder_end() else { return false; };
+        let Some(EndRef::Mounted(mut i)) = self.focus_holder_end(anchor) else { return false; };
+        let mut at = self.text_sel.focus;
+        let content = self.content_of(i);
+        let backward = matches!(ev.key, Key::Left | Key::Up);
+        let next = match ev.key {
+            Key::Left => content[..at].grapheme_indices(true).next_back().map(|(n, _)| n),
+            Key::Right => content[at..].graphemes(true).next().map(|g| at + g.len()),
+            Key::Up | Key::Down => self.nodes[i].text_layout.as_ref()
+                .and_then(|layout| crate::text::move_line(layout, at, !backward))
+                .filter(|&n| n != at),
+            _ => unreachable!(),
+        };
+        if let Some(next) = next {
+            at = next;
+        } else if let Some(group) = self.group_of(i) {
+            let texts = self.group_texts(group);
+            let Some(pos) = texts.iter().position(|&j| j == i) else { return false; };
+            let other = if backward { pos.checked_sub(1) } else { Some(pos + 1) };
+            let Some(&j) = other.and_then(|n| texts.get(n)) else { return true; };
+            i = j;
+            at = if backward { self.content_of(i).len() } else { 0 };
+        } else {
+            return true;
+        }
+        let far = (EndRef::Mounted(i) != anchor)
+            .then(|| (self.nodes[i].path.clone(), self.content_of(i).to_owned()));
+        self.text_sel.focus = at;
+        self.text_sel.far = far;
+        self.text_sel.focus_end = None;
+        self.text_sel.dragging = false;
+        self.text_sel.unit = Unit::Char;
+        self.text_sel.origin = (self.text_sel.anchor, self.text_sel.anchor);
+        self.seal_between();
+        true
+    }
+
     /// Cmd+C (Ctrl+C elsewhere) copies a non-empty selection and Cmd+A selects all of the text
     /// holding it, or all of its selection group (a click on it makes it the holder, as it makes
     /// an AppKit text view first responder), unless a text field has the keyboard. Only the plain

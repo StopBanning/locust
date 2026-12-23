@@ -105,6 +105,7 @@ impl<S: 'static> Runtime<S> {
         one.physical_key = None;
         // Selected text takes the Cmd+A and Cmd+C nothing else took, as AppKit's responder chain
         // gives a key equivalent to the menu bar before the text view: an app's shortcut wins.
+        if self.selection_arrow(ev) { return true; }
         if !repeat && self.selection_key(ev, one) { return true; }
         if !repeat && self.context_menu_key(ev, one) { return true; }
         self.page_scroll(ev) || self.playground_key(ev, one)
