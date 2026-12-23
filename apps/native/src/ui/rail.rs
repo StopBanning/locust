@@ -599,7 +599,19 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             s.rail_left_at = Some(std::time::Instant::now());
         }
     });
-    let card = if s.rail_pinned { card.modal(true, close) } else { card };
+    // RailFlyout.tsx:95–107: the pinned card is not modal. An outside
+    // press closes it without swallowing the control being pressed, and
+    // another rail slot changes the pin itself.
+    let card = if s.rail_pinned {
+        card.on_press_outside(|s: &mut State, target, _| {
+            let rail_seat = target.is_some_and(|path| s.teammates.iter().any(|mate| {
+                let rail = format!("rail-{}", mate.id);
+                let face = format!("teammate-{}", mate.id);
+                path.split('/').any(|part| part == rail || part == face)
+            }));
+            if !rail_seat { close(s); }
+        })
+    } else { card };
     // Beside the rail, or beside the wide sidebar's faces row.
     let left = if s.layout_compact.get() { crate::window_glass::rail_width(s) } else { crate::window_glass::sidebar_width(s) };
     Some(el().absolute(left + 8.0, (top - 6.0).max(8.0)).child(crate::window_glass::frosted_surface(s, p.dark, card)))
