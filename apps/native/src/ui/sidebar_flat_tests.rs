@@ -743,3 +743,37 @@ fn job207_teammate_menu_edit_opens_the_real_target_teammate_form() {
     assert!(rt.find("person-field-0").is_some(), "the actual target name input is mounted");
     assert!(rt.find("row-menu").is_none());
 }
+
+// ContextMenu.tsx:255–258: the second click of one double-click is not a
+// second decision, so it neither removes the teammate nor shuts the menu.
+#[test]
+fn a_double_click_on_remove_only_arms_it() {
+    let (_dir, store, mut rt) = job207_teammate_menu_window("wide", false);
+    let kept = |store: &store::Store| locust_core::people::team(store).unwrap()["teammates"].as_array().unwrap().len();
+    job207_open_teammate_menu(&mut rt, "teammate-tm_wren");
+    press(&mut rt, "row-menu-item-remove-teammate");
+    press(&mut rt, "row-menu-item-remove-teammate");
+    assert_eq!(kept(&store), 2, "a double-click never removes anybody");
+    assert!(layout(&rt, "row-menu-item-remove-teammate-label").is_some(), "the armed choice still stands");
+    for _ in 0..16 { rt.frame(0.05); }
+    press(&mut rt, "row-menu-item-remove-teammate");
+    assert_eq!(kept(&store), 1, "a press of its own is the answer");
+}
+
+// RailFlyout.tsx:95–107: a press on a rail face is not a press outside the
+// pinned card, so the face itself says what happens: its own shuts the card,
+// another's moves it.
+#[test]
+fn a_rail_face_decides_what_happens_to_the_pinned_card() {
+    let (_dir, _store, mut rt) = job207_teammate_menu_window("compact", false);
+    let pinned = |rt: &Runtime<State>| rt.state.rail_open.clone().filter(|_| rt.state.rail_pinned);
+    press(&mut rt, "rail-tm_wren");
+    for _ in 0..12 { rt.frame(0.05); }
+    assert_eq!(pinned(&rt).as_deref(), Some("tm_wren"));
+    press(&mut rt, "rail-tm_sage");
+    for _ in 0..12 { rt.frame(0.05); }
+    assert_eq!(pinned(&rt).as_deref(), Some("tm_sage"), "another face moves the card");
+    press(&mut rt, "rail-tm_sage");
+    for _ in 0..12 { rt.frame(0.05); }
+    assert_eq!(pinned(&rt), None, "the same face shuts its card instead of opening it again");
+}

@@ -616,6 +616,9 @@ fn a05_the_save_and_template_offers_inherit_body_leading_on_both_lines() {
 fn job207_automation_run_hover_names_the_running_step() {
     let (s, _root) = on_disk(json!([routine("rt_a", "Alpha", None), routine("rt_b", "Beta", None)]));
     let mut rt = window(s);
+    for key in ["routine-run-rt_a", "routine-run-rt_b"] {
+        assert!(info(&rt, key).focusable, "{key} can be pressed while nobody runs one");
+    }
     rt.update(|s, _| {
         s.org.routines.push(crate::org::RoutineName { id: "rt_a".into(), name: "Alpha".into(), steps: 3, ..Default::default() });
         s.mission_owners.insert("m_step".into(), "codec".into());
@@ -624,8 +627,10 @@ fn job207_automation_run_hover_names_the_running_step() {
             started_by_routine: Some("rt_a".into()), started_by_step: Some(2), ..Default::default()
         });
     });
-    rt.frame(0.016);
+    settle(&mut rt);
     for key in ["routine-run-rt_a", "routine-run-rt_b"] {
         assert_eq!(info(&rt, key).help.as_deref(), Some("Alpha is running: routine · step 2 of 3"));
+        assert!(!info(&rt, key).focusable, "{key} can't be started beside the running one");
+        assert!((info(&rt, key).opacity - 0.45).abs() < 0.01, "{key} looks off");
     }
 }
