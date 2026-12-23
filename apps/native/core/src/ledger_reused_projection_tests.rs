@@ -1,0 +1,114 @@
+// The conversation projection is the same as an independent cold reader, even
+// when a later or rewritten record changes the facts an earlier turn supplied.
+// No clock sleeps: use a fixed replay minute and explicit file order.
+use super::*;
+use std::io::Write;
+
+fn row(id: &str, parent: Option<(&str, &str)>, words: &str) -> Value {
+    let mut head = created(id, words);
+    if let Some((parent, reason)) = parent {
+        head["metadata"]["continuesFrom"] = json!({"missionId":parent,"reason":reason});
+    }
+    head
+}
+fn append(temp: &Temp, id: &str, event: Value) {
+    writeln!(OpenOptions::new().append(true).open(temp.path(id)).unwrap(), "{event}").unwrap();
+}
+fn read(temp: &Temp) -> Session {
+    Session::new(temp.0.clone(), "root".into())
+        .with_headless_replay(Some("2026-01-01T00:03:00Z".parse().unwrap()), true)
+}
+fn equivalent(temp: &Temp, kept: &mut Session) -> Snapshot {
+    let actual = kept.poll().unwrap();
+    let cold = read(temp).poll().unwrap();
+    assert_eq!(actual, cold, "every visible snapshot field must match a new reader");
+    actual
+}
+
+#[test]
+fn the_retained_live_conversation_does_not_reproject_settled_turns() {
+    let temp = Temp::new();
+    write(&temp.path("root"), &[row("root",None,"first"), delta(1,"First answer","replace",true), event(2,"run.completed",json!({}))]);
+    write(&temp.path("middle"), &[row("middle",Some(("root","follow-up")),"second"), delta(1,"Second answer","replace",true), event(2,"run.completed",json!({}))]);
+    write(&temp.path("tip"), &[row("tip",Some(("middle","follow-up")),"third"), delta(1,"Working","replace",false)]);
+    let mut kept = read(&temp);
+    let first = equivalent(&temp, &mut kept);
+    assert!(first.running);
+    let before = kept.projected_turns;
+    assert_eq!(equivalent(&temp, &mut kept), first);
+    assert_eq!(kept.projected_turns, before, "unchanged live look must not project a turn again");
+    append(&temp,"tip",delta(2," onward","append",false));
+    let next = equivalent(&temp,&mut kept);
+    assert_ne!(next,first);
+    assert_eq!(kept.projected_turns,before+1,"new tip event projects only that turn");
+}
+
+#[test]
+fn reused_projection_rechecks_carry_on_handoff_and_plan_dependencies() {
+    let temp = Temp::new();
+    let plan = |status| json!({"itemId":"plan","plan":[{"content":"Review result","status":status}]});
+    write(&temp.path("root"), &[
+        row("root",None,"first"),
+        event(1,"plan.updated",plan("in_progress")),
+        delta(2,"First answer","replace",true),
+        event(3,"run.completed",json!({})),
+    ]);
+    let mut kept = read(&temp);
+    equivalent(&temp,&mut kept);
+    let mut handoff = row("switch",Some(("root","route-switch")),"Carry on");
+    handoff["metadata"]["runtime"] = json!("claude");
+    handoff["metadata"]["startedBy"] = json!({"kind":"carry-on"});
+    write(&temp.path("switch"), &[handoff,event(1,"plan.updated",plan("completed")),delta(2,"Second answer","replace",true),event(3,"run.completed",json!({}))]);
+    let stitched = equivalent(&temp,&mut kept);
+    assert!(stitched.items.iter().any(|i|matches!(i,Item::Handoff{..})));
+    assert_eq!(stitched.turn_metas.last().unwrap().mission_id,"switch");
+    // A new receipt on the already drained ancestor changes the carried plan
+    // for the handoff. The prefix and its dependent handoff must both refresh.
+    append(&temp,"root",event(4,"plan.updated",plan("completed")));
+    let revised = equivalent(&temp,&mut kept);
+    assert_ne!(stitched,revised);
+}
+
+#[test]
+fn reused_projection_rechecks_late_compaction_and_receipt_on_an_ancestor() {
+    let temp = Temp::new();
+    write(&temp.path("root"), &[
+        row("root",None,"first"),
+        event(1,"usage.updated",json!({"usage":{"contextTokens":100,"contextWindow":200,"inputTokens":9,"costUsd":0.25}})),
+        delta(2,"First answer","replace",true),
+        event(3,"run.completed",json!({})),
+    ]);
+    write(&temp.path("tip"), &[row("tip",Some(("root","follow-up")),"next")]);
+    let mut kept = read(&temp);
+    let first = equivalent(&temp,&mut kept);
+    assert!(first.context.is_some(),"{first:?}");
+    append(&temp,"root",event(4,"adapter.diagnostic",json!({"code":"codex.context_compacted","message":"Compacted","severity":"info"})));
+    let compact = equivalent(&temp,&mut kept);
+    assert!(compact.context.is_none(),"{compact:?}");
+    append(&temp,"root",event(5,"usage.updated",json!({"usage":{"contextTokens":50,"contextWindow":200,"inputTokens":7,"costUsd":0.5}})));
+    let receipt = equivalent(&temp,&mut kept);
+    assert_ne!(receipt,compact);
+    assert!(receipt.context.is_some());
+}
+
+#[test]
+fn reused_projection_rechecks_a_replaced_ledger_and_a_new_branch() {
+    let temp = Temp::new();
+    write(&temp.path("root"), &[row("root",None,"Original prompt"),delta(1,"Original answer","replace",true),event(2,"run.completed",json!({}))]);
+    write(&temp.path("tip"), &[row("tip",Some(("root","follow-up")),"Old branch"),delta(1,"Existing answer","replace",true),event(2,"run.completed",json!({}))]);
+    let mut kept = read(&temp);
+    kept.set_rescan(Duration::ZERO);
+    let first = equivalent(&temp,&mut kept);
+    let replacement = temp.0.join("replacement");
+    write(&replacement, &[row("root",None,"New prompt"),delta(1,"New answer","replace",true),event(2,"run.completed",json!({}))]);
+    fs::rename(replacement,temp.path("root")).unwrap();
+    let rewritten = equivalent(&temp,&mut kept);
+    assert_ne!(rewritten,first);
+    assert!(rewritten.items.iter().any(|i|matches!(i,Item::User(s) if s=="New prompt")));
+    write(&temp.path("branch"), &[row("branch",Some(("root","follow-up")),"New branch"), delta(1,"Branch answer","replace",true)]);
+    // The branch is chosen by mtime, irrespective of directory listing order.
+    OpenOptions::new().write(true).open(temp.path("branch")).unwrap().set_modified(SystemTime::now()+Duration::from_secs(20)).unwrap();
+    let branch = equivalent(&temp,&mut kept);
+    assert_eq!(branch.tip,"branch");
+    assert!(!branch.items.iter().any(|i|matches!(i,Item::User(s) if s=="Old branch")));
+}

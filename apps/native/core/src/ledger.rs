@@ -2699,6 +2699,9 @@ pub struct Session {
     scans: usize,
     #[cfg(test)]
     builds: usize,
+    /// Individual turn projections made, independent of cheap tip status checks.
+    #[cfg(test)]
+    projected_turns: usize,
     /// Ledger headers this reader opened a file to read, for tests.
     #[cfg(test)]
     heads: usize,
@@ -2760,6 +2763,8 @@ impl Session {
             scans: 0,
             #[cfg(test)]
             builds: 0,
+            #[cfg(test)]
+            projected_turns: 0,
             #[cfg(test)]
             heads: 0,
         }
@@ -3014,6 +3019,8 @@ impl Session {
         // What an earlier turn already said, which a later one does not say again (Thread.tsx `saidBefore`).
         let mut said: HashSet<String> = HashSet::new();
         for index in 0..count {
+            #[cfg(test)]
+            { self.projected_turns += 1; }
             let (earlier, rest) = self.readers.split_at_mut(index);
             let reader = &mut rest[0];
             let is_tip = index + 1 == count;
@@ -3429,6 +3436,7 @@ mod tests {
     mod notice_once_tests { include!("notice_once_tests.rs"); }
     mod headless_replay_tests { include!("headless_replay_tests.rs"); }
     mod proposed_plan_ledger_tests { include!("proposed_plan_ledger_tests.rs"); }
+    mod reused_projection_tests { include!("ledger_reused_projection_tests.rs"); }
 
     fn synthetic_transcript(rows: Vec<Value>) -> Transcript {
         // Exercise the JSONL boundary, including raw-evidence removal.
