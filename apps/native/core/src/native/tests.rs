@@ -4780,3 +4780,6 @@ fn a_run_holds_its_selected_reference_before_binding_the_conversation() {
     finished(&start.conversation_id);
     assert_eq!(crate::references::select(&store, Some(&start.conversation_id), None).unwrap(), vec![docs]);
 }
+
+#[path = "quit_receipt_tests.rs"]
+mod quit_receipt_tests;
