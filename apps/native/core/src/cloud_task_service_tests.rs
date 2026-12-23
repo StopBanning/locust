@@ -289,7 +289,7 @@ fn with_cloud_exec_program(
     let program = dir.path.join("codex");
     std::fs::write(
         &program,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then\n  echo probe >> calls\n  echo 'codex-cli 0.179.0'\n  exit 0\nfi\nprintf '%s\\n' launch \"$#\" \"$@\" >> calls\ncat reply\ncat error-reply >&2\nexit $(cat exit-code)\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then\n  echo probe >> calls\n  echo 'codex-cli 0.179.0'\n  exit 0\nfi\nprintf '%s\\n' launch \"$#\" \"$@\" >> calls\nif [ -f mode ]; then\n  mode=$(cat mode)\n  if [ \"$mode\" = stderr ]; then dd if=/dev/zero bs=1024 count=200 >&2 2>/dev/null; fi\n  cat reply\n  if [ \"$mode\" = die ]; then kill -KILL $$; fi\n  count=0\n  while [ ! -f release ]; do\n    count=$((count + 1))\n    if [ \"$count\" -eq 100 ]; then touch timed-out; exit 1; fi\n    sleep 0.05\n  done\n  echo '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":0,\"cached_input_tokens\":0,\"cache_write_input_tokens\":0,\"output_tokens\":0,\"reasoning_output_tokens\":0}}'\n  exit 0\nfi\ncat reply\ncat error-reply >&2\nexit $(cat exit-code)\n",
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -308,6 +308,7 @@ fn with_cloud_exec_program(
         |args, cwd| super::run_codex(&program, args, cwd),
         git,
     )
+    .with_cloud_exec(|args, cwd, line| super::run_cloud_exec(&program, args, cwd, line))
     .with_cli_check(|cwd| super::installed_cli(&program, cwd));
     test(&service, &dir.path);
 }
@@ -479,4 +480,59 @@ fn cloud_exec_stream_disconnect_can_leave_the_turn_running() {
             );
         });
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn cloud_task_receipt_is_saved_before_the_child_can_finish() {
+    check_streaming_cloud_task("wait", CloudState::Ready);
+}
+
+#[cfg(unix)]
+#[test]
+fn cloud_task_that_dies_after_its_receipt_keeps_the_same_row() {
+    check_streaming_cloud_task("die", CloudState::Unknown);
+}
+
+#[cfg(unix)]
+#[test]
+fn cloud_task_drains_large_stderr_before_its_receipt() {
+    check_streaming_cloud_task("stderr", CloudState::Ready);
+}
+
+#[cfg(unix)]
+fn check_streaming_cloud_task(mode: &str, expected: CloudState) {
+    with_cloud_exec_program(
+        "{\"type\":\"thread.started\",\"thread_id\":\"12345678-1234-4321-8123-123456789abc\"}\n",
+        "",
+        0,
+        |service, folder| {
+            std::fs::write(folder.join("mode"), mode).unwrap();
+            let mut receipts = Vec::new();
+            let result = service.start_with_receipt(
+                CloudStartInput {
+                    folder: folder.to_string_lossy().into_owned(),
+                    prompt: "Do the work".into(),
+                    teammate_id: None,
+                },
+                |task, _| {
+                    assert_eq!(task.status.state, CloudState::Pending);
+                    assert_eq!(service.list(None), vec![task.clone()]);
+                    assert!(!folder.join("timed-out").exists());
+                    receipts.push(task.task_id.clone());
+                    std::fs::write(folder.join("release"), "").unwrap();
+                },
+            );
+            let CloudStartResult::Ok { task, .. } = result else {
+                panic!("expected the saved Cloud thread, got {result:?}");
+            };
+            assert_eq!(receipts, vec![task.task_id.clone()]);
+            assert_eq!(task.status.state, expected);
+            assert_eq!(service.list(None), vec![task]);
+            assert_eq!(
+                std::fs::read_to_string(folder.join("calls")).unwrap(),
+                "probe\nlaunch\n5\nexec\n--cloud\n--json\n--\nDo the work\n",
+            );
+        },
+    );
 }

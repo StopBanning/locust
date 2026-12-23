@@ -81,27 +81,22 @@ pub const CLOUD_THREAD_CHANGES: &str =
 pub const LEGACY_CLOUD_CHANGES: &str =
     "Open the task in Codex to review its changes and bring them into your folder.";
 
-pub(crate) fn cloud_exec_receipt(stdout: &str) -> Option<(String, CloudState)> {
-    let mut thread = None;
-    let mut state = CloudState::Unknown;
-    for line in stdout.lines() {
-        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        match event.get("type").and_then(serde_json::Value::as_str) {
-            Some("thread.started") => {
-                let id = event.get("thread_id").and_then(serde_json::Value::as_str)?;
-                if !is_cloud_thread(id) || thread.is_some() {
-                    return None;
-                }
-                thread = Some(id.to_owned());
-            }
-            Some("turn.completed") if thread.is_some() => state = CloudState::Ready,
-            Some("turn.failed") if thread.is_some() => state = CloudState::Failed,
-            _ => {}
+pub(crate) enum CloudExecEvent {
+    ThreadStarted(String),
+    Finished(CloudState),
+}
+
+pub(crate) fn cloud_exec_event(line: &str) -> Option<CloudExecEvent> {
+    let event: serde_json::Value = serde_json::from_str(line).ok()?;
+    match event.get("type")?.as_str()? {
+        "thread.started" => {
+            let id = event.get("thread_id")?.as_str()?;
+            is_cloud_thread(id).then(|| CloudExecEvent::ThreadStarted(id.to_owned()))
         }
+        "turn.completed" => Some(CloudExecEvent::Finished(CloudState::Ready)),
+        "turn.failed" => Some(CloudExecEvent::Finished(CloudState::Failed)),
+        _ => None,
     }
-    thread.map(|id| (id, state))
 }
 
 fn github_remote_re() -> &'static Regex {

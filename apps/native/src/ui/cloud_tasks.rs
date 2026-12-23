@@ -60,6 +60,11 @@ enum Answer {
         draft: String,
         attached: Vec<String>,
         result: CloudStartResult,
+        following: bool,
+    },
+    Finished {
+        task: CloudTask,
+        notes: Vec<String>,
     },
     Refreshed {
         task_id: String,
@@ -100,6 +105,8 @@ pub(crate) struct CodexCloud {
     loaded_folder: Option<String>,
     was_open: bool,
     starting: bool,
+    following: HashSet<String>,
+    notes_for: Option<String>,
     legacy_cloud: Option<bool>,
     next_refresh_ms: u64,
     refreshing: HashSet<String>,
@@ -160,52 +167,79 @@ pub(crate) fn send(s: &mut State, typed: &str) -> bool {
         s.composer_note = Some(CLOUD_START_FAILED.into());
         return true;
     };
-    let svc = build_service(&store, &s.cloud.codex.make);
-    // NO ENVIRONMENT, NO DOOMED SEND (27 Nov, Electron `sendOrCompare`): known before the send, it is asked again first --
-    // the words say to make one in the Codex app and send again, and that send must go. Still missing: nothing goes to
-    // Codex Cloud, and the words stay in the box under what to do instead.
-    if let Some(repo) = repo_without_environment(s) {
-        let now = svc.environment(&repo, Path::new(&here));
-        s.cloud.codex.environment = Some(now);
-        if now == CloudEnvironment::Missing {
-            s.composer_note = Some(refusal_for(&CloudStartProblem::NoEnvironment { repo }));
-            return true;
-        }
-    }
     let input = CloudStartInput {
         folder: here,
         prompt: typed.to_owned(),
         teammate_id: teammate(s).map(|mate| mate.id.clone()),
     };
-    if svc.supports_legacy_cloud(Path::new(&input.folder)) {
-        let result = svc.start(input);
-        finish_start(s, result, true);
-    } else {
-        // exec --cloud stays attached to the turn. Keep the window responsive
-        // and guard the composer against sending the same task while it runs.
-        s.cloud.codex.starting = true;
-        s.cloud.codex.legacy_cloud = Some(false);
-        s.composer_note = Some("Codex CLI is following the Cloud turn…".into());
-        let draft = s.draft.text.clone();
-        let attached = s.attached.clone();
-        let make = s.cloud.codex.make.clone();
-        let inbox = s.cloud.codex.inbox.clone();
-        std::thread::spawn(move || {
-            let result = build_service(&store, &make).start(CloudStartInput {
-                folder: input.folder.clone(),
-                prompt: input.prompt.clone(),
-                teammate_id: input.teammate_id.clone(),
-            });
-            inbox.lock().unwrap_or_else(|err| err.into_inner())
-                .push(Answer::Started { input, draft, attached, result });
-        });
+    let missing = repo_without_environment(s);
+    let make = s.cloud.codex.make.clone();
+    // Keep the synchronous seam for the injected legacy service used by window tests.
+    if make.is_some() {
+        let svc = build_service(&store, &make);
+        if svc.supports_legacy_cloud(Path::new(&input.folder)) {
+            if let Some(repo) = missing.as_deref() {
+                let now = svc.environment(repo, Path::new(&input.folder));
+                s.cloud.codex.environment = Some(now);
+                if now == CloudEnvironment::Missing {
+                    s.composer_note = Some(refusal_for(&CloudStartProblem::NoEnvironment {
+                        repo: repo.to_owned(),
+                    }));
+                    return true;
+                }
+            }
+            finish_start(s, svc.start(input), true);
+            return true;
+        }
     }
+
+    s.cloud.codex.starting = true;
+    s.composer_note = Some("Starting the Cloud task…".into());
+    let draft = s.draft.text.clone();
+    let attached = s.attached.clone();
+    let inbox = s.cloud.codex.inbox.clone();
+    std::thread::spawn(move || {
+        let svc = build_service(&store, &make);
+        let start = CloudStartInput {
+            folder: input.folder.clone(),
+            prompt: input.prompt.clone(),
+            teammate_id: input.teammate_id.clone(),
+        };
+        let mut pending = Some((input, draft, attached));
+        let result = if let Some(repo) = missing
+            && svc.environment(&repo, Path::new(&start.folder)) == CloudEnvironment::Missing
+        {
+            CloudStartResult::Err {
+                message: refusal_for(&CloudStartProblem::NoEnvironment { repo: repo.clone() }),
+                no_environment: Some(repo),
+            }
+        } else {
+            svc.start_with_receipt(start, |task, notes| {
+                if let Some((input, draft, attached)) = pending.take() {
+                    inbox.lock().unwrap_or_else(|err| err.into_inner()).push(Answer::Started {
+                        input,
+                        draft,
+                        attached,
+                        result: CloudStartResult::Ok { task: task.clone(), notes: notes.to_vec() },
+                        following: true,
+                    });
+                }
+            })
+        };
+        let mut answers = inbox.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some((input, draft, attached)) = pending {
+            answers.push(Answer::Started { input, draft, attached, result, following: false });
+        } else if let CloudStartResult::Ok { task, notes } = result {
+            answers.push(Answer::Finished { task, notes });
+        }
+    });
     true
 }
 
 fn finish_start(s: &mut State, result: CloudStartResult, clear_draft: bool) {
     match result {
         CloudStartResult::Ok { task, notes } => {
+            s.cloud.codex.notes_for = Some(task.task_id.clone());
             s.cloud.codex.tasks.retain(|one| one.task_id != task.task_id);
             s.cloud.codex.tasks.push(task);
             s.cloud.panel.codex_tasks = s.cloud.codex.tasks.len();
@@ -516,7 +550,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
             .codex
             .tasks
             .iter()
-            .any(|task| task.status.state == CloudState::Pending);
+            .any(|task| !task.is_cloud_thread() && task.status.state == CloudState::Pending);
         if has_pending && s.cloud.codex.legacy_cloud != Some(false) && now_ms >= s.cloud.codex.next_refresh_ms {
             s.cloud.codex.next_refresh_ms = now_ms.saturating_add(REFRESH_INTERVAL_MS);
             refresh_pending(s);
@@ -541,7 +575,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                 if folder(s).as_deref() != Some(there.as_str()) {
                     continue;
                 }
-                s.cloud.codex.tasks = tasks;
+                merge_task_snapshot(s, &there, tasks);
                 s.cloud.panel.codex_tasks = s.cloud.codex.tasks.len();
                 changed = true;
             }
@@ -557,7 +591,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                 if folder(s).as_deref() != Some(there.as_str()) {
                     continue;
                 }
-                s.cloud.codex.tasks = tasks;
+                merge_task_snapshot(s, &there, tasks);
                 s.cloud.codex.place = Some(place);
                 s.cloud.codex.codex_ready = Some(codex_ready);
                 s.cloud.codex.legacy_cloud = Some(legacy_cloud);
@@ -566,7 +600,11 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                 s.cloud.panel.codex_tasks = s.cloud.codex.tasks.len();
                 changed = true;
             }
-            Answer::Started { input, draft, attached, result } => {
+            Answer::Started { input, draft, attached, result, following } => {
+                if following && let CloudStartResult::Ok { task, .. } = &result {
+                    s.cloud.codex.following.insert(task.task_id.clone());
+                    s.cloud.codex.legacy_cloud = Some(false);
+                }
                 s.cloud.codex.starting = false;
                 let same_folder = folder(s).as_deref() == Some(input.folder.as_str());
                 let same_teammate = teammate(s).map(|mate| &mate.id) == input.teammate_id.as_ref();
@@ -577,6 +615,7 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                     match result {
                         CloudStartResult::Ok { task, notes } => {
                             if same_folder {
+                                s.cloud.codex.notes_for = Some(task.task_id.clone());
                                 s.cloud.codex.tasks.retain(|entry| entry.task_id != task.task_id);
                                 s.cloud.codex.tasks.push(task);
                                 s.cloud.panel.codex_tasks = s.cloud.codex.tasks.len();
@@ -588,6 +627,21 @@ pub(crate) fn poll(s: &mut State, now: f64) -> bool {
                         }
                     }
                     s.cloud.open = true;
+                }
+                changed = true;
+            }
+            Answer::Finished { task, notes } => {
+                s.cloud.codex.following.remove(&task.task_id);
+                if folder(s).as_deref() == Some(task.folder.as_str()) {
+                    if s.cloud.codex.notes_for.as_deref() == Some(task.task_id.as_str()) {
+                        s.cloud.codex.notes = notes;
+                    }
+                    if let Some(row) = s.cloud.codex.tasks.iter_mut().find(|row| row.task_id == task.task_id) {
+                        *row = task;
+                    } else {
+                        s.cloud.codex.tasks.push(task);
+                    }
+                    s.cloud.panel.codex_tasks = s.cloud.codex.tasks.len();
                 }
                 changed = true;
             }
@@ -662,6 +716,21 @@ fn change_counts(task: &CloudTask) -> Option<String> {
     let files = task.status.files.unwrap_or(0);
     let noun = if files == 1 { "file" } else { "files" };
     Some(format!("+{added} \u{2212}{removed} in {files} {noun}"))
+}
+
+// A panel load can finish after a receipt or terminal event reached the window.
+fn merge_task_snapshot(s: &mut State, folder: &str, mut tasks: Vec<CloudTask>) {
+    for task in &s.cloud.codex.tasks {
+        if !task.is_cloud_thread() || task.folder != folder {
+            continue;
+        }
+        match tasks.iter_mut().find(|row| row.task_id == task.task_id) {
+            Some(row) if row.status.state == CloudState::Pending => *row = task.clone(),
+            None => tasks.push(task.clone()),
+            _ => {}
+        }
+    }
+    s.cloud.codex.tasks = tasks;
 }
 
 fn status_line(task: &CloudTask, now: chrono::DateTime<chrono::Utc>) -> String {
@@ -902,12 +971,17 @@ fn task_row(
         .unwrap_or(&task.prompt)
         .to_owned();
     let can_fetch = can_fetch_change(s, task);
-    let state = if !can_fetch && task.status.state == CloudState::Pending {
+    let detached = task.is_cloud_thread()
+        && task.status.state == CloudState::Pending
+        && !codex.following.contains(&task.task_id);
+    let state = if detached || (!task.is_cloud_thread() && !can_fetch && task.status.state == CloudState::Pending) {
         CloudState::Unknown
     } else {
         task.status.state
     };
-    let line = if state == task.status.state {
+    let line = if detached {
+        "The Cloud task may still be running.".into()
+    } else if state == task.status.state {
         status_line(task, now)
     } else {
         UNKNOWN_STATUS.into()
