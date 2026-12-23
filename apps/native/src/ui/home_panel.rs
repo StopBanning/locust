@@ -4230,6 +4230,67 @@ mod first_launch_tests {
         }
     }
 
+    // FirstLaunch.tsx:891–897; App.tsx:3748–3765. Drive the real discovery
+    // request and receipt, not a painted fixture's error flag.
+    #[test]
+    fn failed_first_discovery_says_so_and_later_failures_keep_the_true_list() {
+        use locust_core::discovery_service::{DiscoveryService, Seams};
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use std::time::{Duration, Instant};
+
+        let true_list = vec![ready("opencode", "OpenCode")];
+        for dark in [true, false] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let worker_calls = calls.clone();
+            let worker_list = true_list.clone();
+            let service = crate::agents_section::use_discovery(DiscoveryService::new(Seams {
+                probe: Box::new(move || {
+                    if worker_calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                        worker_list.clone()
+                    } else {
+                        panic!("synthetic discovery error")
+                    }
+                }),
+                now: Box::new(|| 0),
+                ttl_ms: 10_000,
+                held: Box::new(|| None),
+            }));
+            let mut rt = launch(first_launch_state(), dark, FontSmoothing::Off);
+            let ask = |rt: &mut Runtime<State>, failed: bool| {
+                service.invalidate();
+                rt.update(|s, _| crate::agents_section::request(s));
+                let until = Instant::now() + Duration::from_secs(30);
+                loop {
+                    rt.update(|s, _| { crate::agents_section::poll(s); });
+                    if rt.state.settings_panel.agents_discovery_error == failed
+                        && !rt.state.settings_panel.agents_job.is_pending()
+                    {
+                        break;
+                    }
+                    assert!(Instant::now() < until, "discovery receipt did not land");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                rt.frame(0.0);
+            };
+            ask(&mut rt, true);
+            assert!(rt.state.settings_panel.agents.is_none());
+            let claim = visible(&rt, "home-discovery-claim");
+            assert_eq!(claim.text.as_deref(), Some("Locust could not look for AI agents — nothing of yours was read"));
+            assert_eq!(claim.text_color, Some(crate::look::tokens(dark).color("text-muted")));
+
+            ask(&mut rt, false);
+            assert_eq!(rt.state.settings_panel.agents.as_ref(), Some(&true_list));
+            assert!(rt.find("home-discovery-claim").is_none());
+            assert!(rt.find("home-agents").is_some());
+
+            ask(&mut rt, true);
+            assert_eq!(rt.state.settings_panel.agents.as_ref(), Some(&true_list));
+            assert!(rt.find("home-discovery-claim").is_none());
+            assert!(rt.find("home-agents").is_some());
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+        }
+    }
+
     #[test]
     fn the_inline_free_button_only_picks_the_home_composer_model() {
         // case: FirstLaunch.tsx:915–955, App.tsx:10055–10060,6382–6403, shell.css:4029–4037,5776–5781,6427–6435.
