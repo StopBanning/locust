@@ -56,10 +56,13 @@ fn a_number_chooses_that_option_of_the_first_question_still_without_one_then_the
     let mut rt = window();
     assert!(press(&mut rt, "2"));
     assert_eq!(chosen(&rt, "q1").as_deref(), Some("SQLite"));
-    // The focus is now on q1, so a number answers it again rather than moving on.
-    assert!(press(&mut rt, "3"));
-    assert_eq!(chosen(&rt, "q1").as_deref(), Some("Keep the JSON file"));
-    assert_eq!(chosen(&rt, "q2"), None);
+    // ApprovalCard.tsx:86–91: "The next question still unanswered, else Send:
+    // Enter then does what the card is for." The first answer is not changed.
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("question-q2-option-0")));
+    assert!(press(&mut rt, "2"));
+    assert_eq!(chosen(&rt, "q1").as_deref(), Some("SQLite"));
+    assert_eq!(chosen(&rt, "q2").as_deref(), Some("No"));
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("send-answers")));
 }
 
 #[test]
