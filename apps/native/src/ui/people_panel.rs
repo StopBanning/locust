@@ -981,7 +981,8 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
     let mut body = col().key("saved-approvals").w_full().max_w(680.0).mb(20.0).px(16.0).py(14.0)
         .radius(crate::look::shape::PEOPLE_PANEL_SAVED_APPROVALS).fill(l.c("text-primary").alpha(0.035))
         .box_shadow(rune::Shadow { inset: true, spread: 0.5, color: l.c("text-primary").alpha(0.07), ..Default::default() })
-        .child(text(rules::SAVED_APPROVALS_HEADING).role("heading").level(2).font(type_::TITLE).color(p.text).mb(4.0))
+        .child(text(rules::SAVED_APPROVALS_HEADING).role("heading").level(2).key("saved-approvals-heading")
+            .font(rune::TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-primary")).mb(4.0))
         .child(saved_rule_note(&l, rules::SAVED_APPROVALS_LEDE).mb(12.0))
         .child(saved_rule_note(&l, rules::SAVED_APPROVALS_NOTE).mb(8.0));
     if let Some(problem) = &panel.rules_problem {

@@ -196,8 +196,8 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             // Screens.tsx:3480–3489,3521–3542,3562–3632,3782–3788 with shell.css:25620–25637 enclose these
             // entire groups, never their individual settings. Screens.tsx:3635–3689 gives Updates its own box.
             SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting", "settings-startup-box", "settings-updates-box", "settings-problem-report-box", "settings-help"],
-            // Screens.tsx:2859–2984 joins the three lines into one box (shell.css:25642–25659).
-            SettingsPageId::Teammates => &["settings-teammates-switches", "saved-approvals"],
+            // Screens.tsx:2859–3016 joins the first three lines and draws two standalone boxes afterwards.
+            SettingsPageId::Teammates => &["settings-teammates-switches", "settings-section-skills-from-github", "saved-approvals"],
             // Screens.tsx:2088–2108,2135–2210,3018–3065 and shell.css:25628–25636,25890–25906:
             // only these complete sections are grouped; the setting rows inside still sit on the section.
             SettingsPageId::Chat => &["settings-section-your-commands", "settings-section-how-to-write-one"],
@@ -501,4 +501,29 @@ fn teammates_joins_three_sections_with_inset_dividers_and_the_line_summary_margi
         }
         near(bottom, card.rect[1] + card.rect[3]);
     }
+}
+
+#[test]
+fn skills_and_saved_approvals_have_standalone_settings_chrome() {
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(SettingsPageId::Teammates);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, view, (1120.0, 4000.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    let nodes = shown(&rt);
+    let skills = keyed(&nodes, "settings-section-skills-from-github");
+    let saved = keyed(&nodes, "saved-approvals");
+    let body = keyed(&nodes, "skills-from-github");
+    let more = keyed(&nodes, "skills-github-more");
+    for (section, title_key) in [(skills, "skills-github-heading"), (saved, "saved-approvals-heading")] {
+        let heading = keyed(&nodes, title_key);
+        assert_eq!(section.radius, 12.0);
+        assert_eq!(section.fill, crate::look::controls::Look::new(true).c("text-primary").alpha(0.035));
+        assert!((heading.rect[0] - section.rect[0] - 16.0).abs() < 0.25);
+        assert!((heading.rect[1] - section.rect[1] - 14.0).abs() < 0.25);
+        assert!((heading.rect[3] - 13.0 * 1.55).abs() < 0.5);
+    }
+    assert!((more.rect[1] - body.rect[1] - body.rect[3] - 6.0).abs() < 0.5);
+    assert!((saved.rect[1] - skills.rect[1] - skills.rect[3] - 20.0).abs() < 0.25);
 }

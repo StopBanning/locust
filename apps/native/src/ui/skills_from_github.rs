@@ -18,7 +18,7 @@ use std::sync::Arc;
 pub(super) const HEADING: &str = "Skills from GitHub";
 pub(super) const LOOKING: &str = "Looking…";
 // Electron shared/skill-runtimes.ts uses the plural sentence here, not the singular "or" reading.
-const SKILL_RUNTIME_NAMES: &str = "Claude Code, Codex, OpenCode, Copilot, Antigravity and Cursor";
+pub(super) const SKILL_RUNTIME_NAMES: &str = "Claude Code, Codex, OpenCode, Copilot, Antigravity and Cursor";
 
 pub(super) struct Shelf {
     pub kept: Vec<KeptSource>,
@@ -281,24 +281,14 @@ const fn reading(style: TextStyle) -> TextStyle {
 }
 
 fn button(label: &str, key: String, primary: bool, disabled: bool, p: &Palette) -> El {
-    let tokens = crate::look::controls::Look::of(p).t;
-    let (h, px, radius, font, ink, fill, edge, hover, opacity) = if primary {
-        (32.0, tokens.px("space-6"), tokens.px("radius-button"), reading(type_::REPLY_HEADING_2),
-            tokens.color("primary-fg"), tokens.color("primary-bg"), Color::TRANSPARENT,
-            tokens.color("primary-bg-hover"), 0.38)
+    use crate::look::controls::{Look, Tone, button, primary_button};
+    let l = Look::of(p);
+    let control = if primary {
+        primary_button(&l, label, disabled).opacity(if disabled { 0.38 } else { 1.0 })
     } else {
-        (30.0, tokens.px("space-5"), tokens.px("radius-control"), type_::BODY,
-            p.secondary, tokens.color("bg-control"), tokens.color("border-control"), tokens.color("hover-surface"), 0.5)
+        button(&l, label, Tone::Neutral, disabled).border_layout()
     };
-    let b = text(label.to_owned()).font(font).h(h).px(px).radius(radius).key(key)
-        .role("button").color(ink).fill(fill).border(1.0, edge);
-    if disabled {
-        b.disabled(true).opacity(opacity)
-    } else if primary {
-        b.hover(hover)
-    } else {
-        b.hover(hover).hover_border(tokens.color("hover-border"))
-    }
+    control.key(key)
 }
 
 fn link_words(label: String, key: String, over: Option<&str>, p: &Palette) -> El {
@@ -360,6 +350,9 @@ fn look_at_link(s: &mut State) {
 
 /// SkillsFromGitHub.tsx `lc-skilllib__look`: the box, then Look (Looking… while a look is out).
 fn look_box(shelf: &Shelf, p: &Palette) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let face = l.ty.control.mono().lh(l.ty.control.size * type_::LEADING);
+    let line_inset = (34.0 - face.line_px()) * 0.5 - 1.0;
     let ready = !shelf.link.text.trim().is_empty() && shelf.busy.is_none();
     let mut go = button(if shelf.busy == Some(LOOKING) { LOOKING } else { "Look" }, "skills-look".into(), false, !ready, p);
     if ready {
@@ -371,18 +364,20 @@ fn look_box(shelf: &Shelf, p: &Palette) -> El {
         .center_y()
         .key("skills-look-box")
         .child(
-            text_input(&shelf.link, type_::COMPOSER_CHIP.mono())
+            text_input(&shelf.link, face)
                 .key("skills-link")
                 .single_line()
                 .label("A GitHub repository with skills")
                 .placeholder("owner/repo, or its github.com link", p.muted)
-                .grow(1.0)
+                .grow(1.0).shrink().min_w(0.0)
                 .h(34.0)
-                .px(11.0)
+                .px(11.0).py(line_inset)
+                .spellcheck(false)
                 .radius(crate::look::shape::SKILLS_FROM_GITHUB_LOOK_BOX_SURFACE)
-                .border(1.0, card_rule(p))
-                .fill(p.raised)
-                .color(p.text)
+                .border(1.0, l.c(if shelf.link.focused { "focus-edge" } else { "border-card" }))
+                .border_layout().focus_ring(3.0, 0.0, l.c("focus-glow"))
+                .fill(l.c("bg-raised"))
+                .color(l.c("text-primary"))
                 .on_edit(|s: &mut State| &mut s.skills_from_github.link)
                 .on_submit(|s: &mut State, _: &mut Tx| look_at_link(s)),
         )
@@ -486,19 +481,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     let shelf = &s.skills_from_github;
     let busy = shelf.busy.is_some();
     let popular = shelves(shelf, p);
-    // .lc-settings__lede is 58ch. Shipped Figtree 400 has a 641/1000-em zero advance.
-    let intro = col().w_full().gap(4.0)
-        .child(text(HEADING.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(text(format!("Keep skills from a public repository. {} teammates get them on every run, in every mode.",
-            SKILL_RUNTIME_NAMES)).font(type_::LABEL.lh(17.04))
-            .color(p.secondary).max_w(58.0 * 12.0 * 641.0 / 1000.0).wrap().key("skills-lede"));
     let mut body = col()
         .w_full()
         .gap(8.0)
-        .padding(10.0)
         .key("skills-from-github")
-        .child(intro)
-        .child(popular.mt(2.0));
+        .child(popular);
     let mut sources = col().mt(4.0);
     for (i, kept) in shelf.kept.iter().enumerate() {
         let source = &kept.source;

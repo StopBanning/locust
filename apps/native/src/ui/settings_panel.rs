@@ -1279,13 +1279,13 @@ fn section_heading(words: &str, p: &Palette) -> El {
     if words == own_agents_section::HEADING {
         // Screens.tsx:2831–2837 is a section after the page's first section.
         // shell.css:25727–25733: 13/600, no tracking, 4px below the heading.
-        return text(words.to_owned()).role("heading").level(2).font(own_agents_heading_style())
+        return text(words.to_owned()).role("heading").level(2).font(box_heading_style())
             .color(p.text).key("acp-agents-heading").px(10.0).mb(4.0);
     }
     text(words.to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text).px(10.0).pt(10.0)
 }
 
-fn own_agents_heading_style() -> rune::TextStyle {
+fn box_heading_style() -> rune::TextStyle {
     rune::TextStyle { weight: 600.0, tracking: 0.0, ..type_::BODY.lh(type_::BODY.size * 1.55) }
 }
 
@@ -2131,13 +2131,20 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             // OnTheComputer renders a fragment in the desktop view. The first three
             // sections therefore join, with one outer edge and no intervening margins.
             let joined = components::settings_box(&l, "settings-teammates-switches", joined).py(0.0);
+            // Screens.tsx:2986–3008 places the component and its More inside a plain section.
             let skills = crate::skills_from_github::HEADING;
+            let skills_content = col().w_full()
+                .child(text(skills).role("heading").level(2).font(box_heading_style())
+                    .color(l.c("text-primary")).mb(4.0).key("skills-github-heading"))
+                .child(components::setting_lede(&l, "skills-lede", format!(
+                    "Keep skills from a public repository. {} teammates get them on every run, in every mode.",
+                    crate::skills_from_github::SKILL_RUNTIME_NAMES)).mb(10.0))
+                .child(crate::skills_from_github::section(s, p))
+                .child(components::section_more(s, &l, "skills-from-github").key("skills-github-more").mt(6.0));
             looped = true;
             body = body.gap(20.0)
                 .child(joined)
-                .child(col().key(section_key(skills)).w_full()
-                    .child(crate::skills_from_github::section(s, p))
-                    .child(components::section_more(s, &l, "skills-from-github").px(10.0).mt(6.0)))
+                .child(components::settings_box(&l, &section_key(skills), skills_content))
                 .child(col().key(section_key("Saved approvals")).w_full().child(crate::people_panel::saved_approvals(s, p)));
         }
         SettingsPageId::Chat => {
