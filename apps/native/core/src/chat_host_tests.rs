@@ -851,6 +851,26 @@ fn a_second_locust_cannot_own_the_same_folders_chat_apps() {
     assert!(owner_lease(&root.0).is_some(), "the next owner can take over once the first has gone");
 }
 
+// Electron main/index.ts:11512–11559: a quit closes the chat apps too. In a process of its own: closing is for good.
+#[test]
+fn the_engines_own_quit_closes_its_chat_apps() {
+    if std::env::var_os(OWNER_ROOT).is_some() {
+        assert!(host().is_some(), "this process owns the chat apps");
+        crate::native::shutdown_in_background();
+        crate::native::shutdown_receipt().unwrap();
+        assert!(host().is_none(), "nothing opens them again once the quit has answered");
+        assert!(local_request(ChatAppId::Telegram, ChatChange::Read).is_err());
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("chat-quit-{:x}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "chat_host::tests::the_engines_own_quit_closes_its_chat_apps", "--nocapture"])
+        .env(OWNER_ROOT, &root).output().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+}
+
 #[test]
 fn no_chat_owner_reports_no_change_to_the_window() {
     // Ordinary core tests never install a host. Just asking about a revision
