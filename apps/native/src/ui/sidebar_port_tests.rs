@@ -870,3 +870,24 @@ fn a_focused_sidebar_face_keeps_its_ring_without_the_hover_wash() {
     settle(&mut rt);
     assert!(info(&rt, key).hover > 0.99, "an unselected face still takes pointer hover");
 }
+
+// Electron App.tsx:9477–9480,9544–9550 clears the picked teammate on Home.
+#[test]
+fn going_home_turns_off_the_last_teammate_face_while_the_turn_keeps_running() {
+    let mut s = State::default();
+    crate::team_scene(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.selected = 0;
+    let id = s.teammates[0].id.clone();
+    s.flight = Some(crate::Flight {
+        teammate_id: id.clone(), conversation_id: None, header: None, after_tip: None, message: None,
+    });
+    let key = format!("teammate-{id}");
+    let mut rt = draw(s);
+    let selected = crate::window_glass::sidebar_look(&rt.state, true).c("bg-selected");
+    assert_eq!(info(&rt, &key).fill, selected);
+    rt.update(|s, _| crate::rail::go_home(s));
+    settle(&mut rt);
+    assert!(rt.state.flight.is_some(), "Home leaves the running turn alone");
+    assert_ne!(info(&rt, &key).fill, selected, "Home clears the painted selection");
+}

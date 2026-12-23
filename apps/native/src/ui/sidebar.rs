@@ -2304,9 +2304,9 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         .map(|h| locust_core::bot_rig::Handoff { key: &h.key, from: &h.from, to: &h.to })
         .collect();
     let glances = locust_core::bot_rig::glances_among(&line, &handoffs, locust_core::bot_rig::GlanceAxis::Row);
-    // App.tsx:4214–4227,9416 passes the addressed teammate, not the owner of a live turn
-    // we are merely showing. Opening a saved conversation explicitly addresses its owner.
-    let on_id = if s.ledger_restored || s.selected != usize::MAX {
+    // App.tsx:4233,9477–9480,9544–9550 clears the addressed teammate on Home.
+    // A retained conversation can still be running when Home is shown.
+    let on_id = if !crate::pages::is(s, crate::pages::Page::Home) && (s.ledger_restored || s.selected != usize::MAX) {
         selected_conversation(s).map(|(mate, _)| mate.id.as_str())
     } else {
         None
