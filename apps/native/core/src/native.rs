@@ -5686,6 +5686,10 @@ pub struct NativeBackgroundHost {
 }
 
 impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
+    fn account_use_lease(&self, account: Option<&str>) -> Result<Option<std::fs::File>, String> {
+        account_use_lease(&self.store, "claude", account)
+    }
+
     fn run_claude(
         &self,
         args: &[String],
