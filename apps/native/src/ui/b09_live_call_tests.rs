@@ -340,6 +340,10 @@ mod job185_call_lifecycle_tests;
 #[test]
 fn job205_call_show_scrolls_the_first_waiting_card_into_the_thread() {
     let (mut s, events) = fixture();
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    let target = conversation_draft_key(&s);
+    s.voice.call.as_mut().unwrap().target = target;
+    s.voice.call_name = Some("Ada".into());
     // A long, real message column; retain the scroll above the call's questions.
     s.ledger.as_mut().unwrap().items = (0..30)
         .map(|i| ledger::Item::User(format!("Earlier message {i}"))).collect();
@@ -375,6 +379,13 @@ fn job205_call_show_scrolls_the_first_waiting_card_into_the_thread() {
     assert!((card[1] + card[3]/2. - viewport[1] - viewport[3]/2.).abs() < 4.,
         "Show centered the first card: {card:?}");
     assert_eq!(rt.state.voice.questions.len(), 2, "Show answers neither question");
+    events.send(CallEvent::Asked { id: "ask_1".into(), allowed: true }).unwrap();
+    events.send(CallEvent::Asked { id: "ask_2".into(), allowed: false }).unwrap();
+    poll(&mut rt);
+    assert!(rt.find("voice-call-show").is_none(), "after both questions are answered there is no Show");
+    events.send(ask_question(Vec::new())).unwrap();
+    poll(&mut rt);
+    assert!(rt.find("voice-call-show").is_some(), "another question offers Show again");
     events.send(CallEvent::Ended(None)).unwrap();
     poll(&mut rt);
     assert!(rt.find("voice-call-show").is_none(), "after the call ends there is no Show");

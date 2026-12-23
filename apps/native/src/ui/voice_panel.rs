@@ -998,6 +998,16 @@ fn call_teammate_face(s: &State, l: &crate::look::controls::Look) -> Option<El> 
     }, l))
 }
 
+/// The same live piece that call_words mounts in the message column.
+/// call_notices instead mounts the piece at the composer for an empty thread.
+fn waiting_thread_card(s: &State) -> Option<String> {
+    live_thread_call(s)?;
+    if s.ledger.as_ref().is_none_or(|pane| pane.items.is_empty()) {
+        return None;
+    }
+    s.voice.questions.first().map(|ask| format!("voice-question-{}", ask.id))
+}
+
 fn call_strip(s: &State, p: &Palette) -> Option<El> {
     let l = crate::look::controls::Look::of(p);
     let target = conversation_draft_key(s);
@@ -1036,6 +1046,8 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
             word
         };
         let lease = call.cancel.clone();
+        let show_target = target.clone();
+        let show_lease = lease.clone();
         let mute_target = target.clone();
         let mute_lease = lease.clone();
         let muted = s.voice.call_muted;
@@ -1060,6 +1072,19 @@ fn call_strip(s: &State, p: &Palette) -> Option<El> {
                             let next = !s.voice.call_muted;
                             peer.set_muted(next);
                             s.voice.call_muted = next;
+                        }
+                    })
+            }))
+            // VoiceCall.tsx:343: the card in the thread is already the answer
+            // surface; Show merely centres the first waiting card. A card
+            // alongside the composer has no jump to make.
+            .children(waiting_thread_card(s).is_some().then(|| {
+                strip_control(&l, "Show", "text-secondary", true, None).key("voice-call-show")
+                    .on_press_tx(move |s: &mut State, tx| {
+                        if show_target == conversation_draft_key(s) && same_call(s, Some(&show_lease))
+                            && let Some(key) = waiting_thread_card(s)
+                        {
+                            tx.scroll_center_in_instant("messages", key);
                         }
                     })
             }))
