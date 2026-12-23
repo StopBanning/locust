@@ -701,6 +701,30 @@ mod tests {
     }
 
     #[test]
+    fn exact_focus_path_returns_to_the_second_duplicate_but_never_leaves_a_modal() {
+        fn view(open: &bool, _: &mut Cx<bool>) -> El {
+            col().key("root").size(300., 300.)
+                .child(col().key("first").child(button("option")))
+                .child(col().key("second").child(button("option")))
+                .children((*open).then(|| col().key("dialog").size(100., 80.)
+                    .modal(true, |s: &mut bool| *s = false).child(button("inside"))))
+        }
+        let mut rt = Runtime::new(false, view, (300., 300.), Env::new(true, 1.));
+        rt.frame(0.);
+        let second = rt.elements().into_iter().find(|e| e.path.ends_with("/second/option")).unwrap();
+        rt.pointer_down(second.rect[0]+5., second.rect[1]+5.);
+        rt.pointer_up(second.rect[0]+5., second.rect[1]+5.);
+        rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.focused && e.path == second.path));
+        rt.update(|s, tx| { *s = true; tx.focus_path(second.path.clone()); });
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "inside");
+        rt.update(|s, tx| { *s = false; tx.focus_path(second.path.clone()); });
+        rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.focused && e.path == second.path));
+    }
+
+    #[test]
     fn a_mount_request_takes_only_idle_focus_and_token_changes_are_not_repeated() {
         use crate::{TextEdit, TextStyle, text_input};
         struct Form { edit: TextEdit, open: bool, token: u32 }
