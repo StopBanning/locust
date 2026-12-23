@@ -729,6 +729,9 @@ fn choosing_a_voice_saves_it_and_talks_own_takes_it_off_an_edit() {
     assert!(has(&rt, "team-voice-maple"), "the list opens");
     press_at(&mut rt, "team-voice-maple");
     assert!(!has(&rt, "team-voice-maple"), "the list closes on a choice");
+    let select = include_str!("../../../desktop/src/renderer/src/components/Select.tsx");
+    assert!(select.contains("setOpen(false)\n    buttonRef.current?.focus()"));
+    assert!(info(&rt, "team-voice").focused, "the mouse choice leaves keyboard focus on the select");
     assert_eq!(voice_shown(&rt), "Maple \u{2014} Cheerful and candid");
     assert_eq!(build_entry_from_form(&rt.state).unwrap()["voice"], "maple", "Save writes it");
     press_at(&mut rt, "team-voice");
