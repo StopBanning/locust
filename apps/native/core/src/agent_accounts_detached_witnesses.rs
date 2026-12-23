@@ -198,17 +198,17 @@ fn a_broken_account_list_falls_back_only_for_a_new_unpicked_conversation() {
         runtime: Some("codex".into()), model: Some("synthetic-model".into()), account: None, busy: false,
         runs_in: "ask".into(), folder: Some(scratch.0.to_string_lossy().into_owned()),
     };
-    let job = native::Send {
-        teammate, conversation: None, prompt: "Synthetic prompt".into(), model: None, effort: None,
+    let job = || native::Send {
+        teammate: teammate.clone(), conversation: None, prompt: "Synthetic prompt".into(), model: None, effort: None,
     };
-    let named = native::send_from(job.clone(), native::Origin {
+    let named = native::send_from(job(), native::Origin {
         account: Some(Some(chosen.id.clone())), ..Default::default()
     });
     assert!(named.is_err_and(|why| why == UNREADABLE), "an explicitly named account never falls back");
     assert_eq!(InProcess.accounts(Change::Remove(chosen.id.clone())), Err(UNREADABLE.into()));
     assert!(home.is_dir(), "an unreadable list does not authorize credential removal");
 
-    let started = native::send_from(job, native::Origin::default()).expect("the new unpicked route falls back");
+    let started = native::send_from(job(), native::Origin::default()).expect("the new unpicked route falls back");
     let turn = started.turn.unwrap_or_else(|| started.conversation_id.clone());
     let until = Instant::now() + Duration::from_secs(30);
     while native::owns(&started.conversation_id) {
