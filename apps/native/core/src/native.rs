@@ -5738,21 +5738,32 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
     fn start_claude(&self, args: &[String], cwd: &Path, account: Option<&str>)
         -> Result<crate::claude_background::ClaudeCliOutput, String>
     {
+        self.start_observation(args, cwd, account).map(|answer| answer.output)
+    }
+
+    fn start_observation(&self, args: &[String], cwd: &Path, account: Option<&str>)
+        -> Result<crate::claude_background::BackgroundLaunchAnswer, String>
+    {
         // Building the command or failing to spawn it means Claude never
-        // received the request. Once a child exists, failure to get its output
-        // cannot prove that the detached run was not admitted.
+        // received the request. After spawn, only an actual normal exit status
+        // establishes the CLI's returned refusal; a signal or lost wait does not.
+        use crate::claude_background::{BackgroundLaunchAnswer, ClaudeCliOutput};
         let mut cmd = self.background_command(cwd, account).map_err(|out| out.stderr)?;
         crate::runtime::claude::prepare_background_command(&mut cmd, cwd, args);
         cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         let child = cmd.spawn().map_err(|e| e.to_string())?;
         Ok(match child.wait_with_output() {
-            Ok(out) => crate::claude_background::ClaudeCliOutput {
-                code: out.status.code().unwrap_or(1),
-                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            Ok(out) => BackgroundLaunchAnswer {
+                returned: out.status.code().is_some(),
+                output: ClaudeCliOutput {
+                    code: out.status.code().unwrap_or(1),
+                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                },
             },
-            Err(err) => crate::claude_background::ClaudeCliOutput {
-                code: 127, stdout: String::new(), stderr: err.to_string(),
+            Err(err) => BackgroundLaunchAnswer {
+                returned: false,
+                output: ClaudeCliOutput { code: 127, stdout: String::new(), stderr: err.to_string() },
             },
         })
     }

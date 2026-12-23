@@ -523,6 +523,13 @@ pub struct ClaudeCliOutput {
     pub stderr: String,
 }
 
+/// A normal exit status is evidence the child actually returned. No-status
+/// termination, a lost response, or an output-only host cannot provide it.
+pub struct BackgroundLaunchAnswer {
+    pub output: ClaudeCliOutput,
+    pub returned: bool,
+}
+
 /// Request to start a background turn via `claude --bg`.
 #[derive(Clone, Debug)]
 pub struct StartBackgroundRequest {
@@ -574,6 +581,9 @@ pub trait BackgroundHost {
     /// The older output-only host contract cannot prove that, regardless of exit code.
     fn start_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> Result<ClaudeCliOutput, String> {
         Ok(self.run_claude(args, cwd, account))
+    }
+    fn start_observation(&self, args: &[String], cwd: &Path, account: Option<&str>) -> Result<BackgroundLaunchAnswer, String> {
+        self.start_claude(args, cwd, account).map(|output| BackgroundLaunchAnswer { output, returned: false })
     }
     fn session_of(&self, conversation: &str, account: Option<&str>) -> Option<String>;
     fn auto_compact_flags(&self, _conversation: &str) -> Option<[String; 2]> { None }
@@ -971,13 +981,14 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             Ok(admission) => admission,
             Err(why) => { self.save_problem = Some(journal::UNCLEAR); return refuse(why); }
         };
-        let ran = match self.host.start_claude(&args, Path::new(&run.folder), run.account.as_deref()) {
-            Ok(output) => output,
+        let answer = match self.host.start_observation(&args, Path::new(&run.folder), run.account.as_deref()) {
+            Ok(answer) => answer,
             Err(why) => {
                 admission.definitely_refused();
                 return refused_start(&why);
             }
         };
+        let ran = answer.output;
         let said = format!("{}\n{}", ran.stdout, ran.stderr);
         let id = background_id_from(&said).filter(|id| is_valid_session_id(id));
         if needs_trust(&said) && id.is_none() {
@@ -990,6 +1001,12 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         // An exact "backgrounded" receipt is an admission even when a
         // later CLI action returned an error. Never invite sending it again.
         if id.is_none() {
+            // Electron claude-background-runs.ts:187–198: a normally
+            // returned nonzero exit without acknowledgement is a refusal.
+            if answer.returned && ran.code != 0 {
+                admission.definitely_refused();
+                return refused_start(&said);
+            }
             self.save_problem = Some(journal::UNCLEAR);
             return refused_start(&said);
         }
