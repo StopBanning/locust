@@ -302,3 +302,72 @@ fn a_malformed_unrelated_row_does_not_hide_the_known_ended_run() {
     assert_eq!(runs.list()[0].state, BackgroundState::Done);
     assert!(!named_account_in_use(&dir.0, ACCOUNT));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_child_lost_to_a_signal_is_not_a_returned_nonzero_exit() {
+    let dir = Scratch::new();
+    let store = crate::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+    let mut service = crate::native::background_runs_for_with_program(&store, "/bin/sh",
+        vec!["-c".into(), "kill -TERM $$".into(), "fixture".into()], vec![]);
+    let mut job = request(&dir.0);
+    job.account = None;
+    assert!(matches!(service.start(job), StartBackgroundOutcome::Refused { .. }));
+    assert!(service.save_problem().is_some(), "a signal has no normal exit status");
+    let default = store.root().join("claude-background.launches").join(format!("{:x}", Sha256::digest(b""))).join("pending.json");
+    assert!(default.is_file());
+}
+
+#[test]
+fn an_unidentified_candidate_or_incomplete_listing_never_authorizes_a_second_send() {
+    use std::cell::RefCell;
+    struct Reconcile {
+        launches: Cell<usize>, looks: Cell<usize>, list: RefCell<String>,
+    }
+    impl BackgroundHost for &Reconcile {
+        fn run_claude(&self, args: &[String], _: &Path, account: Option<&str>) -> ClaudeCliOutput {
+            assert_eq!(account, Some(ACCOUNT));
+            if args == ["agents", "--json", "--all"] {
+                self.looks.set(self.looks.get()+1);
+                return ClaudeCliOutput { code: 0, stdout: self.list.borrow().clone(), stderr: String::new() };
+            }
+            self.launches.set(self.launches.get()+1);
+            ClaudeCliOutput { code: 0, stdout: if self.launches.get()==1 { String::new() } else { "backgrounded · ad39859a".into() },
+                stderr: String::new() }
+        }
+        fn session_of(&self, _: &str, _: Option<&str>) -> Option<String> { None }
+        fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { BringInOutcome::Refused("fixture".into()) }
+        fn now_iso(&self) -> String { "2026-10-06T22:00:00.000Z".into() }
+    }
+    let dir = Scratch::new();
+    let folder = dir.0.canonicalize().unwrap();
+    let file = dir.0.join("claude-background.json");
+    let other = "account_00000000000000000000000000000002";
+    let row = |account| json!({"id":"deadbeef","account":account,"folder":folder,"prompt":"Read it.",
+        "startedAt":"2026-10-06T22:01:00.000Z","state":"done"});
+    // The same short ID on another sign-in is not a receipt for this account.
+    fs::write(&file, json!([row(other)]).to_string()).unwrap();
+    let host = Reconcile { launches: Cell::new(0), looks: Cell::new(0), list: RefCell::new("[]".into()) };
+    assert!(matches!(BackgroundRuns::new(file.clone(), &host).start(request(&folder)), StartBackgroundOutcome::Refused { .. }));
+    let candidate = json!({"id":"deadbeef","kind":"background","cwd":folder,
+        "startedAt":"2026-10-06T22:01:00.000Z","state":"done"});
+    // An ended run is still a possible accepted send, not evidence nothing started.
+    for answer in [json!([candidate]), json!([{"id":"deadbeef","kind":"background","state":"working"}]),
+        json!([{"kind":"new-kind","id":"deadbeef"}])] {
+        *host.list.borrow_mut() = answer.to_string();
+        let mut again = BackgroundRuns::new(file.clone(), &host);
+        assert!(matches!(again.start(request(&folder)), StartBackgroundOutcome::Refused { .. }));
+        assert_eq!(host.launches.get(), 1, "never dispatch while a candidate or incomplete row exists");
+        assert!(named_account_in_use(&dir.0, ACCOUNT));
+    }
+    assert_eq!(host.looks.get(), 3, "each press asks once, no extra probe");
+    // Only a receipt for the same exact provider ID AND exact sign-in
+    // allows this candidate to be excluded from the new-unknown test.
+    fs::write(&file, json!([row(ACCOUNT)]).to_string()).unwrap();
+    *host.list.borrow_mut() = json!([{"id":"deadbeef","kind":"background","cwd":folder,
+        "startedAt":"2026-10-06T22:01:00.000Z","state":"done"}]).to_string();
+    let mut again = BackgroundRuns::new(file, &host);
+    assert!(matches!(again.start(request(&folder)), StartBackgroundOutcome::Started(_)));
+    assert_eq!(host.looks.get(), 4);
+    assert_eq!(host.launches.get(), 2);
+}
