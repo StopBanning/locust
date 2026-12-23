@@ -1743,9 +1743,17 @@ fn send_column_turn(
     )
 }
 
+// App.tsx:1994,9889 passes window-wide keepingCompare to CompareView.tsx:597.
+// A pending Keep holds retries even if the person changes comparison while it works.
+fn keeping_comparison(s: &State) -> bool {
+    s.compare.file_request.as_ref().is_some_and(|request|
+        matches!(&request.action, FileAction::Keep(_)))
+}
+
 pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
     let Some(store) = s.data.clone() else { return };
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
+    if keeping_comparison(s) { return }
     let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
     let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
     if cmp.kept.is_some() {
@@ -3830,13 +3838,15 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         if !railed && cmp.kept.is_none() && cmp.rerun_of.is_none() && retryable {
             // CompareView.tsx:595-605: a `.lc-button` in Keep's place.
             let slot_id = slot.slot;
-            foot = foot.child(
-                crate::look::controls::button(&l, "Try again", crate::look::controls::Tone::Neutral, false)
-                    .key(format!("compare-retry-{}", slot.slot.as_str()))
-                    .help("Ask it again, on the same model. The answer it gives takes this one's place.")
-                    .shrink_weight(0.0)
-                    .on_press(move |s: &mut State| retry_column(s, slot_id)),
-            );
+            let keeping = keeping_comparison(s);
+            let mut retry = crate::look::controls::button(&l, "Try again", crate::look::controls::Tone::Neutral, keeping)
+                .key(format!("compare-retry-{}", slot.slot.as_str()))
+                .help("Ask it again, on the same model. The answer it gives takes this one's place.")
+                .shrink_weight(0.0);
+            if !keeping {
+                retry = retry.on_press(move |s: &mut State| retry_column(s, slot_id));
+            }
+            foot = foot.child(retry);
         } else if !railed && cmp.kept.is_none() && cmp.rerun_of.is_none() {
             let slot_id = slot.slot;
             // CompareView.tsx:606-623: `.lc-primarybutton`.

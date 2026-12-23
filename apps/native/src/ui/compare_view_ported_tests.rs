@@ -707,3 +707,86 @@ fn a_column_that_only_thought_is_not_an_empty_answer() {
     assert_eq!(text_in(&rt, "compare-said-b"), ["Thought for 3s"]);
     assert_eq!(info(&rt, "compare-copy-b").help.as_deref(), Some("No answer to copy yet."));
 }
+
+
+// CompareView.tsx:597: a Keep in flight disables Try again on every column until its reply lands.
+#[test]
+fn retry_does_not_reach_the_store_while_keep_is_waiting_for_its_receipt() {
+    let root = std::env::temp_dir().join(format!("compare-retry-held-{}", locust_core::invariants::unique_nanos()));
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let cmp_store = locust_core::compare::CompareStore::from_store(&store).unwrap();
+    let mut rt = screen(|s| {
+        let shown = s.compare.compares[0].clone();
+        let saved = cmp_store.create(CreateCompareInput {
+            teammate_id: None, prompt: shown.prompt.clone(),
+            routes: shown.slots.iter().map(|c| c.route.clone()).collect(),
+            changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+        }).unwrap();
+        let saved = cmp_store.add_turn(&saved.compare_id, CompareSlotId::A, "m_a").unwrap();
+        let saved = cmp_store.add_turn(&saved.compare_id, CompareSlotId::B, "m_b").unwrap();
+        // The worker completed Keep and wrote the receipt. The window has not read that result yet.
+        cmp_store.keep(&saved.compare_id, CompareSlotId::A, None).unwrap();
+        s.data = Some(store.clone());
+        s.compare.active_id = Some(saved.compare_id.clone());
+        s.compare.compares = vec![saved.clone()];
+        s.compare.file_request = Some(FileRequest {
+            store: store.clone(), page_visit: s.page_visit,
+            draft_key: None, draft_words: None,
+            compare: Some(saved.compare_id), action: FileAction::Keep(CompareSlotId::A),
+        });
+    });
+    // The old press would reach retry_column, which reads the durable kept receipt and sets its refusal.
+    assert!(rt.state.compare.problem.is_none());
+    press(&mut rt, "compare-retry-b");
+    assert!(rt.state.compare.problem.is_none(), "the blocked press must not call retry");
+    assert!(in_state(&rt, "compare-retry-b", "disabled"));
+    assert!(in_state(&rt, "compare-keep-a", "disabled"));
+    let id = rt.state.compare.active_id.clone().unwrap();
+    assert_eq!(cmp_store.get(&id).unwrap().unwrap().kept.unwrap().slot, CompareSlotId::A);
+    drop(rt);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+
+// App.tsx:1994,9889 keeps keepingCompare at window scope; CompareView.tsx:597 consumes it.
+#[test]
+fn another_comparisons_keep_also_holds_the_visible_retry() {
+    let root = std::env::temp_dir().join(format!("compare-other-keep-{}", locust_core::invariants::unique_nanos()));
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let cmp_store = locust_core::compare::CompareStore::from_store(&store).unwrap();
+    let mut rt = screen(|s| {
+        let shown = s.compare.compares[0].clone();
+        let saved = cmp_store.create(CreateCompareInput {
+            teammate_id: None, prompt: shown.prompt.clone(),
+            routes: shown.slots.iter().map(|c| c.route.clone()).collect(),
+            changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+        }).unwrap();
+        let saved = cmp_store.add_turn(&saved.compare_id, CompareSlotId::A, "m_a").unwrap();
+        let saved = cmp_store.add_turn(&saved.compare_id, CompareSlotId::B, "m_b").unwrap();
+        // Stand-in for a stale displayed comparison: any erroneous Retry press reaches a
+        // deterministic local refusal, never an agent or network.
+        cmp_store.keep(&saved.compare_id, CompareSlotId::A, None).unwrap();
+        s.data = Some(store.clone());
+        s.compare.active_id = Some(saved.compare_id.clone());
+        s.compare.compares = vec![saved.clone()];
+        // Keep started in a different comparison before this comparison was opened.
+        s.compare.file_request = Some(FileRequest {
+            store: store.clone(), page_visit: s.page_visit,
+            draft_key: None, draft_words: None,
+            compare: Some("cmp_other".into()), action: FileAction::Keep(CompareSlotId::A),
+        });
+    });
+    press(&mut rt, "compare-retry-b");
+    assert!(rt.state.compare.problem.is_none(), "another comparison's Keep must hold Retry");
+    assert!(in_state(&rt, "compare-retry-b", "disabled"));
+    // Electron's keepingCompare is not a generic file operation flag: a launch is distinct.
+    rt.update(|s, _| {
+        s.compare.file_request.as_mut().unwrap().action = FileAction::Launch { tune: None };
+    });
+    rt.frame(0.0);
+    assert!(!in_state(&rt, "compare-retry-b", "disabled"));
+    press(&mut rt, "compare-retry-b");
+    assert_eq!(rt.state.compare.problem.as_deref(), Some("You kept one already; this conversation carries on with it."));
+    drop(rt);
+    let _ = std::fs::remove_dir_all(root);
+}
