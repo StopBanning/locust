@@ -2276,7 +2276,8 @@ pub(super) fn open_copy(s: &mut State, id: &str) {
 pub(super) fn show_routine(s: &mut State, id: &str, tx: &mut Tx) {
     open(s);
     s.routines.focus = Some(id.to_owned());
-    tx.scroll_into_view(format!("routine-{id}"));
+    // AutomationsScreen.tsx:106–108: bring the requested row to the centre.
+    tx.scroll_center_in("routines-scroll", format!("routine-{id}"));
 }
 
 /// The runner and its host over this window's data folder, made the first time they are needed.
