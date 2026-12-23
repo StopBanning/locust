@@ -298,7 +298,7 @@ fn models(summary: &UsageSummary, p: &Palette, l: &crate::look::controls::Look, 
     const INLINE_GAP: f32 = 8.0; // shell.css:24366,24386.
     const SHARE_WIDTH: f32 = 72.0; // shell.css:24390.
     const SHARE_HEIGHT: f32 = 5.0; // shell.css:24391.
-    const SHARE_CORNER: f32 = 3.0; // shell.css:24393.
+    use crate::look::shape::USAGE_MODEL_SHARE_RADIUS;
     const SHARE_NUMBER_MIN: f32 = 30.0; // shell.css:24405.
     let minimum_name = rune::text::advance("…", face);
     let mut widths = std::array::from_fn::<_, 6, _>(|i| {
@@ -345,13 +345,15 @@ fn models(summary: &UsageSummary, p: &Palette, l: &crate::look::controls::Look, 
                 .child(text(words[0].clone()).font(face).color(l.c("text-primary"))
                     .min_w(0.0).shrink().truncate().help(model.model.clone()))
                 .child(text(runtime.to_owned()).font(caption_face).color(l.c("text-muted")));
-            let track = row().key("usage-model-share-track").size(SHARE_WIDTH, SHARE_HEIGHT).radius(SHARE_CORNER)
+            let track = row().key("usage-model-share-track").size(SHARE_WIDTH, SHARE_HEIGHT)
+                .radius(USAGE_MODEL_SHARE_RADIUS).clip_rounded(USAGE_MODEL_SHARE_RADIUS)
                 .fill(l.c("border-card")).a11y_hidden()
                 .child(el().key("usage-model-share-fill").w_frac(share as f32 / 100.0).h_full()
-                    .radius(SHARE_CORNER).fill(l.c("text-secondary")));
+                    .radius(USAGE_MODEL_SHARE_RADIUS).fill(l.c("text-secondary")));
             let ratio = row().role("cell").center_y().gap(INLINE_GAP).child(track)
                 .child(text(words[1].clone()).min_w(SHARE_NUMBER_MIN).font(numeric_face).color(l.c("text-muted")));
-            let line = row().role("row").w_full().py(10.0).center_y()
+            let line = row().key(format!("usage-model-{}:{}", model.runtime, model.model))
+                .role("row").w_full().py(10.0).center_y()
                 .child(size_cell(who, 0)).child(size_cell(ratio, 1))
                 .children(words.into_iter().enumerate().skip(2).map(|(i, word)| {
                     size_cell(text(word).role("cell").font(cell_face(i)).align(align(i)).color(l.c("text-secondary")), i)
