@@ -1371,10 +1371,40 @@ pub fn held_session_ids(store: &Store) -> HashSet<String> {
     if let Ok(dir) = store.ledger_dir() {
         collect_thread_ids(&dir, &mut held);
     }
-    if let Some(electron_dir) = crate::native::electron_ledger_dir() {
-        collect_thread_ids(&electron_dir, &mut held);
-    }
+    // The supplied Store is already scoped to this copy's Electron data.
+    collect_thread_ids(&store.electron().join("mission-ledger"), &mut held);
     held
+}
+
+// Test instrumentation counts actual underlying file reads, not just decoded
+// lines. It is thread-local so parallel list tests cannot change a measurement.
+#[cfg(test)]
+thread_local! {
+    static LEDGER_WORK: std::cell::Cell<(usize, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+struct LedgerInput(File);
+impl LedgerInput {
+    fn open(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        #[cfg(test)]
+        LEDGER_WORK.with(|work| {
+            let (files, bytes) = work.get();
+            work.set((files + 1, bytes));
+        });
+        Ok(Self(file))
+    }
+}
+impl Read for LedgerInput {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        #[cfg(test)]
+        LEDGER_WORK.with(|work| {
+            let (files, bytes) = work.get();
+            work.set((files, bytes + n as u64));
+        });
+        Ok(n)
+    }
 }
 
 fn collect_thread_ids(dir: &Path, into: &mut HashSet<String>) {
@@ -1386,7 +1416,7 @@ fn collect_thread_ids(dir: &Path, into: &mut HashSet<String>) {
         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
         }
-        let Ok(file) = File::open(&path) else {
+        let Ok(file) = LedgerInput::open(&path) else {
             continue;
         };
         for line in BufReader::new(file).lines().map_while(Result::ok) {
@@ -1681,3 +1711,7 @@ impl OpenCodeRunner for RunnerRef<'_> {
 #[cfg(test)]
 #[path = "session_import_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_import_perf_tests.rs"]
+mod perf_tests;
