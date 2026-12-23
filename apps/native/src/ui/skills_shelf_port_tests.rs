@@ -186,3 +186,27 @@ fn kept_badges_say_kept_at_the_original_short_sha() {
     assert!(words.iter().any(|text| text == "kept"), "the current commit's badge says kept");
     assert!(words.iter().any(|text| text == "kept at ba987fa"), "the older commit's badge preserves the short SHA");
 }
+
+#[test]
+fn repository_field_focuses_in_the_middle_and_look_uses_the_button_states() {
+    let mut rt = page(State::default());
+    let get = |rt: &rune::Runtime<State>, key: &str| rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some(key)).unwrap();
+    let look = get(&rt, "skills-look");
+    assert!(!look.focusable && (look.opacity - 0.5).abs() < 0.01);
+    click(&mut rt, "skills-link");
+    rt.paste("example/skills");
+    rt.frame(0.0);
+    let input = get(&rt, "skills-link");
+    let [_, y, _, height] = input.rect;
+    let [_, caret_y, _, caret_height] = input.caret.expect("repository field takes focus");
+    assert!((caret_y + caret_height * 0.5 - (y + height * 0.5)).abs() < 2.0, "{input:?}");
+    assert!(get(&rt, "skills-look").focusable);
+    rt.update(|s, _| s.skills_from_github.busy = Some(LOOKING));
+    rt.frame(0.0);
+    rt.settle_all(); // the button fades to its waiting look
+    rt.frame(0.0);
+    let waiting = get(&rt, "skills-look");
+    assert_eq!(waiting.label.as_deref(), Some(LOOKING));
+    assert!(!waiting.focusable && (waiting.opacity - 0.5).abs() < 0.01);
+}

@@ -196,3 +196,60 @@ fn the_stock_glass_and_its_scanlines_start_inside_the_scaled_bezel() {
         }
     }
 }
+
+// FirstLaunch.tsx:329–348: Home opens at its cover even when it overflows.
+// A reader who scrolled down to the end follows a subsequent change in
+// content height there, until they scroll away. Use real wheel gestures.
+#[test]
+fn home_follows_later_content_growth_only_after_the_reader_scrolls_to_its_end() {
+    let mut rt = window_at(1215., 420.);
+    fn settle_page(rt: &mut Runtime<State>) {
+        for _ in 0..40 { rt.frame(0.05); }
+    }
+    fn add_mate(rt: &mut Runtime<State>) {
+        rt.update(|s, _| {
+            // Fill another whole three-column team row, not only a cell
+            // of the one already measured.
+            for _ in 0..3 {
+                let n = s.teammates.len();
+                let mut next = s.teammates[0].clone();
+                next.id = format!("fixture-{n}");
+                next.name = format!("Fixture {n}");
+                s.teammates.push(next);
+            }
+        });
+        settle_page(rt);
+    }
+    fn wheel(rt: &mut Runtime<State>, dy: f32) {
+        let [x,y,w,h] = rect(rt, "home-pane");
+        rt.wheel(x + w/2., y + h/2., dy);
+        settle_page(rt);
+    }
+    assert_eq!(rt.scroll_at_bottom("home-pane"), Some(false), "the short Home opens at the cover");
+    let top = rect(&rt, "home-column")[1];
+    add_mate(&mut rt);
+    assert_eq!(rt.scroll_at_bottom("home-pane"), Some(false), "more content cannot jump an untouched Home to its end");
+    assert!((rect(&rt, "home-column")[1] - top).abs() <= 1.0);
+
+    wheel(&mut rt, -10_000.);
+    assert_eq!(rt.scroll_at_bottom("home-pane"), Some(true), "a real wheel reached the end");
+    let before_growth = rect(&rt, "home-column")[1];
+    add_mate(&mut rt);
+    assert_eq!(rt.scroll_at_bottom("home-pane"), Some(true), "new content follows the reader's chosen end");
+    assert!(rect(&rt, "home-column")[1] < before_growth, "the actual displayed column followed its now-lower end");
+
+    wheel(&mut rt, 10_000.);
+    assert_eq!(rt.scroll_at_bottom("home-pane"), Some(false));
+    let top = rect(&rt, "home-column")[1];
+    add_mate(&mut rt);
+    assert_eq!(rt.scroll_at_bottom("home-pane"), Some(false), "scrolling away releases end-following");
+    assert!((rect(&rt, "home-column")[1] - top).abs() <= 1.0);
+
+    wheel(&mut rt, -10_000.);
+    assert_eq!(rt.scroll_at_bottom("home-pane"), Some(true));
+    rt.update(|s,_| crate::pages::show(s, crate::pages::Page::Team));
+    settle_page(&mut rt);
+    rt.update(|s,_| crate::pages::show(s, crate::pages::Page::Home));
+    settle_page(&mut rt);
+    assert_eq!(rt.scroll_at_bottom("home-pane"), Some(false), "a new visit opens at its cover again");
+}

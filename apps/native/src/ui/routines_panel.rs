@@ -797,7 +797,7 @@ fn editor_view(s: &State, p: &Palette) -> El {
         editor = editor.child(text(RUNNING_NOTE).key("routine-running-note").font(type_::LABEL).color(p.secondary).wrap());
     }
     // RoutineDialog.tsx:237–249; .lc-dialog__fields, .lc-fieldlabel and .lc-input.
-    editor = editor.child(col().w_full().gap(l.t.px("space-4"))
+    editor = editor.child(col().key("routine-editor-name-field").w_full().gap(l.t.px("space-4"))
         .child(text("Name").font(TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-secondary")))
         .child(dialog_line_input(&l, text_input(&panel.fields[0], l.ty.control))
             .key("routine-editor-name").label("Name").placeholder("Nightly tidy", l.c("text-muted"))
@@ -903,6 +903,7 @@ fn editor_view(s: &State, p: &Palette) -> El {
             .child(text(label).font(type_::LABEL).color(p.secondary))
             .child(
                 text_input(&panel.fields[1], type_::BODY)
+                    .key(format!("routine-schedule-value-{kind}"))
                     .label(label)
                     .w_full()
                     .padding(8.0)
@@ -1919,13 +1920,18 @@ fn run_refusal(s: &State, r: &Value) -> Option<Option<&'static str>> {
 
 fn run_button(s: &State, r: &Value, label: &str, p: &Palette) -> El {
     let b = ghost(label, p).role("button");
-    match run_refusal(s, r) {
-        None => b,
-        Some(why) => {
-            let b = b.disabled(true).opacity(0.45);
-            match why { Some(w) => b.help(w), None => b }
-        }
+    // AutomationsScreen.tsx:351–358: the current step is the replaying
+    // teammate's, even for another routine they have been taught.
+    let blocked = run_refusal(s, r);
+    if let Some(Some(why)) = blocked {
+        return b.disabled(true).opacity(0.45).help(why);
     }
+    let replaying = r["teammateId"].as_str().and_then(|owner| crate::sidebar::routine_step_of(s, owner));
+    if let Some((name, step, of)) = replaying {
+        let progress = crate::routines::step_label(step as u64, of as u64);
+        return b.disabled(true).opacity(0.45).help(format!("{name} is running: {progress}"));
+    }
+    if blocked.is_some() { b.disabled(true).opacity(0.45) } else { b }
 }
 
 /// When a run started, as `toLocaleString` says it here.
@@ -2275,7 +2281,9 @@ pub(super) fn open_copy(s: &mut State, id: &str) {
 pub(super) fn show_routine(s: &mut State, id: &str, tx: &mut Tx) {
     open(s);
     s.routines.focus = Some(id.to_owned());
-    tx.scroll_into_view(format!("routine-{id}"));
+    // AutomationsScreen.tsx:106–108: scrollIntoView({ block: 'center' })
+    // uses the default immediate scroll (no smooth scroll in shell.css).
+    tx.scroll_center_in_instant("routines-scroll", format!("routine-{id}"));
 }
 
 /// The runner and its host over this window's data folder, made the first time they are needed.

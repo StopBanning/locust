@@ -582,10 +582,14 @@ fn begin_ledger(
             }
         }
     };
-    worker = bench_replay(worker, &id);
+    worker = bench_replay(worker, &id).with_history_projection();
     if after_tip.is_some() {
         items.retain(|item| !matches!(item, ledger::Item::CarryOn { .. }));
     }
+    // The parked reader's step index is for its exact receipt. Filtering
+    // CarryOn after a send can change those items; never reuse it then.
+    s.ledger_history = worker.history_projection().filter(|_| items == snapshot.items)
+        .map(|history| ((items.as_ptr() as usize, items.len()), history));
     let loading = items.is_empty() || reread;
     // A parked conversation says what it last said (the reader's next poll confirms it), not "Working…".
     let reopened_state = (reopened && !loading).then(|| (snapshot.running || after_tip.is_some(), snapshot.failed));
@@ -637,6 +641,7 @@ const PARKED_LEDGERS: usize = ledger_warming::COUNT;
 
 /// Keep the shown conversation for a quick return (State::parked_ledgers). One with nothing read yet is dropped.
 fn park_ledger(s: &mut State) {
+    s.ledger_history = None;
     let Some(pane) = s.ledger.take() else {
         return;
     };
@@ -852,6 +857,8 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         tx.settle();
                     }
                     pane.items = snapshot.items.clone();
+                    s.ledger_history = worker.history_projection()
+                        .map(|history| ((pane.items.as_ptr() as usize, pane.items.len()), history));
                     s.changes.invalidate_history_turns();
                     s.carry_offer = carry_offer_for(s, &snapshot);
                     let pane = s.ledger.as_mut().expect("the pane being updated");
@@ -1567,6 +1574,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
         detach(s);
         s.ledger = None;
+        s.ledger_history = None;
         s.edit.editing = None;
         s.picks.remove(&teammate_id);
         s.conversations.insert(teammate_id.clone(), Conversation::default());
@@ -2432,7 +2440,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if issue_list::key(s, event) {
         return true;
     }
-    if file_view_page::escape(s, event) || page_points_ui::key(s, event) {
+    if file_view_page::escape(s, event) || page_points_ui::key(s, event, tx.key_repeat()) {
         return true;
     }
     if thread_view::mode_menu_digit(s, event) {
@@ -2535,7 +2543,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.find_open {
-            close_find(s);
+            hide_find_with_focus(s, tx);
             return true;
         }
         if s.org_menu_id.is_some() {
@@ -2554,6 +2562,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if !s.sidebar_query.text.is_empty() {
             s.sidebar_query.clear();
+            return true;
+        }
+        // CommitChanges.tsx:88–90 closes the open Commit form, unless an
+        // actual commit operation is in flight.
+        if s.commit.open && crate::pages::is(s, crate::pages::Page::Conversation) && s.commit.working.is_none() {
+            s.commit.open = false;
             return true;
         }
         if s.side_chat.is_some() {
@@ -2647,6 +2661,11 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             compare_view::open_first_picker(s);
         } else {
             open_route_picker(s);
+            if s.model_menu.is_some() {
+                // RoutePicker.tsx:421–430: a model request goes back to the
+                // search even when the picker was open for Effort.
+                tx.focus_key("model-search");
+            }
         }
         return true;
     }
@@ -2658,6 +2677,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             compare_view::open_first_picker(s);
         } else {
             open_route_picker(s);
+            if s.model_menu.is_some() {
+                // RoutePicker.tsx:421–430 looks for a range first, falling
+                // back to its search when the selected model has no effort.
+                s.model_query.focused = true;
+                tx.focus_key("effort-scale");
+            }
         }
         return true;
     }
@@ -2665,6 +2690,9 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if event.is_command('f') {
+        if !s.find_open {
+            s.find_return_path = tx.focused_path().map(str::to_owned);
+        }
         open_find(s);
         return true;
     }
@@ -3121,7 +3149,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= page_card_ui::poll(s, tx);
     changed |= step_pictures::poll_changed(s, now);
     changed |= pdf_pages_ui::poll_changed(s, now);
-    changed |= changes_panel::poll(s);
+    changed |= changes_panel::poll(s, tx);
     changed |= turn_undo::poll(s);
     changed |= edit_message::poll(s);
     changed |= commit_panel::poll(s);
@@ -3712,6 +3740,7 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     s.send_refusals.clear();
     s.draft_return_note = None;
     s.ledger = None;
+    s.ledger_history = None;
     s.thread_away = false;
     s.prompt_rail.reset();
     s.status.clear();
@@ -4119,6 +4148,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             // Back from a sign-in window: its row offers the button again and the agents are asked again.
             if focused {
                 agents_section::window_focused(s, std::time::Instant::now());
+                commit_panel::window_focused(s);
                 // A folder deleted or added while the window was away: the chip and the title look again.
                 thread_view::forget_run_folders();
             }

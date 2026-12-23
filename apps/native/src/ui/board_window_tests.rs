@@ -398,3 +398,28 @@ fn a_long_command_scrolls_inside_nine_and_a_half_lines_of_its_own_size() {
         assert!(if scrolls { (boxed - most).abs() < 0.6 } else { boxed < most / 2.0 }, "{boxed} of {most}");
     }
 }
+
+// BoardScreen.tsx:185,329 — every Done card is keyed by its conversation.
+#[test]
+fn a_new_done_card_does_not_replace_the_focused_existing_done_card() {
+    let mut rt = runtime(state(vec![
+        conversation("done-a", "First older conversation", "completed", 2),
+        conversation("done-b", "Second older conversation", "completed", 3),
+    ], |_| {}), 1100.0);
+    let get = |rt: &rune::Runtime<State>| elements(rt).into_iter().find(|e| e.key.as_deref() == Some("board-card-done-b")).expect("the existing Done card");
+    for _ in 0..6 {
+        if get(&rt).focused { break; }
+        rt.key(Key::Tab.into());
+        rt.frame(0.016);
+    }
+    assert!(get(&rt).focused, "the keyboard reached the existing card");
+    let before = get(&rt).path;
+    rt.update(|s, _| s.recent.insert(0, conversation("new-done", "A just-finished conversation", "completed", 0)));
+    rt.frame(0.016);
+    assert!(has_card(&elements(&rt), "new-done"));
+    assert_eq!(get(&rt).path, before, "inserting another Done card must not replace the mounted card");
+    assert!(get(&rt).focused, "the previous card retains keyboard focus");
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert_eq!(rt.state.open_when_listed.as_ref().map(|(id, _)| id.as_str()), Some("done-b"));
+}

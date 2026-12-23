@@ -458,7 +458,7 @@ fn card_meta(l: &Look, needs: bool, mission_id: &str, (who, under, state): (Opti
 /// `.lc-boardsection` with its title (BoardScreen.tsx:270-297): the coloured mark, the column's name in the section-label
 /// voice, its count; then its cards one under another (`.lc-convgrid`), Done's in a grid of 240-wide cards. A column is
 /// 256 wide at rest and 232 at least; Done takes what is left (`.lc-convboard .lc-boardsection--done { flex: 1 1 256px }`).
-pub fn board_column(l: &Look, key: ConversationBoardKey, count: usize, cards: Vec<El>) -> El {
+pub fn board_column(l: &Look, key: ConversationBoardKey, count: usize, cards: Vec<(String, El)>) -> El {
     let name = column_name(key);
     let mark = match key {
         ConversationBoardKey::NeedsYou => l.c("amber"),
@@ -475,9 +475,11 @@ pub fn board_column(l: &Look, key: ConversationBoardKey, count: usize, cards: Ve
         .child(text(key.title()).key(format!("board-column-name/{name}")).font(crate::look::type_::GROUP_LABEL).color(ink))
         .child(text(count.to_string()).key(format!("board-{name}-count")).font(crate::look::type_::GROUP_LABEL.mono()).color(ink).opacity(0.7));
     let grid = if key == ConversationBoardKey::Done {
-        cards.into_iter().fold(row().w_full().gap(8.0).flex_wrap(), |grid, card| grid.child(el().min_w(240.0).grow(1.0).w(240.0).child(card)))
+        // BoardScreen.tsx:185,329 keys each rendered card by its mission.
+        // Rune's width-bearing wrapper is part of the descendant identity too.
+        cards.into_iter().fold(row().w_full().gap(8.0).flex_wrap(), |grid, (id, card)| grid.child(el().key(format!("board-done-slot-{id}")).min_w(240.0).grow(1.0).w(240.0).child(card)))
     } else {
-        cards.into_iter().fold(col().w_full().gap(8.0), |grid, card| grid.child(card))
+        cards.into_iter().fold(col().w_full().gap(8.0), |grid, (_, card)| grid.child(card))
     };
     let section = col().key(format!("board-column/{name}")).role("group").label(key.title()).gap(8.0).min_w(232.0).child(title).child(grid);
     if key == ConversationBoardKey::Done { section.w(256.0).grow(1.0) } else { section.w(256.0).shrink() }

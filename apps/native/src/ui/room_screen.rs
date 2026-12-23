@@ -1404,10 +1404,13 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     open_list(s);
                 }))
             .child(crate::thread_view::menu_item(l, "room-rename-open", "Rename this room", None, false, true).role("menuitem").focusable(true)
-                .on_press(move |s: &mut State| {
+                .help("Rename this room")
+                .on_press_tx(move |s: &mut State, tx| {
                     s.rooms.menu_open = false;
                     s.rooms.renaming = true;
                     s.rooms.rename_draft.replace_text(&room_name);
+                    // RoomScreen.tsx:885 autofocuses the new input.
+                    tx.focus_key("room-rename-input");
                 }));
         if s.rooms.confirming_remove {
             menu = menu.child(
@@ -2398,6 +2401,7 @@ fn view_answer_card(
         button(l, "Reply", Tone::Neutral, false)
             .key(format!("room-answer-reply-{}-{}", post.post_id, ans.teammate_id))
             .label(format!("Reply to {}", ans.name))
+            .help(format!("Put your next post to {} only", ans.name))
             .on_press_tx(move |s: &mut State, tx| {
                 s.rooms.ask_to = vec![tid_reply.clone()];
                 // RoomScreen.tsx:579–582 — Reply returns the keyboard to the post.
@@ -2411,6 +2415,7 @@ fn view_answer_card(
                     "room-answer-build-{}-{}",
                     post.post_id, ans.teammate_id
                 ))
+                .help(format!("Your next post, to everyone, building on {}’s answer", ans.name))
                 .on_press_tx(move |s: &mut State, tx| {
                     let (to, next) = build_on_draft(&name_build);
                     s.rooms.ask_to = to;
@@ -2426,6 +2431,7 @@ fn view_answer_card(
                         "room-answer-merge-{}-{}",
                         post.post_id, ans.teammate_id
                     ))
+                    .help(format!("Your next post, to {} only: merge the answers into one", ans.name))
                     .on_press_tx(move |s: &mut State, tx| {
                         let (to, next) = merge_by_draft(&tid_merge);
                         s.rooms.ask_to = to;
@@ -2844,6 +2850,8 @@ mod tests {
         let choices: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "menuitem" && e.path.starts_with(&pop.path))
             .map(|e| e.label.unwrap_or_default()).collect();
         assert_eq!(choices, ["All rooms", "Rename this room", "Remove this room"]);
+        // RoomScreen.tsx:905: the action has the same title on this menu-based route.
+        assert_eq!(job107_item(&rt, "room-rename-open").help.as_deref(), Some("Rename this room"));
     }
 
     // RoomScreen.tsx:949–971 hands its menu to the window (`onMenu`), which draws it over everything. Seen in a real
@@ -2876,6 +2884,21 @@ mod tests {
         assert!(rt.find("room-menu").is_none());
         assert!(!rt.state.rooms.confirming_remove);
         assert!(!rt.state.rooms.change_job.is_pending());
+    }
+
+    // RoomScreen.tsx:878–895: opening the rename input puts the keys in it.
+    #[test]
+    fn job207_room_rename_opens_with_its_actual_input_focused() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-menu-btn");
+        job107_press(&mut rt, "room-rename-open");
+        assert!(job107_item(&rt, "room-rename-input").focused,
+            "Rename puts the keyboard into the newly mounted name");
+        rt.key(Key::End.into());
+        rt.key(Key::Text("!".into()).into());
+        rt.frame(0.016);
+        assert_eq!(rt.state.rooms.rename_draft.text, "The Library!");
+        assert!(job107_item(&rt, "room-rename-input").focused);
     }
 
     // case: RoomScreen.tsx:1578–1597,1636–1638 — options at the actual caret, with a role beside the selected teammate.
@@ -3780,6 +3803,14 @@ mod tests {
             HashMap::from([("m1".into(), tr("apple", "completed")), ("m2".into(), tr("pear", "completed"))]),
             false,
         );
+        // RoomScreen.tsx:1272,1279,1284: all three actions explain the next post.
+        for (action, expected) in [
+            ("reply", "Put your next post to Wren only"),
+            ("build", "Your next post, to everyone, building on Wren’s answer"),
+            ("merge", "Your next post, to Wren only: merge the answers into one"),
+        ] {
+            assert_eq!(job107_item(&rt_done, &format!("room-answer-{action}-post_1-tm_wren")).help.as_deref(), Some(expected));
+        }
         let texts_done: Vec<String> = rt_done.elements().into_iter().filter_map(|e| e.text).collect();
         assert_eq!(texts_done.iter().filter(|t| t.as_str() == "Build on").count(), 2);
         assert_eq!(texts_done.iter().filter(|t| t.as_str() == "Merge").count(), 2);

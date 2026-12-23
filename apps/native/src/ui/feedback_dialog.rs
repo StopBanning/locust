@@ -251,17 +251,17 @@ pub(super) fn settings_section(s: &State, p: &Palette) -> El {
         }
         None => ("in this profile".to_owned(), "measuring…".to_owned()),
     };
-    // shell.css:2826–2850,9514–9516. The later receipt label rule (25929–25966) takes precedence over uppercase mono.
-    let term = |word: &str| {
-        text(word.to_owned()).font(type_::FACT_LABEL.lh(type_::LABEL.line_height)).color(l.c("text-secondary")).pt(2.0)
-    };
+    // shell.css:2826–2850,9514–9516. The pane-specific rule at 13161–13167 keeps the
+    // receipt terms at description size and clears the top padding; 25929–25966 keeps their weight and ink.
+    let term_style = rune::TextStyle { weight: 600.0, ..type_::BODY };
+    let term = |word: &str| text(word.to_owned()).font(term_style).color(l.c("text-secondary"));
     let value = |key: &str, words: String| {
-        text(words).key(key.to_owned()).font(type_::BODY.mono()).color(l.c("text-secondary")).wrap().grow(1.0).shrink().min_w(0.0)
+        text(words).key(key.to_owned()).font(type_::BODY.mono()).color(l.c("text-secondary")).wrap_anywhere().grow(1.0).shrink().min_w(0.0)
             .max_w(60.0 * rune::text::advance("0", type_::BODY))
     };
-    let term_width = rune::text::advance("On disk", type_::FACT_LABEL.lh(type_::LABEL.line_height));
+    let term_width = rune::text::advance("On disk", term_style);
     let receipt = col().key("settings-problem-report-receipt").w_full().gap(l.t.px("space-3"))
-        .child(row().w_full().gap(l.t.px("space-6")).child(term("Log").w(term_width))
+        .child(row().w_full().items_start().gap(l.t.px("space-6")).child(term("Log").w(term_width))
             .child(value("settings-problem-log-path", path)))
         .child(row().w_full().gap(l.t.px("space-6")).child(term("On disk").w(term_width))
             .child(value("settings-problem-log-size", size)));

@@ -282,6 +282,8 @@ fn field(
     // OwnModels.tsx:148–188 and shell.css .lc-fieldlabel, .lc-input. Only Name uses the reading face.
     let caption = rune::TextStyle { weight: 600.0, ..type_::BODY };
     let face = if label == "Name" { l.ty.control } else { l.ty.control.mono() };
+    let face = face.lh(face.size * type_::LEADING);
+    let line_inset = (34.0 - face.line_px()) * 0.5;
     let input = text_input(edit, face)
         .key(key.to_owned())
         .single_line()
@@ -289,7 +291,7 @@ fn field(
         .placeholder(placeholder, l.c("text-muted"))
         .w_full()
         .h(34.0)
-        .px(12.0)
+        .px(12.0).py(line_inset)
         .radius(l.t.px("radius-button"))
         .fill(l.c("bg-raised"))
         .border(1.0, l.c("border-card"))
@@ -421,7 +423,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     &l, "Test", crate::look::controls::Tone::Neutral,
                     card.model.text.trim().is_empty() || card.address.text.trim().is_empty() || card.pending_draft.is_some(),
                 ).key("own-model-test-draft").on_press(test_draft))
-                .child(crate::look::controls::primary_button(&l, "Add model", !filled).key("own-model-add").on_press(add)),
+                .child(crate::look::controls::primary_button(&l, "Add model", !filled)
+                    .opacity(if filled { 1.0 } else { 0.38 }).key("own-model-add").on_press(add)),
         );
     if let Some((words, good)) = &card.said {
         form = form.child(text(words.clone()).font(type_::BODY).color(if *good { l.c("text-secondary") } else { l.c("amber-text") })

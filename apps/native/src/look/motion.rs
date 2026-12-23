@@ -93,8 +93,10 @@ pub const SEND_METAL_FADE_FRAMES: i64 = 4;
 pub const SEND_METAL_FRAME_FPS: f64 = 15.0;
 /// shell.css:5435 (.lc-stopbeam).
 pub const STOP_BEAM_TURN_SECONDS: f64 = 1.96;
-/// shell.css:18923.
+/// shell.css:18814,18835.
 pub const SWITCH_HOVER_SECONDS: f32 = 0.16;
+/// shell.css:18835.
+pub const SWITCH_KNOB_SLIDE_SECONDS: f32 = 0.18;
 pub const THINKING_DOT_CYCLE_FPS: f32 = 30.0;
 /// shell.css:10450 (3f8b2e0b2).
 pub const THINKING_DOT_CYCLE_SECONDS: f32 = 1.2;
@@ -233,3 +235,6 @@ pub(crate) fn rises_in(dialog: rune::El, reduced: bool) -> rune::El {
 /// VoicePlay.tsx:32–37 receives an audio completion callback; the Native Playback lease
 /// exposes a completion flag. Only a playing preview asks the window to observe it.
 pub(crate) const VOICE_PREVIEW_COMPLETION_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// shell.css:11898–11914.
+pub const TEAM_ROSTER_ACTIONS_SECONDS: f32 = 0.12;

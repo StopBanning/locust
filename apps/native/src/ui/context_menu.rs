@@ -54,6 +54,7 @@ pub(super) struct Item {
     pub(super) danger: bool,
     pub(super) divider_above: bool,
     pub(super) disabled_reason: Option<String>,
+    pub(super) title: Option<String>,
     /// What choosing it does, handed to `run`.
     pub(super) action: String,
 }
@@ -81,6 +82,10 @@ impl Item {
     }
     pub(super) fn list(mut self, entries: Vec<Item>) -> Item {
         self.submenu = Some(entries);
+        self
+    }
+    pub(super) fn titled(mut self, words: String) -> Item {
+        self.title = Some(words);
         self
     }
     pub(super) fn refused(mut self, why: Option<&str>) -> Item {
@@ -259,6 +264,60 @@ pub(super) fn conversation_menu_at(s: &State, mission_id: &str, title: &str, at:
     MenuState { x: at.0, y: at.1, title: title.to_owned(), target: mission_id.to_owned(), anchor: None, items, armed: None, open_sub: None }
 }
 
+/// The teammate's three shared actions, from App.tsx:966–992.
+pub(super) fn open_teammate_menu(s: &mut State, id: &str, at: (f32, f32)) {
+    let Some(mate) = s.teammates.iter().find(|mate| mate.id == id) else { return };
+    let name = mate.name.clone();
+    let count = s.data.as_ref().and_then(|store| locust_core::routines::list(store).ok())
+        .and_then(|file| file["routines"].as_array().map(|rows| rows.iter().filter(|row| row["teammateId"] == id).count()))
+        .unwrap_or(0);
+    let words = if teammate_active(s, id) {
+        "Remove, and stop what they are running?".to_owned()
+    } else if count == 0 {
+        "Remove for good?".to_owned()
+    } else {
+        format!("Remove, with {count} routine{}?", if count == 1 { "" } else { "s" })
+    };
+    s.rail_open = None;
+    s.rail_pinned = false;
+    s.row_menu = Some(MenuState {
+        x: at.0, y: at.1, title: name, target: id.to_owned(), anchor: None,
+        items: vec![
+            Item::new("Message them", "teammate:message").key('m'),
+            Item::new("Edit", "teammate:edit").key('e'),
+            Item::new("Remove teammate", "teammate:remove").divided().danger(&words),
+        ],
+        ..Default::default()
+    });
+}
+
+fn teammate_active(s: &State, id: &str) -> bool {
+    s.teammates.iter().any(|mate| mate.id == id && mate.busy)
+        || s.opening_teammate.as_deref() == Some(id)
+        || s.flight.as_ref().is_some_and(|flight| flight.teammate_id == id)
+        || crate::send_away::starting_for(s, id)
+        || sidebar::recent_missions(s).iter().any(|row| row.owner_id.as_deref() == Some(id) && locust_core::cover_activity::is_stoppable(&row.phase))
+}
+
+fn remove_teammate(s: &mut State, id: &str) {
+    if !s.teammates.iter().any(|mate| mate.id == id) { return }
+    let result = (|| -> Result<(), String> {
+        let store = s.data.clone().ok_or("No native data folder")?;
+        crate::people_panel::remove_and_stop(s, id)?;
+        let loaded = locust_core::people::team(&store)?;
+        let team = native::parse_roster(&loaded.to_string())?;
+        s.mission_owners.retain(|_, owner| owner != id);
+        s.org = org::load_org(&store);
+        apply_team_loaded(s, team, loaded);
+        crate::routines_panel::reload_file(s);
+        Ok(())
+    })();
+    if let Err(words) = result {
+        s.status = words;
+        s.status_tone = StatusTone::Amber;
+    }
+}
+
 /// Whether the window's menu is currently hung from `anchor`.
 pub(super) fn is_anchored_to(s: &State, anchor: &str) -> bool {
     s.row_menu.as_ref().and_then(|m| m.anchor.as_deref()) == Some(anchor)
@@ -332,6 +391,9 @@ pub(super) fn choose(s: &mut State, item: &Item, tx: &mut Tx) {
         menu.armed = Some(item.label.clone());
         return;
     }
+    // The second click of one double-click isn't a second decision
+    // (ContextMenu.tsx:255–258).
+    if item.action == "teammate:remove" && tx.press_clicks() > 1 { return; }
     let target = menu.target.clone();
     s.row_menu = None;
     run(s, &target, &item.action, tx);
@@ -362,6 +424,13 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
         action if action.starts_with("tidy:") => {
             crate::people_panel::ask_to_tidy(s, &action["tidy:".len()..], tx);
         }
+        "teammate:message" => select_teammate(s, target, tx),
+        "teammate:edit" => {
+            if s.teammates.iter().any(|mate| mate.id == target) {
+                crate::people_panel::open_edit(s, target);
+            }
+        }
+        "teammate:remove" => remove_teammate(s, target),
         "add:new-teammate" => crate::people_panel::open_new(s),
         "add:new-room" => crate::room_screen::open_new(s),
         "add:import-conversation" => crate::import_dialog::open(s),
@@ -523,7 +592,9 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, name: &str, pare
             .checked(entry.checked)
             .disabled(entry.disabled_reason.is_some())
             .focusable(entry.disabled_reason.is_none());
-        if entry.disabled_reason.is_none() {
+        if let Some(why) = &entry.disabled_reason {
+            r = r.description(why.clone()).help(why.clone());
+        } else {
             r = r.on_press_tx(move |s: &mut State, tx| choose(s, &pick, tx));
         }
         if entry.checked {
@@ -650,6 +721,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .role("menuitem")
                 .label(item.label.clone())
                 .description(why.clone())
+                .help(why.clone())
                 .disabled(true)
                 .w_full()
                 .min_h(ROW_H)
@@ -660,6 +732,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .child(text(item.label.clone()).key(format!("{key}-label")).font(row_face(&l)).color(l.c("text-muted")).truncate())
                 .child(text(why.clone()).key(format!("{key}-why")).font(l.ty.body.lh(l.ty.body.size * ROW_LEADING)).color(l.c("text-muted")).wrap());
         } else {
+            if let Some(title) = &item.title { r = r.help(title.clone()); }
             r = r.focusable(true).on_press_tx(move |s: &mut State, tx| choose(s, &chosen, tx));
         }
         list = list.child(r);

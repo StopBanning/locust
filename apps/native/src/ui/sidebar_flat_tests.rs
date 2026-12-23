@@ -500,3 +500,246 @@ fn lines_the_ages_up() {
     assert_eq!(short, "step 1 of 8");
     assert!(shorter < narrow, "two fewer digits take less room");
 }
+
+// Sidebar.tsx:1120–1126 at 3f8b2e0b2: an Escape in a nonempty
+// focused search clears just the search. An empty search passes it on.
+#[test]
+fn job207_search_escape_clears_first_and_empty_search_passes_escape_on() {
+    let mut s = state(vec![mate("tm_wren","Wren")], vec![conv("m_one","A question","Wren",0)]);
+    s.browser.initialized = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    let mut rt = window(s, "wide");
+    rt.on_key = Some(crate::on_key);
+    press(&mut rt, "sidebar-search");
+    rt.paste("A question");
+    for _ in 0..6 { rt.frame(0.05); }
+    assert_eq!(rt.state.sidebar_query.text, "A question");
+    assert!(rt.elements().into_iter().any(|e| e.focused && e.key.as_deref()==Some("sidebar-search")));
+    rt.key(Key::Escape.into());
+    for _ in 0..6 { rt.frame(0.05); }
+    assert_eq!(rt.state.sidebar_query.text, "", "first Escape clears the focused search");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home), "first Escape leaves the covered page alone");
+    assert!(rt.elements().into_iter().any(|e| e.focused && e.key.as_deref()==Some("sidebar-search")));
+    rt.key(Key::Escape.into());
+    for _ in 0..6 { rt.frame(0.05); }
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation), "empty search passes Escape on to the window");
+}
+
+fn job207_naming_window() -> (crate::org::tests::Temp, store::Store, Runtime<State>, String) {
+    let (dir, store) = crate::org::tests::temp_store();
+    let mut s = state(vec![mate("tm_wren","Wren")], vec![conv("m_one","Old conversation","Wren",0)]);
+    s.browser.initialized = true;
+    s.data = Some(store.clone());
+    s.org = org::load_org(&store);
+    let gid = org::create_group(&store, &mut s.org, "Old project").unwrap();
+    let mut rt = window(s, "wide");
+    rt.on_key = Some(crate::on_key);
+    (dir, store, rt, gid)
+}
+
+fn job207_fill_name(rt: &mut Runtime<State>, key: &str, words: &str) {
+    for _ in 0..6 { rt.frame(0.05); }
+    press(rt, key);
+    // Rune's logical Command key without extra modifiers is platform
+    // primary (Ctrl on Linux, Cmd on Mac); the logo key on Linux is
+    // Super, not select-all.
+    rt.key(Key::Command('a').into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.rename_draft.range(), (0, rt.state.rename_draft.text.len()),
+        "select all really chose the old name before typing its replacement");
+    rt.paste(words);
+    for _ in 0..6 { rt.frame(0.05); }
+    assert_eq!(rt.state.rename_draft.text, words);
+    assert!(rt.elements().into_iter().any(|e| e.focused && e.key.as_deref()==Some(key)), "{key} is focused");
+}
+
+fn job207_name_key(rt: &mut Runtime<State>, key: Key) {
+    rt.key(key.into());
+    for _ in 0..8 { rt.frame(0.05); }
+}
+
+fn job207_conversation_menu(rt: &mut Runtime<State>) {
+    let (x,y) = rt.find("recent-m_one").expect("conversation row");
+    rt.secondary_down(x,y); rt.secondary_up(x,y);
+    for _ in 0..6 { rt.frame(0.05); }
+}
+
+// Sidebar.tsx:890–910: Enter commits; Escape abandons the actual name edit.
+#[test]
+fn job207_conversation_rename_keys_save_or_abandon_the_durable_title() {
+    let (_dir, store, mut rt, _) = job207_naming_window();
+    for (key, words) in [(Key::Escape,"Not kept"), (Key::Enter,"Kept title")] {
+        job207_conversation_menu(&mut rt);
+        press(&mut rt,"row-menu-item-rename");
+        job207_fill_name(&mut rt,"rename-draft",words);
+        job207_name_key(&mut rt,key.clone());
+        assert!(rt.find("rename-draft").is_none(), "editor closed");
+        let org = org::load_org(&store);
+        if key == Key::Enter { assert_eq!(org.titles.get("m_one").map(String::as_str),Some("Kept title")); }
+        else { assert!(!org.titles.contains_key("m_one")); }
+    }
+}
+
+// Sidebar.tsx:703–722: Enter keeps the existing project's new name; Escape abandons.
+#[test]
+fn job207_project_rename_keys_save_or_abandon_the_durable_name() {
+    let (_dir, store, mut rt, gid) = job207_naming_window();
+    for (key, words, expect) in [(Key::Escape,"Not kept","Old project"), (Key::Enter,"Kept project","Kept project")] {
+        press(&mut rt,&format!("group-menu-{gid}"));
+        press(&mut rt,&format!("group-rename-{gid}"));
+        job207_fill_name(&mut rt,&format!("group-rename-input-{gid}"),words);
+        job207_name_key(&mut rt,key);
+        assert!(rt.find(&format!("group-rename-input-{gid}")).is_none(), "editor closed");
+        assert_eq!(org::load_org(&store).groups.iter().find(|g| g.group_id==gid).unwrap().name, expect);
+    }
+}
+
+// Sidebar.tsx:1774–1790: Enter names a new project, Escape creates nothing.
+#[test]
+fn job207_new_project_name_keys_create_only_on_enter() {
+    let (_dir, store, mut rt, _) = job207_naming_window();
+    for (key, words, count) in [(Key::Escape,"Not made",1), (Key::Enter,"New project",2)] {
+        job207_conversation_menu(&mut rt);
+        press(&mut rt,"row-menu-item-move-to-project");
+        press(&mut rt,"row-menu-sub-item-new-project");
+        job207_fill_name(&mut rt,"rename-draft",words);
+        job207_name_key(&mut rt,key);
+        assert!(rt.find("rename-draft").is_none(), "editor closed");
+        let org = org::load_org(&store);
+        assert_eq!(org.groups.len(),count);
+        if count==2 {
+            let new = org.groups.iter().find(|g| g.name=="New project").unwrap();
+            assert_eq!(org.members["m_one"].group_id, new.group_id);
+        }
+    }
+}
+
+fn job207_teammate_menu_window(layout: &str, busy: bool) -> (crate::org::tests::Temp, store::Store, Runtime<State>) {
+    let (dir, store) = crate::org::tests::temp_store();
+    let profile = serde_json::json!({"schemaVersion":1,
+        "teammates":[
+            {"teammateId":"tm_wren","name":"Wren","role":"Custom","hue":"pearl","createdAt":"2026-01-01T00:00:00Z"},
+            {"teammateId":"tm_sage","name":"Sage","role":"Custom","hue":"pearl","createdAt":"2026-01-01T00:00:00Z"}],
+        "missionOwners":{"m_one":"tm_wren"}});
+    store.save_json("teammates.json",&profile).unwrap();
+    let mut team = native::parse_roster(&profile.to_string()).unwrap();
+    assert_eq!(team.len(),2);
+    team[0].busy = busy;
+    let mut s = state(team, vec![conv("m_one","A question","Wren",0)]);
+    s.browser.initialized = true;
+    s.data = Some(store.clone());
+    s.org = org::load_org(&store);
+    s.mission_owners.insert("m_one".into(),"tm_wren".into());
+    for mate in &s.teammates { s.conversations.insert(mate.id.clone(),Default::default()); }
+    let rt = window(s,layout);
+    (dir,store,rt)
+}
+
+fn job207_open_teammate_menu(rt: &mut Runtime<State>, key: &str) {
+    let (x,y) = rt.find(key).expect(key);
+    rt.secondary_down(x,y); rt.secondary_up(x,y);
+    for _ in 0..8 { rt.frame(0.05); }
+    assert!(rt.find("row-menu-item-message-them").is_some());
+    assert!(rt.find("row-menu-item-edit").is_some());
+    assert!(rt.find("row-menu-item-remove-teammate").is_some());
+}
+
+// App.tsx:966–992, Sidebar.tsx:1264,1509: both schools' faces offer the
+// same actual menu; removal is a second armed choice and only that mate goes.
+#[test]
+fn job207_teammate_menu_on_roster_and_rail_arms_then_removes_only_the_idle_teammate() {
+    for (layout,key) in [("wide","teammate-tm_wren"),("compact","rail-tm_wren")] {
+        let (_dir,store,mut rt) = job207_teammate_menu_window(layout,false);
+        job207_open_teammate_menu(&mut rt,key);
+        press(&mut rt,"row-menu-item-remove-teammate");
+        let confirmed = rt.elements().into_iter().find(|e| e.key.as_deref()==Some("row-menu-item-remove-teammate-label")).unwrap();
+        assert_eq!(confirmed.text.as_deref(),Some("Remove for good?"));
+        assert_eq!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
+        for _ in 0..16 { rt.frame(0.05); }
+        press(&mut rt,"row-menu-item-remove-teammate");
+        let kept = locust_core::people::team(&store).unwrap();
+        assert_eq!(kept["teammates"].as_array().unwrap().len(),1);
+        assert_eq!(kept["teammates"][0]["teammateId"],"tm_sage");
+        assert!(rt.find(key).is_none());
+        assert!(rt.find("row-menu").is_none());
+    }
+}
+
+/// An engine with two running conversations, which notes what it was asked to stop.
+struct TwoRunning(std::sync::Mutex<Vec<String>>);
+impl locust_core::engine_api::EngineApi for TwoRunning {
+    fn send(&self, _: native::Send, _: native::Origin) -> Result<engine::Started, String> { unreachable!() }
+    fn stop(&self, id: &str) -> Result<String, String> { self.0.lock().unwrap().push(id.to_owned()); Ok("Stop requested".into()) }
+    fn owns(&self, id: &str) -> bool { self.running().iter().any(|run| run == id) }
+    fn running(&self) -> Vec<String> { vec!["m_sage".into(), "m_one".into()] }
+    fn waiting(&self) -> Vec<locust_core::approval::Request> { Vec::new() }
+    fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { Vec::new() }
+}
+
+// App.tsx:7157–7172 (R22): a teammate removed mid-run is stopped, then removed; nobody else's run is touched.
+#[test]
+fn a_teammate_removed_while_working_has_their_own_run_stopped_and_is_gone() {
+    // The engine is chosen once for a whole process, so this fake has a process of its own.
+    const CHILD: &str = "LOCUST_REMOVE_RUNNING_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::a_teammate_removed_while_working_has_their_own_run_stopped_and_is_gone");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"]).env(CHILD, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let engine = std::sync::Arc::new(TwoRunning(Default::default()));
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = job207_teammate_menu_window("wide", true);
+    let mut file = locust_core::people::team(&store).unwrap();
+    file["missionOwners"]["m_sage"] = serde_json::json!("tm_sage");
+    store.save_json("teammates.json", &file).unwrap();
+    job207_open_teammate_menu(&mut rt, "teammate-tm_wren");
+    press(&mut rt, "row-menu-item-remove-teammate");
+    let asked = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("row-menu-item-remove-teammate-label")).unwrap();
+    assert_eq!(asked.text.as_deref(), Some("Remove, and stop what they are running?"));
+    rt.update(|s, _| s.demo = false);
+    for _ in 0..16 { rt.frame(0.05); }
+    press(&mut rt, "row-menu-item-remove-teammate");
+    let kept = locust_core::people::team(&store).unwrap();
+    assert_eq!(kept["teammates"].as_array().unwrap().iter().map(|t| t["teammateId"].as_str().unwrap()).collect::<Vec<_>>(), ["tm_sage"]);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while engine.0.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < until, "their run was never stopped");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(*engine.0.lock().unwrap(), ["m_one"]);
+}
+
+#[test]
+fn job207_teammate_menu_message_them_uses_the_target_face_not_the_other_teammate() {
+    let (_dir,_store,mut rt) = job207_teammate_menu_window("wide",false);
+    job207_open_teammate_menu(&mut rt,"teammate-tm_sage");
+    press(&mut rt,"row-menu-item-message-them");
+    assert_eq!(selected_conversation(&rt.state).unwrap().0.id,"tm_sage");
+    assert!(rt.find("composer").is_some());
+    assert!(rt.find("row-menu").is_none());
+}
+
+#[test]
+fn job207_teammate_menu_edit_opens_the_real_target_teammate_form() {
+    let (_dir,_store,mut rt) = job207_teammate_menu_window("compact",false);
+    job207_open_teammate_menu(&mut rt,"rail-tm_sage");
+    press(&mut rt,"row-menu-item-edit");
+    // people_panel::edit loads the complete saved record into entry; the
+    // old editing Option is not set by this form. Check its exact record and
+    // the drawn name field, not that unused option.
+    assert_eq!(rt.state.people_panel.entry["teammateId"], "tm_sage");
+    assert_eq!(rt.state.people_panel.fields[0].text, "Sage");
+    assert!(rt.find("team-dialog-title").is_some(), "the real existing teammate form mounts");
+    assert!(rt.find("person-field-0").is_some(), "the actual target name input is mounted");
+    assert!(rt.find("row-menu").is_none());
+}

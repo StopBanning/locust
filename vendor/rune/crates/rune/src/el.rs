@@ -100,6 +100,7 @@ pub fn text(content: impl Into<String>) -> El {
 }
 mod text_spec;
 mod tx;
+pub(crate) use tx::FocusRequest;
 pub(crate) mod virtual_list;
 pub(crate) mod virtual_rows;
 mod visual;
@@ -176,6 +177,7 @@ pub(crate) enum WindowDrag {
 }
 
 pub(crate) type PressFn = Rc<dyn Fn(crate::states::States<'_>, &mut Tx)>;
+pub(crate) type OutsidePressFn = Rc<dyn Fn(crate::states::States<'_>, Option<&str>, &mut Tx)>;
 pub(crate) type InputKeyFn = Rc<dyn Fn(crate::states::States<'_>, &crate::KeyEvent, &mut Tx) -> bool>;
 pub(crate) type StepFn = Rc<dyn Fn(crate::states::States<'_>, i32, &mut Tx)>;
 pub(crate) type StepLimitFn = Rc<dyn Fn(crate::states::States<'_>, bool, &mut Tx)>;

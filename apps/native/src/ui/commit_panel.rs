@@ -82,6 +82,16 @@ fn read(s: &mut State, folder: PathBuf) {
     });
 }
 
+/// CommitChanges.tsx:71–78: a quiet window coming back re-reads the
+/// current folder even if the last read said it was clean.
+pub(super) fn window_focused(s: &mut State) {
+    if crate::pages::is(s, crate::pages::Page::Conversation) && !turn_running(s)
+        && let Some(folder) = root(s)
+    {
+        read(s, folder);
+    }
+}
+
 /// Read when the conversation is shown and when a run ends: never on a timer.
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
@@ -290,7 +300,14 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let gap = l.t.px("space-3"); // shell.css:23488,23501,23535,23573,23619
     let mut card = col().w_full().max_w(380.0).gap(gap).padding(l.t.px("space-4"))
         .fill(l.c("bg-raised-2")).radius(crate::look::shape::COMMIT_PANEL_CARD).border(1.0, l.c("border-strong")).border_layout()
-        .key("commit-form").role("dialog").label("Commit");
+        .key("commit-form").role("dialog").label("Commit")
+        // CommitChanges.tsx:81–87: the header and the form are one press
+        // boundary. Outside pointer down dismisses without taking the press.
+        .on_press_outside(|s: &mut State, target, _| {
+            if s.commit.working.is_some() || s.commit.drafting { return; }
+            if target.is_some_and(|path| path.split('/').any(|part| part == "commit-header")) { return; }
+            s.commit.open = false;
+        });
     // shell.css:23507, tokens.css:589,912.
     for shadow in l.t.shadows("shadow-menu") {
         card = card.box_shadow(shadow);
@@ -559,6 +576,101 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.016);
+    }
+
+    fn commit_dismissal_window() -> Runtime<State> {
+        let mut s = State::default();
+        scene(&mut s);
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        s.browser.initialized = true;
+        let mut rt = Runtime::new(s, |s, _| {
+            col().w_full().h_full().child(view(s, &Palette::new(true)).unwrap_or_else(el))
+                .child(row().key("outside-commit-fixture").role("button").focusable(true)
+                    .child(text("Other control").font(type_::BODY))
+                    .on_press(|s: &mut State| s.status = "Other control was pressed".into()))
+                .child(text(s.status.clone()).key("outside-commit-receipt").font(type_::BODY))
+        }, (740.0, 720.0), Env::new(true, 1.0));
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        rt
+    }
+
+    // CommitChanges.tsx:81–92 — a mousedown outside the form dismisses it
+    // without swallowing that control's own press, except while busy/drafting.
+    #[test]
+    fn job207_commit_away_dismisses_on_down_but_the_other_control_still_acts() {
+        for (working, drafting, closes) in [(None, false, true), (None, true, false), (Some(Then::Commit), false, false)] {
+            let mut rt = commit_dismissal_window();
+            rt.update(|s, _| { s.commit.working = working; s.commit.drafting = drafting; });
+            rt.frame(0.016);
+            assert!(rt.find("commit-form").is_some());
+            let (x,y) = rt.find("outside-commit-fixture").unwrap();
+            rt.pointer_down(x,y);
+            rt.frame(0.016);
+            assert_eq!(rt.find("commit-form").is_none(), closes, "the real outside down dismisses only idle Commit");
+            rt.pointer_up(x,y);
+            rt.frame(0.016);
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("outside-commit-receipt")
+                && e.text.as_deref() == Some("Other control was pressed")));
+        }
+    }
+
+    // CommitChanges.tsx:88–90 — Escape closes even while drafting but not
+    // while a commit action is outstanding.
+    #[test]
+    fn job207_commit_escape_closes_unless_a_commit_action_is_working() {
+        for (working, drafting, closes) in [(None,false,true), (None,true,true), (Some(Then::Commit),false,false)] {
+            let mut rt = commit_dismissal_window();
+            rt.update(|s, _| {
+                s.commit.working = working;
+                s.commit.drafting = drafting;
+                s.draft.replace_text("My separate draft");
+            });
+            rt.frame(0.016);
+            rt.key(Key::Escape.into());
+            rt.frame(0.016);
+            assert_eq!(rt.find("commit-form").is_none(), closes);
+            if closes { assert_eq!(rt.state.draft.text, "My separate draft", "Escape dismisses Commit, not the unrelated draft"); }
+        }
+    }
+
+    // CommitChanges.tsx:71–78: returning to a quiet window reads Git again.
+    // A real local repository gains a change while the window is unfocused.
+    #[test]
+    fn job207_commit_control_reads_the_folder_on_actual_window_return() {
+        let (_temp, store) = crate::org::tests::temp_store();
+        let folder = store.root().join("commit-return");
+        std::fs::create_dir_all(&folder).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&folder).args(args).output().unwrap();
+            assert!(out.status.success(), "fixture git: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]);
+        let mut s = State::default();
+        crate::scenes::thread_end_scene(&mut s);
+        s.browser.initialized = true;
+        s.teammates[s.selected].folder = Some(folder.to_string_lossy().into_owned());
+        s.ledger.as_mut().unwrap().header.folder = Some(folder.to_string_lossy().into_owned());
+        s.commit.changes = Some((folder.clone(), FolderChanges::None(Nothing::Clean)));
+        s.commit.open = false;
+        let mut rt = Runtime::new(s, crate::view, (1400.0, 850.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("commit-header").is_none(), "clean Git has no Commit control");
+        rt.window_focus(false);
+        rt.frame(0.016);
+        std::fs::write(folder.join("new.txt"), "a local edit").unwrap();
+        let (wake, heard) = std::sync::mpsc::channel();
+        rt.update(|s, _| s.commit_read_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); })));
+        rt.window_focus(true);
+        rt.frame(0.016);
+        if heard.try_recv().is_err() {
+            assert!(rt.state.commit_read_job.is_pending(), "refocus asks the real folder reader");
+            heard.recv_timeout(std::time::Duration::from_secs(30)).expect("local folder read finished");
+        }
+        rt.update(|s, _| { assert!(poll(s)); });
+        rt.frame(0.016);
+        assert!(rt.find("commit-header").is_some(), "the actual header offers Commit for the newly dirty folder");
     }
 
     // CommitChanges.tsx `lc-commit__actions`: Commit (`lc-primarybutton`), Commit and push, Open a pull request (`lc-button`).

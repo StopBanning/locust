@@ -175,24 +175,32 @@ fn live_limit(kind: &str, reading: &str, now: chrono::DateTime<chrono::Utc>, p: 
                 .font(l.ty.body).color(l.c("text-secondary")).wrap_anywhere()))
 }
 
+/// A status word as shell.css:26156–26180 draws it: lowered, then only its first letter raised.
+fn status_word(word: &str) -> String {
+    let word = word.to_lowercase();
+    word.chars().next().map_or(String::new(), |first| format!("{}{}", first.to_ascii_uppercase(), &word[first.len_utf8()..]))
+}
+
+/// `.lc-tag` (shell.css:26156–26188): a dot in the state's colour, 12 px before the word in the interface's face.
+fn status_badge(l: &crate::look::controls::Look, word: El, ink: Color) -> El {
+    let font = type_::STOPPED_STATUS_TAG;
+    let dot = l.t.px("space-3");
+    row().pl(l.t.px("space-5"))
+        .child(el().size(dot, dot).radius(crate::look::shape::disc_radius(dot))
+            .absolute(0.0, font.line_px() * 0.55 - dot / 2.0).fill(ink).a11y_hidden())
+        .child(word.font(font).color(ink))
+}
+
 /// The historical quota line: Thread.tsx:548–564 and shell.css:
 /// 1888–1907,1934–1947,26142–26175. The badge is a dot and a word,
 /// and the record has no action inside it.
 fn recorded_quota(kind: &str, said: &str, now: chrono::DateTime<chrono::Utc>, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let ink = l.c("red-text");
-    let font = type_::STOPPED_STATUS_TAG;
     let control = l.ty.control.lh(l.ty.control.size * type_::LEADING);
     let inset = l.t.px("space-5");
     let pad = l.t.px("space-4");
-    let dot = l.t.px("space-3");
-    let raised = kind.chars().next().map_or(String::new(), |first| {
-        format!("{}{}", first.to_ascii_uppercase(), &kind[first.len_utf8()..])
-    });
-    let badge = row().pl(inset)
-        .child(el().size(dot, dot).radius(crate::look::shape::disc_radius(dot))
-            .absolute(0.0, font.line_px() * 0.55 - dot / 2.0).fill(ink).a11y_hidden())
-        .child(text(raised).font(font).color(ink));
+    let badge = status_badge(&l, text(status_word(kind)), ink);
     let card = col().w_full().fill(l.c("red-tint")).border(1.0, l.c("red-border")).border_layout()
         .radius(l.t.px("radius-card"))
         .child(row().w_full().center_y().justify_between().gap(inset).px(inset).py(pad)
@@ -399,7 +407,7 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
         "amber" => (l.c("amber-border"), l.c("amber-text")),
         // Thread.tsx:769,773: the terminal card's edge is amber but the cancelled tag is muted.
         "muted" => (l.c("amber-border"), l.c("text-muted")),
-        _ => (l.c("blue-border"), l.c("text-muted")),
+        _ => (l.c("blue-border"), l.c("blue-text")),
     };
     let open_key = format!("receipt:{}", snap.tip);
     let open = s.activity_open.get(&open_key).copied().unwrap_or(false);
@@ -436,9 +444,10 @@ fn receipt_card(s: &State, p: &Palette, r: Receipt) -> Option<El> {
         .child(
             head
                 .child(
-                    row().gap(8.0).center_y().grow(1.0)
+                    // Thread.tsx:772: one space between the title and the tag.
+                    row().gap(rune::text::advance(" ", l.ty.control)).center_y().grow(1.0)
                         .child(text("DURABLE RECEIPT").key("receipt-title").font(if cancelled { rail } else { type_::LABEL.mono() }).color(l.c("text-muted")))
-                        .child(text(r.tag).key("receipt-tag").font(type_::LABEL.mono()).color(tag_ink)),
+                        .child(status_badge(&l, text(status_word(r.tag)).key("receipt-tag"), tag_ink)),
                 )
                 .child(text("restored from local ledger").font(if cancelled { rail } else { type_::LABEL }).color(l.c("text-muted"))),
         )

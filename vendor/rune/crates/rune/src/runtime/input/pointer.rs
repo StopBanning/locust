@@ -165,6 +165,19 @@ impl<S: 'static> Runtime<S> {
         }
     }
 
+    /// Only live, allowed transient panels hear the press. A modal above
+    /// one still owns the event. Observers never take the target's action.
+    pub(super) fn outside_press(&mut self, x: f32, y: f32, target: Option<String>) {
+        for (i, node) in self.nodes.iter().enumerate() {
+            if node.handlers.on_press_outside.is_some()
+                && self.allowed(i) && !self.subtree_exiting(i)
+                && !self.node_contains(i, x, y)
+            {
+                self.queue.push(Action::OutsidePress(node.path.clone(), target.clone()));
+            }
+        }
+    }
+
     pub fn pointer_down(&mut self, x: f32, y: f32) {
         if self.capture.is_some() && self.capture_button != crate::PointerButton::Primary {
             self.pointer = Some((x, y));
@@ -193,6 +206,7 @@ impl<S: 'static> Runtime<S> {
             }
             return;
         }
+        self.outside_press(x, y, target.map(|i| self.nodes[i].path.clone()));
         self.playground_pointer_down(x);
         self.press_selection(target, x, y);
         // Inside a draggable row, dragging drags the row; clicks still select words and lines.

@@ -2778,6 +2778,8 @@ pub struct Session {
     /// What the last poll gave, given again by a poll that finds nothing new (`poll`).
     last: Option<Snapshot>,
     prefix: Option<ProjectionPrefix>,
+    prepare_history: bool,
+    history: Option<std::sync::Arc<crate::steps_fold::HistoryProjection>>,
     /// Each folder as the last scan found it (when it was last changed; None when it could not be read), and when
     /// that scan began: a folder changes when a file is made in it, so an ended tip's follow-up shows as a change.
     folders_seen: Vec<Option<SystemTime>>,
@@ -2846,6 +2848,8 @@ impl Session {
             listed: false,
             last: None,
             prefix: None,
+            prepare_history: false,
+            history: None,
             folders_seen: Vec::new(),
             scan_began: None,
             #[cfg(test)]
@@ -2859,6 +2863,17 @@ impl Session {
             #[cfg(test)]
             heads: 0,
         }
+    }
+
+    /// The window's reader also prepares the history's step projection on
+    /// its worker. Non-window readers need not do that work.
+    pub fn with_history_projection(mut self) -> Self {
+        self.prepare_history = true;
+        self
+    }
+
+    pub fn history_projection(&self) -> Option<std::sync::Arc<crate::steps_fold::HistoryProjection>> {
+        self.history.clone()
     }
 
     /// Apply the clock and engine-presence assumption for an isolated headless replay.
@@ -3100,6 +3115,7 @@ impl Session {
                     // A failed poll must never retain a stale projection on retry.
                     self.last = None;
                     self.prefix = None;
+                    self.history = None;
                     return Err(kind.into());
                 }
                 let empty_poll = records.is_empty();
@@ -3156,6 +3172,9 @@ impl Session {
         if !changed && !invalidate_prefix && let Some(last) = &self.last
             && last.started_label_minute == minute && last.running == running
         {
+            if self.prepare_history && self.history.is_none() {
+                self.history = Some(std::sync::Arc::new(crate::steps_fold::HistoryProjection::update(None, 0, &last.items)));
+            }
             return Ok(last.clone());
         }
         #[cfg(test)]
@@ -3168,6 +3187,7 @@ impl Session {
             }
             _ => (Snapshot::default(), ProjectionPrefix::default()),
         };
+        let history_prefix = snapshot.items.len();
         // A new child converts yesterday's tip into a settled ancestor. Its
         // CarryOn offer is no longer drawn, so project it once before the child.
         for index in prefix.len..count {
@@ -3361,6 +3381,11 @@ impl Session {
         snapshot.peer_link_index.get_or_insert_with(HashMap::new);
         // The public Snapshot is owned, so callers receive one final clone.
         // No settled item was reassembled or copied within Session itself.
+        if self.prepare_history {
+            self.history = Some(std::sync::Arc::new(crate::steps_fold::HistoryProjection::update(
+                self.history.as_deref(), history_prefix, &snapshot.items,
+            )));
+        }
         self.prefix = Some(prefix);
         self.last = Some(snapshot);
         Ok(self.last.as_ref().unwrap().clone())

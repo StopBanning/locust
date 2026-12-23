@@ -530,6 +530,9 @@ pub(super) struct State {
     pub(super) ledger_summaries: LedgerSummaries,
     pub(super) ledger_available: bool,
     pub(super) ledger: Option<LedgerPane>,
+    /// The active pane's worker-prepared step index, bound to its displayed
+    /// items allocation. Retained while the reader itself is on the worker.
+    pub(super) ledger_history: Option<((usize, usize), std::sync::Arc<locust_core::steps_fold::HistoryProjection>)>,
     /// Conversations shown earlier and left, newest last, so opening one again draws it at once while its reader
     /// catches up: Electron keeps every run it has drawn in `runs` (App.tsx openMission), never reading it again.
     pub(super) parked_ledgers: Vec<LedgerPane>,
@@ -631,6 +634,8 @@ pub(super) struct State {
     pub(super) find_show: Option<thread_find_bar::FindShow>,
     /// The message box had the cursor when the bar opened, and gets it back.
     pub(super) find_return_to_draft: bool,
+    /// Full path of the control focused when Cmd+F opened Find.
+    pub(super) find_return_path: Option<String>,
     /// The conversation a bar drawn alone looks in.
     #[cfg(test)]
     pub(super) find_pieces: Vec<String>,
@@ -952,6 +957,7 @@ impl Default for State {
             recent_route_keys: Vec::new(),
             ledger_available: false,
             ledger: None,
+            ledger_history: None,
             parked_ledgers: Vec::new(),
             ledger_job: Latest::default(),
             beside_job: Latest::default(),
@@ -1030,6 +1036,7 @@ impl Default for State {
             find_index: 0,
             find_show: None,
             find_return_to_draft: false,
+            find_return_path: None,
             #[cfg(test)]
             find_pieces: Vec::new(),
             #[cfg(test)]

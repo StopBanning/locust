@@ -29,11 +29,13 @@ fn draw_home(found: Vec<Found>, npm_missing: bool) -> rune::Runtime<State> {
     let mut s = State::default();
     s.home.folder_path = Some("/Users/someone/work".into());
     s.settings_panel.agents = Some(found);
-    let mut rt = rune::Runtime::new(
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = rune::Runtime::with_text(
         s,
         |s, _| crate::home_panel::home_view(s, &Palette::new(true)),
         (1215.0, 4000.0),
         rune::Env::new(true, 1.0),
+        fonts,
     );
     rt.frame(0.0);
     rt
@@ -200,4 +202,62 @@ fn counts_only_what_it_actually_deferred() {
     // case: counts only what it actually deferred
     let said = words(&with_installed());
     assert!(said.contains("1 other Locust can drive"), "{said}");
+}
+
+#[test]
+fn home_recommends_opencode_with_a_frame_and_keeps_other_installs_quiet() {
+    let look = crate::look::controls::Look::new(true);
+    for npm_missing in [false, true] {
+        let mut rt = panel(1, npm_missing);
+        let drawn = |rt: &rune::Runtime<State>, key: &str| {
+            let nodes = rt.elements();
+            let (index, button) = nodes.iter().enumerate()
+                .find(|(_, e)| e.key.as_deref() == Some(key)).unwrap();
+            let label = nodes.iter().find(|e| e.parent == Some(index) && e.text.as_deref() == Some("Install")).unwrap();
+            (button.clone(), label.clone())
+        };
+        let (recommended, words) = drawn(&rt, "agents-install-opencode");
+        let (quiet, quiet_words) = drawn(&rt, "agents-install-claude");
+        assert_eq!(recommended.border, look.c(if npm_missing { "border-control" } else { "lime-border" }));
+        assert_eq!(recommended.fill, look.c("bg-control"));
+        assert_eq!(words.text_color, Some(look.c(if npm_missing { "text-muted" } else { "lime-text" })));
+        assert_eq!(quiet.border_width, 0.0);
+        assert_eq!(quiet.fill.a, 0.0);
+        assert!((quiet.rect[2] - quiet_words.rect[2]).abs() < 0.25);
+        assert_eq!(quiet.focusable, !npm_missing);
+        if !npm_missing {
+            for _ in 0..20 { rt.frame(0.05); } // Home finds its own height first, which moves the row
+            let (x, y) = rt.find("agents-install-claude").unwrap();
+            rt.pointer_move(x, y);
+            for _ in 0..20 { rt.frame(0.05); } // the ink crosses over
+            let (_, hot_words) = drawn(&rt, "agents-install-claude");
+            assert_eq!(hot_words.text_color, Some(look.c("text-name")));
+        }
+    }
+}
+
+#[test]
+fn home_shows_the_active_install_as_a_status_and_vendor_download_as_quiet_text() {
+    let mut rt = panel(1, false);
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    rt.update(|s, _| {
+        s.agents_install.id = Some("opencode".into());
+        s.agents_install_job.request(hold, |hold| {
+            let _ = hold.recv();
+            ("opencode".into(), Err(locust_core::agent_install::Failure {
+                what: "Fixture ended".into(), next: String::new(), command: None, restart: false,
+            }))
+        });
+    });
+    for _ in 0..20 { rt.frame(0.05); } // the button's frame fades away
+    let drawn = rt.elements();
+    let find = |key| drawn.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+    let status = find("agents-install-opencode");
+    assert_eq!(status.text.as_deref(), Some("Installing…"));
+    assert_eq!(status.role, "status");
+    assert!(!status.focusable && status.fill.a == 0.0 && status.border_width == 0.0);
+    let download = find("agents-get-it-cursor");
+    assert!(download.focusable && download.fill.a == 0.0 && download.border_width == 0.0);
+    assert_eq!(download.label.as_deref(), Some("Get it ↗"));
+    drop(release);
 }

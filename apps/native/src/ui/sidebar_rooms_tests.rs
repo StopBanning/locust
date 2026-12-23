@@ -233,8 +233,13 @@ fn the_sidebar_draws_a_room_as_one_row_among_its_conversations_and_opens_it() {
     assert_eq!(rect(&rt, "sidebar-room-title-room_release")[0] - row[0], 6.0 + 6.0 + 6.0 + 20.0 + 6.0);
     assert_eq!(row[0] - rect(&rt, "sidebar")[0], 14.0);
     assert_eq!(rect(&rt, "sidebar-room-mark-room_release")[2], 20.0);
-    let help = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-room-room_release")).and_then(|e| e.help);
-    assert_eq!(help.as_deref(), Some("Release: a room with Wren and Booty"));
+    // Sidebar.tsx:1406: the pointer title is Open {name}; the previous member
+    // words stay as the spoken description.
+    let room_row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sidebar-room-room_release")).unwrap();
+    assert_eq!(room_row.help.as_deref(), Some("Open Release"));
+    let tree = rt.accessibility_tree();
+    let spoken = tree.nodes.iter().find_map(|(_, n)| (n.author_id() == Some("sidebar-room-room_release")).then_some(n)).unwrap();
+    assert_eq!(spoken.description(), Some("Release: a room with Wren and Booty"));
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("sidebar-room-working-room_release")), "nothing in it works");
     let (x, y) = rt.find("sidebar-room-room_release").unwrap();
     rt.pointer_down(x, y);
@@ -286,4 +291,17 @@ fn a_room_holding_the_open_conversation_is_drawn_however_far_down_the_list_it_is
     rt.frame(0.0);
     assert!(drawn(&rt).iter().any(|k| k == "sidebar-room-room_release"), "the open answer's room is drawn past the first page");
     assert!(drawn(&rt).iter().any(|k| k == &format!("recent-m_{}", LIST_PAGE + 4)), "and every row above it");
+}
+
+
+// Sidebar.tsx:755: even an empty project has the same title on its menu.
+#[test]
+fn job207_project_menu_hover_says_rename_or_remove() {
+    let mut rt = release_sidebar("completed");
+    rt.update(|s, _| {
+        s.org.groups.push(locust_core::groups::Group::new("g_test".into(), "Work".into(), "2026-09-23T04:00:00.000Z".into(), String::new(), None));
+    });
+    rt.frame(0.016);
+    let menu = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("group-menu-g_test")).unwrap();
+    assert_eq!(menu.help.as_deref(), Some("Rename or remove this project"));
 }

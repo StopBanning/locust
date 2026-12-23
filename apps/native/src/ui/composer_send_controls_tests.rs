@@ -494,3 +494,28 @@ fn draw_job159_send_states() {
     let app = rune::App::new(spec).srgb_blend(true).font_smoothing(type_::SMOOTHING);
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(str::to_owned).into()));
 }
+
+// MetalSend.tsx:238–260: the window's blur, with the pointer still exactly
+// over Send, puts the metal back to its still image after the halo fade.
+// Exercise Rune's native focus event, not the hover flag in State.
+#[test]
+fn the_send_metal_stills_on_window_blur_without_a_pointer_move() {
+    use crate::look::send_metal::{FADE_FRAMES, FPS, fading, shown, tick};
+    let mut rt = metal(ready(), "silver", "standard", "hover");
+    rt.window_focus(true);
+    settle(&mut rt);
+    hover_send(&mut rt, true);
+    assert!(metal_frame(&rt).is_some(), "the actual metal frame is drawn");
+    tick(&rt.state, 2.0);
+    assert!(shown().unwrap().1.is_some(), "the drawn metal frame is moving before blur");
+    // Do not move the pointer or call a hover handler directly.
+    rt.window_focus(false);
+    settle(&mut rt);
+    let left = 3.0;
+    assert!(tick(&rt.state, left).is_some(), "the real blur begins the fade");
+    assert_eq!(fading(left), Some(1));
+    assert_eq!(frames_until_still(&rt, left + 1.0 / FPS) as i64, FADE_FRAMES - 2);
+    assert_eq!(shown().unwrap().1, None, "the baked image is now the still frame");
+    assert!(metal_frame(&rt).is_some(), "Send keeps its metal surface");
+    assert_eq!(tick(&rt.state, left + 2.0), None, "a blurred hover-only surface needs no more frames");
+}

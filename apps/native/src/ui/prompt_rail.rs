@@ -187,7 +187,6 @@ pub(super) struct PromptRailState {
     pub hovered: Option<usize>,
     pub hit_key: Option<String>,
     pub hit_until: Option<Instant>,
-    pub reduced_motion: bool,
 }
 
 impl PromptRailState {
@@ -248,7 +247,7 @@ pub(super) fn jump(s: &mut State, index: usize, bubble_key: &str, tx: &mut Tx) {
     s.prompt_rail.hovered = None;
     s.prompt_rail.current = index;
     s.thread_away = false;
-    let motion = prompt_rail_motion(s.prompt_rail.reduced_motion);
+    let motion = prompt_rail_motion(s.reduced_motion.get());
     if motion.highlight {
         s.prompt_rail.hit_key = Some(bubble_key.to_owned());
         s.prompt_rail.hit_until = Some(Instant::now() + Duration::from_millis(HIT_FLASH_MS));
@@ -256,7 +255,12 @@ pub(super) fn jump(s: &mut State, index: usize, bubble_key: &str, tx: &mut Tx) {
         s.prompt_rail.hit_key = None;
         s.prompt_rail.hit_until = None;
     }
-    tx.scroll_key_to(bubble_key.to_owned(), 0.0);
+    let target = format!("{bubble_key}-person-bubble");
+    if motion.scroll_smooth {
+        tx.scroll_key_to_smooth(target, 0.0);
+    } else {
+        tx.scroll_key_to(target, 0.0);
+    }
 }
 
 fn menu_is_open(s: &State) -> bool {
@@ -274,7 +278,7 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(step) = prompt_rail_step(&RailKey::from(event)) else {
         return false;
     };
-    if menu_is_open(s) {
+    if menu_is_open(s) || tx.navigation_menu_visible() {
         return false;
     }
     let Some((_, conversation)) = selected_conversation(s) else {

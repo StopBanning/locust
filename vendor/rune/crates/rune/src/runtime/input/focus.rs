@@ -290,7 +290,7 @@ impl<S: 'static> Runtime<S> {
         }
         changed
     }
-    pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>, explicit: Option<&(String, Option<String>)>) -> bool {
+    pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>, explicit: Option<&crate::el::FocusRequest>) -> bool {
         for old in &self.nodes {
             if let Some(input) = &old.input
                 && input.edit.focused
@@ -362,12 +362,15 @@ impl<S: 'static> Runtime<S> {
             && nodes[j].handlers.get().is_some_and(|h| h.modal.is_some()));
         let reachable = |j: usize| shown(j) && modal.is_none_or(|m| j >= m)
             && (nodes[j].focus.enabled || nodes[j].input.as_ref().is_some_and(|i| i.access.is_some()));
-        let direct = explicit.and_then(|(key, scope)| (0..nodes.len())
-            .find(|&j| reachable(j) && nodes[j].key.as_deref() == Some(key.as_str())
-                && scope.as_ref().is_none_or(|scope| {
-                    std::iter::successors(nodes[j].parent, |&p| nodes[p].parent)
-                        .any(|p| nodes[p].key.as_ref() == Some(scope))
-                }))
+        let direct = explicit.and_then(|request| (0..nodes.len())
+            .find(|&j| reachable(j) && match request {
+                crate::el::FocusRequest::Path(path) => &nodes[j].path == path,
+                crate::el::FocusRequest::Key(key, scope) => nodes[j].key.as_deref() == Some(key.as_str())
+                    && scope.as_ref().is_none_or(|scope| {
+                        std::iter::successors(nodes[j].parent, |&p| nodes[p].parent)
+                            .any(|p| nodes[p].key.as_ref() == Some(scope))
+                    }),
+            })
             .map(|j| nodes[j].path.clone()));
         let held = new_input.as_deref().or(self.focused.as_deref());
         let mount = (0..nodes.len()).find_map(|j| {
@@ -695,6 +698,30 @@ mod tests {
         rt.update(|s, tx| { s.modal = true; tx.focus_key("edit"); });
         rt.frame(0.);
         assert_eq!(focused(&rt), "inside");
+    }
+
+    #[test]
+    fn exact_focus_path_returns_to_the_second_duplicate_but_never_leaves_a_modal() {
+        fn view(open: &bool, _: &mut Cx<bool>) -> El {
+            col().key("root").size(300., 300.)
+                .child(col().key("first").child(button("option")))
+                .child(col().key("second").child(button("option")))
+                .children((*open).then(|| col().key("dialog").size(100., 80.)
+                    .modal(true, |s: &mut bool| *s = false).child(button("inside"))))
+        }
+        let mut rt = Runtime::new(false, view, (300., 300.), Env::new(true, 1.));
+        rt.frame(0.);
+        let second = rt.elements().into_iter().find(|e| e.path.ends_with("/second/option")).unwrap();
+        rt.pointer_down(second.rect[0]+5., second.rect[1]+5.);
+        rt.pointer_up(second.rect[0]+5., second.rect[1]+5.);
+        rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.focused && e.path == second.path));
+        rt.update(|s, tx| { *s = true; tx.focus_path(second.path.clone()); });
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "inside");
+        rt.update(|s, tx| { *s = false; tx.focus_path(second.path.clone()); });
+        rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.focused && e.path == second.path));
     }
 
     #[test]

@@ -530,3 +530,46 @@ fn close_picks_up_a_press_outside_the_original_nineteen_point_seat() {
     assert!(rt.state.side_chat.is_none());
     assert_eq!(*engine.stops.lock().unwrap(), ["mission_side"]);
 }
+
+// SideChat.tsx:75–86,133–170 — the refusal is beside the same textarea.
+#[test]
+fn a_side_ask_refusal_and_its_retry_keep_the_mounted_draft_and_caret() {
+    let mut rt = window(tests::sample_side("completed", Vec::new()), Arc::new(Recording::default()));
+    rt.state.side_question_engine = None;
+    press(&mut rt, "side-chat-input");
+    rt.paste("ab");
+    rt.frame(0.016);
+    rt.key(Key::Left.into());
+    rt.frame(0.016);
+    let before = item(&rt, "side-chat-input").path;
+    let check = |rt: &Runtime<State>, words: &str, caret: usize| {
+        let input = item(rt, "side-chat-input");
+        assert_eq!(input.path, before, "the refusal must not replace the textarea's mounted identity");
+        assert!(input.focused, "the retained draft still has the keyboard");
+        let draft = &rt.state.side_chat.as_ref().unwrap().draft;
+        assert_eq!((draft.text.as_str(), draft.focus), (words, caret));
+    };
+    check(&rt, "ab", 1);
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.role == "alert" && e.text.as_deref() == Some(SIDE_NOT_READY)));
+    check(&rt, "ab", 1);
+    rt.paste("!");
+    rt.frame(0.016);
+    check(&rt, "a!b", 2);
+    // A real retry clears the first refusal before querying the fake host.
+    let fake = Arc::new(Recording { refuse: true, ..Default::default() });
+    rt.state.side_question_engine = Some(fake.clone());
+    let landed = ask_landing(&rt);
+    rt.key(Key::Enter.into());
+    rt.frame(0.016);
+    assert!(rt.state.side_chat.as_ref().unwrap().asking);
+    assert!(rt.elements().iter().all(|e| e.exiting || e.role != "alert"));
+    check(&rt, "a!b", 2);
+    landed.recv_timeout(Duration::from_secs(30)).expect("side Ask did not wake the window");
+    rt.update(|s, _| { assert!(poll(s)); });
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.role == "alert" && e.text.as_deref() == Some("That copy is unavailable.")));
+    check(&rt, "a!b", 2);
+    assert_eq!(fake.asks.lock().unwrap().len(), 1);
+}

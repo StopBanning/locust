@@ -47,7 +47,8 @@ pub(super) fn page(s: State) -> Runtime<State> {
     s.browser.initialized = true;
     crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Teammates);
-    let mut rt = Runtime::new(s, crate::view, (1400.0, 6000.0), Env::new(true, 1.0));
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (1400.0, 6000.0), Env::new(true, 1.0), fonts);
     rt.frame(0.0);
     rt
 }
@@ -221,7 +222,9 @@ fn the_shelfs_own_client_hands_a_redirect_back_so_only_githubs_hosts_are_followe
 
 /// The Look button's own words.
 fn look_button(rt: &Runtime<State>) -> Option<String> {
-    rt.elements().into_iter().find(|e| e.key.as_deref() == Some("skills-look")).and_then(|e| e.text)
+    let all = rt.elements();
+    let button = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some("skills-look"))?.path.clone();
+    all.into_iter().find(|e| !e.exiting && e.path != button && e.path.starts_with(&button) && e.text.is_some()).and_then(|e| e.text)
 }
 
 // Lane check: SkillsFromGitHub.tsx -- a tile and Look for changes put the pack's name in the box, Look reads Looking…

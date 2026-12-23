@@ -314,3 +314,31 @@ fn light_rail_flyout_paints_both_electron_menu_shadow_layers() {
         "no ring {:?} round {:?}: {:?}", colour(ring), [x, y, w, h],
         rt.instances.iter().filter(|i| i.border[3] > 0.0).map(|i| (i.border, i.rect)).collect::<Vec<_>>());
 }
+
+// RailFlyout.tsx:95–107 (3f8b2e0b2): an outside press unpins,
+// except the rail slots whose press owns switching the pinned flyout.
+#[test]
+fn job207_a_pinned_flyout_does_not_eat_another_rail_seat_or_the_composer_press() {
+    let mut s = state();
+    s.browser.initialized = true;
+    s.rail_open = None;
+    let mut second = teammate(Some("codex"), Some("account-default"));
+    second.id = "tm_sage".into(); second.name = "Sage".into();
+    s.teammates.push(second);
+    for mate in &s.teammates { s.conversations.insert(mate.id.clone(), Default::default()); }
+    let mut rt = capture(s, crate::view);
+    rt.on_key = Some(crate::on_key);
+    let press = |rt: &mut Runtime<State>, key: &str| {
+        let (x,y) = rt.find(key).expect(key);
+        rt.pointer_down(x,y); rt.pointer_up(x,y);
+        for _ in 0..10 { rt.frame(0.05); }
+    };
+    press(&mut rt,"rail-tm_wren");
+    assert_eq!(element(&rt,"rail-flyout").label.as_deref(), Some("Wren's conversations"));
+    press(&mut rt,"rail-tm_sage");
+    assert_eq!(element(&rt,"rail-flyout").label.as_deref(), Some("Sage's conversations"),
+        "the same press switches to the second face, without dismissing it first");
+    press(&mut rt,"composer");
+    assert!(rt.find("rail-flyout").is_none(), "the outside press closes the flyout");
+    assert!(element(&rt,"composer").focused, "that same press reaches the composer");
+}

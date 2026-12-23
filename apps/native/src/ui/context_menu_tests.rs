@@ -406,3 +406,19 @@ fn a_refused_entry_in_the_list_beside_a_row_is_said_to_be_unavailable() {
     assert!(said("row-menu-sub-item-unavailable").contains("disabled"));
     assert!(!said("row-menu-sub-item-other").contains("disabled"));
 }
+
+
+// ContextMenu.tsx:165,388: both levels carry the full disabled reason as a title.
+#[test]
+fn job207_context_menu_hover_explains_refusals_in_both_levels() {
+    let mut rt = drawn();
+    assert_eq!(element(&rt, "row-menu-item-assign-to").help.as_deref(), Some("Wait for the run to finish before handing it over."));
+    rt.update(|s, _| {
+        s.row_menu.as_mut().unwrap().items[2].submenu = Some(vec![Item::new("Unavailable", "").refused(Some("Not now")), Item::new("Other", "")]);
+    });
+    job205_key(&mut rt, Key::Home);
+    job205_key(&mut rt, Key::Down);
+    job205_key(&mut rt, Key::Down);
+    job205_key(&mut rt, Key::Right);
+    assert_eq!(element(&rt, "row-menu-sub-item-unavailable").help.as_deref(), Some("Not now"));
+}

@@ -264,6 +264,12 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
 }
 
 fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
+    let rule_hover = |effect| {
+        // App.tsx:4122: the list of who owns each conversation, never the engine's own record of its turns.
+        let owner = s.mission_owners.get(&card.mission_id).cloned();
+        let name = owner.as_ref().and_then(|id| s.teammates.iter().find(|mate| &mate.id == id)).map(|mate| mate.name.as_str());
+        approval::rule_title(card, owner, name, effect)
+    };
     let form = s.approval_forms.get(&card.approval_id);
     let busy = s.approval_replies.contains_key(&card.approval_id);
     let denying = form.is_some_and(|form| form.denying);
@@ -511,9 +517,12 @@ fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
                         .on_press(approval_press(card, |s, id| decide(s, id, approval::Decision::ApproveAlways)))
                 }))
                 .children(approval::can_save_allow_rule(card).then(|| {
-                    crate::look::controls::ghost_button(&l, "Allow this command from now on")
-                        .key("dont-ask-again").disabled(busy)
-                        .on_press(approval_press(card, |s, id| {
+                    let mut button = crate::look::controls::ghost_button(&l, "Allow this command from now on")
+                        .key("dont-ask-again").disabled(busy);
+                    if let Some(title) = rule_hover(crate::approval_rules::RuleEffect::Allow) {
+                        button = button.help(title);
+                    }
+                    button.on_press(approval_press(card, |s, id| {
                             save_approval_rule(s, id, crate::approval_rules::RuleEffect::Allow)
                         }))
                 }))
@@ -580,9 +589,12 @@ fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
                 .child(
                     if approval::can_save_allow_rule(card)
                     {
-                        crate::look::controls::deny_button(&l, "Never allow this (saves a rule)")
-                            .key("approval-save-deny").disabled(busy)
-                            .on_press(approval_press(card, |s, id| {
+                        let mut button = crate::look::controls::deny_button(&l, "Never allow this (saves a rule)")
+                            .key("approval-save-deny").disabled(busy);
+                        if let Some(title) = rule_hover(crate::approval_rules::RuleEffect::Deny) {
+                            button = button.help(title);
+                        }
+                        button.on_press(approval_press(card, |s, id| {
                                 save_approval_rule(s, id, crate::approval_rules::RuleEffect::Deny)
                             }))
                     } else {

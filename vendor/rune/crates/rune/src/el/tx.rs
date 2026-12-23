@@ -10,6 +10,12 @@ mod keys;
 mod press;
 mod scroll;
 
+#[derive(Clone, Debug)]
+pub(crate) enum FocusRequest {
+    Key(String, Option<String>),
+    Path(String),
+}
+
 /// What a handler may say about the commit it causes.
 #[derive(Clone, Debug, Default)]
 pub struct Tx {
@@ -24,8 +30,10 @@ pub struct Tx {
     pub(crate) physical_key: Option<crate::PhysicalKeyCode>,
     pub(crate) key_base: Option<char>,
     pub(crate) focused: Option<String>,
+    pub(crate) focused_path: Option<String>,
     pub(crate) focused_ancestors: Vec<String>,
-    pub(crate) focus_request: Option<(String, Option<String>)>,
+    pub(crate) navigation_menu_visible: bool,
+    pub(crate) focus_request: Option<FocusRequest>,
     pub(crate) instant: bool,
     pub(crate) motion: Option<Spring>,
     /// The layout curve from [`Tx::motion_curve`]; `motion` holds its spring stand-in.

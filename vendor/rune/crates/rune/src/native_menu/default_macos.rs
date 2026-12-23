@@ -185,6 +185,17 @@ pub(crate) fn add_standard(app: &NSApplication, file_close: bool) {
     sync_standard(app);
 }
 
+/// Insert relative to an existing responder action, without depending on the item's displayed title.
+pub(crate) fn insert_before_action(menu: &NSMenu, entry: &NSMenuItem, selector: &str) {
+    // SAFETY: AppKit menu work is on the main thread, and the indices come from this retained menu.
+    unsafe {
+        let index = (0..menu.numberOfItems()).find(|&i| {
+            menu.itemAtIndex(i).and_then(|item| item.action()).is_some_and(|action| action.name() == selector)
+        }).unwrap_or_else(|| menu.numberOfItems());
+        menu.insertItem_atIndex(entry, index);
+    }
+}
+
 /// Adds an app's own items in `add`: AppKit drops the key equivalent of an item added while
 /// the menu bar already has it, so the standard items let go of theirs first and take back
 /// only those no other item claims (`sync_standard`).

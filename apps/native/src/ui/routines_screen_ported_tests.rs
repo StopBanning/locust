@@ -609,3 +609,23 @@ fn a05_the_save_and_template_offers_inherit_body_leading_on_both_lines() {
         assert!((title[1] - row[1] - pad - length(&l, top_rule)).abs() < 0.1, "the title sits inside the row padding and top line");
     }
 }
+
+// AutomationsScreen.tsx:351–358: even the other routine's Run explains the
+// step being replayed for this teammate.
+#[test]
+fn job207_automation_run_hover_names_the_running_step() {
+    let (s, _root) = on_disk(json!([routine("rt_a", "Alpha", None), routine("rt_b", "Beta", None)]));
+    let mut rt = window(s);
+    rt.update(|s, _| {
+        s.org.routines.push(crate::org::RoutineName { id: "rt_a".into(), name: "Alpha".into(), steps: 3, ..Default::default() });
+        s.mission_owners.insert("m_step".into(), "codec".into());
+        s.ledger_summaries.insert("m_step".into(), ledger::Summary {
+            mission_id: "m_step".into(), running: true, started_by_kind: Some("routine".into()),
+            started_by_routine: Some("rt_a".into()), started_by_step: Some(2), ..Default::default()
+        });
+    });
+    rt.frame(0.016);
+    for key in ["routine-run-rt_a", "routine-run-rt_b"] {
+        assert_eq!(info(&rt, key).help.as_deref(), Some("Alpha is running: routine · step 2 of 3"));
+    }
+}

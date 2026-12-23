@@ -198,30 +198,33 @@ pub fn card(l: &Look, title: &str, body: &str, tone: CardTone) -> El {
 
 /// `.lc-switch`: a 32 by 18 track with 2 of padding and a 14 knob, off on a faint fill and on in ivory.
 pub fn switch(l: &Look, on: bool, label: &str, disabled: bool) -> El {
-    let knob = row()
-        .w(14.0)
-        .h(14.0)
-        .radius(crate::look::shape::CONTROLS_SWITCH_KNOB)
-        .fill(l.c(if on { "switch-knob-on" } else { "switch-knob" }))
-        .box_shadow(l.t.shadows("switch-knob-shadow").first().copied().unwrap_or_default());
-    let mut track = row()
+    let ease_out = Easing::cubic(0.22, 0.8, 0.24, 1.0);
+    let ink_motion = Curve::tween(crate::look::motion::SWITCH_HOVER_SECONDS, ease_out);
+    let slide = Curve::tween(crate::look::motion::SWITCH_KNOB_SLIDE_SECONDS, ease_out);
+    let radius = crate::look::shape::CONTROLS_SWITCH_KNOB;
+    let mut knob = row().key("switch-knob").size(14.0, 14.0).radius(radius)
+        .offset(if on { 14.0 } else { 0.0 }, 0.0).offset_motion(slide)
+        .fill(l.c("switch-knob"))
+        .child(el().key("switch-knob-on-ink").size(14.0, 14.0).radius(radius)
+            .fill(l.c("switch-knob-on")).opacity(if on { 1.0 } else { 0.0 })
+            .opacity_motion(ink_motion));
+    for shadow in l.t.shadows("switch-knob-shadow") {
+        knob = knob.box_shadow(shadow);
+    }
+    let mut e = row()
         .w(32.0)
         .h(18.0)
         .padding(2.0)
         .center_y()
         .radius(crate::look::shape::CONTROLS_SWITCH_TRACK)
         .fill(l.c(if on { "switch-on" } else { "switch-off" }))
-        .box_shadow(ring(0.5, l.c("border-hairline")));
-    track = if on { track.justify_end() } else { track.justify_start() };
-    let mut e = track.child(knob);
+        .box_shadow(ring(0.5, l.c("border-hairline"))).child(knob);
     if disabled {
         e = e.opacity(0.45);
     } else if !on {
         // `button.lc-switch:hover:not(:disabled):not(.is-on) { background: var(--lc-switch-off-hover) }`
-        // (shell.css:18926-18928), on `transition: background 160ms var(--lc-ease-out)` (shell.css:18923; the curve is
-        // tokens.css:770).
-        let ease = Curve::tween(crate::look::motion::SWITCH_HOVER_SECONDS, Easing::cubic(0.22, 0.8, 0.24, 1.0));
-        e = e.hover(over_to(l.c("switch-off"), l.c("switch-off-hover"))).hover_motion(ease, ease);
+        // (shell.css:18814–18819; the curve is tokens.css:784).
+        e = e.hover(over_to(l.c("switch-off"), l.c("switch-off-hover"))).hover_motion(ink_motion, ink_motion);
     }
     // Says on or off and whether it can be used, as Electron's `aria-checked` and `disabled` do: a switch that only
     // looked on was silent to a screen reader.

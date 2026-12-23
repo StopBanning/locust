@@ -151,6 +151,10 @@ pub(super) fn fill_draft(s: &mut State, target: &composer::DraftTarget, text: St
     if fill_destination(s) == key {
         s.draft.replace_text(text);
         s.attached = files;
+        // Composer.tsx:1359–1363: a handBack received for the box
+        // on screen returns the actual keyboard to that field. An
+        // answer for a draft elsewhere must not take focus here.
+        s.draft.focused = true;
         true
     } else {
         s.drafts.fill_at(&key, text, files);

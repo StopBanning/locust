@@ -266,6 +266,16 @@ mod team_is_a_board_tests {
             .unwrap()
     }
 
+    /// Which tint is painted over a card, by its own colour.
+    fn wash(rt: &Runtime<State>, key: &str) -> Option<&'static str> {
+        let (at, l) = (card(rt, key).rect, crate::look::controls::Look::new(true));
+        let over = rt.instances.iter().find(|quad| quad.params[1] == rune::render::KIND_GRADIENT
+            && quad.rect.iter().zip(at).all(|(a, b)| (a - b).abs() < 0.75))?;
+        Some(["amber-tint", "green-tint"].into_iter()
+            .find(|token| { let c = l.c(token); [c.r * c.a, c.g * c.a, c.b * c.a, c.a].iter().zip(over.fill).all(|(a, b)| (a - b).abs() < 0.002) })
+            .unwrap_or("another tint"))
+    }
+
     // case: has a class of its own: `.lc-board` is the room task board, a flex COLUMN
     #[test]
     fn team_grid_keeps_cards_beside_each_other() {
@@ -295,27 +305,23 @@ mod team_is_a_board_tests {
         s.people_panel.team["missionOwners"] = serde_json::json!({"done":id,"wait":id});
         let key = format!("team-card-{id}");
         let mut rt = runtime(s);
-        let plain = card(&rt, &key).fill;
+        // shell.css:12140-12148: the card stays opaque and the tint is a wash painted over it.
+        let raised = crate::look::controls::Look::new(true).c("bg-raised");
+        assert_eq!((card(&rt, &key).fill, wash(&rt, &key)), (raised, None), "a card at rest has no tint");
         rt.update(|s, _| s.teammates[0].busy = true);
         settle(&mut rt);
-        assert_eq!(card(&rt, &key).fill, plain, "working has no tint");
+        assert_eq!((card(&rt, &key).fill, wash(&rt, &key)), (raised, None), "working has no tint");
         rt.update(|s, _| {
             s.teammates[0].busy = false;
             s.home.teammates_unseen.insert(s.teammates[0].id.clone());
         });
         settle(&mut rt);
-        assert_eq!(
-            card(&rt, &key).fill,
-            crate::look::controls::Look::new(true).c("green-tint")
-        );
+        assert_eq!((card(&rt, &key).fill, wash(&rt, &key)), (raised, Some("green-tint")));
         rt.update(|s, _| {
             s.home.waiting_for.insert("wait".into(), "Approve".into());
         });
         settle(&mut rt);
-        assert_eq!(
-            card(&rt, &key).fill,
-            crate::look::controls::Look::new(true).c("amber-tint")
-        );
+        assert_eq!((card(&rt, &key).fill, wash(&rt, &key)), (raised, Some("amber-tint")));
     }
 
     // case: a finish is unseen only when nobody was looking, and looking clears it

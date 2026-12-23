@@ -135,3 +135,42 @@ fn text_attachment_from_clipboard_at_the_limit_is_copied_as_bytes() {
     assert_eq!(rt.state.attached, [".locust/attachments/limit.txt"]);
     assert_eq!(std::fs::metadata(dirs.0.join("work/.locust/attachments/limit.txt")).unwrap().len(), CLIPBOARD_LIMIT);
 }
+
+// Composer.tsx:1431–1437: a file paste is consumed only when the shown
+// turn is not running. While it runs the text clipboard remains ordinary
+// input, and Locust neither copies nor attaches the file to the next draft.
+#[test]
+fn file_paste_in_the_running_box_leaves_the_clipboard_text_alone() {
+    for running in [false, true] {
+        let (dirs, _store, mut rt) = window_without_browser_bridge("ask");
+        let outside = dirs.0.join("paste.txt");
+        std::fs::write(&outside, TEXT).unwrap();
+        if running {
+            rt.update(|s, _| {
+                pages::show(s, pages::Page::Conversation);
+                s.flight = Some(Flight {
+                    teammate_id: s.teammates[0].id.clone(),
+                    conversation_id: Some("paste-running".into()),
+                    header: Some(s.teammates[0].clone()),
+                    after_tip: None,
+                    message: Some("Another turn is working.".into()),
+                });
+            });
+            assert!(crate::composer_wiring::composer_running(&rt.state));
+        }
+        click(&mut rt, "composer");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused));
+        rt.paste_content(rune::ClipboardContent::new("clipboard words").with_files([outside]));
+        settle(&mut rt);
+        let copied = dirs.0.join("work/.locust/attachments/paste.txt");
+        if running {
+            assert!(rt.state.attached.is_empty());
+            assert!(!copied.exists());
+            assert_eq!(rt.state.draft.text, "clipboard words");
+        } else {
+            assert_eq!(rt.state.attached, [".locust/attachments/paste.txt"]);
+            assert_eq!(std::fs::read_to_string(copied).unwrap(), TEXT);
+            assert!(rt.state.draft.text.is_empty(), "the file press consumes the paste, not its text alias");
+        }
+    }
+}

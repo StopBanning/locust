@@ -178,7 +178,7 @@ fn a_limit_turn_folds_its_receipt_to_details_and_the_press_brings_it_up() {
     rt.pointer_up(x, y);
     rt.frame(0.0);
     let opened = words(&rt.elements());
-    assert!(opened.iter().any(|x| x == "DURABLE RECEIPT") && opened.iter().any(|x| x == "FAILED"), "{opened:?}");
+    assert!(opened.iter().any(|x| x == "DURABLE RECEIPT") && opened.iter().any(|x| x == "Failed"), "{opened:?}");
     // One press, as Electron's single `open`: the card's rows show at once.
     assert!(opened.iter().any(|x| x == "Runtime") && opened.iter().any(|x| x == "Ledger"), "{opened:?}");
 }
@@ -212,10 +212,26 @@ fn a_warning_is_its_sentence_in_amber_with_no_warning_label() {
 #[test]
 fn a_failed_turn_ends_on_the_durable_receipt() {
     let d = drawn(failed_items(), |_| {});
-    assert_eq!(find(&d, "receipt-tag").text.as_deref(), Some("FAILED"));
+    let tag = find(&d, "receipt-tag");
+    assert_eq!(tag.text.as_deref(), Some("Failed"), "shell.css:26156–26180: not capitals");
+    assert_eq!(tag.text_color, Some(crate::look::controls::Look::new(true).c("red-text")));
     assert_eq!(find(&d, "receipt-line").text.as_deref(), Some("claude 2.1.322 / opus \u{b7} no checkpoints \u{b7} record readable"));
     assert!(words(&d).iter().any(|w| w == "restored from local ledger"));
     assert!(find(&d, "durable-receipt").rect[1] > d.iter().find(|e| e.text.as_deref() == Some("Claude Code could not start: spawn ENOENT")).unwrap().rect[1]);
+}
+
+// status.ts:506, shell.css:2896: a finished turn's opened receipt says Completed in blue.
+#[test]
+fn a_finished_turns_opened_receipt_says_completed_in_blue() {
+    let mut rt = window(vec![Item::User("hi".into())], |snapshot, s| {
+        snapshot.failed = false;
+        s.activity_open.insert(format!("receipt:{}", snapshot.tip), true);
+    });
+    rt.frame(0.3);
+    let d = rt.elements();
+    let tag = find(&d, "receipt-tag");
+    assert_eq!(tag.text.as_deref(), Some("Completed"));
+    assert_eq!(tag.text_color, Some(crate::look::controls::Look::new(true).c("blue-text")));
 }
 
 #[test]

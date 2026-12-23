@@ -5,7 +5,7 @@ use rune::{Env, Runtime};
 #[test]
 fn your_own_agents_is_a_settings_section_heading_not_a_second_page_title() {
     // Screens.tsx:2831–2837; shell.css:25727–25733, including the 4px margin.
-    let font = own_agents_heading_style();
+    let font = box_heading_style();
     assert_eq!((font.size, font.weight, font.tracking), (13.0, 600.0, 0.0));
     for dark in [true, false] {
         for smoothing in [rune::FontSmoothing::Off, rune::FontSmoothing::On] {

@@ -404,11 +404,14 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     if hidden_turns > 0 {
         let press_key = conversation_key.clone();
         let anchor = item_key(s, first_item);
+        let press_anchor = anchor.clone();
         column_opened = true;
         messages = messages.child(text(format!("Show {hidden_turns} earlier turn{}", if hidden_turns == 1 { "" } else { "s" }))
             .key("show-earlier-turns").font(type_::LABEL).color(p.secondary)
-            .role("button").on_press(move |s: &mut State| {
+            .role("button").on_press_tx(move |s: &mut State, tx| {
                 s.earlier_turn_budgets.insert(press_key.clone(), budget.saturating_add(locust_core::thread_view::EARLIER_ROWS_SHOWN));
+                // Thread.tsx:1641–1668 preserves the reader's position through the added height.
+                tx.keep_on_screen(press_anchor.clone());
             }).on_layout_tx(move |s: &mut State, r, tx| {
                 let viewport = s.prompt_rail.viewport_rect;
                 // As in Thread's observer, grow the window when its older edge
@@ -418,7 +421,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     && s.earlier_turn_budgets.get(&conversation_key).copied().unwrap_or(locust_core::thread_view::EARLIER_ROWS_SHOWN) == budget
                 {
                     s.earlier_turn_budgets.insert(conversation_key.clone(), budget.saturating_add(locust_core::thread_view::EARLIER_ROWS_SHOWN));
-                    tx.scroll_key_to(anchor.clone(), 0.0);
+                    tx.keep_on_screen(anchor.clone());
                 }
             }));
     }
@@ -461,28 +464,33 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         .filter(|&at| matches!(items[at], ledger::Item::User(_)))
         .filter_map(|at| (0..at).rev().take_while(|&i| !matches!(items[i], ledger::Item::User(_))).find(|&i| said(i)))
         .collect();
-    let pieces = locust_core::steps_fold::thread_pieces(items, turn_running(s));
-    let drawn_alone: std::collections::HashSet<usize> =
-        pieces.iter().filter_map(|piece| if let locust_core::steps_fold::Piece::Item(i) = piece { Some(*i) } else { None }).collect();
-    let mut steps_at: std::collections::HashMap<usize, Vec<locust_core::steps_fold::StepsGroup>> = std::collections::HashMap::new();
-    for piece in &pieces {
-        if let locust_core::steps_fold::Piece::Steps { run, group } = piece {
-            steps_at.entry(*run).or_default().push(group.clone());
-        }
-    }
+    // missionView.ts buildThread supplies prepared pieces, rather than
+    // grouping the conversation again in Thread's every render. A worker's
+    // index belongs only to the displayed receipt, not a provisional prompt
+    // or a fixture that supplies a different slice.
+    let running = turn_running(s);
+    let source = (items.as_ptr() as usize, items.len());
+    let rows = s.ledger_history.as_ref()
+        .filter(|(held, _)| *held == source
+            && s.ledger.as_ref().is_some_and(|pane| std::ptr::eq(items, pane.items.as_slice())))
+        .map_or_else(|| locust_core::steps_fold::HistoryRows::cold(items, running), |(_, history)| history.view(running));
     // Electron pushes the quota note as it lands, then flushes the edit
     // fold still collecting at that point (missionView.ts:3830–3836).
     // Move only that adjacent fold, not steps before a reply or another turn.
     let mut steps_after_quota = std::collections::HashMap::new();
-    for pair in pieces.windows(2) {
-        if let [locust_core::steps_fold::Piece::Steps { run, .. }, locust_core::steps_fold::Piece::Item(index)] = pair
+    let mut moved_steps = std::collections::HashSet::new();
+    for (left, right) in rows.pieces().zip(rows.pieces().skip(1)) {
+        if let (locust_core::steps_fold::Piece::Steps { run, .. }, locust_core::steps_fold::Piece::Item(index)) = (left, right)
             && crate::failed_turn_cards::recorded_limit(s, items, *index)
             && *run >= first_item
-            && let Some(lines) = steps_at.remove(run)
+            && !moved_steps.contains(run)
+            && let Some(lines) = rows.steps_at(*run)
         {
+            moved_steps.insert(*run);
             steps_after_quota.insert(*index, lines);
         }
     }
+    let steps_at = |index| (!moved_steps.contains(&index)).then(|| rows.steps_at(index)).flatten();
     // A turn stopped before it said anything and then sent again with the same words gives way to the one sent again:
     // one message, not two (Thread.tsx `sentAgainBy`, 0.496).
     let given_way = locust_core::sent_again::given_way(items);
@@ -490,7 +498,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     let full_plan = running_live.as_ref().filter(|live| live.plan.as_ref().is_some_and(|steps| !steps.is_empty()))
         .and_then(|live| items.iter().enumerate().skip(first_item).rev().find_map(|(index, item)| match item {
             ledger::Item::Plan { id, steps, .. } if !steps.is_empty()
-                && drawn_alone.contains(&index) && !steps_at.contains_key(&index)
+                && rows.drawn_alone(index) && steps_at(index).is_none()
                 && !given_way.iter().any(|&(start, end)| (start..end).contains(&index))
                 && !crate::failed_turn_cards::said_by_the_limit_card(s, items, index)
                 && !plan_is_the_answer(items, index) =>
@@ -517,15 +525,19 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     };
     let is_limit = |i: usize| matches!(items[i], ledger::Item::Limit { .. });
     let mut limits_before: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
-    for (at, piece) in pieces.iter().enumerate() {
+    let mut next = None;
+    for piece in rows.pieces().rev() {
         if let locust_core::steps_fold::Piece::Item(limit) = *piece
             && is_limit(limit)
-            && let Some(next) = pieces[at + 1..].iter().map(anchor).find(|&i| !is_limit(i))
-            && (first_item..limit).contains(&next)
         {
-            limits_before.entry(next).or_default().push(limit);
+            if let Some(next) = next.filter(|&i| (first_item..limit).contains(&i)) {
+                limits_before.entry(next).or_default().push(limit);
+            }
+        } else {
+            next = Some(anchor(piece));
         }
     }
+    for limits in limits_before.values_mut() { limits.reverse(); }
     let moved: std::collections::HashSet<usize> = limits_before.values().flatten().copied().collect();
     let order: Vec<usize> = (first_item..items.len()).filter(|i| !moved.contains(i))
         .flat_map(|i| limits_before.get(&i).into_iter().flatten().copied().chain(std::iter::once(i)))
@@ -571,7 +583,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // The turn in the order it happened: the steps lines of a run drawn where the run began (a message with nothing
         // on screen does not split it), and an item no piece holds -- that message, a row the host added after the run
         // ended (in the foot's files) -- not drawn on its own.
-        if let Some(lines) = steps_at.get(&index) {
+        if let Some(lines) = steps_at(index) {
             for line in lines {
                 let held: Vec<ledger::Item> = line.items.iter().map(|&i| items[i].clone()).collect();
                 // Under the words, at their indent: a run's steps are part of the reply (Thread.tsx `item.type === 'steps'`).
@@ -580,7 +592,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             }
             continue;
         }
-        if !drawn_alone.contains(&index) {
+        if !rows.drawn_alone(index) {
             continue;
         }
         let content = match item {
@@ -2755,6 +2767,53 @@ mod renderer_newest_interaction_tests {
 #[cfg(test)]
 mod renderer_newest_scroll_tests {
     use super::*;
+    // Thread.tsx:1641–1668 keeps the old line in its screen position on
+    // both manual and automatic loading, rather than jumping to the new rows.
+    #[test]
+    fn job207_loading_earlier_turns_holds_the_readers_old_line() {
+        fn items() -> Vec<ledger::Item> {
+            (0..21).flat_map(|n| std::iter::once(ledger::Item::User(format!("Question number {n}.")))
+                .chain((0..60).map(move |at| ledger::Item::Assistant { item_id: format!("m_{n}_{at}"), text: format!("Answer {n}.{at}"), r#final: true }))).collect()
+        }
+        fn view(s: &State, automatic: bool) -> El {
+            let port = col().key("messages").w_full().h_full().scroll(ScrollSpec { stick_bottom: true })
+                .on_layout_tx(|s: &mut State, r, _| s.prompt_rail.viewport_rect = r);
+            let port = if automatic { port.on_at_bottom(|s: &mut State, at| s.thread_away = !at) } else { port };
+            port.child(message_column(&items(), "", &Palette::new(true), s))
+        }
+        for automatic in [false, true] {
+            let s = State::default();
+            let (first, _) = held_back(&s, &items());
+            assert!(first > 0);
+            let key = format!("{}-person-bubble", item_key(&s, first));
+            let view: fn(&State, &mut rune::Cx<State>) -> El = if automatic {
+                |s, _| view(s, true)
+            } else {
+                |s, _| view(s, false)
+            };
+            let mut rt = Box::new(rune::Runtime::new(s, view, (1000.0, 600.0), rune::Env::new(true, 1.0)));
+            let rect = |rt: &rune::Runtime<State>, key: &str| {
+                rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).expect(key).rect
+            };
+            for _ in 0..8 { rt.frame(0.016); }
+            let view = rect(&rt, "messages");
+            assert!(rect(&rt, &key)[1] < view[1] - 600.0, "history must exceed the viewport");
+            rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, 100000.0);
+            rt.frame(0.016);
+            let before = rect(&rt, &key)[1];
+            assert!(before > view[1] + 2.0 && before < view[1] + view[3] - 2.0, "the reader sees the old bubble: {before} {view:?}");
+            if !automatic {
+                let (x, y) = rt.find("show-earlier-turns").expect("pressable earlier turns");
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            }
+            for _ in 0..90 { rt.frame(0.016); }
+            let after = rect(&rt, &key)[1];
+            assert_eq!(rt.state.earlier_turn_budgets.get("preview"), Some(&800), "one earlier page revealed");
+            assert!((after - before).abs() < 1.5, "{automatic}: the old line must stay at {before}, not {after}");
+        }
+    }
+
     #[test]
     fn scrolling_to_the_older_edge_reveals_the_next_budget() {
         let mut rt = rune::Runtime::new(State::default(), |s, _| {

@@ -122,6 +122,9 @@ fn stopped_with_the_run_is_amber_and_says_why() {
     let l = crate::look::controls::Look::new(true);
     let badge = els.iter().find(|e| e.key.as_deref() == Some("conv/c1/badge")).map(|e| e.fill);
     assert_eq!(badge, Some(l.c("amber-tint")), "is-stalled");
+    // ActivityCard.tsx:1321: the stopped background tooltip explains recovery.
+    assert_eq!(els.iter().find(|e| e.key.as_deref() == Some("conv/c1/badge")).unwrap().help.as_deref(),
+        Some("The teammate's run ended while this was still running in the background, and the work stopped with it. Ask for it again and it can run in the foreground."));
     // Not the green `done` that read as finished work.
     assert!(!words.iter().any(|w| w == "done"), "{words:?}");
 }

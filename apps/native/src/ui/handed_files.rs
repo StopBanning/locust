@@ -289,7 +289,7 @@ pub(super) fn view(
                     .key(format!("handed-group-{scope}-{idx}"))
                     .child(pill)
                     .child(copy)
-                    .child(small(&crate::look::icons::DOWNLOAD, format!("handed-file-save-{scope}-{idx}"), format!("Save a copy of {}", file.path), false).on_press_tx(move |s: &mut State, tx: &mut Tx| save_handed_copy(s, tx, &save_scope, &save_path))),
+                    .child(small(&crate::look::icons::DOWNLOAD, format!("handed-file-save-{scope}-{idx}"), format!("Save a copy of {}", file.path), false).help("Save a copy…").on_press_tx(move |s: &mut State, tx: &mut Tx| save_handed_copy(s, tx, &save_scope, &save_path))),
             );
         }
         container = container.child(pills);

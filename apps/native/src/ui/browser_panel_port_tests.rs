@@ -1429,3 +1429,41 @@ fn a_new_browser_activity_alone_asks_the_window_to_look_again() {
     assert!(settled, "nothing new: the poll reports no change (else this test proves nothing)");
     assert!(changed, "a teammate starting to use the browser is a change");
 }
+
+// BrowserPanel.tsx:33–45: a pointer-down outside the + and its menu closes
+// it without taking the pressed control's own action or keyboard focus.
+#[test]
+fn pressing_outside_the_new_tab_menu_dismisses_it_and_still_edits_the_address() {
+    let mut rt = panel(|s| {
+        wren(s, "teal");
+        tab(s, "Already open", "https://example.com/");
+    });
+    press(&mut rt, "browser-new-tab");
+    assert!(has(&rt, "browser-new-tab-menu"));
+    // The + itself is excluded from the observer, so it still toggles closed
+    // instead of having the observer close first and the press reopen it.
+    press(&mut rt, "browser-new-tab");
+    assert!(!has(&rt, "browser-new-tab-menu"));
+    press(&mut rt, "browser-new-tab");
+    let (x,y) = hit_address(&rt);
+    rt.pointer_down(x,y);
+    rt.frame(0.016);
+    assert!(!has(&rt, "browser-new-tab-menu"), "outside pointer-down must dismiss before release");
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    assert!(info(&rt, "browser-address").focused, "the outside press still focused the real address field");
+    rt.paste("fixture"); rt.frame(0.016);
+    assert!(rt.state.browser.address.text.contains("fixture"));
+    assert_eq!(host(&rt).tabs.len(), 1, "dismissal must not make a tab");
+    press(&mut rt, "browser-new-tab");
+    let (x,y) = rt.find("middle").unwrap();
+    rt.pointer_down(x,y); rt.frame(0.016);
+    assert!(!has(&rt, "browser-new-tab-menu"), "a press elsewhere in the window also dismisses");
+    rt.pointer_up(x,y); rt.frame(0.016);
+}
+
+fn hit_address(rt: &Runtime<State>) -> (f32,f32) {
+    let (x,y) = rt.find("browser-address").unwrap();
+    assert!(rt.element_at(x,y).unwrap().path().split('/').any(|part| part == "browser-address"));
+    (x,y)
+}

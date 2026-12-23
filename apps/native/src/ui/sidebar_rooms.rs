@@ -124,7 +124,8 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         .hover(l.c("hover-surface"))
         .role("button")
         .label(room.name.clone())
-        .help(format!("{}: a room with {}", room.name, members.join(" and ")))
+        .description(format!("{}: a room with {}", room.name, members.join(" and ")))
+        .help(format!("Open {}", room.name))
         // The dot's slot at the left, as a conversation's (Sidebar.tsx `roomRow`): its footprint kept empty while an
         // answer runs (`.lc-conv__working`), else the quiet completed dot (`lc-dot lc-tone-blue is-quiet`).
         .child(if running {

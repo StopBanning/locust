@@ -76,9 +76,9 @@ fn pump(rt: &mut rune::Runtime<State>, what: &str, done: impl Fn(&State) -> bool
     let deadline = Instant::now() + Duration::from_secs(30);
     while !done(&rt.state) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        rt.update(|s, _| {
+        rt.update(|s, tx| {
             crate::turn_undo::poll(s);
-            crate::changes_panel::poll(s);
+            crate::changes_panel::poll(s, tx);
         });
         rt.frame(0.05);
         std::thread::sleep(Duration::from_millis(10));

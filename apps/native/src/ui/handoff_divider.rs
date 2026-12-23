@@ -260,6 +260,7 @@ pub(super) fn composer_omissions(s: &State, teammate: &Teammate, p: &Palette) ->
                 false,
             )
             .key(format!("handoff-omit-{name}"))
+            .help(format!("Leave out {words}: it is not sent with this message"))
             .on_press(move |s: &mut State| {
                 if !s.left_out_by_you.iter().any(|x| x == &name_owned) {
                     s.left_out_by_you.push(name_owned.clone());

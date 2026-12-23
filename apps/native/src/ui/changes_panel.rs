@@ -315,7 +315,7 @@ pub(super) type ReadResult = (
     Result<changes::Folder, String>,
     Result<Vec<(String, serde_json::Value)>, String>,
 );
-pub(super) fn poll(s: &mut State) -> bool {
+pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     let folder = root(s);
     if folder != s.changes_repo_root {
@@ -390,6 +390,9 @@ pub(super) fn poll(s: &mut State) -> bool {
                 Ok(walk) => Walk::Shown(walk),
                 Err(why) => Walk::Failed(why),
             });
+            // ChangesPanel.tsx:58 — the completed (or refused) walkthrough
+            // starts its reading at the top, once, when the answer lands.
+            tx.scroll_to_instant("changes-diffs", 0.0, 0.0);
         }
         changed = true;
     }
@@ -846,7 +849,8 @@ fn render_file_tree(
                     } else {
                         s.changes.folded.remove(&active);
                     }
-                    tx.scroll_into_view_in("changes-diffs", format!("changes-file-{active}"));
+                    // ChangesPanel.tsx:100 scrollIntoView({ block: "start" }).
+                    tx.scroll_key_to(format!("changes-file-{active}"), 0.0);
                 });
         out.push(if let Some(folder) = beside_folder {
             let folder = folder.to_owned();
@@ -883,8 +887,11 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: boo
                 // The commit on show keeps its ground under the pointer: Rune's hover lies over the fill, and a second wash would
                 // brighten it in Liquid glass.
                 .hover(if active { Color::TRANSPARENT } else { l.c("hover-surface") })
-                .child(text(words).font(if beside { description(&l) } else { type_::BODY })
+                .child(text(words.clone()).font(if beside { description(&l) } else { type_::BODY })
                     .color(l.c(if active { "text-primary" } else { "text-secondary" })).truncate());
+            if sha != "all" {
+                commit = commit.help(words);
+            }
             if let Some(meta) = meta {
                 commit = commit.child(text(meta).font(rune::TextStyle { size: crate::look::type_::CHANGES_COMMIT_META_PX, line_height: crate::look::type_::CHANGES_COMMIT_META_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).truncate());
             }

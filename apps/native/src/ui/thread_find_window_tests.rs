@@ -191,3 +191,27 @@ fn a_long_conversations_earlier_turns_can_be_searched_too() {
     assert!(!rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("earlier turn"))), "none left to offer");
     let _ = first;
 }
+
+// ThreadFind.tsx:109–124: returnTo holds the actual document.activeElement,
+// not just whether it happened to be the composer.
+#[test]
+fn job207_close_find_restores_the_exact_prior_control() {
+    let mut rt = window(said(1, "deploy deploy").to_vec());
+    // Focus a real control via the mounted runtime. Keep the full path: a
+    // different control with the same key would not be the same focus target.
+    rt.update(|_, tx| tx.focus_key("plus"));
+    settle(&mut rt);
+    let prior = rt.elements().into_iter().find(|e| e.focused && e.key.as_deref() == Some("plus"))
+        .expect("the real attachment control is focused").path;
+    rt.key(KeyEvent { key: Key::Command('f'), mods: Mods { cmd: true, logo: true, ..Default::default() } });
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("find-query")));
+    press(&mut rt, "find-close");
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.focused && e.path == prior), "Find returns focus to {prior}");
+    rt.key(KeyEvent { key: Key::Command('f'), mods: Mods { cmd: true, logo: true, ..Default::default() } });
+    settle(&mut rt);
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.focused && e.path == prior), "Escape also returns to {prior}");
+}

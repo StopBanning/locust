@@ -231,7 +231,7 @@ pub(super) fn shell_command_folded(summary: &str, arguments: &str) -> bool {
 
 /// `.lc-filerow.is-shell`: the command first, then its verdict in a green, red, amber or quiet badge, then the
 /// quiet words after it ("no output", the time it took). A chevron only when something is behind it (`is-static`).
-fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, took: Option<String>, in_steps: bool, expandable: bool, open: bool, p: &Palette) -> El {
+fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, took: Option<String>, badge_help: Option<&str>, command_help: Option<String>, in_steps: bool, expandable: bool, open: bool, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let marker = format!(" · {result}");
     let (title, rest) = match label.rfind(&marker) {
@@ -249,13 +249,15 @@ fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, ba
     // a duration has margin-left:auto (shell.css:2380–2387).
     let gap = l.t.px("space-5");
     let mono = l.ty.mono.lh(l.ty.mono.size * 1.5);
-    let title = text(title).key(format!("{key}/command")).font(mono).color(l.c("text-secondary"))
+    let mut title = text(title).key(format!("{key}/command")).font(mono).color(l.c("text-secondary"))
         .shrink().min_w(0.0).truncate_middle();
+    if let Some(command) = command_help { title = title.help(command); }
     let mark = crate::look::controls::glyph(&l, &crate::look::icons::TERMINAL, 14.0, Some(l.c("violet")))
         .key(format!("{key}/command-terminal")).shrink_weight(0.0);
-    let badge = el().key(format!("{key}/badge")).px(l.t.px("space-2")).py(1.0)
+    let mut badge = el().key(format!("{key}/badge")).px(l.t.px("space-2")).py(1.0)
         .radius(l.t.px("radius-control")).fill(bg)
         .shrink_weight(0.0).child(text(result.to_owned()).font(mono).color(fg));
+    if let Some(help) = badge_help { badge = badge.help(help); }
     let mut details = row().key(format!("{key}/details")).center_y().gap(gap)
         .shrink_weight(0.0).children(badges).child(badge);
     let suffix = if let Some(took) = took.as_deref() {
@@ -678,7 +680,7 @@ fn copy_whole_file(s: &mut State, tx: &mut Tx, path: &str, authority: &CloudFile
 
 /// A row per file, each folded but the one `default` names (or every one, in verbose mode). A new Markdown file opens
 /// as the document it is, and a new web page as the page, run beside the conversation.
-fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option<&str>, p: &Palette, s: &State, scope: &str, authority: &CloudFileAuthority) -> El {
+fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option<&str>, p: &Palette, s: &State, scope: &str, authority: &CloudFileAuthority, helper_call: bool) -> El {
     let mut rows = col().w_full().gap(4.0);
     for entry in files {
         let key = format!("{scope}/{}", entry.key);
@@ -699,7 +701,14 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
             text(word.to_owned()).font(type_::LABEL).color(p.secondary).role("button").label(label).key(format!("{key}/{end}"))
         };
         let mut filename = disclosure(key.clone(), label, open, p).grow(1.0).shrink().self_center();
-        if authority.here == Some(false) { filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}")); }
+        if helper_call {
+            // HelperCalls holds the recorded path in the title untouched (ActivityCard.tsx:1108).
+            filename = filename.help(entry.file.path.clone());
+        } else if authority.here == Some(false) {
+            filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}"));
+        } else {
+            filename = filename.help(locust_core::path_words::display_path(&entry.file.path, folder.as_deref()));
+        }
         filename = authority.file_menu(s, &entry.file.path, filename);
         let mut heading = row().w_full().center_y().gap(6.0)
             .child(row().grow(1.0).min_w(0.0).center_y().gap(crate::look::controls::Look::of(p).t.px("space-5"))
@@ -834,13 +843,13 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
 }
 
 pub(super) fn activity_item(item: &ledger::Item, p: &Palette, s: &State, scope: &str) -> El {
-    activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), &CloudFileAuthority::default(), false)
+    activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), &CloudFileAuthority::default(), false, false)
 }
 pub(super) fn activity_plan_for_column(item: &ledger::Item, p: &Palette, s: &State, scope: &str, column: &super::compare_view::ColumnFiles) -> El {
-    activity_item_with_files(item, p, s, scope, Vec::new(), &CloudFileAuthority::column(column), false)
+    activity_item_with_files(item, p, s, scope, Vec::new(), &CloudFileAuthority::column(column), false, false)
 }
 
-fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: &str, files: Vec<locust_core::activity_entries::FileEntry>, authority: &CloudFileAuthority, in_steps: bool) -> El {
+fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: &str, files: Vec<locust_core::activity_entries::FileEntry>, authority: &CloudFileAuthority, in_steps: bool, helper_call: bool) -> El {
     let finished = authority.column.as_ref().map_or_else(
         || s.ledger.as_ref().is_some_and(|pane| !pane.snapshot.running), |col| !col.running);
     if let ledger::Item::Plan { id, steps, finished: ended, stopped, .. } = item
@@ -855,15 +864,16 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         let key = format!("{scope}/step/{}", activity_id(item));
         let open = s.activity_open.get(&key).copied().unwrap_or(verbose(s));
         let mut step = col().w_full().child(disclosure(key, "Step change".into(), open, p));
-        if open { step = step.child(activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), authority, true)); }
+        if open { step = step.child(activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), authority, true, helper_call)); }
         return step;
     }
     if !files.is_empty() {
         let default = locust_core::activity_entries::default_open(&files).map(str::to_owned);
-        return file_rows(&files, default.as_deref(), p, s, scope, authority);
+        return file_rows(&files, default.as_deref(), p, s, scope, authority, helper_call);
     }
     if let Some((name, _, _)) = locust_core::activity_entries::unreported(item) {
-        return file_without_diff(item, name, false, s, p, scope, authority);
+        let row = file_without_diff(item, name, false, s, p, scope, authority);
+        return if helper_call { row.help(name.to_owned()) } else { row };
     }
     let label = match item {
         ledger::Item::Tool {
@@ -931,14 +941,28 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
         _ => false,
     };
     let shell = match item {
-        ledger::Item::Tool { name, status, detail, .. } if is_shell_tool(name) && !detail.helper => {
+        ledger::Item::Tool { name, summary, status, detail } if is_shell_tool(name) && !detail.helper => {
             let badges = [reach_badge(s, &key, detail, p), sandbox_badge(s, &key, *status, detail, p)].into_iter().flatten().collect();
-            Some((tool_result(*status, detail, finished), shell_badge(*status, detail, finished), badges, command_took(*status, detail)))
+            // missionView.ts:423 maps refused/declined status *only* to the
+            // recorded output as refusal detail. ActivityCard.tsx:1256–1259.
+            let help = if matches!(detail.runtime_status.as_str(), "declined" | "refused") {
+                Some(if detail.output.is_empty() { "Refused before it ran".to_owned() }
+                    else { format!("Refused before it ran: {}", detail.output) })
+            } else if detail.background && detail.background_ended == "stopped-with-run" {
+                Some("The teammate's run ended while this was still running in the background, and the work stopped with it. Ask for it again and it can run in the foreground.".to_owned())
+            } else { None };
+            let command_help = helper_call.then(|| {
+                // A described command still has its command in arguments. Older
+                // scalar summaries are the command itself (HelperCalls :1128).
+                let command = if detail.arguments.trim().is_empty() { summary } else { &detail.arguments };
+                locust_core::shell_words::displayed_command(command)
+            });
+            Some((tool_result(*status, detail, finished), shell_badge(*status, detail, finished), badges, command_took(*status, detail), help, command_help))
         }
         _ => None,
     };
-    let heading = if let Some((result, badge, badges, took)) = shell {
-        shell_heading(key.clone(), label, &result, badge, badges, took, in_steps, expandable, open, p)
+    let heading = if let Some((result, badge, badges, took, help, command_help)) = shell {
+        shell_heading(key.clone(), label, &result, badge, badges, took, help.as_deref(), command_help, in_steps, expandable, open, p)
     } else if expandable {
         disclosure(key.clone(), label, open, p)
     } else {
@@ -951,6 +975,20 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                 .wrap_anywhere(),
         )
     };
+    // HelperCalls :1138: name/target title, not the completion status.
+    let heading = if helper_call {
+        if let ledger::Item::Tool { name, summary, detail, .. } = item
+            && !is_shell_tool(name) && !detail.helper {
+            let title = if let Some(did) = locust_core::steps_line::tool_did(name, 1) {
+                let mut chars = did.chars();
+                chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+            } else {
+                let target = locust_core::tool_fold::shown_name_with_target(name, summary, &detail.arguments, &detail.display_target);
+                locust_core::path_words::relative_path(&target, authority.folder(s).as_deref())
+            };
+            heading.help(title)
+        } else { heading }
+    } else { heading };
     let heading = match item {
         ledger::Item::Tool { name, summary, .. }
             if !is_shell_tool(name) && crate::file_menu::looks_like_file_path(summary) =>
@@ -1000,7 +1038,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                 }
                 for child in &d.children {
                     body = body.child(activity_item_with_files(child, p, s, &key,
-                        locust_core::activity_entries::files(child), authority, false));
+                        locust_core::activity_entries::files(child), authority, false, true));
                 }
             }
             ledger::Item::Plan { steps, finished: ended, .. } => {
@@ -1970,7 +2008,7 @@ fn activity_group_with_authority(
                             locust_core::activity_entries::unreported(item).map(|(path, _, _)| path),
                         _ => None,
                     };
-                    list = list.child(activity_item_with_files(item, p, s, scope, files, authority, true));
+                    list = list.child(activity_item_with_files(item, p, s, scope, files, authority, true, false));
                     if authority.show_disk_actions() && let Some(path) = picture_path
                         && let Some(pic) = authority.picture(s, path, false, p)
                     {
@@ -2347,12 +2385,27 @@ mod tests {
                     added: 1, removed: 1, truncated: false,
                 });
             }
+            // An absolute recorded path must not be replaced by the shortened
+            // display name in this nested title (ActivityCard.tsx:1108).
+            let mut absolute = sample_tool("absolute-menu", "Edit", "/fixture/project/attachments/far.txt", false);
+            if let ledger::Item::Tool { detail, .. } = &mut absolute {
+                detail.patch = Some(locust_core::activity_entries::Patch {
+                    text: "diff --git a//fixture/project/attachments/far.txt b//fixture/project/attachments/far.txt\n--- a//fixture/project/attachments/far.txt\n+++ b//fixture/project/attachments/far.txt\n@@ -1 +1 @@\n-old\n+new\n".into(),
+                    added: 1, removed: 1, truncated: false,
+                });
+            }
             let found = sample_tool("path-menu", "Read", "notes/found.txt", false);
             let nonpath = sample_tool("plain-menu", "Search", "ordinary words", false);
+            let mut shell = sample_tool("shell-menu", "Bash", "Try a command", false);
+            if let ledger::Item::Tool { detail, .. } = &mut shell {
+                detail.arguments = "bash -lc 'echo one && echo two'".into();
+                detail.runtime_status = "refused".into();
+                detail.output = "Not allowed here".into();
+            }
             if let ledger::Item::Tool { detail, .. } = &mut helper {
                 detail.helper = true;
                 detail.helper_type = "Explore".into();
-                detail.children = vec![changed, found, nonpath];
+                detail.children = vec![changed, absolute, found, nonpath, shell];
             }
             let p = Palette::new(true);
             col().w_full().h_full().child(activity_item(&helper, &p, s, "conv"))
@@ -2362,6 +2415,16 @@ mod tests {
         let (x, y) = rt.find("fold/conv/helper-menu").unwrap();
         rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.05);
         rt.settle_all(); rt.frame(0.05);
+        // ActivityCard.tsx:1108,1128,1138: each child keeps its recorded title;
+        // the described command's hover still names the whole command. The
+        // refusal's own badge says what the recorded refusal reported.
+        let items = rt.elements();
+        for title in ["notes/changed.txt", "/fixture/project/attachments/far.txt", "notes/found.txt", "ordinary words",
+            "echo one && echo two", "Refused before it ran: Not allowed here"] {
+            assert!(items.iter().any(|e| !e.exiting && e.help.as_deref() == Some(title)), "missing helper hover: {title}");
+        }
+        let command = items.iter().find(|e| e.key.as_deref() == Some("conv/helper-menu/shell-menu/command")).unwrap();
+        assert_eq!(command.help.as_deref(), Some("echo one && echo two"));
         for (words, name) in [("notes/changed.txt", "changed.txt"), ("notes/found.txt", "found.txt")] {
             let node = rt.elements().into_iter().find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(words)))
                 .unwrap_or_else(|| panic!("missing helper path {words}"));

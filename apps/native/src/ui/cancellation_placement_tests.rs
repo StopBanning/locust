@@ -387,7 +387,7 @@ fn the_stopped_picture_record_opens_with_a_cancelled_durable_receipt() {
     let card = keyed("durable-receipt").expect("the restored stop has a card, not Details");
     let title = keyed("receipt-title").expect("the words in the card's head");
     assert_eq!(title.text.as_deref(), Some("DURABLE RECEIPT"));
-    assert_eq!(keyed("receipt-tag").unwrap().text.as_deref(), Some("CANCELLED"));
+    assert_eq!(keyed("receipt-tag").unwrap().text.as_deref(), Some("Cancelled"), "shell.css:26156–26180: not capitals");
     assert_eq!(keyed("receipt-line").unwrap().text.as_deref(), Some("codex / gpt-6.1-sol · no checkpoints · record readable"));
     assert!(keyed("receipt-details").is_none());
     let stopped = keyed("stopped-rule").expect("CancellationCard before ReceiptCard");

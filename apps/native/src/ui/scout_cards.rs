@@ -1549,6 +1549,7 @@ pub(super) fn invite_team_tile(l: &Look) -> El {
         .hover(l.c("hover-surface"))
         .role("button")
         .label(SCOUT_NOT_NOW_LABEL)
+        .help("Not now")
         .key("scout-not-now")
         .on_press(|s: &mut State| {
             s.scout.not_now = true;
@@ -2064,6 +2065,8 @@ pub(super) mod tests {
         let card = |key| elements.iter().position(|e| e.key.as_deref() == Some(key)).unwrap();
         assert!(card("home-card-lin") < card("scout-invite-card"));
         assert_eq!(elements[card("scout-not-now")].label.as_deref(), Some("Not now: do not offer Scout again"));
+        // HomeTeam.tsx:209: the short title is independent of the spoken description.
+        assert_eq!(elements[card("scout-not-now")].help.as_deref(), Some("Not now"));
         assert!(elements.iter().any(|e| e.text.as_deref() == Some("Meet Scout")), "the card's own words");
 
         click_key(&mut home, "scout-invite-card");

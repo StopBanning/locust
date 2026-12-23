@@ -111,7 +111,7 @@ pub(crate) fn application(app: rune::App<State>, background: bool) -> rune::App<
         // Electron v44.7.0 lib/browser/api/menu-item-roles.ts:89–92,101–103,211–217,229–231.
         .menu_item(rune::MenuItem::new("Delete", |_, tx| {
             tx.send_key(rune::KeyEvent { key: rune::Key::Delete, mods: rune::Mods::default() });
-        }).menu("Edit"))
+        }).menu("Edit").before_action("selectAll:"))
         .menu_item(rune::MenuItem::new("Toggle Full Screen", |_, tx| tx.toggle_full_screen())
             .menu("View").key_equivalent("ctrl+cmd+f".parse().expect("full screen equivalent")).keys_first())
         .menu_item(rune::MenuItem::new("Zoom", |_, tx| tx.toggle_maximized()).menu("Window"))

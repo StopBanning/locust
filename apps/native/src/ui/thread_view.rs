@@ -360,6 +360,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .on_submit(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             .on_input_key(composer_input_key)
             .on_input_paste(|s: &mut State, content, _| {
+                // Composer.tsx:1431–1437 leaves a paste alone while this
+                // turn runs. Return false so the field still receives text
+                // in the clipboard (without copying or attaching a file).
+                if composer_running(s) { return false; }
                 let files = content.files();
                 if !files.is_empty() {
                     crate::composer_wiring::attach_pasted_paths(s, files);
@@ -677,6 +681,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 let cmd = command.clone();
                 menu = menu.child(
                     el().key(crate::composer_wiring::slash_row_key(index)).w_full()
+                        .help(format!("{name} — {detail}"))
                         .padding(6.0)
                         .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
                         .fill(if active { p.selected } else { completion_ground })
@@ -811,6 +816,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         let picked = choice.clone();
                         menu = menu.child(
                             el().w_full()
+                                .key(format!("file-completion-{index}"))
+                                .help(path.clone())
                                 .padding(6.0)
                                 .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
                                 .fill(if active { p.selected } else { completion_ground })
@@ -881,6 +888,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             if queue_on_screen_running(s) {
                 actions = actions.child(
                     el().padding(6.0)
+                        .key("queued-stop-and-send")
+                        .help(format!("Stops {} and sends this now ({} while typing)", working_name(s), crate::sidebar::window_keys("Ctrl+Enter")))
                         .child(
                             text(composer::STOP_AND_SEND_NOW_LABEL)
                                 .font(type_::LABEL)
@@ -2702,6 +2711,14 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
     } else {
         if !open {
             plus = plus.help("Attach files, or choose the folder teammates work in");
+        } else {
+            // PlusMenu.tsx:137–150: close on outside pointer-down, but the
+            // separately anchored satellites are part of the same seat.
+            plus = plus.on_press_outside(|s: &mut State, target, _| {
+                if !target.is_some_and(|path| path.split('/').any(|part| part == "plus-menu")) {
+                    s.plus_menu = false;
+                }
+            });
         }
         // Chromium's native button (PlusMenu.tsx:207–215) also activates on Return.
         // Rune reserves Return on a plain button for the window default; Space still uses on_press.

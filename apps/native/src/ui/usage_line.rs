@@ -52,7 +52,8 @@ pub(super) fn line(s: &State, l: &crate::look::controls::Look) -> Option<El> {
                     .key("usage-line-open")
                     .role("button")
                     .label(format!("{facts} Details"))
-                    .help(OPEN_TITLE)
+                    .description(OPEN_TITLE)
+                    .help(format!("{facts} in the last 30 days. {OPEN_TITLE}"))
                     .focusable(true)
                     .child(text(facts).font(l.ty.body).color(l.c("text-secondary")))
                     .child(spark)
@@ -95,6 +96,9 @@ mod tests {
             assert_eq!(button.role(), Role::Button);
             assert_eq!(button.label(), Some("1 turn · 5.5k tokens Details"));
             assert_eq!(button.description(), Some("Every agent and model: limits, activity and what each used"));
+            // UsageLine.tsx:85: the pointer title retains the period and the facts.
+            assert_eq!(rt.elements().into_iter().find(|e| e.key.as_deref() == Some("usage-line-open")).unwrap().help.as_deref(),
+                Some("1 turn · 5.5k tokens in the last 30 days. Every agent and model: limits, activity and what each used"));
             assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("usage-line-open") && e.focusable));
             assert!(!rt.state.usage_panel.open);
             assert!(rt.accessibility_action("usage-line-open", Action::Click, None));

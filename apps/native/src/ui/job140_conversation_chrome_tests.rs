@@ -109,7 +109,17 @@ fn a_cancelled_record_reopens_with_the_durable_receipt_under_the_stopped_card() 
         assert!(!has(&live, "durable-receipt"), "only a reopened record draws this block");
         let mut rt = window(state(false, true, false), dark);
         assert_eq!(el(&rt, "receipt-title").text.as_deref(), Some(title));
-        assert_eq!(el(&rt, "receipt-tag").text.as_deref(), Some(tag));
+        // shell.css:26156–26188 lowers the tag's word, raises its first letter and paints a dot before it.
+        let badge = el(&rt, "receipt-tag");
+        assert_eq!(tag, "CANCELLED");
+        assert_eq!(badge.text.as_deref(), Some("Cancelled"));
+        assert_eq!(badge.text_color, Some(crate::look::tokens(dark).color("text-muted")));
+        let title_box = el(&rt, "receipt-title").rect;
+        let after = badge.rect[0] - (title_box[0] + title_box[2]);
+        assert!((after - 15.5).abs() < 1.1, "one space and the dot's 12 px, as Electron: {after}");
+        let dot = rt.elements().into_iter().find(|e| !e.exiting && e.rect[2] == 6.0 && e.rect[3] == 6.0
+            && (e.rect[0] - (badge.rect[0] - 12.0)).abs() < 0.1 && (e.rect[1] - badge.rect[1]).abs() < 20.0).expect("the tag's dot");
+        assert_eq!(dot.fill, crate::look::tokens(dark).color("text-muted"));
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(restored)));
         let line = format!("claude 2.1.322 / sonnet {separator} {none} {separator} {readable}");
         assert_eq!(el(&rt, "receipt-line").text.as_deref(), Some(line.as_str()));

@@ -300,3 +300,13 @@ fn the_thread_jump_is_anchored_inside_its_padded_scroller_in_both_themes() {
         assert!(rt.find("jump-to-bottom").is_none(), "the actual click restores following the latest reply");
     }
 }
+
+
+// JumpToBottom.tsx:40: the title is the same wording as the accessible name.
+#[test]
+fn job207_jump_hover_names_the_newest_message_and_live_state() {
+    for (working, expected) in [(false, "Go to the newest message"), (true, "Still working. Go to the newest message")] {
+        let rt = drawn(working, false);
+        assert_eq!(info(&rt, "jump-to-bottom").help.as_deref(), Some(expected));
+    }
+}

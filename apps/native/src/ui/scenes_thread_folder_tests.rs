@@ -90,7 +90,7 @@ fn changes_and_the_folder_button_are_about_the_folder_the_conversation_ran_in() 
     rt.frame(0.016);
     assert!(rt.state.changes.open, "Changes opened beside the conversation");
     assert_eq!(rt.state.changes.folder, ran, "Changes reads where the conversation ran");
-    rt.update(|s, _| { crate::changes_panel::poll(s); });
+    rt.update(|s, tx| { crate::changes_panel::poll(s, tx); });
     assert!(rt.state.changes.open && rt.state.changes.folder == ran, "and the next poll does not take it to the window's folder");
 }
 
