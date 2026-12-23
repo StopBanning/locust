@@ -291,7 +291,7 @@ fn teammate_active(s: &State, id: &str) -> bool {
         || s.opening_teammate.as_deref() == Some(id)
         || s.flight.as_ref().is_some_and(|flight| flight.teammate_id == id)
         || !s.detached_sends.is_empty()
-        || sidebar::recent_missions(s).iter().any(|row| row.owner_id.as_deref() == Some(id) && !matches!(row.phase.as_str(), "completed" | "interrupted" | "failed"))
+        || sidebar::recent_missions(s).iter().any(|row| row.owner_id.as_deref() == Some(id) && locust_core::cover_activity::is_stoppable(&row.phase))
 }
 
 fn remove_idle_teammate(s: &mut State, id: &str) {

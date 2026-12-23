@@ -683,3 +683,13 @@ fn job207_teammate_menu_message_them_uses_the_target_face_not_the_other_teammate
     assert!(rt.find("composer").is_some());
     assert!(rt.find("row-menu").is_none());
 }
+
+#[test]
+fn job207_teammate_menu_edit_opens_the_real_target_teammate_form() {
+    let (_dir,_store,mut rt) = job207_teammate_menu_window("compact",false);
+    job207_open_teammate_menu(&mut rt,"rail-tm_sage");
+    press(&mut rt,"row-menu-item-edit");
+    assert_eq!(rt.state.people_panel.editing.as_deref(),Some("tm_sage"));
+    assert!(rt.find("team-dialog-title").is_some(), "the real existing teammate form mounts");
+    assert!(rt.find("row-menu").is_none());
+}
