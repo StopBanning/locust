@@ -582,10 +582,14 @@ fn begin_ledger(
             }
         }
     };
-    worker = bench_replay(worker, &id);
+    worker = bench_replay(worker, &id).with_history_projection();
     if after_tip.is_some() {
         items.retain(|item| !matches!(item, ledger::Item::CarryOn { .. }));
     }
+    // The parked reader's step index is for its exact receipt. Filtering
+    // CarryOn after a send can change those items; never reuse it then.
+    s.ledger_history = worker.history_projection().filter(|_| items == snapshot.items)
+        .map(|history| ((items.as_ptr() as usize, items.len()), history));
     let loading = items.is_empty() || reread;
     // A parked conversation says what it last said (the reader's next poll confirms it), not "Working…".
     let reopened_state = (reopened && !loading).then(|| (snapshot.running || after_tip.is_some(), snapshot.failed));
@@ -637,6 +641,7 @@ const PARKED_LEDGERS: usize = ledger_warming::COUNT;
 
 /// Keep the shown conversation for a quick return (State::parked_ledgers). One with nothing read yet is dropped.
 fn park_ledger(s: &mut State) {
+    s.ledger_history = None;
     let Some(pane) = s.ledger.take() else {
         return;
     };
@@ -852,6 +857,8 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         tx.settle();
                     }
                     pane.items = snapshot.items.clone();
+                    s.ledger_history = worker.history_projection()
+                        .map(|history| ((pane.items.as_ptr() as usize, pane.items.len()), history));
                     s.changes.invalidate_history_turns();
                     s.carry_offer = carry_offer_for(s, &snapshot);
                     let pane = s.ledger.as_mut().expect("the pane being updated");
@@ -1567,6 +1574,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         // The new flight will be observed in the workroom. Retire the old view before giving it the flight.
         detach(s);
         s.ledger = None;
+        s.ledger_history = None;
         s.edit.editing = None;
         s.picks.remove(&teammate_id);
         s.conversations.insert(teammate_id.clone(), Conversation::default());
@@ -3732,6 +3740,7 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     s.send_refusals.clear();
     s.draft_return_note = None;
     s.ledger = None;
+    s.ledger_history = None;
     s.thread_away = false;
     s.prompt_rail.reset();
     s.status.clear();

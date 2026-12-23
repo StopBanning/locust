@@ -226,3 +226,46 @@ fn reused_projection_reads_a_same_size_rewrite_before_the_tail_marker() {
     assert_ne!(next,first);
     assert!(next.items.iter().any(|item|matches!(item,Item::User(s) if s=="New prompt")));
 }
+
+// The worker's real receipt path retains the immutable drawing projection.
+// Compare each reader answer to an independent freshly folded transcript,
+// including a changed old receipt and a stitched continuation.
+#[test]
+fn job207_session_history_projection_follows_receipts_not_only_tip_identity() {
+    use crate::steps_fold::thread_pieces;
+    let temp = Temp::new();
+    let plan = |status| json!({"itemId":"plan","plan":[{"content":"Review result","status":status}]});
+    let tool = |n,id| event(n,"tool.started",json!({"itemId":id,"name":"read_file","arguments":{"path":"fixture.txt"}}));
+    write(&temp.path("root"), &[row("root",None,"first"), tool(1,"one"), delta(2,"First answer","replace",true), event(3,"run.completed",json!({})), peer("wm_root")]);
+    write(&temp.path("middle"), &[row("middle",Some(("root","follow-up")),"second"), event(1,"plan.updated",plan("in_progress")), delta(2,"Second answer","replace",true), event(3,"run.completed",json!({}))]);
+    write(&temp.path("tip"), &[row("tip",Some(("middle","follow-up")),"third"), tool(1,"two"), delta(2,"Working","replace",false)]);
+    let mut kept = read(&temp).with_history_projection();
+    let verify = |kept: &mut Session| {
+        let actual = equivalent(&temp, kept);
+        let projection = kept.history_projection().expect("the real Session prepared its receipt");
+        for running in [false,true] {
+            assert_eq!(projection.view(running).pieces().cloned().collect::<Vec<_>>(), thread_pieces(&actual.items,running));
+        }
+        projection
+    };
+    let first = verify(&mut kept);
+    assert!(std::sync::Arc::ptr_eq(&first,&verify(&mut kept)), "unchanged receipt reuses the index itself");
+    append(&temp,"tip",delta(3," onward","append",false));
+    let next = verify(&mut kept);
+    assert!(!std::sync::Arc::ptr_eq(&first,&next));
+    append(&temp,"root",event(4,"adapter.diagnostic",json!({"code":"codex.context_compacted","message":"Compacted","severity":"info"})));
+    append(&temp,"root",peer("wm_late"));
+    verify(&mut kept);
+    append(&temp,"tip",event(4,"run.failed",json!({"kind":"authentication-failed","message":"Provider needs sign-in"})));
+    verify(&mut kept);
+    let mut handoff = row("switch",Some(("tip","route-switch")),"Carry on");
+    handoff["metadata"]["runtime"] = json!("claude");
+    handoff["metadata"]["startedBy"] = json!({"kind":"carry-on","from":"codex"});
+    write(&temp.path("switch"), &[handoff,tool(1,"three"),event(2,"plan.updated",plan("completed")),delta(3,"New answer","replace",true),peer("wm_switch")]);
+    verify(&mut kept);
+    assert!(kept.last.as_ref().unwrap().items.iter().any(|item| matches!(item,Item::Handoff{..})));
+    // A later completion changes the historical groups in the running and
+    // settled projections even though the newest receipt is unchanged.
+    append(&temp,"tip",event(5,"run.completed",json!({})));
+    verify(&mut kept);
+}

@@ -428,3 +428,60 @@ fn job207_a_warm_thread_paints_without_rebuilding_the_recorded_step_projection()
     assert!(rt.elements().iter().filter_map(|e| e.text.as_deref()).any(|words| words.contains(ANSWER)));
     assert_eq!(locust_core::steps_fold::take_thread_piece_calls(), 0, "drawing unchanged history cannot fold its steps again");
 }
+
+// A real prepared receipt and the unprepared rendering of the very same
+// items must make the same drawn row sequence and geometry, not merely the
+// same piece count. The ledger includes tool folds, a plan and a continuation.
+#[test]
+fn job207_the_prepared_thread_draws_the_exact_cold_rows() {
+    if !in_test_process("job207_the_prepared_thread_draws_the_exact_cold_rows") { return; }
+    let mut f = Fixture::new();
+    let row = |id: &str, parent: Option<&str>, words: &str, failed: bool| {
+        let mut metadata = serde_json::json!({"missionId":id,"prompt":words,"runtime":"claude","model":"claude","createdAt":AT,"sandbox":"read-only"});
+        if let Some(parent) = parent {
+            metadata["continuesFrom"] = serde_json::json!({"missionId":parent,"reason":"follow-up"});
+        }
+        let header = serde_json::json!({"schemaVersion":27,"recordType":"mission.created","metadata":metadata});
+        let event = |sequence, kind, payload: serde_json::Value| serde_json::json!({
+            "schemaVersion":27,"recordType":"mission.event",
+            "event":{"sequence":sequence,"type":kind,"occurredAt":AT,"payload":payload}
+        });
+        let events = [
+            event(1,"run.started",serde_json::json!({})),
+            event(2,"tool.started",serde_json::json!({"itemId":"read","name":"Read","arguments":{"file_path":"sample.txt"}})),
+            event(3,"tool.completed",serde_json::json!({"itemId":"read","name":"Read","output":"Sample"})),
+            event(4,"plan.updated",serde_json::json!({"itemId":"plan","plan":[{"content":"Check the sample","status":"completed"}]})),
+            event(5,"message.delta",serde_json::json!({"itemId":"answer","operation":"append","text":ANSWER,"final":true})),
+            event(6,if failed {"run.failed"} else {"run.completed"},serde_json::json!({})),
+        ];
+        let lines = std::iter::once(header).chain(events).map(|v|v.to_string()).collect::<Vec<_>>().join("\n");
+        std::fs::write(f.dir.join(format!("{id}.jsonl")), format!("{lines}\n")).unwrap();
+    };
+    row("m_first",None,ASK,true);
+    row("m_second",Some("m_first"),"Check again",false);
+    let ready = waker(&f.state);
+    let listed = stage_with(&mut f.state, batch(["m_first"]), read);
+    f.state.recent = listed.rows;
+    f.state.ledger_summaries = listed.summaries.into();
+    land(&mut f.state, ready);
+    let mut rt = Box::new(rune::Runtime::new(std::mem::take(&mut f.state), thread, (1215., 1400.), rune::Env::new(true, 1.)));
+    rt.frame(0.0);
+    let (x, y) = rt.find("conversation-open-m_first").expect("the real warmed row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    rt.settle_all();
+    rt.frame(0.016);
+    assert!(rt.state.ledger_history.is_some());
+    let actual = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+        .filter(|e| !e.exiting && e.opacity > 0.0 && (e.key.is_some() || e.text.is_some()))
+        .map(|e| (e.key,e.role,e.text,e.rect)).collect::<Vec<_>>();
+    let prepared = actual(&rt);
+    assert!(prepared.iter().any(|(_,_,words,_)| words.as_ref().is_some_and(|w| w.contains(ANSWER))));
+    assert!(prepared.iter().any(|(_,_,words,_)| words.as_ref().is_some_and(|w| w.contains("Check again"))));
+    rt.update(|s,_| s.ledger_history = None);
+    rt.frame(0.016);
+    rt.settle_all();
+    rt.frame(0.016);
+    assert_eq!(actual(&rt), prepared, "exact drawn row keys, text, order and rectangles agree");
+}
