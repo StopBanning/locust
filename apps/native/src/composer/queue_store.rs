@@ -194,6 +194,7 @@ fn read_file(store: &Store) -> Result<(Vec<QueuedRow>, Vec<QueuedRow>), String> 
     }
 }
 
+#[cfg(test)]
 pub fn read_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
     Ok(read_file(store)?.0)
 }

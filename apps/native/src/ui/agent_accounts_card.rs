@@ -86,6 +86,8 @@ thread_local! {
 
 enum Access {
     Here(Arc<Accounts>),
+    /// A window beside a separate engine; tests hold their accounts themselves.
+    #[cfg_attr(test, allow(dead_code))]
     Engine(std::path::PathBuf),
 }
 
