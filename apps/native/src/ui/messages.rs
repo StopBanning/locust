@@ -404,11 +404,14 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     if hidden_turns > 0 {
         let press_key = conversation_key.clone();
         let anchor = item_key(s, first_item);
+        let press_anchor = anchor.clone();
         column_opened = true;
         messages = messages.child(text(format!("Show {hidden_turns} earlier turn{}", if hidden_turns == 1 { "" } else { "s" }))
             .key("show-earlier-turns").font(type_::LABEL).color(p.secondary)
-            .role("button").on_press(move |s: &mut State| {
+            .role("button").on_press_tx(move |s: &mut State, tx| {
                 s.earlier_turn_budgets.insert(press_key.clone(), budget.saturating_add(locust_core::thread_view::EARLIER_ROWS_SHOWN));
+                // Thread.tsx:1641–1668 preserves the reader's position through the added height.
+                tx.keep_on_screen(press_anchor.clone());
             }).on_layout_tx(move |s: &mut State, r, tx| {
                 let viewport = s.prompt_rail.viewport_rect;
                 // As in Thread's observer, grow the window when its older edge
@@ -418,7 +421,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     && s.earlier_turn_budgets.get(&conversation_key).copied().unwrap_or(locust_core::thread_view::EARLIER_ROWS_SHOWN) == budget
                 {
                     s.earlier_turn_budgets.insert(conversation_key.clone(), budget.saturating_add(locust_core::thread_view::EARLIER_ROWS_SHOWN));
-                    tx.scroll_key_to(anchor.clone(), 0.0);
+                    tx.keep_on_screen(anchor.clone());
                 }
             }));
     }
