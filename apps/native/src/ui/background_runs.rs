@@ -121,7 +121,7 @@ enum BackgroundOutcome {
     Looked,
     Started(StartBackgroundOutcome),
     Stopped(RunIdentity, Option<bool>),
-    Removed(RunIdentity),
+    Removed(RunIdentity, Option<bool>),
 }
 
 struct BackgroundWorker {
@@ -298,10 +298,9 @@ fn start_next(s: &mut State, tx: &mut Tx) {
                     BackgroundOutcome::Stopped(run, answer)
                 }
                 BackgroundWork::Remove(run) => {
-                    if run.in_list(&watcher.list()).is_some_and(|r| !background_is_live(r.state)) {
-                        watcher.dismiss(&run.id);
-                    }
-                    BackgroundOutcome::Removed(run)
+                    let valid = run.in_list(&watcher.list()).is_some_and(|r| !background_is_live(r.state));
+                    let answer = valid.then(|| watcher.dismiss(&run.id));
+                    BackgroundOutcome::Removed(run, answer)
                 }
                 #[cfg(test)]
                 BackgroundWork::FinishOldLook(answers) => {
@@ -369,8 +368,11 @@ fn apply_answer(s: &mut State, mut watcher: NativeWatcher, outcome: BackgroundOu
             changed = true;
             None
         }
-        BackgroundOutcome::Removed(run) => {
+        BackgroundOutcome::Removed(run, result) => {
             panel.removing.remove(&run);
+            if result == Some(false) {
+                panel.note = Some(BackgroundNote { text: REMOVE_FAILED.into(), set_up: false });
+            }
             changed = true;
             None
         }
