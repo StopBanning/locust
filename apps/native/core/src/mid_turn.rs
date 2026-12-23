@@ -159,6 +159,14 @@ impl Offered {
 
 /// Offer a message to a running turn and wait for its answer (see the module note: the answer is certain).
 pub fn steer_message(mission: &str, text: &str, from: &str, message_id: &str) -> Given {
+    steer_message_after_offer(mission, text, from, message_id, || {})
+}
+
+/// The callback observes the offer after the shared register has been released.
+/// Tests can let the drive loop take it before the real caller starts waiting.
+pub(crate) fn steer_message_after_offer(
+    mission: &str, text: &str, from: &str, message_id: &str, after_offer: impl FnOnce(),
+) -> Given {
     if text.trim().is_empty() || message_id.is_empty() {
         return Given::Refused;
     }
@@ -185,6 +193,7 @@ pub fn steer_message(mission: &str, text: &str, from: &str, message_id: &str) ->
     if let Err(given) = queued {
         return given;
     }
+    after_offer();
     let forget = || {
         with(|runs| {
             if let Some(ids) = runs.given.get_mut(mission) {
