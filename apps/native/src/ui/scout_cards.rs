@@ -2863,6 +2863,41 @@ pub(super) mod tests {
         assert_eq!(card.border_width, 1.5, "Home marks the requested Scout card");
     }
 
+    // ScoutCards.tsx:173-180: the actual Board and title-bar presses centre the requested card.
+    #[test]
+    fn job205_scout_card_is_centred_on_every_press_but_manual_scroll_wins() {
+        let mut cards = vec![board_wait_card_now(false)];
+        cards.extend((0..8).map(|i| make_card(&format!("other-{i}"), ScoutUrgency::Soon, &format!("Another notice {i}"))));
+        let mut s = board_test_state(cards, false);
+        s.scout.show_all = true;
+        crate::pages::show(&mut s, crate::pages::Page::Board);
+        let mut rt = Runtime::new(s, crate::view, (1219.0, 650.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let settle = |rt: &mut Runtime<State>| { for _ in 0..60 { rt.frame(0.05); } };
+        let centre_error = |rt: &Runtime<State>| {
+            let card = scout_element(rt, "scout-card-card_now");
+            let pane = scout_element(rt, "home-pane");
+            (card.rect[1] + card.rect[3] / 2.0 - pane.rect[1] - pane.rect[3] / 2.0).abs()
+        };
+        settle(&mut rt);
+        click_key(&mut rt, "board-scout-card_now");
+        settle(&mut rt);
+        assert!(centre_error(&rt) < 2.0, "Board press centres the card: {}", centre_error(&rt));
+        for _ in 0..2 {
+            rt.update(|_, tx| tx.scroll_to_instant("home-pane", 0.0, 0.0));
+            settle(&mut rt);
+            assert!(centre_error(&rt) > 20.0, "manual scroll is not pulled back");
+            click_key(&mut rt, "titlebar-needs-you");
+            settle(&mut rt);
+            let label = "Scout noticed: Atlas has waited 25 minutes for your OK.";
+            let key = rt.elements().into_iter().find(|e| e.role == "menuitem" && e.label.as_deref() == Some(label))
+                .expect("Scout menu item").key.unwrap();
+            click_key(&mut rt, &key);
+            settle(&mut rt);
+            assert!(centre_error(&rt) < 2.0, "title-bar press centres the same card again");
+        }
+    }
+
     #[test]
     fn clicking_board_scout_card_opens_home_with_card_focused() {
         let s = board_test_state(vec![board_wait_card_now(false)], true);
