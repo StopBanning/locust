@@ -1404,6 +1404,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     open_list(s);
                 }))
             .child(crate::thread_view::menu_item(l, "room-rename-open", "Rename this room", None, false, true).role("menuitem").focusable(true)
+                .help("Rename this room")
                 .on_press_tx(move |s: &mut State, tx| {
                     s.rooms.menu_open = false;
                     s.rooms.renaming = true;
@@ -2849,6 +2850,8 @@ mod tests {
         let choices: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "menuitem" && e.path.starts_with(&pop.path))
             .map(|e| e.label.unwrap_or_default()).collect();
         assert_eq!(choices, ["All rooms", "Rename this room", "Remove this room"]);
+        // RoomScreen.tsx:905: the action has the same title on this menu-based route.
+        assert_eq!(job107_item(&rt, "room-rename-open").help.as_deref(), Some("Rename this room"));
     }
 
     // RoomScreen.tsx:949–971 hands its menu to the window (`onMenu`), which draws it over everything. Seen in a real
