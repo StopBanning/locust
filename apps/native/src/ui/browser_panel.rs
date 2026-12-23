@@ -759,7 +759,9 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     follow_address(s);
                 }
             });
-        let mut strip = row().key(format!("browser-tab-row-{id}")).center_y().child(pick).child(close);
+        // `flex: none` (shell.css:24689): as wide as its two buttons. Alone in the strip, Rune would stretch it to the
+        // strip's width and draw its owner's line under the empty part too.
+        let mut strip = row().key(format!("browser-tab-row-{id}")).min_w(0.0).center_y().child(pick).child(close);
         if let Some((who, _)) = &owner {
             // `.lc-browser__tab.is-own { box-shadow: inset 0 -2px 0 var(--lc-tab-hue) }`: inside the tab, under it.
             strip = strip.border_sides([0., 0., 2., 0.], tab_hue(&l, &s.browser.hues, who));

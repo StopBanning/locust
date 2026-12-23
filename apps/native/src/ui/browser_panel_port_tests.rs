@@ -581,6 +581,26 @@ fn a_teammates_tab_is_underlined_2_in_its_hue_inside_its_foot() {
     assert_eq!(help(&rt, &format!("browser-tab-{}", ids[1])).as_deref(), Some("Wren's sign-ins · https://mail.example.com/"));
 }
 
+// `.lc-browser__tab { flex: none }` (shell.css:24689): alone in the strip, a teammate's tab still ends at its own ×, and
+// so does its line. Seen 23 Dec in the light theme: the line ran on under the empty part of the strip.
+#[test]
+fn a_teammates_only_tab_is_as_wide_as_its_title_and_its_close() {
+    assert_eq!(css(".lc-browser__tabs", "display"), "flex");
+    let rt = panel(|s| {
+        wren(s, "violet");
+        let mut h = crate::invariants::lock(&s.browser.host);
+        let id = h.add(Profile(Some("tm_wren".into()))).unwrap();
+        let t = h.tabs.iter_mut().find(|t| t.id == id).unwrap();
+        t.title = "Mail".into();
+        t.url = "https://mail.example.com/".into();
+    });
+    let id = host(&rt).tabs[0].id;
+    let own = info(&rt, &format!("browser-tab-row-{id}"));
+    assert_eq!(own.border_width, 2.0, "it has its owner's line");
+    close(right(own.rect), right(info(&rt, &format!("browser-tab-close-{id}")).rect), "the line ends with the tab");
+    assert!(right(info(&rt, "browser-tabs").rect) > right(own.rect) + 100.0, "the strip goes on beyond it");
+}
+
 // BrowserPanel.tsx:203-390: head, the whose-tab row, the tabs, then one address bar; `.lc-browser__bar` (shell.css:24690)
 // `gap: 6px`, `padding: 6px 10px`, a hairline under it. Back, Forward, Reload and the point button sit in it with the
 // address and Go.

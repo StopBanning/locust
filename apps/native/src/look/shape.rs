@@ -229,7 +229,12 @@ pub(crate) const REFERENCE_CHIPS_PICKER_BUTTON_PILL: f32 = 50.0;
 pub(crate) const REMOTE_CONTROL_CARD_SECTION_REMOTE_CONTROL: f32 = 12.0;
 // Existing Electron reference: shell.css:25607–25622.
 pub(crate) const REMOTE_MCP_CARD_IN_DOOR_BOX_REMOTE_MCP_DOOR_BOX: f32 = 12.0;
-pub(crate) const REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB: f32 = 4.0;
+// `.lc-replypage__tab` (shell.css:23155-23165).
+pub(crate) const REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB: f32 = 6.0;
+/// `.lc-replypage__tabs` (shell.css:23147-23153).
+pub(crate) const REPLY_DIAGRAM_TAB_TRACK: f32 = 8.0;
+/// The drawing's stage is square: its frame's own corners round it.
+pub(crate) const REPLY_DIAGRAM_STAGE: f32 = 0.0;
 pub(crate) const REPLY_ACTIONS_REPLY_STYLE_OVERLAY: f32 = 8.0;
 pub(crate) const REPLY_ACTIONS_STATUS_STRIP_CORNER: f32 = 3.0;
 // Existing Electron reference: shell.css:21020–21057.

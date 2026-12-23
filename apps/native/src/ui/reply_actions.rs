@@ -1487,6 +1487,8 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .browser_nested_bullets(1.0)
         .small_heading(p.secondary)
         .rule_width(1.0)
+        // What a drawing backs its edge labels with: the raised ground its frame stands on (`.lc-replypage`).
+        .diagram_surface(t.color("bg-raised"), t.color("border-card"), p.text.alpha(if p.dark { 0.04 } else { 0.025 }))
         .block_flow(REPLY_FLOW)
 }
 
@@ -1603,82 +1605,113 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                     let kind = crate::diagram::diagram_kind_words(crate::diagram::diagram_kind_of(
                         frame.source,
                     ));
+                    // ReplyDiagram.tsx:54-84: one framed card, a bar with the two tabs in their track and the kind at its
+                    // right, a hairline under it, then the drawing's stage or its text (shell.css:23131-23228).
                     let p = &palette;
-                    let diagram_tab = el()
-                        .key(format!("diagram-{}/tab-diagram", frame.index))
-                        .role("tab")
-                        .label(crate::diagram::TAB_DIAGRAM)
-                        .focusable(true)
-                        .focus_selected(!code_on)
-                        .padding(6.0)
-                        .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
-                        .fill(if !code_on { p.selected } else { p.raised })
-                        .child(
-                            text(crate::diagram::TAB_DIAGRAM)
-                                .font(type_::LABEL)
-                                .color(if !code_on { p.text } else { p.secondary }),
-                        )
-                        .on_press(move |s: &mut State| {
-                            s.diagram_code_tab.insert(key, false);
-                        });
-                    let code_tab = el()
-                        .key(format!("diagram-{}/tab-code", frame.index))
-                        .role("tab")
-                        .label(crate::diagram::TAB_CODE)
-                        .focusable(true)
-                        .focus_selected(code_on)
-                        .padding(6.0)
-                        .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
-                        .fill(if code_on { p.selected } else { p.raised })
-                        .child(
-                            text(crate::diagram::TAB_CODE)
-                                .font(type_::LABEL)
-                                .color(if code_on { p.text } else { p.secondary }),
-                        )
-                        .on_press(move |s: &mut State| {
-                            s.diagram_code_tab.insert(key, true);
-                        });
+                    let l = crate::look::controls::Look::of(p);
+                    let size = l.t.px("text-description");
+                    let words = rune::TextStyle { size, ..l.ty.body }.lh(size * type_::LEADING);
+                    let tab = |name: &'static str, chosen: bool, code: bool, end: &str| {
+                        row()
+                            .key(format!("diagram-{}/tab-{end}", frame.index))
+                            .role("tab")
+                            .label(name)
+                            .focusable(true)
+                            .focus_selected(chosen)
+                            .focus_ring(2.0, 1.0, l.c("text-secondary"))
+                            .cursor(rune::Cursor::Pointer)
+                            .hover_group()
+                            .px(10.0)
+                            .py(3.0)
+                            .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
+                            .fill(if chosen { l.c("bg-control") } else { Color::TRANSPARENT })
+                            .child(
+                                text(name)
+                                    .font(words)
+                                    .color(l.c(if chosen { "text-primary" } else { "text-secondary" }))
+                                    .group_color(l.c("text-primary")),
+                            )
+                            .on_press(move |s: &mut State| {
+                                s.diagram_code_tab.insert(key, code);
+                            })
+                    };
+                    let track = row()
+                        .key(format!("diagram-{}/tabs", frame.index))
+                        .gap(2.0)
+                        .padding(2.0)
+                        .radius(crate::look::shape::REPLY_DIAGRAM_TAB_TRACK)
+                        .fill(l.c("bg-field"))
+                        .role("tablist")
+                        .label(crate::diagram::TABS_ARIA)
+                        .child(tab(crate::diagram::TAB_DIAGRAM, !code_on, false, "diagram"))
+                        .child(tab(crate::diagram::TAB_CODE, code_on, true, "code"));
                     let mut bar = row()
+                        .key(format!("diagram-{}/bar", frame.index))
                         .w_full()
-                        .gap(8.0)
-                        .child(
-                            row()
-                                .gap(4.0)
-                                .role("tablist")
-                                .label(crate::diagram::TABS_ARIA)
-                                .child(diagram_tab)
-                                .child(code_tab),
-                        )
-                        .child(text(kind).font(type_::LABEL).color(p.muted));
+                        .center_y()
+                        .gap(10.0)
+                        .pt(6.0)
+                        .pr(8.0)
+                        .pb(6.0)
+                        .pl(6.0)
+                        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-card"))
+                        .border_layout()
+                        .child(track);
                     if frame.open {
                         // Electron shows this while its WebView draws. An unclosed Mermaid fence reaches the
                         // reply as plain code (diagram::prepare_reply_markdown), so this is only for a fence
                         // rune-kit still counts as open.
-                        bar = bar.child(
-                            text(crate::diagram::WAITING)
-                                .font(type_::LABEL)
-                                .color(p.muted),
-                        );
+                        bar = bar.child(text(crate::diagram::WAITING).font(words).color(l.c("text-muted")));
                     }
+                    bar = bar.child(rune::spacer()).child(
+                        text(kind)
+                            .key(format!("diagram-{}/kind", frame.index))
+                            .pr(4.0)
+                            .font(words)
+                            .color(l.c("text-muted")),
+                    );
                     let body = if code_on {
-                        // Plain source — do not re-enter a ```mermaid fence.
+                        // Its text as `.lc-code` draws it, without the card this frame already is
+                        // (`.lc-replypage__code`, shell.css:23198-23204): plain source, never a ```mermaid fence again.
                         col()
+                            .key(format!("diagram-{}/code", frame.index))
                             .w_full()
-                            .gap(4.0)
-                            .child(text("mermaid").font(type_::LABEL).color(p.muted))
+                            .fill(l.c("diff-surface"))
                             .child(
-                                text(frame.source.to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.text)
-                                    .wrap_anywhere(),
+                                col().key("scroll").w_full().max_h(480.0).scroll_xy().child(
+                                    // The badge stands over the top right corner; a long line ends before it.
+                                    col().px(12.0).py(10.0).pr(96.0).child(
+                                        text(frame.source.to_owned())
+                                            .font(type_::REPLY_CODE)
+                                            .color(p.secondary)
+                                            .selectable(true)
+                                            .no_wrap(),
+                                    ),
+                                ),
+                            )
+                            .child(
+                                col()
+                                    .pin(None, Some(6.0), Some(8.0), None)
+                                    .px(6.0)
+                                    .py(1.0)
+                                    .radius(crate::look::shape::CODE_LANGUAGE_CHIP_CORNER)
+                                    .fill(l.c("bg-raised-2"))
+                                    .border(1.0, l.c("border-hairline"))
+                                    .child(text("MERMAID").font(type_::REPLY_CODE_BADGE).color(p.muted)),
                             )
                     } else {
-                        card
+                        // `.lc-replydiagram__stage`: the drawing on the frame's own ground, 20 and 18 around it.
+                        card.fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT).radius(crate::look::shape::REPLY_DIAGRAM_STAGE).clip_rounded(crate::look::shape::REPLY_DIAGRAM_STAGE).px(18.0).py(20.0)
                     };
                     col()
                         .key(format!("diagram-{}", frame.index))
                         .w_full()
-                        .gap(8.0)
+                        .my(10.0)
+                        .radius(l.t.px("radius-card"))
+                        .fill(l.c("bg-raised"))
+                        .border(1.0, l.c("border-card"))
+                        .border_layout()
+                        .clip_rounded(l.t.px("radius-card"))
                         .role("figure")
                         .label("A diagram in this reply")
                         .child(bar)
@@ -2111,6 +2144,10 @@ mod code_path_header_tests;
 #[cfg(test)]
 #[path = "reply_file_rows_tests.rs"]
 mod reply_file_rows_tests;
+
+#[cfg(test)]
+#[path = "reply_diagram_frame_tests.rs"]
+mod reply_diagram_frame_tests;
 
 #[cfg(test)]
 #[path = "blockers1_diagram_tabs_tests.rs"]
