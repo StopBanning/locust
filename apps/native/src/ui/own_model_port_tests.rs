@@ -329,3 +329,15 @@ fn model_inputs_center_the_focused_line_and_the_disabled_submit_dims() {
         assert!((caret_y + caret_height * 0.5 - (y + height * 0.5)).abs() < 2.0, "{entry:?}");
     }
 }
+
+#[test]
+fn an_own_model_field_paints_the_input_edge_only_while_focused() {
+    let (_dir, mut rt, _, _) = window(false);
+    let look = crate::look::controls::Look::new(true);
+    let key = "own-model-address";
+    assert_eq!(element(&rt, key).border, look.c("border-card"));
+    press(&mut rt, key);
+    assert_eq!(element(&rt, key).border, look.c("focus-edge"));
+    press(&mut rt, "own-model-name");
+    assert_eq!(element(&rt, key).border, look.c("border-card"));
+}

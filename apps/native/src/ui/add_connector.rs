@@ -453,8 +453,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .key(format!("add-connector-result-{agent}")).label(state)
                 .child(row().w_full().gap(gap).items_baseline().key(format!("add-connector-receipt-head-{agent}")).child(status).child(who));
             if let Some(detail) = detail {
-                result = result.child(text(detail).font(type_::BODY).exact_lines().color(l.c("text-muted"))
-                    .ml(112.0 + gap).wrap().key(format!("add-connector-detail-{agent}")));
+                result = result.child(col().w_full().pl(112.0 + gap).child(text(detail).font(type_::BODY).exact_lines().color(l.c("text-muted"))
+                    .wrap().key(format!("add-connector-detail-{agent}"))));
             }
             list = list.child(result);
         }

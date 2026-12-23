@@ -411,3 +411,26 @@ fn the_connector_busy_submit_dims_more_than_cancel_in_settings() {
     assert!((submit.opacity - 0.38).abs() < 0.01);
     assert!((cancel.opacity - 0.5).abs() < 0.01);
 }
+
+#[test]
+fn connector_receipt_detail_wraps_in_the_second_track_at_minimum_width() {
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("connectors");
+    let mut receipt = result("rea");
+    receipt.1[1].result.said = Some("It already has a connector by this name, and keeps its own. ".repeat(5));
+    s.connectors.add.results = Some(receipt);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - 268.0;
+    let mut rt = Runtime::with_text(s, |s, _| crate::settings_panel::view(s, &Palette::new(true)),
+        (width, 1800.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    let row = keyed(&nodes, "add-connector-result-claude");
+    let detail = keyed(&nodes, "add-connector-detail-claude");
+    close(detail.rect[0] - row.rect[0], 112.0 + 8.0);
+    assert!(detail.rect[0] + detail.rect[2] <= row.rect[0] + row.rect[2] + 0.25);
+    assert!(detail.rect[3] > 13.0 * 1.55);
+}
