@@ -446,10 +446,10 @@ pub(crate) fn press(s: &mut State, action: crate::cloud_setup::Action) {
     }
 }
 
+/// The window goes; its waits stay until the poll drops them by their generation, unread.
 fn close_setup(s: &mut State) {
     s.cloud_computer.setup = None;
     s.cloud_computer.generation += 1;
-    s.cloud_computer.setup_waits.clear();
 }
 
 fn set_phase(s: &mut State, phase: crate::cloud_setup::Phase) {
