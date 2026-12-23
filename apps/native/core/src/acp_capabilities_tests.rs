@@ -224,6 +224,7 @@ fn an_open_window_hears_what_the_separate_engine_learned_from_initialize() {
         // Read the initial snapshot in the engine too before the run.
         assert_eq!(said_by("kilo").unwrap()["images"], false);
         std::fs::write(root.join("engine.address"), listener.local_addr().unwrap().to_string()).unwrap();
+        let mut old_engine = false;
         for socket in listener.incoming() {
             let mut socket = socket.unwrap();
             socket.set_read_timeout(Some(crate::load_waits::UNDER_LOAD)).unwrap();
@@ -235,8 +236,17 @@ fn an_open_window_hears_what_the_separate_engine_learned_from_initialize() {
                 assert_eq!(a_turn("kilo", "capabilities"), "run.completed");
                 assert_eq!(said_by("kilo").unwrap()["images"], true);
                 json!({"ok":true})
+            } else if req["op"] == "fixture-old" {
+                old_engine = true;
+                json!({"ok":true})
+            } else if old_engine && req["op"] == "record-acp-capabilities" {
+                json!({"error":"The engine does not know the request record-acp-capabilities."})
             } else {
-                crate::engine_process::answer_chat_loopback(&req)
+                let mut answer = crate::engine_process::answer_chat_loopback(&req);
+                if old_engine && req["op"] == "reads" {
+                    answer["ok"].as_object_mut().unwrap().remove("acp_capabilities");
+                }
+                answer
             };
             writeln!(socket, "{answer}").unwrap();
         }
@@ -270,6 +280,13 @@ fn an_open_window_hears_what_the_separate_engine_learned_from_initialize() {
         client.refresh_for_capabilities_test();
         assert_eq!(said_by("opencode").unwrap()["continuesSessions"], true);
         assert!(shared().unwrap().lock().unwrap().get("opencode").is_none(), "the window's old store did not change");
+        // If an older engine does not know this answer, the window neither
+        // presents its stale cache as the current engine's nor writes it.
+        assert_eq!(request(address, json!({"op":"fixture-old"}))["ok"], true);
+        client.refresh_for_capabilities_test();
+        assert!(said_by("kilo").is_none());
+        record_said("copilot", &json!({"loadSession":true}));
+        assert!(shared().unwrap().lock().unwrap().get("copilot").is_none());
         let mut done = TcpStream::connect(address).unwrap();
         writeln!(done, "{}", json!({"op":"fixture-done"})).unwrap();
         return;
