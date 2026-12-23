@@ -544,6 +544,17 @@ pub enum StartBackgroundOutcome {
     Refused { message: String, needs_trust: bool },
 }
 
+fn refused_start(said: &str) -> StartBackgroundOutcome {
+    let line = said.lines().map(str::trim).find(|part| !part.is_empty())
+        // The first 300 characters, as JavaScript's slice counts them: never mid-letter.
+        .map(|part| crate::groups::utf16_prefix(part, 300));
+    let message = match line {
+        Some(l) => format!("Claude Code did not start it in the background: {l}"),
+        None => "Claude Code did not start it in the background.".to_string(),
+    };
+    StartBackgroundOutcome::Refused { message, needs_trust: false }
+}
+
 /// Result of bringing a finished background run back into its conversation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BringInOutcome {
@@ -559,6 +570,11 @@ pub trait BackgroundHost {
     }
 
     fn run_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> ClaudeCliOutput;
+    /// Err is reserved for a known local refusal before a child was spawned.
+    /// The older output-only host contract cannot prove that, regardless of exit code.
+    fn start_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> Result<ClaudeCliOutput, String> {
+        Ok(self.run_claude(args, cwd, account))
+    }
     fn session_of(&self, conversation: &str, account: Option<&str>) -> Option<String>;
     fn auto_compact_flags(&self, _conversation: &str) -> Option<[String; 2]> { None }
     fn bring_in(&self, run: &BackgroundRun) -> BringInOutcome;
@@ -933,9 +949,13 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             Ok(admission) => admission,
             Err(why) => { self.save_problem = Some(journal::UNCLEAR); return refuse(why); }
         };
-        let ran = self
-            .host
-            .run_claude(&args, Path::new(&run.folder), run.account.as_deref());
+        let ran = match self.host.start_claude(&args, Path::new(&run.folder), run.account.as_deref()) {
+            Ok(output) => output,
+            Err(why) => {
+                admission.definitely_refused();
+                return refused_start(&why);
+            }
+        };
         let said = format!("{}\n{}", ran.stdout, ran.stderr);
         let id = background_id_from(&said).filter(|id| is_valid_session_id(id));
         if needs_trust(&said) && id.is_none() {
@@ -949,20 +969,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         // later CLI action returned an error. Never invite sending it again.
         if id.is_none() {
             self.save_problem = Some(journal::UNCLEAR);
-            let line = said
-                .lines()
-                .map(str::trim)
-                .find(|part| !part.is_empty())
-                // The first 300 characters, as JavaScript's `slice` counts them: never mid-letter.
-                .map(|part| crate::groups::utf16_prefix(part, 300));
-            let message = match line {
-                Some(l) => format!("Claude Code did not start it in the background: {l}"),
-                None => "Claude Code did not start it in the background.".to_string(),
-            };
-            return StartBackgroundOutcome::Refused {
-                message,
-                needs_trust: false,
-            };
+            return refused_start(&said);
         }
         let id = id.unwrap();
         run.id = id.clone();

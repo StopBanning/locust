@@ -5685,17 +5685,10 @@ pub struct NativeBackgroundHost {
     extra_env: Vec<(String, String)>,
 }
 
-impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
-    fn account_use_lease(&self, account: Option<&str>) -> Result<Option<std::fs::File>, String> {
-        account_use_lease(&self.store, "claude", account)
-    }
-
-    fn run_claude(
-        &self,
-        args: &[String],
-        cwd: &Path,
-        account: Option<&str>,
-    ) -> crate::claude_background::ClaudeCliOutput {
+impl NativeBackgroundHost {
+    fn background_command(&self, cwd: &Path, account: Option<&str>)
+        -> Result<Command, crate::claude_background::ClaudeCliOutput>
+    {
         let mut cmd = if let Some(ref prog) = self.program {
             let mut c = Command::new(prog);
             c.args(&self.prefix_args);
@@ -5704,13 +5697,13 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
             match crate::runtime::claude::bare_command(cwd) {
                 Ok(c) => c,
                 Err(e) => {
-                    return crate::claude_background::ClaudeCliOutput {
+                    return Err(crate::claude_background::ClaudeCliOutput {
                         code: 127,
                         stdout: String::new(),
                         stderr: format!(
                             "Claude Code is not installed or not signed in on this computer: {e}"
                         ),
-                    };
+                    });
                 }
             }
         };
@@ -5719,16 +5712,51 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
             // when it is gone, do not launch on this computer's sign-in instead.
             let env_pairs = match account_launch_env(&self.store, "claude", Some(account_id)) {
                 Ok(pairs) => pairs,
-                Err(message) => return crate::claude_background::ClaudeCliOutput {
+                Err(message) => return Err(crate::claude_background::ClaudeCliOutput {
                     code: 1, stdout: String::new(), stderr: message,
-                },
+                }),
             };
             for (k, v) in env_pairs { cmd.env(k, v); }
         }
         for (k, v) in &self.extra_env {
             cmd.env(k, v);
         }
-        crate::runtime::claude::run_background_cli(cmd, cwd, args)
+        Ok(cmd)
+    }
+}
+
+impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
+    fn account_use_lease(&self, account: Option<&str>) -> Result<Option<std::fs::File>, String> {
+        account_use_lease(&self.store, "claude", account)
+    }
+
+    fn run_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> crate::claude_background::ClaudeCliOutput {
+        match self.background_command(cwd, account) {
+            Ok(cmd) => crate::runtime::claude::run_background_cli(cmd, cwd, args),
+            Err(output) => output,
+        }
+    }
+
+    fn start_claude(&self, args: &[String], cwd: &Path, account: Option<&str>)
+        -> Result<crate::claude_background::ClaudeCliOutput, String>
+    {
+        // Building the command or failing to spawn it means Claude never
+        // received the request. Once a child exists, failure to get its output
+        // cannot prove that the detached run was not admitted.
+        let mut cmd = self.background_command(cwd, account).map_err(|out| out.stderr)?;
+        crate::runtime::claude::prepare_background_command(&mut cmd, cwd, args);
+        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(match child.wait_with_output() {
+            Ok(out) => crate::claude_background::ClaudeCliOutput {
+                code: out.status.code().unwrap_or(1),
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            },
+            Err(err) => crate::claude_background::ClaudeCliOutput {
+                code: 127, stdout: String::new(), stderr: err.to_string(),
+            },
+        })
     }
 
     fn auto_compact_flags(&self, conversation: &str) -> Option<[String; 2]> {

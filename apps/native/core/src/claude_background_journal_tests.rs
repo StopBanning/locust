@@ -190,3 +190,39 @@ fn a_native_program_that_cannot_be_spawned_does_not_reserve_an_unclear_launch() 
     };
     assert_eq!(first, retry);
 }
+
+#[test]
+fn a_definite_pre_spawn_refusal_releases_the_named_pending_launch_for_retry() {
+    struct PreSpawn {
+        calls: Cell<usize>,
+        root: PathBuf,
+    }
+    impl BackgroundHost for &PreSpawn {
+        fn run_claude(&self, _: &[String], _: &Path, _: Option<&str>) -> ClaudeCliOutput {
+            panic!("starting must use the typed pre-spawn seam");
+        }
+        fn start_claude(&self, _: &[String], _: &Path, account: Option<&str>) -> Result<ClaudeCliOutput, String> {
+            assert_eq!(account, Some(ACCOUNT));
+            assert!(pending_path(&self.root).is_file(), "reserve the receipt before attempting spawn");
+            self.calls.set(self.calls.get()+1);
+            if self.calls.get() == 1 {
+                Err("The executable could not be opened.".into())
+            } else {
+                Ok(ClaudeCliOutput { code: 0, stdout: "backgrounded · ad39859a".into(), stderr: String::new() })
+            }
+        }
+        fn session_of(&self, _: &str, _: Option<&str>) -> Option<String> { None }
+        fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { panic!("not watching yet") }
+    }
+    let dir = Scratch::new();
+    let host = PreSpawn { calls: Cell::new(0), root: dir.0.clone() };
+    let file = dir.0.join("claude-background.json");
+    let mut runs = BackgroundRuns::new(file.clone(), &host);
+    assert!(matches!(runs.start(request(&dir.0)), StartBackgroundOutcome::Refused { needs_trust: false, .. }));
+    assert!(!pending_path(&dir.0).exists());
+    assert!(!named_account_in_use(&dir.0, ACCOUNT));
+    let mut again = BackgroundRuns::new(file, &host);
+    assert!(matches!(again.start(request(&dir.0)), StartBackgroundOutcome::Started(_)));
+    assert_eq!(host.calls.get(), 2);
+    assert!(named_account_in_use(&dir.0, ACCOUNT));
+}
