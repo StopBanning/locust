@@ -26,13 +26,13 @@ fn wait_file(path: &Path) {
     }
 }
 
-fn run_child(root: &Path, background: bool) {
+fn run_child(root: &Path, kind: &str) {
     let account = std::env::var(ACCOUNT).unwrap();
     let store = Store::new(root.join("native"), root.join("electron")).unwrap();
     let program = root.join("fake.py");
     let _engine = native::hooks::install(store.clone(), Some((PathBuf::from("python3"), vec![program.to_string_lossy().into_owned()])));
     let _policy = NoPolicy::set();
-    if background {
+    if kind == "background" {
         let mut runs = native::background_runs_for_with_program(
             &store, "python3", vec![program.to_string_lossy().into_owned()], vec![],
         );
@@ -51,18 +51,29 @@ fn run_child(root: &Path, background: bool) {
     } else {
         let teammate = crate::engine::Teammate {
             id: "tm_fixture".into(), name: "Fixture".into(), role: "Code".into(),
-            runtime: Some("codex".into()), model: Some("synthetic-model".into()), account: Some(account),
+            runtime: Some("codex".into()), model: Some("synthetic-model".into()), account: Some(account.clone()),
             busy: false, runs_in: "ask".into(), folder: Some(root.to_string_lossy().into_owned()),
         };
         // The fake process writes "ready" after the provider process starts. The
         // parent writes "release" after the engine checks the account.
-        let _ = native::run_once(&teammate, root, "Synthetic prompt");
+        if kind == "panel" {
+            let _ = native::run_once(&teammate, root, "Synthetic prompt");
+        } else {
+            let started = native::send_from(native::Send {
+                teammate, conversation: None, prompt: "Synthetic prompt".into(), model: None, effort: None,
+            }, native::Origin { account: Some(Some(account)), ..Default::default() }).unwrap();
+            let until = Instant::now() + Duration::from_secs(30);
+            while native::owns(&started.conversation_id) {
+                assert!(Instant::now() < until, "foreground run did not finish");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 }
 
-fn witness(background: bool, test: &str) {
+fn witness(kind: &str, test: &str) {
     if std::env::var_os(SIDE).is_some() {
-        run_child(&PathBuf::from(std::env::var_os(ROOT).unwrap()), background);
+        run_child(&PathBuf::from(std::env::var_os(ROOT).unwrap()), kind);
         return;
     }
     let scratch = scratch();
@@ -73,13 +84,13 @@ fn witness(background: bool, test: &str) {
     let (mut account_owner, sign) = accounts(store.root());
     account_owner.in_use = Box::new(native::account_in_use);
     let account_owner = register(Arc::new(account_owner));
-    let account = account_owner.add(if background { "claude" } else { "codex" }, "Fixture").unwrap();
+    let account = account_owner.add(if kind == "background" { "claude" } else { "codex" }, "Fixture").unwrap();
     finish_signin(&account_owner, &sign, &account.id, true);
     let appserver = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py");
     let fake = root.join("fake.py");
     // A detached CLI acknowledges its start and exits. A panel CLI instead stays
     // alive at the boundary where the credential env is already selected.
-    let script = if background {
+    let script = if kind == "background" {
         "print('backgrounded · ad39859a')".to_owned()
     } else {
         format!(r#"
@@ -101,6 +112,9 @@ os.execv(sys.executable, [sys.executable, {appserver:?}, 'success'])
     // The window and the engine have separate native hooks and account stores.
     // This is the exact handler used by the shared engine's agent-accounts RPC.
     let answer = InProcess.accounts(Change::Remove(account.id.clone()));
+    let signed = InProcess.accounts(Change::Login(account.id.clone()));
+    let renamed = InProcess.accounts(Change::Rename { id: account.id.clone(), name: "Another".into() });
+    let exists = account_owner.home_for(&account.id).is_dir();
     fs::write(root.join("release"), "").unwrap();
     let until = Instant::now() + Duration::from_secs(30);
     loop {
@@ -112,14 +126,42 @@ os.execv(sys.executable, [sys.executable, {appserver:?}, 'success'])
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(answer.unwrap_err(), BUSY_REMOVE, "a named account must survive its window-owned run");
+    assert_eq!(signed.unwrap_err(), BUSY_LOGIN);
+    assert_eq!(renamed.unwrap_err(), BUSY_CHANGE);
+    assert!(exists, "the selected home must stay intact");
 }
 
 #[test]
 fn a_panel_run_in_the_window_protects_its_account_from_the_engine() {
-    witness(false, "agent_accounts::tests::detached_witnesses::a_panel_run_in_the_window_protects_its_account_from_the_engine");
+    witness("panel", "agent_accounts::tests::detached_witnesses::a_panel_run_in_the_window_protects_its_account_from_the_engine");
 }
 
 #[test]
 fn a_detached_background_run_protects_its_account_from_the_engine() {
-    witness(true, "agent_accounts::tests::detached_witnesses::a_detached_background_run_protects_its_account_from_the_engine");
+    witness("background", "agent_accounts::tests::detached_witnesses::a_detached_background_run_protects_its_account_from_the_engine");
+}
+
+#[test]
+fn a_foreground_run_in_another_process_protects_its_account() {
+    witness("foreground", "agent_accounts::tests::detached_witnesses::a_foreground_run_in_another_process_protects_its_account");
+}
+
+#[test]
+fn a_cancelled_sign_in_protects_the_account_until_its_actual_process_end() {
+    let scratch = scratch();
+    let (owner, sign) = accounts(&scratch.0);
+    let account = owner.add("claude", "Fixture").unwrap();
+    let (other, _) = accounts(&scratch.0);
+    owner.login(&account.id).unwrap();
+    assert_eq!(other.lease_for_launch("claude", Some(&account.id)).unwrap_err(), IN_PROGRESS);
+    owner.cancel(&account.id).unwrap();
+    assert_eq!(other.remove(&account.id), Err(BUSY_REMOVE.into()));
+    assert_eq!(other.login(&account.id), Err(BUSY_LOGIN.into()));
+    assert_eq!(other.lease_for_launch("claude", Some(&account.id)).unwrap_err(), IN_PROGRESS);
+    // This is the provider-exit callback, not the earlier cancellation request.
+    (sign.dones.lock().unwrap().remove(0))(false);
+    let held = other.lease_for_launch("claude", Some(&account.id)).unwrap().unwrap();
+    assert_eq!(owner.remove(&account.id), Err(BUSY_REMOVE.into()));
+    drop(held);
+    owner.remove(&account.id).unwrap();
 }
