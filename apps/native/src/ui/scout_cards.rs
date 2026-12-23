@@ -1394,6 +1394,27 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
     Some(sec.child(list))
 }
 
+/// ScoutCards.tsx:173–180 centres the chosen card on opening, not on every paint.
+pub(super) fn reveal_card(s: &mut State, id: &str, tx: &mut Tx) {
+    s.scout.focus_card_id = Some(id.to_owned());
+    crate::home_panel::open_home(s);
+    // Native also folds repeated notices. Scroll to the row that actually owns the id.
+    if let Some(state) = s.scout.state.as_ref() {
+        let now = chrono::DateTime::from_timestamp_millis(effective_now_ms(s)).unwrap_or_else(chrono::Utc::now);
+        let ordered = noticed_rows::ordered(&state.cards, now);
+        for entry in noticed_rows::entries(&ordered, now) {
+            if entry.holds(id) {
+                let card = match entry {
+                    noticed_rows::Entry::Card(card) => card,
+                    noticed_rows::Entry::Row(notice) => notice.newest(),
+                };
+                tx.scroll_center_in("home-pane", format!("scout-card-{}", card.card_id));
+                break;
+            }
+        }
+    }
+}
+
 /// Urgent (`Urgency::Now`) Scout cards shown at the top of Board > "Needs you" (`BoardScreen.tsx`).
 pub(super) fn board_waiting_cards(s: &State) -> Vec<&ScoutCard> {
     let Some(st) = s.scout.state.as_ref() else {
@@ -1427,10 +1448,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
     let focus_id = card.card_id.clone();
     let open = crate::conversation_board::wait_open(l, &card.card_id, face, &card.fact.said, Some(mate.map_or("Scout", |m| m.name.as_str())), "Needs you")
         .key(format!("board-scout-{}", card.card_id))
-        .on_press(move |s: &mut State| {
-            s.scout.focus_card_id = Some(focus_id.clone());
-            crate::home_panel::open_home(s);
-        });
+        .on_press_tx(move |s: &mut State, tx| reveal_card(s, &focus_id, tx));
 
     let mut actions = Vec::new();
     if view::card_shows_draft(card)
