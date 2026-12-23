@@ -442,7 +442,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         }
         "claude-context" => {
             let breakdown = engine.read_claude_context(&needed(request, "conversation")?);
-            serde_json::to_value(breakdown).map_err(|e| e.to_string())
+            Ok(breakdown.as_ref().map_or(Value::Null, crate::claude_context::ClaudeContextBreakdown::wire_value))
         }
         "choose-auto-compact" => {
             let level = crate::auto_compact::Level::from_payload(&request["setting"])
@@ -1334,7 +1334,7 @@ impl EngineApi for Client {
         // This can run an inspection in the engine, so do not retry a lost
         // answer or fall back to the window's own reader.
         let answer = self.call(json!({"op":"claude-context", "conversation":conversation})).ok()?;
-        serde_json::from_value::<Option<_>>(answer).ok().flatten()
+        crate::claude_context::ClaudeContextBreakdown::from_wire(&answer)
     }
     fn choose_auto_compact(&self, conversation: &str, tip: &str, runtime: &str,
         window: Option<u64>, level: crate::auto_compact::Level) -> Result<(), String>

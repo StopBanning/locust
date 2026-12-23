@@ -456,7 +456,7 @@ fn the_window_asks_the_engine_for_context_even_before_its_turn_has_a_ledger() {
     use crate::engine_api::EngineApi;
     let client = crate::engine_process::Client::chat_loopback(address.parse().unwrap());
     let from_owner = client.read_claude_context("m3").expect("the window's client reads the engine's estimate");
-    assert_eq!(serde_json::to_value(from_owner).unwrap(), idle["ok"], "the entire breakdown survives the wire");
+    assert_eq!(from_owner.wire_value(), idle["ok"], "the entire breakdown survives the wire");
     assert_eq!(ask("m1"), json!({"ok":null}), "starting is busy before the ledger exists");
     assert_eq!(client.read_claude_context("m1"), None);
     assert!(child.0.take().unwrap().wait().unwrap().success());

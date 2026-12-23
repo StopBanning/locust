@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// One row of `/context`'s category table: an estimate from Claude Code itself, never one of our own.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextCategory {
     pub name: String,
     pub tokens: u64,
@@ -33,11 +33,26 @@ impl ContextCategory {
 }
 
 /// `ClaudeContextBreakdown`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaudeContextBreakdown {
     pub categories: Vec<ContextCategory>,
     pub used: u64,
     pub window: u64,
+}
+
+impl ClaudeContextBreakdown {
+    // Same typed fields as Electron's context breakdown, on the private engine wire.
+    pub(crate) fn wire_value(&self) -> Value {
+        json!({"categories": self.categories.iter().map(|row| json!({"name": row.name, "tokens": row.tokens})).collect::<Vec<_>>(),
+            "used": self.used, "window": self.window})
+    }
+
+    pub(crate) fn from_wire(value: &Value) -> Option<Self> {
+        let categories = value["categories"].as_array()?.iter().map(|row| {
+            Some(ContextCategory::new(row["name"].as_str()?, row["tokens"].as_u64()?))
+        }).collect::<Option<Vec<_>>>()?;
+        Some(Self { categories, used: value["used"].as_u64()?, window: value["window"].as_u64()? })
+    }
 }
 
 /// `contextTokens`: 24.5k, 1.2m, 400.
