@@ -1973,6 +1973,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                             .child(
                                 text("…")
                                     .key(format!("group-menu-{gid}"))
+                                    .help("Rename or remove this project")
                                     .font(type_::LABEL)
                                     .color(p.muted)
                                     .px(6.0)
