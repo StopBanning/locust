@@ -254,6 +254,12 @@ names the preview it came from (a random name, not your folder's).
   Nothing the browser shows reaches a model unless a teammate's tool call asked
   for it in that turn, and password, payment, submit, send, download, and
   cross-origin navigations ask on a card in the conversation first.
+  Native uses only private local Unix sockets for these browser tool calls, not a
+  TCP listener. When turns run in the separate engine process, its run-specific
+  registration forwards to the existing window's browser host and receives
+  approval questions back on the same local session. No web destination or
+  sign-in is added by the callback; a missing or old window supplies no tools,
+  and a dropped session never retries an action.
 - **Let your other AI apps use Locust** (Settings > General) is off by default.
   When enabled, a separate listener binds only to `127.0.0.1` and
   authenticates the token before reading the request body. The local stdio

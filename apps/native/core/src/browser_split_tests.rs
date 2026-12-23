@@ -22,7 +22,9 @@ fn a_window_browser_answers_a_separately_started_turn() {
         if side == "window" {
             let host = Arc::new(Mutex::new(crate::browser::Host::default()));
             host.lock().unwrap().add(Profile(None)).unwrap();
-            install(host);
+            crate::engine_api::install(Arc::new(crate::engine_process::Client::new(store.root().join(crate::engine_process::SOCKET)))).unwrap();
+            install_for_window(host, Some(&store));
+            assert!(CALLBACK.lock().unwrap().is_some(), "window offered the actual private callback");
             fs::write(root.join("ready"), b"").unwrap();
             let until = Instant::now() + Duration::from_secs(30);
             while !root.join("done").exists() {
@@ -31,6 +33,7 @@ fn a_window_browser_answers_a_separately_started_turn() {
             }
             return;
         }
+        let _engine = crate::engine_process::Server::start(store.root()).unwrap();
         let mut command = Process::new("unused");
         let _registration = Registration::prepare(
             &mut command, "claude", "m_browser_split", "tm_fixture", &root,
