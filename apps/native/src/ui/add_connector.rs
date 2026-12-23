@@ -269,7 +269,7 @@ fn input(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &st
         .px(11.0).py(line_inset)
         .border(1.0, if edit.focused { l.c("focus-edge") } else { l.c("border-card") })
         .border_layout()
-        .focus_ring(3.0, 0.0, l.c("focus-glow"))
+        .focus_within_glow(3.0, l.c("focus-glow"))
         .radius(l.t.px("radius-button"))
         .on_submit(|s: &mut State, _: &mut Tx| add(s))
 }
@@ -423,7 +423,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                             }
                         }))
                         .child(primary_button(&l, &add_label, submit_disabled)
-                            .opacity(if submit_disabled { 0.38 } else { 1.0 }).key("add-connector-add").on_press(add)),
+                            .opacity(if submit_disabled { 0.38 } else { 1.0 })
+                            .border(1.0, Color::TRANSPARENT).border_layout().key("add-connector-add").on_press(add)),
                 ),
         );
     }

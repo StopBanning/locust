@@ -341,3 +341,22 @@ fn an_own_model_field_paints_the_input_edge_only_while_focused() {
     press(&mut rt, "own-model-name");
     assert_eq!(element(&rt, key).border, look.c("border-card"));
 }
+
+#[test]
+fn model_buttons_keep_css_padding_inside_their_borders() {
+    let (_dir, mut rt, id, _) = window(false);
+    rt.settle_all();
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    for (key, inset) in [
+        (format!("own-model-test-{id}"), 13.0),
+        (format!("own-model-remove-{id}"), 13.0),
+        ("own-model-test-draft".to_owned(), 13.0),
+        ("own-model-add".to_owned(), 17.0),
+    ] {
+        let (index, button) = nodes.iter().enumerate().find(|(_, n)| n.key.as_deref() == Some(key.as_str())).unwrap();
+        let words = nodes.iter().find(|n| n.parent == Some(index) && n.text.is_some()).unwrap();
+        assert_eq!(button.border_width, 1.0);
+        assert!((words.rect[0] - button.rect[0] - inset).abs() < 0.25, "{key}");
+    }
+}

@@ -434,3 +434,23 @@ fn connector_receipt_detail_wraps_in_the_second_track_at_minimum_width() {
     assert!(detail.rect[0] + detail.rect[2] <= row.rect[0] + row.rect[2] + 0.25);
     assert!(detail.rect[3] > 13.0 * 1.55);
 }
+
+#[test]
+fn connector_input_glows_after_a_pointer_press_and_submit_keeps_the_css_inset() {
+    let (_, mut rt, _) = mounted(true, None);
+    press(&mut rt, "add-connector-name");
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    let field = keyed(&nodes, "add-connector-name");
+    let look = crate::look::controls::Look::new(true);
+    assert!(field.focused);
+    assert_eq!(field.border, look.c("focus-edge"));
+    assert!(rt.instances.iter().any(|i| i.params[0] == 3.0
+        && i.fill == [0.0; 4] && i.border == look.c("focus-glow").premul(1.0)));
+    let (index, submit) = nodes.iter().enumerate().find(|(_, n)| n.key.as_deref() == Some("add-connector-add")).unwrap();
+    let words = nodes.iter().find(|n| n.parent == Some(index) && n.text.is_some()).unwrap();
+    assert_eq!(submit.border_width, 1.0);
+    assert!((words.rect[0] - submit.rect[0] - 17.0).abs() < 0.25);
+}
