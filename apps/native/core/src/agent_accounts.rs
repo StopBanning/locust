@@ -36,7 +36,6 @@ pub const MOVED: &str = "The account folder has moved. Nothing was removed or st
 pub const MOVED_ADD: &str = "The account folder has moved. Nothing was added.";
 pub const BUSY_REMOVE: &str = "This agent is busy. Stop its runs and sign-in before removing the account.";
 pub const BUSY_LOGIN: &str = "This agent is busy. Finish its runs before signing in again.";
-const BUSY_CHANGE: &str = "This agent is busy. Finish its runs before changing the account.";
 const CLOSING: &str = "Locust is closing. No sign-in was started.";
 pub const NO_SIGN_IN: &str = "The agent could not open its sign-in. Your other accounts are unchanged.";
 pub const OTHER_AGENT: &str = "That account belongs to another agent. Nothing was started.";
@@ -417,10 +416,7 @@ impl Accounts {
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         self.allowed()?;
         let account = self.get(id)?;
-        let _lease = self.change_lease(&account.id, BUSY_CHANGE)?;
-        if (self.in_use)(account.agent, &account.id) || self.detached_in_use(&account) {
-            return Err(BUSY_CHANGE.into());
-        }
+        // agent-accounts.ts:76–79: changing a label is not a credential operation.
         let next = name_of(name)?;
         let mut records = self.load_records()?;
         for r in records.iter_mut().filter(|r| r.account.id == account.id) {

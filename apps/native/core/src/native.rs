@@ -3315,14 +3315,12 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     if !supported(&job.teammate) {
         return Err(format!("{} runs in Locust for now.", job.teammate.name));
     }
-    let mut account_read_problem = None;
+    // codex-mission.ts:1746: only the unpicked, new conversation's default
+    // lookup may fall back to this computer's sign-in on a read failure.
+    // A specific named account still needs its lease and validated home below.
     let effective_account = account_at_start(&job, &origin, own_agent, |runtime| {
-        match accounts_for(&store).for_new(runtime) {
-            Ok(id) => id,
-            Err(why) => { account_read_problem = Some(why); None }
-        }
+        accounts_for(&store).for_new(runtime).ok().flatten()
     });
-    if let Some(why) = account_read_problem { return Err(why); }
     // Asking Scout always runs in Ask mode (read-only) and sealed against tools/connectors,
     // with its 14-day look log brief passed via slot.instructions, before policy evaluation. An app's own work sent
     // through the door is not asking Scout (asks_scout).
