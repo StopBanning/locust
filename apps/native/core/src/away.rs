@@ -279,12 +279,14 @@ fn first_line_bounded(text: &str) -> Option<String> {
 
 /// The first rendered line of a reply, preserving punctuation that Markdown treats as text.
 fn first_reply_line(text: &str) -> Option<String> {
-    use pulldown_cmark::{Event, Parser, TagEnd};
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
     let mut line = String::new();
     for event in Parser::new(text) {
         match event {
             Event::Text(words) | Event::Code(words) | Event::Html(words) | Event::InlineHtml(words) => line.push_str(&words),
+            // A block that opens inside an item (a nested list, a quote) starts a line of its own too.
+            Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::List(_) | Tag::Item | Tag::BlockQuote(_) | Tag::CodeBlock(_)) if !line.trim().is_empty() => break,
             Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock) => {
                 if !line.trim().is_empty() {
                     break;
