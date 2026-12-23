@@ -115,7 +115,7 @@ fn receipt_wait(l: &Look, running: bool) -> El {
 
 /// shell.css:2826–2849 and 25915–25954. The late field-label override wins over the
 /// original .lc-receipt dt rule: sentence case, 12/600 UI, secondary instead of stamped mono.
-fn detail_grid(l: &Look, facts: Vec<(&str, String, bool, &str)>) -> El {
+fn detail_grid(l: &Look, facts: Vec<(&str, String, bool, &str)>, titles: &[(&str, String)]) -> El {
     let label_style = type_::FACT_LABEL.lh(type_::FACT_LABEL.size * type_::LEADING);
     let description = prose(l, "text-description", 400.0);
     let label_width = facts.iter().map(|(label, _, _, _)| rune::text::measure(label, &[], label_style, None).0)
@@ -124,10 +124,14 @@ fn detail_grid(l: &Look, facts: Vec<(&str, String, bool, &str)>) -> El {
     // Inspector.tsx gives the dl .lc-receipt--flush (no padding) and leaves its one-em margins.
     let mut grid = col().key("inspector-facts").w_full().mt(description.size).mb(description.size).gap(l.t.px("space-3"));
     for (label, value, mono, colour) in facts {
+        let mut shown = text(value).font(if mono { description.mono() } else { description }).color(l.c(colour))
+            .grow(1.0).shrink().max_w(max_value).wrap_anywhere().key(format!("inspector-value-{label}"));
+        if let Some((_, title)) = titles.iter().find(|(name, _)| *name == label) {
+            shown = shown.help(title.clone());
+        }
         grid = grid.child(row().w_full().gap(l.t.px("space-6"))
             .child(text(label).w(label_width).pt(2.0).font(label_style).color(l.c("text-secondary")).key(format!("inspector-fact-{label}")))
-            .child(text(value).font(if mono { description.mono() } else { description }).color(l.c(colour))
-                .grow(1.0).shrink().max_w(max_value).wrap_anywhere().key(format!("inspector-value-{label}"))));
+            .child(shown));
     }
     grid
 }
@@ -339,6 +343,11 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                         format!("{} recorded in this view", report.event_count)
                     }, false, secondary),
                     (report.cost_label, report.cost_line.clone(), true, secondary),
+                ], &[
+                    ("Runtime", format!("{} {}", report.runtime, report.cli_version.as_deref().unwrap_or("")).trim().to_owned()),
+                    ("Model", report.model.clone()),
+                    ("Account", report.resolved_route_id.clone()),
+                    ("Run", report.mission_id.clone()),
                 ]));
             }
             Tab::Artifacts => {
@@ -361,6 +370,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                                 .radius(crate::look::shape::INSPECTOR_PANEL_CORNER)
                                 .child(
                                     text(art.shown.clone())
+                                        .help(art.path.clone())
                                         .font(type_::LABEL)
                                         .color(p.text)
                                         .grow(1.0)
@@ -406,7 +416,7 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                         ("Checkpoints", cp_line, false, secondary),
                         ("Events", report.event_count.to_string(), false, secondary),
                         ("Ledger", report.ledger_label.to_owned(), false, verified),
-                    ]));
+                    ], &[]));
                 }
             }
         }
