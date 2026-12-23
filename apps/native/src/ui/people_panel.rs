@@ -1380,17 +1380,23 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     let mut identity_fields = col().key("team-identity-fields").grow(1.0).shrink().min_w(0.0).gap(l.t.px("space-4"));
     if !panel.fields.is_empty() {
         // `.lc-input` (shell.css:10821-10831): 34 high, 11 across, radius-button, the card edge on the raised ground.
-        let name_box = text_input(&panel.fields[0], rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body })
+        let height = 34.0;
+        let size = l.t.px("text-control");
+        let face = rune::TextStyle { size, weight: 400.0, ..l.ty.body }.lh(size * type_::LEADING);
+        let line_inset = (height - face.line_px()) * 0.5 - 1.0;
+        let name_box = text_input(&panel.fields[0], face)
             .placeholder(people::suggested_name(&taken_names), l.c("text-faint"))
             .key("person-field-0")
             .label("Name")
             .invalid(clash.is_some())
             .single_line()
             .w_full()
-            .h(34.0)
+            .h(height)
             .px(11.0)
+            .py(line_inset)
             .radius(l.t.px("radius-button"))
             .border(1.0, l.c("border-card"))
+            .border_layout()
             .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
             .focus_within_glow(3.0, l.c("focus-glow"))
             .fill(l.c("bg-raised"))
