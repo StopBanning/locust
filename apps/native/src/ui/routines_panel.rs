@@ -797,7 +797,7 @@ fn editor_view(s: &State, p: &Palette) -> El {
         editor = editor.child(text(RUNNING_NOTE).key("routine-running-note").font(type_::LABEL).color(p.secondary).wrap());
     }
     // RoutineDialog.tsx:237–249; .lc-dialog__fields, .lc-fieldlabel and .lc-input.
-    editor = editor.child(col().w_full().gap(l.t.px("space-4"))
+    editor = editor.child(col().key("routine-editor-name-field").w_full().gap(l.t.px("space-4"))
         .child(text("Name").font(TextStyle { weight: 600.0, ..type_::BODY }).color(l.c("text-secondary")))
         .child(dialog_line_input(&l, text_input(&panel.fields[0], l.ty.control))
             .key("routine-editor-name").label("Name").placeholder("Nightly tidy", l.c("text-muted"))
@@ -903,6 +903,7 @@ fn editor_view(s: &State, p: &Palette) -> El {
             .child(text(label).font(type_::LABEL).color(p.secondary))
             .child(
                 text_input(&panel.fields[1], type_::BODY)
+                    .key(format!("routine-schedule-value-{kind}"))
                     .label(label)
                     .w_full()
                     .padding(8.0)
