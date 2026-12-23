@@ -917,6 +917,28 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
         let reply = d.start("claude", Some(&first), None, None);
         assert_eq!(reply, first, "the fresh default does not turn a reply into a new conversation");
     }
+    #[test]
+    fn the_actual_engine_quit_cancels_its_registered_account_sign_in() {
+        // Electron agent-accounts.ts:142 disposes the owner's sign-ins on quit.
+        // The real engine shutdown is process-wide, so isolate it.
+        const CHILD: &str = "LOCUST_ACCOUNT_QUIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "agent_accounts::tests::new_conversation_sends::the_actual_engine_quit_cancels_its_registered_account_sign_in", "--nocapture"])
+                .env(CHILD, "1").output().unwrap();
+            assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+            return;
+        }
+        let d = Drive::with_engine_account_gate(true);
+        let id = d.accounts.add("claude", "Fixture").unwrap().id;
+        d.accounts.login(&id).unwrap();
+        assert_eq!(d.accounts.list().unwrap()[0].state, AccountState::Waiting);
+        crate::native::shutdown_in_background();
+        crate::native::shutdown_receipt().unwrap();
+        assert!(d.sign.cancelled.load(Ordering::SeqCst), "the engine quit must cancel the login it owns");
+        assert!(crate::native::account_command(Change::Login(id)).unwrap_err().contains("closing"));
+    }
 }
 
 #[path = "agent_accounts_engine_tests.rs"]
