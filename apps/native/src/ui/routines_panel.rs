@@ -3645,8 +3645,10 @@ mod automation_audit_tests {
         crate::scenes::team_scene(&mut s);
         crate::pages::show(&mut s, crate::pages::Page::Routines);
         s.routines.file = json!({"schemaVersion": 1, "routines": [
-            {"routineId": "rt_first", "name": "Check the release", "teammateId": "codec", "steps": ["Check it."]},
-            {"routineId": "rt_second", "name": "Sort the notes", "teammateId": "codec", "steps": ["Sort them."]}
+            {"routineId": "rt_first", "name": "Check the release", "teammateId": "codec", "steps": ["Check it."],
+                "route": {"runtime":"codex","mode":"ask"}, "createdAt":"2026-11-01T00:00:00.000Z", "runs":0},
+            {"routineId": "rt_second", "name": "Sort the notes", "teammateId": "codec", "steps": ["Sort them."],
+                "route": {"runtime":"codex","mode":"ask"}, "createdAt":"2026-11-01T00:00:00.000Z", "runs":0}
         ]});
         s
     }
