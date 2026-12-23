@@ -362,6 +362,15 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
 #[path = "settings_select_accessibility_tests.rs"]
 mod select_accessibility_tests;
 
+/// The marker in Electron's Settings More component (shell.css:12454–12460).
+pub(super) fn more_marker(l: &Look, key: &str, open: bool) -> El {
+    text("›").key(format!("settings-{key}-more-marker")).font(type_::LABEL).w(10.0)
+        .color(l.c("text-muted")).group_color(l.c("text-secondary"))
+        .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .rotate_motion(rune::Curve::tween(crate::look::motion::SETTINGS_MORE_DISCLOSURE_SECONDS, rune::Easing::EASE))
+        .a11y_hidden()
+}
+
 /// Screens.tsx:1395–1400; shell.css:12435–12469,13125–13131,25757–25764.
 /// The caller owns the collapsed top margin (e.g. the lede's 10px wins over
 /// details' 6px). The inline summary sits in a description-size line strut.
@@ -372,8 +381,7 @@ pub(crate) fn section_more(s: &State, l: &Look, key: &'static str) -> El {
     let summary = row().key(format!("how-it-works-{key}")).role("button")
         .label(crate::settings_pages::HOW_IT_WORKS).expanded(open).focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(l.t.px("space-3")).hover_group()
-        .child(text("›").font(type_::LABEL).w(10.0).color(muted).group_color(hover)
-            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+        .child(more_marker(l, key, open))
         .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(muted).group_color(hover))
         .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
     let mut details = col().w_full()

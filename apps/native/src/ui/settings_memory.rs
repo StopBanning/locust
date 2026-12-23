@@ -79,8 +79,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     // whose leading comes from its 13px description parent, not its own 12px type.
     let summary = row().key("how-it-works-memory").role("button").label("How it works").expanded(open)
         .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).gap(6.0).center_y().hover_group()
-        .child(text("›").font(type_::LABEL).w(10.0).color(l.c("text-muted")).group_color(l.c("text-secondary"))
-            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+        .child(components::more_marker(&l, "memory", open))
         .child(text("How it works").font(type_::LABEL).color(l.c("text-muted")).group_color(l.c("text-secondary")))
         .on_press(|s: &mut State| {
             if is_showing(s) { s.settings_panel.folds.toggle("memory"); }

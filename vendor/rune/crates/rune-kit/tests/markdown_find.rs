@@ -59,11 +59,12 @@ fn link_and_image_urls_are_not_matched_while_visible_text_autolinks_and_alt_text
     let src = concat!(
         "Read [the guide](https://example.org/secret-url) or [ref text][secret-ref].\n\n",
         "Bare https://example.org/bare-link and <https://example.org/angle-link> work.\n\n",
-        "Look at ![diagram alt text](https://example.org/hidden-image.png) and ![](https://example.org/empty-alt.png).\n\n",
+        "# Look at ![diagram alt text](https://example.org/hidden-image.png) and ![](https://example.org/empty-alt.png).\n\n",
+        "Before ![a block image](https://example.org/block-image.png) after.\n\n",
         "[secret-ref]: https://example.org/ref-target\n",
     );
 
-    for hidden in ["secret-url", "secret-ref", "ref-target", "hidden-image", "empty-alt", ".png"] {
+    for hidden in ["secret-url", "secret-ref", "ref-target", "hidden-image", "empty-alt", "block-image", ".png"] {
         assert!(find(src, hidden, Case::Insensitive).is_empty(), "{hidden:?} must not match");
     }
 
@@ -84,6 +85,8 @@ fn link_and_image_urls_are_not_matched_while_visible_text_autolinks_and_alt_text
         ]]
     );
 
+    // The heading keeps alt text inline; a prose image is a separate block.
+    assert!(find(src, "Before a block image after.", Case::Sensitive).is_empty());
     let img = find(src, "Look at diagram alt text and .", Case::Sensitive);
     assert_eq!(slice_all(src, &img), vec![vec!["Look at ", "diagram alt text", " and ", "."]]);
 }
