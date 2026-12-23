@@ -38,7 +38,7 @@ fn opening_a_running_conversation_in_a_terminal_is_refused_and_says_why() {
     let mut s = conversation("mission_running", true);
     open_in_terminal(&mut s, &mut Tx::default());
     assert_eq!(
-        s.composer_note.as_deref(),
+        s.row_notices.terminal_error(),
         Some("This conversation is still running. Open it in a terminal once the run finishes: two programs on one session at once would talk over each other.")
     );
 }
@@ -47,7 +47,7 @@ fn opening_a_running_conversation_in_a_terminal_is_refused_and_says_why() {
 fn opening_a_conversation_the_ledger_does_not_hold_is_refused_as_one() {
     let mut s = conversation("mission_nowhere_0000", false);
     open_in_terminal(&mut s, &mut Tx::default());
-    assert_eq!(s.composer_note.as_deref(), Some("That conversation is not in the ledger."));
+    assert_eq!(s.row_notices.terminal_error(), Some("That conversation is not in the ledger."));
 }
 
 fn notice_window() -> rune::Runtime<State> {
