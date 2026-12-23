@@ -1359,15 +1359,17 @@ impl<R: OpenCodeRunner> OpenCodeSessionReader<R> {
 // Held sessions & importing a session into native's ledger
 // ---------------------------------------------------------------------------
 
-pub fn held_session_ids(store: &Store) -> HashSet<String> {
-    let mut held = HashSet::new();
+fn recorded_import_ids(store: &Store) -> HashSet<String> {
     if let Ok(imports) = store.seeded_json("terminal-imports.json", json!({}))
         && let Some(obj) = imports.as_object()
     {
-        for key in obj.keys() {
-            held.insert(key.clone());
-        }
+        return obj.keys().cloned().collect();
     }
+    HashSet::new()
+}
+
+pub fn held_session_ids(store: &Store) -> HashSet<String> {
+    let mut held = recorded_import_ids(store);
     if let Ok(dir) = store.ledger_dir() {
         collect_thread_ids(&dir, &mut held);
     }
@@ -1437,6 +1439,80 @@ fn collect_thread_ids(dir: &Path, into: &mut HashSet<String>) {
             }
         }
     }
+}
+
+/// The window only needs to know whether the offered ids are already held.
+/// Do not assume a mission has just one thread id or that it is in the header.
+/// A missing id may require scanning every ledger, but a known id need not.
+fn still_offered_ids(store: &Store, mut remaining: HashSet<String>) -> HashSet<String> {
+    if remaining.is_empty() {
+        return remaining;
+    }
+    let mut paths = Vec::new();
+    for dir in store.ledger_dir().into_iter().chain([store.electron().join("mission-ledger")]) {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+            paths.push((modified, path));
+        }
+    }
+    // The import list offers recent sessions. Check recent Locust receipts
+    // first, across both stores, and retire each matching id as soon as found.
+    paths.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut line = String::new();
+    for (_, path) in paths {
+        let Ok(file) = LedgerInput::open(&path) else { continue };
+        let mut reader = BufReader::new(file);
+        loop {
+            line.clear();
+            if !reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                break;
+            }
+            if !may_name_an_offered_id(&line, &remaining) {
+                continue;
+            }
+            let Ok(record) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if record["recordType"] != "mission.event" {
+                continue;
+            }
+            for value in [&record["event"]["runtimeThreadId"], &record["event"]["payload"]["runtimeThreadId"]] {
+                if let Some(id) = value.as_str() {
+                    remaining.remove(id);
+                }
+            }
+            if remaining.is_empty() {
+                return remaining;
+            }
+        }
+    }
+    remaining
+}
+
+/// Fast negative check only: never accept a line without parsing the entire
+/// record. JSON's escaped key/value spellings take the exact-parser path.
+fn may_name_an_offered_id(line: &str, remaining: &HashSet<String>) -> bool {
+    if line.contains("\\u") {
+        return true;
+    }
+    const KEY: &str = "\"runtimeThreadId\"";
+    for (at, _) in line.match_indices(KEY) {
+        let Some(value) = line[at + KEY.len()..].trim_start()
+            .strip_prefix(':').map(str::trim_start).and_then(|v| v.strip_prefix('"')) else {
+            continue;
+        };
+        let Some(end) = value.find('"') else { continue };
+        let spelling = &value[..end];
+        if spelling.contains('\\') || remaining.contains(spelling) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn import_session(
@@ -1687,8 +1763,8 @@ pub fn list_all_for_window(
         }
     }
 
-    let skip = held_session_ids(store);
-    let sessions = list_importable_sessions(
+    let skip = recorded_import_ids(store);
+    let mut sessions = list_importable_sessions(
         places,
         ListOptions {
             now_ms,
@@ -1697,6 +1773,8 @@ pub fn list_all_for_window(
             other_sessions,
         },
     );
+    let remaining = still_offered_ids(store, sessions.iter().map(|s| s.session_id.clone()).collect());
+    sessions.retain(|s| remaining.contains(&s.session_id));
     (sessions, warnings)
 }
 
