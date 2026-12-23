@@ -1150,6 +1150,7 @@ fn setup(s: &mut State, waker: Waker) {
 /// Wire jobs and reread the profile. Recovering only the view must not repeat startup-only host work.
 fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.window_fallback.set_waker(waker.clone());
+    backup_section::set_waker(s, waker.clone());
     #[cfg(target_os = "macos")]
     {
         crate::invariants::lock(&s.browser.host).wake_first_tab = Some(waker.clone());
@@ -3120,7 +3121,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= home_panel::update_whats_new(s, tx);
     changed |= usage_line::poll(s);
     changed |= usage_panel::poll(s);
-    changed |= backup_section::poll(s, tx);
+    changed |= backup_section::poll(s);
     changed |= agent_card_ui::poll(s);
     changed |= take_limits(s);
     changed |= picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);

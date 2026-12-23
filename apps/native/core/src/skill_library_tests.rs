@@ -564,7 +564,8 @@ fn overlapping_library_writes(remove: bool) {
         std::fs::create_dir(&root).unwrap();
     }
     let mut second = library(&root.canonicalize().unwrap(), &github);
-    let request = first.preview("acme/kit").unwrap().keep(&["pdf"]);
+    // Looked at through the other instance: a look downloads too, and only the Keep may be held.
+    let request = second.preview("acme/kit").unwrap().keep(&["pdf"]);
     let other = second.preview("other/tools").unwrap().keep(&["notes"]);
     let (waiting, blocked) = mpsc::channel();
     second.write_blocked = Some(Box::new(move || { waiting.send(()).unwrap(); }));

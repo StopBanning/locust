@@ -369,7 +369,7 @@ fn library_lock(root: &Path) -> Arc<Mutex<()>> {
         std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
     let absolute = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     let key = library_path(&absolute);
-    let mut locks = crate::invariants::gate(&LOCKS);
+    let mut locks = crate::invariants::lock(&LOCKS);
     locks.retain(|_, lock| lock.strong_count() > 0);
     if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
         return lock;

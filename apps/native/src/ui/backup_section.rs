@@ -151,13 +151,15 @@ fn start(s: &mut State, kind: PrivacyWork, work: impl FnOnce() -> PrivacyAnswer 
     }
 }
 
-pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+/// The worker wakes the window when it has its answer.
+pub(super) fn set_waker(s: &State, waker: crate::Waker) {
+    s.settings_panel.privacy.job.set_waker(waker);
+}
+
+pub(super) fn poll(s: &mut State) -> bool {
     let privacy = &mut s.settings_panel.privacy;
     let Some(kind) = privacy.pending else { return false };
-    if privacy.job.is_pending() {
-        tx.wake_after(std::time::Duration::from_millis(50));
-        return false;
-    }
+    if privacy.job.is_pending() { return false; }
     let answer = match privacy.job.take() {
         Some(answer) => answer,
         None if kind == PrivacyWork::Retention => PrivacyAnswer::Retention(
@@ -190,7 +192,7 @@ pub(crate) fn finish_privacy_test_work(s: &mut State) {
     if job.is_pending() {
         receive.recv_timeout(std::time::Duration::from_secs(5)).expect("Privacy work completes");
     }
-    poll(s, &mut Tx::default());
+    poll(s);
 }
 
 fn preview_retention(s: &mut State) {
@@ -253,7 +255,6 @@ pub(crate) fn perform_backup(s: &mut State, parent: &std::path::Path) {
     });
 }
 
-
 fn pick_restore_source(tx: &mut Tx) {
     let options = rune::FileDialogOptions {
         title: "Choose a backup folder to restore from".into(),
@@ -280,7 +281,6 @@ pub(crate) fn preview_restore(s: &mut State, folder: &std::path::Path) {
         })
     });
 }
-
 
 fn relaunch_for_restore() {
     #[cfg(not(test))]
@@ -388,6 +388,11 @@ fn on_disk(storage: Option<&Result<StorageReport, String>>) -> String {
     }
 }
 
+/// Both of this page's chevrons turn over 120ms (shell.css:12454–12460 `More`, :13197–13204 the network fold).
+fn marker_turn() -> rune::Curve {
+    rune::Curve::tween(crate::look::motion::SETTINGS_MORE_DISCLOSURE_SECONDS, rune::Easing::EASE)
+}
+
 fn network_receipt(s: &State, l: &crate::look::controls::Look) -> El {
     let open = s.settings_panel.folds.is_open(NETWORK_FOLD);
     let mut network = col().w_full().gap(6.0)
@@ -399,10 +404,9 @@ fn network_receipt(s: &State, l: &crate::look::controls::Look) -> El {
             .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .child(text("What reaches the network").font(type_::BODY).color(l.c("text-secondary"))
                 .group_color(l.c("text-primary")))
-            .child(text("›").font(type_::BODY).color(l.c("text-secondary"))
-                .group_color(l.c("text-primary")).key("privacy-retention-more-marker")
-            .rotate_motion(crate::look::press::ease(crate::look::motion::SETTINGS_MORE_DISCLOSURE_SECONDS))
-            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+            .child(text("›").key("privacy-network-marker").font(type_::BODY).color(l.c("text-secondary"))
+                .group_color(l.c("text-primary"))
+                .rotate_motion(marker_turn()).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
             .on_press(|s: &mut State| {
                 if crate::pages::is(s, crate::pages::Page::Settings) && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy) {
                     s.settings_panel.folds.toggle(NETWORK_FOLD);
@@ -463,8 +467,8 @@ fn retention_more(s: &State, l: &crate::look::controls::Look) -> El {
         .gap(6.0).h(type_::BODY.line_height).center_y().hover_group()
         .role("button").label("How it works").expanded(open).focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(text("›").font(type_::LABEL).color(l.c("text-muted")).w(10.0)
-            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+        .child(text("›").key("privacy-retention-more-marker").font(type_::LABEL).color(l.c("text-muted")).w(10.0)
+            .rotate_motion(marker_turn()).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
         .child(text("How it works").font(type_::LABEL).color(l.c("text-muted"))
             .group_color(l.c("text-secondary")))
         .on_press(|s: &mut State| {

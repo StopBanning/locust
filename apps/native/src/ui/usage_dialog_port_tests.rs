@@ -290,16 +290,19 @@ fn a_limit_whose_reset_passes_updates_on_the_next_render_of_the_open_dialog() {
     let mut s = populated();
     s.usage_panel.readings = vec![("claude".into(),
         "5-hour window 100% used · resets 2026-11-10T12:01:00.000Z".into())];
-    let mut rt = Runtime::new((s, fixture_clock()), |(s, clock), _| view_at(s, &Palette::new(true), *clock),
+    // Beside the state: the dialog's own buttons know only `State`.
+    thread_local!(static CLOCK: std::cell::Cell<DateTime<Utc>> = std::cell::Cell::new(fixture_clock()));
+    let mut rt = Runtime::new(s, |s, _| view_at(s, &Palette::new(true), CLOCK.get()),
         (1215.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
-    let has = |rt: &Runtime<(State, DateTime<Utc>)>, text| rt.elements().iter().any(|e| e.text.as_deref() == Some(text));
+    let has = |rt: &Runtime<State>, text| rt.elements().iter().any(|e| e.text.as_deref() == Some(text));
     assert!(has(&rt, "0% left"));
     assert!(rt.elements().iter().any(|e| e.role == "meter"));
-    rt.update(|(_, clock), _| *clock += chrono::Duration::minutes(2));
+    CLOCK.set(CLOCK.get() + chrono::Duration::minutes(2));
+    rt.invalidate();
     rt.settle_all();
     rt.frame(0.0);
-    assert!(rt.state.0.usage_panel.open);
+    assert!(rt.state.usage_panel.open);
     assert!(has(&rt, "reset since"));
     assert!(rt.elements().iter().all(|e| e.exiting || e.role != "meter"));
 }

@@ -513,14 +513,20 @@ fn privacy_keeps_unavailable_review_and_backup_controls_in_place_at_minimum_widt
 }
 
 #[test]
-fn retention_disclosure_marker_turns_over_the_css_transition() {
-    let mut rt = fixture(true, FontSmoothing::Off, |_| {});
-    let angle = |rt: &Runtime<State>| rt.presented_pose("privacy-retention-more-marker").unwrap().rotation();
-    assert_eq!(angle(&rt), 0.0);
-    press(&mut rt, "how-it-works-privacy");
-    rt.frame(0.06);
-    assert!(angle(&rt) > 0.0 && angle(&rt) < std::f32::consts::FRAC_PI_2);
-    rt.settle_all();
-    rt.frame(0.0);
-    near(angle(&rt), std::f32::consts::FRAC_PI_2);
+fn both_privacy_chevrons_turn_over_the_css_transition() {
+    for (row, marker, other) in [
+        ("how-it-works-privacy", "privacy-retention-more-marker", "privacy-network-marker"),
+        ("privacy-network-fold", "privacy-network-marker", "privacy-retention-more-marker"),
+    ] {
+        let mut rt = fixture(true, FontSmoothing::Off, |_| {});
+        let angle = |rt: &Runtime<State>, key: &str| rt.presented_pose(key).unwrap().rotation();
+        assert_eq!(angle(&rt, marker), 0.0);
+        press(&mut rt, row);
+        rt.frame(0.06);
+        assert!(angle(&rt, marker) > 0.0 && angle(&rt, marker) < std::f32::consts::FRAC_PI_2, "{marker}: {}", angle(&rt, marker));
+        rt.settle_all();
+        rt.frame(0.0);
+        near(angle(&rt, marker), std::f32::consts::FRAC_PI_2);
+        assert_eq!(angle(&rt, other), 0.0, "only the opened one turns");
+    }
 }
