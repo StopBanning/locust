@@ -440,3 +440,43 @@ fn cloud_cli_is_checked_again_after_executable_replacement() {
         );
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn cloud_exec_stream_disconnect_can_leave_the_turn_running() {
+    let disconnect = "Error: app-server stream disconnected: Cloud stream ended. Reopen the conversation to reconnect.\n";
+    for stdout in [
+        "",
+        concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"12345678-1234-4321-8123-123456789abc\"}\n",
+            "{\"type\":\"turn.started\"}\n",
+        ),
+    ] {
+        with_cloud_exec_program(stdout, disconnect, 1, |service, folder| {
+            let result = service.start(CloudStartInput {
+                folder: folder.to_string_lossy().into_owned(),
+                prompt: "Do the work".into(),
+                teammate_id: None,
+            });
+            if stdout.is_empty() {
+                let CloudStartResult::Err { message, no_environment: None } = result else {
+                    panic!("expected an uncertain launch, got {result:?}");
+                };
+                assert!(message.contains("may have started"));
+                assert!(message.contains("may still be running"));
+                assert!(service.list(None).is_empty());
+            } else {
+                let CloudStartResult::Ok { task, notes } = result else {
+                    panic!("expected the retained Cloud thread, got {result:?}");
+                };
+                assert_eq!(task.status.state, CloudState::Unknown);
+                assert!(notes.iter().any(|note| note.contains("may still be running")));
+                assert_eq!(service.refresh(&task.task_id), Some(task));
+            }
+            assert_eq!(
+                std::fs::read_to_string(folder.join("calls")).unwrap(),
+                "probe\nlaunch\n5\nexec\n--cloud\n--json\n--\nDo the work\n",
+            );
+        });
+    }
+}
