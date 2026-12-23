@@ -136,7 +136,7 @@ export function CloudTasks({
                   {known.map((folder) => (
                     <li key={folder.id}>
                       <span className="lc-cloudtasks__foldername">{folder.name}</span>
-                      <span className="lc-cloudtasks__repo lc-mono">{folder.environment === 'ready' || !codexSide ? folder.repo : `${folder.repo} · no cloud environment`}</span>
+                      <span className="lc-cloudtasks__repo lc-mono">{folder.environment !== 'missing' || !codexSide ? folder.repo : `${folder.repo} · no cloud environment`}</span>
                       <button type="button" className="lc-button" onClick={() => onOpenFolder(folder.id)}>Open</button>
                     </li>
                   ))}
@@ -188,37 +188,40 @@ export function CloudTasks({
         {codexSide && newestFirst.length === 0 && where?.repo !== undefined && where.environment !== 'missing' && (
           <p className="lc-cloudtasks__empty">
             Pick Cloud in the chat-type menu and describe a task. It runs in Codex Cloud on this repository, as GitHub has
-            it; its change stays there until you apply it here.
+            it{where.legacyCloud === false ? '.' : '; its change stays there until you apply it here.'}
           </p>
         )}
         {newestFirst.map((task) => {
           const state = task.status.state
+          const thread = task.following !== undefined
+          const canFetch = !thread && where?.legacyCloud !== false
+          const watching = thread ? task.following === true : canFetch
           const counts = task.status.added === undefined ? undefined : `+${String(task.status.added)} −${String(task.status.removed ?? 0)} in ${String(task.status.files ?? 0)} ${task.status.files === 1 ? 'file' : 'files'}`
-          const line = state === 'pending'
-            ? `Working in the cloud · started ${agoLabel(task.createdAt) ?? 'just now'}`
+          const line = task.message ?? (state === 'pending'
+            ? watching ? `Working in the cloud · started ${agoLabel(task.createdAt) ?? 'just now'}` : 'The Cloud task may still be running.'
             : state === 'ready'
-              ? `Ready${counts === undefined ? '' : ` · ${counts}`}`
+              ? thread ? 'Cloud turn completed' : `Ready${counts === undefined ? '' : ` · ${counts}`}`
               : state === 'applied'
                 ? `Applied to this folder${task.appliedAt === undefined ? '' : ` ${agoLabel(task.appliedAt) ?? ''}`}${counts === undefined ? '' : ` · ${counts}`}`
                 : state === 'failed'
                   ? 'The cloud could not finish it. Open it in Codex to see why.'
-                  : 'Codex has not said how it is going yet.'
-          const showing = open?.taskId === task.taskId
+                  : 'Codex has not said how it is going yet.')
+          const showing = canFetch && open?.taskId === task.taskId
           const files = showing && open?.diff !== undefined ? parseUnifiedDiff(open.diff) : []
           return (
             <section key={task.taskId} className={`lc-cloudtask is-${state}`} aria-label={task.status.title ?? task.prompt}>
               <div className="lc-cloudtask__prompt">{task.status.title ?? task.prompt}</div>
               <div className="lc-cloudtask__state">
-                {state === 'pending' && <span className="lc-cloudtask__dot" aria-hidden="true" />}
+                {state === 'pending' && watching && <span className="lc-cloudtask__dot" aria-hidden="true" />}
                 <span>{line}</span>
               </div>
               <div className="lc-cloudtask__actions">
-                {(state === 'ready' || state === 'applied') && (
+                {canFetch && (state === 'ready' || state === 'applied') && (
                   <button type="button" className="lc-button" aria-expanded={showing} onClick={() => show(task.taskId)}>
                     <Icon name="diff" size={13} /> {showing ? 'Hide the change' : 'Show the change'}
                   </button>
                 )}
-                {state === 'ready' && (
+                {canFetch && state === 'ready' && (
                   <button type="button" className="lc-primarybutton" disabled={applying !== undefined} onClick={() => onApply(task.taskId)} title="Its change comes into this folder, not committed, so you can look before you keep it">
                     {applying === task.taskId ? 'Applying…' : 'Apply to this folder'}
                   </button>
@@ -227,6 +230,9 @@ export function CloudTasks({
                   Open in Codex
                 </button>
               </div>
+              {!canFetch && state !== 'applied' && (
+                <p className="lc-cloudtasks__note">Open the {thread ? 'Cloud thread' : 'task'} in Codex to review its changes and bring them into your folder.</p>
+              )}
               {showing && (
                 <div className="lc-review__files">
                   {open?.loading === true && <p className="lc-cloudtasks__note">Reading the change…</p>}

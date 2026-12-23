@@ -29,7 +29,25 @@ export interface Ran {
   readonly stdout: string
   readonly stderr: string
 }
-export type Runner = (args: readonly string[], cwd: string) => Promise<Ran>
+export type Runner = (args: readonly string[], cwd: string, onLine?: (line: string) => void) => Promise<Ran>
+
+export function cloudCliVersion(ran: Ran): 'legacy' | 'exec' | undefined {
+  const version = ran.code === 0 ? /^codex(?:-cli)? (\d+)\.(\d+)\.\d+(?:[-+]\S+)?$/m.exec(ran.stdout) : null
+  if (version === null) return undefined
+  return Number(version[1]) > 0 || Number(version[2]) >= 175 ? 'exec' : 'legacy'
+}
+
+export function isCloudThread(id: string): boolean {
+  return id.length === 36 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
+}
+
+export function cloudThreadUrl(id: string): string | undefined {
+  return isCloudThread(id) ? `https://chatgpt.com/local/${id}` : undefined
+}
+
+export const OPEN_CLOUD_CHANGES = 'Open the Cloud thread in Codex to review its changes and bring them into your folder.'
+export const CLOUD_MAY_BE_RUNNING = 'The Cloud task may still be running. Reopen the conversation in Codex to reconnect.'
+export const CLOUD_START_UNCERTAIN = 'The Cloud task may have started. Check your Cloud threads in Codex before sending again.'
 
 /** `owner/repo` from a GitHub remote URL, https or ssh; undefined for anything else. */
 export function githubRepoOf(remote: string): string | undefined {
@@ -113,6 +131,8 @@ export interface CloudTask {
   readonly createdAt: string
   readonly teammateId?: string
   readonly status: CloudStatus
+  readonly following?: boolean
+  readonly message?: string
   readonly appliedAt?: string
 }
 

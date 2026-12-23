@@ -70,7 +70,7 @@ import { COMPARE_SLOTS, COMPARE_TREES_DIRECTORY, comparesGoneWith, compareNeedsC
 import { criteriaLines, draftedPoints, pointsDraftRequest } from '../shared/compare-score.js'
 import { reverseChanges } from '../shared/reverse-diff.js'
 import { createCloudTaskService, launchRunner } from './cloud-task-service.js'
-import { environmentOf, githubRepoOf, leavingNoLog } from './cloud-tasks.js'
+import { githubRepoOf, leavingNoLog } from './cloud-tasks.js'
 import { createCloudComputers } from './cloud-computer.js'
 import { createCloudTurns } from './cloud-turns.js'
 import { isCloudAgent, type CloudAgent } from '../shared/cloud-computer.js'
@@ -5998,12 +5998,20 @@ if (!ownsSingleInstanceLock) {
         resolve({ code: error === null ? 0 : typeof (error as { code?: unknown }).code === 'number' ? (error as { code: number }).code : 1, stdout: String(stdout), stderr: String(stderr) })
       })
     })
-    // For quick read-only questions: whether an environment exists (0.505).
-    // Each leaves the folder's error.log as it found it (0.681, leavingNoLog).
-    const cloudAsk = leavingNoLog(launchRunner(codexLaunch, 45_000))
     const cloudTasks = createCloudTaskService({
       file: join(app.getPath('userData'), 'cloud-tasks.json'),
       codex: leavingNoLog(launchRunner(codexLaunch, 180_000)),
+      cloudExec: launchRunner(codexLaunch, 180_000),
+      versionKey: async () => {
+        const launch = await codexLaunch()
+        if (launch === undefined) return undefined
+        const paths = [...new Set([launch.discoveredPath, launch.executablePath])]
+        const revision = await Promise.all(paths.map(async (path) => {
+          const info = await stat(path).catch(() => undefined)
+          return [path, info?.ino, info?.size, info?.mtimeMs]
+        }))
+        return JSON.stringify([revision, launch.prefixArgs])
+      },
       git: gitRunner
     })
 
@@ -6164,8 +6172,9 @@ if (!ownsSingleInstanceLock) {
       if (!fromOwnWindow(event)) return { repo: undefined, branch: undefined, unpushed: undefined, dirty: false, codexReady: false }
       const where = await cloudTasks.where(workspacePath)
       const codexReady = (await codexLaunch()) !== undefined
-      const environment = where.repo !== undefined && codexReady ? await environmentOf(cloudAsk, where.repo, workspacePath) : undefined
-      return { ...where, codexReady, folderName: basename(workspacePath), ...(environment === undefined ? {} : { environment }) }
+      const legacyCloud = codexReady && await cloudTasks.legacyCloud(workspacePath)
+      const environment = where.repo !== undefined && codexReady ? await cloudTasks.environment(where.repo, workspacePath) : undefined
+      return { ...where, codexReady, legacyCloud, folderName: basename(workspacePath), ...(environment === undefined ? {} : { environment }) }
     })
     ipcMain.handle(CLOUD_START_CHANNEL, async (event, prompt: unknown, teammateId: unknown) => {
       if (!fromOwnWindow(event) || typeof prompt !== 'string') return { ok: false, message: 'That cloud task could not be started.' }
@@ -6323,7 +6332,7 @@ if (!ownsSingleInstanceLock) {
       }))
       const onGitHub = found.filter((entry): entry is { id: string; name: string; path: string; repo: string } => entry !== undefined).slice(0, 12)
       // Each asked whether Codex Cloud has an environment for it; those that do come first (0.505).
-      const withEnvironments = await Promise.all(onGitHub.map(async (entry) => ({ ...entry, environment: await environmentOf(cloudAsk, entry.repo, entry.path) })))
+      const withEnvironments = await Promise.all(onGitHub.map(async (entry) => ({ ...entry, environment: await cloudTasks.environment(entry.repo, entry.path) })))
       const rank = { ready: 0, unknown: 1, missing: 2 } as const
       return withEnvironments.sort((left, right) => rank[left.environment] - rank[right.environment])
     })
