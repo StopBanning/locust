@@ -135,6 +135,7 @@ fn job207_a_visible_conversation_menu_keeps_the_prompt_rails_key() {
         s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
     ));
+    rt.on_key = Some(crate::on_key);
     for _ in 0..30 { rt.frame(0.016); }
     let port = part(&rt, "messages");
     rt.wheel(port[0] + port[2] / 2.0, port[1] + port[3] / 2.0, 100.0);
