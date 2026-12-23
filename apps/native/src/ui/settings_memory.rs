@@ -80,7 +80,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     let summary = row().key("how-it-works-memory").role("button").label("How it works").expanded(open)
         .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).gap(6.0).center_y().hover_group()
         .child(components::more_marker(&l, "memory", open))
-        .child(text("How it works").font(type_::LABEL).color(l.c("text-muted")).group_color(l.c("text-secondary")))
+        // The later pane rule at shell.css:25775–25778 also wins while hovered.
+        .child(text("How it works").key("settings-memory-more-label").font(type_::LABEL).color(l.c("text-muted")))
         .on_press(|s: &mut State| {
             if is_showing(s) { s.settings_panel.folds.toggle("memory"); }
         });

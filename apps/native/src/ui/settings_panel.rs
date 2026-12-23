@@ -478,14 +478,6 @@ fn reply_size_line(s: &State, l: &crate::look::controls::Look, p: &Palette, firs
         components::segmented(l, "settings-reply-size", "How big to set a reply", choices))
 }
 
-/// Words left of a one-line setting: its name as a heading, and what the choice now does.
-fn line_words(l: &crate::look::controls::Look, heading: &str, lede: &str) -> El {
-    col()
-        .gap(4.0)
-        .child(text(heading.to_owned()).role("heading").level(2).font(l.ty.control).color(l.c("text-primary")))
-        .child(text(lede.to_owned()).font(l.ty.body).color(l.c("text-secondary")).wrap())
-}
-
 /// Screens.tsx "Plans" (Teammates): whether teammates that can keep a todo list are asked to. Read by the brief
 /// (`people.rs`, `briefing::standing_formats`) from the saved settings.
 pub(super) const PLANS_ON: &str =
@@ -500,7 +492,7 @@ fn plans_line(s: &State, p: &Palette, first: bool) -> El {
         s.settings_panel.settings.keep_a_todo_list = !s.settings_panel.settings.keep_a_todo_list;
         persist(s);
     });
-    line(&l, "settings-line-plans", 10.0, first, line_words(&l, "Plans", if on { PLANS_ON } else { PLANS_OFF }), knob)
+    line(&l, "settings-line-plans", 10.0, first, components::line_words(&l, "Plans", if on { PLANS_ON } else { PLANS_OFF }), knob)
 }
 
 /// Screens.tsx "Your skills" (Teammates): whether Claude Code teammates may use the person's own skills. Read when a
@@ -517,12 +509,12 @@ fn own_skills_line(s: &State, p: &Palette, first: bool) -> El {
         persist(s);
     });
     let lede = if on { OWN_SKILLS_ON } else { OWN_SKILLS_OFF };
-    line(&l, "settings-line-own-skills", 10.0, first, line_words(&l, "Your skills", lede), knob)
+    line(&l, "settings-line-own-skills", 10.0, first, components::line_words(&l, "Your skills", lede), knob)
 }
 
 /// Screens.tsx "Boot screen" (Appearance): how much of the boot screen to draw. Home's glass reads it
 /// (`home_cover::lighting_plan`).
-fn boot_screen_line(s: &State, p: &Palette, first: bool) -> El {
+fn boot_screen_line(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let tube = s.settings_panel.settings.tube.as_str();
     let lede = match tube {
@@ -539,7 +531,7 @@ fn boot_screen_line(s: &State, p: &Palette, first: bool) -> El {
                 }
             })
     });
-    appearance_line(&l, "settings-line-boot-screen", first,
+    components::setting_row("settings-line-boot-screen-row",
         components::line_words(&l, "Boot screen", lede),
         components::segmented(&l, "settings-boot-screen", "How much of the boot screen to draw", choices))
 }
@@ -700,9 +692,9 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
     let l = crate::look::controls::Look::of(p);
     let managed = !locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), "auto");
     let on = s.settings_panel.settings.auto_mode;
-    let mut words = col()
-        .gap(4.0)
-        .child(text("Auto mode").role("heading").level(2).font(l.ty.control).color(l.c("text-primary")));
+    let mut words = col().gap(1.0)
+        .child(text("Auto mode").role("heading").level(2)
+            .font(rune::TextStyle { weight: 500.0, ..type_::BODY }).color(l.c("text-primary")).wrap());
     if managed {
         // ManagedPolicyNote in organizationPolicy.tsx:7–9 is a Settings note, without punctuation.
         words = words.child(components::note(&l, "Set by your organization"));
@@ -724,9 +716,7 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
 /// The section's "How it works" (`how_it_works::FOLDS` under `key`), kept open or closed in `settings_panel.folds`.
 fn more(s: &State, p: &Palette, key: &'static str) -> El {
     let l = crate::look::controls::Look::of(p);
-    crate::how_it_works::fold(&l, &s.settings_panel.folds, key, crate::how_it_works::words(key), move |s: &mut State| {
-        s.settings_panel.folds.toggle(key)
-    })
+    components::section_more(s, &l, key).px(10.0)
 }
 
 
@@ -1791,8 +1781,10 @@ fn appearance_body(s: &State, p: &Palette) -> El {
         page = page.child(col().key(section_key("Send button")).w_full().mt(20.0).child(send_metal_card(s, &l)));
     }
     if boot {
-        page = page.child(col().key(section_key("Boot screen")).w_full().max_w(680.0).mt(20.0)
-            .child(boot_screen_line(s, p, false).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen").px(16.0))));
+        let content = col().w_full().child(boot_screen_line(s, p))
+            .child(appearance_more(s, &l, "boot-screen", "Boot screen").pb(0.0));
+        page = page.child(col().key(section_key("Boot screen")).w_full().mt(20.0)
+            .child(components::settings_box(&l, "settings-line-boot-screen", content)));
     }
     page
 }
@@ -1936,29 +1928,15 @@ fn between_teammates(s: &State, p: &Palette) -> El {
     // Screens.tsx:1395–1401,2227–2246; shell.css:12435–12469,13125–13131,25771–25778.
     const FOLD: &str = "between-teammates";
     let open = s.settings_panel.folds.is_open(FOLD);
-    let ink = l.c("text-muted");
-    let hover = l.c("text-secondary");
-    let mut explanation = col().w_full().child(
-        row().key("how-it-works-between-teammates").role("button").label(crate::settings_pages::HOW_IT_WORKS)
-            .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
-            .gap(6.0).center_y()
-            .child(components::more_marker(&l, FOLD, open))
-            .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(ink).group_color(hover))
-            .on_press(move |s: &mut State| {
-                if crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Relay)
-                    && s.settings_panel.folds.is_open(FOLD) == open
-                {
-                    s.settings_panel.folds.toggle(FOLD);
-                }
-            }),
+    let explanation = components::section_more_with(
+        s, &l, FOLD, crate::how_it_works::words(FOLD), move |s| {
+            if crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Relay)
+                && s.settings_panel.folds.is_open(FOLD) == open
+            {
+                s.settings_panel.folds.toggle(FOLD);
+            }
+        },
     );
-    if open {
-        explanation = explanation.child(col().key("how-it-works-between-teammates-text").w_full()
-            .gap(l.t.px("space-3")).mt(l.t.px("space-3")).children(
-                crate::how_it_works::words(FOLD).iter()
-                    .map(|words| text(*words).font(type_::BODY).color(ink).pretty_lines()),
-            ));
-    }
     // shell.css:25628–25632,25719–25725: the first named section loses top/horizontal padding, not bottom.
     // Its more specific first-section box rule (25894–25906) keeps the 10px margin before that padding (25909).
     col().w_full().pb(14.0)
@@ -1986,30 +1964,7 @@ fn connector_settings_header(
         .self_start().pretty_lines().mb(10.0);
     // Screens.tsx:1395–1400; shell.css:12435–12469,13125–13131,25757–25764.
     // The lede's 10px block margin and the details' 6px top margin collapse.
-    let open = s.settings_panel.folds.is_open(key);
-    let more_type = type_::LABEL;
-    let summary = row().key(format!("how-it-works-{key}")).role("button").label(settings_pages::HOW_IT_WORKS)
-        .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .center_y().gap(6.0).hover_group()
-        .child(components::more_marker(l, key, open))
-        .child(text(settings_pages::HOW_IT_WORKS).font(more_type).color(l.c("text-muted")).group_color(l.c("text-secondary")))
-        .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
-    // The inline-flex summary still occupies one anonymous line of its
-    // block details parent. That line inherits the 13px description and
-    // prose leading, not the summary's 12px override (shell.css:12435–12452,
-    // 25761–25764). Its baseline strut is part of the flow above the account.
-    let line = row().w_full().min_h(type_::BODY.line_height).center_y().child(summary);
-    let mut header = col().w_full().child(heading).child(lede).child(line);
-    if open {
-        let gap = l.t.px("space-3");
-        let mut words = col().key(format!("how-it-works-{key}-text")).w_full().pt(gap).gap(gap);
-        for paragraph in crate::how_it_works::words(key) {
-            words = words.child(text(*paragraph).font(type_::BODY)
-                .color(l.c("text-muted")).wrap().pretty_lines());
-        }
-        header = header.child(words);
-    }
-    header
+    col().w_full().child(heading).child(lede).child(components::section_more(s, l, key))
 }
 
 fn github_settings_box(s: &State, p: &Palette) -> El {
@@ -2156,7 +2111,8 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 }
                 let mut section = col().w_full().gap(8.0);
                 if heading == "Connectors" {
-                    section = section.child(crate::connectors_section::settings_section(s, p));
+                    // Like the GitHub section, leave 20px before the next box.
+                    section = section.child(crate::connectors_section::settings_section(s, p)).mb(12.0);
                 } else if heading == "Add a connector" {
                     body = body.child(add_connector_settings_box(s, p));
                     continue;

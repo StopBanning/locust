@@ -123,7 +123,10 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         let line = keyed(&all, key);
         let row = keyed(&all, &format!("{key}-row"));
         // Electron shell.css:25614–25624 supersedes the 0.393 flat first pass. Only the inner row is bare.
-        if *name == "Voice typing" {
+        if matches!(*name, "Voice typing" | "Boot screen") {
+            // Screens.tsx:3427–3475: Boot screen is a line section after the standalone Send button.
+            // shell.css:25628–25636 applies to it, and the adjacent-line dividers at 25642–25659 do not.
+            assert!(!all.iter().any(|e| e.key.as_deref() == Some(&format!("{key}-hairline"))));
             assert_eq!(line.fill, crate::look::tokens(true).color("text-primary").alpha(0.035));
             assert_eq!(line.radius, 12.0);
             assert_eq!(line.rect[2], 680.0);
@@ -185,10 +188,10 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         // Round 3 (Electron shell.css:25614–25624) draws these real boxes. Nothing else may add one.
         let expected: &[&str] = match page.id {
             // Screens.tsx:3301–3424: Send button is a section box, not a card around an individual row.
-            SettingsPageId::Appearance => &["settings-theme", "settings-send-button"],
+            SettingsPageId::Appearance => &["settings-theme", "settings-send-button", "settings-line-boot-screen"],
             // Screens.tsx:3480–3489,3521–3542,3562–3632,3782–3788 with shell.css:25620–25637 enclose these
-            // entire groups, never their individual settings.
-            SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting", "settings-startup-box", "settings-updates-box", "settings-problem-report-box"],
+            // entire groups, never their individual settings. Screens.tsx:3635–3689 gives Updates its own box.
+            SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting", "settings-startup-box", "settings-updates-box", "settings-problem-report-box", "settings-help"],
             SettingsPageId::Teammates => &["saved-approvals"],
             // Screens.tsx:2088–2108,2135–2210,3018–3065 and shell.css:25628–25636,25890–25906:
             // only these complete sections are grouped; the setting rows inside still sit on the section.
@@ -197,7 +200,8 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             SettingsPageId::Memory => &["settings-memory-card"],
             // Screens.tsx:3754–3762 and shell.css:25628–25636 enclose the whole Trash section,
             // not the individual rows in it (shell.css:6116–6153).
-            SettingsPageId::Privacy => &["trash-section"],
+            // Screens.tsx:3765–3779 uses the same standalone section for Backup.
+            SettingsPageId::Privacy => &["trash-section", "privacy-backup-section"],
             // Screens.tsx:2246–2332 and shell.css:25892–25906: one shared box, never boxes on the inner rows.
             SettingsPageId::Relay => &["settings-relay-box"],
             // OwnModels.tsx:122 and shell.css:12665–12680: this exact form is a card.
@@ -415,4 +419,38 @@ fn plans_your_skills_and_boot_screen_are_lines_that_save_what_is_picked() {
     assert!(said(&rt).iter().any(|t| t == "Off. Locust goes straight to the workspace while it finds your AI agents."));
     assert_eq!(saved(dir).tube, "off");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn teammates_how_it_works_turns_the_electron_marker_at_both_widths() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let marker_rule = css.split_once(".lc-settings__more > summary::before {").unwrap().1;
+    let ms: f64 = marker_rule.split_once("transition: transform ").unwrap().1
+        .split_once("ms ease;").unwrap().0.parse().unwrap();
+    let glyph = marker_rule.split_once("width: ").unwrap().1
+        .split_once("px;").unwrap().0.parse::<f32>().unwrap();
+    for width in [1200.0, 640.0] {
+        let mut s = State::default();
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(SettingsPageId::Teammates);
+        let mut rt = Runtime::new(s, view, (width, 5000.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        for key in ["auto-mode", "plans", "own-skills", "skills-from-github"] {
+            let summary = format!("how-it-works-{key}");
+            let marker = format!("settings-{key}-more-marker");
+            let elements = shown(&rt);
+            assert!((keyed(&elements, &marker).rect[2] - glyph).abs() < 0.25);
+            let angle = |rt: &Runtime<State>| rt.presented_pose(&marker).unwrap().rotation();
+            assert_eq!(angle(&rt), 0.0);
+            let (x, y) = rt.find(&summary).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.0);
+            rt.frame(ms / 2000.0);
+            let quarter = std::f32::consts::FRAC_PI_2;
+            assert!(angle(&rt) > 0.0 && angle(&rt) < quarter);
+            for _ in 0..3 { rt.frame(ms / 2000.0); }
+            assert!((angle(&rt) - quarter).abs() < 0.001);
+        }
+    }
 }

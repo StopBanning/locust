@@ -294,3 +294,90 @@ fn privacy_keeps_the_section_margin_when_the_window_narrows() {
         }
     }
 }
+
+#[test]
+fn backup_has_the_box_and_wrapping_buttons_drawn_by_electron() {
+    let selector = ".lc-settings__pane .lc-settings__section,\n.lc-settings__pane .lc-settings__section--line {";
+    let style = CSS.rsplit_once(selector).unwrap().1.split_once('}').unwrap().0;
+    assert!(style.contains("border-radius: 12px;"));
+    assert!(CSS.contains(".lc-backup__row {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: var(--lc-space-3);"));
+    for (width, busy) in [(1100.0, false), (535.0, true)] {
+        let mut state = State::default();
+        crate::pages::show(&mut state, crate::pages::Page::Settings);
+        state.settings_panel.page = Some(SettingsPageId::Privacy);
+        if busy { state.settings_panel.privacy.backup = crate::backup_section::BackupUiState::Restarting; }
+        let mut rt = Runtime::new(state, |s, _| view(s, &Palette::new(true)),
+            (width, 1600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let card = element(&rt, "privacy-backup-section");
+        let heading = element(&rt, "settings-backup-title");
+        let lede = element(&rt, "settings-backup-lede");
+        let row = element(&rt, "settings-backup-controls");
+        let backup = element(&rt, "backup-choose");
+        let restore = element(&rt, "backup-restore-choose");
+        near(card.radius, 12.0);
+        near(heading.rect[0] - card.rect[0], 16.0);
+        near(heading.rect[1] - card.rect[1], 14.0);
+        near(row.rect[1] - lede.rect[1] - lede.rect[3], 8.0);
+        for button in [&backup, &restore] {
+            near(button.rect[3], 30.0);
+            near(button.opacity, if busy { 0.5 } else { 1.0 });
+            assert_eq!(button.focusable, !busy);
+        }
+        if busy {
+            near(restore.rect[1] - backup.rect[1] - backup.rect[3], 6.0);
+        } else {
+            near(restore.rect[0] - backup.rect[0] - backup.rect[2], 6.0);
+        }
+    }
+}
+
+#[test]
+fn retention_preview_draws_the_raised_plan_without_moving_the_review_row() {
+    let mut rt = fixture(true, FontSmoothing::Off, |s| {
+        s.settings_panel.privacy.retention = crate::backup_section::RetentionUiState::Preview {
+            days: 30, summary: "1 finished turn would be deleted.".into(), ids: vec!["fixture".into()],
+        };
+    });
+    let rule = CSS.split_once(".lc-retention__plan {\n  padding:").unwrap().1.split_once('}').unwrap().0;
+    assert!(rule.contains("border: 1px solid var(--lc-border-card);"));
+    assert!(rule.contains("background: var(--lc-bg-raised);"));
+    for width in [1215.0, 360.0] {
+        rt.set_viewport((width, 1350.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let l = crate::look::controls::Look::new(true);
+        let preview = element(&rt, "retention-plan");
+        let row = element(&rt, "privacy-retention");
+        let summary = element(&rt, "retention-preview-summary");
+        let confirm = element(&rt, "retention-confirm");
+        assert_eq!(preview.fill, l.c("bg-raised"));
+        assert_eq!(preview.border, l.c("border-card"));
+        near(preview.radius, l.t.px("radius-control"));
+        near(preview.rect[1] - row.rect[1] - row.rect[3], l.t.px("space-4"));
+        near(summary.rect[0] - preview.rect[0], l.t.px("space-4") + 1.0);
+        assert_eq!(confirm.fill, l.c("red-tint"));
+        near(confirm.rect[3], 30.0);
+        assert!(confirm.focusable);
+    }
+}
+
+#[test]
+fn the_trash_danger_button_uses_its_own_width_and_electrons_pressed_scale() {
+    assert!(CSS.contains(".lc-trash {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;"));
+    let pressed = CSS.split_once(".lc-button:active:not(:disabled) {").unwrap().1
+        .split_once("transform: scale(").unwrap().1.split_once(')').unwrap().0.parse::<f32>().unwrap();
+    let mut rt = fixture(true, FontSmoothing::Off, |s| {
+        s.settings_panel.privacy.trash.held = Some(Ok(vec![fake_mission()]));
+    });
+    let card = element(&rt, "trash-section");
+    let button = element(&rt, DELETE);
+    let label = element(&rt, "trash-empty");
+    near(button.rect[0] - card.rect[0], 16.0);
+    near(button.rect[2] - label.rect[2], 26.0);
+    assert!(button.rect[2] < card.rect[2] - 32.0 && button.focusable);
+    let (x, y) = rt.find(DELETE).unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    assert!((element(&rt, DELETE).scale - pressed).abs() < 0.001);
+    assert!(!rt.state.settings_panel.privacy.trash.armed);
+}

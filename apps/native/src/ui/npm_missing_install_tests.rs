@@ -87,3 +87,38 @@ fn with_npm_there_or_never_asked_install_runs_and_its_end_asks_npm_again() {
         assert_eq!(NPM_STAND_IN.with(|c| c.get()), None, "an install that finished drops what npm said");
     }
 }
+
+#[test]
+fn disabled_install_buttons_show_electrons_reason_when_hovered() {
+    let screens = include_str!("../../../desktop/src/renderer/src/components/Screens.tsx");
+    let first_launch = include_str!("../../../desktop/src/renderer/src/components/FirstLaunch.tsx");
+    let missing = "Node.js is not on this machine, and this installs through npm.";
+    assert!(screens.contains(missing) && first_launch.contains(missing));
+    assert!(screens.contains("Waiting for the ${installing} install to finish"));
+    let mut rt = window(Some(true));
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    rt.update(|s, _| {
+        s.agents_install.id = Some("codex".into());
+        s.agents_install_job.request(hold, |hold| {
+            let _ = hold.recv();
+            ("codex".into(), Err(locust_core::agent_install::Failure {
+                what: "Fixture ended".into(), next: String::new(), command: None, restart: false,
+            }))
+        });
+    });
+    for (npm, expected) in [(false, missing), (true, "Waiting for the codex install to finish")] {
+        set_npm_stand_in(Some(npm));
+        rt.invalidate();
+        settle(&mut rt);
+        assert!(!install_offered(&rt));
+        let (x, y) = rt.find("agents-install-opencode").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some(expected));
+        rt.pointer_leave();
+        rt.frame(0.0);
+    }
+    drop(release);
+    set_npm_stand_in(None);
+}

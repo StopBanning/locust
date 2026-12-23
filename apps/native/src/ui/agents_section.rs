@@ -738,7 +738,15 @@ fn install_part(s: &State, l: &crate::look::controls::Look, f: &Found, command: 
     let mut part = col().gap(6.0);
     let (id, name) = (f.id.clone(), f.display_name.clone());
     let label = if running && mine { "Installing\u{2026}" } else { "Install" };
-    part = part.child(crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, running || npm_missing).key(format!("agents-install-{}", f.id)).label(format!("Install {}", f.display_name)).self_start().on_press(move |s: &mut State| install(s, id.clone(), name.clone())));
+    let mut button = crate::look::controls::button(l, label, crate::look::controls::Tone::Neutral, running || npm_missing)
+        .key(format!("agents-install-{}", f.id)).label(format!("Install {}", f.display_name)).self_start();
+    // Screens.tsx:2495–2501 and FirstLaunch.tsx:811–816.
+    if npm_missing {
+        button = button.help("Node.js is not on this machine, and this installs through npm.");
+    } else if running && !mine && let Some(installing) = &s.agents_install.id {
+        button = button.help(format!("Waiting for the {installing} install to finish"));
+    }
+    part = part.child(button.on_press(move |s: &mut State| install(s, id.clone(), name.clone())));
     if npm_missing {
         part = part.child(text(locust_core::npm_check::NPM_MISSING.to_owned()).font(l.ty.body).color(l.c("amber-text")).wrap().key(format!("agents-install-npm-{}", f.id)));
     }

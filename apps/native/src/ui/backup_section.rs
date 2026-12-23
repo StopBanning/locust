@@ -452,7 +452,7 @@ fn retention_more(s: &State, l: &crate::look::controls::Look) -> El {
 pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
     let priv_state = &s.settings_panel.privacy;
     let l = crate::look::controls::Look::of(p);
-    let mut section = col().key("privacy-storage-section").w_full().pb(14.0)
+    let section = col().key("privacy-storage-section").w_full().pb(14.0)
         .child(crate::settings_panel::first_section_heading("Privacy & local data", p))
         .child(crate::settings_panel::components::setting_lede(&l, "privacy-record-lede", LOCAL_RECORD_LEDE))
         // The DL's 1em (13px) margins beat the adjacent 10px and 6px margins in CSS block layout.
@@ -461,7 +461,7 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
 
     // Screens.tsx:1135–1160; shell.css:15984–16005,16033–16053: retain the
     // host-confirmation flow, and put the choices and Review button on its own wrapping row.
-    let mut row_el = row().key("privacy-retention").flex_wrap().gap(6.0).center_y().mt(8.0)
+    let mut row_el = row().key("privacy-retention").flex_wrap().gap(6.0).center_y()
         .child(crate::settings_panel::components::note(&l, "Delete finished turns older than"));
     for choice in RETENTION_CHOICES {
         let label = if choice == 365 {
@@ -482,70 +482,64 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
     let review_disabled = priv_state.storage.as_ref()
         .is_some_and(|report| report.as_ref().is_ok_and(|report| report.mission_count == 0));
     let mut review = crate::look::controls::button(&l, "Review", crate::look::controls::Tone::Neutral, review_disabled)
-        .key("retention-review").px(13.0);
+        .key("retention-review");
     if !review_disabled {
         review = review.on_press(|s: &mut State| preview_retention(s));
     }
     row_el = row_el.child(review);
-    section = section.child(row_el);
+    let mut controls = col().w_full().mt(l.t.px("space-4")).gap(l.t.px("space-4")).child(row_el);
 
     match &priv_state.retention {
         RetentionUiState::Idle => {}
         RetentionUiState::Preview { summary, ids, .. } => {
             let mut plan = row()
                 .key("retention-plan")
-                .gap(8.0)
-                .align(rune::Align::Center)
-                .child(text(summary.clone()).font(type_::LABEL).color(p.secondary).wrap());
+                .w_full().center_y().flex_wrap().gap(l.t.px("space-3"))
+                .padding(l.t.px("space-4")).radius(l.t.px("radius-control"))
+                .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
+                .child(crate::settings_panel::components::setting_lede(&l, "retention-preview-summary", summary.clone())
+                    .min_w(0.0).shrink());
             if !ids.is_empty() {
                 plan = plan.child(
-                    danger_button("Delete them for good", p)
+                    crate::look::controls::button(&l, "Delete them for good", crate::look::controls::Tone::Danger, false)
                         .key("retention-confirm")
                         .on_press(|s: &mut State| confirm_retention(s)),
                 );
             }
-            section = section.child(plan);
+            controls = controls.child(plan);
         }
         RetentionUiState::Done(msg) => {
-            section = section.child(
-                text(msg.clone())
-                    .key("retention-done")
-                    .font(type_::LABEL)
-                    .color(p.secondary),
+            controls = controls.child(
+                crate::settings_panel::components::setting_lede(&l, "retention-done", msg.clone()),
             );
         }
         RetentionUiState::Error(msg) => {
-            section = section.child(
-                text(msg.clone())
-                    .key("retention-error")
-                    .font(type_::LABEL)
-                    .color(p.red),
+            controls = controls.child(
+                crate::settings_panel::components::setting_lede(&l, "retention-error", msg.clone()).color(l.c("red-text")),
             );
         }
     }
 
-    section
+    section.child(controls)
 }
 
 pub(super) fn backup_section(s: &State, p: &Palette) -> El {
+    use crate::look::controls::{Look, Tone, button};
+    use crate::settings_panel::components::{setting_lede, settings_box};
+    let l = Look::of(p);
     let priv_state = &s.settings_panel.privacy;
-    let mut section = col()
-        .key("privacy-backup-section")
-        .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .child(text("Back up and restore").role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(
-            text("A backup is a folder you choose, holding your teammates, routines, memories, saved approvals and conversations. Your own model keys are never in it.")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        );
+    let mut section = col().w_full().gap(l.t.px("space-4"))
+        .child(col().w_full()
+            .child(text("Back up and restore").key("settings-backup-title").role("heading").level(2)
+                .font(type_::TITLE.lh(type_::BODY.line_height)).color(p.text).mb(4.0))
+            .child(setting_lede(&l, "settings-backup-lede",
+                "A backup is a folder you choose, holding your teammates, routines, memories, saved approvals and conversations. Your own model keys are never in it.")));
 
+    // Screens.tsx:1227–1235 and shell.css:686–713,16009–16021.
     let busy = matches!(priv_state.backup, BackupUiState::Restarting);
-    let mut buttons = row().gap(8.0);
-    let back_up_btn = action_button("Back up…", p).key("backup-choose");
-    let restore_btn = action_button("Restore from a backup…", p).key("backup-restore-choose");
+    let mut buttons = row().key("settings-backup-controls").w_full().center_y().gap(l.t.px("space-3")).flex_wrap();
+    let back_up_btn = button(&l, "Back up…", Tone::Neutral, busy).key("backup-choose");
+    let restore_btn = button(&l, "Restore from a backup…", Tone::Neutral, busy).key("backup-restore-choose");
     if !busy {
         buttons = buttons
             .child(back_up_btn.on_press_tx(|_s: &mut State, tx| pick_backup_destination(tx)))
@@ -634,7 +628,7 @@ pub(super) fn backup_section(s: &State, p: &Palette) -> El {
         }
     }
 
-    section
+    settings_box(&l, "privacy-backup-section", section)
 }
 
 #[cfg(test)]

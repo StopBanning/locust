@@ -221,3 +221,22 @@ fn the_appearance_disclosures_turn_on_the_css_duration_at_both_widths() {
         }
     }
 }
+
+#[test]
+fn boot_screen_is_a_standalone_box_at_wide_and_narrow_widths() {
+    let selector = ".lc-settings__pane .lc-settings__section--line {\n  max-width";
+    let radius = px(selector, "border-radius");
+    let inset = px(".lc-settings__pane {\n  --lc-settings-box:", "--lc-settings-box-pad");
+    for width in [947.0, 620.0] {
+        let mut rt = window(rune::FontSmoothing::Off);
+        rt.set_viewport((width, 2500.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let card = elem(&rt, "settings-line-boot-screen");
+        let row = elem(&rt, "settings-line-boot-screen-row");
+        near(card.radius, radius);
+        near(row.rect[0] - card.rect[0], inset);
+        near(row.rect[1] - card.rect[1], 14.0);
+        near(card.rect[2] - row.rect[2], 2.0 * inset);
+        assert!(rt.find("settings-line-boot-screen-hairline").is_none());
+    }
+}

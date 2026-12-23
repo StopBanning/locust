@@ -217,3 +217,24 @@ fn settings_memory_marker_turns_over_electrons_disclosure_duration() {
     for _ in 0..2 { rt.frame(duration / 2_000.0); }
     assert!((angle(&rt) - open).abs() < 0.001, "marker ends at 90 degrees");
 }
+
+#[test]
+fn memory_disclosure_keeps_the_pane_color_when_pointed_at() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let pane = css.rsplit_once(".lc-settings__pane .lc-settings__more > summary {").unwrap().1;
+    assert!(pane.split_once('}').unwrap().0.contains("color: var(--lc-text-muted);"));
+    for dark in [false, true] {
+        let mut rt = render(dark, FontSmoothing::Off, |_| {});
+        let (x, y) = rt.find("how-it-works-memory").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..10 { rt.frame(0.05); }
+        let [x, y, w, h] = node(&rt, "settings-memory-more-label").rect;
+        let ink = Look::new(dark).c("text-muted");
+        assert!(rt.instances.iter().any(|i| {
+            let (gx, gy) = (i.rect[0] + i.rect[2] / 2.0, i.rect[1] + i.rect[3] / 2.0);
+            i.params[1] == rune::render::KIND_GLYPH
+                && (x..x+w).contains(&gx) && (y..y+h).contains(&gy)
+                && [ink.premul(1.0), ink.premul_srgb(1.0)].contains(&i.fill)
+        }));
+    }
+}
