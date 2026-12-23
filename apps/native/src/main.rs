@@ -316,6 +316,8 @@ mod draw_cache;
 mod turn_undo;
 #[path = "ui/header_menu.rs"]
 mod header_menu;
+#[path = "ui/row_notices.rs"]
+mod row_notices;
 #[path = "ui/review_action.rs"]
 mod review_action;
 #[path = "ui/what_locust_can_stop_ui.rs"]
@@ -3028,6 +3030,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= rail::poll(s, now, tx);
     changed |= messages::poll_plan_peek(s, now, tx);
     changed |= activity_drawers::poll_shell_output_copies(s, now, tx);
+    changed |= row_notices::poll(s, now, tx);
     if data {
         // Read the updated org (including Snooze and Bring back) before
         // choosing the next expiry.
@@ -3941,7 +3944,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // App.tsx:10758 keeps the keychain diagnostic in the main pane regardless
     // of screen. Workroom's own column mounts it immediately before the composer.
-    let pane_note = page != pages::Page::Conversation && !home_with_composer && !compare_with_composer && s.keychain_asking;
+    let outside_composer = page != pages::Page::Conversation && !home_with_composer && !compare_with_composer;
+    let pane_note = outside_composer && s.keychain_asking;
+    let pane_receipts = outside_composer.then(|| row_notices::view(s, &p)).flatten();
     if page == pages::Page::Conversation {
         // The same column with the bar open or closed: a new one would be a new scroller, and opening Find would throw a
         // reader who had scrolled up back to the bottom.
@@ -3977,7 +3982,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // and goes. App.tsx:10758 adds a sibling, not a new parent of the screen.
     let mut thread = col().grow(1.0).h_full()
         .min_w(if changes_shown || reserve_two_panes || file_viewer_shown { 0.0 } else { 380.0 })
-        .child(if pane_note { thread.grow(1.0).min_h(0.0) } else { thread })
+        .child(if pane_note || pane_receipts.is_some() { thread.grow(1.0).min_h(0.0) } else { thread })
+        .children(pane_receipts)
         .children(crate::keychain_note::view(pane_note, p.dark).map(|note| note.shrink_weight(0.0)));
     if file_viewer_shown && s.layout_compact.get() {
         thread = thread.pr(reply_actions::viewer_width(window));

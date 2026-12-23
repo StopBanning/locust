@@ -402,7 +402,7 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
     if crate::reply_actions::run_inline_file_choice(s, target, action, tx) {
         return;
     }
-    if crate::header_menu::run(s, action) {
+    if crate::header_menu::run(s, action, tx) {
         return;
     }
     if crate::rail::run_needs_you_action(s, action, tx) {
@@ -418,7 +418,7 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
             }
         }
         action if action.starts_with("assign:") => {
-            assign_conversation(s, target, &action["assign:".len()..]);
+            assign_conversation(s, target, &action["assign:".len()..], tx);
         }
         action if action.starts_with("tidy:") => {
             crate::people_panel::ask_to_tidy(s, &action["tidy:".len()..], tx);
@@ -444,7 +444,7 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
 
 /// App.tsx:1051–1083. Persist first; if the shown record is the one
 /// being assigned, keep it open (and keep its route and typed draft).
-fn assign_conversation(s: &mut State, id: &str, teammate_id: &str) {
+fn assign_conversation(s: &mut State, id: &str, teammate_id: &str, tx: &mut Tx) {
     if let Some(reason) = blocked(s, id, ASSIGN_RUNNING) {
         s.status = reason.into();
         s.status_tone = StatusTone::Muted;
@@ -489,8 +489,7 @@ fn assign_conversation(s: &mut State, id: &str, teammate_id: &str) {
             s.selected = index;
         }
     }
-    s.status = format!("Moved to {name}.");
-    s.status_tone = StatusTone::Muted;
+    s.row_notices.success(format!("Moved to {name}."), tx);
 }
 
 /// ContextMenu.tsx:264–302. The active panel owns the arrows; a refused

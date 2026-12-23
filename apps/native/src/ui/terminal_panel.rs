@@ -1,6 +1,9 @@
 use super::*;
 #[derive(Default)]
 pub(super) struct Panel {
+    #[cfg(test)]
+    pub(super) test_resume: Option<Result<(), String>>,
+
     pub open: bool,
     pub tabs: Vec<terminal::Terminal>,
     pub active: usize,
@@ -1194,8 +1197,9 @@ pub(super) fn shown_terminal(s: &State) -> Option<TerminalOffer> {
 /// Open in terminal, from the More actions menu: the conversation's session resumed in its runtime's own interface.
 /// Whether it opens, and the reason when it does not, is Electron's `terminalRequestFor`
 /// (`runtime_terminal::terminal_request_for`), over what this window knows of the conversation.
-pub(super) fn open_in_terminal(s: &mut State) {
+pub(super) fn open_in_terminal(s: &mut State, tx: &mut Tx) {
     let Some(open_id) = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()) else { return };
+    s.row_notices.begin_terminal();
     let offer = shown_terminal(s);
     let running = turn_running(s);
     let owner = selected_conversation(s).map(|(t, _)| (t.id.clone(), t.name.clone()));
@@ -1203,7 +1207,7 @@ pub(super) fn open_in_terminal(s: &mut State) {
     // The conversation's newest run, read from the ledger once, and only when it is asked for.
     let loaded = std::cell::OnceCell::new();
     let ledger = || loaded.get_or_init(|| native::real_tip(&open_id).and_then(|newest| runtime_terminal::mission(&newest)).ok()).as_ref();
-    let result = (|| {
+    let resume = || {
         let request = runtime_terminal::terminal_request_for(
             &open_id,
             &runtime_terminal::TerminalFacts {
@@ -1244,11 +1248,15 @@ pub(super) fn open_in_terminal(s: &mut State) {
         let dir = store.attachments_dir().map_err(|e| e.to_string())?;
         let script = dir.join(format!("terminal-{}.command", native::uuid_v4().map_err(|e| e.to_string())?));
         runtime_terminal::open_with_env(file, &args, std::path::Path::new(&request.cwd), &script, &store, &env_pairs)
-    })();
-    s.composer_note = Some(match result {
-        Ok(()) => offer.as_ref().map(|o| o.opened("Terminal")).unwrap_or_else(|| "Opened in Terminal.".into()),
-        Err(e) => e,
-    });
+    };
+    #[cfg(test)]
+    let result = s.terminal.test_resume.clone().unwrap_or_else(resume);
+    #[cfg(not(test))]
+    let result = resume();
+    match result {
+        Ok(()) => s.row_notices.success(offer.as_ref().map(|o| o.opened("Terminal")).unwrap_or_else(|| "Opened in Terminal.".into()), tx),
+        Err(e) => s.row_notices.refuse_terminal(e, tx),
+    }
 }
 
 #[cfg(test)]

@@ -1466,6 +1466,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .child(transcript_box)
             .child(terminal_panel::commands(s, p))
             .child(commit_panel::view(s, p).map_or_else(row, |panel| row().w_full().px(24.0).pb(8.0).child(panel)))
+            .children(crate::row_notices::view(s, p))
             .children(keychain_note())
             .child(column(picker, width))
             .child(column(composer_with_status(composer_stack, status, has_queued), width).key("thread-composer-layout"))
@@ -1484,6 +1485,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .w_full()
                     .wrap(),
             )
+            .children(crate::row_notices::view(s, p))
             .children(keychain_note())
     }
 }

@@ -497,6 +497,7 @@ pub(super) struct State {
     pub(super) stop_acknowledged: Option<String>,
     pub(super) status: String,
     pub(super) status_tone: StatusTone,
+    pub(super) row_notices: crate::row_notices::Panel,
     pub(super) load_error: Option<String>,
     pub(super) flight: Option<Flight>,
     /// Per-press correlator, until the send receipt gives this window the mission id.
@@ -947,6 +948,7 @@ impl Default for State {
             stop_acknowledged: None,
             status: "Loading teammates…".into(),
             status_tone: StatusTone::Muted,
+            row_notices: Default::default(),
             load_error: None,
             flight: None,
             window_send_id: None,
