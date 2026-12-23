@@ -169,3 +169,24 @@ fn an_old_named_run_whose_folder_is_gone_is_not_proof_of_a_released_account() {
     assert!(named_account_in_use(&dir.0, ACCOUNT), "a missing folder is not a definite Claude answer");
     assert!(!runs.dismiss("ad39859a"), "do not erase the only account protection");
 }
+
+#[test]
+fn a_native_program_that_cannot_be_spawned_does_not_reserve_an_unclear_launch() {
+    let dir = Scratch::new();
+    let store = crate::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+    let missing = dir.0.join("no-such-background-executable");
+    let mut runs = crate::native::background_runs_for_with_program(
+        &store, missing.to_str().unwrap(), vec![], vec![],
+    );
+    let mut job = request(&dir.0);
+    job.account = None;
+    let StartBackgroundOutcome::Refused { message: first, needs_trust: false } = runs.start(job.clone()) else {
+        panic!("the missing executable must refuse before spawn");
+    };
+    assert!(first.starts_with("Claude Code did not start it in the background: "));
+    assert!(runs.save_problem().is_none(), "no detached child could exist");
+    let StartBackgroundOutcome::Refused { message: retry, needs_trust: false } = runs.start(job) else {
+        panic!("retrying a definite pre-spawn refusal must reach the same local failure");
+    };
+    assert_eq!(first, retry);
+}
