@@ -524,6 +524,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             "watch_conversation_starts": true,
             "chat_changes": engine.chat_changes(),
             "acp_capabilities": engine.acp_capabilities(),
+            "start_labels": engine.start_labels(),
             });
             if request["memoryChanges"] == true {
                 reads["memory_changes"] = memory_changes_json(&engine.memory_changes());
@@ -835,6 +836,7 @@ struct Reads {
     waiting: Vec<Request>,
     chat_changes: u64,
     acp_capabilities: serde_json::Map<String, Value>,
+    start_labels: std::collections::BTreeMap<String, String>,
     fingerprint: u64,
     end_attention: Option<(Vec<String>, Vec<String>)>,
 }
@@ -853,6 +855,7 @@ impl Clone for Reads {
             checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, fingerprint: self.fingerprint,
             end_attention: self.end_attention.clone(),
             acp_capabilities: self.acp_capabilities.clone(),
+            start_labels: self.start_labels.clone(),
         }
     }
 }
@@ -933,6 +936,12 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     let mut capability_key: Vec<_> = acp_capabilities.iter().map(|(runtime, said)| (runtime, said.to_string())).collect();
     capability_key.sort();
     capability_key.hash(&mut fingerprint);
+    let start_labels: std::collections::BTreeMap<String, String> = v["start_labels"].as_object().into_iter().flatten()
+        .filter_map(|(id, label)| {
+            let text = label.as_str()?;
+            (crate::ledger::safe_id(id) && text.chars().count() <= 200).then(|| (id.clone(), text.to_owned()))
+        }).collect();
+    start_labels.hash(&mut fingerprint);
     let fingerprint = fingerprint.finish();
     let reads = Reads {
         running: strings(&v["running"]),
@@ -945,7 +954,7 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
             crate::approval::receive_card_words(&card.approval_id, wire["toolUseId"].as_str(), wire["askedAgain"].as_str());
             Some(card)
         }).collect(),
-        chat_changes, fingerprint, acp_capabilities,
+        chat_changes, fingerprint, acp_capabilities, start_labels,
         end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))
@@ -1356,6 +1365,11 @@ pub(crate) fn local_handoff_request(route: native::live_handoff::Request) -> Res
 }
 
 impl EngineApi for Client {
+    fn start_label(&self, id: &str) -> Option<String> {
+        // The live headline is drawn from the reader's existing answer;
+        // painting or clicking a starting row must never open a socket.
+        crate::invariants::lock(&self.inner.reads).as_ref()?.start_labels.get(id).cloned()
+    }
     fn acp_capabilities(&self) -> serde_json::Map<String, Value> {
         crate::invariants::lock(&self.inner.reads).as_ref()
             .map(|r| r.acp_capabilities.clone()).unwrap_or_default()

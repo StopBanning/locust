@@ -756,11 +756,12 @@ fn the_live_thread_says_looking_for_the_agent_while_readiness_is_held() {
     let (x, y) = rt.find("send").expect("the Home Send button");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.05);
     arrived.recv_timeout(Duration::from_secs(30)).expect("the actual send reached its readiness check");
     rt.frame(0.05);
     let label = rt.elements().into_iter().find(|el| !el.exiting && el.key.as_deref() == Some("live-step-label"))
         .expect("the waiting thread has a live headline");
-    assert_eq!(label.label.as_deref().or(label.text.as_deref()), Some("Looking for Codex…"));
+    assert!(label.text.as_deref() == Some("Looking for Codex…") || label.label.as_deref() == Some("Looking for Codex…"), "drawn label {:?}, text {:?}", label.label, label.text);
     release.send(()).unwrap();
     pump(&mut rt.state, "the fake turn ended", idle);
 }

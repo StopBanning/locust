@@ -14,6 +14,7 @@ pub(super) struct Origin {
 #[derive(Default)]
 pub(super) struct Start {
     attempt: u64,
+    phase_id: Option<String>,
     mode: Option<String>,
     /// The conversation and the turn the host named for it, once it is accepted on screen.
     named: Option<(String, String)>,
@@ -42,6 +43,9 @@ impl Detached {
     }
 
     pub(super) fn attempt(&self) -> u64 { self.start.attempt }
+
+    #[cfg(test)]
+    pub(super) fn phase_id_for_test(&self) -> Option<&str> { self.start.phase_id.as_deref() }
 
     /// The mark its record carries, while the record and the starting row would be the same conversation twice.
     pub(super) fn awaiting_send_id(&self) -> Option<&str> {
@@ -92,7 +96,24 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
     }
     s.send_origin = Some(origin);
     s.send_starts += 1;
-    s.send_start = Start { attempt: s.send_starts, mode: s.composer_mode.clone(), named: None };
+    s.send_start = Start {
+        attempt: s.send_starts,
+        phase_id: Some(format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())),
+        mode: s.composer_mode.clone(),
+        named: None,
+    };
+}
+
+/// The identity moves with the exact start when its row leaves the screen.
+pub(super) fn phase_id(s: &State) -> Option<&str> {
+    if s.send_origin.is_some() {
+        return s.send_start.phase_id.as_deref();
+    }
+    // The acknowledged turn owns the same phase until the runtime speaks.
+    // A pane reopened from Recent uses the mission name directly instead.
+    let (conversation, mission) = s.send_start.named.as_ref()?;
+    let flight = s.flight.as_ref()?;
+    (flight.conversation_id.as_ref() == Some(conversation)).then_some(mission.as_str())
 }
 
 pub(super) fn starting_queue_key(s: &State) -> Option<&str> {

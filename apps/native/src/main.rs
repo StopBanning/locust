@@ -1602,10 +1602,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         message: Some(message.clone()),
     });
 
-    let window_send_id = (conversation_id.is_none() && s.engine == Some(Kind::Native)).then(|| {
-        format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())
-    });
-    s.window_send_id = window_send_id.clone();
+    let window_send_id = send_away::phase_id(s).map(str::to_owned);
+    s.window_send_id = if conversation_id.is_none() && s.engine == Some(Kind::Native) { window_send_id.clone() } else { None };
 
     // An idle ledger result must not clear a new send. Reopen after acceptance.
     if s.ledger.is_some() {

@@ -49,6 +49,9 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn owned_key(&self, tip: Option<&str>, conversation: Option<&str>) -> Option<String> {
         [tip, conversation].into_iter().flatten().find(|k| !k.is_empty() && self.owns(k)).map(str::to_owned)
     }
+    /// Ephemeral start phases named by send id and, after admission, mission.
+    fn start_labels(&self) -> std::collections::BTreeMap<String, String> { Default::default() }
+    fn start_label(&self, _id: &str) -> Option<String> { None }
     /// The conversations with a running turn.
     fn running(&self) -> Vec<String>;
     /// An authoritative reading for destructive actions, not a cached rendering snapshot.
@@ -207,6 +210,8 @@ impl EngineApi for InProcess {
     fn handoff(&self, request: native::live_handoff::Request) -> Result<native::live_handoff::Accepted, String> {
         native::live_handoff::handoff(request)
     }
+    fn start_labels(&self) -> std::collections::BTreeMap<String, String> { crate::start_timing::live_labels() }
+    fn start_label(&self, id: &str) -> Option<String> { crate::start_timing::live_label(id) }
     fn running(&self) -> Vec<String> {
         native::running_ids()
     }

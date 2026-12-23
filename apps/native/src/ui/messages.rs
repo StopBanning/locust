@@ -1570,9 +1570,12 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 /// "Starting…" line beside the breathing orb. The paint clock reads the recorded
 /// projection without copying the words or plan on each poll.
 fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
-    let provisional = || locust_core::thread_view::live_line(
-        &[], true, &chrono::Utc::now().to_rfc3339(), false,
-    ).map(Cow::Owned);
+    let provisional = || {
+        let label = send_away::phase_id(s).and_then(|id| locust_core::engine_api::api().start_label(id));
+        locust_core::thread_view::live_line_starting(
+            &[], true, &chrono::Utc::now().to_rfc3339(), false, label.as_deref(),
+        ).map(Cow::Owned)
+    };
     // App.tsx:5827–5843 (3f8b2e0b2): a follow-up gets a provisional line
     // while nothing from the new run is known. An already-live ledger is
     // better evidence than the pending send acknowledgement; keep its
@@ -1588,7 +1591,16 @@ fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLi
         // A follow-up sent and not read back yet is `starting` too (App.tsx:5871, the same run for any send).
         Some(pane) if crate::thread_view::follow_up_on_screen(s, &pane.header.id).is_some() => provisional(),
         Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => {
-            pane.snapshot.live.as_ref().map(Cow::Borrowed)
+            let live = pane.snapshot.live.as_ref()?;
+            if live.register == "starting"
+                && let Some(label) = locust_core::engine_api::api().start_label(&pane.snapshot.tip)
+                && label != live.label
+            {
+                let mut shown = live.clone();
+                shown.label = label;
+                return Some(Cow::Owned(shown));
+            }
+            Some(Cow::Borrowed(live))
         }
         _ => s.flight.as_ref().and_then(|_| provisional()),
     }

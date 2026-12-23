@@ -4,7 +4,8 @@
 //! began, the writer marks when the runtime first said it had begun, and the run's end writes one host note with the
 //! durations -- shown under Details, kept in the saved record, and the first thing to read when a start feels slow.
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, Weak};
 
 // The engine can be a separate process from the ledger reader. An empty marker alongside the
 // native ledger carries the live phase without adding a pretend runtime event to the record.
@@ -165,7 +166,48 @@ pub fn note(run: &str, mission: &str, adapter: &str, next_sequence: u64, at: &st
 
 /// One send's timing, marked from the start path's thread and the writer's.
 #[derive(Clone, Default)]
-pub struct Clock(Arc<Mutex<StartTiming>>);
+pub struct Clock(Arc<Mutex<StartTiming>>, Arc<Mutex<LiveStart>>);
+
+/// The owner keeps the pre-ledger phase by the exact send id, then also by
+/// the admitted mission. Neither a prompt nor a durable record is needed.
+#[derive(Default)]
+struct LiveStart {
+    runtime: String,
+    phase: Option<Phase>,
+    setup: bool,
+    began: bool,
+}
+impl LiveStart {
+    fn label(&self) -> Option<String> {
+        if self.began || self.runtime.is_empty() { return None; }
+        let phase = shown_start_phase(self.phase?, self.setup);
+        let name = crate::inspector::runtime_display_name(&self.runtime);
+        (name != self.runtime).then(|| start_phase_label(Some(phase), name))
+    }
+}
+type LiveClock = Weak<Mutex<LiveStart>>;
+static LIVE: std::sync::LazyLock<Mutex<BTreeMap<String, LiveClock>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Read just the current start's phase, never the ledger or a whole read bundle.
+pub fn live_label(id: &str) -> Option<String> {
+    let held = crate::invariants::lock(&LIVE).get(id)?.upgrade()?;
+    let label = crate::invariants::lock(&held).label();
+    label
+}
+
+pub fn live_labels() -> BTreeMap<String, String> {
+    let clocks = {
+        let mut live = crate::invariants::lock(&LIVE);
+        live.retain(|_, clock| clock.strong_count() > 0);
+        live.clone()
+    };
+    clocks.into_iter().filter_map(|(id, clock)| {
+        let held = clock.upgrade()?;
+        let label = crate::invariants::lock(&held).label()?;
+        Some((id, label))
+    }).collect()
+}
 
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -174,8 +216,39 @@ pub fn now_ms() -> i64 {
 impl Clock {
     /// A send that reached the host now.
     pub fn sent() -> Self {
-        Clock(Arc::new(Mutex::new(StartTiming { sent_at: now_ms(), ..Default::default() })))
+        Clock(Arc::new(Mutex::new(StartTiming { sent_at: now_ms(), ..Default::default() })), Arc::default())
     }
+
+    /// Track a host's actual start using the unique id supplied by the window.
+    pub fn track(&self, send: Option<&str>, runtime: &str) {
+        crate::invariants::lock(&self.1).runtime = runtime.to_owned();
+        if let Some(send) = send { self.admitted(send); }
+    }
+
+    /// Keep the same start accessible when it gets a mission name.
+    pub fn admitted(&self, id: &str) {
+        if !crate::ledger::safe_id(id) { return; }
+        let mut live = crate::invariants::lock(&LIVE);
+        live.retain(|_, clock| clock.strong_count() > 0);
+        live.insert(id.to_owned(), Arc::downgrade(&self.1));
+    }
+
+    /// The display of the next phase may precede the start of its work
+    /// (folder/runtime work moves onto the turn's worker after admission).
+    pub(crate) fn show(&self, phase: Phase) {
+        let changed = {
+            let mut live = crate::invariants::lock(&self.1);
+            let changed = live.phase != Some(phase);
+            live.phase = Some(phase);
+            changed
+        };
+        if changed { crate::engine_api::changed(); }
+    }
+
+    pub(crate) fn first_setup(&self, setup: bool) {
+        crate::invariants::lock(&self.1).setup = setup;
+    }
+
     /// A phase begins now.
     pub fn mark(&self, phase: Phase) {
         if let Ok(mut t) = self.0.lock()
@@ -183,6 +256,7 @@ impl Clock {
         {
             t.phase_at.push((phase, now_ms()));
         }
+        self.show(phase);
     }
     /// The runtime said it had begun, now; only the first time counts.
     pub fn began(&self) {
@@ -191,6 +265,13 @@ impl Clock {
         {
             t.first_event_at = Some(now_ms());
         }
+        let changed = {
+            let mut live = crate::invariants::lock(&self.1);
+            let changed = !live.began;
+            live.began = true;
+            changed
+        };
+        if changed { crate::engine_api::changed(); }
     }
     pub fn timing(&self) -> StartTiming {
         self.0.lock().map(|t| t.clone()).unwrap_or_default()

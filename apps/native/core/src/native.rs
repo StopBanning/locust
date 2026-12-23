@@ -2621,7 +2621,8 @@ pub struct Origin {
     pub mode: Option<Mode>,
     pub folder: Option<PathBuf>,
     pub started_by: Option<Value>,
-    /// The window's own first-send marker, so an early list refresh can match it before the receipt.
+    /// The window's unique send marker, for its live start phase. The first
+    /// send also writes it in its ledger so an early list refresh can match it.
     pub window_send_id: Option<String>,
     pub issue: Option<crate::github_issues::StartedIssue>,
     /// A follow-up's runtime and model, kept from the conversation rather than the teammate's saved route.
@@ -3418,6 +3419,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     }
     // codex-mission.ts: whether the runtime is ready is asked before anything is recorded or started, and a start on
     // one that is not says which kind of not ready.
+    clock.track(origin.window_send_id.as_deref(), runtime_name);
     clock.mark(crate::start_timing::Phase::Looking);
     if let Some(why) = start_readiness_refusal(runtime_name, effective_account.as_deref()) {
         return Err(why);
@@ -4342,9 +4344,13 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     let reads_folder = check_mode.sandbox() != "read-only";
     let reading_folder = reads_folder.then(|| crate::start_timing::ReadingFolder::begin(&memory_store, &memory_id)).flatten();
     // A runtime that sets itself up on this start says so once it is being started, for as long as it says nothing.
-    let first_setup = turn_sets_itself_up(runtime_name, &command)
+    let sets_itself_up = turn_sets_itself_up(runtime_name, &command);
+    let first_setup = sets_itself_up
         .then(|| crate::start_timing::FirstSetup::begin(&memory_store, &memory_id))
         .flatten();
+    clock.first_setup(sets_itself_up);
+    clock.admitted(&memory_id);
+    clock.show(if reads_folder { crate::start_timing::Phase::ReadingFolder } else { crate::start_timing::Phase::StartingRuntime });
     let issue_store = origin.as_runtime_command.then(|| store.clone());
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
     #[cfg(any(test, feature = "test-hooks"))]

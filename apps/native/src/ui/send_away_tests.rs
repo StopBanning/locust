@@ -1714,3 +1714,50 @@ fn job189_an_unconfirmed_starts_queue_cannot_go_behind_a_later_send() {
     assert!(matches!(composer_wiring::queue_verdict_for(&rt.state, &rt.state.queue_rows[0]).1, composer::QueuedVerdict::Held { .. }));
     assert!(rt.state.queue_send_now.is_none());
 }
+
+// Electron startPhase.ts:13–45 routes the phase to the starting run, and
+// ThreadItems.tsx:1100–1105 sweeps the phase word itself. Two starts by one
+// teammate require the exact send key rather than a teammate-global label.
+#[test]
+fn each_starting_row_draws_its_own_current_start_phase() {
+    use locust_core::start_timing::{Clock, Phase};
+    let TwoStarts { mut rt, first, second, landed, fresh } = two_new_conversations_starting();
+    let first_id = rt.state.detached_sends[0].phase_id_for_test().expect("the first press has a phase id").to_owned();
+    let second_id = send_away::phase_id(&rt.state).unwrap().to_owned();
+    assert_ne!(first_id, second_id);
+    let first_clock = Clock::sent();
+    first_clock.track(Some(&first_id), "codex");
+    first_clock.mark(Phase::Looking);
+    let second_clock = Clock::sent();
+    second_clock.track(Some(&second_id), "codex");
+    second_clock.mark(Phase::Briefing);
+    let label = |rt: &mut Runtime<State>, wanted: &str| {
+        rt.frame(0.05);
+        let drawn = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("live-step-label"))
+            .expect("the selected starting row draws a headline");
+        assert!(drawn.text.as_deref() == Some(wanted) || drawn.label.as_deref() == Some(wanted),
+            "drawn label {:?}, text {:?}, wanted {wanted}", drawn.label, drawn.text);
+    };
+    label(&mut rt, "Briefing…");
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    label(&mut rt, "Looking for Codex…");
+
+    // The first start changes while on screen. The second one's phase then
+    // changes off screen, and opening its own row reads only that phase.
+    first_clock.mark(Phase::Briefing);
+    label(&mut rt, "Briefing…");
+    second_clock.mark(Phase::ReadingFolder);
+    press(&mut rt, &format!("conversation-open-{fresh}:2"));
+    label(&mut rt, "Reading the folder…");
+    second_clock.mark(Phase::StartingRuntime);
+    label(&mut rt, "Starting Codex…");
+    press(&mut rt, &format!("conversation-open-{fresh}:1"));
+    label(&mut rt, "Briefing…");
+
+    // A runtime's first word drops its host's phase even when the start's
+    // widget has not yet received the completed send receipt.
+    first_clock.began();
+    label(&mut rt, "Starting…");
+    answer(&mut rt, &second, &landed, Err(SECOND_REFUSAL.into()));
+    answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
+}
