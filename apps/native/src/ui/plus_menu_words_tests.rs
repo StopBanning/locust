@@ -241,8 +241,9 @@ fn job207_plus_outside_press_closes_before_the_other_control_acts() {
     click(&mut rt, "plus");
     assert!(rt.state.plus_menu && !active_satellites(&rt).is_empty());
 
-    let send = plus_info(&rt, "send");
-    assert!(!send.focusable || send.disabled, "nothing to send");
+    let ax = rt.accessibility_tree();
+    assert!(ax.nodes.iter().find(|(_, n)| n.author_id() == Some("send")).unwrap().1.is_disabled(),
+        "nothing to send");
     let (x, y) = rt.find("send").unwrap();
     rt.pointer_down(x, y);
     rt.frame(0.016);
