@@ -33,6 +33,9 @@ pub struct PhoneRoute {
     pub mode: Mode,
     /// The turn's own agent, kept for a conversation with no teammate.
     pub runtime: Option<String>,
+    /// The level and the account that turn ran on, kept with it (`Some(None)`: this computer's own sign-in).
+    pub effort: Option<String>,
+    pub account: Option<Option<String>>,
 }
 
 /// The engine as the phone needs it.
@@ -301,30 +304,48 @@ impl PhoneEngine for NativePhoneEngine {
             .and_then(|id| crate::native::roster_in(&self.store).ok()?.into_iter().find(|t| t.id == id));
         if let Some(teammate) = owner {
             let mode = self.saved_mode(&teammate.id).unwrap_or(Mode::Ask);
-            return Some(PhoneRoute { teammate, mode, runtime: None });
+            return Some(PhoneRoute { teammate, mode, runtime: None, effort: None, account: None });
         }
-        // No teammate, still yours (0.878): the turn's own agent, model and mode.
-        let turn = crate::door_tools::Turn::from_records(&Self::records(newest)?)?;
-        let mode = turn.mode.as_deref().and_then(Mode::parse).unwrap_or(Mode::Ask);
-        Some(PhoneRoute {
-            teammate: crate::native::nobody(turn.runtime.clone(), turn.model.clone()),
-            mode,
-            runtime: turn.runtime,
-        })
+        unowned_route(&Self::records(newest)?)
     }
 
     fn start(&self, route: PhoneRoute, newest: &str, text: &str) -> Result<(), String> {
-        let job = crate::native::Send {
-            teammate: route.teammate,
-            conversation: Some(newest.to_owned()),
-            prompt: text.to_owned(),
-            model: None,
-            effort: None,
-        };
-        // Sent by the person, as the window sends: no `startedBy`, so the phone shows the words as typed.
-        let origin = crate::native::Origin { mode: Some(route.mode), runtime: route.runtime, ..Default::default() };
+        let (job, origin) = send_on(route, newest, text);
         crate::engine_api::api().send(job, origin).map(|_| ())
     }
+}
+
+/// No teammate, still yours (0.878): the turn's own agent, model, level, account and mode (index.ts
+/// `routeOfTurnOrRecord(newest, 'ask')`). A turn that names its agent is not looked up again when it starts, so an
+/// account left out here would be this computer's own sign-in, not the one the conversation is on.
+fn unowned_route(records: &[Value]) -> Option<PhoneRoute> {
+    let turn = crate::door_tools::Turn::from_records(records)?;
+    let meta = records.iter().find(|r| r["recordType"] == "mission.created").map(|r| &r["metadata"])?;
+    Some(PhoneRoute {
+        teammate: crate::native::nobody(turn.runtime.clone(), turn.model.clone()),
+        mode: turn.mode.as_deref().and_then(Mode::parse).unwrap_or(Mode::Ask),
+        runtime: turn.runtime,
+        effort: meta["effort"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+        account: Some(turn.account),
+    })
+}
+
+fn send_on(route: PhoneRoute, newest: &str, text: &str) -> (crate::native::Send, crate::native::Origin) {
+    let job = crate::native::Send {
+        teammate: route.teammate,
+        conversation: Some(newest.to_owned()),
+        prompt: text.to_owned(),
+        model: None,
+        effort: route.effort,
+    };
+    // Sent by the person, as the window sends: no `startedBy`, so the phone shows the words as typed.
+    let origin = crate::native::Origin {
+        mode: Some(route.mode),
+        runtime: route.runtime,
+        account: route.account,
+        ..Default::default()
+    };
+    (job, origin)
 }
 
 /// The newest turns whose clocks make the change mark: any write moves the newest turn's clock.

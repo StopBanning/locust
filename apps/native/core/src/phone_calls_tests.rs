@@ -119,7 +119,7 @@ fn calls_with(fake: Arc<Fake>, clock: Arc<AtomicI64>) -> Arc<EnginePhoneCalls> {
 fn ready() -> Arc<Fake> {
     let fake = Arc::new(Fake::default());
     *fake.newest.lock().unwrap() = Some("m22".to_owned());
-    *fake.route.lock().unwrap() = Some(PhoneRoute { teammate: mate("t_mira", "Mira"), mode: Mode::AcceptEdits, runtime: None });
+    *fake.route.lock().unwrap() = Some(PhoneRoute { teammate: mate("t_mira", "Mira"), mode: Mode::AcceptEdits, runtime: None, effort: None, account: None });
     fake
 }
 
@@ -255,6 +255,26 @@ fn makes_a_turn_from_its_ledger_with_its_phase_parent_and_who_started_it() {
     assert_eq!(side.started_by_kind.as_deref(), Some("side"));
     let app = phone_mission_of(&[created(json!({"startedBy": {"kind": "mcp"}}))], false).unwrap();
     assert_eq!(app.started_by_kind.as_deref(), Some("mcp"));
+}
+
+// index.ts:2415,10638 `routeOfTurnOrRecord`: the phone goes on with the turn as it ran, its account included.
+#[test]
+fn a_conversation_with_no_teammate_goes_on_with_its_own_account_and_level() {
+    let sent = |extra: Value| {
+        let mut meta = json!({"missionId": "m2", "prompt": "And then?", "runtime": "claude", "model": "opus", "mode": "auto"});
+        meta.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let route = unowned_route(&[json!({"recordType": "mission.created", "metadata": meta})]).unwrap();
+        send_on(route, "m2", "Book it")
+    };
+    let (job, origin) = sent(json!({"resolvedRouteId": "claude:opus-account:account_0123456789abcdef0123456789abcdef", "effort": "high"}));
+    assert_eq!((origin.runtime.as_deref(), job.teammate.model.as_deref(), origin.mode), (Some("claude"), Some("opus"), Some(Mode::Auto)));
+    assert_eq!(origin.account, Some(Some("account_0123456789abcdef0123456789abcdef".to_owned())));
+    assert_eq!(job.effort.as_deref(), Some("high"));
+    assert_eq!((job.conversation.as_deref(), job.prompt.as_str()), (Some("m2"), "Book it"));
+
+    let (job, origin) = sent(json!({"resolvedRouteId": "claude:opus-account:default"}));
+    assert_eq!(origin.account, Some(None), "this computer's own sign-in stays its own");
+    assert_eq!(job.effort, None);
 }
 
 #[test]
