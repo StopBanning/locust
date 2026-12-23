@@ -1602,7 +1602,7 @@ impl ChatLink {
                 }
             }
             let _guard = ClearTyping { weak: weak.clone(), flag: stop_flag.clone() };
-            let sleep_step = Duration::from_millis(25).min(Duration::from_millis(interval_ms.max(1)));
+            let interval = Duration::from_millis(interval_ms);
             loop {
                 let Some(link) = weak.upgrade() else { return };
                 if stop_flag.load(Ordering::SeqCst) {
@@ -1657,16 +1657,10 @@ impl ChatLink {
                     false
                 }))
                 .unwrap_or(false);
-                if done {
+                if done || stop_flag.load(Ordering::SeqCst) {
                     return;
                 }
-                let deadline = std::time::Instant::now() + Duration::from_millis(interval_ms);
-                while std::time::Instant::now() < deadline {
-                    if stop_flag.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    std::thread::sleep(sleep_step);
-                }
+                std::thread::sleep(interval);
             }
         });
     }

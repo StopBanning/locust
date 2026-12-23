@@ -504,21 +504,15 @@ fn watch_loop(
     stop: &AtomicBool,
     interval: std::time::Duration,
 ) {
-    let step = std::time::Duration::from_millis(20)
-        .min(interval)
-        .max(std::time::Duration::from_millis(1));
     while !stop.load(Ordering::SeqCst) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let ch = channel();
             watch_once(&mut hook, &ch, ledger_dir, team, live);
         }));
-        let deadline = std::time::Instant::now() + interval;
-        while std::time::Instant::now() < deadline {
-            if stop.load(Ordering::SeqCst) {
-                return;
-            }
-            std::thread::sleep(step);
+        if stop.load(Ordering::SeqCst) {
+            return;
         }
+        std::thread::sleep(interval);
     }
 }
 
