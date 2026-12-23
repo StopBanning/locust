@@ -20,17 +20,21 @@ use crate::{
     approval::{Decision, Kind, Mode, Request},
     approval_rules::RuleEffect,
     engine::{Started, Teammate},
-    engine_api::{DoorChange, EngineApi, InProcess},
+    engine_api::{DoorChange, EngineApi},
     native::{self, Origin, Send},
 };
+#[cfg(any(unix, test))]
+use crate::engine_api::InProcess;
 use serde_json::{Value, json};
+#[cfg(any(unix, test))]
+use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
+use std::os::unix::{
+    fs::PermissionsExt,
+    net::{UnixListener, UnixStream},
+};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    io::{BufRead, BufReader, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -42,6 +46,7 @@ use std::{
 #[path = "engine_conversation_starts.rs"]
 mod conversation_starts;
 pub(crate) use conversation_starts::{announce as announce_conversation_started, ended as announce_run_ended, refused as announce_provider_refused, commands_changed as announce_runtime_commands_changed};
+#[cfg(unix)]
 const WATCH_STARTS: &str = "watch-conversation-starts";
 
 pub const SOCKET: &str = "engine.sock";
@@ -50,6 +55,7 @@ pub const LOCK: &str = "engine.lock";
 const REPLY_WAIT: Duration = Duration::from_secs(30);
 /// How long the engine keeps a quiet connection open: longer than a client keeps one ([`KEPT_FOR`]), so it is always the
 /// client that closes a kept connection, never the engine while a request is on its way.
+#[cfg(unix)]
 const IDLE_WAIT: Duration = Duration::from_secs(300);
 
 // ---- the wire ---------------------------------------------------------------------------------------------------
@@ -537,6 +543,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
 
 /// One connection's requests, answered in order until the client closes it, sends an empty line, or is quiet for
 /// [`IDLE_WAIT`].
+#[cfg(unix)]
 fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
     let _ = stream.set_read_timeout(Some(IDLE_WAIT));
     let Ok(incoming) = stream.try_clone() else { return };
@@ -568,15 +575,19 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
 }
 
 /// The connections an engine is answering, so a stopped engine closes them: none of them answers after it.
+#[cfg(unix)]
 type Open = Arc<std::sync::Mutex<std::collections::HashMap<u64, UnixStream>>>;
 
+#[cfg(unix)]
 static EXIT_ON_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 fn request_was(line: &str, op: &str) -> bool {
     serde_json::from_str::<Value>(line).ok().is_some_and(|r| r["op"] == op)
 }
 
 /// Ask directly for the current list. Treat malformed engine replies like a failed read, not an empty list.
+#[cfg(any(unix, test))]
 fn running_now(call: impl FnOnce(Value) -> Result<Value, String>) -> Result<Vec<String>, String> {
     serde_json::from_value(call(json!({"op": "running"}))?)
         .map_err(|_| "Locust's engine gave an answer that could not be read.".into())
@@ -596,6 +607,7 @@ fn worktree_removal_asks_the_engine_for_current_running_ids_and_requires_a_valid
 }
 
 /// A running engine: the lock it holds and the socket it answers on.
+#[cfg(unix)]
 pub struct Server {
     socket: PathBuf,
     stopping: Arc<AtomicBool>,
@@ -610,6 +622,7 @@ pub struct Server {
     chat_startup: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl Server {
     /// Take the lock in `dir`, bind `engine.sock`, and answer on a thread. Refused while another engine holds the lock.
     pub fn start(dir: &Path) -> Result<Server, String> {
@@ -687,6 +700,7 @@ impl Server {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Server {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Relaxed);
@@ -708,25 +722,49 @@ impl Drop for Server {
     }
 }
 
+/// A running engine: unavailable on platforms without private Unix sockets.
+#[cfg(not(unix))]
+pub struct Server {
+    socket: PathBuf,
+}
+
+#[cfg(not(unix))]
+impl Server {
+    pub fn start(_dir: &Path) -> Result<Server, String> {
+        Err("Locust's separate engine process is unavailable on this platform.".into())
+    }
+
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    pub fn run(self) {}
+}
+
 // ---- the client -------------------------------------------------------------------------------------------------
 
 /// How a client starts the engine again when it finds it gone.
 pub type Restart = Arc<dyn Fn() -> Result<(), String> + std::marker::Send + Sync>;
 
 /// After a restart was tried, how long before another may be.
+#[cfg(unix)]
 const RESTART_PAUSE: Duration = Duration::from_secs(10);
 /// A kept connection unused this long is closed rather than used, well inside the engine's [`IDLE_WAIT`].
+#[cfg(unix)]
 const KEPT_FOR: Duration = Duration::from_secs(60);
 /// Connections kept for reads: one for the window's poll, a few more for jobs that read while it does.
+#[cfg(unix)]
 const KEPT_MAX: usize = 4;
 
 /// One connection to the engine.
+#[cfg(unix)]
 struct Line {
     stream: UnixStream,
     reader: BufReader<UnixStream>,
     used: std::time::Instant,
 }
 
+#[cfg(unix)]
 impl Line {
     fn open(stream: UnixStream) -> Result<Line, String> {
         let _ = stream.set_read_timeout(Some(REPLY_WAIT));
@@ -750,6 +788,7 @@ impl Line {
 }
 
 /// Requests that only read: asked again after a lost reply, they change nothing.
+#[cfg(unix)]
 fn only_reads(request: &Value) -> bool {
     matches!(request["op"].as_str(), Some("ping" | "reads" | "running" | "running_checks" | "waiting" | "owns" | "room-notices"))
 }
@@ -882,13 +921,17 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
 
 /// The connection side of a [`Client`], shared with its reader thread.
 struct Inner {
+    #[cfg(unix)]
     socket: PathBuf,
     shutting: Arc<crate::quit_receipt::QuitReceipt>,
+    #[cfg(unix)]
     restart: Option<Restart>,
+    #[cfg(unix)]
     last_restart: std::sync::Mutex<Option<std::time::Instant>>,
     restarted: AtomicBool,
     /// Connections that answered a read whole, kept for the next. Taken out while used, so a long call never holds up
     /// another caller.
+    #[cfg(unix)]
     kept: std::sync::Mutex<Vec<Line>>,
     /// The last reads, kept up to date by the reader thread. None before the first and after anything this client asked
     /// to change, so the next read asks the engine itself.
@@ -905,6 +948,7 @@ struct Inner {
     /// Who hears a changed answer: the window's wake ([`crate::engine_api::on_change`]) unless a test gave its own.
     wake: std::sync::Mutex<Option<crate::engine_api::Wake>>,
     /// A second connection only for the window: data pushes arrive even between ordinary engine reads.
+    #[cfg(unix)]
     conversation_starts: std::sync::Mutex<Option<conversation_starts::Subscription>>,
     observe_starts: AtomicBool,
     // 0: not a window; 1: in front; 2: away. Sent with existing bundled reads.
@@ -932,13 +976,19 @@ impl Client {
     }
 
     fn with(socket: PathBuf, restart: Option<Restart>, every: Duration) -> Self {
+        #[cfg(not(unix))]
+        let _ = (socket, restart);
         Client {
             inner: Arc::new(Inner {
+                #[cfg(unix)]
                 socket,
                 shutting: Arc::new(crate::quit_receipt::QuitReceipt::new()),
+                #[cfg(unix)]
                 restart,
+                #[cfg(unix)]
                 last_restart: std::sync::Mutex::new(None),
                 restarted: AtomicBool::new(false),
+                #[cfg(unix)]
                 kept: std::sync::Mutex::new(Vec::new()),
                 reads: std::sync::Mutex::new(None),
                 notices: std::sync::Mutex::new(Vec::new()),
@@ -948,6 +998,7 @@ impl Client {
                 changes: std::sync::atomic::AtomicU64::new(0),
                 every,
                 wake: std::sync::Mutex::new(None),
+                #[cfg(unix)]
                 conversation_starts: std::sync::Mutex::new(None),
                 observe_starts: AtomicBool::new(false),
                 chat_away: std::sync::atomic::AtomicU8::new(0),
@@ -1003,9 +1054,12 @@ impl Client {
         if self.inner.reader.swap(true, Ordering::Relaxed) {
             return;
         }
+        #[cfg(not(unix))]
+        let _ = announces_starts;
         let weak = Arc::downgrade(&self.inner);
         let every = self.inner.every;
         let started = std::thread::Builder::new().name("locust-engine-reads".into()).spawn(move || {
+            #[cfg(unix)]
             if announces_starts && let Some(inner) = weak.upgrade() {
                 inner.watch_conversation_starts();
             }
@@ -1040,6 +1094,7 @@ impl Client {
 impl Inner {
     /// A connection to the engine. When none answers and this client may restart it, start it once and connect again.
     /// That is no retry of a request: a request that found no engine never reached one, so nothing it asked happened.
+    #[cfg(unix)]
     fn connect(&self) -> Result<UnixStream, String> {
         if let Ok(stream) = UnixStream::connect(&self.socket) {
             return Ok(stream);
@@ -1078,15 +1133,24 @@ impl Inner {
                 Some(error) => Err(error.to_owned()), None => Ok(reply["ok"].clone()),
             };
         }
-        let reply = if only_reads(&request) { self.read(&request)? } else { Line::open(self.connect()?)?.exchange(&request)? };
-        match reply.get("error").and_then(Value::as_str) {
-            Some(error) => Err(error.to_owned()),
-            None => Ok(reply["ok"].clone()),
+        #[cfg(unix)]
+        {
+            let reply = if only_reads(&request) { self.read(&request)? } else { Line::open(self.connect()?)?.exchange(&request)? };
+            match reply.get("error").and_then(Value::as_str) {
+                Some(error) => Err(error.to_owned()),
+                None => Ok(reply["ok"].clone()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = request;
+            Err("Locust's engine is not running.".to_string())
         }
     }
 
     /// A read, on a kept connection when there is one. A kept connection the engine has closed (it stopped, or was
     /// started again) fails the read, which is asked once more on a new connection.
+    #[cfg(unix)]
     fn read(&self, request: &Value) -> Result<Value, String> {
         let kept = {
             let mut kept = crate::invariants::lock(&self.kept);
@@ -1136,6 +1200,7 @@ impl Inner {
             *crate::invariants::lock(&self.reads) = None;
             return;
         };
+        #[cfg(unix)]
         if said["watch_conversation_starts"] == true {
             // Rejoin a dropped feed during the already-existing reads, without a timer of its own.
             self.watch_conversation_starts();
@@ -1143,6 +1208,7 @@ impl Inner {
         self.accept_reads(asked_after, &said);
     }
 
+    #[cfg(unix)]
     fn watch_conversation_starts(self: &Arc<Self>) {
         if !self.observe_starts.load(Ordering::Relaxed) {
             return;
@@ -1206,6 +1272,7 @@ impl Inner {
     }
 }
 
+#[cfg(any(unix, test))]
 fn deliver_run_notice(root: &Path, notice: conversation_starts::RunNotice) {
     match notice {
         conversation_starts::RunNotice::Ready => crate::scout::host::reconcile_at(root),
@@ -1301,20 +1368,27 @@ impl EngineApi for Client {
         self.reads().map(|r| r.running.clone()).unwrap_or_default()
     }
     fn running_now(&self) -> Result<Vec<String>, String> {
-        running_now(|request| {
-            // This check runs immediately before removal on a press. Do not wait out an engine restart or
-            // the ordinary request budget when it is unavailable: keep the copy and let the person retry.
-            let socket = UnixStream::connect(&self.inner.socket).map_err(|e| e.to_string())?;
-            let mut line = Line::open(socket)?;
-            const REMOVAL_CHECK_BUDGET: Duration = Duration::from_millis(500);
-            line.stream.set_read_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
-            line.stream.set_write_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
-            let reply = line.exchange(&request)?;
-            if let Some(error) = reply.get("error").and_then(Value::as_str) {
-                return Err(error.into());
-            }
-            Ok(reply["ok"].clone())
-        })
+        #[cfg(unix)]
+        {
+            running_now(|request| {
+                // This check runs immediately before removal on a press. Do not wait out an engine restart or
+                // the ordinary request budget when it is unavailable: keep the copy and let the person retry.
+                let socket = UnixStream::connect(&self.inner.socket).map_err(|e| e.to_string())?;
+                let mut line = Line::open(socket)?;
+                const REMOVAL_CHECK_BUDGET: Duration = Duration::from_millis(500);
+                line.stream.set_read_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
+                line.stream.set_write_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
+                let reply = line.exchange(&request)?;
+                if let Some(error) = reply.get("error").and_then(Value::as_str) {
+                    return Err(error.into());
+                }
+                Ok(reply["ok"].clone())
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Err("Locust's engine is not running.".to_string())
+        }
     }
     fn running_checks(&self) -> Vec<(String, String)> {
         self.reads().map(|r| r.checks.clone()).unwrap_or_default()
@@ -1402,6 +1476,7 @@ impl EngineApi for Client {
         // request and result, without restarting an engine that's gone away.
         self.inner.shutting.ask("locust-engine-shut-down", || {
             self.inner.shut.store(true, Ordering::Relaxed);
+            #[cfg(unix)]
             crate::invariants::lock(&self.inner.conversation_starts).take();
             self.changing(());
             let inner = self.inner.clone();
@@ -1452,6 +1527,7 @@ impl EngineApi for Client {
 /// The engine for a window, Quick Ask or `--ask` (plan E3): the one answering in `dir`, else a new
 /// `<exe> --engine` started there, waited for up to five seconds. Two callers starting at once both end up on the one
 /// that won the lock.
+#[cfg(unix)]
 pub fn join_or_start(dir: &Path, exe: &Path) -> Result<Arc<dyn EngineApi>, String> {
     let (dir_for, exe_for) = (dir.to_path_buf(), exe.to_path_buf());
     let restart: Restart = Arc::new(move || start_engine(&dir_for, &exe_for));
@@ -1465,7 +1541,13 @@ pub fn join_or_start(dir: &Path, exe: &Path) -> Result<Arc<dyn EngineApi>, Strin
     Ok(Arc::new(client))
 }
 
+#[cfg(not(unix))]
+pub fn join_or_start(_dir: &Path, _exe: &Path) -> Result<Arc<dyn EngineApi>, String> {
+    Err("Locust's separate engine process is unavailable on this platform.".into())
+}
+
 /// Start `<exe> --engine` in `dir` and wait up to five seconds for it to answer.
+#[cfg(unix)]
 fn start_engine(dir: &Path, exe: &Path) -> Result<(), String> {
     let probe = Client::new(dir.join(SOCKET));
     if probe.answers() {
@@ -1504,7 +1586,8 @@ mod tests;
 #[path = "engine_approval_wire_tests.rs"]
 mod approval_wire_tests;
 
-#[cfg(test)]
+// Kept engine connections are tested over private Unix sockets.
+#[cfg(all(test, unix))]
 #[path = "engine_process_kept_tests.rs"]
 mod kept_tests;
 
