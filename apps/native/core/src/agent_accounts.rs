@@ -14,6 +14,10 @@ const LIST: &str = "accounts.json";
 
 // Admission and a named account's credential changes share the engine's authority.
 pub(crate) static ADMISSION: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+thread_local! {
+    static BEFORE_REMOVE_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
 pub const UNSUPPORTED: &str = "This Locust engine cannot manage added accounts. Restart Locust before changing them.";
 
 pub const UNREADABLE: &str = "The saved account list could not be read. No account was changed.";
@@ -353,6 +357,8 @@ impl Accounts {
                 return Err(BUSY_REMOVE.to_owned());
             }
             let home = self.owned_home(&account.id)?;
+            #[cfg(test)]
+            BEFORE_REMOVE_SAVE.with(|hook| if let Some(hook) = hook.borrow_mut().take() { hook(); });
             // The removal is saved before the folder goes: a failed delete leaves an orphan, never a dangling account.
             let records: Vec<Record> = self.load_records()?.into_iter().filter(|r| r.account.id != account.id).collect();
             Self::save_records_to(&self.root, &records)?;

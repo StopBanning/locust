@@ -65,6 +65,10 @@ fn child(root: &Path) {
         put(&hold, "active", "");
         wait_for(&hold, "finish");
     }));
+    BEFORE_REMOVE_SAVE.with(|hook| *hook.borrow_mut() = Some(Box::new(|| {
+        assert!(matches!(ADMISSION.try_lock(), Err(std::sync::TryLockError::WouldBlock)),
+            "the admitted removal keeps the startup gate held through the disk change");
+    })));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     put(root, "engine", &json!({"address":listener.local_addr().unwrap().to_string(),"chosen":chosen,"other":other}).to_string());
     std::thread::scope(|scope| {
