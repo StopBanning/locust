@@ -423,3 +423,29 @@ fn the_backup_preview_has_electrons_receipt_and_raised_plan() {
     assert!(restore.rect[2] + cancel.rect[2] + 6.0 <= row.rect[2]);
     near(cancel.rect[0] - restore.rect[0] - restore.rect[2], 6.0);
 }
+
+#[test]
+fn the_retention_chips_draw_the_border_inside_their_box_and_keep_selected_ink_on_hover() {
+    let chip = CSS.split_once("\n.lc-chip {").unwrap().1.split_once('}').unwrap().0;
+    assert!(chip.contains("padding: 3px 10px;") && chip.contains("border: 1px solid var(--lc-border-card);"));
+    let on = CSS.rsplit_once(".lc-chip.is-on {").unwrap().1.split_once('}').unwrap().0;
+    assert!(on.contains("background: var(--lc-lime-tint);"));
+    let mut rt = fixture(true, FontSmoothing::Off, |s| s.settings_panel.privacy.retention_days = 90);
+    let look = crate::look::controls::Look::new(true);
+    for (days, checked) in [(30, false), (90, true)] {
+        let key = format!("retention-days-{days}");
+        let button = element(&rt, &key);
+        let label = rt.elements().into_iter().find(|e| e.path.starts_with(&format!("{}/", button.path))
+            && e.text.as_deref() == Some(format!("{days} days").as_str())).unwrap();
+        near(button.rect[2] - label.rect[2], 22.0);
+        near(button.rect[3] - label.rect[3], 8.0);
+        assert_eq!(button.border, look.c(if checked { "lime-border" } else { "border-card" }));
+        assert!(button.focusable);
+        let (x, y) = rt.find(&key).unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..12 { rt.frame(0.05); }
+        let actual = rt.painted_fill(&key).unwrap().premul(1.0);
+        let expected = look.c(if checked { "lime-tint" } else { "bg-selected" }).premul(1.0);
+        for (a, b) in actual.into_iter().zip(expected) { assert!((a-b).abs() < 0.002); }
+    }
+}

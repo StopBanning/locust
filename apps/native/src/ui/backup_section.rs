@@ -462,7 +462,7 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
         let selected = priv_state.retention_days == choice;
         row_el = row_el.child(
             crate::look::controls::chip(&l, &label, selected)
-                .key(format!("retention-days-{choice}")).px(11.0).h(11.0 * type_::LEADING + 8.0).checked(selected)
+                .key(format!("retention-days-{choice}")).checked(selected)
                 .on_press(move |s: &mut State| {
                     s.settings_panel.privacy.retention_days = choice;
                     s.settings_panel.privacy.retention = RetentionUiState::Idle;
