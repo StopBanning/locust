@@ -1105,8 +1105,9 @@ fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
         compare: Some(cmp_id.to_owned()),
         action: FileAction::Keep(slot),
     });
-    // Electron main/index.ts:8117–8145: await bring-in, keep, and then discard the worktrees
-    // before removing the copies. Neither this press nor the result poll runs that work.
+    // Electron App.tsx:5183–5202 awaits the other columns' Stop answers before
+    // main/index.ts:8117–8145 brings in, keeps and discards. Neither the press nor
+    // the result poll runs that work.
     #[cfg(test)]
     let gate = s.compare.file_work_test_gate.take();
     let initial = !s.compare.loaded;
@@ -1128,6 +1129,17 @@ fn keep_files(
     let Ok(Some(cmp)) = cmp_store.get(cmp_id) else { return Ok(None) };
     if cmp.kept.is_some() {
         return Ok(None);
+    }
+    // App.tsx:5190–5196, at 3f8b2e0b2: only the other columns' named,
+    // active runs. Await each request, even a refusal, before touching the
+    // folder or writing Keep. In Native the engine's running IDs include
+    // the actual mission ID as well as aliases: match only the recorded IDs.
+    let engine = locust_core::engine_api::api();
+    let active = engine.running_now().unwrap_or_else(|_| engine.running());
+    for column in cmp.slots.iter().filter(|column| column.slot != slot) {
+        for id in active.iter().filter(|id| !id.starts_with("pending:") && column.mission_ids.contains(id)) {
+            let _ = engine.stop(id);
+        }
     }
     let copy_root = compare_root(&store);
     let mut brought: Option<Vec<String>> = None;
