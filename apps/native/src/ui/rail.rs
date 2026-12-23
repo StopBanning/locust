@@ -272,8 +272,12 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
         // The rail hides the row's words, the state among them, so it is said here (Sidebar.tsx 1466-1468): the label
         // is the hover's, the description the state in words.
         let state_words = views.get(&teammate.id).map(locust_core::face_status::state_in_words).unwrap_or_else(|| "idle".into());
+        let menu_id = teammate.id.clone();
         faces = faces.child(
             slot.role("button")
+                .on_secondary_press(move |s: &mut State, at, _| {
+                    context_menu::open_teammate_menu(s, &menu_id, (at.window_x, at.window_y));
+                })
                 .help(locust_core::teammate_tooltip::teammate_tooltip(teammate))
                 .label(locust_core::teammate_tooltip::teammate_tooltip(teammate))
                 .description(state_words)

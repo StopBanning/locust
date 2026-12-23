@@ -649,6 +649,7 @@ fn job207_teammate_menu_on_roster_and_rail_arms_then_removes_only_the_idle_teamm
         let confirmed = rt.elements().into_iter().find(|e| e.key.as_deref()==Some("row-menu-item-remove-teammate-label")).unwrap();
         assert_eq!(confirmed.text.as_deref(),Some("Remove for good?"));
         assert_eq!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
+        for _ in 0..16 { rt.frame(0.05); }
         press(&mut rt,"row-menu-item-remove-teammate");
         let kept = locust_core::people::team(&store).unwrap();
         assert_eq!(kept["teammates"].as_array().unwrap().len(),1);
@@ -666,6 +667,7 @@ fn job207_teammate_remove_rechecks_activity_at_the_confirming_press() {
     job207_open_teammate_menu(&mut rt,"teammate-tm_wren");
     press(&mut rt,"row-menu-item-remove-teammate");
     rt.update(|s,_| { s.teammates[0].busy = true; });
+    for _ in 0..16 { rt.frame(0.05); }
     press(&mut rt,"row-menu-item-remove-teammate");
     assert_eq!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
     assert!(rt.find("teammate-tm_wren").is_some(), "a live owner stays on the roster");
