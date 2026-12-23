@@ -334,3 +334,61 @@ fn home_voice_strip_shows_recent_words_then_puts_the_whole_call_in_its_box() {
 
 #[path = "job185_call_lifecycle_tests.rs"]
 mod job185_call_lifecycle_tests;
+
+// VoiceCall.tsx:339–344: Show points to the first question in the thread;
+// it does not open a different conversation or answer that question.
+#[test]
+fn job205_call_show_scrolls_the_first_waiting_card_into_the_thread() {
+    let (mut s, events) = fixture();
+    // A long, real message column; retain the scroll above the call's questions.
+    s.ledger.as_mut().unwrap().items = (0..30)
+        .map(|i| ledger::Item::User(format!("Earlier message {i}"))).collect();
+    let mut rt = Runtime::new(s, |s, _| {
+        let p = Palette::new(true);
+        col().w_full().h_full()
+            .child(col().key("messages").w_full().grow(1.).min_h(0.)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(crate::messages::message_column(&s.ledger.as_ref().unwrap().items, "Ada", &p, s)))
+            .children(call_notices(s, &p))
+    }, (1000., 800.), Env::new(true, 1.));
+    settle(&mut rt);
+    assert!(rt.find("voice-call-show").is_none(), "without a question, there is no Show");
+    events.send(ask_question(Vec::new())).unwrap();
+    events.send(CallEvent::Asks { id: "ask_2".into(), question: locust_core::runtime::codex_voice::ConnectorQuestion {
+        what: "Another action".into(), detail: "second".into(), fields: vec![],
+    }}).unwrap();
+    poll(&mut rt);
+    rt.update(|_, tx| tx.scroll_to_instant("messages", 0., 0.));
+    settle(&mut rt);
+    let rect = |rt: &Runtime<State>, key: &str| rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("missing {key}")).rect;
+    let viewport = rect(&rt, "messages");
+    let before = rect(&rt, "voice-question-ask_1");
+    assert!(before[1] > viewport[1] + viewport[3], "fixture starts above its waiting cards: {before:?}");
+    let (x, y) = rt.find("voice-call-show").expect("Show beside Mute and End");
+    rt.pointer_down(x, y); rt.pointer_up(x, y);
+    for _ in 0..120 { rt.frame(0.016); }
+    let card = rect(&rt, "voice-question-ask_1");
+    assert!(card[1] < viewport[1] + viewport[3] && card[1] + card[3] > viewport[1],
+        "Show brought the first card on screen: {card:?} / {viewport:?}");
+    assert!((card[1] + card[3]/2. - viewport[1] - viewport[3]/2.).abs() < 4.,
+        "Show centered the first card: {card:?}");
+    assert_eq!(rt.state.voice.questions.len(), 2, "Show answers neither question");
+    events.send(CallEvent::Ended(None)).unwrap();
+    poll(&mut rt);
+    assert!(rt.find("voice-call-show").is_none(), "after the call ends there is no Show");
+}
+
+// The question is already in the strip on Home / without a thread column.
+#[test]
+fn job205_call_show_is_absent_when_the_question_is_already_beside_the_composer() {
+    let (mut s, events) = fixture();
+    s.ledger.as_mut().unwrap().items.clear();
+    let mut rt = Runtime::new(s, |s, _| col().w_full().children(call_notices(s, &Palette::new(true))),
+        (1000., 800.), Env::new(true, 1.));
+    events.send(ask_question(Vec::new())).unwrap();
+    poll(&mut rt);
+    assert!(rt.find("voice-question-ask_1").is_some(), "the actual card is beside the composer");
+    assert!(rt.find("voice-call-show").is_none(), "already visible; no Show");
+}
