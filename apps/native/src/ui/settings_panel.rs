@@ -514,7 +514,7 @@ fn own_skills_line(s: &State, p: &Palette, first: bool) -> El {
 
 /// Screens.tsx "Boot screen" (Appearance): how much of the boot screen to draw. Home's glass reads it
 /// (`home_cover::lighting_plan`).
-fn boot_screen_line(s: &State, p: &Palette, first: bool) -> El {
+fn boot_screen_line(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let tube = s.settings_panel.settings.tube.as_str();
     let lede = match tube {
@@ -531,7 +531,7 @@ fn boot_screen_line(s: &State, p: &Palette, first: bool) -> El {
                 }
             })
     });
-    appearance_line(&l, "settings-line-boot-screen", first,
+    components::setting_row("settings-line-boot-screen-row",
         components::line_words(&l, "Boot screen", lede),
         components::segmented(&l, "settings-boot-screen", "How much of the boot screen to draw", choices))
 }
@@ -1780,8 +1780,10 @@ fn appearance_body(s: &State, p: &Palette) -> El {
         page = page.child(col().key(section_key("Send button")).w_full().mt(20.0).child(send_metal_card(s, &l)));
     }
     if boot {
-        page = page.child(col().key(section_key("Boot screen")).w_full().max_w(680.0).mt(20.0)
-            .child(boot_screen_line(s, p, false).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen").px(16.0))));
+        let content = col().w_full().child(boot_screen_line(s, p))
+            .child(appearance_more(s, &l, "boot-screen", "Boot screen").pb(0.0));
+        page = page.child(col().key(section_key("Boot screen")).w_full().mt(20.0)
+            .child(components::settings_box(&l, "settings-line-boot-screen", content)));
     }
     page
 }
