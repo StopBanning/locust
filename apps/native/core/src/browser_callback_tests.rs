@@ -276,3 +276,33 @@ fn the_browser_callback_does_not_replace_a_file_or_follow_a_lock_symlink() {
     assert_eq!(fs::read(&socket).unwrap(), b"not a socket");
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_closed_window_offers_no_tools_and_the_in_process_host_still_answers() {
+    const LOCAL_TEST: &str = "browser_tools::callback::tests::a_closed_window_offers_no_tools_and_the_in_process_host_still_answers";
+    if std::env::var_os(SIDE).as_deref() != Some(std::ffi::OsStr::new("in-process")) {
+        let root = std::env::temp_dir().join(format!("browser-no-window-{}", crate::native::uuid_v4().unwrap()));
+        fs::create_dir_all(root.join("native")).unwrap();
+        let out = child(LOCAL_TEST, "in-process", &root).output().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+    let _hooks = crate::native::hooks::install(store(&root), None);
+    let channel = Channel::new();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut command = Process::new("unused");
+    assert!(super::super::Registration::prepare(
+        &mut command, "claude", "m_without_window", "tm_fixture", &root, channel.clone(), cancel.clone(),
+    ).unwrap().is_none(), "an absent owner must not add tools or prevent a turn starting");
+    assert!(super::super::config("m_without_window").is_none());
+    let host: Shared = Arc::default();
+    host.lock().unwrap().add(Profile(None)).unwrap();
+    super::super::install(host);
+    let target = Target::for_turn("m_local", "tm_fixture", &root).unwrap();
+    assert!(matches!(target, Target::Here(_, _)), "a co-located engine uses the installed host, not a callback");
+    let tabs = call(&target, "m_local", "tm_fixture", &root, &channel, "browser_tabs",
+        json!({"action":"list"}), &cancel).unwrap();
+    assert_eq!(tabs[0]["id"], "tab_1");
+}
