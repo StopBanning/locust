@@ -521,6 +521,7 @@ pub(super) struct State {
     /// The icon gallery scene (look::gallery::icons_view).
     pub(super) icon_gallery: bool,
     pub(super) activity_open: HashMap<String, bool>,
+    pub(super) plan_peek_hover: Option<crate::messages::PlanPeekHover>,
     pub(super) recent: Vec<ConversationRow>,
     pub(super) recent_error: Option<String>,
     pub(super) opening_teammate: Option<String>,
@@ -674,6 +675,7 @@ pub(super) struct State {
     pub(super) viewer_grab: Option<(f64, f64)>,
     /// Last Copy press feedback (`Copied` / `Not copied`), keyed by body.
     pub(super) copy_feedback: Option<reply_actions::CopyFeedback>,
+    pub(super) shell_output_copied: HashMap<String, crate::activity_drawers::ShellOutputCopy>,
     /// ReplyDiagram Code tab is selected when true; keyed by fence source hash.
     pub(super) diagram_code_tab: HashMap<u64, bool>,
     /// Decodes math/PDF/attachment PNGs for Markdown images (set in setup).
@@ -950,6 +952,7 @@ impl Default for State {
             send_metal_focused: false,
             icon_gallery: false,
             activity_open: HashMap::new(),
+            plan_peek_hover: None,
             recent: Vec::new(),
             recent_error: None,
             opening_teammate: None,
@@ -1069,6 +1072,7 @@ impl Default for State {
             viewer_pane: None,
             viewer_grab: None,
             copy_feedback: None,
+            shell_output_copied: HashMap::new(),
             diagram_code_tab: HashMap::new(),
             image_cache: None,
             thread_pictures: std::cell::RefCell::new(HashMap::new()),

@@ -3025,6 +3025,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     poll_find(s, now, tx);
     let mut changed = home_panel::poll_cover(s, tx);
+    changed |= messages::poll_plan_peek(s, now, tx);
+    changed |= activity_drawers::poll_shell_output_copies(s, now, tx);
     if data {
         changed |= poll_data(s, now, tx);
     }
@@ -3092,8 +3094,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // Busy until this returns: work that runs on too long is written down as the window not answering.
     let _answering = locust_core::diagnostic_log::answering();
-    s.prompt_rail.tick(std::time::Instant::now());
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed;
+    let rail_flash = prompt_rail::poll(s, now, tx);
+    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash;
     if s.demo {
         return seen;
     }
@@ -3152,7 +3154,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= step_pictures::poll_changed(s, now);
     changed |= pdf_pages_ui::poll_changed(s, now);
     changed |= changes_panel::poll(s, tx);
-    changed |= turn_undo::poll(s);
+    changed |= turn_undo::poll(s, now, tx);
     changed |= edit_message::poll(s);
     changed |= commit_panel::poll(s);
     changed |= pull_request_chip::poll(s, tx);

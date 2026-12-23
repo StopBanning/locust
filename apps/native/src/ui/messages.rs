@@ -785,7 +785,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         let l = crate::look::controls::Look::of(p);
                         let corner = crate::look::shape::MESSAGES_MESSAGE_COLUMN_CORNER;
                         bubble = bubble.fill(Color::TRANSPARENT).mark_text(l.c("find-now"), l.c("find-now-text"));
+                        // PromptRail.tsx:36–39 removes the class/highlight, not a fading decoration.
                         edge = Some(el().key(format!("{key}-rail-hit")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .transition(rune::Transition::none()).instant_changes()
                             .clip_rounded(corner).fill(l.c("find-now"))
                             .child(el().pin(Some(3.0), Some(0.0), Some(-3.0), Some(0.0)).radius(corner).fill(p.your_bubble)));
                     }
@@ -1233,28 +1235,41 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 } else {
                     let open = s.activity_open.get(&state_key).copied().unwrap_or(false);
                     let toggle_key = state_key.clone();
-                    line = line.child(plan_peek(step, open, &look, p).on_press(move |s: &mut State| {
-                        if s.stopping.is_pending()
-                            || !live_for_thread(s).is_some_and(|live| live_plan_key(s, &live) == toggle_key
-                                && live.plan.as_ref().is_some_and(|steps| !steps.is_empty()))
-                            || tracked.as_deref().is_some_and(|key| full_plan_visible(s, key))
-                        {
-                            return;
-                        }
-                        if s.activity_open.remove(&toggle_key).is_none() {
-                            s.activity_open.insert(toggle_key.clone(), true);
-                        }
-                    }));
+                    let hover_key = state_key.clone();
+                    let hover_plan = tracked.clone();
+                    line = line.child(plan_peek(step, open, &look, p)
+                        .on_hover_change(move |s: &mut State, over, tx| plan_peek_hover(s, &hover_key, hover_plan.as_deref(), false, over, tx))
+                        .on_press(move |s: &mut State| {
+                            if s.stopping.is_pending()
+                                || !live_for_thread(s).is_some_and(|live| live_plan_key(s, &live) == toggle_key
+                                    && live.plan.as_ref().is_some_and(|steps| !steps.is_empty()))
+                                || tracked.as_deref().is_some_and(|key| full_plan_visible(s, key))
+                            {
+                                return;
+                            }
+                            if let Some(hover) = &mut s.plan_peek_hover
+                                && hover.key == toggle_key
+                            { hover.deadline = None; }
+                            if s.activity_open.remove(&toggle_key).is_none() {
+                                s.activity_open.insert(toggle_key.clone(), true);
+                            }
+                        }));
                     shown_plan = Some(state_key.clone());
+                    // Keep the live line (and its button) in the same keyed
+                    // parent across open/closed. A hover-driven remount would
+                    // manufacture a leave of the button which opened the card.
+                    let mut wrap = col().key(format!("live-plan-wrap/{state_key}")).w_full().gap(4.0).child(line);
                     if open {
-                        // Rune owns Escape and click-away while this disclosure is mounted. Its
-                        // focus and dismissal handlers go away with it, including on a turn change.
-                        messages = messages.child(col().w_full().gap(4.0).child(line)
-                            .child(crate::window_glass::frosted_surface(s, p.dark, live_plan_card(steps, &look)))
-                            .modal(true, move |s: &mut State| { s.activity_open.remove(&state_key); }));
-                    } else {
-                        messages = messages.child(line);
+                        let card_key = state_key.clone();
+                        wrap = wrap
+                            .child(crate::window_glass::frosted_surface(s, p.dark, live_plan_card(steps, &look)
+                                .on_hover_change(move |s: &mut State, over, tx| plan_peek_hover(s, &card_key, None, true, over, tx))))
+                            .modal(true, move |s: &mut State| {
+                                s.activity_open.remove(&state_key);
+                                s.plan_peek_hover = None;
+                            });
                     }
+                    messages = messages.child(wrap);
                 }
             } else {
                 // `.lc-livestep__note` takes the row's gap back (`margin-left: calc(-1 * var(--lc-space-4))`) and its
@@ -1266,7 +1281,8 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
             messages = messages.child(line);
         }
     }
-    if s.activity_open.keys().any(|key| key.starts_with("live-plan/") && Some(key) != shown_plan.as_ref()) {
+    if s.activity_open.keys().any(|key| key.starts_with("live-plan/") && Some(key) != shown_plan.as_ref())
+        || s.plan_peek_hover.as_ref().is_some_and(|hover| Some(&hover.key) != shown_plan.as_ref()) {
         // Rune's layout observer reports only changed rectangles. Mount a keyed
         // observer only when a previous plan disappeared, so even a fixed viewport
         // clears its stale disclosure without inspecting the map on every layout.
@@ -1274,6 +1290,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         messages = messages.child(el().key(life).absolute(0.0, 0.0).size(1.0, 1.0)
             .on_layout_tx(move |s: &mut State, _, _| {
                 s.activity_open.retain(|key, _| !key.starts_with("live-plan/") || Some(key) == shown_plan.as_ref());
+                if s.plan_peek_hover.as_ref().is_some_and(|hover| Some(&hover.key) != shown_plan.as_ref()) {
+                    s.plan_peek_hover = None;
+                }
             }));
     }
     let has_stopped_receipt = stopped_receipt.is_some();
@@ -1319,6 +1338,69 @@ pub(super) const PEEK_BORDER: f32 = 1.0;
 pub(super) const PEEK_LEADING: f32 = 1.4;
 /// PlanPeek's `<Icon name="chevron-down" size={10} />`.
 pub(super) const PEEK_CHEVRON: f32 = 10.0;
+
+/// ThreadItems.tsx:912–913, 984–995: enter arms once, leave cancels. The
+/// wrapper's card and its button share one receipt but remain separate hit areas.
+#[derive(Clone, Copy)]
+enum PeekDeadline { Asked, At(f64) }
+
+pub(super) struct PlanPeekHover {
+    key: String,
+    full_plan: Option<String>,
+    button: bool,
+    card: bool,
+    deadline: Option<PeekDeadline>,
+}
+
+const PLAN_PEEK_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+fn plan_peek_hover(s: &mut State, key: &str, full_plan: Option<&str>, card: bool, over: bool, tx: &mut Tx) {
+    if s.plan_peek_hover.as_ref().is_none_or(|hover| hover.key != key) {
+        if !over { return; }
+        s.plan_peek_hover = Some(PlanPeekHover {
+            key: key.to_owned(), full_plan: full_plan.map(str::to_owned), button: false, card: false, deadline: None,
+        });
+    }
+    let hover = s.plan_peek_hover.as_mut().unwrap();
+    if card {
+        hover.card = over;
+    } else {
+        hover.button = over;
+        hover.deadline = if over && !s.activity_open.contains_key(key) {
+            Some(PeekDeadline::Asked)
+        } else { None };
+    }
+    // The card's enter and the button's leave can arrive in either order in
+    // one pointer move. Decide whether both were left on the next poll.
+    tx.wake_after(std::time::Duration::ZERO);
+}
+
+pub(super) fn poll_plan_peek(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let conversation = crate::pages::is(s, crate::pages::Page::Conversation);
+    let Some(hover) = &mut s.plan_peek_hover else { return false };
+    if !conversation || (!hover.button && !hover.card) {
+        let changed = s.activity_open.remove(&hover.key).is_some();
+        s.plan_peek_hover = None;
+        return changed;
+    }
+    let due = match hover.deadline {
+        None => return false,
+        Some(PeekDeadline::Asked) => {
+            hover.deadline = Some(PeekDeadline::At(now + PLAN_PEEK_DELAY.as_secs_f64()));
+            tx.wake_after(PLAN_PEEK_DELAY);
+            return false;
+        },
+        Some(PeekDeadline::At(due)) => due,
+    };
+    if now < due { return false; }
+    hover.deadline = None;
+    let key = hover.key.clone();
+    let tracked = hover.full_plan.clone();
+    if tracked.as_deref().is_some_and(|key| full_plan_visible(s, key)) || s.stopping.is_pending() || !live_for_thread(s).is_some_and(|live| live_plan_key(s, &live) == key
+        && live.plan.as_ref().is_some_and(|steps| !steps.is_empty()))
+    { return false; }
+    s.activity_open.insert(key, true).is_none()
+}
 
 fn plain_plan_step(step: &str, p: &Palette) -> El {
     // ThreadItems.tsx:979, shell.css:9461–9466,10354–10357: bare rail-caption ink, no separator or button.

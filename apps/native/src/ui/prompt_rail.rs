@@ -3,7 +3,7 @@
 //! `apps/desktop/src/renderer/src/components/PromptRail.tsx`.
 
 use super::*;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How many of your own messages a conversation needs before the rail appears.
 pub(super) const PROMPT_RAIL_MIN: usize = 4;
@@ -186,7 +186,7 @@ pub(super) struct PromptRailState {
     pub current: usize,
     pub hovered: Option<usize>,
     pub hit_key: Option<String>,
-    pub hit_until: Option<Instant>,
+    pub hit_until: Option<f64>,
 }
 
 impl PromptRailState {
@@ -208,13 +208,31 @@ impl PromptRailState {
         (prev - top).abs() > 0.5
     }
 
-    pub fn tick(&mut self, now: Instant) {
-        if let Some(until) = self.hit_until
-            && now >= until
-        {
-            self.hit_key = None;
-            self.hit_until = None;
+}
+
+/// PromptRail.tsx:25–39: only the painted hit owns a deadline. The next
+/// data poll anchors a fresh press to the window clock, even after an idle
+/// window has been asleep. A superseded deadline wakes at most once.
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if !crate::pages::is(s, crate::pages::Page::Conversation) {
+        let changed = s.prompt_rail.hit_key.take().is_some();
+        s.prompt_rail.hit_until = None;
+        return changed;
+    }
+    if s.prompt_rail.hit_key.is_none() { return false; }
+    match s.prompt_rail.hit_until {
+        None => {
+            let hold = Duration::from_millis(HIT_FLASH_MS);
+            s.prompt_rail.hit_until = Some(now + hold.as_secs_f64());
+            tx.wake_after(hold);
+            false
         }
+        Some(at) if now >= at - 1e-6 => {
+            s.prompt_rail.hit_key = None;
+            s.prompt_rail.hit_until = None;
+            true
+        }
+        Some(_) => false,
     }
 }
 
@@ -250,7 +268,8 @@ pub(super) fn jump(s: &mut State, index: usize, bubble_key: &str, tx: &mut Tx) {
     let motion = prompt_rail_motion(s.reduced_motion.get());
     if motion.highlight {
         s.prompt_rail.hit_key = Some(bubble_key.to_owned());
-        s.prompt_rail.hit_until = Some(Instant::now() + Duration::from_millis(HIT_FLASH_MS));
+        s.prompt_rail.hit_until = None;
+        tx.wake_after(Duration::ZERO);
     } else {
         s.prompt_rail.hit_key = None;
         s.prompt_rail.hit_until = None;

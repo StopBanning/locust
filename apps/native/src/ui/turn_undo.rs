@@ -5,7 +5,7 @@ use super::*;
 use locust_core::checkpoints::{self, UndoState};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// `.lc-turnundo` (shell.css:23419 at 3f8b2e0b2): its words at `--lc-text-description` on the body's prose leading.
 fn words_style() -> rune::TextStyle {
@@ -64,7 +64,7 @@ pub(super) struct Panel {
     refusal: Option<(PathBuf, String, String)>,
     asked: Option<ReadScope>,
     tries: u32,
-    last_ask: Option<Instant>,
+    retry_at: Option<f64>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -89,7 +89,7 @@ fn turns(s: &State) -> Vec<String> {
 }
 
 fn ask(s: &mut State, scope: ReadScope, ids: Vec<String>) {
-    s.turn_undo.last_ask = Some(Instant::now());
+    s.turn_undo.retry_at = None;
     // setup gives the pet redraws the same window waker the other jobs use.
     if let Some(wake) = s.pet_faces.waker.borrow().clone() {
         s.turn_undo_job.set_waker(wake);
@@ -125,6 +125,7 @@ fn undo(s: &mut State, folder: PathBuf, run: String) {
 }
 
 fn read_scope(s: &State) -> Option<ReadScope> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation) { return None; }
     Some(ReadScope { folder: folder(s)?, turns: turns(s), running: turn_running(s) })
 }
 
@@ -134,13 +135,25 @@ fn awaiting_state(scope: &ReadScope, states: &HashMap<String, UndoState>) -> Vec
 
 /// TurnUndo.tsx:31–56: each still-mounted unresolved card gets bounded rereads.
 /// A shared worker batches the reads, but only the exact visible scope may accept a batch.
-pub(super) fn poll(s: &mut State) -> bool {
+const RETRY_SECONDS: f64 = 0.75;
+
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     let current = read_scope(s);
     match s.turn_undo_job.take() {
         Some(Answer::States(scope, states)) if current.as_ref() == Some(&scope) => {
             s.turn_undo.tries += 1;
             s.turn_undo.states.extend(states);
+            // TurnUndo.tsx:43–48: the delay starts when the answer arrives, not when it was requested.
+            if !scope.running && s.turn_undo.tries < 20
+                && !awaiting_state(&scope, &s.turn_undo.states).is_empty()
+                && s.turn_undo.asked.as_ref() == Some(&scope)
+            {
+                s.turn_undo.retry_at = Some(now + RETRY_SECONDS);
+                tx.wake_after(Duration::from_secs_f64(RETRY_SECONDS));
+            } else {
+                s.turn_undo.retry_at = None;
+            }
             changed = true;
         }
         Some(Answer::Undo(folder, run, answer)) => {
@@ -158,6 +171,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     let Some(scope) = current else {
         s.turn_undo.asked = None;
+        s.turn_undo.retry_at = None;
         return changed;
     };
     if s.turn_undo.asked.as_ref() != Some(&scope) {
@@ -165,6 +179,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.turn_undo.asking.retain(|id| scope.turns.contains(id));
         s.turn_undo.asked = Some(scope.clone());
         s.turn_undo.tries = 0;
+        s.turn_undo.retry_at = None;
         if !scope.turns.is_empty() {
             let ids = scope.turns.clone();
             ask(s, scope, ids);
@@ -172,9 +187,12 @@ pub(super) fn poll(s: &mut State) -> bool {
         return changed;
     }
     let unresolved = awaiting_state(&scope, &s.turn_undo.states);
-    let due = s.turn_undo.last_ask.is_none_or(|at| at.elapsed() >= Duration::from_millis(750));
-    if !scope.running && !unresolved.is_empty() && s.turn_undo.tries < 20 && due && !s.turn_undo_job.is_pending() {
-        ask(s, scope, unresolved);
+    if !scope.running && !unresolved.is_empty() && s.turn_undo.tries < 20 && !s.turn_undo_job.is_pending() {
+        if s.turn_undo.retry_at.is_some_and(|at| now >= at - 1e-6) {
+            ask(s, scope, unresolved);
+        }
+    } else {
+        s.turn_undo.retry_at = None;
     }
     changed
 }

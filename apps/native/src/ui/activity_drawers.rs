@@ -842,6 +842,100 @@ fn file_without_diff(item: &ledger::Item, path: &str, observed: bool, s: &State,
     line
 }
 
+/// ShellOutputFoot, ActivityCard.tsx:148–190, keeps its own receipt, not
+/// the reply Copy control's single shared receipt. Match the particular text
+/// and page visit: a changed tool output never inherits an older copy result.
+#[derive(Clone, Copy)]
+enum ShellCopyClock { Pending, Asked, Until(f64) }
+
+pub(super) struct ShellOutputCopy {
+    body: String,
+    view: ShellOutputView,
+    token: std::rc::Rc<()>,
+    clock: ShellCopyClock,
+}
+
+// A page visit alone is unchanged when switching conversation to conversation
+// (or compare to compare). Each receipt/press belongs to the actual shown view.
+// The tool scope below names its column; the view protects against a stale
+// click or completion after switching the whole comparison.
+#[derive(Clone, PartialEq, Eq)]
+struct ShellOutputView {
+    visit: u64,
+    conversation: String,
+    compare: Option<String>,
+}
+
+fn shell_output_view(s: &State) -> ShellOutputView {
+    ShellOutputView {
+        visit: s.page_visit,
+        conversation: crate::messages::conversation_history_key(s),
+        compare: s.compare.active_id.clone(),
+    }
+}
+
+pub(super) fn poll_shell_output_copies(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let before = s.shell_output_copied.len();
+    if before == 0 { return false; }
+    let view = shell_output_view(s);
+    let hold = crate::look::motion::REPLY_COPY_SUCCESS_HOLD;
+    s.shell_output_copied.retain(|_, receipt| {
+        if receipt.view != view { return false; }
+        match receipt.clock {
+            ShellCopyClock::Pending => true,
+            ShellCopyClock::Asked => {
+                receipt.clock = ShellCopyClock::Until(now + hold.as_secs_f64());
+                tx.wake_after(hold);
+                true
+            }
+            ShellCopyClock::Until(until) => now < until,
+        }
+    });
+    s.shell_output_copied.len() != before
+}
+
+fn shell_output_foot(s: &State, key: &str, output: &str, l: &crate::look::controls::Look) -> El {
+    let body = output.trim_end();
+    let total = body.split('\n').count();
+    let view = shell_output_view(s);
+    let copied = s.shell_output_copied.get(key).is_some_and(|receipt|
+        receipt.view == view && receipt.body == body && !matches!(receipt.clock, ShellCopyClock::Pending));
+    let label = if copied { "Copied".to_owned() } else {
+        format!("Copy all {total} {}", if total == 1 { "line" } else { "lines" })
+    };
+    let body = body.to_owned();
+    let key = key.to_owned();
+    let muted = l.c("text-muted");
+    let lit = l.c("text-primary");
+    // shell.css:13621–13641: 6px top margin instead of the body's 8px
+    // gap; a transparent inline-flex control, 4px gap, description (13px).
+    row().key(format!("shell-output-copy/{key}")).self_start().center_y()
+        .mt(l.t.px("space-3") - l.t.px("space-4"))
+        .gap(l.t.px("space-2")).hover_group().cursor(rune::Cursor::Pointer)
+        .role("button").label(label.clone()).focusable(true)
+        .child(crate::look::controls::glyph(l, &crate::look::icons::COPY, 12.0, Some(muted)).group_color(lit))
+        .child(text(label).font(l.ty.body).color(muted).group_color(lit))
+        .on_press_tx(move |s: &mut State, tx| {
+            if shell_output_view(s) != view { return; }
+            let token = std::rc::Rc::new(());
+            s.shell_output_copied.insert(key.clone(), ShellOutputCopy {
+                body: body.clone(), view: view.clone(), token: token.clone(), clock: ShellCopyClock::Pending,
+            });
+            let key = key.clone();
+            let view = view.clone();
+            tx.copy_with_status(body.clone(), move |s: &mut State, written, tx| {
+                if shell_output_view(s) != view || !s.shell_output_copied.get(&key).is_some_and(|receipt|
+                    std::rc::Rc::ptr_eq(&receipt.token, &token)) { return; }
+                if written {
+                    s.shell_output_copied.get_mut(&key).unwrap().clock = ShellCopyClock::Asked;
+                    tx.wake_after(std::time::Duration::ZERO);
+                } else {
+                    s.shell_output_copied.remove(&key);
+                }
+            });
+        })
+}
+
 pub(super) fn activity_item(item: &ledger::Item, p: &Palette, s: &State, scope: &str) -> El {
     activity_item_with_files(item, p, s, scope, locust_core::activity_entries::files(item), &CloudFileAuthority::default(), false, false)
 }
@@ -1031,6 +1125,7 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
                         body=body.child(disclosure(all_key,format!("{} more lines",lines.len()-16),false,p));
                         body=body.child(text(lines[lines.len()-8..].join("\n")).font(code).color(l.c("text-muted")).w_full().shrink().wrap_anywhere().selectable(true));
                     } else { body=body.child(text(output).font(code).color(l.c("text-muted")).w_full().shrink().wrap_anywhere().selectable(true)); }
+                    if shell { body = body.child(shell_output_foot(s, &key, &d.output, &l)); }
                 }
                 // A helper's own calls, one step in, each saying how it ended (HelperCalls).
                 if !d.children.is_empty() {
