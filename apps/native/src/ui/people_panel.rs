@@ -342,6 +342,8 @@ pub(super) fn edit(s: &mut State, id: Option<&str>) {
     .into_iter()
     .map(field)
     .collect();
+    // NewTeammateDialog.tsx:407–409 focuses Name each time the form mounts.
+    s.people_panel.fields[0].focused = true;
     s.people_panel.account = entry["route"]["account"]
         .as_str()
         .filter(|s| !s.is_empty())

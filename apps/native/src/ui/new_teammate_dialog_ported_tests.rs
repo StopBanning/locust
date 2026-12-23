@@ -1066,3 +1066,19 @@ fn job185_waits_for_a_voice_and_mounts_no_play_without_a_host() {
     assert!(has(&rt, "team-voice"));
     assert!(!has(&rt, "team-voice-play"));
 }
+
+#[test]
+fn name_takes_focus_when_create_or_edit_opens() {
+    assert!(DIALOG_TSX.contains("nameRef.current?.focus()"));
+    for teammate in [None, Some(wren())] {
+        let creating = teammate.is_none();
+        let mut rt = draw_screen(state(teammate), (1120.0, 820.0));
+        let name = info(&rt, "person-field-0");
+        assert!(name.focused && name.caret.is_some());
+        if creating {
+            rt.key(rune::Key::Text("Ada".into()).into());
+            rt.frame(0.05);
+            assert_eq!(rt.state.people_panel.fields[0].text, "Ada");
+        }
+    }
+}
