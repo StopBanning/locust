@@ -107,7 +107,9 @@ fn job207_switching_a_scrolled_conversation_shows_the_newest_words_on_the_first_
     for _ in 0..20 { rt.frame(0.016); }
     let view = element(&rt, "messages").rect;
     rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, 100000.0);
-    for _ in 0..8 { rt.frame(0.016); }
+    // The actual thread's wheel soft-stop travels to its edge; wait for
+    // this user gesture, not for the first frame of the subsequent switch.
+    for _ in 0..80 { rt.frame(0.016); }
     let first = element(&rt, "mission_j164_1/ledger-item-0-person-bubble");
     assert!(first.visible[3] > 0.0, "the reader really is at the top before switching: {:?}", first.rect);
     let (x, y) = rt.find("recent-mission-job207-second").expect("the other conversation's sidebar row");
