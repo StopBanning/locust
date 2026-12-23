@@ -273,3 +273,24 @@ fn trash_buttons_from_an_old_store_refuse_an_identical_row_in_the_replacement_st
         assert!(rt.state.settings_panel.privacy.trash.message.is_none());
     }
 }
+
+#[test]
+fn privacy_keeps_the_section_margin_when_the_window_narrows() {
+    let selector = ".lc-settings__pane .lc-settings__section,\n.lc-settings__pane .lc-settings__section--line {";
+    let rule = CSS.rsplit_once(selector).unwrap().1.split_once('}').unwrap().0;
+    let margin: f32 = rule.split_once("margin: 0 0 ").unwrap().1
+        .split_once("px;").unwrap().0.parse().unwrap();
+    for width in [1100.0, 650.0] {
+        let mut state = State::default();
+        crate::pages::show(&mut state, crate::pages::Page::Settings);
+        state.settings_panel.page = Some(SettingsPageId::Privacy);
+        let mut rt = Runtime::new(state, |s, _| view(s, &Palette::new(true)),
+            (width, 1600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let sections = ["Privacy & local data", "Trash", "Back up and restore"]
+            .map(|name| element(&rt, &section_key(name)).rect);
+        for pair in sections.windows(2) {
+            near(pair[1][1] - pair[0][1] - pair[0][3], margin);
+        }
+    }
+}

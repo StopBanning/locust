@@ -2123,6 +2123,9 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             }
         }
         SettingsPageId::Privacy => {
+            // Screens.tsx:3692–3779 uses three standalone sections. Their winning
+            // margin is 20px (shell.css:25628–25636), including the first section.
+            body = body.gap(20.0);
             looped = true;
             for heading in headings {
                 let mut section = col().w_full().gap(8.0);
