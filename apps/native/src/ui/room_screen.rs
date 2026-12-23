@@ -2400,6 +2400,7 @@ fn view_answer_card(
         button(l, "Reply", Tone::Neutral, false)
             .key(format!("room-answer-reply-{}-{}", post.post_id, ans.teammate_id))
             .label(format!("Reply to {}", ans.name))
+            .help(format!("Put your next post to {} only", ans.name))
             .on_press_tx(move |s: &mut State, tx| {
                 s.rooms.ask_to = vec![tid_reply.clone()];
                 // RoomScreen.tsx:579–582 — Reply returns the keyboard to the post.
@@ -2413,6 +2414,7 @@ fn view_answer_card(
                     "room-answer-build-{}-{}",
                     post.post_id, ans.teammate_id
                 ))
+                .help(format!("Your next post, to everyone, building on {}’s answer", ans.name))
                 .on_press_tx(move |s: &mut State, tx| {
                     let (to, next) = build_on_draft(&name_build);
                     s.rooms.ask_to = to;
@@ -2428,6 +2430,7 @@ fn view_answer_card(
                         "room-answer-merge-{}-{}",
                         post.post_id, ans.teammate_id
                     ))
+                    .help(format!("Your next post, to {} only: merge the answers into one", ans.name))
                     .on_press_tx(move |s: &mut State, tx| {
                         let (to, next) = merge_by_draft(&tid_merge);
                         s.rooms.ask_to = to;
@@ -3797,6 +3800,14 @@ mod tests {
             HashMap::from([("m1".into(), tr("apple", "completed")), ("m2".into(), tr("pear", "completed"))]),
             false,
         );
+        // RoomScreen.tsx:1272,1279,1284: all three actions explain the next post.
+        for (action, expected) in [
+            ("reply", "Put your next post to Wren only"),
+            ("build", "Your next post, to everyone, building on Wren’s answer"),
+            ("merge", "Your next post, to Wren only: merge the answers into one"),
+        ] {
+            assert_eq!(job107_item(&rt_done, &format!("room-answer-{action}-post_1-tm_wren")).help.as_deref(), Some(expected));
+        }
         let texts_done: Vec<String> = rt_done.elements().into_iter().filter_map(|e| e.text).collect();
         assert_eq!(texts_done.iter().filter(|t| t.as_str() == "Build on").count(), 2);
         assert_eq!(texts_done.iter().filter(|t| t.as_str() == "Merge").count(), 2);
