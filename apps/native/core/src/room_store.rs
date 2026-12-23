@@ -529,6 +529,8 @@ fn bounded_body(file: &StoredRoomsFile, limit: usize) -> Result<String, String> 
 }
 
 fn write_locked(store: &Store, file: &StoredRoomsFile) -> Result<(), String> {
+    #[cfg(test)]
+    crate::shared_write_tests::before_save(store, "rooms.json");
     use std::io::Write;
     let body = bounded_body(file, MAX_FILE_BYTES)?;
     let path = store.rooms_json_path().map_err(|e| e.to_string())?;

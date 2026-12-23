@@ -319,6 +319,8 @@ pub mod spend;
 pub mod stop_press;
 pub mod store;
 mod shared_write;
+#[cfg(test)]
+mod shared_write_tests;
 pub mod team_card;
 pub mod teammate_setup;
 pub mod teammate_skills;

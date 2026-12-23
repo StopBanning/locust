@@ -504,6 +504,8 @@ pub fn listed_to_value(listed: &ListedGroups, base: Option<&Value>) -> Value {
 }
 
 fn write_groups(store: &Store, listed: &ListedGroups, base: Option<&Value>) -> Result<(), String> {
+    #[cfg(test)]
+    crate::shared_write_tests::before_save(store, "groups.json");
     let path = store.groups_json_path().map_err(|e| e.to_string())?;
     let body = serde_json::to_string_pretty(&listed_to_value(listed, base)).map_err(|e| e.to_string())?
         + "\n";

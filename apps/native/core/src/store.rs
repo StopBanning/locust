@@ -251,6 +251,8 @@ impl Store {
     }
     pub fn save_json(&self, name: &str, value: &serde_json::Value) -> Result<(), String> {
         use std::io::Write;
+        #[cfg(test)]
+        crate::shared_write_tests::before_save(self, name);
         let path = self
             .check(&self.root.join(name))
             .map_err(|e| e.to_string())?;
