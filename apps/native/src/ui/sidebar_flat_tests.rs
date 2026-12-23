@@ -524,3 +524,87 @@ fn job207_search_escape_clears_first_and_empty_search_passes_escape_on() {
     for _ in 0..6 { rt.frame(0.05); }
     assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation), "empty search passes Escape on to the window");
 }
+
+fn job207_naming_window() -> (crate::org::tests::Temp, store::Store, Runtime<State>, String) {
+    let (dir, store) = crate::org::tests::temp_store();
+    let mut s = state(vec![mate("tm_wren","Wren")], vec![conv("m_one","Old conversation","Wren",0)]);
+    s.browser.initialized = true;
+    s.data = Some(store.clone());
+    s.org = org::load_org(&store);
+    let gid = org::create_group(&store, &mut s.org, "Old project").unwrap();
+    let mut rt = window(s, "wide");
+    rt.on_key = Some(crate::on_key);
+    (dir, store, rt, gid)
+}
+
+fn job207_fill_name(rt: &mut Runtime<State>, key: &str, words: &str) {
+    for _ in 0..6 { rt.frame(0.05); }
+    press(rt, key);
+    rt.key(KeyEvent { key: Key::Command('a'), mods: rune::Mods { cmd: true, logo: true, ..Default::default() } });
+    rt.frame(0.05);
+    rt.paste(words);
+    for _ in 0..6 { rt.frame(0.05); }
+    assert_eq!(rt.state.rename_draft.text, words);
+    assert!(rt.elements().into_iter().any(|e| e.focused && e.key.as_deref()==Some(key)), "{key} is focused");
+}
+
+fn job207_name_key(rt: &mut Runtime<State>, key: Key) {
+    rt.key(key.into());
+    for _ in 0..8 { rt.frame(0.05); }
+}
+
+fn job207_conversation_menu(rt: &mut Runtime<State>) {
+    let (x,y) = rt.find("recent-m_one").expect("conversation row");
+    rt.secondary_down(x,y); rt.secondary_up(x,y);
+    for _ in 0..6 { rt.frame(0.05); }
+}
+
+// Sidebar.tsx:890–910: Enter commits; Escape abandons the actual name edit.
+#[test]
+fn job207_conversation_rename_keys_save_or_abandon_the_durable_title() {
+    let (_dir, store, mut rt, _) = job207_naming_window();
+    for (key, words) in [(Key::Escape,"Not kept"), (Key::Enter,"Kept title")] {
+        job207_conversation_menu(&mut rt);
+        press(&mut rt,"row-menu-item-rename");
+        job207_fill_name(&mut rt,"rename-draft",words);
+        job207_name_key(&mut rt,key.clone());
+        assert!(rt.find("rename-draft").is_none(), "editor closed");
+        let org = org::load_org(&store);
+        if key == Key::Enter { assert_eq!(org.titles.get("m_one").map(String::as_str),Some("Kept title")); }
+        else { assert!(!org.titles.contains_key("m_one")); }
+    }
+}
+
+// Sidebar.tsx:703–722: Enter keeps the existing project's new name; Escape abandons.
+#[test]
+fn job207_project_rename_keys_save_or_abandon_the_durable_name() {
+    let (_dir, store, mut rt, gid) = job207_naming_window();
+    for (key, words, expect) in [(Key::Escape,"Not kept","Old project"), (Key::Enter,"Kept project","Kept project")] {
+        press(&mut rt,&format!("group-menu-{gid}"));
+        press(&mut rt,&format!("group-rename-{gid}"));
+        job207_fill_name(&mut rt,&format!("group-rename-input-{gid}"),words);
+        job207_name_key(&mut rt,key);
+        assert!(rt.find(&format!("group-rename-input-{gid}")).is_none(), "editor closed");
+        assert_eq!(org::load_org(&store).groups.iter().find(|g| g.group_id==gid).unwrap().name, expect);
+    }
+}
+
+// Sidebar.tsx:1774–1790: Enter names a new project, Escape creates nothing.
+#[test]
+fn job207_new_project_name_keys_create_only_on_enter() {
+    let (_dir, store, mut rt, _) = job207_naming_window();
+    for (key, words, count) in [(Key::Escape,"Not made",1), (Key::Enter,"New project",2)] {
+        job207_conversation_menu(&mut rt);
+        press(&mut rt,"row-menu-item-move-to-project");
+        press(&mut rt,"row-menu-sub-item-new-project");
+        job207_fill_name(&mut rt,"rename-draft",words);
+        job207_name_key(&mut rt,key);
+        assert!(rt.find("rename-draft").is_none(), "editor closed");
+        let org = org::load_org(&store);
+        assert_eq!(org.groups.len(),count);
+        if count==2 {
+            let new = org.groups.iter().find(|g| g.name=="New project").unwrap();
+            assert_eq!(org.members["m_one"].group_id, new.group_id);
+        }
+    }
+}
