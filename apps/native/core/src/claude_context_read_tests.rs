@@ -401,7 +401,9 @@ fn the_window_asks_the_engine_for_context_even_before_its_turn_has_a_ledger() {
             let result = send_from(
                 Send { teammate: nobody(Some("claude".into()), Some("opus".into())), conversation: Some("m1".into()),
                     prompt: "Synthetic prompt".into(), model: Some("opus".into()), effort: None },
-                Origin { started_by: Some(json!({"kind":"app","name":"test"})), ..Default::default() },
+                // contextBusy is independent of approval mode (codex-mission.ts:3833–3835).
+                // The synthetic turn needs no permission bridge socket in an AF_UNIX-denying sandbox.
+                Origin { mode: Some(crate::approval::Mode::Auto), started_by: Some(json!({"kind":"app","name":"test"})), ..Default::default() },
             );
             let _ = sent_tx.send(result.map(|s| s.conversation_id));
         });
