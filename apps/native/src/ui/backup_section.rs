@@ -528,24 +528,22 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
 }
 
 pub(super) fn backup_section(s: &State, p: &Palette) -> El {
+    use crate::look::controls::{Look, Tone, button};
+    use crate::settings_panel::components::{setting_lede, settings_box};
+    let l = Look::of(p);
     let priv_state = &s.settings_panel.privacy;
-    let mut section = col()
-        .key("privacy-backup-section")
-        .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .child(text("Back up and restore").role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(
-            text("A backup is a folder you choose, holding your teammates, routines, memories, saved approvals and conversations. Your own model keys are never in it.")
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        );
+    let mut section = col().w_full().gap(l.t.px("space-4"))
+        .child(col().w_full()
+            .child(text("Back up and restore").key("settings-backup-title").role("heading").level(2)
+                .font(type_::TITLE.lh(type_::BODY.line_height)).color(p.text).mb(4.0))
+            .child(setting_lede(&l, "settings-backup-lede",
+                "A backup is a folder you choose, holding your teammates, routines, memories, saved approvals and conversations. Your own model keys are never in it.")));
 
+    // Screens.tsx:1227–1235 and shell.css:686–713,16009–16021.
     let busy = matches!(priv_state.backup, BackupUiState::Restarting);
-    let mut buttons = row().gap(8.0);
-    let back_up_btn = action_button("Back up…", p).key("backup-choose");
-    let restore_btn = action_button("Restore from a backup…", p).key("backup-restore-choose");
+    let mut buttons = row().key("settings-backup-controls").w_full().center_y().gap(l.t.px("space-3")).flex_wrap();
+    let back_up_btn = button(&l, "Back up…", Tone::Neutral, busy).key("backup-choose");
+    let restore_btn = button(&l, "Restore from a backup…", Tone::Neutral, busy).key("backup-restore-choose");
     if !busy {
         buttons = buttons
             .child(back_up_btn.on_press_tx(|_s: &mut State, tx| pick_backup_destination(tx)))
@@ -634,7 +632,7 @@ pub(super) fn backup_section(s: &State, p: &Palette) -> El {
         }
     }
 
-    section
+    settings_box(&l, "privacy-backup-section", section)
 }
 
 #[cfg(test)]
