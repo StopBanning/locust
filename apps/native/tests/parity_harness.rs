@@ -691,13 +691,6 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
             ],
             [
                 "thread-stopped",
-                "region:content/cancelled",
-                "words",
-                "Big Brother",
-                "2026-12-19"
-            ],
-            [
-                "thread-stopped",
                 "region:content/codex / gpt-6.1-sol no checkpoints",
                 "words",
                 "Big Brother",
@@ -770,6 +763,13 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "*",
                 "behaviour:away-words-without-marks",
                 "behaviour",
+                "Big Brother",
+                "2026-12-23"
+            ],
+            [
+                "settings,settings-light",
+                "region:content/›",
+                "extra",
                 "Big Brother",
                 "2026-12-23"
             ],
