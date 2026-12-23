@@ -54,6 +54,7 @@ pub(super) struct Item {
     pub(super) danger: bool,
     pub(super) divider_above: bool,
     pub(super) disabled_reason: Option<String>,
+    pub(super) title: Option<String>,
     /// What choosing it does, handed to `run`.
     pub(super) action: String,
 }
@@ -81,6 +82,10 @@ impl Item {
     }
     pub(super) fn list(mut self, entries: Vec<Item>) -> Item {
         self.submenu = Some(entries);
+        self
+    }
+    pub(super) fn titled(mut self, words: String) -> Item {
+        self.title = Some(words);
         self
     }
     pub(super) fn refused(mut self, why: Option<&str>) -> Item {
@@ -741,6 +746,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .child(text(item.label.clone()).key(format!("{key}-label")).font(row_face(&l)).color(l.c("text-muted")).truncate())
                 .child(text(why.clone()).key(format!("{key}-why")).font(l.ty.body.lh(l.ty.body.size * ROW_LEADING)).color(l.c("text-muted")).wrap());
         } else {
+            if let Some(title) = &item.title { r = r.help(title.clone()); }
             r = r.focusable(true).on_press_tx(move |s: &mut State, tx| choose(s, &chosen, tx));
         }
         list = list.child(r);

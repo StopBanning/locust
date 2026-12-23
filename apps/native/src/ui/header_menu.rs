@@ -14,7 +14,7 @@ pub(super) fn items(s: &State) -> Vec<Item> {
     let mut items = vec![Item::new(if verbose(s) { "Normal" } else { "Verbose" }, "header:verbose")];
     // Open in terminal (OpenInTerminal.tsx): first after Verbose, and only there; absent while the run holds the session.
     if let Some(offer) = crate::terminal_panel::shown_terminal(s).filter(|offer| offer.disabled.is_none()) {
-        items.push(Item::new(&format!("Open in terminal ({})", offer.runtime_name), "header:terminal"));
+        items.push(Item::new(&format!("Open in terminal ({})", offer.runtime_name), "header:terminal").titled(offer.title));
     }
     // Ask on the side (0.461), next: where the runtime can copy its session and there is a turn to copy. An entry here,
     // not a header icon of its own.
