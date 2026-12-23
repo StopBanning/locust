@@ -536,3 +536,28 @@ fn check_streaming_cloud_task(mode: &str, expected: CloudState) {
         },
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn cloud_task_browser_link_uses_only_a_checked_thread_id() {
+    with_cloud_exec_program(
+        "{\"type\":\"thread.started\",\"thread_id\":\"12345678-1234-4321-8123-123456789abc\"}\n",
+        "",
+        0,
+        |service, folder| {
+            let result = service.start(CloudStartInput {
+                folder: folder.to_string_lossy().into_owned(),
+                prompt: "Do the work".into(),
+                teammate_id: None,
+            });
+            let CloudStartResult::Ok { mut task, .. } = result else {
+                panic!("expected the saved Cloud thread, got {result:?}");
+            };
+            let url = "https://chatgpt.com/local/12345678-1234-4321-8123-123456789abc";
+            assert_eq!(task.browser_url().as_deref(), Some(url));
+            assert_eq!(service.list(None)[0].browser_url().as_deref(), Some(url));
+            task.task_id.push_str("/another");
+            assert_eq!(task.browser_url(), None);
+        },
+    );
+}

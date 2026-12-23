@@ -295,6 +295,13 @@ pub struct FolderOnGitHub {
 }
 
 impl CloudTask {
+    pub fn browser_url(&self) -> Option<String> {
+        if self.is_cloud_thread() {
+            return Some(format!("https://chatgpt.com/local/{}", self.task_id));
+        }
+        (!self.url.is_empty()).then(|| self.url.clone())
+    }
+
     pub fn is_cloud_thread(&self) -> bool {
         is_cloud_thread(&self.task_id)
     }

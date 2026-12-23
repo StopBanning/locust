@@ -444,7 +444,7 @@ fn current_task<'a>(s: &'a State, task_id: &str) -> Option<&'a CloudTask> {
 
 fn open_task(s: &mut State, task_id: &str, shown_url: &str) {
     let Some(task) = current_task(s, task_id) else { return };
-    if !shown_url.is_empty() && task.url == shown_url {
+    if task.browser_url().as_deref() == Some(shown_url) {
         crate::published_cards::open_web_link(s, shown_url);
     }
 }
@@ -1028,9 +1028,8 @@ fn task_row(
                 .on_press(move |s: &mut State| apply_task(s, &id)),
         );
     }
-    if !task.url.is_empty() {
+    if let Some(shown_url) = task.browser_url() {
         let id = task.task_id.clone();
-        let shown_url = task.url.clone();
         actions = actions.child(
             button(l, "Open in Codex", Tone::Neutral, false).help("The task in Codex, in your browser")
                 .key(format!("codex-task-open-{}", task.task_id))
