@@ -99,7 +99,8 @@ fn a_new_search_waits_for_the_typing_to_stop_and_then_brings_its_match_into_view
     rt.update(|s, tx| { s.thread_away = true; tx.scroll_to_instant("messages", 0.0, 0.0); });
     settle(&mut rt);
     find(&mut rt, "needle");
-    assert_eq!((rt.state.find_hits.len(), rt.state.find_index), (3, 0));
+    let top = rt.elements().iter().filter(|e| e.text.as_deref() == Some("Question 0.")).map(|e| e.rect).collect::<Vec<_>>();
+    assert_eq!((rt.state.find_hits.len(), rt.state.find_index), (3, 0), "from the top, where the first question is drawn at {top:?} in {end:?}: {:?}", marks(&rt, "find-hit"));
     enter(&mut rt, false);
     let now = marks(&rt, "find-now");
     assert_eq!(now.len(), 1, "the next match is on the page: {now:?}");
