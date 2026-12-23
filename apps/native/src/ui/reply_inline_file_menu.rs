@@ -14,6 +14,13 @@ pub(super) struct Owner {
     folder: Option<String>,
     changes: bool,
     viewer: Option<String>,
+    activity: Option<Activity>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Activity {
+    Thread { mission: Option<String>, tip: Option<String> },
+    Column((String, String, String)),
 }
 
 pub(super) fn owner(s: &State) -> Option<Owner> {
@@ -23,7 +30,7 @@ pub(super) fn owner(s: &State) -> Option<Owner> {
         locust_core::native::RunFolder::Here(path) if path.is_absolute() => path.to_str().map(str::to_owned),
         _ => None,
     };
-    Some(Owner { draft, folder, changes: false, viewer: None })
+    Some(Owner { draft, folder, changes: false, viewer: None, activity: None })
 }
 
 fn changes_owner(s: &State) -> Option<Owner> {
@@ -33,7 +40,7 @@ fn changes_owner(s: &State) -> Option<Owner> {
     let draft = crate::composer_wiring::conversation_draft_key(s)?;
     let folder = s.changes.folder.to_str().filter(|path| Path::new(path).is_absolute())?;
     (crate::thread_view::conversation_folder(s).as_deref() == Some(Path::new(folder))).then(|| Owner {
-        draft, folder: Some(folder.to_owned()), changes: true, viewer: None,
+        draft, folder: Some(folder.to_owned()), changes: true, viewer: None, activity: None,
     })
 }
 
@@ -43,7 +50,7 @@ pub(super) fn viewer_owner(s: &State) -> Option<Owner> {
     let draft = crate::composer_wiring::conversation_draft_key(s)?;
     if s.file_view_draft.as_ref().is_some_and(|held| &draft != held) { return None; }
     let folder = super::viewer_folder(s).and_then(|path| path.to_str().map(str::to_owned));
-    Some(Owner { draft, folder, changes: false, viewer: Some(target.path.clone()) })
+    Some(Owner { draft, folder, changes: false, viewer: Some(target.path.clone()), activity: None })
 }
 
 struct Request {
@@ -54,11 +61,27 @@ struct Request {
 
 impl Request {
     fn pack(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(&(&self.owner.draft, &self.owner.folder, &self.path, self.owner.changes, &self.owner.viewer, &self.platform))
+        // The app uses serde_json without its own serde derive dependency.
+        // Exactly one of the two activity arms may be present in the transient menu target.
+        let activity = self.owner.activity.as_ref().map(|activity| match activity {
+            Activity::Thread { mission, tip } => (Some((mission, tip)), None),
+            Activity::Column(key) => (None, Some(key)),
+        });
+        serde_json::to_string(&(&self.owner.draft, &self.owner.folder, &self.path, self.owner.changes, &self.owner.viewer, activity, &self.platform))
     }
-    fn unpack(packed: &str) -> Result<Self, serde_json::Error> {
-        let (draft, folder, path, changes, viewer, platform) = serde_json::from_str(packed)?;
-        Ok(Self { owner: Owner { draft, folder, changes, viewer }, path, platform })
+    fn unpack(packed: &str) -> Option<Self> {
+        type ActivityWire = (Option<(Option<String>, Option<String>)>, Option<(String, String, String)>);
+        let (draft, folder, path, changes, viewer, activity, platform):
+            (String, Option<String>, String, bool, Option<String>, Option<ActivityWire>, String) =
+            serde_json::from_str(packed).ok()?;
+        let activity = match activity {
+            None => None,
+            Some((Some((mission, tip)), None)) => Some(Activity::Thread { mission, tip }),
+            Some((None, Some(key))) => Some(Activity::Column(key)),
+            Some(_) => return None,
+        };
+        if activity.is_some() && (changes || viewer.is_some()) { return None; }
+        Some(Self { owner: Owner { draft, folder, changes, viewer, activity }, path, platform })
     }
 }
 
@@ -87,6 +110,63 @@ pub(super) fn open_changes(s: &mut State, folder: &Path, path: &str, at: rune::P
     open_for(s, current, path, at);
 }
 
+// ActivityCard.tsx:570,917,966,1108,1138 uses the same menu as the reply and viewer.
+fn activity_owner(s: &State, mission: Option<&str>, column: Option<&crate::compare_view::ColumnFiles>) -> Option<Owner> {
+    if let Some(column) = column {
+        let folder = column.folder()?.to_str()?.to_owned();
+        Some(Owner {
+            draft: crate::composer_wiring::conversation_draft_key(s).unwrap_or_default(),
+            folder: Some(folder), changes: false, viewer: None,
+            activity: Some(Activity::Column(column.menu_key())),
+        })
+    } else {
+        if !crate::pages::is(s, crate::pages::Page::Conversation) { return None; }
+        let mut current = owner(s)?;
+        let elsewhere = if let Some(mission) = mission {
+            crate::messages::cloud_files_here(s, mission) == Some(false)
+        } else {
+            // The ungrouped fallback may not have a mission marker. No row in a
+            // mixed cloud thread gains local disk authority by losing its marker.
+            s.ledger.as_ref().is_some_and(|pane| {
+                crate::messages::cloud_files_here(s, &pane.snapshot.tip) == Some(false)
+                    || pane.snapshot.turn_metas.iter().any(|turn|
+                        crate::messages::cloud_files_here(s, &turn.mission_id) == Some(false))
+            })
+        };
+        if elsewhere {
+            // A cloud path may be copied as words but never rooted in a local folder.
+            current.folder = None;
+        }
+        current.activity = Some(Activity::Thread {
+            mission: mission.map(str::to_owned),
+            tip: s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()),
+        });
+        Some(current)
+    }
+}
+
+fn activity_current(s: &State, activity: &Activity) -> Option<Owner> {
+    match activity {
+        Activity::Thread { mission, .. } => activity_owner(s, mission.as_deref(), None),
+        Activity::Column(key) => {
+            let column = crate::compare_view::ColumnFiles::menu_column(s, key)?;
+            activity_owner(s, None, Some(&column))
+        }
+    }
+}
+
+/// Draw no filesystem probes. Recheck the originating conversation or exact column at the press.
+pub(crate) fn activity_row(item: El, s: &State, path: &str, mission: Option<&str>,
+    column: Option<&crate::compare_view::ColumnFiles>) -> El
+{
+    let Some(expected) = activity_owner(s, mission, column) else { return item };
+    let path = path.to_owned();
+    item.on_secondary_press(move |s: &mut State, at, _| {
+        let Some(current) = expected.activity.as_ref().and_then(|a| activity_current(s, a)) else { return };
+        if current == expected { open_for(s, current, &path, at); }
+    })
+}
+
 pub(super) fn open_viewer(s: &mut State, expected: Option<&Owner>, platform: &str, editors: Option<&[String]>, at: rune::PointerPress) {
     let Some(current) = viewer_owner(s).filter(|now| Some(now) == expected) else { return };
     let path = current.viewer.clone().expect("the viewer's current file");
@@ -109,10 +189,12 @@ fn place_menu(s: &mut State, current: Owner, path: &str, at: rune::PointerPress,
     let path = file_menu::rooted_path(path, current.folder.as_deref());
     let menu = file_menu::file_menu_choices(&path, current.folder.as_deref(), platform, editor_ids, false);
     let title = file_menu::file_base_name(&path);
+    let target_draft_empty = current.draft.is_empty();
     let Ok(target) = (Request { owner: current, path, platform: platform.into() }).pack() else { return };
     s.row_menu = Some(crate::context_menu::MenuState {
         x: at.x, y: at.y, title, target,
-        items: menu.into_iter().map(|choice| crate::context_menu::Item::new(choice.label, action_for(choice.id))).collect(),
+        items: menu.into_iter().filter(|choice| choice.id != FileMenuId::Attach || !target_draft_empty)
+            .map(|choice| crate::context_menu::Item::new(choice.label, action_for(choice.id))).collect(),
         ..Default::default()
     });
 }
@@ -129,8 +211,9 @@ fn local_file(request: &Request) -> Option<PathBuf> {
 
 pub(crate) fn run(s: &mut State, packed: &str, action: &str, tx: &mut Tx) -> bool {
     let Some(action) = action.strip_prefix("inline-file:") else { return false };
-    let Ok(request) = Request::unpack(packed) else { return true };
-    let current = if request.owner.changes { changes_owner(s) } else if request.owner.viewer.is_some() { viewer_owner(s) } else { owner(s) };
+    let Some(request) = Request::unpack(packed) else { return true };
+    let current = if let Some(activity) = &request.owner.activity { activity_current(s, activity) }
+        else if request.owner.changes { changes_owner(s) } else if request.owner.viewer.is_some() { viewer_owner(s) } else { owner(s) };
     if current.as_ref() != Some(&request.owner) { return true; }
     let platform = request.platform.as_str();
     let copied = match action {
@@ -150,6 +233,7 @@ pub(crate) fn run(s: &mut State, packed: &str, action: &str, tx: &mut Tx) -> boo
     };
     let result = match action {
         "attach" => {
+            if request.owner.draft.is_empty() { return true; }
             crate::composer_wiring::attach_files(s, &[real.to_string_lossy().into_owned()]);
             return true;
         }

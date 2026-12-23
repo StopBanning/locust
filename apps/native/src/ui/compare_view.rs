@@ -4247,6 +4247,22 @@ impl ColumnFiles {
 
     pub(super) fn folder(&self) -> Option<&Path> { self.folder.as_deref() }
 
+    /// A file menu hangs from the exact comparison, slot and admitted turn that drew it.
+    pub(super) fn menu_key(&self) -> (String, String, String) {
+        (self.compare.clone(), self.slot.as_str().to_owned(), self.mission.clone())
+    }
+
+    /// Rebuild the authority before a secondary press and again before a menu action.
+    /// In particular this reads the durable comparison, not just the window's old drawing.
+    pub(super) fn menu_column(s: &State, key: &(String, String, String)) -> Option<Self> {
+        let compare = s.compare.compares.iter().find(|c| c.compare_id == key.0)?;
+        let slot = compare.slots.iter().find(|slot| slot.slot.as_str() == key.1 && slot.mission_ids.contains(&key.2))?;
+        let snapshot = s.compare.snapshots.get(&key.2)?;
+        let column = Self::drawn(s, compare, slot, &key.2, snapshot);
+        column.current_folder(s)?;
+        Some(column)
+    }
+
     pub(super) fn picture_scope(&self, s: &State) -> Option<PathBuf> {
         Some(s.data.as_ref()?.root().join("compare-picture-cache").join(&self.compare))
     }

@@ -335,3 +335,49 @@ fn the_unreported_files_use_the_recorded_runtime_and_a_stopped_row_explains_itse
     assert_eq!(said(&rt, "not confirmed").help.as_deref(),
         Some("Codex CLI started this change and never said it finished. The file may still have changed."));
 }
+
+// ActivityCard.tsx:570,917,966: the three finished-files row kinds share the file menu.
+// The fallback name of a pathless tool is not a file, and must still do nothing.
+#[test]
+fn job206_finished_files_open_the_menu_on_each_actual_path_not_on_a_tool_name() {
+    let mut s = scene(true);
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items.insert(2, ledger::Item::Tool {
+        name: "Write".into(), summary: "notes/unknown.md".into(),
+        status: ledger::Status::Done, detail: Box::new(ledger::ToolDetail::default()),
+    });
+    pane.snapshot.items = pane.items.clone();
+    let mut rt = Runtime::new(s, |s, _| {
+        let p = Palette::new(true);
+        col().w_full().h_full().child(crate::messages::message_column(&s.ledger.as_ref().unwrap().items, "", &p, s))
+            .children(crate::context_menu::view(s, &p, (740.0, 1500.0), None))
+    }, (740.0, 1500.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.02);
+    for (shown_name, expected_name) in [
+        ("receipt.ts", "receipt.ts"),
+        ("totals.bin", "totals.bin"),
+        ("notes/unknown.md", "unknown.md"),
+    ] {
+        let node = said(&rt, shown_name);
+        let [x, y, w, h] = node.rect;
+        rt.secondary_down(x + w / 2.0, y + h / 2.0);
+        rt.secondary_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.04);
+        let menu = rt.state.row_menu.as_ref().expect("secondary press opens the actual file menu");
+        assert_eq!(menu.title, expected_name);
+        let copy = shown(&rt).into_iter().find(|e| e.role == "menuitem" && e.label.as_deref() == Some("Copy file name"))
+            .expect("the shared menu really draws Copy file name");
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        press(&mut rt, &copy);
+        for _ in 0..8 { rt.frame(0.016); }
+        assert_eq!(board.text().map(|v| v.to_string()).as_deref(), Some(expected_name));
+    }
+    let tool = said(&rt, "edit_file");
+    let [x, y, w, h] = tool.rect;
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.04);
+    assert!(rt.state.row_menu.is_none(), "a pathless tool is not offered as a file");
+}
