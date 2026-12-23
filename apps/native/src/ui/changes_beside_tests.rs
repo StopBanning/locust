@@ -296,10 +296,13 @@ fn job207_a_walkthrough_answer_returns_the_actual_diff_to_its_start() {
     for i in 0..120 { patch.push_str(&format!("+line {i}\n")); }
     let mut rt = mount(Some(Ok(changes::Folder {files: changes::parse(&patch), ..Default::default()})), true);
     rt.update(|s, _| {
+        // A real beside panel is bound to the shown conversation's
+        // folder. The static drawing fixture has no folder bound yet.
+        s.home.folder_path = Some(std::env::temp_dir().to_string_lossy().into_owned());
+        let folder = root(s).expect("the shown conversation has its own folder");
+        s.changes.folder = folder.clone();
+        s.changes_repo_root = Some(folder);
         s.changes.walk = Some(Walk::Asking);
-        // The read result pertains to the already-open folder; don't start
-        // an unrelated repository probe while driving this receipt.
-        s.changes_repo_root = root(s);
     });
     rt.settle_all();
     rt.frame(0.016);
