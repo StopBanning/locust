@@ -226,6 +226,41 @@ fn the_file_view_point_hint_floats_over_both_frames_without_moving_the_page() {
     }
 }
 
+// FileViewer.tsx:319–325 and shell.css:21214–21234,25494–25501.
+#[test]
+fn the_mounted_file_point_hint_is_frosted_only_in_liquid() {
+    let css = |selector: &str, token: &str| {
+        CSS.split_once(selector).unwrap().1.split_once('}').unwrap().0
+            .lines().find_map(|line| line.trim().strip_prefix(token))
+            .unwrap().trim().trim_end_matches(';')
+    };
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let (_folder, mut rt) = fixture(dark);
+            rt.update(|s, _| {
+                s.mac_glass = liquid;
+                s.settings_panel.liquid_offered = liquid;
+                s.settings_panel.look = if liquid { locust_core::workspace_settings::LookChoice::Liquid } else { locust_core::workspace_settings::LookChoice::Standard };
+            });
+            rt.frame(0.25);
+            press(&mut rt, "file-reader/point");
+            let hint = info(&rt, "file-reader/pagehint");
+            let paint = rt.state.file_view_page.positioned_hint.as_ref().expect("the native hint receives its paint");
+            let selector = if dark { ":root[data-look='liquid'] {" } else { ":root[data-look='liquid'][data-theme='light'] {" };
+            let expected = if liquid {
+                crate::look::parse_color(css(selector, "--lc-liquid-float:")).unwrap()
+            } else {
+                Look::new(dark).c("bg-control")
+            };
+            assert_eq!(hint.fill, expected);
+            assert_eq!((paint.fill, paint.frosted), (expected, liquid));
+            let blur = rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR
+                && i.rect.iter().zip(hint.rect).all(|(px, pt)| (px / i.params[3] - pt).abs() <= 1.0));
+            assert_eq!(blur, liquid);
+        }
+    }
+}
+
 // App.tsx:2341–2343 stays on the source when the page is refused; the reason it swallows is shown as DocPreview.tsx:57,64
 // shows it, in `.lc-viewer__refusal`'s ink (shell.css:21690–21695).
 #[test]

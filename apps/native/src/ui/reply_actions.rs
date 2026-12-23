@@ -626,15 +626,24 @@ pub(super) fn status_pressed(s: &mut State, url: &str, can_draft: bool, reply: u
 
 /// The other statuses, under the reply whose chip was pressed: picking one writes "Mark <the row> as <status>." into the
 /// box for the person to send, never a change made behind the teammate's back.
-fn status_strip(change: &StatusChange, p: &Palette) -> El {
+fn status_menu(s: &State, change: &StatusChange, p: &Palette) -> El {
+    let l = crate::look::controls::Look::of(p);
     // .lc-statusmenu is an ordered column (shell.css:8288–8295), not a wrapping toolbar.
     let mut strip = col()
         .key("status-change")
         .role("menu")
         .label(format!("Change the status of {}", change.item))
-        .gap(6.0)
+        .gap(2.0)
+        .padding(4.0)
+        .radius(l.t.px("radius-control"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-hairline"))
+        .border_layout()
         .items_start()
         .child(text(format!("Change the status of {}", change.item)).font(type_::LABEL).color(p.muted));
+    for shadow in l.t.shadows("shadow-dropdown") {
+        strip = strip.box_shadow(shadow);
+    }
     for (label, tone) in crate::markdown_prep::STATUS_CHOICES.iter().filter(|(_, tone)| *tone != change.tone) {
         let ask = crate::markdown_prep::status_ask(&change.item, label);
         let look = crate::markdown_prep::reply_link_look(&crate::markdown_prep::status_link(tone, &change.item), p.dark);
@@ -649,7 +658,10 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
         }
         let held = change.clone();
         strip = strip.child(
-            chip.key(format!("status-change-{}", tone))
+            row().w_full().items_start().px(4.0).py(3.0)
+                .radius(l.t.px("radius-control")).hover(l.c("bg-control"))
+                .child(chip)
+                .key(format!("status-change-{}", tone))
                 .role("menuitem")
                 .label((*label).to_owned())
                 .focusable(true)
@@ -661,7 +673,7 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
                 }),
         );
     }
-    strip
+    crate::window_glass::frosted_surface(s, p.dark, strip)
 }
 
 fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures: bool, p: &Palette) -> El {
@@ -1777,7 +1789,10 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         out = out.child(cards);
     }
     if can_draft && let Some(change) = s.status_change.as_ref().filter(|c| c.reply == chip_reply) {
-        out = out.child(crate::window_glass::frosted_surface(s, p.dark, status_strip(change, p)));
+        // Keep the menu out of the reply's layout. Rune's rich-text link is not a layout anchor,
+        // so the menu opens below the rendered body until the chip has its own layout box.
+        out = out.child(row().h(0.0).pin(Some(0.0), None, None, Some(-4.0))
+            .child(status_menu(s, change, p).pin(Some(0.0), Some(0.0), None, None)));
     }
     if !copy {
         return out;

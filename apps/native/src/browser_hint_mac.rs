@@ -4,7 +4,7 @@ use crate::file_view_page::PointHint;
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSMutableParagraphStyle, NSAccessibility, NSColor, NSFont, NSFontAttributeName,
     NSForegroundColorAttributeName, NSLineBreakMode, NSParagraphStyleAttributeName, NSTextField, NSView,
-    NSWindowOrderingMode};
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectView, NSWindowOrderingMode};
 use objc2_core_foundation::{CFData, CFNumber, CFRetained};
 use objc2_core_graphics::{CGDataProvider, CGFont};
 use objc2_core_text::CTFont;
@@ -26,6 +26,8 @@ define_class!(
 pub(super) struct Overlay {
     view: Retained<PointerTransparent>,
     label: Retained<NSTextField>,
+    frost: Retained<NSVisualEffectView>,
+    tint: Retained<NSView>,
     attached_to: u64,
     last: Option<(PointHint, NSRect)>,
 }
@@ -41,8 +43,17 @@ impl Overlay {
         label.setAccessibilityElement(false);
         view.setAccessibilityElement(false);
         view.setWantsLayer(true);
+        // WebKit is a sibling above Rune's renderer. Sample the window behind this native hint.
+        let frost = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), NSRect::ZERO);
+        frost.setBlendingMode(NSVisualEffectBlendingMode::WithinWindow);
+        frost.setMaterial(NSVisualEffectMaterial::Popover);
+        frost.setWantsLayer(true);
+        let tint = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+        tint.setWantsLayer(true);
+        frost.addSubview(&tint);
+        view.addSubview(&frost);
         view.addSubview(&label);
-        Self { view, label, attached_to: 0, last: None }
+        Self { view, label, frost, tint, attached_to: 0, last: None }
     }
 
     pub(super) fn hide(&self) { self.view.setHidden(true); }
@@ -65,10 +76,23 @@ impl Overlay {
             let py = f64::from(paint.vertical) + 1.;
             self.label.setFrame(NSRect::new(NSPoint::new(px, py), NSSize::new((w - 2. * px).max(0.), (h - 2. * py).max(0.))));
             self.paint_words(paint);
+            self.frost.setHidden(!paint.frosted);
+            if paint.frosted {
+                self.frost.setFrame(self.view.bounds());
+                self.tint.setFrame(self.frost.bounds());
+                if let Some(layer) = self.frost.layer() {
+                    layer.setCornerRadius(paint.radius.into());
+                    layer.setMasksToBounds(true);
+                }
+                if let Some(layer) = self.tint.layer() {
+                    layer.setBackgroundColor(Some(&nscolor(paint.fill).CGColor()));
+                }
+            }
             if let Some(layer) = self.view.layer() {
                 layer.setCornerRadius(paint.radius.into());
                 layer.setBorderWidth(1.);
-                layer.setBackgroundColor(Some(&nscolor(paint.fill).CGColor()));
+                let ground = if paint.frosted { rune::Color::TRANSPARENT } else { paint.fill };
+                layer.setBackgroundColor(Some(&nscolor(ground).CGColor()));
                 layer.setBorderColor(Some(&nscolor(paint.edge).CGColor()));
                 if let Some(shadow) = paint.shadow {
                     layer.setShadowColor(Some(&nscolor(shadow.color).CGColor()));
