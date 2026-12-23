@@ -92,12 +92,30 @@ fn only_the_conversations_own_words_are_looked_in() {
     assert_eq!(rt.state.find_hits.len(), 1, "a person's own message is");
 }
 
+/// An unkeyed layer is named by its place among its neighbours, so any row that comes or goes above it makes a new one:
+/// a new scroller starts at the bottom, wherever the reader was.
+#[test]
+fn every_layer_between_the_page_and_the_conversations_scroller_is_keyed() {
+    let rt = window(said(1, "A plain answer.").to_vec());
+    let path = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("messages")).unwrap().path;
+    // The page pane's one child is always the same column.
+    let inside = path.split_once("page-pane-Conversation-0/#0/").unwrap_or_else(|| panic!("{path}")).1;
+    assert!(!inside.contains('#'), "{path}");
+}
+
 #[test]
 fn a_new_search_waits_for_the_typing_to_stop_and_then_brings_its_match_into_view() {
     let mut rt = window(long());
     let end = rect(&rt, "messages");
     rt.update(|s, tx| { s.thread_away = true; tx.scroll_to_instant("messages", 0.0, 0.0); });
     settle(&mut rt);
+    // The turns are drawn at the top before the bar opens, and stay there as it does.
+    let first = |rt: &Runtime<State>| rt.elements().iter().filter(|e| e.text.as_deref() == Some("Question 0.")).map(|e| e.rect[1]).collect::<Vec<_>>();
+    let read_at = first(&rt);
+    assert!(read_at.len() == 1 && read_at[0] > end[1], "scrolled to the top: {read_at:?}");
+    rt.update(|s, _| open_find(s));
+    settle(&mut rt);
+    assert_eq!(first(&rt), read_at, "opening Find leaves the reader where they were");
     find(&mut rt, "needle");
     let top = rt.elements().iter().filter(|e| e.text.as_deref() == Some("Question 0.")).map(|e| e.rect).collect::<Vec<_>>();
     assert_eq!((rt.state.find_hits.len(), rt.state.find_index), (3, 0), "from the top, where the first question is drawn at {top:?} in {end:?}: {:?}", marks(&rt, "find-hit"));

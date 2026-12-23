@@ -285,7 +285,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 crate::look::content_scrollbar(p.dark),
             )
         };
+        // Keyed: a row that comes or goes above it (an exchange strip, a kept comparison) would otherwise
+        // make this a new scroller, and a reader scrolled up would land back at the bottom.
         let mut transcript_box = col()
+            .key("thread-transcript")
             .w_full()
             .grow(1.0)
             .min_h(0.0)

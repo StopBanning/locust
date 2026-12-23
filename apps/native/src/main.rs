@@ -3902,13 +3902,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(thread.grow(1.0).min_h(0.0))
             .children(crate::keychain_note::view(true, p.dark).map(|note| note.shrink_weight(0.0)));
     }
-    if page == pages::Page::Conversation && let Some(find) = thread_find_bar(s, &p) {
+    if page == pages::Page::Conversation {
+        // The same column with the bar open or closed: a new one would be a new scroller, and opening Find would throw a
+        // reader who had scrolled up back to the bottom.
         thread = col()
             .grow(1.0)
             .h_full()
             .min_w(0.0)
-            .child(find)
-            .child(thread);
+            .children(thread_find_bar(s, &p))
+            .child(thread.key("thread-column"));
     }
     // The conversation keeps room for its message box; side panels (terminal, beside, viewer) shrink first.
     // The terminal shows on the workroom only, at its share of the window (App.tsx:11144, shell.css:7885-7887); in the
