@@ -2166,7 +2166,8 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
         SettingsPageId::Models => {
             // Screens.tsx:2563–2585; shell.css:25696–25711,25730–25740.
             let l = crate::look::controls::Look::of(p);
-            body = body.gap(0.0)
+            // The first-section exception clears its box paint and padding, not its 680px cap.
+            body = body.gap(0.0).max_w(680.0)
                 .child(first_section_heading("Your own models", p))
                 .child(components::setting_lede(&l, "own-models-lede",
                     "A model your company runs, or one on this machine, in every teammate’s model list under its own name.")
