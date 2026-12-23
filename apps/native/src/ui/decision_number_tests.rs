@@ -77,3 +77,54 @@ fn each_number_is_a_key_and_the_card_is_raised_never_amber() {
     assert_ne!(card.fill, l.c("amber-tint"));
     assert!(!l.t.shadows("shadow-pending").is_empty(), "the pending shadow is read from tokens.css");
 }
+
+// DecisionCard.tsx:56–63,78–85: the card itself takes idle focus, not a choice.
+#[test]
+fn a_decision_arriving_over_an_empty_composer_takes_focus_and_answers_or_returns_typing() {
+    for text in ["2", "k"] {
+        let mut s = asked();
+        s.browser.initialized = true;
+        s.route_can_run = false; // Real send path, but this fixture cannot start an agent.
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        s.conversations.get_mut("tm").unwrap().turns.pop();
+        let mut rt = rune::Runtime::new(s, crate::view, (1200., 1200.), rune::Env::new(true, 1.));
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        let (x,y) = rt.find("composer").expect("the message box");
+        rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer")));
+        rt.update(|s, _| s.conversations.get_mut("tm").unwrap().turns.push(("Wren".into(), ASK.into())));
+        rt.frame(0.016);
+        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("decision-card")), "the actual card holds focus");
+        assert!(!rt.elements().iter().any(|e| e.focused && e.key.as_deref().is_some_and(|k| k.starts_with("decision-option-"))));
+        rt.key(key(text)); rt.frame(0.016);
+        if text == "2" {
+            assert_eq!(rt.state.draft.text, "Keep NOTES.txt. Continue with that.");
+            assert!(rt.state.composer_note.is_some(), "the real composer route guard was reached");
+        } else {
+            assert_eq!(rt.state.draft.text, "k");
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer")));
+            rt.key(key("2")); rt.frame(0.016);
+            assert_eq!(rt.state.draft.text, "k2", "ordinary typing stays in the message box");
+        }
+    }
+}
+
+#[test]
+fn a_decision_does_not_take_the_message_box_when_a_reply_is_being_written() {
+    let mut s = asked();
+    s.browser.initialized = true;
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.conversations.get_mut("tm").unwrap().turns.pop();
+    let mut rt = rune::Runtime::new(s, crate::view, (1200., 1200.), rune::Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0);
+    let (x,y) = rt.find("composer").expect("the message box");
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+    rt.key(key("My reply")); rt.frame(0.016);
+    rt.update(|s, _| s.conversations.get_mut("tm").unwrap().turns.push(("Wren".into(), ASK.into())));
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer")));
+    rt.key(key("2")); rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "My reply2");
+}
