@@ -652,6 +652,97 @@ mod job201_recovery_tests {
         assert_eq!(reopened.queue_rows[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
     }
 
+    // conversationQueue.ts:44–63: success consumes exactly the rows removed
+    // for that send, irrespective of whether the conversation is still shown.
+    #[test]
+    fn job202_an_admitted_detached_queue_send_does_not_return_held_but_an_unknown_one_does() {
+        use rune::{Env, Runtime};
+        for (first, confirmed) in [(false, true), (true, true), (false, false)] {
+            let key = if first { "pending:tm_wren" } else { "run_one" };
+            let admitted = if first { "run_admitted" } else { "run_one" };
+            let disk = Disk::new(serde_json::json!([
+                {"id":"one","key":key,"text":"First words."},
+                {"id":"two","key":key,"text":"Second words."},
+                {"id":"other","key":"run_other","text":"Unconfirmed elsewhere."}
+            ]));
+            let (mut s, ready) = boot(&disk);
+            s.browser.initialized = true;
+            let _host = native::hooks::install(disk.1.clone(), None);
+            if first { s.conversations.get_mut("tm_wren").unwrap().conversation_id = None; }
+
+            // Another genuinely uncertain original must never be cleared by
+            // this success. It has no relationship to this send's attempt.
+            let other = s.queue_rows.pop().unwrap();
+            composer::queue_store::write_dispatch(&disk.1, &s.queue_rows, &[other]).unwrap();
+            let (entered, started) = mpsc::channel();
+            let (release, waiting) = mpsc::channel();
+            let waiting = std::sync::Mutex::new(waiting);
+            s.test_send = Some(Arc::new(move |target, prompt| {
+                assert_eq!(target.as_deref(), if first { None } else { Some("run_one") });
+                assert_eq!(prompt, "First words.\n\nSecond words.");
+                entered.send(()).unwrap();
+                waiting.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+                if confirmed {
+                    Ok(Started { conversation_id: admitted.into(), mode: "ask".into(), turn: Some("turn_accepted".into()) })
+                } else {
+                    Err("Locust's engine did not answer: fixture lost receipt".into())
+                }
+            }));
+            let (wake, answered) = mpsc::channel();
+            let waker: Waker = Arc::new(move || { let _ = wake.send(()); });
+            s.sending.set_waker(waker.clone());
+            s.send_waker = Some(waker);
+            let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            let [x,y,w,h] = rt.elements().into_iter().find(|e| !e.exiting
+                && e.text.as_deref() == Some("Send now") && e.path.contains("/queued"))
+                .expect("the actual queued Send now is mounted").rect;
+            rt.pointer_down(x+w/2., y+h/2.);
+            rt.pointer_up(x+w/2., y+h/2.);
+            rt.frame(0.016);
+            ready.recv_timeout(Duration::from_secs(30)).expect("queue removal written");
+            rt.update(|s,tx| { poll_queue_io(s,tx); });
+            started.recv_timeout(Duration::from_secs(30)).expect("the actual send reached the held host");
+            assert!(disk.rows().is_empty());
+
+            // Leave this conversation via the real sidebar button. Wait for
+            // its host answer while the other screen has no such flight.
+            rt.frame(0.016);
+            let (x,y) = rt.find("sidebar-home-button").expect("Home button");
+            rt.pointer_down(x,y);
+            rt.pointer_up(x,y);
+            rt.frame(0.016);
+            assert!(pages::is(&rt.state,pages::Page::Home));
+            if first {
+                // A late list can already have the first conversation. This
+                // receipt has no provisional admitted sidebar row to observe.
+                rt.state.recent.push(ConversationRow {
+                    id: admitted.into(), teammate: "Wren".into(), title: "First words.".into(),
+                    started_by: "the person".into(), state: "running".into(), updated: String::new(),
+                });
+            }
+            release.send(()).unwrap();
+            answered.recv_timeout(Duration::from_secs(30)).expect("the detached host answer landed");
+            rt.update(|s,tx| { crate::poll_data(s,0.0,tx); });
+            assert!(rt.state.detached_sends.is_empty(), "the detached receipt was taken");
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while rt.state.queue_io.writing() {
+                assert!(std::time::Instant::now() < deadline, "the queue receipt did not settle");
+                ready.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+                rt.update(|s,tx| { poll_queue_io(s,tx); });
+            }
+            drop(rt);
+            let (mut reopened, _) = boot(&disk);
+            let ids = reopened.queue_rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>();
+            assert_eq!(ids, if confirmed { vec!["other"] } else { vec!["one","two","other"] },
+                "first={first}, confirmed={confirmed}: only confirmed originals are consumed");
+            assert!(reopened.queue_rows.iter().all(|row|
+                row.held.as_deref() == Some(composer::queue::QUEUE_UNCERTAIN_NOTE)));
+            drain_queue_after_turn(&mut reopened,&mut Tx::default());
+            assert!(reopened.flight.is_none() && !reopened.queue_io.writing(), "no uncertain row is retried");
+        }
+    }
+
     #[test]
     fn job201_quit_flushes_the_last_deferred_queue_write_before_returning() {
         // Electron index.ts:11535 flushes before missionService.dispose().
