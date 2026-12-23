@@ -490,7 +490,9 @@ const SECOND: &str = "then check the signup page";
 const SECOND_REFUSAL: &str = "The host declined the second one too.";
 
 struct TwoStarts {
-    rt: Runtime<State>,
+    /// On the heap: these fixtures are handed from helper to helper, and in a debug build every hand-over by value
+    /// keeps another whole copy of the window's state on the test's 2 MB stack (Linux ran out, 23 Dec).
+    rt: Box<Runtime<State>>,
     first: mpsc::Sender<Result<Started, String>>,
     second: mpsc::Sender<Result<Started, String>>,
     landed: mpsc::Receiver<()>,
@@ -534,7 +536,7 @@ fn two_new_conversations_starting() -> TwoStarts {
     s.sending.set_waker(waker.clone());
     s.send_waker = Some(waker);
 
-    let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+    let mut rt = Box::new(Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0)));
     rt.on_key = Some(on_key);
     rt.frame(0.05);
     rt.update(|s, _| {
@@ -1289,7 +1291,7 @@ fn stop_pressed_again_takes_away_why_the_first_one_failed() {
 const REPLY: &str = "synthetic-reply";
 
 struct StoppedReply {
-    rt: Runtime<State>,
+    rt: Box<Runtime<State>>,
     host: mpsc::Sender<Result<Started, String>>,
     landed: mpsc::Receiver<()>,
     turns: Arc<Turns>,
@@ -1321,7 +1323,7 @@ fn a_reply_stopped_while_starting(refuses: Option<&'static str>) -> StoppedReply
     s.sending.set_waker(waker.clone());
     s.send_waker = Some(waker);
     s.draft.replace_text(WORDS);
-    let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
+    let mut rt = Box::new(Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0)));
     press(&mut rt, "send");
     assert!(rt.state.sending.is_pending());
 
