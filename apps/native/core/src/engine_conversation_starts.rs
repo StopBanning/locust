@@ -1,18 +1,23 @@
 //! The engine's notices over its private socket. Starts invalidate the list; an opt-in window also receives named
 //! Scout lifecycle notices. The ledger stays authoritative on every rejoin, even after an engine restart.
 
+#[cfg(any(unix, test))]
+use std::io::BufRead;
 use std::{
     collections::HashMap,
-    io::{BufRead, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
 
+#[cfg(any(unix, test))]
 const UNCHANGED: &str = "{\"started\":false}";
 const STARTED: &str = "{\"started\":true}";
+#[cfg(any(unix, test))]
 const READY: &str = "{\"runEvent\":\"ready\"}";
 const COMMANDS_CHANGED: &str = "{\"commandsChanged\":true}";
 
+#[cfg(any(unix, test))]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RunNotice {
     Ready,
@@ -34,6 +39,7 @@ struct Starts {
 }
 
 impl Starts {
+    #[cfg(any(unix, test))]
     fn attach(&mut self, id: u64, mut out: Box<dyn Write + Send>, run_events: bool, command_events: bool) -> std::io::Result<()> {
         // Register and answer under the same lock. A start between the initial list read and subscription is not lost.
         writeln!(out, "{}", if self.announced { STARTED } else { UNCHANGED })?;
@@ -91,17 +97,21 @@ fn notice(root: &Path, value: serde_json::Value) {
 }
 
 /// A failed delivery disconnects both sides, so they can reopen the feed and reconcile from the ledger.
+#[cfg(unix)]
 pub(super) struct Subscription(pub(super) std::os::unix::net::UnixStream);
+#[cfg(unix)]
 impl Drop for Subscription {
     fn drop(&mut self) {
         let _ = self.0.shutdown(std::net::Shutdown::Both);
     }
 }
+#[cfg(unix)]
 impl Write for Subscription {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> { self.0.write(bytes) }
     fn flush(&mut self) -> std::io::Result<()> { self.0.flush() }
 }
 
+#[cfg(unix)]
 pub(super) fn serve(root: &Path, id: u64, stream: std::os::unix::net::UnixStream, reader: &mut impl BufRead, run_events: bool, command_events: bool) {
     // A resting subscriber sends no requests. Give a stalled writer a bounded time, then let it reconnect.
     let _ = stream.set_read_timeout(None);
@@ -116,10 +126,12 @@ pub(super) fn serve(root: &Path, id: u64, stream: std::os::unix::net::UnixStream
     }
 }
 
+#[cfg(any(unix, test))]
 pub(super) fn close(root: &Path) {
     crate::invariants::lock(&FEEDS).remove(root);
 }
 
+#[cfg(any(unix, test))]
 pub(super) fn read(mut input: impl BufRead, mut started: impl FnMut(), mut run_notice: impl FnMut(RunNotice)) {
     let mut line = String::new();
     loop {
