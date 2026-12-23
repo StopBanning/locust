@@ -253,7 +253,7 @@ impl<'a> HistoryRows<'a> {
     pub fn pieces(&self) -> impl DoubleEndedIterator<Item = &Piece> + '_ {
         self.cold.iter().flat_map(|rows| rows.pieces.iter()).chain(
             self.projection.iter().flat_map(|projection| projection.turns.iter())
-                .flat_map(|turn| self.rows(turn).pieces.iter())
+                .flat_map(move |turn| self.rows(turn).pieces.iter())
         )
     }
     pub fn drawn_alone(&self, index: usize) -> bool {
