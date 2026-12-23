@@ -146,3 +146,76 @@ fn two_processes_keep_both_groups() { both_keep_their_change("groups.json", "gro
 fn two_processes_keep_both_approval_rules() { both_keep_their_change("approval-rules.json", "rules"); }
 #[test]
 fn two_processes_keep_both_references() { both_keep_their_change("conversation-references.json", "items"); }
+
+#[test]
+fn a_killed_writer_releases_the_index_gate_without_removing_the_lock_file() {
+    let (fixture, store) = Fixture::new();
+    let file = "teammates.json";
+    let mut a = start(&fixture.0, file, "a");
+    wait_for(&fixture.0, &["a-read"]);
+    let path = store.root().join(format!("{file}.lock"));
+    assert!(path.exists(), "the actual writer has acquired its persistent lock file");
+    // The lock is an operating system lease, not an in-memory flag or a PID file.
+    assert!(a.0.kill().is_ok());
+    let _ = a.0.wait().unwrap();
+    crate::people::record_owner(&store, "m_after", "tm_owner").unwrap();
+    assert_eq!(crate::people::team(&store).unwrap()["missionOwners"], json!({"m_after":"tm_owner"}));
+    assert!(path.exists(), "never unlink a file other callers may already have open");
+}
+
+#[test]
+fn a_held_writer_gate_does_not_hold_up_index_readers() {
+    let (_fixture, store) = Fixture::new();
+    let room = crate::room_store::create(&store, "Fixture", &["tm_owner".to_owned()]).unwrap();
+    let group = crate::groups::create_group(&store, "Fixture").unwrap();
+    crate::people::record_owner(&store, "m_1", "tm_owner").unwrap();
+    crate::people::add_memory(&store, "Fixture fact", None, "workspace", "ws_fixture", json!({"name":"you"}), "kept").unwrap();
+    let _ = crate::routines::list(&store).unwrap();
+    let _ = crate::approval_rule_store::list(&store).unwrap();
+    let _ = crate::references::select(&store, None, None).unwrap();
+
+    let gates: Vec<_> = ["rooms.json", "groups.json", "teammates.json", "memories.json",
+        "routines.json", "approval-rules.json", "conversation-references.json"]
+        .iter().map(|name| crate::shared_write::lock(&store, name).unwrap()).collect();
+    assert_eq!(crate::room_store::list(&store).unwrap()[0].room_id, room.room_id);
+    assert!(crate::room_store::get(&store, &room.room_id).unwrap().is_some());
+    assert_eq!(crate::groups::load_groups(&store).unwrap().groups[0].group_id, group.group_id);
+    assert_eq!(crate::people::team(&store).unwrap()["missionOwners"]["m_1"], "tm_owner");
+    assert_eq!(crate::people::memories(&store).unwrap()["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(crate::routines::list(&store).unwrap()["routines"], json!([]));
+    assert!(crate::approval_rule_store::list(&store).unwrap().is_empty());
+    assert!(crate::references::select(&store, None, None).unwrap().is_empty());
+    drop(gates);
+}
+
+#[test]
+fn a_busy_writer_returns_plainly_and_changes_nothing() {
+    let (_fixture, store) = Fixture::new();
+    crate::people::record_owner(&store, "m_1", "tm_owner").unwrap();
+    let before = fs::read(store.root().join("teammates.json")).unwrap();
+    let gate = crate::shared_write::lock(&store, "teammates.json").unwrap();
+    let started = Instant::now();
+    let refusal = crate::people::record_owner(&store, "m_2", "tm_owner").unwrap_err();
+    assert!(refusal.contains("Another Locust") && refusal.contains("Nothing was changed"), "{refusal}");
+    // Give a busy OS extra headroom; the actual timeout is in shared_write's two-second gate.
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_eq!(fs::read(store.root().join("teammates.json")).unwrap(), before);
+    drop(gate);
+    crate::people::record_owner(&store, "m_2", "tm_owner").unwrap();
+}
+
+#[test]
+fn a_read_does_not_reseed_a_zero_byte_index_while_a_writer_is_holding_it() {
+    let (_fixture, store) = Fixture::new();
+    let file = "memories.json";
+    fs::write(store.root().join(file), []).unwrap();
+    fs::write(store.electron().join(file), br#"{"schemaVersion":1,"memories":[]}"#).unwrap();
+    let gate = crate::shared_write::lock(&store, file).unwrap();
+    assert!(crate::people::memories(&store).is_err(), "read-side repair cannot bypass the writer");
+    assert_eq!(fs::read(store.root().join(file)).unwrap(), b"");
+    drop(gate);
+    // A writer can itself repair the zero-byte legacy file while holding the lock; no nested lock.
+    crate::people::add_memory(&store, "Fixture fact", None, "workspace", "ws_fixture", json!({"name":"you"}), "kept").unwrap();
+    assert_eq!(crate::people::memories(&store).unwrap()["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::read(store.electron().join(file)).unwrap(), br#"{"schemaVersion":1,"memories":[]}"#);
+}

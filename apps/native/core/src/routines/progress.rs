@@ -5,7 +5,7 @@
 //! clearing its receipt are one write. What the runner reads is the routine as Electron's store would parse it: a
 //! hand-off list, goal, waiting copy or last failure that does not read is dropped, never the routine, and a receipt
 //! that does not read becomes a visible hold rather than being dropped and replayed.
-use super::{UNREADABLE, WRITES, list, now, schedule};
+use super::{UNREADABLE, list, list_locked, now, schedule};
 use crate::store::Store;
 use serde_json::{Value, json};
 
@@ -208,8 +208,8 @@ pub fn all(store: &Store) -> Result<Vec<Value>, String> {
 
 /// One routine, parsed, changed and written back in one write. `f` returns false to write nothing.
 fn change(store: &Store, id: &str, f: impl FnOnce(&mut Value) -> Result<bool, String>) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
     let Some(at) = rows.iter().position(|r| r["routineId"] == id) else {
         return f(&mut Value::Null).map(|_| ());

@@ -9,7 +9,6 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
-use std::sync::Mutex;
 
 pub const SCHEMA_VERSION: u64 = 1;
 pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
@@ -25,7 +24,6 @@ pub const MAX_ROOM_TASKS: usize = 100;
 pub const UNREADABLE: &str =
     "The rooms file could not be read, so nothing was changed. Every room is as it was.";
 
-static WRITES: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoomTask {
@@ -615,12 +613,10 @@ pub fn recipients_of(teammate_ids: &[String], to: Option<&[String]>) -> Recipien
 }
 
 pub fn list(store: &Store) -> Result<Vec<PublicRoom>, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
     Ok(read_locked(store)?.rooms)
 }
 
 pub fn get(store: &Store, room_id: &str) -> Result<Option<PublicRoom>, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
     Ok(read_locked(store)?
         .rooms
         .into_iter()
@@ -628,7 +624,7 @@ pub fn get(store: &Store, room_id: &str) -> Result<Option<PublicRoom>, String> {
 }
 
 pub fn create(store: &Store, name: &str, teammate_ids: &[String]) -> Result<PublicRoom, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "rooms.json")?;
     if !valid_room_name(name) {
         return Err("Give the room a name of up to 60 characters.".to_owned());
     }
@@ -655,7 +651,7 @@ pub fn create(store: &Store, name: &str, teammate_ids: &[String]) -> Result<Publ
 }
 
 pub fn rename(store: &Store, room_id: &str, name: &str) -> Result<PublicRoom, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "rooms.json")?;
     if !valid_room_name(name) {
         return Err("Give the room a name of up to 60 characters.".to_owned());
     }
@@ -670,7 +666,7 @@ pub fn rename(store: &Store, room_id: &str, name: &str) -> Result<PublicRoom, St
 }
 
 pub fn remove(store: &Store, room_id: &str) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "rooms.json")?;
     let mut file = read_locked(store)?;
     let before = file.rooms.len();
     file.rooms.retain(|r| r.room_id != room_id);
@@ -681,7 +677,7 @@ pub fn remove(store: &Store, room_id: &str) -> Result<(), String> {
 }
 
 pub fn add_post(store: &Store, room_id: &str, post: NewPostInput) -> Result<RoomPost, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "rooms.json")?;
     if !valid_post_text(&post.text) {
         return Err("Write something to post.".to_owned());
     }
@@ -741,7 +737,7 @@ pub fn refuse_queued(
     if !safe_id(teammate_id) || message.is_empty() {
         return Ok(());
     }
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "rooms.json")?;
     let mut file = read_locked(store)?;
     let Some(room) = file.rooms.iter_mut().find(|r| r.room_id == room_id) else {
         return Ok(());
@@ -765,7 +761,7 @@ pub fn start_queued(
     if !safe_id(teammate_id) || !safe_id(mission_id) {
         return Ok(());
     }
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "rooms.json")?;
     let mut file = read_locked(store)?;
     let Some(room) = file.rooms.iter_mut().find(|r| r.room_id == room_id) else {
         return Ok(());
@@ -785,7 +781,7 @@ pub fn apply_task_ops(
     actor: &TaskActor<'_>,
     roster: &[RosterEntry<'_>],
 ) -> Result<ApplyTaskOpsResult, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "rooms.json")?;
     let mut file = read_locked(store)?;
     let Some(room_idx) = file.rooms.iter().position(|r| r.room_id == room_id) else {
         return Ok(ApplyTaskOpsResult {
@@ -946,7 +942,7 @@ pub fn apply_task_ops(
 }
 
 pub fn update_task(store: &Store, request: RoomTaskRequest) -> Result<PublicRoom, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "rooms.json")?;
     let room_id = match &request {
         RoomTaskRequest::Add { room_id, .. }
         | RoomTaskRequest::Assign { room_id, .. }
@@ -1053,7 +1049,7 @@ pub fn remove_teammate(store: &Store, teammate_id: &str) -> Result<(), String> {
     if teammate_id.is_empty() {
         return Ok(());
     }
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "rooms.json")?;
     let mut file = read_locked(store)?;
     let mut changed = false;
     let mut rooms = Vec::with_capacity(file.rooms.len());

@@ -123,7 +123,16 @@ fn item_of(v: &Value) -> Option<Item> {
 }
 
 fn load(store: &Store) -> Result<Value, String> {
-    let s = store.seeded_json(FILE, json!({"version": 1, "items": {}, "turns": {}, "conversations": {}}))?;
+    load_from(store, false)
+}
+
+fn load_locked(store: &Store) -> Result<Value, String> {
+    load_from(store, true)
+}
+
+fn load_from(store: &Store, locked: bool) -> Result<Value, String> {
+    let empty = json!({"version": 1, "items": {}, "turns": {}, "conversations": {}});
+    let s = if locked { store.seeded_json_locked(FILE, empty) } else { store.seeded_json(FILE, empty) }?;
     if s["version"] != 1 || !s["items"].is_object() || !s["turns"].is_object() || !s["conversations"].is_object() {
         return Err("Saved references could not be read. Nothing was changed.".into());
     }
@@ -207,7 +216,7 @@ pub fn add_folder(store: &Store, picked: &std::path::Path) -> Result<Item, Strin
     let text = path.to_string_lossy().into_owned();
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| text.clone());
     let item = Item { id: crate::native::uuid_v4().map_err(|e| e.to_string())?, name, path: text, repository: None, ..Default::default() };
-    let mut s = load(store)?;
+    let mut s = load_locked(store)?;
     s["items"][&item.id] = json!({"id": item.id, "name": item.name, "path": item.path});
     store.save_json(FILE, &s)?;
     Ok(item)
@@ -215,18 +224,21 @@ pub fn add_folder(store: &Store, picked: &std::path::Path) -> Result<Item, Strin
 
 /// list / select: the references a conversation has (or the ids named, checked).
 pub fn select(store: &Store, mission: Option<&str>, ids: Option<&[String]>) -> Result<Vec<Item>, String> {
-    let s = load(store)?;
+    selected(&load(store)?, mission, ids)
+}
+
+fn selected(s: &Value, mission: Option<&str>, ids: Option<&[String]>) -> Result<Vec<Item>, String> {
     let ids = match ids {
         Some(ids) => ids.to_vec(),
-        None => ids_for(&s, mission)?,
+        None => ids_for(s, mission)?,
     };
-    checked(&s, &ids)
+    checked(s, &ids)
 }
 
 /// bind: after a turn starts, its conversation keeps these references, and the turn's folder is noted.
 pub fn bind(store: &Store, mission: &str, previous: Option<&str>, ids: &[String], cwd: Option<&str>) -> Result<(), String> {
     let _w = writes(store)?;
-    let mut s = load(store)?;
+    let mut s = load_locked(store)?;
     checked(&s, ids)?;
     let root = match previous {
         None => mission.to_owned(),
@@ -254,7 +266,7 @@ pub fn set(store: &Store, mission: &str, ids: &[String]) -> Result<(), String> {
 /// The separate write seam also lets tests refuse the first save before any cache cleanup.
 fn set_saving(store: &Store, mission: &str, ids: &[String], mut save: impl FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
     let _w = writes(store)?;
-    let mut s = load(store)?;
+    let mut s = load_locked(store)?;
     checked(&s, ids)?;
     let root = root_of(&s, mission)?;
     let before: Vec<String> = s["conversations"][&root].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
@@ -273,7 +285,7 @@ pub fn forget(store: &Store, missions: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let _w = writes(store)?;
-    let mut s = load(store)?;
+    let mut s = load_locked(store)?;
     let before: Vec<String> = s["conversations"]
         .as_object()
         .into_iter()
@@ -305,7 +317,7 @@ pub fn forget(store: &Store, missions: &[String]) -> Result<(), String> {
 /// discard: a reference added but not kept on any conversation.
 pub fn discard(store: &Store, id: &str) -> Result<(), String> {
     let _w = writes(store)?;
-    let mut s = load(store)?;
+    let mut s = load_locked(store)?;
     collect(store, &mut s, &[id.to_owned()]);
     store.save_json(FILE, &s)
 }
@@ -515,7 +527,7 @@ pub fn github(store: &Store, copies: &Copies, value: &str) -> Result<Item, Strin
     let item = Item { id: crate::native::uuid_v4().map_err(|e| e.to_string())?, name: source.clone(), path, repository: Some(source), refreshed_at: Some((copies.now)()), problem: None };
     let saved = (|| {
         let _w = writes(store)?;
-        let mut s = load(store)?;
+        let mut s = load_locked(store)?;
         s["items"][&item.id] = item_json(&item);
         store.save_json(FILE, &s)
     })();
@@ -546,7 +558,7 @@ pub fn list(store: &Store, copies: &Copies, mission: Option<&str>) -> Result<Vec
         };
         let state = (|| {
             let gate = writes(store)?;
-            Ok::<_, String>((gate, load(store)?))
+            Ok::<_, String>((gate, load_locked(store)?))
         })();
         let (_w, mut s) = match state {
             Ok(state) => state,
@@ -609,7 +621,7 @@ pub struct Lease {
 /// the agent. An intervening window removal or refresh cannot swap the copies.
 pub fn select_and_lease(store: &Store, mission: Option<&str>, ids: Option<&[String]>) -> Result<(Vec<Item>, Lease), String> {
     let _gate = writes(store)?;
-    let items = select(store, mission, ids)?;
+    let items = selected(&load_locked(store)?, mission, ids)?;
     let mut files = Vec::new();
     for item in &items {
         let file = crate::shared_write::open(store, &lease_name(&item.id))?;
@@ -635,7 +647,7 @@ impl Drop for Lease {
         if self.ids.is_empty() { return; }
         let result = (|| {
             let _gate = writes(&self.store)?;
-            let mut state = load(&self.store)?;
+            let mut state = load_locked(&self.store)?;
             let waiting: Vec<_> = self.ids.iter().filter(|id| state["pendingCollection"].get(id.as_str()).is_some()).cloned().collect();
             if waiting.is_empty() { return Ok::<(), String>(()); }
             collect(&self.store, &mut state, &waiting);

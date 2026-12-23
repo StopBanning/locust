@@ -1,10 +1,8 @@
 //! Native-owned routine definitions. Unknown runtime state is preserved and blocks removal/replay.
 use crate::store::Store;
 use serde_json::{Value, json};
-use std::sync::Mutex;
 pub mod progress;
 pub mod schedule;
-static WRITES: Mutex<()> = Mutex::new(());
 pub const UNREADABLE: &str = "ROUTINES_UNREADABLE";
 pub const MAX_ROUTINES: usize = 64;
 pub const MAX_STEPS: usize = 12;
@@ -72,8 +70,14 @@ pub fn parsed_file(text: &str) -> Result<Value, String> {
     Ok(json!({"schemaVersion": 1, "routines": kept}))
 }
 pub fn list(store: &Store) -> Result<Value, String> {
-    let value = store
-        .seeded_json("routines.json", json!({"schemaVersion":1,"routines":[]}))
+    list_from(store, false)
+}
+fn list_locked(store: &Store) -> Result<Value, String> {
+    list_from(store, true)
+}
+fn list_from(store: &Store, locked: bool) -> Result<Value, String> {
+    let empty = json!({"schemaVersion":1,"routines":[]});
+    let value = if locked { store.seeded_json_locked("routines.json", empty) } else { store.seeded_json("routines.json", empty) }
         .map_err(|_| UNREADABLE)?;
     if value["schemaVersion"] != 1 || !value["routines"].is_array() {
         return Err(UNREADABLE.into());
@@ -86,7 +90,7 @@ pub fn awaits_review(r: &Value) -> bool {
         || r.get("staged").is_some()
 }
 pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
     let name = r["name"].as_str().unwrap_or("").trim();
     if !valid_name(&r["name"]) {
         return Err("Routine name is invalid".into());
@@ -142,7 +146,7 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
     {
         return Err("Routine route is invalid".into());
     }
-    let mut file = list(store)?;
+    let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
     if let Some(at) = rows
         .iter()
@@ -309,8 +313,8 @@ pub fn pause(store: &Store, id: &str, paused: bool, at: &str) -> Result<(), Stri
     })
 }
 pub fn remove(store: &Store, id: &str) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
     if rows
         .iter()
@@ -326,8 +330,8 @@ pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<(), Strin
     if !progress::safe_id(&json!(teammate_id)) {
         return Err("Teammate id is invalid".into());
     }
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
     let before = rows.len();
     rows.retain(|r| r["teammateId"] != teammate_id);
@@ -341,8 +345,8 @@ fn mutate(
     id: &str,
     f: impl FnOnce(&mut Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let r = file["routines"]
         .as_array_mut()
         .and_then(|rs| rs.iter_mut().find(|r| r["routineId"] == id))
@@ -355,8 +359,8 @@ pub fn record_hook_loss(store: &Store, id: &str, count: u64, at: &str) -> Result
     if !progress::safe_id(&json!(id)) || count == 0 || chrono::DateTime::parse_from_rfc3339(at).is_err() {
         return Ok(());
     }
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let Some(r) = file["routines"].as_array_mut().and_then(|rs| rs.iter_mut().find(|r| r["routineId"] == id)) else {
         return Ok(());
     };
@@ -427,8 +431,8 @@ pub fn record_misses(
     store: &Store,
     opened: chrono::DateTime<chrono::Local>,
 ) -> Result<bool, String> {
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let mut changed = false;
     for r in file["routines"].as_array_mut().ok_or(UNREADABLE)? {
         if ["dispatching", "running"].iter().any(|status|r["execution"]["status"]==*status) {

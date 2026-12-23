@@ -8,7 +8,6 @@ use crate::secrets::{rule_secret_refusal, secret_in};
 use crate::store::Store;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::Mutex;
 
 const SCHEMA_VERSION: u64 = 1;
 const MAX_FILE_BYTES: usize = 1024 * 1024;
@@ -32,7 +31,6 @@ pub const SAVED_APPROVALS_REMOVE_ALL: &str = "Remove all";
 pub const SAVED_APPROVALS_KEEP_THEM: &str = "Keep them";
 pub const SAVED_APPROVALS_START_OVER: &str = "Start over: take every rule back at once.";
 
-static WRITES: Mutex<()> = Mutex::new(());
 
 fn empty_file() -> Value {
     json!({ "schemaVersion": SCHEMA_VERSION, "rules": [] })
@@ -136,9 +134,8 @@ fn to_json(rules: &[StoredRule]) -> Value {
     })
 }
 
-fn load(store: &Store) -> Result<Vec<StoredRule>, String> {
-    let file = store
-        .seeded_json(FILE_NAME, empty_file())
+fn load_from(store: &Store, locked: bool) -> Result<Vec<StoredRule>, String> {
+    let file = if locked { store.seeded_json_locked(FILE_NAME, empty_file()) } else { store.seeded_json(FILE_NAME, empty_file()) }
         .map_err(|_| UNREADABLE.to_owned())?;
     let raw = serde_json::to_string(&file).map_err(|_| UNREADABLE.to_owned())?;
     if raw.len() > MAX_FILE_BYTES {
@@ -152,12 +149,11 @@ fn save(store: &Store, rules: &[StoredRule]) -> Result<(), String> {
 }
 
 pub fn list(store: &Store) -> Result<Vec<StoredRule>, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    load(store)
+    load_from(store, false)
 }
 
 pub fn add(store: &Store, draft: ApprovalRuleDraft) -> Result<StoredRule, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "approval-rules.json")?;
     // Validate the draft the way Electron re-parses a candidate before saving.
     let provisional = json!({
         "ruleId": "rule_validation",
@@ -189,7 +185,7 @@ pub fn add(store: &Store, draft: ApprovalRuleDraft) -> Result<StoredRule, String
         return Err(rule_secret_refusal(kind));
     }
 
-    let mut rules = load(store)?;
+    let mut rules = load_from(store, true)?;
     if let Some(same) = rules.iter().find(|r| {
         r.effect == draft.effect
             && r.kind == draft.kind
@@ -230,16 +226,16 @@ pub fn add(store: &Store, draft: ApprovalRuleDraft) -> Result<StoredRule, String
 }
 
 pub fn remove(store: &Store, rule_id: &str) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let rules = load(store)?;
+    let _lock = crate::shared_write::lock(store, "approval-rules.json")?;
+    let rules = load_from(store, true)?;
     let next: Vec<_> = rules.into_iter().filter(|r| r.rule_id != rule_id).collect();
     save(store, &next)
 }
 
 /// Every rule at once: the file is left readable and empty. Returns how many went.
 pub fn remove_all(store: &Store) -> Result<usize, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let rules = load(store)?;
+    let _lock = crate::shared_write::lock(store, "approval-rules.json")?;
+    let rules = load_from(store, true)?;
     let count = rules.len();
     save(store, &[])?;
     Ok(count)
@@ -247,9 +243,9 @@ pub fn remove_all(store: &Store) -> Result<usize, String> {
 
 /// A card was answered by this rule.
 pub fn used(store: &Store, rule_id: &str) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "approval-rules.json")?;
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let rules = load(store)?;
+    let rules = load_from(store, true)?;
     let next: Vec<_> = rules
         .into_iter()
         .map(|rule| {

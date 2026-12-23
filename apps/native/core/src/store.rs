@@ -201,13 +201,45 @@ impl Store {
         name: &str,
         empty: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        self.seeded_json_from(name, empty, false)
+    }
+
+    /// A read within a transaction that already holds this file's shared write lock.
+    pub(crate) fn seeded_json_locked(
+        &self,
+        name: &str,
+        empty: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        self.seeded_json_from(name, empty, true)
+    }
+
+    fn seeded_json_from(
+        &self,
+        name: &str,
+        empty: serde_json::Value,
+        locked: bool,
+    ) -> Result<serde_json::Value, String> {
         use std::io::{Read, Write};
         let path = self
             .check(&self.root.join(name))
             .map_err(|e| e.to_string())?;
         // A file of no bytes is never one this app wrote (save_json writes JSON whole, through a rename): it is what a
         // crash between creating the name and writing it left before (review 13 Dec, D6), and it is seeded again.
-        let empty_left = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0);
+        let is_empty = || std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0);
+        // Unlike seeding a missing name with a no-replace link, repairing a zero-byte file renames
+        // over an old name. That must share the transaction gate too. A plain read must never wait
+        // for it, including from paint: if busy, the next ordinary read can recover the file.
+        let _repair = if !locked && is_empty() && matches!(
+            name, "teammates.json" | "memories.json" | "routines.json" | "approval-rules.json" | "conversation-references.json"
+        ) {
+            let gate = crate::shared_write::open(self, name)?;
+            gate.try_lock().map_err(|_| "Another Locust is saving this data. Nothing was changed; please try again.".to_owned())?;
+            Some(gate)
+        } else {
+            None
+        };
+        // Recheck after acquisition, because a writer may already have repaired and changed it.
+        let empty_left = is_empty();
         if !path.exists() || empty_left {
             let source = self.electron.join(name);
             let body = match std::fs::read(&source) {

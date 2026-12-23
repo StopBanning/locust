@@ -11,7 +11,6 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const GROUPS_UNREADABLE: &str = "GROUPS_UNREADABLE";
@@ -27,7 +26,6 @@ const VALID_MODES: [&str; 5] = ["ask", "accept-edits", "approve-each", "plan", "
 const VALID_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const HEADER_WINDOW: u64 = 128 * 1024;
 
-static WRITES: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupRoute {
@@ -553,7 +551,7 @@ fn with_leave(
 }
 
 pub fn create_group(store: &Store, name: &str) -> Result<Group, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "groups.json")?;
     let (raw, mut listed) = read_source_raw(store)?;
     let cleaned = clean_group_name(name);
     if cleaned.is_empty() {
@@ -576,7 +574,7 @@ pub fn create_group(store: &Store, name: &str) -> Result<Group, String> {
 }
 
 pub fn rename_group(store: &Store, group_id: &str, name: &str) -> Result<Group, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "groups.json")?;
     if !safe_id(group_id) {
         return Err("Group id is invalid".into());
     }
@@ -603,7 +601,7 @@ fn remove_group_with_clock(
     group_id: &str,
     now: impl FnOnce() -> String,
 ) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "groups.json")?;
     if !safe_id(group_id) {
         return Err("Group id is invalid".into());
     }
@@ -655,7 +653,7 @@ fn assign_conversation_with_clock(
     group_id: Option<&str>,
     now: impl FnOnce() -> String,
 ) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "groups.json")?;
     if !safe_id(root) {
         return Err("Conversation id is invalid".into());
     }
@@ -738,7 +736,7 @@ pub fn set_group_route(
     group_id: &str,
     route: Option<GroupRoute>,
 ) -> Result<Group, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "groups.json")?;
     if !safe_id(group_id) {
         return Err("Group id is invalid".into());
     }
@@ -769,7 +767,7 @@ pub fn set_group_instructions(
     group_id: &str,
     instructions: &str,
 ) -> Result<Group, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "groups.json")?;
     if !safe_id(group_id) {
         return Err("Group id is invalid".into());
     }
