@@ -992,6 +992,22 @@ fn resolve_run_folder(
     own_branch_folder(store, teammate, runtime_name, run_folder)
 }
 
+/// The person's own folder for a run that works in a copy of it (a comparison's column, a Scout fix). The run is filed
+/// under that folder, never under the copy (codex-mission.ts:1788-1804: `slot.cwd` moves only where it runs): the copy
+/// goes away, and a conversation filed under it could not be carried on after Keep.
+fn slot_project_folder(store: &Store, electron: &Path, teammate: &Teammate, origin: &Origin, continues: Option<&str>) -> Option<PathBuf> {
+    origin.slot.as_ref()?.cwd.as_ref()?;
+    let named = origin.folder.clone()?;
+    let recorded = continues.and_then(turn_records).and_then(|earlier| earlier.metadata["workspaceId"].as_str().map(str::to_owned));
+    let project = match run_folder_choice(store, electron, teammate, Some(named.clone()), recorded.as_deref()) {
+        Ok(RunFolder::Here(folder)) => folder,
+        _ => named,
+    };
+    // Known from here on, so the conversation carries on there from any other folder.
+    let _ = crate::folders::learn(store, &[(crate::workspace_settings::workspace_id_for(&project), project.to_string_lossy().into_owned())]);
+    Some(project)
+}
+
 /// Conversation cwd: teammate folder, else Electron's last workspace, else ~/Documents/Locust.
 /// Worktree paths (Electron `terminalFolder` when `worktree: true`) are not resolved here yet.
 pub fn folder_for(teammate: &Teammate, electron: &Path) -> Result<PathBuf, String> {
@@ -4037,7 +4053,8 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         }
     }
     // The mode and sandbox the turn really runs in, where it stands, and who started it, as Electron records them.
-    let turn_workspace_id = crate::workspace_settings::workspace_id_for(repository_root.as_deref().unwrap_or(&folder));
+    let filed_under = slot_project_folder(&store, &electron, &job.teammate, &origin, continues_folder_mission.as_deref());
+    let turn_workspace_id = crate::workspace_settings::workspace_id_for(repository_root.as_deref().or(filed_under.as_deref()).unwrap_or(&folder));
     let resolved_route_id = route_id_at_start(runtime_name, model.as_deref(), effective_account.as_deref());
     let mut extra = json!({
         "mode": mode.as_str(),

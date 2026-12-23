@@ -1055,7 +1055,9 @@ fn create_and_start_columns(
             },
             Origin {
                 mode: Some(mode),
-                folder: cwd.clone(),
+                // The person's folder, not the column's copy: what the run is filed under, and what its attachments
+                // are read from (native.rs slot_project_folder, project_folder).
+                folder: folder.clone(),
                 runtime: Some(col.route.runtime.clone()),
                 account: Some(col.route.account.clone()),
                 slot: Some(SlotOrigin {
@@ -1702,7 +1704,7 @@ fn slot_origin_for(
     };
     let origin = Origin {
         mode: Some(mode),
-        folder: slot_cwd.clone(),
+        folder: folder.map(std::path::Path::to_path_buf),
         runtime: Some(col.route.runtime.clone()),
         account: Some(col.route.account.clone()),
         slot: Some(SlotOrigin {
