@@ -82,9 +82,6 @@ fn after_end(item: &Item) -> bool {
     matches!(item, Item::Tool { detail, .. } if detail.after_end)
 }
 
-/// The turn's items as the thread draws them. A message stands where it BEGAN (the ledger holds it at its first piece),
-/// so narration restated after the next call stays before it; a message with nothing on screen neither splits the steps
-/// nor draws; a row born after the run ended is left to the foot; and a call still going is the live line's.
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     static THREAD_PIECE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -93,6 +90,9 @@ thread_local! {
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn take_thread_piece_calls() -> usize { THREAD_PIECE_CALLS.with(|count| count.replace(0)) }
 
+/// The turn's items as the thread draws them. A message stands where it BEGAN (the ledger holds it at its first piece),
+/// so narration restated after the next call stays before it; a message with nothing on screen neither splits the steps
+/// nor draws; a row born after the run ended is left to the foot; and a call still going is the live line's.
 pub fn thread_pieces(items: &[Item], running: bool) -> Vec<Piece> {
     #[cfg(any(test, feature = "test-hooks"))]
     THREAD_PIECE_CALLS.with(|count| count.set(count.get() + 1));
