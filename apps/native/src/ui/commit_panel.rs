@@ -624,6 +624,45 @@ mod tests {
         }
     }
 
+    // CommitChanges.tsx:71–78: returning to a quiet window reads Git again.
+    // A real local repository gains a change while the window is unfocused.
+    #[test]
+    fn job207_commit_control_reads_the_folder_on_actual_window_return() {
+        let (_temp, store) = crate::org::tests::temp_store();
+        let folder = store.root().join("commit-return");
+        std::fs::create_dir_all(&folder).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&folder).args(args).output().unwrap();
+            assert!(out.status.success(), "fixture git: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "fixture"]);
+        let mut s = State::default();
+        crate::scenes::thread_end_scene(&mut s);
+        s.browser.initialized = true;
+        s.teammates[s.selected].folder = Some(folder.to_string_lossy().into_owned());
+        s.ledger.as_mut().unwrap().header.folder = Some(folder.to_string_lossy().into_owned());
+        s.commit.changes = Some((folder.clone(), FolderChanges::None(Nothing::Clean)));
+        s.commit.open = false;
+        let mut rt = Runtime::new(s, crate::view, (1400.0, 850.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("commit-header").is_none(), "clean Git has no Commit control");
+        rt.window_focus(false);
+        rt.frame(0.016);
+        std::fs::write(folder.join("new.txt"), "a local edit").unwrap();
+        let (wake, heard) = std::sync::mpsc::channel();
+        rt.update(|s, _| s.commit_read_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); })));
+        rt.window_focus(true);
+        rt.frame(0.016);
+        if heard.try_recv().is_err() {
+            assert!(rt.state.commit_read_job.is_pending(), "refocus asks the real folder reader");
+            heard.recv_timeout(std::time::Duration::from_secs(30)).expect("local folder read finished");
+        }
+        rt.update(|s, _| { assert!(poll(s)); });
+        rt.frame(0.016);
+        assert!(rt.find("commit-header").is_some(), "the actual header offers Commit for the newly dirty folder");
+    }
+
     // CommitChanges.tsx `lc-commit__actions`: Commit (`lc-primarybutton`), Commit and push, Open a pull request (`lc-button`).
     #[test]
     fn the_commit_actions_are_buttons_with_electrons_words_in_its_order() {
