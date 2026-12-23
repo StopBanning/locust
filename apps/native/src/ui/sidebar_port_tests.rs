@@ -427,11 +427,22 @@ fn the_places_stand_4_under_the_search_and_brighten_under_the_pointer() {
     assert_eq!(css(".lc-sidebar__places button", "flex"), "1 1 auto");
     let rooms = info(&rt, "sidebar-place-rooms").rect;
     let routines = info(&rt, "sidebar-place-routines").rect;
-    let first = conversations[0] - (places[0] + bar[3]);
-    let last = right(places) - bar[1] - right(routines);
-    close(first, last, "a sixth of the spare room at each end");
-    close(rooms[0] - right(conversations), first + last, "a third between places");
-    close(routines[0] - right(rooms), first + last, "a third between places");
+    // The places fill the bar, so the line on Rooms' and Routines' left edge (:9584) stands halfway between two words.
+    close(conversations[0], places[0] + bar[3], "from the bar's own padding");
+    close(rooms[0], right(conversations), "one place ends where the next begins");
+    close(routines[0], right(rooms), "one place ends where the next begins");
+    close(right(routines), right(places) - bar[1], "to the bar's own padding");
+    let room = |words: &str, place: [f32; 4], line: f32| {
+        let drawn = words_in(&rt, words, place).rect;
+        // The 14 icon and its 4 gap stand before the word, inside the line and 3 of padding.
+        let before = drawn[0] - 18.0 - place[0] - line;
+        close(before, right(place) - right(drawn), "the word is centred in its place");
+        before
+    };
+    let sixth = room("Conversations", conversations, 0.0);
+    close(room("Rooms", rooms, 1.0), sixth, "the same room beside every word");
+    close(room("Routines", routines, 1.0), sixth, "the same room beside every word");
+    assert_eq!(css(".lc-sidebar__places button + button", "border-radius"), "0", "a straight line");
     near(ink(&rt, words_in(&rt, "Rooms", rooms).rect), rest, "at rest");
     point_at(&mut rt, rooms);
     near(ink(&rt, words_in(&rt, "Rooms", info(&rt, "sidebar-place-rooms").rect).rect), lit, "under the pointer");

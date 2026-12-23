@@ -1572,9 +1572,15 @@ fn places_tabs(l: &crate::look::controls::Look) -> El {
             // shell.css:24–37,9589–9603,25957–25959 and tokens.css:570: the inherited
             // line box is taller than the icon. Apply it to the three tabs, not the separate pinned rows.
             .h(PLACE_WORDS * 1.55 + 2.0 * PLACE_PAD_Y)
-            .shrink()
+            // `flex: 1 1 auto` and `justify-content: center` (:9592): each place starts as wide as its word and takes a
+            // third of the spare room, so its line stands halfway between two words.
+            .grow_from_content(1.0)
+            .min_w(0.0)
             .center()
             .border_sides([0.0, 0.0, 0.0, if first { 0.0 } else { 1.0 }], l.c("border-hairline"))
+            .border_layout()
+            // `.lc-sidebar__places button + button` (:9584): square, so the line does not curl at its ends.
+            .radius(if first { PLACE_RADIUS } else { 0.0 })
             .help(help)
             .key(format!("sidebar-place-{}", words.to_lowercase()))
             .on_press(press)
@@ -1586,10 +1592,6 @@ fn places_tabs(l: &crate::look::controls::Look) -> El {
         .px(PLACES_SIDE)
         .pb(PLACES_BOTTOM)
         .center_y()
-        // `flex: 1 1 auto` shares the spare room out a third to each place, its word centred in it: the words stand
-        // where `justify-content: space-around` puts them. Rune grows only from a zero basis, which would make the
-        // places equal thirds and cut "Conversations".
-        .justify_around()
         .child(tab(&crate::look::icons::INBOX, "Conversations", format!("All conversations ({})", window_keys("Ctrl 1")), crate::missions_screen::open, true))
         .child(tab(&crate::look::icons::USERS, "Rooms", format!("Rooms — ask several teammates at once ({})", window_keys("Ctrl 4")), crate::room_screen::open_list, false))
         .child(tab(&crate::look::icons::CLOCK, "Routines", "Routines — work that repeats".to_owned(), crate::routines_panel::open, false))
