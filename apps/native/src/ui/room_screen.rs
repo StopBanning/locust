@@ -3240,7 +3240,8 @@ mod tests {
         assert!(landed.rect[1] >= header.rect[1] + header.rect[3] - 1.0, "header cannot cover the answer");
         assert!((landed.rect[1] - pane.rect[1]).abs() < 2.0, "own answer reaches the start of the room's viewport");
         assert!(landed.visible[3] > 0.0);
-        assert!(elem(&rt, face).focusable, "face is a keyboard-reachable button");
+        let face_node = elem(&rt, face);
+        assert!(face_node.focusable && face_node.focused, "face keeps its real button focus");
     }
 
     // --- room-answers-side-by-side.test.ts (4) ---

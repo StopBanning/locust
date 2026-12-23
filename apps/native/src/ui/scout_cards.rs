@@ -2884,7 +2884,10 @@ pub(super) mod tests {
     // ScoutCards.tsx:173-180: the actual Board and title-bar presses centre the requested card.
     #[test]
     fn job205_scout_card_is_centred_on_every_press_but_manual_scroll_wins() {
-        let mut cards = vec![board_wait_card_now(false)];
+        let mut cards = vec![
+            make_card("first", ScoutUrgency::Now, "Another urgent notice that comes before the target."),
+            board_wait_card_now(false),
+        ];
         cards.extend((0..8).map(|i| make_card(&format!("other-{i}"), ScoutUrgency::Soon, &format!("Another notice {i}"))));
         let mut s = board_test_state(cards, false);
         s.scout.show_all = true;
@@ -2902,7 +2905,8 @@ pub(super) mod tests {
         settle(&mut rt);
         assert!(centre_error(&rt) < 2.0, "Board press centres the card: {}", centre_error(&rt));
         for _ in 0..2 {
-            rt.update(|_, tx| tx.scroll_to_instant("home-pane", 0.0, 0.0));
+            let pane = scout_element(&rt, "home-pane").rect;
+            rt.wheel(pane[0] + pane[2] / 2.0, pane[1] + pane[3] / 2.0, 5000.0);
             settle(&mut rt);
             assert!(centre_error(&rt) > 20.0, "manual scroll is not pulled back");
             click_key(&mut rt, "titlebar-needs-you");

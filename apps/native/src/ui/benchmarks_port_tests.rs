@@ -322,7 +322,8 @@ fn job205_benchmark_opens_and_returns_to_its_section_without_recapturing_scroll(
     settle(&mut rt);
     press(&mut rt, "benchmark-row-origin");
     assert!(at_benchmark(&rt), "opening the list row shows the section");
-    rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 0.0, 0.0));
+    let pane = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("compare-scroll") && !e.exiting).unwrap().rect;
+    rt.wheel(pane[0] + pane[2] / 2.0, pane[1] + pane[3] / 2.0, 5000.0);
     settle(&mut rt);
     assert!(!at_benchmark(&rt), "reading the answers is not pulled back to the benchmark");
     // Bring the run button into view as the person would by scrolling. This isn't the reveal under test.
@@ -334,7 +335,8 @@ fn job205_benchmark_opens_and_returns_to_its_section_without_recapturing_scroll(
     settle(&mut rt);
     press(&mut rt, "compare-back");
     assert!(at_benchmark(&rt), "returning from the run shows the benchmark again");
-    rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 0.0, 0.0));
+    let pane = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("compare-scroll") && !e.exiting).unwrap().rect;
+    rt.wheel(pane[0] + pane[2] / 2.0, pane[1] + pane[3] / 2.0, 5000.0);
     settle(&mut rt);
     assert!(!at_benchmark(&rt), "return reveal is one-shot too");
 }
