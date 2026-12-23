@@ -428,6 +428,7 @@ fn a_window_joined_over_the_socket_hears_a_start_and_one_that_came_before_it() {
 
 // case: apps/desktop/src/main/index.ts:3058–3061 (a kept command list tells the open window), over the shared engine's own
 // Unix socket. The line a window really writes to join the feed is given to a real engine, so the two ends cannot drift.
+#[cfg(unix)]
 #[test]
 fn a_window_joining_over_the_socket_asks_for_and_is_told_of_changed_command_lists() {
     let t = Temp::new();
