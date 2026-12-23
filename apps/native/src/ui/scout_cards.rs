@@ -1408,7 +1408,7 @@ pub(super) fn reveal_card(s: &mut State, id: &str, tx: &mut Tx) {
                     noticed_rows::Entry::Card(card) => card,
                     noticed_rows::Entry::Row(notice) => notice.newest(),
                 };
-                tx.scroll_center_in("home-pane", format!("scout-card-{}", card.card_id));
+                tx.scroll_center_in_instant("home-pane", format!("scout-card-{}", card.card_id));
                 break;
             }
         }
