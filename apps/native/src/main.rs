@@ -537,6 +537,9 @@ fn begin_ledger(
         // Scrolled up in the conversation left behind is not scrolled up in this one: the way back down waits for this
         // one's own scroll (JumpToBottom.tsx `away`, set by the thread it sits in), as leave_ledger clears it.
         s.thread_away = false;
+        // Thread.tsx:1630–1638 jumps the new identity to its newest words
+        // in the layout commit, not in an animated scroll after the change.
+        tx.scroll_to_bottom_instant("messages");
     }
     let folder = header.folder.clone();
     // Preserve existing Session and transcript items when continuing the same ledger conversation.
@@ -734,7 +737,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
             begin_ledger(s, conversation, String::new(), header, None, tx);
             switch_recent_draft(s, previous_key);
             s.diff_notes.switch(conversation_draft_key(s));
-            tx.scroll_to_bottom("messages");
+            tx.scroll_to_bottom_instant("messages");
             return;
         }
     }
@@ -742,7 +745,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     s.diff_notes.switch(conversation_draft_key(s));
     // Reset status when switching from a ledger to a teammate without a ledger.
     set_status(s, id, "Ready", StatusTone::Muted);
-    tx.scroll_to_bottom("messages");
+    tx.scroll_to_bottom_instant("messages");
 }
 
 #[cfg(test)]
@@ -2369,7 +2372,7 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     );
     switch_recent_draft(s, previous_draft);
     set_status(s, &id, "Loading…", StatusTone::Muted);
-    tx.scroll_to_bottom("messages");
+    tx.scroll_to_bottom_instant("messages");
 
     if !s.demo {
         // Tag the opening request with both the teammate ID and conversation ID.
