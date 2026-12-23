@@ -44,9 +44,10 @@ pub(super) fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let next = questions.iter().find(|q| !q.options.is_empty() && !chosen.contains_key(q.id))
         .map(|q| format!("question-{}-option-0", q.id))
         .unwrap_or_else(|| "send-answers".into());
+    let scope = format!("approval-{id}");
     s.approval_forms.entry(id).or_default().answers.chosen.insert(question, label);
     // ApprovalCard.tsx:86–91: the next unanswered option, otherwise Send.
-    tx.focus_key(next);
+    tx.focus_key_within(scope, next);
     true
 }
 

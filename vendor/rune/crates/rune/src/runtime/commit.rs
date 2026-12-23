@@ -97,7 +97,7 @@ impl<S: 'static> Runtime<S> {
         self.focus_before_commit = self.focused.clone();
         // Settle layout reads first so a field that mounts once a rect is known is in `nodes`.
         measured = self.settle_layout_reads(measured, tx);
-        if self.sync_requested_focus(&mut measured.nodes, tx.focus_request.as_deref()) {
+        if self.sync_requested_focus(&mut measured.nodes, tx.focus_request.as_ref()) {
             self.discard_measured(measured);
             measured = self.measure(tx);
             measured = self.settle_layout_reads(measured, tx);

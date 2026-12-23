@@ -290,7 +290,7 @@ impl<S: 'static> Runtime<S> {
         }
         changed
     }
-    pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>, explicit: Option<&str>) -> bool {
+    pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>, explicit: Option<&(String, Option<String>)>) -> bool {
         for old in &self.nodes {
             if let Some(input) = &old.input
                 && input.edit.focused
@@ -358,11 +358,16 @@ impl<S: 'static> Runtime<S> {
         let new_input = requested.clone().find(|&(p, edit)| newly_requested(p, edit))
             .or_else(|| virtual_req().filter(|&(p, edit)| newly_requested(p, edit)).min_by_key(|&(p, _)| p))
             .map(|(p, _)| p.to_owned());
-        let modal = nodes.iter().rposition(|n| n.handlers.get().is_some_and(|h| h.modal.is_some()));
+        let modal = (0..nodes.len()).rev().find(|&j| shown(j)
+            && nodes[j].handlers.get().is_some_and(|h| h.modal.is_some()));
         let reachable = |j: usize| shown(j) && modal.is_none_or(|m| j >= m)
             && (nodes[j].focus.enabled || nodes[j].input.as_ref().is_some_and(|i| i.access.is_some()));
-        let direct = explicit.and_then(|key| (0..nodes.len())
-            .find(|&j| reachable(j) && nodes[j].key.as_deref() == Some(key))
+        let direct = explicit.and_then(|(key, scope)| (0..nodes.len())
+            .find(|&j| reachable(j) && nodes[j].key.as_deref() == Some(key.as_str())
+                && scope.as_ref().is_none_or(|scope| {
+                    std::iter::successors(nodes[j].parent, |&p| nodes[p].parent)
+                        .any(|p| nodes[p].key.as_ref() == Some(scope))
+                }))
             .map(|j| nodes[j].path.clone()));
         let held = new_input.as_deref().or(self.focused.as_deref());
         let mount = (0..nodes.len()).find_map(|j| {
