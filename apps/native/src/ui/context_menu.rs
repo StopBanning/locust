@@ -601,7 +601,9 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, name: &str, pare
             .checked(entry.checked)
             .disabled(entry.disabled_reason.is_some())
             .focusable(entry.disabled_reason.is_none());
-        if entry.disabled_reason.is_none() {
+        if let Some(why) = &entry.disabled_reason {
+            r = r.description(why.clone()).help(why.clone());
+        } else {
             r = r.on_press_tx(move |s: &mut State, tx| choose(s, &pick, tx));
         }
         if entry.checked {
@@ -728,6 +730,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
                 .role("menuitem")
                 .label(item.label.clone())
                 .description(why.clone())
+                .help(why.clone())
                 .disabled(true)
                 .w_full()
                 .min_h(ROW_H)
