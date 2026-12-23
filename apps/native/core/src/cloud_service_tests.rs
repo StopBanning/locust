@@ -155,9 +155,7 @@ fn wait(ticket: Ticket) -> Result<Reply, String> {
     let limit = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(result) = ticket.poll() {
-            return result.map_err(|error| match error {
-                CloudComputerError::Other(text) | CloudComputerError::Permission(text) => text,
-            });
+            return result.map_err(CloudComputerError::words);
         }
         assert!(Instant::now() < limit, "cloud reply did not land");
         std::thread::yield_now();
