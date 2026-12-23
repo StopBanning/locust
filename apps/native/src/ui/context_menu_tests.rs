@@ -365,3 +365,44 @@ fn job205_submenu_keyboard_choice_performs_only_the_enabled_entry() {
     assert!(!has(&rt, "row-menu"));
     assert_eq!(board.text().as_deref().map(String::as_str), Some("m_kevin"));
 }
+
+/// A menu opened from a control that never had the keyboard (its chord, a press on a plain element) still hands it back
+/// to the control it hangs from.
+#[test]
+fn a_menu_gives_the_keyboard_to_the_control_it_hangs_from() {
+    let mut rt = Runtime::new(State::default(), |s, cx| {
+        let measured = cx.layout("row-menu").map(|r| (r[2], r[3]));
+        col().w_full().h_full()
+            .child(row().key("menu-origin").size(150., 30.).focusable(true).role("button").label("Actions").on_press(|_: &mut State| {}))
+            .children(view(s, &Palette::new(true), VIEW, measured))
+    }, VIEW, Env::new(true, 1.0));
+    rt.frame(0.016);
+    assert!(rt.elements().iter().all(|e| !e.focused));
+    rt.update(|s, _| s.row_menu = Some(MenuState { x: 10., y: 45., anchor: Some("menu-origin".into()), items: electron_items(), ..Default::default() }));
+    for _ in 0..3 { rt.frame(0.016); }
+    assert!(has(&rt, "row-menu"));
+    job205_key(&mut rt, Key::Escape);
+    assert!(!has(&rt, "row-menu"));
+    job205_focused(&rt, "menu-origin");
+}
+
+/// An entry that cannot be chosen says so to a screen reader, in the list beside a row as in the menu itself.
+#[test]
+fn a_refused_entry_in_the_list_beside_a_row_is_said_to_be_unavailable() {
+    fn states(node: &serde_json::Value, key: &str) -> Option<String> {
+        if node["key"] == key { return Some(node["states"].to_string()); }
+        node["children"].as_array()?.iter().find_map(|n| states(n, key))
+    }
+    let mut rt = drawn();
+    rt.update(|s, _| {
+        s.row_menu.as_mut().unwrap().items[2].submenu = Some(vec![Item::new("Unavailable", "").refused(Some("Not now")), Item::new("Other", "")]);
+    });
+    job205_key(&mut rt, Key::Home);
+    job205_key(&mut rt, Key::Down);
+    job205_key(&mut rt, Key::Down);
+    job205_key(&mut rt, Key::Right);
+    let tree = rt.accessibility_json();
+    let said = |key: &str| states(&tree, key).unwrap_or_else(|| panic!("no {key}"));
+    assert!(said("row-menu-sub-item-unavailable").contains("disabled"));
+    assert!(!said("row-menu-sub-item-other").contains("disabled"));
+}

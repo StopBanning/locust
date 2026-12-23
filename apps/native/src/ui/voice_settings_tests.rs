@@ -419,3 +419,18 @@ fn saves_are_answered_in_the_order_they_were_made_and_no_press_waits_on_the_keyc
     assert!(rt.state.settings_panel.voice.settings.as_ref().is_some_and(|v| !v.has_key));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A read asked for before a save would put back what the save changed, so the save drops it.
+#[test]
+fn a_save_drops_the_read_made_before_it() {
+    let root = dir("older-read");
+    let (mut rt, _) = window(&root, "darwin");
+    assert!(rt.state.settings_panel.voice.settings.as_ref().is_some_and(|v| !v.has_key));
+    let (late, reading) = std::sync::mpsc::channel();
+    rt.state.settings_panel.voice.reading = Some(reading);
+    save(&mut rt.state, serde_json::json!({"key": MADE_UP}));
+    assert!(late.send(Err("an older answer".into())).is_err(), "nobody waits for the older read any more");
+    answered(&mut rt);
+    assert!(rt.state.settings_panel.voice.settings.as_ref().is_some_and(|v| v.has_key));
+    let _ = std::fs::remove_dir_all(&root);
+}

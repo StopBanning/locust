@@ -145,6 +145,18 @@ fn enter_in_the_message_box_is_not_the_bars() {
     rt.key(KeyEvent { key: Key::Enter, mods: Mods { shift: true, ..Mods::default() } });
     rt.frame(TICK);
     assert_eq!(rt.state.find_index, 0, "a new line in a message steps no match");
+    // With the cursor in neither box, Enter is nobody's: the bar takes it only in its own field.
+    rt.update(|s, _| { s.find_query.focused = false; s.draft.focused = false; });
+    settle(&mut rt);
+    assert!(!rt.state.find_query.focused && rt.state.find_open);
+    enter(&mut rt, false);
+    assert_eq!(rt.state.find_index, 0, "Enter outside the bar steps no match");
+    let (x, y) = rt.find("find-query").expect("the bar's field");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    enter(&mut rt, false);
+    assert_eq!(rt.state.find_index, 1, "Enter in the bar's field steps to the next match");
 }
 
 #[test]

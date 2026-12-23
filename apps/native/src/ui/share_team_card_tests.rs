@@ -415,3 +415,28 @@ fn the_shared_team_preview_and_export_draw_the_teammates_worn_pet() {
     let (export, _) = art.presented(key).expect("the exported picture draws the same pet");
     assert_eq!([export[2], export[3]], [size, size]);
 }
+
+/// The saved picture is drawn on a worker, where the window's pets are not: Save image hands them over with the rest.
+#[test]
+fn save_image_takes_the_pets_the_window_has_drawn() {
+    let mut rt = window();
+    rt.update(|s, _| {
+        s.people_panel.share_card_payload["teammates"][0]["avatar"]["pet"] = json!({"id": "hoodie-cat", "source": "bundled"});
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.rgba(2, 2, vec![255; 16]);
+        s.pet_faces.sheets.borrow_mut().insert("bundled/hoodie-cat".into(), crate::pet_faces::Sheet::Ready {
+            cells: [((0, 0), image)].into(), rows: 11, tweens: 1, puppet: None,
+        });
+    });
+    frame(&mut rt);
+    let (began, started) = mpsc::channel();
+    rt.state.people_panel.share_card_draw = Some(std::sync::Arc::new(move |picture, _| {
+        began.send(picture.clone()).unwrap();
+        Err(std::io::Error::other("only the picture is wanted here"))
+    }));
+    press(&mut rt, "team-card-save");
+    rt.resolve_file_dialog(Some(std::env::temp_dir().join(format!("locust-pets-{}.png", locust_core::invariants::unique_nanos())))).unwrap();
+    frame(&mut rt);
+    let picture = started.recv_timeout(Duration::from_secs(10)).expect("the export worker was given the picture");
+    assert!(share_card_frame(&picture).0.presented("pet-team-share-face-tm_share_0").is_some(), "the saved picture draws the pet");
+}

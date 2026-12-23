@@ -384,3 +384,17 @@ fn a_keychain_notice_does_not_replace_the_conversations_scroller() {
         assert!((position(&rt) - scrolled).abs() < 1.0, "the existing reader stays at the same scroll offset");
     }
 }
+
+/// shell.css:12113-12124 `.lc-boardwait__command { max-height: 9.5em; overflow: auto }`: a long command scrolls in its box.
+#[test]
+fn a_long_command_scrolls_inside_nine_and_a_half_lines_of_its_own_size() {
+    let long = (0..40).map(|n| format!("step {n}")).collect::<Vec<_>>().join("\n");
+    for (command, scrolls) in [(long.as_str(), true), ("pnpm test", false)] {
+        let mut s = busy_board();
+        s.home.asks.insert("asks".into(), ask("asks", Some(command)));
+        let all = elements(&runtime(s, 1400.0));
+        let boxed = rect(&all, "board-command-box-ap_asks")[3];
+        let most = 9.5 * crate::look::type_::BOARD_COMMAND.size;
+        assert!(if scrolls { (boxed - most).abs() < 0.6 } else { boxed < most / 2.0 }, "{boxed} of {most}");
+    }
+}
