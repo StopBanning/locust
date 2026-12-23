@@ -762,7 +762,8 @@ pub(super) fn pull_link_chip(link: &LinkedPullRequest, p: &Palette) -> El {
         .fill(l.c("bg-control"))
         .border(1.0, l.c("border-card"))
         .role("status")
-        .label(hover)
+        .label(hover.clone())
+        .help(hover)
         .child(text(word).font(type_::LABEL).color(l.c("text-secondary")));
     if link.checks != PullLinkChecks::None {
         let dot_tone = match link.checks {
@@ -1068,6 +1069,9 @@ mod tests {
         let t1 = collect_text(&rt1);
         assert!(t1.contains("Open"));
         assert!(t1.contains("Open · 3 of 4 checks passed · 1 running"));
+        // ThreadItems.tsx:244: the check status is a hover, not only an AX label.
+        assert_eq!(rt1.elements().into_iter().find(|e| e.key.as_deref() == Some("pr-link-chip")).unwrap().help.as_deref(),
+            Some("Open · 3 of 4 checks passed · 1 running"));
         let mark1 = rt1.elements().into_iter().find(|e| e.key.as_deref() == Some("pr-link-mark")).expect("running mark");
         assert_eq!(mark1.fill, l.c("amber"));
 
