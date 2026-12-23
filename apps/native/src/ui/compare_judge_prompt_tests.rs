@@ -103,11 +103,14 @@ fn compare_judge_explains_blind_models_without_the_setup_note() {
 
 // Records the app's actual judge requests. A fake engine here means no tools, account or network is used.
 #[derive(Default)]
-struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>);
+struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool);
 impl EngineApi for FakeEngine {
     fn send(&self, job: native::Send, origin: Origin) -> Result<locust_core::engine::Started, String> {
         let mut calls = self.0.lock().unwrap();
         calls.push((job, origin));
+        if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err("The fixture judge refused the draft.".into());
+        }
         Ok(locust_core::engine::Started { conversation_id: format!("fixture_judge_{}", calls.len()), mode: "ask".into(), turn: None })
     }
     fn stop(&self, _: &str) -> Result<String, String> { Err("no live run".into()) }
@@ -373,4 +376,92 @@ fn a_benchmark_run_that_started_but_could_not_be_written_down_is_named() {
     for n in 2..=4 {
         assert!(said.contains(&locust_core::compare::admitted_receipt_problem(&format!("fixture_judge_{n}"))), "{said}");
     }
+}
+
+// App.tsx:9928–9929; CompareView.tsx:721–733,797: the refusal sits in
+// the judge's own section, not in the top bar, and a retry clears it.
+#[test]
+fn a_refused_rubric_draft_says_why_in_the_judges_section() {
+    const CHILD: &str = "LOCUST_COMPARE_DRAFT_REFUSAL_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::a_refused_rubric_draft_says_why_in_the_judges_section");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"]).env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let engine = Arc::new(FakeEngine::default());
+    engine.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, _store, mut rt) = window(false);
+    rt.state.browser.initialized = true;
+    press(&mut rt, "compare-draft-points");
+    assert_eq!(engine.0.lock().unwrap().len(), 1, "one actual press, one request");
+    let elements = rt.elements();
+    let note = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("compare-draft-problem"))
+        .expect("the judge's refusal must be drawn");
+    let draft = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("compare-draft-line")).unwrap();
+    assert_eq!(note.text.as_deref(), Some("The fixture judge refused the draft."));
+    assert!(note.rect[1] >= draft.rect[1] + draft.rect[3] - 0.5, "the note is below the draft offer");
+    assert!(rt.find("compare-problem").is_none(), "not a top-bar notice");
+    let id = rt.state.compare.active_id.clone().unwrap();
+    assert!(rt.state.compare.criteria.get(&id).is_none_or(|e| e.text.is_empty()));
+    press(&mut rt, "compare-draft-points");
+    assert_eq!(engine.0.lock().unwrap().len(), 2, "the real retry can be pressed");
+    assert!(rt.find("compare-draft-problem").is_none(), "retry clears the refusal");
+}
+
+// Electron main/index.ts:8450: a draft that finished without any readable
+// points tells the person to write them or pick another model.
+// CompareView.tsx:721–733,797: the notice belongs to the judge's own box.
+#[test]
+fn a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again() {
+    const CHILD: &str = "LOCUST_COMPARE_EMPTY_DRAFT_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"]).env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let engine = Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, _store, mut rt) = window(false);
+    rt.state.browser.initialized = true;
+    let id = rt.state.compare.active_id.clone().unwrap();
+    let complete = |rt: &mut Runtime<State>, words: &str| {
+        let draft = rt.state.compare.draft_mission_id.clone().expect("the mounted draft button admitted a run");
+        let ledger_dir = rt.state.data.as_ref().unwrap().ledger_dir().unwrap();
+        std::fs::create_dir_all(&ledger_dir).unwrap();
+        use serde_json::json;
+        let rows = [
+            json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":draft,"runtime":"opencode","model":"opencode/judge-free","prompt":"Draft","createdAt":"2026-10-21T12:00:00Z"}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-10-21T12:00:01Z","type":"message.delta",
+                "payload":{"itemId":"draft","text":words,"operation":"replace","final":true}}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
+        ];
+        std::fs::write(ledger_dir.join(format!("{draft}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        rt.update(|s, _| { poll(s); });
+        settle(rt);
+    };
+    press(&mut rt, "compare-draft-points");
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    complete(&mut rt, "I have no rubric to offer.");
+    let elements = rt.elements();
+    let note = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("compare-draft-problem"))
+        .expect("the judge finished, but the missing points must be said in the actual window");
+    let draft = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("compare-draft-line")).unwrap();
+    assert_eq!(note.text.as_deref(), Some("It wrote no points. Write them yourself, or pick another model."));
+    assert_eq!(note.role, "status");
+    assert!(note.rect[1] >= draft.rect[1] + draft.rect[3] - 0.5);
+    assert!(rt.state.compare.criteria.get(&id).is_none_or(|edit| edit.text.is_empty()));
+    press(&mut rt, "compare-draft-points");
+    assert_eq!(engine.0.lock().unwrap().len(), 2);
+    assert!(rt.find("compare-draft-problem").is_none());
+    complete(&mut rt, "POINT 1: Explains the cause.");
+    assert!(rt.find("compare-draft-problem").is_none());
+    assert!(words(&rt).contains("Explains the cause."), "valid points are actually drawn");
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|edit| edit.text.as_str()), Some("Explains the cause."));
 }
