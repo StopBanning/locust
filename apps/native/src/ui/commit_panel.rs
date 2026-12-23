@@ -561,6 +561,62 @@ mod tests {
         rt.frame(0.016);
     }
 
+    fn commit_dismissal_window() -> Runtime<State> {
+        let mut s = State::default();
+        scene(&mut s);
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        s.browser.initialized = true;
+        let mut rt = Runtime::new(s, |s, _| {
+            col().w_full().h_full().child(view(s, &Palette::new(true)).unwrap_or_else(el))
+                .child(row().key("outside-commit-fixture").role("button").focusable(true)
+                    .child(text("Other control").font(type_::BODY))
+                    .on_press(|s: &mut State| s.status = "Other control was pressed".into()))
+                .child(text(s.status.clone()).key("outside-commit-receipt").font(type_::BODY))
+        }, (740.0, 720.0), Env::new(true, 1.0));
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        rt
+    }
+
+    // CommitChanges.tsx:81–92 — a mousedown outside the form dismisses it
+    // without swallowing that control's own press, except while busy/drafting.
+    #[test]
+    fn job207_commit_away_dismisses_on_down_but_the_other_control_still_acts() {
+        for (working, drafting, closes) in [(None, false, true), (None, true, false), (Some(Then::Commit), false, false)] {
+            let mut rt = commit_dismissal_window();
+            rt.update(|s, _| { s.commit.working = working; s.commit.drafting = drafting; });
+            rt.frame(0.016);
+            assert!(rt.find("commit-form").is_some());
+            let (x,y) = rt.find("outside-commit-fixture").unwrap();
+            rt.pointer_down(x,y);
+            rt.frame(0.016);
+            assert_eq!(rt.find("commit-form").is_none(), closes, "the real outside down dismisses only idle Commit");
+            rt.pointer_up(x,y);
+            rt.frame(0.016);
+            assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("outside-commit-receipt")
+                && e.text.as_deref() == Some("Other control was pressed")));
+        }
+    }
+
+    // CommitChanges.tsx:88–90 — Escape closes even while drafting but not
+    // while a commit action is outstanding.
+    #[test]
+    fn job207_commit_escape_closes_unless_a_commit_action_is_working() {
+        for (working, drafting, closes) in [(None,false,true), (None,true,true), (Some(Then::Commit),false,false)] {
+            let mut rt = commit_dismissal_window();
+            rt.update(|s, _| {
+                s.commit.working = working;
+                s.commit.drafting = drafting;
+                s.draft.replace_text("My separate draft");
+            });
+            rt.frame(0.016);
+            rt.key(Key::Escape.into());
+            rt.frame(0.016);
+            assert_eq!(rt.find("commit-form").is_none(), closes);
+            if closes { assert_eq!(rt.state.draft.text, "My separate draft", "Escape dismisses Commit, not the unrelated draft"); }
+        }
+    }
+
     // CommitChanges.tsx `lc-commit__actions`: Commit (`lc-primarybutton`), Commit and push, Open a pull request (`lc-button`).
     #[test]
     fn the_commit_actions_are_buttons_with_electrons_words_in_its_order() {
