@@ -194,6 +194,7 @@ fn an_apps_queued_message_is_read_from_its_file_and_discard_takes_it_out() {
     let id = queue.list().unwrap()[0].id.clone();
     // The card slides up from behind the message box, which takes the presses on what it still covers.
     rt.settle_all();
+    rt.frame(0.016);
     press(&mut rt, &format!("app-queued-discard-{id}"));
     assert!(queue.list().unwrap().is_empty(), "out of the file");
     assert!(drawn(&rt, "Then run the tests.").is_none(), "and off the card");
@@ -261,4 +262,36 @@ fn the_words_given_mid_turn_draw_as_the_persons_with_their_mark_an_apps_as_the_a
     assert!(mark.rect[1] > said.rect[1], "the mark sits under the words");
     assert!(drawn(&rt, "Then run the tests.").is_some());
     assert!(drawn(&rt, "From an app · Sent while it was working · it read this at its next step").is_some());
+}
+
+/// Composer.tsx:1403 and 1402: the + is off while it works, and a waiting message turns the field off too. A press on
+/// the first is not a press on the box, and a press on the box then starts nothing.
+#[test]
+fn a_press_on_the_box_while_it_works_types_only_where_the_field_takes_words() {
+    let typing = |rt: &rune::Runtime<State>| rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused);
+    let bare = |rt: &mut rune::Runtime<State>| {
+        let [x, y, _, h] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-box")).unwrap().rect;
+        rt.pointer_down(x + 4.0, y + h / 2.0);
+        rt.pointer_up(x + 4.0, y + h / 2.0);
+        rt.frame(0.016);
+    };
+    let (_scene, s) = scene(false, None);
+    let mut rt = window(s);
+    rt.update(|_, tx| tx.blur());
+    rt.frame(0.016);
+    press(&mut rt, "plus");
+    assert!(!typing(&rt), "the + keeps its press");
+    bare(&mut rt);
+    assert!(typing(&rt), "the box itself takes words for the next message");
+    drop(_scene);
+
+    let (_scene, mut s) = scene(false, Some("Then the tests"));
+    s.draft.replace_text("half a thought");
+    s.draft.set_selection(2, 2);
+    let mut rt = window(s);
+    rt.update(|_, tx| tx.blur());
+    rt.frame(0.016);
+    bare(&mut rt);
+    assert!(!typing(&rt), "one message already waits");
+    assert_eq!(rt.state.draft.focus, 2, "the cursor stays where it was");
 }

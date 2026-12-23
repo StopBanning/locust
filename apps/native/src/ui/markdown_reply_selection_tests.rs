@@ -150,3 +150,30 @@ fn job206_escape_hides_ask_without_erasing_the_composer() {
     assert!(rt.find("selection-ask").is_none(), "Escape dismisses Ask");
     assert_eq!(rt.state.draft.text, "Keep these drafted words");
 }
+
+/// The offer is measured where its reply stands, so choosing words in another place starts that measure again.
+#[test]
+fn choosing_other_words_after_the_reply_moved_still_offers_ask() {
+    let mut rt = job206_ask_window();
+    job206_show_selection(&mut rt);
+    // Selecting again while the first offer stands, with the reply a little lower than where that one was measured.
+    rt.update(|s, _| s.selection_ask_rect = s.selection_ask_rect.map(|[x, y, w, h]| [x, y - 40.0, w, h]));
+    rt.update(|s, _| s.selection_ask = None);
+    frame(&mut rt);
+    job206_show_selection(&mut rt);
+}
+
+/// A press lands on what was drawn: when other words were chosen since, the old button quotes nothing.
+#[test]
+fn an_ask_button_drawn_for_other_words_quotes_nothing() {
+    for stale in [true, false] {
+        let mut rt = job206_ask_window();
+        job206_show_selection(&mut rt);
+        let (x, y) = rt.find("selection-ask").unwrap();
+        if stale { rt.state.selection_ask.as_mut().unwrap().text = "words chosen since".into(); }
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frame(&mut rt);
+        assert_eq!(rt.state.draft.text == "Keep these drafted words", stale, "{}", rt.state.draft.text);
+    }
+}

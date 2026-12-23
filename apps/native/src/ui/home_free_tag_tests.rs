@@ -24,7 +24,8 @@ fn home(team: Vec<Teammate>) -> Runtime<State> {
     s.home.splash_open = false;
     s.home.splash_entries.clear();
     s.teammates = team;
-    let mut rt = Runtime::new(s, crate::view, (1200.0, 2000.0), Env::new(true, 1.0));
+    // The app's own letters: the fallback face is wider and cuts names the app shows whole.
+    let mut rt = Runtime::with_text(s, crate::view, (1200.0, 2000.0), Env::new(true, 1.0), rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));
     rt.frame(0.0);
     rt.frame(0.0);
     rt
@@ -65,10 +66,11 @@ fn a_free_model_that_fits_electrons_card_is_not_cut_here() {
         (name.rect[2], keyed(&rt, "home-card-tm_scout").expect("the card").rect[2])
     };
     for scale in [1.0, 2.0] {
-        let (whole, _) = line((1800.0, 1200.0), scale);
+        let whole = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES)
+            .layout_rich("DeepSeek V4.1 Flash", &[], crate::look::type_::HOME_ROUTE, 1.0, None).full_width();
         let (shown, card) = line((1215.0, 800.0), scale);
         assert!((card - 271.4).abs() < 1.0, "Electron's card at this window: {card}");
-        assert!(shown >= whole - 0.01, "at {scale}x the name has {shown} of the {whole} it needs");
+        assert!(shown >= whole, "at {scale}x the name has {shown} of the {whole} it needs");
     }
 }
 
