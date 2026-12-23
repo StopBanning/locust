@@ -2396,6 +2396,9 @@ mod tests {
                 serde_json::json!({"type": "tool.started", "payload": {"itemId": "t", "toolKind": "command_execution", "name": "shell", "command": "pnpm --filter @locust/desktop exec vitest run src/renderer/src/a-very-long-test-file-name.test.tsx --reporter verbose"}}),
             ];
             s.ledger.as_mut().unwrap().snapshot.live = locust_core::thread_view::live_line(&events, true, "2026-09-04T21:47:00.000Z", false);
+            // One clock for both drawings: read from the wall, the two could land either side of a second and say
+            // "4m 7s" and "4m 8s", which are not as wide as each other.
+            s.scene_live_now_ms = Some(chrono::DateTime::parse_from_rfc3339("2026-09-04T21:51:07.000Z").unwrap().timestamp_millis());
             let draw: fn(&(State, Vec<ledger::Item>), &mut rune::Cx<(State, Vec<ledger::Item>)>) -> El = if narrow {
                 |(s, items), _| row().child(col().w(418.0).child(message_column(items, "Codec", &Palette::new(true), s)))
             } else {
