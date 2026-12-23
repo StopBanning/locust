@@ -622,6 +622,8 @@ pub(crate) fn hours_words(hours: f64) -> String {
     }
 }
 
+/// `.lc-cloudcomputer__dot` (shell.css:22905-22910): a 7px disc.
+const STATE_DOT: f32 = 7.0;
 /// shared/cloud-computer.ts:33.
 const MACHINE_WORDS: &str = "2 CPUs, 8 GB";
 /// :146-150.
@@ -732,7 +734,7 @@ fn computer_card(s: &State, l: &Look, reading: &CloudComputerReading) -> El {
     let used = computer.last_used_at.as_deref().and_then(crate::people_panel::ago_label);
     let desc = l.t.px("text-description");
     let small = rune::TextStyle { size: desc, ..type_::BODY }.lh(desc * type_::LEADING);
-    let dot = el().size(7.0, 7.0).radius(3.5).a11y_hidden().fill(match state {
+    let dot = el().size(STATE_DOT, STATE_DOT).radius(crate::look::shape::disc_radius(STATE_DOT)).a11y_hidden().fill(match state {
         CloudComputerState::Available => l.c("green"),
         CloudComputerState::Starting => l.c("text-primary"),
         _ => l.c("neutral"),
