@@ -6,6 +6,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 static WRITES: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+pub(crate) fn legacy_gate_is_available_for_test() -> bool { WRITES.try_lock().is_ok() }
+
 /// Compatibility guard for the raw Project-folder Settings writer in the window. New core writers
 /// take both this and the file-local system lock. This is not re-entrant.
 pub fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {

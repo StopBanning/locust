@@ -223,3 +223,26 @@ fn a_read_does_not_reseed_a_zero_byte_index_while_a_writer_is_holding_it() {
     assert_eq!(crate::people::memories(&store).unwrap()["memories"].as_array().unwrap().len(), 1);
     assert_eq!(fs::read(store.electron().join(file)).unwrap(), br#"{"schemaVersion":1,"memories":[]}"#);
 }
+
+#[test]
+fn a_writer_waiting_for_one_index_does_not_hold_the_process_wide_legacy_gate() {
+    const CHILD: &str = "LOCUST_SHARED_ORDER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // The compatibility mutex is process-wide: observe it without other
+        // tests holding it for their own independent temporary stores.
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "shared_write_tests::a_writer_waiting_for_one_index_does_not_hold_the_process_wide_legacy_gate", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let (_fixture, store) = Fixture::new();
+    let held = crate::shared_write::lock(&store, "teammates.json").unwrap();
+    crate::shared_write::on_contention_for_test(|| {
+        assert!(crate::people::legacy_gate_is_available_for_test(),
+            "waiting for one data folder must not monopolize the compatibility gate for all folders");
+    });
+    assert!(crate::people::record_owner(&store, "m_a", "tm_owner").is_err());
+    drop(held);
+    crate::people::record_owner(&store, "m_a", "tm_owner").unwrap();
+}

@@ -58,6 +58,19 @@ pub(crate) fn try_lock(store: &Store, name: &str) -> Result<File, String> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ON_CONTENTION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+pub(crate) fn on_contention_for_test(callback: impl FnOnce() + 'static) {
+    ON_CONTENTION.with(|hook| *hook.borrow_mut() = Some(Box::new(callback)));
+}
+#[cfg(test)]
+fn tell_contention_for_test() {
+    if let Some(hook) = ON_CONTENTION.with(|hook| hook.borrow_mut().take()) { hook(); }
+}
+
 /// Only mutation paths call this; do not acquire it from a paint or an index
 /// read. A caller that cannot get the gate in two seconds changes nothing.
 pub(crate) fn lock(store: &Store, name: &str) -> Result<File, String> {
@@ -67,6 +80,8 @@ pub(crate) fn lock(store: &Store, name: &str) -> Result<File, String> {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                #[cfg(test)]
+                tell_contention_for_test();
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(TryLockError::WouldBlock) => return Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
