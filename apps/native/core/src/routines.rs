@@ -52,26 +52,33 @@ pub fn parsed_file(text: &str) -> Result<Value, String> {
     if !value.is_object() || value["schemaVersion"] != 1 || !value["routines"].is_array() {
         return Err(UNREADABLE.into());
     }
+    Ok(json!({"schemaVersion": 1, "routines": parsed_rows(&value["routines"])}))
+}
+
+fn parsed_rows(rows: &Value) -> Vec<Value> {
     let mut kept = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for entry in value["routines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(MAX_ROUTINES)
-    {
+    for entry in rows.as_array().into_iter().flatten() {
         if let Some(clean) = progress::parsed(entry)
             && let Some(id) = clean["routineId"].as_str()
             && seen.insert(id.to_owned())
         {
             kept.push(clean);
+            if kept.len() == MAX_ROUTINES {
+                break;
+            }
         }
     }
-    Ok(json!({"schemaVersion": 1, "routines": kept}))
+    kept
 }
+
 pub fn list(store: &Store) -> Result<Value, String> {
-    list_from(store, false)
+    let mut value = list_from(store, false)?;
+    value["routines"] = json!(parsed_rows(&value["routines"]));
+    Ok(value)
 }
+
+// Writers retain the unparsed rows, including unfamiliar runtime state.
 fn list_locked(store: &Store) -> Result<Value, String> {
     list_from(store, true)
 }
