@@ -4,7 +4,7 @@ const QUEUED_SEND_NOT_ACKNOWLEDGED: &str = "not sent — press Send to try again
 
 #[path = "queue_io.rs"]
 mod queue_io;
-pub(super) use queue_io::{QueueIo, poll_queue_io};
+pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit};
 
 fn keep_unacknowledged_queue_row(s: &mut State, row: composer::QueuedRow) {
     let originals = std::mem::take(&mut s.queue_originals);

@@ -3631,7 +3631,10 @@ fn screen_work_areas() -> Vec<locust_core::window_bounds::Rect> {
     Vec::new()
 }
 
-fn on_quit(s: &mut State, _: &mut Tx) {
+fn on_quit(s: &mut State, tx: &mut Tx) {
+    if let Err(why) = composer_wiring::flush_queue_for_quit(s, tx) {
+        eprintln!("{why}");
+    }
     #[cfg(any(test, target_os = "macos"))]
     if s.quit_guard.tray.is_some() {
         // A close handled by the tray never calls on_close. Do that teardown once on
@@ -3703,10 +3706,13 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     browser_mac::dispose();
 }
 
-fn on_close(s: &mut State, _: &mut Tx) {
+fn on_close(s: &mut State, tx: &mut Tx) {
     #[cfg(any(test, target_os = "macos"))]
     if s.quit_guard.tray.is_some() && rune::quitting() {
         return; // on_quit already did the real teardown for this window.
+    }
+    if let Err(why) = composer_wiring::flush_queue_for_quit(s, tx) {
+        eprintln!("{why}");
     }
     clear_closing_window(s, true);
     phone_section::dispose(s);

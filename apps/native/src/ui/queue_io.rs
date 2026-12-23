@@ -21,6 +21,8 @@ pub(crate) struct QueueIo {
     managed: bool,
     readable: Option<bool>,
     writing: Option<Intent>,
+    closing: bool,
+    flush_result: Option<Result<(), String>>,
     deferred: std::collections::VecDeque<Intent>,
     #[cfg(test)]
     read_hook: Option<ReadHook>,
@@ -90,6 +92,7 @@ enum Intent {
         edit: bool,
         draft: DraftAtPress,
     },
+    ClosingRestore,
     Send {
         row: composer::QueuedRow,
         originals: Rows,
@@ -118,7 +121,7 @@ fn row(s: &State, text: String, attachments: Vec<String>) -> Option<composer::Qu
 }
 
 fn defer(s: &mut State, intent: Intent) -> bool {
-    if s.queue_io.readable == Some(false) { return false; }
+    if s.queue_io.closing || s.queue_io.readable == Some(false) { return false; }
     s.queue_io.deferred.push_back(intent);
     start_edit(s);
     true
@@ -160,7 +163,7 @@ pub(super) fn remove(s: &mut State, row: composer::QueuedRow, edit: bool) -> boo
 /// An edit waiting for an earlier I/O operation is evaluated against the last
 /// durably acknowledged list rather than the earlier display.
 fn start_edit(s: &mut State) {
-    if s.queue_io.blocked() || s.queue_in_flight.is_some() { return; }
+    if s.queue_io.blocked() || (!s.queue_io.closing && s.queue_in_flight.is_some()) { return; }
     while let Some(mut intent) = s.queue_io.deferred.pop_front() {
         let rows = match &mut intent {
             Intent::Rekey { from, to, hold } => {
@@ -181,6 +184,7 @@ fn start_edit(s: &mut State) {
                 row.attachments = own.iter().flat_map(|r| r.attachments.iter().cloned()).collect();
                 composer::without_queue_of(&s.queue_rows, Some(&row.key))
             }
+            Intent::ClosingRestore => unreachable!("Closing restore writes immediately"),
             Intent::Send { .. } => unreachable!("Send never queues behind a pending acknowledgment"),
         };
         write(s, rows, intent);
@@ -266,6 +270,16 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
+    if s.queue_io.closing {
+        // A Send whose removal has just landed must not start a turn during shutdown.
+        // Put the original rows back through the same bounded background write.
+        if let Intent::Send { mut originals, .. } = intent {
+            for original in &mut originals { original.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
+            originals.append(&mut s.queue_rows);
+            write(s, originals, Intent::ClosingRestore);
+        }
+        return;
+    }
     match intent {
         Intent::Add { draft: Some((draft, typed, running, send_now)), .. } if draft.matches(s) => {
             crate::tag_send::send_tags(s, &composer::with_attachments(&typed, &s.attached));
@@ -306,6 +320,29 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
         }
         _ => {}
     }
+}
+
+/// index.ts:11581,11565: flush the serial queue before disposing the mission service.
+/// Only close/quit waits. An idle window has no new wake. On timeout the old durable
+/// file is left alone, and no acknowledged removal can dispatch while closing.
+pub(crate) fn flush_queue_for_quit(s: &mut State, tx: &mut Tx) -> Result<(), String> {
+    if !s.queue_io.managed { return Ok(()); }
+    if let Some(answer) = &s.queue_io.flush_result { return answer.clone(); }
+    s.queue_io.closing = true;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let answer = loop {
+        let changed = poll_queue_io(s, tx);
+        if changed && let Some(error) = s.queue_error.clone() { break Err(error); }
+        if !s.queue_io.reading() && !s.queue_io.writing() && s.queue_io.deferred.is_empty() {
+            break Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            break Err("Shutdown did not finish saving queued messages within 6000ms; leaving anyway.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    s.queue_io.flush_result = Some(answer.clone());
+    answer
 }
 
 fn dispatch(s: &mut State, tx: &mut Tx) {
