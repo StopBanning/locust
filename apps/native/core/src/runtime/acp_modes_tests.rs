@@ -125,7 +125,8 @@ fn an_engine_process_reads_the_mode_chosen_from_a_window_process() {
     loop {
         let mut line = String::new();
         assert_ne!(output.read_line(&mut line).unwrap(), 0, "child before ready");
-        if line.trim() == "MODE-READER-READY" { break; }
+        // With one test thread the harness prints "test <name> ... " first, on this same line.
+        if line.trim_end().ends_with("MODE-READER-READY") { break; }
     }
     // Production's menu operation writes a new choice while the engine's
     // first-loaded copy would have remembered no selection.

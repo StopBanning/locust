@@ -375,6 +375,40 @@ fn cloud_exec_lost_receipt_is_reported_without_relaunching() {
 
 #[cfg(unix)]
 #[test]
+fn a_cloud_task_keeps_the_first_thread_it_was_given() {
+    // One start is one Cloud thread: a later thread line must not move the saved task to another one.
+    with_cloud_exec_program(
+        concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"12345678-1234-4321-8123-123456789abc\"}\n",
+            "{\"type\":\"thread.started\",\"thread_id\":\"99999999-1234-4321-8123-123456789abc\"}\n",
+        ),
+        "",
+        0,
+        |service, folder| {
+            let CloudStartResult::Ok { task, .. } = service.start(CloudStartInput {
+                folder: folder.to_string_lossy().into_owned(),
+                prompt: "Do the work".into(),
+                teammate_id: None,
+            }) else { panic!("expected a Cloud thread") };
+            assert_eq!(task.task_id, "12345678-1234-4321-8123-123456789abc");
+            assert_eq!(service.list(None), vec![task]);
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_long_diagnostic_keeps_only_its_end_in_memory() {
+    let dir = TempDir::new("locust-cloud-tail");
+    let script = "head -c 300000 /dev/zero | tr '\\0' x >&2; echo >&2; echo 'Error: the last words' >&2; exit 1";
+    let ran = super::run_cloud_exec(Path::new("/bin/sh"), &["-c", script], &dir.path, &mut |_| {}).unwrap();
+    assert_eq!(ran.code, 1);
+    assert!(ran.stderr.ends_with("Error: the last words\n"), "the end is what says why it failed");
+    assert_eq!(ran.stderr.len(), 64 * 1024);
+}
+
+#[cfg(unix)]
+#[test]
 fn cloud_exec_shows_codex_approval_words_and_keeps_the_thread() {
     let approval = "Cloud thread 12345678-1234-4321-8123-123456789abc is waiting for approval or user input. Open it in an interactive client to continue.";
     with_cloud_exec_program(

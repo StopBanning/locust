@@ -195,6 +195,7 @@ pub(super) struct CompareState {
     pub(super) reruns: Option<Arc<CompareReruns>>,
     pub(super) rerun_progress: Arc<Mutex<Vec<RerunProgress>>>,
     pub(super) rerun_dirty: Arc<AtomicBool>,
+    rerun_receipt_problems: Arc<Mutex<Vec<String>>>,
     benchmark_problem: Option<(String, String)>,
     benchmark_using: Option<compare_benchmark::SettingModel>,
     add_model_pick: Option<(String, String)>,
@@ -807,6 +808,7 @@ struct FileRequest {
 struct FileReceipt {
     compare: Compare,
     initial_list: Option<Vec<Compare>>,
+    receipt_problems: Vec<String>,
 }
 
 enum FileAction {
@@ -849,7 +851,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
         && request.draft_key == crate::composer_wiring::conversation_draft_key(s)
         && request.compare == s.compare.active_id;
     match answer {
-        Some(Ok(Some(FileReceipt { compare, initial_list }))) => {
+        Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems }))) => {
             // The original poll does its initial file read only when the list is absent. Carry
             // that first list with the worker receipt so landing cannot fall into its git scan.
             if !s.compare.loaded && let Some(list) = initial_list {
@@ -884,7 +886,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
                         carry_kept_route(s, &compare, slot);
                     }
                 }
-                s.compare.problem = None;
+                s.compare.problem = (!receipt_problems.is_empty()).then(|| receipt_problems.join("\n"));
             }
         }
         Some(Err(why)) if request.draft_words.is_some() => {
@@ -982,6 +984,7 @@ fn create_and_start_columns(
         .map_err(|_| "Could not open comparisons store.".to_owned())?;
     let created = cmp_store.create(input)?;
     let copy_root = compare_root(&store);
+    let mut receipt_problems = Vec::new();
     let mut current = created;
 
     for (col, tm) in current.slots.clone().into_iter().zip(teammates) {
@@ -1073,8 +1076,9 @@ fn create_and_start_columns(
         );
         match res {
             Ok(started) => {
-                if let Ok(updated) = cmp_store.add_turn(&current.compare_id, col.slot, &started.conversation_id) {
-                    current = updated;
+                match cmp_store.add_turn(&current.compare_id, col.slot, &started.conversation_id) {
+                    Ok(updated) => current = updated,
+                    Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
                 }
             }
             Err(why) => {
@@ -1085,7 +1089,7 @@ fn create_and_start_columns(
         }
     }
 
-    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten() })
+    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems })
 }
 
 fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
@@ -1160,7 +1164,7 @@ fn keep_files(
         discard_compare_worktrees(f, &cmp.compare_id, &slots, &copy_root);
     }
     let _ = remove_compare_copies(&cmp.compare_id, &copy_root);
-    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten() }))
+    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new() }))
 }
 
 /// What the chat box carries on with once a column is kept (status.ts `routeAfterKeep`, KEEP CARRIES THE WHOLE CHOICE,
@@ -1770,8 +1774,8 @@ pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
     let (_, origin) = slot_origin_for(&cmp, &col, folder.as_deref(), &copy_root, auto_is_on(&store));
     match send_column_turn(tm, &col.route, &cmp.prompt, follow_id, origin) {
         Ok(started) => {
-            let _ = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id);
-            s.compare.problem = None;
+            s.compare.problem = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id).err()
+                .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id));
             reload_compares(s);
         }
         Err(why) => {
@@ -1785,6 +1789,14 @@ pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
 /// COMPARE_ASK_CHANNEL (main/index.ts:8073-8083, `askEveryColumn`): the message box's words, sent to every column of the
 /// comparison on screen. `Err` is what the box says when no column took them.
 pub(super) fn ask_compare(s: &mut State, prompt: &str) -> Result<(), String> {
+    ask_compare_with(s, prompt, send_column_turn)
+}
+
+fn ask_compare_with(
+    s: &mut State,
+    prompt: &str,
+    mut send: impl FnMut(locust_core::engine::Teammate, &CompareRoute, &str, Option<String>, Origin) -> Result<locust_core::engine::Started, String>,
+) -> Result<(), String> {
     const NOT_ASKED: &str = "The comparison could not be asked. Nothing was started.";
     let prompt = prompt.trim();
     if prompt.is_empty() {
@@ -1803,13 +1815,16 @@ pub(super) fn ask_compare(s: &mut State, prompt: &str) -> Result<(), String> {
     let folder = active_folder(s);
     let copy_root = compare_root(&store);
     let mut refused: Vec<String> = Vec::new();
+    let mut receipt_problems = Vec::new();
     for col in &cmp.slots {
         let tm = synthetic_teammate(s, cmp.teammate_id.as_deref(), &col.route);
         let follow_id = col.mission_ids.last().cloned();
         let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(&store));
-        match send_column_turn(tm, &col.route, prompt, follow_id, origin) {
+        match send(tm, &col.route, prompt, follow_id, origin) {
             Ok(started) => {
-                let _ = cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id);
+                if cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id).is_err() {
+                    receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id));
+                }
             }
             Err(why) => {
                 // main/index.ts:7988 says it of the column.
@@ -1828,7 +1843,7 @@ pub(super) fn ask_compare(s: &mut State, prompt: &str) -> Result<(), String> {
     if !cmp.slots.is_empty() && refused.len() >= cmp.slots.len() {
         return Err(refused.swap_remove(0));
     }
-    s.compare.problem = None;
+    s.compare.problem = (!receipt_problems.is_empty()).then(|| receipt_problems.join("\n"));
     Ok(())
 }
 
@@ -1876,6 +1891,7 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
             return;
         }
     };
+    s.compare.problem = None;
     if let Some(col) = added.slots.last() {
         let folder = active_folder(s);
         let tm = synthetic_teammate(s, added.teammate_id.as_deref(), &col.route);
@@ -1895,7 +1911,8 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
         };
         match send_column_turn(tm, &col.route, &added.prompt, None, origin) {
             Ok(started) => {
-                let _ = cmp_store.add_turn(&added.compare_id, col.slot, &started.conversation_id);
+                s.compare.problem = cmp_store.add_turn(&added.compare_id, col.slot, &started.conversation_id).err()
+                    .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id));
             }
             Err(why) => {
                 let _ = cmp_store.refuse(&added.compare_id, col.slot, &why);
@@ -1903,7 +1920,6 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
         }
     }
     s.compare.add_model_pick = None;
-    s.compare.problem = None;
     reload_compares(s);
 }
 
@@ -1985,6 +2001,16 @@ struct NativeRerunsHost {
     teammates: Vec<locust_core::engine::Teammate>,
     progress: Arc<Mutex<Vec<RerunProgress>>>,
     dirty: Arc<AtomicBool>,
+    receipt_problems: Arc<Mutex<Vec<String>>>,
+}
+
+impl NativeRerunsHost {
+    fn report_receipt(&self, mission_id: &str, result: Result<Compare, String>) {
+        if result.is_err() {
+            self.receipt_problems.lock().unwrap_or_else(|e| e.into_inner()).push(locust_core::compare::admitted_receipt_problem(mission_id));
+            self.dirty.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl CompareRerunsHost for NativeRerunsHost {
@@ -2010,7 +2036,7 @@ impl CompareRerunsHost for NativeRerunsHost {
             let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root, auto_is_on(&self.store));
             match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
                 Ok(started) => {
-                    let _ = self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id);
+                    self.report_receipt(&started.conversation_id, self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id));
                 }
                 Err(why) => {
                     let _ = self.cmp_store.refuse(&compare.compare_id, col.slot, &why);
@@ -2182,9 +2208,7 @@ impl CompareRerunsHost for NativeRerunsHost {
         };
         match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
             Ok(started) => {
-                let _ = self
-                    .cmp_store
-                    .retry(&compare.compare_id, slot, &started.conversation_id);
+                self.report_receipt(&started.conversation_id, self.cmp_store.retry(&compare.compare_id, slot, &started.conversation_id));
                 None
             }
             Err(why) => Some(why),
@@ -2225,6 +2249,7 @@ fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
         teammates: s.teammates.clone(),
         progress: Arc::clone(&s.compare.rerun_progress),
         dirty: Arc::clone(&s.compare.rerun_dirty),
+        receipt_problems: Arc::clone(&s.compare.rerun_receipt_problems),
     });
     let runner = Arc::new(CompareReruns::new(cmp_store, host));
     s.compare.reruns = Some(Arc::clone(&runner));
@@ -2263,6 +2288,11 @@ pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = compare_benchmark::poll_use_model(s) | receipt_ended;
     if !s.compare.loaded || s.compare.rerun_dirty.swap(false, Ordering::AcqRel) {
         reload_compares(s);
+        changed = true;
+    }
+    let receipt_problems = std::mem::take(&mut *s.compare.rerun_receipt_problems.lock().unwrap_or_else(|e| e.into_inner()));
+    if !receipt_problems.is_empty() {
+        s.compare.problem = Some(receipt_problems.join("\n"));
         changed = true;
     }
     let Ok(ledger_dir) = store.ledger_dir() else { return changed };
@@ -5638,6 +5668,40 @@ mod tests {
     use locust_core::tune::TuneSkill;
 
     // case: one clock for a run: a column adds up each run's own first event to last, never the wait between them
+    #[test]
+    fn admitted_compare_ask_keeps_the_draft_sent_and_shows_each_missing_receipt() {
+        let root = std::env::temp_dir().join(format!("locust-compare-ask-missing-{}", locust_core::invariants::unique_nanos()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let cmp_store = locust_core::compare::CompareStore::from_store(&store).unwrap();
+        let cmp = cmp_store.create(CreateCompareInput {
+            teammate_id: None, prompt: "Read this".into(),
+            routes: vec![CompareRoute::new("codex", "a"), CompareRoute::new("codex", "b")],
+            changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+        }).unwrap();
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.compare.active_id = Some(cmp.compare_id.clone());
+        s.compare.compares = vec![cmp];
+        let file = store.root().join("compares.json");
+        let mut calls = 0;
+        // Receipt arrives from engine after admission, index.ts:7988–7991.
+        // Sacrifice the fake store before add_turn; no real providers or global hooks.
+        let answer = ask_compare_with(&mut s, "Follow up", |_, _, _, _, _| {
+            calls += 1;
+            std::fs::write(&file, b"not JSON").unwrap();
+            Ok(locust_core::engine::Started {
+                conversation_id: format!("mission_{calls}"), mode: "ask".into(), turn: None,
+            })
+        });
+        assert!(answer.is_ok(), "an admitted ask must not return its words for another send");
+        assert_eq!(calls, 2);
+        let problem = s.compare.problem.unwrap();
+        assert!(problem.contains("mission_1") && problem.contains("mission_2"), "{problem}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"not JSON");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_columns_time_adds_up_each_runs_own_span_and_never_the_wait_between_turns() {
         let turn = |first: &str, last: &str| locust_core::time_marker::TurnTiming {

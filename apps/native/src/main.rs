@@ -2971,11 +2971,10 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                     open_recent(s, row, tx);
                 }
             }
+            // A failed read is not an empty history: what the last read brought stays, and the words say the list could
+            // not be read (App.tsx:1536–1541).
             Err(words) => {
-                s.ledger_available = false;
-                s.ledger_summaries.clear();
-                s.recent_route_keys.clear();
-                s.resolved_model_names.clear();
+                if s.recent.is_empty() { s.ledger_available = false; }
                 s.recent_error = Some(words);
             }
         }
@@ -3631,7 +3630,19 @@ fn screen_work_areas() -> Vec<locust_core::window_bounds::Rect> {
     Vec::new()
 }
 
-fn on_quit(s: &mut State, _: &mut Tx) {
+static QUEUE_QUIT_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn flush_queue_before_exit(s: &mut State, tx: &mut Tx) {
+    if let Err(why) = composer_wiring::flush_queue_for_quit(s, tx) {
+        eprintln!("{why}");
+        if !cfg!(test) {
+            *QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+        }
+    }
+}
+
+fn on_quit(s: &mut State, tx: &mut Tx) {
+    flush_queue_before_exit(s, tx);
     #[cfg(any(test, target_os = "macos"))]
     if s.quit_guard.tray.is_some() {
         // A close handled by the tray never calls on_close. Do that teardown once on
@@ -3703,11 +3714,12 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     browser_mac::dispose();
 }
 
-fn on_close(s: &mut State, _: &mut Tx) {
+fn on_close(s: &mut State, tx: &mut Tx) {
     #[cfg(any(test, target_os = "macos"))]
     if s.quit_guard.tray.is_some() && rune::quitting() {
         return; // on_quit already did the real teardown for this window.
     }
+    flush_queue_before_exit(s, tx);
     clear_closing_window(s, true);
     phone_section::dispose(s);
     save_window_bounds();
@@ -5109,6 +5121,7 @@ fn main() {
         engine.shut_down(); // idempotent if on_close or on_quit already asked
         engine.shutdown_receipt().err()
     };
+    let failed = failed.or_else(|| QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).take());
     if let Err(why) = quit_to_install::LAST_STEP.end(|| {}, || failed) {
         eprintln!("{why}");
         std::process::exit(1);

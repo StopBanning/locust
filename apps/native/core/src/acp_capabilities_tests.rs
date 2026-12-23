@@ -185,3 +185,133 @@ fn an_answer_of_the_wrong_shape_never_stops_the_turn() {
     let kept = said_by("opencode").expect("kept from the run");
     assert!(KEYS.iter().all(|key| kept[*key] == false), "{kept}");
 }
+
+// index.ts:788–789,1246,2983: the main process that receives initialize
+// is also the authority the already-open Settings row reads. Exercise both
+// actual processes over a private test loopback (the sandbox refuses AF_UNIX).
+#[test]
+fn an_open_window_hears_what_the_separate_engine_learned_from_initialize() {
+    use std::io::{BufRead, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::process::{Child, Command};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    use std::time::{Duration, Instant};
+    const SIDE: &str = "LOCUST_ACP_CAPABILITIES_TEST_SIDE";
+    const ROOT: &str = "LOCUST_ACP_CAPABILITIES_TEST_WITNESS";
+    const NAME: &str = "acp_capabilities::acp_capabilities_tests::an_open_window_hears_what_the_separate_engine_learned_from_initialize";
+    fn request(address: std::net::SocketAddr, value: Value) -> Value {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.set_read_timeout(Some(crate::load_waits::UNDER_LOAD)).unwrap();
+        writeln!(stream, "{value}").unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(stream).read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+    fn wait_addr(root: &Path) -> std::net::SocketAddr {
+        let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+        loop {
+            if let Ok(text) = std::fs::read_to_string(root.join("engine.address")) {
+                if let Ok(address) = text.parse() { return address; }
+            }
+            assert!(Instant::now() < deadline, "waiting for engine side");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let side = std::env::var(SIDE).unwrap_or_default();
+    if side == "engine" {
+        let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // Read the initial snapshot in the engine too before the run.
+        assert_eq!(said_by("kilo").unwrap()["images"], false);
+        std::fs::write(root.join("engine.address"), listener.local_addr().unwrap().to_string()).unwrap();
+        let mut old_engine = false;
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            socket.set_read_timeout(Some(crate::load_waits::UNDER_LOAD)).unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(&mut socket).read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            if req["op"] == "fixture-done" { break; }
+            let answer = if req["op"] == "fixture-run" {
+                assert_eq!(a_turn("kilo", "capabilities"), "run.completed");
+                assert_eq!(said_by("kilo").unwrap()["images"], true);
+                json!({"ok":true})
+            } else if req["op"] == "fixture-old" {
+                old_engine = true;
+                json!({"ok":true})
+            } else if old_engine && req["op"] == "record-acp-capabilities" {
+                json!({"error":"The engine does not know the request record-acp-capabilities."})
+            } else {
+                let mut answer = crate::engine_process::answer_chat_loopback(&req);
+                if old_engine && req["op"] == "reads" {
+                    answer["ok"].as_object_mut().unwrap().remove("acp_capabilities");
+                }
+                answer
+            };
+            writeln!(socket, "{answer}").unwrap();
+        }
+        return;
+    }
+    if side == "window" {
+        let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+        let address = wait_addr(&root);
+        // This is the stale window copy that used to be consulted when a row
+        // was drawn. Load it before attaching to the separately running engine.
+        assert_eq!(said_by("kilo").unwrap()["images"], false);
+        let client = Arc::new(crate::engine_process::Client::chat_loopback(address));
+        crate::engine_api::install(client.clone()).unwrap();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        crate::engine_api::on_change(Arc::new(move || { count.fetch_add(1, Ordering::Relaxed); }));
+        client.refresh_for_capabilities_test();
+        assert_eq!(said_by("kilo").unwrap()["images"], false);
+        let before = wakes.load(Ordering::Relaxed);
+        assert_eq!(request(address, json!({"op":"fixture-run"}))["ok"], true);
+        client.refresh_for_capabilities_test();
+        let kept = said_by("kilo").expect("the Settings read has the engine's capability");
+        assert_eq!(kept["images"], true, "the window must use the owner's answer, not its first-loaded file");
+        assert_eq!(kept["mcpOverHttp"], true);
+        assert_eq!(wakes.load(Ordering::Relaxed), before + 1, "an otherwise idle window wakes on the changed capability");
+        client.refresh_for_capabilities_test();
+        assert_eq!(wakes.load(Ordering::Relaxed), before + 1, "the same answer does not wake again");
+        // A short ACP helper can still run locally in a window. Its initialize
+        // answer must join the same owner, not rewrite this stale local cache.
+        record_said("opencode", &json!({"loadSession":true}));
+        client.refresh_for_capabilities_test();
+        assert_eq!(said_by("opencode").unwrap()["continuesSessions"], true);
+        assert!(shared().unwrap().lock().unwrap().get("opencode").is_none(), "the window's old store did not change");
+        // If an older engine does not know this answer, the window neither
+        // presents its stale cache as the current engine's nor writes it.
+        assert_eq!(request(address, json!({"op":"fixture-old"}))["ok"], true);
+        client.refresh_for_capabilities_test();
+        assert!(said_by("kilo").is_none());
+        record_said("copilot", &json!({"loadSession":true}));
+        assert!(shared().unwrap().lock().unwrap().get("copilot").is_none());
+        let mut done = TcpStream::connect(address).unwrap();
+        writeln!(done, "{}", json!({"op":"fixture-done"})).unwrap();
+        return;
+    }
+
+    struct Worker(Child);
+    impl Drop for Worker {
+        fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+    }
+    let fixture = Scratch::new();
+    let native = fixture.0.join("native");
+    let electron = fixture.0.join("electron");
+    std::fs::create_dir_all(&native).unwrap();
+    std::fs::create_dir_all(&electron).unwrap();
+    let mut kept = AcpCapabilitiesStore::new(&native, at);
+    kept.record("kilo", [false;6]);
+    let spawn = |side| Worker(Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+        .env(SIDE, side).env(ROOT, &fixture.0)
+        .env("LOCUST_NATIVE_DATA", native.canonicalize().unwrap())
+        .env("LOCUST_ELECTRON_DATA", electron.canonicalize().unwrap())
+        .spawn().unwrap());
+    let mut engine = spawn("engine");
+    let _ = wait_addr(&fixture.0);
+    let mut window = spawn("window");
+    assert!(window.0.wait().unwrap().success());
+    assert!(engine.0.wait().unwrap().success());
+}

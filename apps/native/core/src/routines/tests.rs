@@ -362,6 +362,25 @@ fn restart_holds_dispatch_and_paused_schedule_records_no_miss() {
     assert!(!record_misses(&store, Local::now()).unwrap());
     std::fs::remove_dir_all(root).unwrap();
 }
+// A routine whose finished copy still waits for Keep or Discard has not missed its time.
+#[test]
+fn a_routine_with_changes_waiting_to_be_kept_records_no_miss() {
+    let (root, store) = fixture();
+    save(&store, json!({"name":"Test","teammateId":"codec","steps":["One"],"schedule":{"kind":"every","hours":1}})).unwrap();
+    let id = list(&store).unwrap()["routines"][0]["routineId"].as_str().unwrap().to_owned();
+    let staged = json!({"attemptId": "a1", "finishedAt": "2026-10-01T10:00:00.000Z", "folder": "C:/work", "changed": ["receipt.txt"], "deleted": []});
+    assert!(progress::valid_staged(&staged));
+    mutate(&store, &id, |r| {
+        r["createdAt"] = json!((chrono::Utc::now() - Duration::days(7)).to_rfc3339());
+        r["staged"] = staged.clone();
+        Ok(())
+    }).unwrap();
+    assert!(!record_misses(&store, Local::now()).unwrap());
+    assert!(list(&store).unwrap()["routines"][0]["missedAt"].is_null());
+    mutate(&store, &id, |r| { r.as_object_mut().unwrap().remove("staged"); Ok(()) }).unwrap();
+    assert!(record_misses(&store, Local::now()).unwrap(), "the same routine without them has missed it");
+    std::fs::remove_dir_all(root).unwrap();
+}
 
 // a-routine-hands-off-to-the-next-teammate.test.ts, "who takes each step, as the store keeps it", and
 // a-routine-step-waits-for-your-ok.test.ts, "is kept by the store for one teammate too, from step 2 on".

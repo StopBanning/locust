@@ -329,3 +329,48 @@ fn the_live_compare_only_offers_to_draft_empty_points_with_a_judge() {
     settle(&mut rt);
     assert!(rt.find("compare-draft-points").is_none());
 }
+
+// compare-reruns.ts asks the engine first and writes the comparison after. A turn the engine took whose comparison
+// could not be written is still running, so the window names it instead of dropping the failure.
+#[test]
+fn a_benchmark_run_that_started_but_could_not_be_written_down_is_named() {
+    const CHILD: &str = "LOCUST_COMPARE_RERUN_RECEIPT_FIXTURE";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::a_benchmark_run_that_started_but_could_not_be_written_down_is_named");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"]).env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let engine = Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_kept, kept_store, mut kept) = window(false);
+    let compare = kept_store.get(kept.state.compare.active_id.as_deref().unwrap()).unwrap().unwrap();
+    // A second store that never had this comparison: every write of its turns is refused.
+    let (_gone, gone_store, _) = window(false);
+    let host = NativeRerunsHost {
+        store: kept.state.data.clone().unwrap(),
+        cmp_store: gone_store,
+        folder: None,
+        teammates: vec![],
+        progress: Arc::clone(&kept.state.compare.rerun_progress),
+        dirty: Arc::clone(&kept.state.compare.rerun_dirty),
+        receipt_problems: Arc::clone(&kept.state.compare.rerun_receipt_problems),
+    };
+    let named = |rt: &mut Runtime<State>| {
+        rt.update(|s, _| { s.compare.problem = None; poll(s); });
+        rt.state.compare.problem.clone().unwrap_or_default()
+    };
+
+    assert!(host.retry(&compare, CompareSlotId::B).is_none(), "the engine took the turn: it is not a refusal");
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    assert_eq!(named(&mut kept), locust_core::compare::admitted_receipt_problem("fixture_judge_1"));
+
+    host.begin(&compare);
+    assert_eq!(engine.0.lock().unwrap().len(), 4, "each column started once and none was sent again");
+    let said = named(&mut kept);
+    for n in 2..=4 {
+        assert!(said.contains(&locust_core::compare::admitted_receipt_problem(&format!("fixture_judge_{n}"))), "{said}");
+    }
+}

@@ -19,6 +19,7 @@ use crate::cloud_turns::{
     cloud_task_dir, safe_branch_name,
 };
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -1406,7 +1407,9 @@ fn agent_status_line(agent: CloudAgent) -> String {
 
 struct ScratchIndex(PathBuf);
 impl ScratchIndex {
+    #[cfg(unix)]
     fn new() -> Result<Self, String> {
+        use std::os::unix::fs::DirBuilderExt;
         for _ in 0..8 {
             let mut entropy = [0u8; 8];
             getrandom::fill(&mut entropy)
@@ -1414,11 +1417,7 @@ impl ScratchIndex {
             let id = u64::from_ne_bytes(entropy);
             let path = std::env::temp_dir().join(format!("locust-cloud-index-{id:016x}"));
             let mut make = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                make.mode(0o700);
-            }
+            make.mode(0o700);
             match make.create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -1426,6 +1425,10 @@ impl ScratchIndex {
             }
         }
         Err("This folder could not be sent.".into())
+    }
+    #[cfg(not(unix))]
+    fn new() -> Result<Self, String> {
+        Err("Cloud computers are unavailable on this platform.".into())
     }
 }
 

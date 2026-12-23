@@ -646,6 +646,8 @@ fn a_check_that_failed_is_not_remembered() {
 }
 
 /// This Mac's stamp follows a link, as Node's `stat` does: an npm bin's stamp is its script's.
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_links_stamp_is_the_file_it_points_at() {
     let dir = std::env::temp_dir().join(format!("locust-stamp-{}", crate::invariants::unique_nanos()));

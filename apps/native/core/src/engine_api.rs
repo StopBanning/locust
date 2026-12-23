@@ -55,6 +55,15 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn running_now(&self) -> Result<Vec<String>, String> {
         Ok(self.running())
     }
+    /// The owner's last ACP initialize answers, not a window's first-loaded disk cache.
+    fn acp_capabilities(&self) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::Map::new()
+    }
+    fn acp_capability(&self, runtime: &str) -> Option<serde_json::Value> {
+        self.acp_capabilities().get(runtime).cloned()
+    }
+    /// A local panel's ACP agent may also tell this owner what it can do.
+    fn record_acp_capabilities(&self, _runtime: &str, _said: [bool; 6]) {}
     /// Post-edit checks currently running: `(mission_id, command)`.
     fn running_checks(&self) -> Vec<(String, String)> {
         Vec::new()
@@ -83,6 +92,12 @@ pub trait EngineApi: std::marker::Send + Sync {
     ) -> Result<(String, Option<String>, String), String> {
         let _ = also;
         self.carry(mission, runtime, model)
+    }
+    /// Claude's own context estimate, read off the window's thread. The owner
+    /// alone knows about starts that have not written a ledger yet. An older
+    /// engine supplies no estimate, never an inspection in the window.
+    fn read_claude_context(&self, _conversation: &str) -> Option<crate::claude_context::ClaudeContextBreakdown> {
+        None
     }
     /// Keep a Context choice in the engine that owns the conversation's ledger writer.
     fn choose_auto_compact(&self, _conversation: &str, _tip: &str, _runtime: &str,
@@ -165,6 +180,15 @@ pub enum DoorChange {
 pub struct InProcess;
 
 impl EngineApi for InProcess {
+    fn acp_capabilities(&self) -> serde_json::Map<String, serde_json::Value> {
+        crate::acp_capabilities::local_snapshot()
+    }
+    fn acp_capability(&self, runtime: &str) -> Option<serde_json::Value> {
+        crate::acp_capabilities::local_said_by(runtime)
+    }
+    fn record_acp_capabilities(&self, runtime: &str, said: [bool; 6]) {
+        crate::acp_capabilities::record_local(runtime, said);
+    }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         native::send_from(job, origin)
     }
@@ -212,6 +236,9 @@ impl EngineApi for InProcess {
         also: &crate::carry_on::CarryOnAlso,
     ) -> Result<(String, Option<String>, String), String> {
         native::carry_with(mission, runtime, model, also)
+    }
+    fn read_claude_context(&self, conversation: &str) -> Option<crate::claude_context::ClaudeContextBreakdown> {
+        native::read_claude_context(conversation)
     }
     fn choose_auto_compact(&self, conversation: &str, tip: &str, runtime: &str,
         window: Option<u64>, level: crate::auto_compact::Level) -> Result<(), String>

@@ -4,19 +4,27 @@ const QUEUED_SEND_NOT_ACKNOWLEDGED: &str = "not sent — press Send to try again
 
 #[path = "queue_io.rs"]
 mod queue_io;
-pub(super) use queue_io::{QueueIo, poll_queue_io};
+pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit};
 
 fn keep_unacknowledged_queue_row(s: &mut State, row: composer::QueuedRow) {
     let originals = std::mem::take(&mut s.queue_originals);
-    keep_unacknowledged(s, row, originals);
+    restore_held_queue_rows(s, row, originals, QUEUED_SEND_NOT_ACKNOWLEDGED);
 }
 
-pub(super) fn keep_unacknowledged(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>) {
+/// The transport did not confirm the outcome. The managed queue has a
+/// durable send receipt, and these are uncertain words, not a known refusal.
+pub(super) fn keep_unacknowledged(s: &mut State, row: composer::QueuedRow, originals: Vec<composer::QueuedRow>) {
+    let note = if s.queue_io.managed() { composer::queue::QUEUE_UNCERTAIN_NOTE } else { QUEUED_SEND_NOT_ACKNOWLEDGED };
+    restore_held_queue_rows(s, row, originals, note);
+}
+
+fn restore_held_queue_rows(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>, note: &str) {
     if originals.is_empty() { originals.push(row); }
-    for original in &mut originals { original.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
+    for original in &mut originals { original.held = Some(note.into()); }
+    let ids = originals.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
     originals.append(&mut s.queue_rows);
     s.queue_rows = originals;
-    persist_queue(s);
+    if persist_queue(s) { queue_io::forget_receipt_tracking(s, &ids); }
 }
 
 pub(super) fn restore_failed_draft(s: &mut State, message: String) {
@@ -68,13 +76,22 @@ pub(super) fn requeued_after_busy(s: &mut State, error: &str) -> bool {
 /// Apply a refused send to its own queue rows, never the rows of a newer flight.
 pub(super) fn requeue_detached(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>, error: &str) -> bool {
     if row.held.as_deref() == Some(QUEUED_SEND_NOT_ACKNOWLEDGED) {
-        keep_unacknowledged(s, row, originals);
+        restore_held_queue_rows(s, row, originals, QUEUED_SEND_NOT_ACKNOWLEDGED);
         return true;
     }
     if !error.contains("already running") {
+        if s.queue_io.managed() {
+            // A definite refusal returns the words to the draft; only its own
+            // queue receipt is no longer uncertain.
+            let ids = if originals.is_empty() { vec![row.id.clone()] }
+                else { originals.iter().map(|original| original.id.clone()).collect() };
+            queue_io::finish_known_refusal(s, ids);
+        }
         return false;
     }
     let back = composer::queue::retried_after_busy(&row, &row.key, epoch_ms());
+    let ids = if originals.is_empty() { vec![row.id.clone()] }
+        else { originals.iter().map(|original| original.id.clone()).collect::<Vec<_>>() };
     if originals.is_empty() {
         s.queue_rows.insert(0, back);
     } else {
@@ -82,7 +99,7 @@ pub(super) fn requeue_detached(s: &mut State, row: composer::QueuedRow, mut orig
         originals.append(&mut s.queue_rows);
         s.queue_rows = originals;
     }
-    persist_queue(s);
+    if persist_queue(s) { queue_io::forget_receipt_tracking(s, &ids); }
     true
 }
 
@@ -289,7 +306,8 @@ pub(super) fn persist_queue(s: &mut State) -> bool {
         return s.demo;
     };
     match composer::write_queue(store, &s.queue_rows) {
-        Ok(_) => {
+        Ok(saved) => {
+            queue_io::carry_uncertainty(&mut s.queue_rows, &saved);
             s.queue_error = None;
             return true;
         }

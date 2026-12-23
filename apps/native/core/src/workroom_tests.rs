@@ -239,6 +239,8 @@ fn reads_as_empty_not_broken_before_anyone_has_posted() {
     assert_eq!(w.unread("tm_wren", 5, &[]).unwrap(), Unread::default());
 }
 
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_file_changed_by_another_writer_between_reading_and_appending_is_refused_not_overwritten() {
     let s = scratch();

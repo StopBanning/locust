@@ -21,7 +21,9 @@ pub use queue::{
     Origin, QueuedRow, QueuedVerdict, VerdictInput, queue_note, queued_in, queued_verdict,
     take_next, without_queue_of,
 };
-pub use queue_store::{new_queue_id, read_queue, write_queue};
+pub use queue_store::{new_queue_id, write_queue};
+#[cfg(test)]
+pub use queue_store::read_queue;
 pub use send_blocked::{SEND_LIVE_TITLE, SendBlocked, send_blocked_reason};
 pub use slash::{
     AvailableInput, SlashAction, SlashCommand, available_commands, matching_commands, own_slash_commands, runtime_slash_commands,

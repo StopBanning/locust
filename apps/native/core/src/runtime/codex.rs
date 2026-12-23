@@ -1331,7 +1331,8 @@ mod codex_read_only_tests;
 #[path = "codex_stand_in.rs"]
 mod codex_stand_in;
 
-#[cfg(test)]
+// Uses codex_stand_in, which is Unix-only.
+#[cfg(all(test, unix))]
 #[path = "codex_plan_mode_tests.rs"]
 mod codex_plan_mode_tests;
 
@@ -1381,10 +1382,12 @@ mod codex_question_refusal_tests;
 #[path = "codex_app_server_refusals_tests.rs"]
 mod codex_app_server_refusals_tests;
 
-#[cfg(test)]
+// Uses codex_stand_in, which is Unix-only.
+#[cfg(all(test, unix))]
 #[path = "codex_deny_parity_tests.rs"]
 mod codex_deny_parity_tests;
 
-#[cfg(test)]
+// Uses codex_stand_in, which is Unix-only.
+#[cfg(all(test, unix))]
 #[path = "codex_context_compaction_tests.rs"]
 mod context_compaction_tests;

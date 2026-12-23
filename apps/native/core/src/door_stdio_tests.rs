@@ -239,12 +239,17 @@ fn dropped_request_is_never_retried() {
 #[test]
 fn authenticated_calls_reload_rotated_connection() {
     // One long-lived bridge with an interactive pipe, so re-reading is tested across calls in the same loop.
-    use std::os::unix::net::UnixStream;
+    let pair = || {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    };
     let dir = temp("stdio-rotate");
     let door = echo_door(&dir);
     let file = door.connection_path();
-    let (mut client, input) = UnixStream::pair().unwrap();
-    let (output, read) = UnixStream::pair().unwrap();
+    let (mut client, input) = pair();
+    let (output, read) = pair();
     read.set_read_timeout(Some(crate::load_waits::UNDER_LOAD))
         .unwrap();
     let mut read = std::io::BufReader::new(read);

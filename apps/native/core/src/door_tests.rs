@@ -729,6 +729,8 @@ fn the_doors_engine_gives_an_apps_message_to_the_running_turn() {
 // case: apps/desktop/src/main/index.ts:10445–10449 (an app's start through the door sends mission-started once the start
 // was accepted). The door's own engine on the in-process engine with a fake agent: the window's start flag is raised by
 // the door's start itself, not only by the relay's.
+// Uses soak_tests's POSIX #!/bin/sh fake agent script.
+#[cfg(unix)]
 #[test]
 fn an_apps_accepted_start_through_the_door_reaches_the_windows_list() {
     let _flag = crate::invariants::lock(&crate::engine_api::STARTS_FLAG);
