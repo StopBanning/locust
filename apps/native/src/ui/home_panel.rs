@@ -1804,10 +1804,15 @@ fn home_intro(s: &State, l: &crate::look::controls::Look) -> Option<El> {
 }
 
 fn home_discovery_claim(s: &State, l: &crate::look::controls::Look) -> Option<El> {
-    // FirstLaunch.tsx:890–897. Native's discovery job retains the previous list on error;
-    // None is an initial read only, not evidence that discovery returned an empty list.
+    // FirstLaunch.tsx:891–897. A failed first discovery is different from a pending
+    // discovery. A later failure keeps the last true list, so no claim replaces it.
     s.settings_panel.agents.is_none().then(|| {
-        row().w_full().justify_center().child(text("looking for the AI agents on this machine")
+        let words = if s.settings_panel.agents_discovery_error {
+            "Locust could not look for AI agents — nothing of yours was read"
+        } else {
+            "looking for the AI agents on this machine"
+        };
+        row().w_full().justify_center().child(text(words)
             .font(type_::HOME_DISCOVERY_CLAIM).color(l.c("text-muted")).pretty_lines()
             .align(Align::Center).shrink().key("home-discovery-claim"))
     })
