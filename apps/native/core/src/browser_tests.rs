@@ -100,10 +100,14 @@ fn workspace_paths_and_symlinks_cannot_escape() {
         Some("q=1")
     );
     assert!(resolve("../outside.html", Some(&workspace)).is_err());
-    std::os::unix::fs::symlink(&outside, workspace.join("escape.html")).unwrap();
-    assert!(resolve("./escape.html", Some(&workspace)).is_err());
-    std::os::unix::fs::symlink(&t.0, workspace.join("escape-dir")).unwrap();
-    assert!(resolve("./escape-dir/not-yet.html", Some(&workspace)).is_err());
+    // Creating symlinks without elevation is Unix-only.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, workspace.join("escape.html")).unwrap();
+        assert!(resolve("./escape.html", Some(&workspace)).is_err());
+        std::os::unix::fs::symlink(&t.0, workspace.join("escape-dir")).unwrap();
+        assert!(resolve("./escape-dir/not-yet.html", Some(&workspace)).is_err());
+    }
 }
 #[test]
 fn tabs_close_select_and_keep_page_on_refusal() {
@@ -382,21 +386,25 @@ fn previews_reject_hidden_keys_secret_folders_and_resolved_aliases() {
             "{path}"
         );
     }
-    std::os::unix::fs::symlink(site.join(".env"), site.join("dotenv.txt")).unwrap();
-    assert_eq!(
-        pages
-            .read(&url.replace("index.html", "dotenv.txt"), Some(&t.0))
-            .status,
-        403
-    );
-    fs::write(t.0.join("outside.txt"), "secret").unwrap();
-    std::os::unix::fs::symlink(t.0.join("outside.txt"), site.join("escape.txt")).unwrap();
-    assert_ne!(
-        pages
-            .read(&url.replace("index.html", "escape.txt"), Some(&t.0))
-            .status,
-        200
-    );
+    // Creating symlinks without elevation is Unix-only.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(site.join(".env"), site.join("dotenv.txt")).unwrap();
+        assert_eq!(
+            pages
+                .read(&url.replace("index.html", "dotenv.txt"), Some(&t.0))
+                .status,
+            403
+        );
+        fs::write(t.0.join("outside.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(t.0.join("outside.txt"), site.join("escape.txt")).unwrap();
+        assert_ne!(
+            pages
+                .read(&url.replace("index.html", "escape.txt"), Some(&t.0))
+                .status,
+            200
+        );
+    }
 }
 #[test]
 fn previews_enforce_extension_size_index_and_mime() {

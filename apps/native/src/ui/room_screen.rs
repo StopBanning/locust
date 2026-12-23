@@ -1406,6 +1406,8 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .fill(p.bg)
         .child(header);
 
+    // Added last, below: what is drawn later is drawn on top, and a menu floats over the whole screen (`onMenu`).
+    let mut room_menu = None;
     if s.rooms.menu_open {
         let room_name = room.name.clone();
         let rid_rm = room.room_id.clone();
@@ -1439,7 +1441,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .on_press(|s: &mut State| s.rooms.confirming_remove = true),
             );
         }
-        root = root.child(menu);
+        room_menu = Some(menu);
     }
 
     if !s.rooms.readable {
@@ -1488,10 +1490,6 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .child(feed),
     );
 
-    if let Some(task) = room.tasks.iter().find(|task| s.rooms.open_task_menu.as_deref() == Some(task.task_id.as_str())) {
-        root = root.child(view_task_menu(s, room, task, l));
-    }
-
     if let Some(notice) = &s.rooms.notice {
         root = root.child(
             row()
@@ -1515,7 +1513,14 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         );
     }
 
-    root.child(view_composer(s, room, p, l))
+    root = root.child(view_composer(s, room, p, l));
+    if let Some(task) = room.tasks.iter().find(|task| s.rooms.open_task_menu.as_deref() == Some(task.task_id.as_str())) {
+        root = root.child(view_task_menu(s, room, task, l));
+    }
+    if let Some(menu) = room_menu {
+        root = root.child(menu);
+    }
+    root
 }
 
 fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
@@ -2802,6 +2807,20 @@ mod tests {
         let choices: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "menuitem" && e.path.starts_with(&pop.path))
             .map(|e| e.label.unwrap_or_default()).collect();
         assert_eq!(choices, ["All rooms", "Rename this room", "Remove this room"]);
+    }
+
+    // RoomScreen.tsx:949–971 hands its menu to the window (`onMenu`), which draws it over everything. Seen in a real
+    // window on 22 Dec: "Add a task" and the first post were drawn over the menu's rows.
+    #[test]
+    fn the_room_actions_menu_is_drawn_over_the_whole_screen() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-menu-btn");
+        let menu = job107_item(&rt, "room-menu").path;
+        let all = rt.elements();
+        let last_beneath = all.iter().rposition(|e| !e.exiting && !e.path.starts_with(&menu)).unwrap();
+        let first_of_menu = all.iter().position(|e| e.path == menu).unwrap();
+        assert!(first_of_menu > last_beneath, "{:?} is drawn over the menu", all[last_beneath].key);
+        assert!(all[..first_of_menu].iter().any(|e| e.label.as_deref() == Some("Add a task") || e.text.as_deref() == Some("Add a task")));
     }
 
     // case: RoomScreen.tsx:942–971 — the anchored More actions menu asks before removing, and Escape disarms it.

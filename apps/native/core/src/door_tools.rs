@@ -210,6 +210,12 @@ pub trait Locust: Send + Sync {
     fn cancel(&self, mission: &str) -> bool;
     /// The newest turn of each recent conversation, newest first.
     fn conversations(&self) -> Vec<Turn>;
+    /// The two kinds of rows for one list request. The live door overrides
+    /// this to take one snapshot of the open project, not two potentially
+    /// different choices while the person switches folders.
+    fn listed_conversations(&self) -> (Vec<Turn>, Vec<CloudChat>) {
+        (self.conversations(), self.cloud_chats())
+    }
     /// Saved conversation titles, read only when the person lets the caller list their conversations.
     fn conversation_titles(&self) -> serde_json::Map<String, Value> {
         serde_json::Map::new()
@@ -1031,9 +1037,8 @@ impl<L: Locust> Tools<L> {
                 }
                 let names: Vec<(Teammate, Option<String>)> = self.locust.teammates().unwrap_or_default();
                 let titles = self.locust.conversation_titles();
-                let rows: Vec<Value> = self
-                    .locust
-                    .conversations()
+                let (turns, cloud) = self.locust.listed_conversations();
+                let rows: Vec<Value> = turns
                     .iter()
                     .map(|turn| {
                         let owner = self.locust.owner(&turn.mission_id);
@@ -1069,7 +1074,7 @@ impl<L: Locust> Tools<L> {
                     })
                     .collect();
                 let mut rows = rows;
-                rows.extend(self.cloud_rows(&names));
+                rows.extend(Self::cloud_rows(&names, cloud));
                 // Newest first across both kinds: a cloud chat's time is when it was sent.
                 rows.sort_by(|a, b| b["updated"].as_str().unwrap_or_default().cmp(a["updated"].as_str().unwrap_or_default()));
                 ToolResult::ok(Value::Array(rows).to_string())
@@ -1108,9 +1113,8 @@ impl<L: Locust> Tools<L> {
     }
 
     /// Claude's cloud chats as list_conversations rows: the chat's own page, and what is known of it from here.
-    fn cloud_rows(&self, names: &[(Teammate, Option<String>)]) -> Vec<Value> {
-        self.locust
-            .cloud_chats()
+    fn cloud_rows(names: &[(Teammate, Option<String>)], chats: Vec<CloudChat>) -> Vec<Value> {
+        chats
             .into_iter()
             .map(|chat| {
                 let s = &chat.session;

@@ -508,6 +508,11 @@ fn job104_reloading_a_settled_routine_forgets_its_armed_discard_before_poll() {
     let mut disk = rt.state.routines.file.clone();
     disk["schemaVersion"] = json!(1);
     disk["routines"][0].as_object_mut().unwrap().remove("staged").expect("the fixture really was waiting");
+    // What every saved routine carries: a row without them is not read back (Electron routine-store.ts `parsedRoutine`).
+    disk["routines"][0]["createdAt"] = json!("2026-11-01T00:00:00.000Z");
+    disk["routines"][0]["runs"] = json!(1);
+    disk["routines"][0]["learnedFrom"] = json!([]);
+    disk["routines"][0]["route"] = json!({"runtime": "codex", "mode": "ask"});
     std::fs::write(electron.join("routines.json"), disk.to_string()).unwrap();
     rt.state.data = Some(store::Store::new(root.0.join("native"), electron).unwrap());
 

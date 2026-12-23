@@ -155,6 +155,9 @@ pub mod hooks {
     /// Fired once on the turn's thread after the start is timed as starting the runtime, before the runtime is run.
     #[cfg(test)]
     pub(crate) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Held by the account admission witness after environment selection, before a run is registered.
+    #[cfg(test)]
+    pub(crate) static ON_ACCOUNT_START: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// Fired once with the new turn's ledger, after its record is made and before the messages it was shown are linked.
     #[cfg(test)]
     pub(super) static BEFORE_PEER_LINKS: Mutex<Option<Box<dyn FnOnce(&Path) + std::marker::Send>>> = Mutex::new(None);
@@ -190,12 +193,14 @@ pub mod hooks {
         settle_turn_threads();
         clear_poison();
         super::reset_relay_state();
+        super::reset_shutdown_receipt();
         super::CLOSING.store(false, std::sync::atomic::Ordering::SeqCst);
         #[cfg(test)]
         OPENCODE_ONE.store(false, std::sync::atomic::Ordering::SeqCst);
         #[cfg(test)]
         {
             *crate::invariants::lock(&AFTER_COMMAND) = None;
+            *crate::invariants::lock(&ON_ACCOUNT_START) = None;
         }
         crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
         *crate::invariants::lock(&STATE) = (Some(store), command);
@@ -1621,8 +1626,39 @@ fn with_running_accounts<T>(
     f(guard.get_or_insert_with(HashMap::new))
 }
 
+// Electron codex-mission.ts:3829 protects every account during admission; active runs
+// protect only the account they have selected. The transition has no unprotected interval.
+static STARTING_ACCOUNTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct StartingAccount;
+impl StartingAccount {
+    fn begin() -> Self {
+        let _gate = crate::agent_accounts::admission();
+        STARTING_ACCOUNTS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for StartingAccount {
+    fn drop(&mut self) { STARTING_ACCOUNTS.fetch_sub(1, Ordering::SeqCst); }
+}
+
 pub fn account_in_use(agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
-    with_running_accounts(|m| m.values().any(|(a, id)| *a == agent && id == account_id))
+    STARTING_ACCOUNTS.load(Ordering::SeqCst) > 0
+        || with_running_accounts(|m| m.values().any(|(a, id)| *a == agent && id == account_id))
+}
+
+/// Account commands share the engine lifetime. A request that races the owner's
+/// creation with quit cannot start a sign-in after the owner was disposed.
+pub(crate) fn account_command(change: crate::agent_accounts::Change) -> Result<crate::agent_accounts::Snapshot, String> {
+    let store = store().ok_or("Locust's store is not available.")?;
+    if CLOSING.load(Ordering::SeqCst) {
+        return Err("Locust is closing. No account was changed.".into());
+    }
+    let accounts = accounts_for(&store);
+    if CLOSING.load(Ordering::SeqCst) {
+        accounts.dispose();
+        return Err("Locust is closing. No account was changed.".into());
+    }
+    accounts.request(change)
 }
 
 pub fn accounts_for(store: &Store) -> Arc<crate::agent_accounts::Accounts> {
@@ -1631,7 +1667,8 @@ pub fn accounts_for(store: &Store) -> Arc<crate::agent_accounts::Accounts> {
          home: &Path,
          env: &[(&'static str, String)],
          done: Box<dyn FnOnce(bool) + std::marker::Send>| {
-            crate::agent_accounts::start_login(Path::new(agent.as_str()), agent, home, env, done)
+            let program = crate::runtime::find_executable(agent.as_str()).map_err(|e| e.to_string())?;
+            crate::agent_accounts::start_login(&program, agent, home, env, done)
         },
     );
     crate::agent_accounts::shared(
@@ -1749,7 +1786,9 @@ pub fn stop(conversation: &str) -> Result<String, String> {
         .ok_or_else(|| "This window did not start that turn, so it will not stop it.".to_string())
 }
 
-static SHUTDOWN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+static SHUTDOWN: std::sync::LazyLock<Mutex<Arc<crate::quit_receipt::QuitReceipt>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Arc::new(crate::quit_receipt::QuitReceipt::new())));
+const SHUTDOWN_RECEIPT_WAIT: Duration = Duration::from_secs(25);
 
 /// Set once the window closes (codex-mission.ts:4031 `disposed`): no start after it, whatever asks for one.
 static CLOSING: AtomicBool = AtomicBool::new(false);
@@ -1771,43 +1810,79 @@ pub fn shutdown_failed() -> Option<String> {
 /// write its terminal record (the runtime's own watchdog kills an unresponsive server after five seconds). The UI
 /// thread never waits here; `wait_for_shutdown` runs after the window is gone.
 pub fn shutdown_in_background() {
-    // The sidecar owns probes begun during its own route admission. The window quit also disposes
-    // its separate discovery service. Like the window, don't dispose the other in-process tests.
-    #[cfg(not(test))]
-    crate::agents::dispose_probes();
-    shutdown_in_background_for(Duration::from_secs(8));
+    start_shutdown(Duration::from_secs(8), true);
 }
 
+/// Synthetic successive quits use new receipts; the process's production
+/// shutdown entry above remains single-shot.
 pub fn shutdown_in_background_for(limit: Duration) {
-    // codex-mission.ts `dispose`: the turns the quit cuts short are named before they are told to stop, since each
-    // leaves the running list as it settles.
-    crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
-    CLOSING.store(true, Ordering::SeqCst);
-    let cut_short = with_running(|m| {
-        m.values().for_each(|f| f.store(true, Ordering::Relaxed));
-        running_turn_ids(m)
-    });
-    let handle = std::thread::Builder::new()
-        .name("native-shutdown".into())
-        .spawn(move || {
+    #[cfg(test)]
+    reset_shutdown_receipt();
+    start_shutdown(limit, false);
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn reset_shutdown_receipt() {
+    let mut held = crate::invariants::lock(&SHUTDOWN);
+    if held.asked() {
+        let _ = held.wait(SHUTDOWN_RECEIPT_WAIT);
+    }
+    *held = Arc::new(crate::quit_receipt::QuitReceipt::new());
+}
+
+fn start_shutdown(limit: Duration, stop_chat: bool) {
+    let receipt = crate::invariants::lock(&SHUTDOWN).clone();
+    receipt.ask("native-shutdown", || {
+        // Dispose probes only in the process that owns them; admission closes
+        // before the worker waits on any turn or transport.
+        CLOSING.store(true, Ordering::SeqCst);
+        crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
+        // codex-mission.ts dispose names the turns before asking them to stop,
+        // since each leaves the running list as it settles.
+        let cut_short = with_running(|m| {
+            m.values().for_each(|f| f.store(true, Ordering::Relaxed));
+            running_turn_ids(m)
+        });
+        move || {
+            // No login is owned by the window in split mode. Cancel the
+            // already-registered owner only; do not create one just to quit.
+            let accounts_closed = if let Some(accounts) = store().and_then(|store| crate::agent_accounts::registered(store.root())) {
+                accounts.dispose();
+                accounts.wait_for_closed_changes(Duration::from_secs(2))
+            } else { true };
+            #[cfg(not(test))]
+            crate::agents::dispose_probes();
             let deadline = Instant::now() + limit;
             while with_running(|m| !m.is_empty()) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(25));
             }
+            let still_running = with_running(|m| !m.is_empty());
             checkpoint_cut_short(&cut_short);
-        });
-    if let Ok(handle) = handle {
-        *SHUTDOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+            if stop_chat { crate::chat_host::stop_local(); }
+            if let Some(why) = shutdown_failed() { return Err(why); }
+            if !accounts_closed {
+                return Err("Locust could not finish closing its account sign-ins. The update was not installed.".into());
+            }
+            if still_running {
+                return Err("Locust stopped waiting before every turn could write its ending. The update was not installed.".into());
+            }
+            Ok(())
+        }
+    });
+}
+
+/// Legacy callers can wait without making a receipt disappear for the real quit.
+pub fn wait_for_shutdown() {
+    let receipt = crate::invariants::lock(&SHUTDOWN).clone();
+    if receipt.asked() {
+        let _ = receipt.wait(SHUTDOWN_RECEIPT_WAIT);
     }
 }
 
-/// After the window has closed (nothing is drawing any more): let the cancelled records land, bounded by the same
-/// limit the background thread uses. Returns at once when no turn was running.
-pub fn wait_for_shutdown() {
-    let handle = SHUTDOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(handle) = handle {
-        let _ = handle.join();
-    }
+/// The final, cached disposition of this process's only actual quit.
+pub(crate) fn shutdown_receipt() -> Result<(), String> {
+    let receipt = crate::invariants::lock(&SHUTDOWN).clone();
+    receipt.wait(SHUTDOWN_RECEIPT_WAIT)
 }
 
 /// Each running turn's own id, oldest first: of the keys that share one stop flag (its conversation's anchor, a slot,
@@ -3150,6 +3225,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
     }
+    let account_starting = StartingAccount::begin();
     // Where the seconds before "started" go (start_timing): the send reached the host now.
     let clock = crate::start_timing::Clock::sent();
     let own_agent = origin.runtime.is_none() || origin.runtime == job.teammate.runtime;
@@ -3389,6 +3465,11 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         return Err(why.into());
     }
     let launch_env = account_launch_env(&store, runtime_name, effective_account.as_deref())?;
+    #[cfg(test)]
+    {
+        let hook = crate::invariants::lock(&hooks::ON_ACCOUNT_START).take();
+        if let Some(hook) = hook { hook(); }
+    }
     if handoff.is_some() {
         preflight_handoff_command(runtime_name, origin.folder.as_deref(), mode, model.as_deref(), job.effort.as_deref())?;
     }
@@ -3561,7 +3642,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         }
         kilo_home = Some(home);
     }
-    let attached = crate::references::select(&store, previous.as_deref(), origin.reference_ids.as_deref())?;
+    let (attached, reference_lease) = crate::references::select_and_lease(&store, previous.as_deref(), origin.reference_ids.as_deref())?;
     let shared: Vec<String> = attached
         .iter()
         .filter(|item| crate::references::access(runtime_name, mode.as_str(), &item.path, Some(&folder_text), false).0)
@@ -3961,6 +4042,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         };
         Ok(Registered(keys, account_key, teammate_key))
     })?;
+    drop(account_starting);
     let channel = approvals_channel();
     // Claude Code asks through the bridge in every mode but Auto, as Electron's host has it: a connector, a web fetch
     // or a command outside Accept edits' reach becomes a card instead of a refusal nobody sees.
@@ -4176,8 +4258,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     if let Err(error) = crate::references::bind(&store, &id, previous.as_deref(), &attached_ids, Some(&folder_text)) {
         eprintln!("The conversation's references were not kept: {error}");
     }
-    // Its GitHub copies are not refreshed or collected under it until the run ends (or its start fails).
-    let reference_lease = crate::references::lease(&store, &id, &attached_ids);
+    // The references have been held since their prompt paths were selected, above.
     let turn = Turn {
         prompt: runtime_prompt,
         folder,
@@ -4972,16 +5053,27 @@ fn run_turn(
         return finish(&mut writer, &mut registered, &channel, &mission_id);
     }
     if runtime_name == "acp" {
+        let chosen = match crate::runtime::acp_modes::chosen_for_launch("acp") {
+            Ok(chosen) => chosen,
+            Err(why) => {
+                record_failure(&mut writer, false, &io::Error::other(why));
+                return finish(&mut writer, &mut registered, &channel, &mission_id);
+            }
+        };
         let mut runtime = match crate::runtime::acp::Acp::spawn(&mut command) {
-            Ok(r) => r.with_cancel(flag.clone()).with_agent_mode(crate::runtime::acp_modes::chosen_for("acp")),
+            Ok(r) => r.with_cancel(flag.clone()).with_agent_mode(chosen),
             Err(e) => {
                 record_failure(&mut writer, false, &e);
                 return finish(&mut writer, &mut registered, &channel, &mission_id);
             }
         };
         let started = runtime.start(&turn);
-        // What the agent offered is kept for the mode menu, whether or not the turn could start in the chosen mode.
-        crate::runtime::acp_modes::remember_offered("acp", runtime.modes_offered());
+        // A genuine session offering supersedes the old one even when the
+        // chosen mode is refused. A startup failure before that answer does
+        // not replace a chosen read-only mode with the agent's default.
+        if let Some(modes) = runtime.observed_modes() {
+            crate::runtime::acp_modes::remember_offered("acp", modes);
+        }
         if let Err(e) = started {
             record_failure(&mut writer, flag.load(Ordering::Relaxed), &e);
             return finish(&mut writer, &mut registered, &channel, &mission_id);

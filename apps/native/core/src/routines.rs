@@ -1,10 +1,8 @@
 //! Native-owned routine definitions. Unknown runtime state is preserved and blocks removal/replay.
 use crate::store::Store;
 use serde_json::{Value, json};
-use std::sync::Mutex;
 pub mod progress;
 pub mod schedule;
-static WRITES: Mutex<()> = Mutex::new(());
 pub const UNREADABLE: &str = "ROUTINES_UNREADABLE";
 pub const MAX_ROUTINES: usize = 64;
 pub const MAX_STEPS: usize = 12;
@@ -54,26 +52,39 @@ pub fn parsed_file(text: &str) -> Result<Value, String> {
     if !value.is_object() || value["schemaVersion"] != 1 || !value["routines"].is_array() {
         return Err(UNREADABLE.into());
     }
+    Ok(json!({"schemaVersion": 1, "routines": parsed_rows(&value["routines"])}))
+}
+
+fn parsed_rows(rows: &Value) -> Vec<Value> {
     let mut kept = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for entry in value["routines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(MAX_ROUTINES)
-    {
+    for entry in rows.as_array().into_iter().flatten() {
         if let Some(clean) = progress::parsed(entry)
             && let Some(id) = clean["routineId"].as_str()
             && seen.insert(id.to_owned())
         {
             kept.push(clean);
+            if kept.len() == MAX_ROUTINES {
+                break;
+            }
         }
     }
-    Ok(json!({"schemaVersion": 1, "routines": kept}))
+    kept
 }
+
 pub fn list(store: &Store) -> Result<Value, String> {
-    let value = store
-        .seeded_json("routines.json", json!({"schemaVersion":1,"routines":[]}))
+    let mut value = list_from(store, false)?;
+    value["routines"] = json!(parsed_rows(&value["routines"]));
+    Ok(value)
+}
+
+// Writers retain the unparsed rows, including unfamiliar runtime state.
+fn list_locked(store: &Store) -> Result<Value, String> {
+    list_from(store, true)
+}
+fn list_from(store: &Store, locked: bool) -> Result<Value, String> {
+    let empty = json!({"schemaVersion":1,"routines":[]});
+    let value = if locked { store.seeded_json_locked("routines.json", empty) } else { store.seeded_json("routines.json", empty) }
         .map_err(|_| UNREADABLE)?;
     if value["schemaVersion"] != 1 || !value["routines"].is_array() {
         return Err(UNREADABLE.into());
@@ -81,12 +92,14 @@ pub fn list(store: &Store) -> Result<Value, String> {
     Ok(value)
 }
 pub fn awaits_review(r: &Value) -> bool {
+    // A raw malformed execution is the same uncertain attempt that the
+    // parsed shelf renders as held. Only a confirmed abandoned receipt is
+    // safe to remove; a completed staged copy alone is not an attempt.
     r.get("execution")
-        .is_some_and(|e| e["status"] != "abandoned")
-        || r.get("staged").is_some()
+        .is_some_and(|e| progress::parsed_execution(e, &r["steps"], &r["route"])["status"] != "abandoned")
 }
 pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
     let name = r["name"].as_str().unwrap_or("").trim();
     if !valid_name(&r["name"]) {
         return Err("Routine name is invalid".into());
@@ -113,12 +126,6 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
         .filter_map(Value::as_str)
         .map(ToOwned::to_owned)
         .collect();
-    if let Some(inputs_val) = r.get("inputs") {
-        let check_val = if inputs_val.is_null() { json!([]) } else { inputs_val.clone() };
-        if let Some(refusal) = crate::routine_inputs::inputs_refusal(&check_val, Some(&step_strings)) {
-            return Err(refusal);
-        }
-    }
     if let Some(s) = r.get("schedule")
         && !s.is_null()
         && !schedule::valid(s)
@@ -142,12 +149,22 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
     {
         return Err("Routine route is invalid".into());
     }
-    let mut file = list(store)?;
+    let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
     if let Some(at) = rows
         .iter()
         .position(|held| held["routineId"] == r["routineId"] && r["routineId"].is_string())
     {
+        let empty = json!([]);
+        let old_steps = rows[at]["steps"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).map(ToOwned::to_owned).collect::<Vec<_>>();
+        let old_inputs = rows[at].get("inputs");
+        let next_inputs = r.get("inputs").or(old_inputs).filter(|v| !v.is_null()).unwrap_or(&empty);
+        if let Some(refusal) = crate::routine_inputs::edit_inputs_refusal(next_inputs, &step_strings, old_inputs, &old_steps) {
+            return Err(refusal);
+        }
+        let next_inputs = crate::routine_inputs::parse_inputs_array(next_inputs)
+            .ok_or_else(|| "Routine inputs are invalid".to_string())?;
         // Editor changes only these fields; never accept replacement progress or reset run counts.
         for key in ["name", "steps", "schedule"] {
             if r.get(key).is_none() { continue; }
@@ -159,26 +176,10 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
         }
         let owner = rows[at]["teammateId"].as_str().unwrap_or("").to_owned();
         let held = rows[at].as_object_mut().ok_or(UNREADABLE)?;
-        match r.get("inputs") {
-            Some(v) if v.is_null() => {
-                held.remove("inputs");
-            }
-            Some(v) => {
-                let parsed = crate::routine_inputs::parse_inputs_array(v)
-                    .ok_or_else(|| "Routine inputs are invalid".to_string())?;
-                held.insert(
-                    "inputs".into(),
-                    crate::routine_inputs::kept_inputs_value(&parsed),
-                );
-            }
-            None => {
-                if let Some(existing) = held.get("inputs")
-                    && let Some(refusal) =
-                        crate::routine_inputs::inputs_refusal(existing, Some(&step_strings))
-                {
-                    return Err(refusal);
-                }
-            }
+        if next_inputs.is_empty() {
+            held.remove("inputs");
+        } else {
+            held.insert("inputs".into(), crate::routine_inputs::kept_inputs_value(&next_inputs));
         }
         // Hand-offs not named are kept only while they still line up with the steps.
         let hand_offs = match r.get("handOffs") {
@@ -212,18 +213,17 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
         {
             return Err("Routine route is invalid".into());
         }
-        if r.get("inputs").is_none()
-            && let Some(refusal) =
-                crate::routine_inputs::inputs_refusal(&json!([]), Some(&step_strings))
-        {
+        let empty = json!([]);
+        let inputs = r.get("inputs").filter(|v| !v.is_null()).unwrap_or(&empty);
+        if let Some(refusal) = crate::routine_inputs::inputs_refusal(inputs, Some(&step_strings)) {
             return Err(refusal);
         }
-        if let Some(inputs_val) = r.get("inputs").filter(|v| !v.is_null()) {
-            let parsed = crate::routine_inputs::parse_inputs_array(inputs_val)
-                .ok_or_else(|| "Routine inputs are invalid".to_string())?;
+        let parsed = crate::routine_inputs::parse_inputs_array(inputs)
+            .ok_or_else(|| "Routine inputs are invalid".to_string())?;
+        if parsed.is_empty() {
+            if let Some(o) = r.as_object_mut() { o.remove("inputs"); }
+        } else {
             r["inputs"] = crate::routine_inputs::kept_inputs_value(&parsed);
-        } else if let Some(o) = r.as_object_mut() {
-            o.remove("inputs");
         }
         if !progress::safe_id(&r["teammateId"]) {
             return Err("Teammate id is invalid".into());
@@ -309,8 +309,8 @@ pub fn pause(store: &Store, id: &str, paused: bool, at: &str) -> Result<(), Stri
     })
 }
 pub fn remove(store: &Store, id: &str) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
     if rows
         .iter()
@@ -318,16 +318,24 @@ pub fn remove(store: &Store, id: &str) -> Result<(), String> {
     {
         return Err("That routine is waiting for your review. Check what its last attempt did and abandon it first.".into());
     }
+    let before = rows.len();
     rows.retain(|r| r["routineId"] != id);
-    store.save_json("routines.json", &file)
+    let removed = rows.len() != before;
+    store.save_json("routines.json", &file)?;
+    drop(_guard);
+    // index.ts:9084: the copy belongs to the removed routine; deletion is best effort.
+    if removed {
+        let _ = crate::routine_copy::RoutineCopies::in_store(store).discard(id);
+    }
+    Ok(())
 }
 /// Drop every routine of a teammate who is gone, and only theirs (routine-store.ts `removeForTeammate`).
 pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<(), String> {
     if !progress::safe_id(&json!(teammate_id)) {
         return Err("Teammate id is invalid".into());
     }
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
     let before = rows.len();
     rows.retain(|r| r["teammateId"] != teammate_id);
@@ -341,8 +349,8 @@ fn mutate(
     id: &str,
     f: impl FnOnce(&mut Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let r = file["routines"]
         .as_array_mut()
         .and_then(|rs| rs.iter_mut().find(|r| r["routineId"] == id))
@@ -355,8 +363,8 @@ pub fn record_hook_loss(store: &Store, id: &str, count: u64, at: &str) -> Result
     if !progress::safe_id(&json!(id)) || count == 0 || chrono::DateTime::parse_from_rfc3339(at).is_err() {
         return Ok(());
     }
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let Some(r) = file["routines"].as_array_mut().and_then(|rs| rs.iter_mut().find(|r| r["routineId"] == id)) else {
         return Ok(());
     };
@@ -427,8 +435,8 @@ pub fn record_misses(
     store: &Store,
     opened: chrono::DateTime<chrono::Local>,
 ) -> Result<bool, String> {
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let mut changed = false;
     for r in file["routines"].as_array_mut().ok_or(UNREADABLE)? {
         if ["dispatching", "running"].iter().any(|status|r["execution"]["status"]==*status) {
@@ -437,7 +445,7 @@ pub fn record_misses(
             r["execution"]["reason"]=json!("The previous dispatch needs review. Its result is uncertain; this step will not be retried.");
             changed=true;
         }
-        if r["paused"] == true || awaits_review(r) {
+        if r["paused"] == true || awaits_review(r) || r.get("staged").is_some() {
             continue;
         }
         if let Some(last) = schedule::base(r)

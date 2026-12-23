@@ -302,8 +302,8 @@ fn keep_settings_key(key: &str) -> bool {
 
 pub fn save(store: &Store, settings: &WorkspaceSettings) -> Result<(), String> {
     // teammates.json is shared with every teammate write (owners, titles, about-you): one writer at a time.
-    let _lock = crate::people::hold_writes()?;
-    let mut file = crate::people::team(store)?;
+    let _lock = crate::people::hold_writes_for(store)?;
+    let mut file = crate::people::team_locked(store)?;
     let mut merged = settings_to_json(settings);
     // Keep keys we do not model yet (aboutYouSuggestions, newChatRoute, planRunsOut).
     if let (Some(prev), Some(next)) = (file["settings"].as_object(), merged.as_object_mut()) {
@@ -325,8 +325,8 @@ pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings,
     {
         return Err(crate::secrets::about_you_secret_refusal(kind, None));
     }
-    let _lock = crate::people::hold_writes()?;
-    let mut file = crate::people::team(store)?;
+    let _lock = crate::people::hold_writes_for(store)?;
+    let mut file = crate::people::team_locked(store)?;
     let mut combined = file["settings"]
         .as_object()
         .cloned()

@@ -175,7 +175,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         // in every other test's Codex turn, which the fake agent refuses outside read-only. On a Mac a test has no
         // browser view and never gets here (`attached`); elsewhere it would.
         if cfg!(any(not(test), target_os = "macos")) {
-            crate::browser_tools::install(s.browser.host.clone());
+            crate::browser_tools::install_for_window(s.browser.host.clone(), s.data.as_ref());
         }
         s.browser.initialized = true;
         #[cfg(target_os = "macos")]

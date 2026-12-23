@@ -2232,9 +2232,11 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
     let mut menu = crate::window_glass::frosted_surface(s, l.dark, menu_card(l, "mode-menu", MENU_W, "mode-chip")).label("Permission mode");
     // Your own agent's modes in its own words, in place of Locust's five, once it has offered some at a session
     // (session/new `modes.availableModes`); the pick is set with session/set_mode at its next turn (row 50).
-    let own = locust_core::mode_facts::own_agent_modes(&runtime);
+    let (offered, chosen) = if runtime == "acp" {
+        locust_core::runtime::acp_modes::snapshot_for(&runtime)
+    } else { Default::default() };
+    let own = locust_core::mode_facts::own_modes_from(&offered);
     if !own.is_empty() {
-        let chosen = locust_core::runtime::acp_modes::chosen_for(&runtime);
         for mode in own {
             let said = mode.description.clone().unwrap_or_default();
             let desc = (!said.is_empty()).then(|| (said.as_str(), l.c("text-muted")));
@@ -2286,14 +2288,20 @@ fn choose_mode(s: &mut State, mode: &str) {
 /// One of your own agent's modes chosen in the menu, by a press or by its digit: kept for its next turn, which sets it
 /// with session/set_mode (core native.rs `with_agent_mode`). Locust's own mode for the run is left as it was.
 fn choose_own_mode(s: &mut State, id: &str) {
-    locust_core::runtime::acp_modes::choose_for("acp", Some(id));
-    s.mode_menu = false;
+    if locust_core::runtime::acp_modes::choose_for("acp", Some(id)) {
+        s.mode_menu = false;
+    } else {
+        s.status = "The agent's mode could not be saved. Choose an offered mode again.".into();
+        s.status_tone = StatusTone::Red;
+    }
 }
 
 /// The name of the mode your own agent was set to from the menu, while it still offers it: what the chip says.
 fn own_mode_chosen(runtime: &str) -> Option<String> {
-    let chosen = locust_core::runtime::acp_modes::chosen_for(runtime)?;
-    locust_core::mode_facts::own_agent_modes(runtime).into_iter().find(|mode| mode.id == chosen).map(|mode| mode.label)
+    if runtime != "acp" { return None; }
+    let (offered, chosen) = locust_core::runtime::acp_modes::snapshot_for(runtime);
+    let chosen = chosen?;
+    locust_core::mode_facts::own_modes_from(&offered).into_iter().find(|mode| mode.id == chosen).map(|mode| mode.label)
 }
 
 /// 1-9 in the open mode menu (Composer.tsx over `menuRowFromDigit`): the nth row that can be chosen, counting from the

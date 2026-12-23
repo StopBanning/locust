@@ -211,6 +211,12 @@ impl Pages {
         let meta = std::fs::metadata(file).ok()?;
         Some((meta.len(), meta.modified().ok()?))
     }
+    /// A browser tool's pinned turn folder, not the window's current selected folder.
+    pub(crate) fn belongs_to(&self, address: &str, folder: &Path) -> bool {
+        let Some(url) = Url::parse(address).ok().filter(|u| u.scheme() == PAGE_SCHEME) else { return false; };
+        let Some(root) = url.host_str().and_then(|host| self.roots.get(host)) else { return false; };
+        folder.canonicalize().is_ok_and(|folder| root.path.starts_with(folder))
+    }
     pub fn read_in(&self, address: &str, allowed_roots: &[&Path]) -> Response {
         let Ok(u) = Url::parse(address) else {
             return refused(400, "Not an address.");

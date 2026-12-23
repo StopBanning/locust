@@ -4760,3 +4760,66 @@ fn a_chat_apps_follow_up_names_the_turn_it_started_and_the_conversation_it_joine
     let record = fs::read_to_string(path_of(&t, &mission_id)).unwrap();
     assert!(record.contains("And then?"), "the named turn is the one that was asked");
 }
+
+#[test]
+fn a_run_holds_its_selected_reference_before_binding_the_conversation() {
+    let t = Temp::new();
+    let store = t.store();
+    let _g = hooks::install(store.clone(), fake("success"));
+    let docs = crate::references::add_folder(&store, &t.0.join("work")).unwrap();
+    let id = docs.id.clone();
+    let in_window = store.clone();
+    *crate::invariants::lock(&hooks::BEFORE_PEER_LINKS) = Some(Box::new(move |_| {
+        // The window removes a draft's reference after its path has entered
+        // the prompt but before the conversation is bound. The lease already
+        // holds its record; the person's own folder is never removed either.
+        crate::references::discard(&in_window, &id).unwrap();
+        assert!(crate::references::select(&in_window, None, Some(std::slice::from_ref(&id))).is_ok());
+    }));
+    let start = send_from(job(&t, None, "Read the reference."), Origin { reference_ids: Some(vec![docs.id.clone()]), ..Default::default() }).unwrap();
+    finished(&start.conversation_id);
+    assert_eq!(crate::references::select(&store, Some(&start.conversation_id), None).unwrap(), vec![docs]);
+}
+
+#[path = "quit_receipt_tests.rs"]
+mod quit_receipt_tests;
+#[test]
+fn job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn() {
+    // Owns the process-wide running map briefly, so do not overlap a different test's
+    // run admission (which also counts these entries).
+    if std::env::var_os("LOCUST_JOB200_KEEP_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native::tests::job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn", "--nocapture"])
+            .env("LOCUST_JOB200_KEEP_CHILD", "1")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    // routine-runner.ts:590–600, routine-store.ts:584–599: reconcile before keeping;
+    // like the public routines::keep check, the actual storage entry must refuse live turns.
+    let t = Temp::new();
+    let store = t.store();
+    let id = format!("mission_{}", uuid_v4().unwrap());
+    let at = "2026-09-05T00:00:00Z";
+    let route = json!({"runtime":"codex","model":"synthetic-model","mode":"ask"});
+    let row = json!({"routineId":"rt_held","name":"Read","teammateId":"tm_wren","steps":["Read"],
+        "route":route, "createdAt":at,"runs":0,"learnedFrom":[],
+        "schedule":{"kind":"every","hours":1},
+        "execution":{"attemptId":"attempt_1","missionId":id,"status":"held","step":1,"of":1,
+            "steps":["Read"],"route":route,"workspaceId":"ws_test","startedAt":at,"updatedAt":at}});
+    store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[row]})).unwrap();
+    assert_eq!(crate::routines::list(&store).unwrap()["routines"][0]["execution"]["missionId"], id);
+    let file = store.root().join("routines.json");
+    let before = fs::read(&file).unwrap();
+    with_running(|m| m.insert(id.clone(), Arc::new(AtomicBool::new(false))));
+    let answer = crate::routines::progress::keep_schedule(&store, "rt_held", "attempt_1", at);
+    with_running(|m| m.remove(&id));
+    assert_eq!(answer.unwrap_err(), "Stop the running turn before keeping this attempt.");
+    assert_eq!(fs::read(&file).unwrap(), before, "the live attempt is still recorded");
+    crate::routines::progress::keep_schedule(&store, "rt_held", "attempt_1", at).unwrap();
+    let after = crate::routines::list(&store).unwrap()["routines"][0].clone();
+    assert!(after.get("execution").is_none());
+    assert_eq!(after["lastRunAt"], at);
+    assert_eq!(after["schedule"], row["schedule"]);
+}

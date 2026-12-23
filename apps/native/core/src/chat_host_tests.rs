@@ -655,6 +655,15 @@ fn owner_processes(test_name: &str, tcp: bool) {
         engine_api::InProcess.chat_startup();
         let h = host().unwrap();
         assert!(h.telegram.settings().chat.is_some(), "the next owner reads the same pairing");
+        // The window may still show an older Settings row, so the owner asks the organization's policy itself.
+        let off = serde_json::json!({"version": 1, "chatApps": false}).as_object().unwrap().clone();
+        crate::org_policy::use_policy_on_this_thread(Some(crate::org_policy::PolicyState {
+            path: "/admin/policy.json".into(), present: true, policy: off, error: None,
+        }));
+        let refused = local_request(ChatAppId::Telegram, ChatChange::Remove).unwrap();
+        crate::org_policy::use_policy_on_this_thread(None);
+        assert!(refused.message.as_deref().unwrap_or_default().contains("Teammates in chat apps are off."), "{:?}", refused.message);
+        assert!(refused.chat.is_some() && h.telegram.settings().chat.is_some(), "a refused change changes nothing");
         engine_api::InProcess.chat_shutdown();
         return;
     }
@@ -739,6 +748,8 @@ fn owner_processes(test_name: &str, tcp: bool) {
         } else { Client::new(root.join("native").join(SOCKET)) });
         assert!(client.answers());
         engine_api::install(client.clone()).unwrap();
+        start_local();
+        assert!(HOST.get().is_none(), "a window with a shared engine never opens a chat link of its own");
         if actions {
             let app = ChatAppId::Telegram;
             assert!(request(app, ChatChange::Read).unwrap().bot.is_none());
@@ -825,6 +836,19 @@ fn owner_processes(test_name: &str, tcp: bool) {
     for word in ["start", "card", "reply"] {
         assert_eq!(counts.lines().filter(|l| *l == word).count(), 1);
     }
+}
+
+#[test]
+fn a_second_locust_cannot_own_the_same_folders_chat_apps() {
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let root = RemoveOnDrop(std::env::temp_dir().join(format!("chat-lease-{:x}", std::process::id())));
+    let first = owner_lease(&root.0).expect("the first owner makes the folder and holds it");
+    assert!(owner_lease(&root.0).is_none(), "two owners would answer every chat message twice");
+    drop(first);
+    assert!(owner_lease(&root.0).is_some(), "the next owner can take over once the first has gone");
 }
 
 #[test]
