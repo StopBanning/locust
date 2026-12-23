@@ -3934,6 +3934,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if terminal_shown && s.layout_compact.get() {
         thread = thread.pr(terminal_panel::panel_width(window));
     }
+    // A side panel, the terminal or the sidebar taking or giving back room re-wraps the reply at once, as Electron does
+    // (.lc-inspector and its neighbours have no transition, shell.css:9320). Sliding every line from its old place while
+    // the scroll place jumps emptied the reply until the lines came home. The panel itself keeps its own entrance.
+    let reply_width = cx.layout_with("messages", |r| r[2]);
+    let thread = if thread_view::reply_rewraps(s, reply_width) { thread.instant_changes() } else { thread };
     let thread = pages::pane(s, thread, cx);
     let mut right = row().key("app-panes").grow(1.0).h_full().min_w(0.0).fill(window_glass::pane_ground(s, &p)).child(thread);
     if let Some(browser) = browser_panel::view(s, &p) { right = right.child(browser); }

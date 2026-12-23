@@ -1,5 +1,20 @@
 use super::*;
 
+/// Keeps where the reply's viewport was last laid out; the window builds again when that moved.
+fn note_reply_box(s: &mut State, r: [f32; 4], tx: &mut Tx) {
+    let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
+    s.prompt_rail.viewport_rect = r;
+    if !changed {
+        tx.live_only();
+    }
+}
+
+/// Whether this commit gives the reply another width than it was last drawn at.
+pub(super) fn reply_rewraps(s: &State, width: Option<f32>) -> bool {
+    let was = s.prompt_rail.viewport_rect[2];
+    was > 0.0 && width.is_some_and(|now| (now - was).abs() > 0.5)
+}
+
 fn account_on_route<'a>(s: &'a State, target: &ComposerTarget<'a>, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
     let teammate = target.teammate;
     if let Some(explicit) = picked.and_then(|p| p.account.as_ref()) {
@@ -212,6 +227,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             };
             let mut empty = col()
                 .key("messages")
+                .on_layout_tx(note_reply_box)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -253,13 +269,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .on_at_bottom(|s: &mut State, at| {
                         s.thread_away = !at;
                     })
-                    .on_layout_tx(|s: &mut State, r, tx| {
-                        let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
-                        s.prompt_rail.viewport_rect = r;
-                        if !changed {
-                            tx.live_only();
-                        }
-                    })
+                    .on_layout_tx(note_reply_box)
                     .child(
                         row().w_full().justify_center().child(
                             col()
