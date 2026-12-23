@@ -427,11 +427,20 @@ mod beater {
     pub(super) fn watch(inner: &Arc<Inner>) {
         crate::invariants::lock(&HELD).push(Arc::downgrade(inner));
         STARTED.call_once(|| {
-            let _ = std::thread::Builder::new().name("locust-session-lock-beat".into()).spawn(|| loop {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                beat_due();
-            });
+            let _ = std::thread::Builder::new()
+                .name("locust-session-lock-beat".into())
+                .spawn(|| beat_loop(std::time::Duration::from_secs(1), || false));
         });
+    }
+
+    pub(super) fn beat_loop(every: std::time::Duration, stop: impl Fn() -> bool) {
+        while !stop() {
+            std::thread::sleep(every);
+            if stop() {
+                return;
+            }
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(beat_due));
+        }
     }
 
     pub(super) fn beat_due() {
@@ -441,9 +450,11 @@ mod beater {
             list.iter().filter_map(Weak::upgrade).collect()
         };
         for inner in held {
-            if (inner.seams.now)() - inner.last_beat.load(Ordering::SeqCst) >= BEAT_MS {
-                let _ = inner.beat();
-            }
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if (inner.seams.now)() - inner.last_beat.load(Ordering::SeqCst) >= BEAT_MS {
+                    let _ = inner.beat();
+                }
+            }));
         }
     }
 }

@@ -344,6 +344,76 @@ fn a_turns_lock_is_beaten_every_beat_ms_while_it_runs() {
     assert!(!path(&s).exists());
 }
 
+#[test]
+fn a_panicking_beat_does_not_kill_the_beater_loop_or_weaken_lost_locks() {
+    use std::time::{Duration, Instant};
+
+    let ra = root();
+    let rb = root();
+    let now_a = Arc::new(AtomicI64::new(T0));
+    let now_b = Arc::new(AtomicI64::new(T0));
+    let panicked = Arc::new(AtomicBool::new(false));
+    let panicked_bg = panicked.clone();
+    let sa = Seams {
+        app: App::Native,
+        before_beat_write: Some(Arc::new(move || {
+            if !panicked_bg.swap(true, Ordering::SeqCst) {
+                panic!("boom during lock beat");
+            }
+        })),
+        ..clock(&seams(&ra.0), &now_a)
+    };
+    let sb = clock(&Seams { app: App::Native, ..seams(&rb.0) }, &now_b);
+
+    let Start::Go { held: Some(ha), .. } = at_start(&sa, RUNTIME, Some("sess-panic-a"), false, "mission_a") else {
+        panic!("lock a not held")
+    };
+    let Start::Go { held: Some(hb), .. } = at_start(&sb, RUNTIME, Some("sess-panic-b"), false, "mission_b") else {
+        panic!("lock b not held")
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    let worker = std::thread::spawn(move || {
+        beater::beat_loop(Duration::from_millis(10), move || stop_bg.load(Ordering::SeqCst));
+    });
+
+    now_a.store(T0 + BEAT_MS, Ordering::SeqCst);
+    now_b.store(T0 + BEAT_MS, Ordering::SeqCst);
+
+    let want = iso(T0 + BEAT_MS);
+    let read_beat = |p: &Path| {
+        std::fs::read_to_string(p)
+            .ok()
+            .as_deref()
+            .and_then(parse)
+            .and_then(|b| b.beat_at)
+    };
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while read_beat(ha.path()).as_deref() != Some(want.as_str())
+        || read_beat(hb.path()).as_deref() != Some(want.as_str())
+    {
+        assert!(Instant::now() < deadline, "beater loop did not beat both locks after a panic");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(panicked.load(Ordering::SeqCst));
+
+    // A lock overwritten by another holder is still detected as lost and never overwritten.
+    let their = theirs(500, "mission_other");
+    std::fs::write(hb.path(), &their).unwrap();
+    now_b.store(T0 + 2 * BEAT_MS, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while !hb.lost() {
+        assert!(Instant::now() < deadline, "overwritten lock was not marked lost");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(std::fs::read_to_string(hb.path()).unwrap(), their);
+
+    stop.store(true, Ordering::SeqCst);
+    worker.join().unwrap();
+    ha.release();
+}
+
 /// codex-mission.ts:3062: only a resumed session is locked; a first turn and a side question take none.
 #[test]
 fn a_first_turn_and_a_side_question_take_no_lock() {
