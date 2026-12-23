@@ -52,10 +52,22 @@ fn lock_file(path: &Path) -> io::Result<File> {
     Ok(locked)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ON_LIST_CONTENTION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn tell_list_contention() {
+    if let Some(hook) = ON_LIST_CONTENTION.with(|h| h.borrow_mut().take()) { hook(); }
+}
+
 pub(super) fn list_lock(file: &Path) -> io::Result<File> {
     let parent = file.parent().ok_or_else(|| io::Error::other("No receipt folder"))?;
     fs::create_dir_all(parent)?;
-    lock_file(&file.with_extension("json.lock"))
+    let result = lock_file(&file.with_extension("json.lock"));
+    #[cfg(test)]
+    if result.is_err() { tell_list_contention(); }
+    result
 }
 
 pub(super) struct Admission { dir: PathBuf }
@@ -209,4 +221,30 @@ pub(super) fn account_protected(file: &Path, account: &str) -> bool {
         r.account.as_deref() == Some(account)
             && (background_is_live(r.state) || r.not_brought_in.as_deref() == Some(FOLDER_GONE))
     }))
+}
+
+#[cfg(test)]
+#[test]
+fn a_briefly_held_list_gate_retries_the_receipt_write_without_a_second_launch() {
+    use std::sync::mpsc;
+    let dir = std::env::temp_dir().join(format!("locust-journal-lock-{}", crate::invariants::unique_nanos()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("claude-background.json");
+    let gate = list_lock(&file).unwrap();
+    let (attempted, reached) = mpsc::channel();
+    let (release, continue_after) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        ON_LIST_CONTENTION.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            attempted.send(()).unwrap();
+            continue_after.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+        })));
+        list_lock(&file)
+    });
+    reached.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    drop(gate);
+    release.send(()).unwrap();
+    let result = worker.join().unwrap();
+    assert!(result.is_ok(), "a transient OS lock should not lose the ordinary receipt");
+    drop(result);
+    fs::remove_dir_all(dir).unwrap();
 }

@@ -226,3 +226,74 @@ fn a_definite_pre_spawn_refusal_releases_the_named_pending_launch_for_retry() {
     assert_eq!(host.calls.get(), 2);
     assert!(named_account_in_use(&dir.0, ACCOUNT));
 }
+
+#[cfg(unix)]
+#[test]
+fn an_actual_nonzero_cli_exit_without_an_id_releases_the_reservation() {
+    // claude-background-runs.ts:187–198 returns the actual refusal and
+    // permits the person to try again. This synthetic child really exits 9.
+    let dir = Scratch::new();
+    let store = crate::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+    let mut service = crate::native::background_runs_for_with_program(&store, "/bin/sh",
+        vec!["-c".into(), "printf 'fixture refused\\n' >&2; exit 9".into(), "fixture".into()], vec![]);
+    let mut job = request(&dir.0);
+    job.account = None;
+    let StartBackgroundOutcome::Refused { message, needs_trust: false } = service.start(job.clone()) else {
+        panic!("actual nonzero exit was not a refusal");
+    };
+    assert_eq!(message, "Claude Code did not start it in the background: fixture refused");
+    assert!(service.save_problem().is_none(), "a returned nonzero status without an ID is not an unclear launch");
+    let StartBackgroundOutcome::Refused { message: again, needs_trust: false } = service.start(job) else { panic!("retry") };
+    assert_eq!(again, message, "the retry reaches the CLI instead of an unrecoverable reservation");
+}
+
+#[test]
+fn an_unclear_reservation_can_be_cleared_by_one_complete_same_account_list_before_retrying() {
+    struct Reconcile {
+        launches: Cell<usize>, looks: Cell<usize>, folder: PathBuf,
+    }
+    impl BackgroundHost for &Reconcile {
+        fn run_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> ClaudeCliOutput {
+            assert_eq!(account, Some(ACCOUNT));
+            assert_eq!(cwd, self.folder);
+            if args == ["agents", "--json", "--all"] {
+                self.looks.set(self.looks.get()+1);
+                return ClaudeCliOutput { code: 0, stdout: "[]".into(), stderr: String::new() };
+            }
+            assert_eq!(args.first().map(String::as_str), Some("--bg"));
+            self.launches.set(self.launches.get()+1);
+            ClaudeCliOutput { code: 0, stdout: if self.launches.get() == 1 { String::new() } else { "backgrounded · ad39859a".into() },
+                stderr: String::new() }
+        }
+        fn session_of(&self, _: &str, _: Option<&str>) -> Option<String> { None }
+        fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { BringInOutcome::Refused("fixture".into()) }
+    }
+    let dir = Scratch::new();
+    let path = dir.0.join("claude-background.json");
+    let host = Reconcile { launches: Cell::new(0), looks: Cell::new(0), folder: dir.0.clone() };
+    let mut runs = BackgroundRuns::new(path.clone(), &host);
+    assert!(matches!(runs.start(request(&dir.0)), StartBackgroundOutcome::Refused { .. }));
+    assert_eq!(host.launches.get(), 1);
+    assert_eq!(host.looks.get(), 0, "no timer or extra launch-time probe");
+    let mut again = BackgroundRuns::new(path, &host);
+    assert!(matches!(again.start(request(&dir.0)), StartBackgroundOutcome::Started(_)));
+    assert_eq!(host.looks.get(), 1);
+    assert_eq!(host.launches.get(), 2);
+}
+
+#[test]
+fn a_malformed_unrelated_row_does_not_hide_the_known_ended_run() {
+    // Electron claude-background.ts:79–82 skips malformed rows, not the
+    // valid row that reports this run's end.
+    let dir = Scratch::new();
+    let host = host(&dir.0, false, false, false);
+    let mut runs = BackgroundRuns::new(dir.0.join("claude-background.json"), &host);
+    assert!(matches!(runs.start(request(&dir.0)), StartBackgroundOutcome::Started(_)));
+    let PollStart::Ask(_) = runs.begin_poll() else { panic!("watching") };
+    let partial = ClaudeCliOutput { code: 0,
+        stdout: r#"[null,{"kind":"bad-kind"},{"id":"ad39859a","kind":"background","state":"done"}]"#.into(),
+        stderr: String::new() };
+    runs.finish_poll(&[partial]).expect("the exact matching ended run is not hidden");
+    assert_eq!(runs.list()[0].state, BackgroundState::Done);
+    assert!(!named_account_in_use(&dir.0, ACCOUNT));
+}
