@@ -483,7 +483,8 @@ fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
             tx.wake_after(Duration::ZERO);
         }
     });
-    Some(row().key("file-reader/pagehint-band")
+    // The band comes and goes at once with its status: an element fades in over 0.2 s unless told not to.
+    Some(row().key("file-reader/pagehint-band").transition(rune::Transition::none())
         .pin(Some(HINT_SIDE_INSET), Some(l.t.px("space-4")), Some(HINT_SIDE_INSET), None)
         .center().child(label))
 }
