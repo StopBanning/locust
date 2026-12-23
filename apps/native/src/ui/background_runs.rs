@@ -1188,14 +1188,176 @@ mod tests {
         // An unchanged look does not write anything and cannot clear the warning.
         std::fs::write(store.root().join("agents.json"),
             r#"[{"id":"ad39859a","kind":"background","state":"blocked","waitingFor":"fixture"}]"#).unwrap();
+        job203_until(&mut rt,5.0,|s|s.background_runs.worker.is_none());
+        assert!(words(&rt).contains(WARNING),"a read without a receipt does not clear a save warning");
         // Take a different, later saved list: the Remove persists the actual blocked run too.
         job203_press(&mut rt,"bg-dismiss-bc123456");
-        job203_until(&mut rt,0.1,|s|s.background_runs.runs.len()==1);
+        job203_until(&mut rt,5.1,|s|s.background_runs.runs.len()==1);
         assert!(!words(&rt).contains(WARNING));
         assert_eq!(rt.state.background_runs.note.as_ref().unwrap().text,"Other notice");
         assert!(words(&rt).contains("Other notice"));
         let rows: serde_json::Value = serde_json::from_slice(&std::fs::read(store.root().join("claude-background.json")).unwrap()).unwrap();
         assert_eq!(rows[0]["state"],"blocked");
+    }
+
+    #[test]
+    fn job203_stop_does_not_wait_on_the_cli_and_the_second_press_cannot_repeat_it() {
+        let (_root,store,mut s) = job203_fixture();
+        let entered = store.root().join("stop-entered");
+        let release = store.root().join("stop-release");
+        let finished = store.root().join("stop-finished");
+        // A local fake process, held by a file rather than a scheduler delay.
+        let script = r#"import os,sys,time
+from pathlib import Path
+assert sys.argv[1:] == ['stop','ad39859a']
+with Path(os.environ['ENTERED']).open('a') as f: f.write('stop\n')
+until=time.monotonic()+30
+while not Path(os.environ['RELEASE']).exists() and time.monotonic()<until:
+    time.sleep(.01)
+Path(os.environ['FINISHED']).touch()
+sys.exit(0 if Path(os.environ['RELEASE']).exists() else 1)
+"#;
+        let mut watcher = native::background_runs_for_with_program(&store,"python3",
+            vec!["-c".into(),script.into()],vec![
+                ("ENTERED".into(),entered.to_string_lossy().into_owned()),
+                ("RELEASE".into(),release.to_string_lossy().into_owned()),
+                ("FINISHED".into(),finished.to_string_lossy().into_owned()),
+            ]);
+        s.background_runs.runs = watcher.list();
+        // No watch registered in this fixture; only the Stop is outstanding.
+        s.background_runs.watcher = Some(watcher);
+        let mut rt = job203_mount(s);
+        job203_press(&mut rt,"bg-stop-ad39859a");
+        assert!(!finished.exists(),"the Stop control returns before Claude answers");
+        job203_until(&mut rt,0.0, |_|entered.exists());
+        assert!(!finished.exists());
+        assert!(rt.state.background_runs.last_stopped_id.is_none(),"no success before the genuine answer");
+        job203_press(&mut rt,"bg-stop-ad39859a");
+        std::fs::write(&release,"").unwrap();
+        job203_until(&mut rt,0.1,|s|s.background_runs.last_stopped_id.as_deref()==Some("ad39859a"));
+        assert_eq!(std::fs::read_to_string(&entered).unwrap().lines().count(),1);
+        assert!(rt.state.background_runs.runs.iter().any(|r|r.id=="ad39859a"));
+        assert!(rt.state.background_runs.worker.is_none());
+    }
+
+    #[test]
+    fn job203_orphaned_folder_receipt_also_waits_off_the_window() {
+        let (_root,store,mut s) = job203_fixture();
+        let gone = store.root().join("vanished-worktree");
+        std::fs::create_dir_all(&gone).unwrap();
+        let path = store.root().join("claude-background.json");
+        let mut rows: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        rows[0]["folder"] = serde_json::json!(gone);
+        std::fs::write(&path,rows.to_string()).unwrap();
+        let mut watcher = native::background_runs_for_with_program(&store,"python3",
+            vec![fixture_script().to_string_lossy().into_owned()],vec![]);
+        assert_eq!(watcher.resume(),vec!["ad39859a"]);
+        s.background_runs.runs = watcher.list();
+        std::fs::remove_dir(&gone).unwrap();
+        let ui = std::thread::current().id();
+        let (entered,replacing) = std::sync::mpsc::channel();
+        let (release,wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        watcher.set_receipt_replacer(Arc::new(move |from,to| {
+            let thread = std::thread::current().id();
+            entered.send(thread).unwrap();
+            if thread != ui { wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap(); }
+            std::fs::rename(from,to)
+        }));
+        s.background_runs.watcher = Some(watcher);
+        let mut rt = job203_mount(s);
+        let mut observed = None;
+        job203_until(&mut rt,0.0, |_| { observed = replacing.try_recv().ok(); observed.is_some() });
+        assert_ne!(observed.unwrap(),ui,"beginning the look writes the orphaned receipt off-thread too");
+        assert_eq!(rt.state.background_runs.runs[0].state,BackgroundState::Working);
+        release.send(()).unwrap();
+        job203_until(&mut rt,0.1,|s|s.background_runs.runs[0].state==BackgroundState::Failed);
+        assert!(rt.state.background_runs.watcher.as_ref().unwrap().watching().is_empty());
+        assert!(!poll(&mut rt.state,99.0,&mut Tx::default()),"there is nothing left to watch");
+        assert!(rt.state.background_runs.worker.is_none());
+    }
+
+    #[test]
+    fn job203_quit_takes_the_outstanding_receipt_without_starting_a_queued_action() {
+        // on_quit disposes global hosts; keep this witness isolated.
+        const CHILD: &str = "LOCUST_JOB203_BACKGROUND_QUIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let (_root,store) = crate::org::tests::temp_store();
+            let name = format!("{}::job203_quit_takes_the_outstanding_receipt_without_starting_a_queued_action",
+                module_path!().split_once("::").unwrap().1);
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact",&name,"--test-threads=1","--nocapture"])
+                .env(CHILD,"1")
+                .env("LOCUST_NATIVE_DATA",store.root())
+                .env("HOME",store.root().join("home"))
+                .env("XDG_CONFIG_HOME",store.root().join("config"))
+                .env("APPDATA",store.root().join("appdata"))
+                .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+                .spawn().unwrap();
+            let deadline = std::time::Instant::now()+Duration::from_secs(30);
+            loop {
+                if child.try_wait().unwrap().is_some() { break; }
+                if std::time::Instant::now()>=deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("the isolated background quit witness did not finish");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let output=child.wait_with_output().unwrap();
+            let stdout=String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"),"{stdout}\n{}",String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let (_root,store,mut s) = job203_fixture();
+        let (entered,replacing) = std::sync::mpsc::channel();
+        let (release,wait) = std::sync::mpsc::channel();
+        let wait=std::sync::Mutex::new(wait);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            std::fs::rename(from,to)
+        }));
+        let mut rt=job203_mount(s);
+        job203_until(&mut rt,0.0, |_| replacing.try_recv().is_ok());
+        job203_press(&mut rt,"bg-dismiss-bc123456");
+        // The only already-admitted worker may finish, including its save.
+        // The queued removal must not be admitted as another during shutdown.
+        release.send(()).unwrap();
+        crate::on_quit(&mut rt.state,&mut Tx::default());
+        assert!(rt.state.background_runs.worker.is_none(),"the actual quit took the receipt");
+        assert!(rt.state.background_runs.watcher.is_some(),"the sole manager returned");
+        let rows: serde_json::Value=serde_json::from_slice(&std::fs::read(store.root().join("claude-background.json")).unwrap()).unwrap();
+        assert_eq!(rows[0]["state"],"blocked");
+        assert_eq!(rows.as_array().unwrap().len(),2,"another action cannot start on quit");
+        assert!(rt.state.background_runs.close_result.as_ref().unwrap().is_err(),"the unsent action is reported");
+    }
+
+    #[test]
+    fn job203_quit_deadline_never_waits_again_or_starts_an_unsent_operation() {
+        let (_root,store,mut s)=job203_fixture();
+        let (entered,replacing)=std::sync::mpsc::channel();
+        let (release,wait)=std::sync::mpsc::channel();
+        let (saved,finished)=std::sync::mpsc::channel();
+        let wait=std::sync::Mutex::new(wait);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            let result=std::fs::rename(from,to);
+            saved.send(()).unwrap();
+            result
+        }));
+        let mut rt=job203_mount(s);
+        job203_until(&mut rt,0.0, |_|replacing.try_recv().is_ok());
+        let first=flush_for_quit(&mut rt.state,std::time::Instant::now()).unwrap_err();
+        assert!(first.contains("Shutdown did not finish"));
+        assert_eq!(flush_for_quit(&mut rt.state,std::time::Instant::now()+Duration::from_secs(30)).unwrap_err(),first);
+        assert!(!poll(&mut rt.state,99.0,&mut Tx::default()));
+        assert!(rt.state.background_runs.worker.is_none());
+        assert_eq!(rt.state.background_runs.runs[0].state,BackgroundState::Working);
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(std::fs::read_to_string(store.root().join("claude-background.json")).unwrap().contains("blocked"));
     }
 
     fn fixture_script() -> PathBuf {
