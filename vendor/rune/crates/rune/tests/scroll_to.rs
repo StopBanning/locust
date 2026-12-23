@@ -212,7 +212,8 @@ fn instant_centre_holds_through_first_layout_feedback_but_not_the_wheel() {
     struct Measured { open: bool, measured: bool }
     fn view(s: &Measured, _: &mut Cx<Measured>) -> El {
         if !s.open { return el(); }
-        col().key("pane").w_full().h(200.0).scroll(ScrollSpec { stick_bottom: false })
+        // Inside a page: the window's root always takes the whole window, whatever height it asks for.
+        col().size(300.0, 300.0).child(col().key("pane").w_full().h(200.0).scroll(ScrollSpec { stick_bottom: false })
             .child(col().w_full()
                 .child(el().key("lead").w_full().h(if s.measured { 300.0 } else { 450.0 })
                     .on_layout_tx(|s: &mut Measured, _, tx| {
@@ -221,7 +222,7 @@ fn instant_centre_holds_through_first_layout_feedback_but_not_the_wheel() {
                         tx.instant();
                     }))
                 .child(el().key("target").w_full().h(40.0))
-                .child(el().w_full().h(400.0)))
+                .child(el().w_full().h(400.0))))
     }
     let open = || {
         let mut rt = Runtime::new(Measured::default(), view, (300.0, 300.0), Env::default());
