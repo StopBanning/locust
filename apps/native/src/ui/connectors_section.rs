@@ -202,14 +202,14 @@ fn explanation(s: &State, l: &Look) -> El {
     let open = s.settings_panel.folds.is_open(FOLD_KEY);
     let summary = type_::LABEL;
     let colour = l.c("text-muted");
-    let hover = l.c("text-secondary");
-    let symbol = text("›").font(summary).color(colour).group_color(hover).w(10.0)
+    // The pane-scoped rule at 25775 wins over the earlier hover color at 12461.
+    let symbol = text("›").font(summary).color(colour).w(10.0)
         .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
         .rotate_motion(rune::Curve::tween(crate::look::motion::CONNECTOR_DISCLOSURE_SECONDS, rune::Easing::EASE)).a11y_hidden();
     let button = row().gap(6.0).center_y().hover_group()
         .key("how-it-works-connectors").role("button").label("How it works").expanded(open)
         .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(symbol).child(text("How it works").font(summary).color(colour).group_color(hover))
+        .child(symbol).child(text("How it works").key("settings-connectors-more-label").font(summary).color(colour))
         .on_press(move |s: &mut State| {
             if pane_open(s) && s.settings_panel.folds.is_open(FOLD_KEY) == open {
                 s.settings_panel.folds.toggle(FOLD_KEY);
