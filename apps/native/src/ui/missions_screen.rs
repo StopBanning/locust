@@ -581,9 +581,14 @@ fn pane_matches(pane: &LedgerPane, mission_id: &str) -> bool {
     }
 }
 
-/// What a running conversation is doing from held transcripts already in memory (App.tsx:9030-9047 `liveTurnOf`,
-/// App.tsx:9049-9060 `missionDoing`, passed as `secondaryOf` at App.tsx:9594). Never loads a ledger from disk.
-fn live_doing(s: &State, mission_id: &str) -> Option<String> {
+/// The same live reading already held by the window. Home needs its
+/// action; Missions needs the register/label/detail. Neither reads a ledger.
+enum HeldLiveTurn<'a> {
+    Ledger(&'a locust_core::thread_view::LiveLine),
+    Room(&'a locust_core::room_exchange::LiveTurn),
+}
+
+fn held_live_turn<'a>(s: &'a State, mission_id: &str) -> Option<HeldLiveTurn<'a>> {
     if let Some(live) = s
         .ledger
         .iter()
@@ -592,7 +597,7 @@ fn live_doing(s: &State, mission_id: &str) -> Option<String> {
         .filter(|pane| pane.snapshot.running)
         .and_then(|pane| pane.snapshot.live.as_ref())
     {
-        return format_live_doing(&live.register, Some(&live.label), live.detail.as_deref());
+        return Some(HeldLiveTurn::Ledger(live));
     }
     if let Some(live) = s
         .compare
@@ -601,18 +606,29 @@ fn live_doing(s: &State, mission_id: &str) -> Option<String> {
         .filter(|snap| snap.running)
         .and_then(|snap| snap.live.as_ref())
     {
-        return format_live_doing(&live.register, Some(&live.label), live.detail.as_deref());
+        return Some(HeldLiveTurn::Ledger(live));
     }
-    if let Some(live) = s
-        .rooms
-        .transcripts
-        .get(mission_id)
+    s.rooms.transcripts.get(mission_id)
         .filter(|tr| tr.phase == "running")
         .and_then(|tr| tr.live.as_ref())
-    {
-        return format_live_doing(&live.register, live.label.as_deref(), live.detail.as_deref());
+        .map(HeldLiveTurn::Room)
+}
+
+/// App.tsx:8966–8982,10098–10102: an outer Some means this active run
+/// has a held live step, whose action is itself optional.
+pub(super) fn held_live_action<'a>(s: &'a State, mission_id: &str) -> Option<Option<&'a str>> {
+    Some(match held_live_turn(s, mission_id)? {
+        HeldLiveTurn::Ledger(live) => live.action.as_deref(),
+        HeldLiveTurn::Room(live) => live.action.as_deref(),
+    })
+}
+
+/// App.tsx:9049-9060 missionDoing, passed as secondaryOf at :9594.
+fn live_doing(s: &State, mission_id: &str) -> Option<String> {
+    match held_live_turn(s, mission_id)? {
+        HeldLiveTurn::Ledger(live) => format_live_doing(&live.register, Some(&live.label), live.detail.as_deref()),
+        HeldLiveTurn::Room(live) => format_live_doing(&live.register, live.label.as_deref(), live.detail.as_deref()),
     }
-    None
 }
 
 /// The line under a conversation's title (`secondaryOf={missionDoing}`, App.tsx:9049-9060, App.tsx:9594):

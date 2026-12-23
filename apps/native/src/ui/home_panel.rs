@@ -1819,6 +1819,19 @@ fn waiting_line_for(s: &State, teammate: &str) -> Option<String> {
     })
 }
 
+/// App.tsx:10098–10102: the active run's own held action, not a
+/// generic working badge or Missions' formatted register/label/detail.
+fn live_line_for(s: &State, teammate: &str) -> Option<String> {
+    s.seen_live.iter()
+        .filter(|mission| {
+            s.mission_owners.get(mission.as_str()).map(String::as_str)
+                .or_else(|| s.people_panel.team["missionOwners"][mission.as_str()].as_str()) == Some(teammate)
+        })
+        .find_map(|mission| crate::missions_screen::held_live_action(s, mission))
+        .flatten()
+        .map(str::to_owned)
+}
+
 /// When a teammate last worked: the newest conversation recorded as theirs (by owner id), or, newer still, the newest
 /// event of a run of theirs the window watched end (a-teammate-who-just-finished-last-worked-just-now).
 pub(super) fn last_worked_at(s: &State, teammate: &str) -> Option<String> {
@@ -2176,12 +2189,14 @@ fn home_team_card(
         );
     }
     let looked = crate::scout_cards::looked_line_for_teammate(s, &mate.id);
-    let status = teammate_status(s, &mate.id, mate.busy, mate.runtime.as_deref(), &mate.role);
+    let live = live_line_for(s, &mate.id);
+    let status = teammate_status(s, &mate.id, mate.busy || live.is_some(), mate.runtime.as_deref(), &mate.role);
     // HomeTeam.tsx (0.606/0.609/0.610): the state beside the name, the same fact the sidebar face draws; while they
     // wait, what on, under the name in the role's place; idle, what they last did on hover.
     let activity = faces.get(&mate.id).map_or(locust_core::bot_rig::FaceActivity::Idle, |v| v.activity);
     let state = locust_core::home_team_state::team_card_state(Some(&status), activity);
-    let doing = state.as_ref().filter(|st| st.tone != "red").and_then(|_| waiting_line_for(s, &mate.id));
+    let doing = state.as_ref().filter(|st| st.tone != "red")
+        .and_then(|_| waiting_line_for(s, &mate.id).or(live));
     let looked_line = looked.as_ref().map(|(line, _)| line.clone());
     let busy_line = doing.is_some();
     let watch_line = doing.is_none() && looked_line.is_some();
@@ -2196,8 +2211,11 @@ fn home_team_card(
         name_row = name_row.child(state_pill(l, st).key(format!("home-card-state-{}", mate.id)));
     }
     // `.lc-hometeam__role` 13px secondary; `.is-doing` primary.
-    let mut role = text(sub_text).font(card_line(type_::BODY)).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
-    if watch_line {
+    let mut role = text(sub_text.clone()).font(card_line(type_::BODY)).color(if busy_line { l.c("text-primary") } else { l.c("text-secondary") }).truncate().key(format!("home-card-role-{}", mate.id));
+    if busy_line {
+        // HomeTeam.tsx:141: the whole active/waiting text is also its title.
+        role = role.help(sub_text);
+    } else if watch_line {
         // Scout's watch takes its role's place on its own card; the role is still the line's hover.
         role = role.help(mate.role.clone()).key("home-card-watch");
     }
