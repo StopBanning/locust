@@ -894,3 +894,35 @@ fn a_held_backup_worker_disables_both_actions_and_refuses_a_second_job() {
     assert!(rt.elements().iter().any(|n| n.key.as_deref() == Some("backup-done")
         && n.text.as_deref() == Some("Backed up the profile.")));
 }
+
+// The window sleeps while a Privacy job runs: without this wake-up its answer waits for the next key or press.
+#[cfg(test)]
+#[test]
+fn the_window_is_woken_when_a_privacy_job_ends() {
+    use std::{cell::Cell, sync::{Arc, mpsc}, time::{Duration, Instant}};
+    const TEST: &str = "backup_section::the_window_is_woken_when_a_privacy_job_ends";
+    const CHILD: &str = "LOCUST_PRIVACY_WAKE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let root = std::env::temp_dir().join(format!("locust-privacy-wake-{}", std::process::id()));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"]).env(CHILD, "1").env("LOCUST_NATIVE_ENGINE", "1")
+            .env("LOCUST_NATIVE_DATA", root.join("native")).env("LOCUST_ELECTRON_DATA", root.join("electron"))
+            .status().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        assert!(status.success());
+        return;
+    }
+    // Every other job wakes the window through the same waker, so only this job's own thread counts.
+    thread_local!(static OURS: Cell<bool> = const { Cell::new(false) });
+    let (wake, woken) = mpsc::channel();
+    let mut s = State::default();
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(OURS.get()); }), false);
+    start(&mut s, PrivacyWork::Backup, || {
+        OURS.set(true);
+        PrivacyAnswer::Backup(BackupUiState::BackedUp("Backed up the profile.".into()))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !woken.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the finished job wakes the window") {}
+    assert!(poll(&mut s));
+    assert!(matches!(&s.settings_panel.privacy.backup, BackupUiState::BackedUp(_)));
+}
