@@ -634,32 +634,18 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "2026-12-02"
             ],
             [
-                "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
-                "region:content/region:content from receipt.ts",
-                "stepped",
-                "Big Brother",
-                "2026-12-18"
-            ],
-            [
-                "thread-end",
-                "region:content",
-                "shifted",
-                "Big Brother",
-                "2026-12-18"
-            ],
-            [
                 "thread-plan,thread-rich,thread-rich-light",
                 "region:content/region:content",
                 "shifted",
                 "Big Brother",
-                "2026-12-19"
+                "2026-12-23"
             ],
             [
                 "thread-plan,thread-rich,thread-rich-light",
-                "region:content/region:content from 1 of 3 done",
+                "region:content/region:content from Write the report",
                 "stepped",
                 "Big Brother",
-                "2026-12-19"
+                "2026-12-23"
             ],
             [
                 "thread-plan,thread-rich,thread-rich-light",
@@ -673,7 +659,21 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "region:content/PLAN",
                 "moved",
                 "Big Brother",
-                "2026-12-19"
+                "2026-12-23"
+            ],
+            [
+                "thread-plan,thread-rich,thread-rich-light",
+                "region:content/1 of 3 done",
+                "moved",
+                "Big Brother",
+                "2026-12-23"
+            ],
+            [
+                "thread-plan,thread-rich,thread-rich-light",
+                "region:content/Read the fixture",
+                "moved",
+                "Big Brother",
+                "2026-12-23"
             ],
             [
                 "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
@@ -732,13 +732,6 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "2026-12-19"
             ],
             [
-                "thread-quiet,thread-stop",
-                "region:content/Stop",
-                "moved",
-                "Big Brother",
-                "2026-12-19"
-            ],
-            [
                 "thread-files,thread-files-light,thread-files-seen,thread-files-seen-light",
                 "region:content/Edited 2 files, created a file",
                 "moved",
@@ -758,6 +751,27 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "moved",
                 "Big Brother",
                 "2026-12-19"
+            ],
+            [
+                "thread-stopped",
+                "region:content/Run the test suite",
+                "moved",
+                "Big Brother",
+                "2026-12-23"
+            ],
+            [
+                "*",
+                "behaviour:team-last-run-unknown",
+                "behaviour",
+                "Big Brother",
+                "2026-12-23"
+            ],
+            [
+                "*",
+                "behaviour:away-words-without-marks",
+                "behaviour",
+                "Big Brother",
+                "2026-12-23"
             ],
         ])
     );
