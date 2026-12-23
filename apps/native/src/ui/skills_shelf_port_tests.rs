@@ -204,6 +204,8 @@ fn repository_field_focuses_in_the_middle_and_look_uses_the_button_states() {
     assert!(get(&rt, "skills-look").focusable);
     rt.update(|s, _| s.skills_from_github.busy = Some(LOOKING));
     rt.frame(0.0);
+    rt.settle_all(); // the button fades to its waiting look
+    rt.frame(0.0);
     let waiting = get(&rt, "skills-look");
     assert_eq!(waiting.label.as_deref(), Some(LOOKING));
     assert!(!waiting.focusable && (waiting.opacity - 0.5).abs() < 0.01);

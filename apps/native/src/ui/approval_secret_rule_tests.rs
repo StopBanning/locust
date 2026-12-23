@@ -20,6 +20,7 @@ fn card(command: &str) -> Runtime<State> {
         skippable: false, answer_in: None, claude_input: None,
         questions: Vec::new(),
     }];
+    s.mission_owners.insert("approval_rule_fixture_mission".into(), "tm_codec".into());
     native::approvals_channel().register_teammate("approval_rule_fixture_mission", "tm_codec");
     let mut rt = Runtime::new(s, |s, _| approval_card(s, &Palette::new(true)), (1200., 1200.), Env::new(true, 1.));
     super::approval_active_thread_tests::settle(&mut rt);

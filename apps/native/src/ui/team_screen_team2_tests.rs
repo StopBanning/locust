@@ -407,7 +407,9 @@ fn waiting_and_finished_roster_cards_draw_a_tint_over_the_raised_card() {
     let mut s = state();
     approval(&mut s, "m_waiting", "tm_wren", Kind::FileChange, "Read a file", "");
     s.home.teammates_unseen.insert("tm_other".into());
-    let rt = draw(s, 947.0);
+    let mut rt = draw(s, 947.0);
+    rt.settle_all(); // the cards fade in
+    rt.frame(0.0);
     let l = look();
     for (id, token) in [("tm_wren", "amber-tint"), ("tm_other", "green-tint")] {
         let card = info(&rt, &format!("team-card-{id}"));

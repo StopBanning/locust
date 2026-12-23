@@ -665,33 +665,58 @@ fn job207_teammate_menu_on_roster_and_rail_arms_then_removes_only_the_idle_teamm
     }
 }
 
-// App.tsx:7134–7150 stops active owned runs before removal. Until the
-// shared engine can atomically do that, a live removal must not orphan one.
-#[test]
-fn job207_teammate_remove_rechecks_activity_at_the_confirming_press() {
-    let (_dir,store,mut rt) = job207_teammate_menu_window("wide",false);
-    job207_open_teammate_menu(&mut rt,"teammate-tm_wren");
-    press(&mut rt,"row-menu-item-remove-teammate");
-    rt.update(|s,_| { s.teammates[0].busy = true; });
-    for _ in 0..16 { rt.frame(0.05); }
-    press(&mut rt,"row-menu-item-remove-teammate");
-    assert_eq!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
-    assert!(rt.find("teammate-tm_wren").is_some(), "a live owner stays on the roster");
-    assert!(rt.state.status.contains("Stop"), "{}", rt.state.status);
+/// An engine with two running conversations, which notes what it was asked to stop.
+struct TwoRunning(std::sync::Mutex<Vec<String>>);
+impl locust_core::engine_api::EngineApi for TwoRunning {
+    fn send(&self, _: native::Send, _: native::Origin) -> Result<engine::Started, String> { unreachable!() }
+    fn stop(&self, id: &str) -> Result<String, String> { self.0.lock().unwrap().push(id.to_owned()); Ok("Stop requested".into()) }
+    fn owns(&self, id: &str) -> bool { self.running().iter().any(|run| run == id) }
+    fn running(&self) -> Vec<String> { vec!["m_sage".into(), "m_one".into()] }
+    fn waiting(&self) -> Vec<locust_core::approval::Request> { Vec::new() }
+    fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { Vec::new() }
 }
 
-// A real engine may admit work after its read of the roster. The new
-// context menu refuses instead of deleting across that unguarded boundary.
+// App.tsx:7157–7172 (R22): a teammate removed mid-run is stopped, then removed; nobody else's run is touched.
 #[test]
-fn job207_teammate_remove_cannot_delete_from_a_separate_window_owner() {
-    let (_dir, store, mut rt) = job207_teammate_menu_window("wide", false);
+fn a_teammate_removed_while_working_has_their_own_run_stopped_and_is_gone() {
+    // The engine is chosen once for a whole process, so this fake has a process of its own.
+    const CHILD: &str = "LOCUST_REMOVE_RUNNING_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::a_teammate_removed_while_working_has_their_own_run_stopped_and_is_gone");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"]).env(CHILD, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let engine = std::sync::Arc::new(TwoRunning(Default::default()));
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = job207_teammate_menu_window("wide", true);
+    let mut file = locust_core::people::team(&store).unwrap();
+    file["missionOwners"]["m_sage"] = serde_json::json!("tm_sage");
+    store.save_json("teammates.json", &file).unwrap();
     job207_open_teammate_menu(&mut rt, "teammate-tm_wren");
     press(&mut rt, "row-menu-item-remove-teammate");
-    rt.update(|s, _| { s.demo = false; s.browser.initialized = true; });
+    let asked = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("row-menu-item-remove-teammate-label")).unwrap();
+    assert_eq!(asked.text.as_deref(), Some("Remove, and stop what they are running?"));
+    rt.update(|s, _| s.demo = false);
     for _ in 0..16 { rt.frame(0.05); }
     press(&mut rt, "row-menu-item-remove-teammate");
-    assert_eq!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().len(), 2);
-    assert!(rt.state.status.contains("could not check"), "{}", rt.state.status);
+    let kept = locust_core::people::team(&store).unwrap();
+    assert_eq!(kept["teammates"].as_array().unwrap().iter().map(|t| t["teammateId"].as_str().unwrap()).collect::<Vec<_>>(), ["tm_sage"]);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while engine.0.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < until, "their run was never stopped");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(*engine.0.lock().unwrap(), ["m_one"]);
 }
 
 #[test]

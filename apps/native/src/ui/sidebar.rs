@@ -2698,7 +2698,9 @@ mod review_tests {
         assert_eq!(s.find_index, 0);
         on_key(&mut s, &event(Key::Escape, false), &mut tx);
         assert!(!s.find_open);
-        assert!(s.find_query.text.is_empty());
+        // ThreadFind.tsx:109-115: closing hides the bar and its marks; the query stays for the next time it opens.
+        assert_eq!(s.find_query.text, "word");
+        assert!(s.find_hits.is_empty() && !s.find_query.focused);
     }
 
     #[test]

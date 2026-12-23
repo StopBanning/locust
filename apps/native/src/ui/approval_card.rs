@@ -265,8 +265,8 @@ pub(super) fn approval_card(s: &State, p: &Palette) -> El {
 
 fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
     let rule_hover = |effect| {
-        let owner = s.mission_owners.get(&card.mission_id).cloned()
-            .or_else(|| native::approvals_channel().teammate_for(&card.mission_id));
+        // App.tsx:4122: the list of who owns each conversation, never the engine's own record of its turns.
+        let owner = s.mission_owners.get(&card.mission_id).cloned();
         let name = owner.as_ref().and_then(|id| s.teammates.iter().find(|mate| &mate.id == id)).map(|mate| mate.name.as_str());
         approval::rule_title(card, owner, name, effect)
     };

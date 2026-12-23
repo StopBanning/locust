@@ -261,7 +261,7 @@ pub(super) fn settings_section(s: &State, p: &Palette) -> El {
     };
     let term_width = rune::text::advance("On disk", term_style);
     let receipt = col().key("settings-problem-report-receipt").w_full().gap(l.t.px("space-3"))
-        .child(row().w_full().gap(l.t.px("space-6")).child(term("Log").w(term_width))
+        .child(row().w_full().items_start().gap(l.t.px("space-6")).child(term("Log").w(term_width))
             .child(value("settings-problem-log-path", path)))
         .child(row().w_full().gap(l.t.px("space-6")).child(term("On disk").w(term_width))
             .child(value("settings-problem-log-size", size)));

@@ -295,29 +295,15 @@ fn teammate_active(s: &State, id: &str) -> bool {
     s.teammates.iter().any(|mate| mate.id == id && mate.busy)
         || s.opening_teammate.as_deref() == Some(id)
         || s.flight.as_ref().is_some_and(|flight| flight.teammate_id == id)
-        || !s.detached_sends.is_empty()
+        || crate::send_away::starting_for(s, id)
         || sidebar::recent_missions(s).iter().any(|row| row.owner_id.as_deref() == Some(id) && locust_core::cover_activity::is_stoppable(&row.phase))
 }
 
-fn remove_idle_teammate(s: &mut State, id: &str) {
+fn remove_teammate(s: &mut State, id: &str) {
     if !s.teammates.iter().any(|mate| mate.id == id) { return }
-    // App.tsx:7134–7150 stops that teammate's owned active turns first.
-    // A window-side check cannot stop a concurrent engine admission
-    // atomically. Refuse known/unclear activity rather than orphan a run;
-    // the engine-owned live-removal path remains a separate job.
     let result = (|| -> Result<(), String> {
         let store = s.data.clone().ok_or("No native data folder")?;
-        let file = locust_core::people::team(&store)?;
-        if teammate_active(s, id) { return Err("Stop their work before removing this teammate.".into()); }
-        if !s.demo {
-            // The separate engine may admit a named turn between its last
-            // running answer and this window's roster write. Do not add a
-            // second destructive entry point until removal is engine-owned.
-            return Err("Locust could not check whether this teammate is working.".into());
-        }
-        let own = file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|row| row["teammateId"] == id && row["ownBrowser"] == true));
-        locust_core::people::remove_teammate(&store, id)?;
-        if own { crate::browser_panel::forget_sign_ins(s, id); }
+        crate::people_panel::remove_and_stop(s, id)?;
         let loaded = locust_core::people::team(&store)?;
         let team = native::parse_roster(&loaded.to_string())?;
         s.mission_owners.retain(|_, owner| owner != id);
@@ -444,7 +430,7 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
                 crate::people_panel::open_edit(s, target);
             }
         }
-        "teammate:remove" => remove_idle_teammate(s, target),
+        "teammate:remove" => remove_teammate(s, target),
         "add:new-teammate" => crate::people_panel::open_new(s),
         "add:new-room" => crate::room_screen::open_new(s),
         "add:import-conversation" => crate::import_dialog::open(s),

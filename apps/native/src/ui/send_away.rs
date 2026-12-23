@@ -21,6 +21,11 @@ pub(super) struct Start {
     named: Option<(String, String)>,
 }
 
+/// Whether a send that left the screen was for this teammate and is still starting.
+pub(super) fn starting_for(s: &State, teammate: &str) -> bool {
+    s.detached_sends.iter().any(|send| send.flight.as_ref().is_some_and(|flight| flight.teammate_id == teammate))
+}
+
 pub(super) struct Detached {
     origin: Origin,
     start: Start,

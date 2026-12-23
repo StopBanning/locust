@@ -2066,13 +2066,30 @@ fn confirm_team_removal(s: &mut State, id: &str, tx: &Tx) {
     });
     if !settled { return; }
     disarm_team_removal(s, id);
-    let result = s.data.as_ref().ok_or("No native data folder".into())
-        .and_then(|store| {
-            let own = people::team(store)?["teammates"].as_array().is_some_and(|rows| rows.iter().any(|r| r["teammateId"] == id && r["ownBrowser"] == true));
-            people::remove_teammate(store, id).map(|()| own)
+    let result = remove_and_stop(s, id);
+    done(s, result);
+}
+
+/// App.tsx:7157-7172: a teammate removed mid-run is stopped first, then taken off the roster. As there, the removal does
+/// not wait for the stops to be answered. The Team page and the roster's right-click menu both remove through here.
+pub(crate) fn remove_and_stop(s: &State, id: &str) -> Result<(), String> {
+    let store = s.data.as_ref().ok_or("No native data folder")?;
+    let file = people::team(store)?;
+    let own = file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|r| r["teammateId"] == id && r["ownBrowser"] == true));
+    let theirs: std::collections::HashSet<String> = file["missionOwners"].as_object().into_iter().flatten()
+        .filter(|(_, who)| who.as_str() == Some(id)).map(|(mission, _)| mission.clone()).collect();
+    if !s.demo && !theirs.is_empty() {
+        // The engine may be another process: asked off the window's thread, with the names read before they are gone.
+        std::thread::spawn(move || {
+            let engine = locust_core::engine_api::api();
+            for run in engine.running_now().unwrap_or_default().iter().filter(|run| theirs.contains(*run)) {
+                let _ = engine.stop(run);
+            }
         });
-    if result == Ok(true) { crate::browser_panel::forget_sign_ins(s, id); }
-    done(s, result.map(|_| ()));
+    }
+    people::remove_teammate(store, id)?;
+    if own { crate::browser_panel::forget_sign_ins(s, id); }
+    Ok(())
 }
 
 fn team_age(s: &State, iso: &str) -> Option<String> {
