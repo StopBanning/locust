@@ -1112,44 +1112,67 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             self.watch.finish_tick(None);
             return Err("claude agents gave no answer".to_string());
         }
-        let mut combined = Vec::new();
         let mut by_account = Vec::new();
         for (account, answer) in accounts.into_iter().zip(answers) {
-            let parsed = if answer.code == 0 {
-                journal::complete_listing(&answer.stdout)
-            } else {
-                None
-            };
-            let Some(agents) = parsed else {
+            // Electron claude-background.ts:79–82 skips malformed rows.
+            // An incomplete list can't prove absence, but cannot hide a
+            // valid exact provider row either.
+            let parsed = if answer.code == 0 { parse_background_agents(&answer.stdout) } else { None };
+            let Some(mut agents) = parsed else {
                 self.watch.finish_tick(None);
                 return Err("claude agents gave no answer".to_string());
             };
-            combined.extend(agents.iter().cloned());
-            by_account.push((account, agents));
+            let complete = journal::complete_listing(&answer.stdout).is_some();
+            let mut seen = HashSet::new();
+            let mut duplicate = HashSet::new();
+            for agent in &agents {
+                if !seen.insert(agent.id.clone()) { duplicate.insert(agent.id.clone()); }
+            }
+            agents.retain(|a| is_valid_session_id(&a.id) && !duplicate.contains(&a.id));
+            by_account.push((account, agents, complete));
         }
 
         // A provider ID belongs to the sign-in used for this particular list.
         // Do not let another account's answer end (and unlock) this run.
         let watched: HashSet<_> = self.watch.watching().into_iter().collect();
         let tracked: Vec<_> = self.load().iter().filter(|r| watched.contains(&r.id)).cloned().collect();
-        let mut outcome = self.watch.finish_tick(Some(&combined));
+        let mut observations = Vec::new();
+        let mut combined = Vec::new();
         for run in tracked {
-            let Some((_, agents)) = by_account.iter().find(|(account, _)| *account == run.account) else { continue };
-            let observed = agents.iter().find(|a| a.id == run.id).cloned().unwrap_or_else(|| BackgroundAgent {
+            let observation = by_account.iter().find(|(account, _, _)| *account == run.account)
+                .and_then(|(_, agents, complete)| agents.iter().find(|a| a.id == run.id).cloned()
+                    .or_else(|| complete.then(|| BackgroundAgent {
+                        id: run.id.clone(), session_id: None, cwd: None, started_at: None, name: None,
+                        state: BackgroundState::Stopped, waiting_for: None,
+                    })));
+            // The watch's aggregate set must not synthesize a missing end
+            // for a partial listing. This placeholder is not applied to a row.
+            combined.push(observation.clone().unwrap_or_else(|| BackgroundAgent {
                 id: run.id.clone(), session_id: None, cwd: None, started_at: None, name: None,
-                state: BackgroundState::Stopped, waiting_for: None,
-            });
-            if outcome.changed.is_some() {
-                self.apply_seen(run.account.as_deref(), &[observed.clone()]);
+                state: BackgroundState::Unknown, waiting_for: None,
+            }));
+            observations.push((run, observation));
+        }
+        if !observations.iter().any(|(_, seen)| seen.is_some()) && by_account.iter().any(|(_, _, complete)| !complete) {
+            self.watch.finish_tick(None);
+            return Err("claude agents gave no answer".to_string());
+        }
+        let mut outcome = self.watch.finish_tick(Some(&combined));
+        for (run, observed) in observations {
+            if let Some(observed) = observed {
+                if outcome.changed.is_some() {
+                    self.apply_seen(run.account.as_deref(), &[observed.clone()]);
+                }
+                if !background_is_live(observed.state)
+                    && journal::strict_list(&self.file).is_ok_and(|saved| saved.iter().any(|r| {
+                        r.id == run.id && r.account == run.account && !background_is_live(r.state)
+                    }))
+                {
+                    journal::retire(&self.file, &run);
+                }
+                if !background_is_live(observed.state) { continue; }
             }
-            if !background_is_live(observed.state)
-                && journal::strict_list(&self.file).is_ok_and(|saved| saved.iter().any(|r| {
-                    r.id == run.id && r.account == run.account && !background_is_live(r.state)
-                }))
-            {
-                journal::retire(&self.file, &run);
-            }
-            if background_is_live(observed.state) && !self.watch.watching().contains(&run.id) {
+            if !self.watch.watching().contains(&run.id) {
                 self.watch.watch(&[run.id.as_str()]);
                 outcome.schedule_next = true;
             }

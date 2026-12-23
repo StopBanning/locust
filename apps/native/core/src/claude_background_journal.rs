@@ -39,7 +39,7 @@ fn entry(run: &BackgroundRun, known: bool) -> Value {
     json!({"run":run.to_json(),"idKnown":known})
 }
 
-fn lock_file(path: &Path) -> io::Result<File> {
+fn open_lock(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true);
     #[cfg(unix)] {
@@ -48,6 +48,11 @@ fn lock_file(path: &Path) -> io::Result<File> {
     }
     let locked = options.open(path)?;
     if !locked.metadata()?.is_file() { return Err(io::Error::other("Invalid receipt lock")); }
+    Ok(locked)
+}
+
+fn lock_file(path: &Path) -> io::Result<File> {
+    let locked = open_lock(path)?;
     locked.try_lock().map_err(|e| io::Error::other(e.to_string()))?;
     Ok(locked)
 }
@@ -64,10 +69,19 @@ fn tell_list_contention() {
 pub(super) fn list_lock(file: &Path) -> io::Result<File> {
     let parent = file.parent().ok_or_else(|| io::Error::other("No receipt folder"))?;
     fs::create_dir_all(parent)?;
-    let result = lock_file(&file.with_extension("json.lock"));
-    #[cfg(test)]
-    if result.is_err() { tell_list_contention(); }
-    result
+    let locked = open_lock(&file.with_extension("json.lock"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
+        match locked.try_lock() {
+            Ok(()) => return Ok(locked),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                #[cfg(test)]
+                tell_list_contention();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(io::Error::other(e.to_string())),
+        }
+    }
 }
 
 pub(super) struct Admission {
