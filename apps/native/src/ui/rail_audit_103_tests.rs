@@ -234,12 +234,13 @@ fn flyout_live_dot_pulses_and_goes_still_with_reduced_motion() {
     assert!(!rt.frame(0.1), "no further frame after the pulse stops");
 }
 
-// case: RailFlyout.tsx:202–205 — the all-conversations action carries the literal Ctrl 1 hint.
+// RailFlyout.tsx:210 has a literal Ctrl 1. Use the native Command mark on macOS.
 #[test]
-fn all_their_conversations_keeps_electrons_visible_key_hint() {
+fn all_their_conversations_shows_the_platforms_visible_key_hint() {
     let rt = card(state());
     assert_eq!(element(&rt, "rail-all-theirs").label.as_deref(), Some("All of Wren's conversations"));
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Ctrl 1")));
+    let hint = if cfg!(target_os = "macos") { "⌘ 1" } else { "Ctrl 1" };
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(hint)));
 }
 
 fn title(folder: Option<&str>, version: &str) -> String {

@@ -12,6 +12,10 @@
 use super::*;
 use crate::conversation_list::{SidebarMission, by_live_then_recent};
 
+fn conversations_hint() -> String {
+    crate::keyboard_shortcuts::keycaps(&crate::sidebar::window_keys("Ctrl 1"), cfg!(target_os = "macos"))[0].join(" ")
+}
+
 /// COMPACT_MAX_WIDTH: at or below this width `auto` chooses the rail.
 pub(super) const COMPACT_MAX_WIDTH: f32 = 1199.0;
 /// RAIL_ROWS_SHOWN: the card lists this many conversations.
@@ -562,7 +566,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             .gap(1.0)
             .child(action(&crate::look::icons::INBOX, format!("All of {}'s conversations", teammate.name))
                 .key("rail-all-theirs")
-                .child(text("Ctrl 1").font(l.ty.mono).color(l.c("text-muted")))
+                .child(text(conversations_hint()).font(l.ty.mono).color(l.c("text-muted")))
                 .focusable(true).on_press({
                     let name = teammate.name.clone();
                     move |s: &mut State| {
