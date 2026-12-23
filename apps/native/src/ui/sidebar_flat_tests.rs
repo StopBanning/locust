@@ -500,3 +500,27 @@ fn lines_the_ages_up() {
     assert_eq!(short, "step 1 of 8");
     assert!(shorter < narrow, "two fewer digits take less room");
 }
+
+// Sidebar.tsx:1120–1126 at 3f8b2e0b2: an Escape in a nonempty
+// focused search clears just the search. An empty search passes it on.
+#[test]
+fn job207_search_escape_clears_first_and_empty_search_passes_escape_on() {
+    let mut s = state(vec![mate("tm_wren","Wren")], vec![conv("m_one","A question","Wren",0)]);
+    s.browser.initialized = true;
+    crate::pages::show(&mut s, crate::pages::Page::Home);
+    let mut rt = window(s, "wide");
+    rt.on_key = Some(crate::on_key);
+    press(&mut rt, "sidebar-search");
+    rt.paste("A question");
+    for _ in 0..6 { rt.frame(0.05); }
+    assert_eq!(rt.state.sidebar_query.text, "A question");
+    assert!(rt.elements().into_iter().any(|e| e.focused && e.key.as_deref()==Some("sidebar-search")));
+    rt.key(Key::Escape.into());
+    for _ in 0..6 { rt.frame(0.05); }
+    assert_eq!(rt.state.sidebar_query.text, "", "first Escape clears the focused search");
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Home), "first Escape leaves the covered page alone");
+    assert!(rt.elements().into_iter().any(|e| e.focused && e.key.as_deref()==Some("sidebar-search")));
+    rt.key(Key::Escape.into());
+    for _ in 0..6 { rt.frame(0.05); }
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation), "empty search passes Escape on to the window");
+}
