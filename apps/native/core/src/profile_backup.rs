@@ -98,6 +98,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("claude-cloud.json", "cloud sessions, which belong to this machine and its sign-in"),
     ("cloud-tasks.json", "cloud tasks, which belong to this machine and its sign-in"),
     ("cloud-turns.json", "turns sent to your cloud computer, which name this machine's folders: their changes stay on the codespace, on GitHub (0.761)"),
+    ("cloud-computers.json", "which of your codespaces Locust made, for which repository: the computers stay on GitHub, and a restore on another machine finds them again there (0.761)"),
     ("brief-sessions.json", "each agent's own session names, which do not carry to another machine"),
     (KILO_CONVERSATIONS_FOLDER, "Kilo's own record of each conversation with a Kilo teammate: it stays on this machine, and after a restore a reply starts a new Kilo session, told what was said before (0.845)"),
     ("runtime-commands.json", "where each AI agent is installed on this machine"),

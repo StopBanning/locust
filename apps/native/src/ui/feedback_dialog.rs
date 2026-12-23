@@ -108,7 +108,7 @@ fn current(s: &State, generation: u64) -> bool {
     s.feedback_dialog.open && s.feedback_dialog.generation == generation
 }
 
-fn open_external(url: &str) -> Result<(), String> {
+pub(super) fn open_external(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let cmd = ("open", vec![url]);
     #[cfg(target_os = "windows")]
