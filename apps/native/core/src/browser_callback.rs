@@ -246,6 +246,7 @@ impl Remote {
         Self::register(Wire::new(stream), mission, teammate, folder)
     }
     fn register(mut wire: Wire, mission: &str, teammate: &str, folder: &Path) -> Option<Self> {
+        let folder = folder.to_str()?;
         let deadline = Instant::now() + OPEN_WAIT;
         wire.wait(Some(TICK)).ok()?;
         wire.write(&json!({"op":"register","version":VERSION,"mission":mission,"teammate":teammate,"folder":folder}), MAX_REQUEST).ok()?;

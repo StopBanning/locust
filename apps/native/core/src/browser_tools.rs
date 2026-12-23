@@ -258,6 +258,7 @@ fn evaluate(
     let flag = Arc::new(AtomicBool::new(false));
     {
         let mut h = crate::invariants::lock(host);
+        if cancel() { return Err("This turn already ended. Nothing was changed.".into()); }
         let tab = h.scoped(id, profile)?;
         let expected_url = tab.url.clone();
         if let Some(tab) = h.tabs.iter_mut().find(|t| t.id == id) {
@@ -462,6 +463,7 @@ fn execute_in(
         }
         {
             let h = crate::invariants::lock(host);
+            if cancel() { return Err("This turn already ended. Nothing was changed.".into()); }
             if h.refusal.is_some() || h.scoped(id, profile)?.url != current {
                 return Err(
                     "The page changed while waiting for approval. Nothing was changed.".into(),

@@ -155,7 +155,7 @@ fn the_engine_and_window_exchange_browser_tools_over_loopback() {
     assert_eq!(list(&b,"m_two","tm_two",&two)[0]["id"], "tab_2");
     assert!(call(&a,"m_one","tm_one",&one,&channel,"browser_console",json!({"tab_id":"tab_2","profile":"tm_two"}),&stop)
         .unwrap_err().contains("signed in as someone else"));
-    assert!(call(&shared,"m_shared","tm_shared",&one,&channel,"browser_read",json!({"tab_id":"tab_3","folder":two}),&stop)
+    assert!(call(&shared,"m_shared","tm_shared",&one,&channel,"browser_console",json!({"tab_id":"tab_3","folder":two}),&stop)
         .unwrap_err().contains("outside this conversation folder"));
     assert!(channel.waiting().is_empty());
     std::thread::scope(|scope| {
@@ -166,14 +166,24 @@ fn the_engine_and_window_exchange_browser_tools_over_loopback() {
         let card_b = cards.iter().find(|c| c.mission_id == "m_two").unwrap();
         assert!(card_a.summary.contains("example.invalid"));
         assert!(card_b.summary.contains("another.invalid"));
+        assert!(cards.iter().all(|c| c.runtime == "browser" && c.always_key.is_none() && c.always_covers.is_none()));
         channel.decide(Answer::Decision { approval_id: card_b.approval_id.clone(), decision: Decision::Deny, reason: None }).unwrap();
         channel.decide(Answer::Decision { approval_id: card_a.approval_id.clone(), decision: Decision::ApproveOnce, reason: None }).unwrap();
         assert_eq!(aa.join().unwrap().unwrap()["opened"], "https://example.invalid/");
         assert!(bb.join().unwrap().unwrap_err().contains("was not approved"));
     });
-    let looped = call(&a,"m_one","tm_one",&one,&channel,"browser_open",json!({"tab_id":"tab_1","url":"127.0.0.1:3210/sample"}),&stop).unwrap();
-    assert_eq!(looped["opened"], "http://127.0.0.1:3210/sample");
-    assert!(channel.waiting().is_empty());
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let task = scope.spawn(|| {
+            let result = call(&a,"m_one","tm_one",&one,&channel,"browser_open",json!({"tab_id":"tab_1","url":"127.0.0.1:3210/sample"}),&stop);
+            let _ = tx.send(result);
+        });
+        let result = rx.recv_timeout(Duration::from_secs(30));
+        if result.is_err() { stop.store(true, Ordering::Release); }
+        task.join().unwrap();
+        assert_eq!(result.expect("loopback must not wait for an Ask").unwrap()["opened"], "http://127.0.0.1:3210/sample");
+        assert!(channel.waiting().is_empty());
+    });
     std::thread::scope(|scope| {
         let task = scope.spawn(|| call(&b,"m_two","tm_two",&two,&channel,"browser_back",json!({"tab_id":"tab_2"}),&stop));
         let card = eventually(|| channel.waiting_for_mission("m_two").into_iter().next());
@@ -194,10 +204,17 @@ fn a_window_that_leaves_during_an_ask_is_not_retried() {
     let channel = Channel::new();
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let task = scope.spawn(|| call(&target,"m_one","tm_one",&folder,&channel,"browser_back",json!({"tab_id":"tab_1"}),&stop));
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let task = scope.spawn(|| {
+            let result = call(&target,"m_one","tm_one",&folder,&channel,"browser_back",json!({"tab_id":"tab_1"}),&stop);
+            let _ = tx.send(result);
+        });
         eventually(|| channel.waiting_for_mission("m_one").into_iter().next());
         fs::write(root.join("leave"), b"").unwrap();
-        assert_eq!(task.join().unwrap(), Err(LOST.to_owned()));
+        let result = rx.recv_timeout(Duration::from_secs(30));
+        if result.is_err() { stop.store(true, Ordering::Release); }
+        task.join().unwrap();
+        assert_eq!(result.expect("lost window cancels the engine Ask without waiting for a person"), Err(LOST.to_owned()));
         assert!(channel.waiting().is_empty());
     });
     assert_eq!(call(&target,"m_one","tm_one",&folder,&channel,"browser_tabs",json!({"action":"new"}),&stop), Err(LOST.to_owned()));
