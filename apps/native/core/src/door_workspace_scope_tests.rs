@@ -136,3 +136,30 @@ fn list_conversations_applies_the_twenty_row_cap_after_scoping() {
     assert_eq!(returned.len(), 20, "cap after the project's filter, not before");
     assert!(returned.iter().all(|id| id.starts_with("mission_a_")), "other projects never take an open project's places");
 }
+
+#[test]
+fn list_conversations_checks_the_record_it_actually_reads_not_only_its_summary() {
+    let f = Fixture::new();
+    let _engine = crate::native::hooks::install(f.store.clone(), None);
+    f.choose(&f.a);
+    f.write_turn("mission_duplicate", Some(&f.b), &f.b, None);
+
+    // An old imported copy has the same mission id but a different workspace.
+    // The existing merge takes Electron's summary first when the times agree,
+    // while find_ledger reads the Native file first. The summary alone is not
+    // permission to send the other file's private words.
+    let own = f.store.ledger_dir().unwrap().join("mission_duplicate.jsonl");
+    let copy_dir = f.store.electron().join("mission-ledger");
+    std::fs::create_dir_all(&copy_dir).unwrap();
+    let own_ws = crate::workspace_settings::workspace_id_for(&f.b);
+    let old_ws = crate::workspace_settings::workspace_id_for(&f.a);
+    let content = std::fs::read_to_string(&own).unwrap();
+    assert!(content.contains(&own_ws));
+    std::fs::write(copy_dir.join("mission_duplicate.jsonl"), content.replace(&own_ws, &old_ws)).unwrap();
+    let summary = crate::native::list_recent(20, true).unwrap().summaries.into_iter()
+        .find(|s| s.mission_id == "mission_duplicate").unwrap();
+    assert_eq!(summary.workspace_id.as_deref(), Some(old_ws.as_str()), "the listed summary is from the old copy");
+    let tools = tools_over_seeing(f.store.clone());
+    let rows: Value = serde_json::from_str(&tools.call("list_conversations", &json!({})).text).unwrap();
+    assert_eq!(rows, json!([]), "an in-project summary cannot authorize a different project's record");
+}
