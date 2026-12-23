@@ -107,10 +107,14 @@ fn b09_call_words_connector_routes_only_the_current_pending_answer() {
     let mut rt = thread(s);
     tx.send(ask_question(Vec::new())).unwrap();
     poll(&mut rt);
-    let now = std::time::Instant::now();
+    // The card's own stamp is this test's clock: every answer below is that instant plus a set time, so however long
+    // the machine takes between the poll and the answers, the card is as fresh as the test says. Electron:
+    // CallWords.tsx:66-68 refuses a press under FRESH_CARD_MS (ApprovalCard.tsx:22, 500 ms) after the card is shown.
+    let now = rt.state.voice.questions.iter().find(|ask| ask.id == "ask_1").expect("the card is up").at;
     let mut answers = Vec::new();
     rt.update(|s, _| {
         assert!(!forward_answer(s, "ask_1", true, now, |id, a| answers.push((id,a))), "fresh card does not allow");
+        assert!(!forward_answer(s, "ask_1", true, now + Duration::from_millis(499), |id, a| answers.push((id,a))), "still fresh at 499 ms");
         assert!(!forward_answer(s, "not_asked", true, now + Duration::from_secs(1), |id, a| answers.push((id,a))));
     });
     rt.update(|s, _| {
