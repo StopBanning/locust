@@ -1448,6 +1448,10 @@ fn start_engine(dir: &Path, exe: &Path) -> Result<(), String> {
 mod tests;
 
 #[cfg(test)]
+#[path = "engine_approval_wire_tests.rs"]
+mod approval_wire_tests;
+
+#[cfg(test)]
 #[path = "engine_process_kept_tests.rs"]
 mod kept_tests;
 
