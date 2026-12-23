@@ -389,13 +389,10 @@ fn apply_answer(s: &mut State, mut watcher: NativeWatcher, outcome: BackgroundOu
         let origin = panel.start.take().map(|start| start.origin);
         match outcome {
             StartBackgroundOutcome::Started(run) => {
-                // The fixture can supply a synthetic outcome without a real manager mutation.
-                #[cfg(test)]
-                if !panel.runs.iter().any(|row| row.id == run.id) {
-                    panel.runs.insert(0, run);
-                }
-                #[cfg(not(test))]
-                let _ = run;
+                // Keep the admitted run at the front of the displayed list,
+                // as before. The manager's durable list is unchanged.
+                panel.runs.retain(|row| row.id != run.id);
+                panel.runs.insert(0, run);
                 panel.note = None;
                 panel.composer_on = false;
                 panel.next_poll_at = 0.0;
