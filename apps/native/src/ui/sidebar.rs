@@ -2362,7 +2362,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         let menu_id = teammate.id.clone();
         strip = strip.child(face
             .on_secondary_press(move |s: &mut State, at, _| {
-                context_menu::open_teammate_menu(s, &menu_id, (at.window_x, at.window_y));
+                context_menu::open_teammate_menu(s, &menu_id, (at.x, at.y));
             })
             .on_hover_change(move |s: &mut State, over, _| {
                 if over {

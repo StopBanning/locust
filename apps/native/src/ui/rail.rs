@@ -276,7 +276,7 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
         faces = faces.child(
             slot.role("button")
                 .on_secondary_press(move |s: &mut State, at, _| {
-                    context_menu::open_teammate_menu(s, &menu_id, (at.window_x, at.window_y));
+                    context_menu::open_teammate_menu(s, &menu_id, (at.x, at.y));
                 })
                 .help(locust_core::teammate_tooltip::teammate_tooltip(teammate))
                 .label(locust_core::teammate_tooltip::teammate_tooltip(teammate))
