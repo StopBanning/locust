@@ -2,25 +2,42 @@
 //! receipt naming every turn it must publish. Never recreate it from a changed
 //! source transcript or replace a ledger that another operation wrote.
 use super::*;
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub(super) const INDEX: &str = "terminal-imports.json";
 const UNFINISHED: &str = "An earlier import was interrupted and its saved turns could not all be verified. Open the conversation already brought in; nothing was imported again.";
 
-#[derive(Serialize, Deserialize)]
 pub(super) struct StagedTurn {
     pub mission: String,
     pub digest: String,
 }
 
-#[derive(Serialize, Deserialize)]
 pub(super) struct Pending {
     pub turns: Vec<StagedTurn>,
     pub through: String,
     pub title: String,
     pub skipped: usize,
     pub runtime: String,
+}
+
+impl Pending {
+    fn from_value(value: &Value) -> Result<Self, String> {
+        let words = |key: &str| value[key].as_str().map(str::to_owned).ok_or_else(|| UNFINISHED.to_owned());
+        let turns = value["turns"].as_array().filter(|rows| !rows.is_empty() && rows.len() <= MAX_IMPORTED_EXCHANGES)
+            .ok_or(UNFINISHED)?.iter().map(|row| {
+                Ok(StagedTurn {
+                    mission: row["mission"].as_str().ok_or(UNFINISHED)?.to_owned(),
+                    digest: row["digest"].as_str().ok_or(UNFINISHED)?.to_owned(),
+                })
+            }).collect::<Result<Vec<_>, &str>>()?;
+        Ok(Self { turns, through: words("through")?, title: words("title")?, runtime: words("runtime")?,
+            skipped: usize::try_from(value["skipped"].as_u64().ok_or(UNFINISHED)?).map_err(|_| UNFINISHED)? })
+    }
+
+    fn to_value(&self) -> Value {
+        json!({"turns": self.turns.iter().map(|turn| json!({"mission":turn.mission,"digest":turn.digest})).collect::<Vec<_>>(),
+            "through":self.through,"title":self.title,"runtime":self.runtime,"skipped":self.skipped})
+    }
 }
 
 pub(super) fn read_locked(store: &Store) -> Result<Value, String> {
@@ -70,7 +87,7 @@ pub(super) fn existing(store: &Store, imports: &mut Value, session: &str, runtim
 /// was published before any visible turn. Verify the entire set before
 /// exposing a missing member, keep original IDs, and never replace a file.
 fn finish(store: &Store, imports: &mut Value, session: &str) -> Result<ImportSuccess, String> {
-    let pending: Pending = serde_json::from_value(imports[session]["pending"].clone()).map_err(|_| UNFINISHED)?;
+    let pending = Pending::from_value(&imports[session]["pending"])?;
     if pending.turns.is_empty() || pending.turns.len() > MAX_IMPORTED_EXCHANGES || parse_iso_ms(&pending.through).is_none()
         || !["claude", "codex", "cursor", "opencode"].contains(&pending.runtime.as_str())
         || !runtime_terminal::is_resumable_session_id(session)
@@ -148,7 +165,7 @@ fn finish(store: &Store, imports: &mut Value, session: &str) -> Result<ImportSuc
 }
 
 pub(super) fn publish(store: &Store, imports: &mut Value, session: &str, pending: Pending) -> Result<ImportSuccess, String> {
-    imports[session] = json!({"through":pending.through,"pending":pending});
+    imports[session] = json!({"through":pending.through,"pending":pending.to_value()});
     // This arrives before any conversation ledger becomes visible.
     store.save_json(INDEX, imports)?;
     finish(store, imports, session)
