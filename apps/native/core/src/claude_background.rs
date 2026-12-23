@@ -668,11 +668,27 @@ pub fn ask_agents<H: BackgroundHost>(host: &H, ask: &AgentsAsk) -> Vec<ClaudeCli
     answers
 }
 
+fn replacement_busy(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    if matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::ResourceBusy) {
+        return true;
+    }
+    // A Windows sharing / lock violation is the transient hold Electron retries.
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(32 | 33)) {
+        return true;
+    }
+    false
+}
+
+const SAVE_PROBLEM: &str = "A background run goes on outside Locust, but Locust could not write it down.";
+
 pub struct BackgroundRuns<H: BackgroundHost> {
     file: PathBuf,
     host: H,
     runs: Option<Vec<BackgroundRun>>,
     watch: BackgroundWatch,
+    save_problem: Option<&'static str>,
 }
 
 impl<H: BackgroundHost> BackgroundRuns<H> {
@@ -682,6 +698,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             host,
             runs: None,
             watch: BackgroundWatch::new(),
+            save_problem: None,
         }
     }
 
@@ -703,27 +720,44 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
     }
 
     pub fn save_problem(&self) -> Option<&str> {
-        None
+        self.save_problem
     }
 
-    fn save(&self) {
+    /// The memory list remains authoritative during this window's lifetime:
+    /// a failed save must not become a refused launch or a second CLI start.
+    fn save(&mut self) {
+        let result = self.write_receipt();
+        self.save_problem = result.is_err().then_some(SAVE_PROBLEM);
+    }
+
+    fn write_receipt(&self) -> std::io::Result<()> {
         let Some(ref runs) = self.runs else {
-            return;
+            return Ok(());
         };
         let arr: Vec<Value> = runs.iter().map(BackgroundRun::to_json).collect();
-        let Ok(body) = serde_json::to_string_pretty(&arr) else {
-            return;
-        };
+        let body = serde_json::to_string_pretty(&arr).map_err(std::io::Error::other)?;
         let body = format!("{body}\n");
         if let Some(parent) = self.file.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        let temp = self
-            .file
-            .with_extension(format!("json.{}.tmp", std::process::id()));
-        if fs::write(&temp, body).is_ok() {
-            let _ = self.host.replace_receipt(&temp, &self.file);
+        let temp = self.file.with_extension(format!("json.{}.tmp", std::process::id()));
+        fs::write(&temp, body)?;
+
+        // Electron replace-file.ts:12–26, used by claude-background-runs.ts:89–101:
+        // retry EPERM, EACCES, EBUSY 20 times, 100ms apart. Never rerun Claude.
+        for attempt in 1..=20 {
+            match self.host.replace_receipt(&temp, &self.file) {
+                Ok(()) => return Ok(()),
+                Err(error) if attempt < 20 && replacement_busy(&error) => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(error) => {
+                    let _ = fs::remove_file(&temp);
+                    return Err(error);
+                }
+            }
         }
+        unreachable!("the final replacement attempt always returns")
     }
 
     /// Picks up where the last launch left off: watches what is open, brings back what ended meanwhile.

@@ -236,7 +236,9 @@ fn poll_start(s: &mut State, tx: &mut Tx) -> bool {
         StartBackgroundOutcome::Started(run) => {
             s.background_runs.runs.retain(|old| old.id != run.id);
             s.background_runs.runs.insert(0, run);
-            s.background_runs.note = None;
+            s.background_runs.note = s.background_runs.watcher.as_ref()
+                .and_then(|watcher| watcher.save_problem())
+                .map(|text| BackgroundNote { text: text.to_owned(), set_up: false });
             s.background_runs.composer_on = false;
             s.background_runs.next_poll_at = 0.0;
         }
@@ -313,6 +315,11 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     let watcher = s.background_runs.watcher.as_mut().expect("the watcher above");
     let latest = watcher.list();
+    let save_note = watcher.save_problem().map(|text| BackgroundNote { text: text.to_owned(), set_up: false });
+    let note_changed = save_note.is_some() && s.background_runs.note != save_note;
+    if note_changed {
+        s.background_runs.note = save_note;
+    }
     s.background_runs.stopping.retain(|key| {
         latest.iter().any(|run| background_is_live(run.state) && RunIdentity::from(run) == *key)
     });
@@ -320,7 +327,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         s.background_runs.runs = latest;
         return true;
     }
-    false
+    note_changed
 }
 
 /// Number of currently live background runs (for the header badge).
@@ -441,6 +448,9 @@ pub(super) fn dismiss_run(s: &mut State, id: &str) -> bool {
     if pending(s) { return false; }
     if let Some(watcher) = s.background_runs.watcher.as_mut() {
         if watcher.dismiss(id) {
+            if let Some(text) = watcher.save_problem() {
+                s.background_runs.note = Some(BackgroundNote { text: text.to_owned(), set_up: false });
+            }
             s.background_runs.runs = watcher.list();
             return true;
         }
