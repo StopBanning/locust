@@ -254,6 +254,9 @@ fn write_file(store: &Store, rows: &[QueuedRow], pending: &[QueuedRow]) -> Resul
     let path = queue_path(store).map_err(|e| e.to_string())?;
     let mut text = serialize_queued(rows)?;
     if !pending.is_empty() {
+        let total = rows.iter().filter(|r| r.origin == Origin::Person).count()
+            + pending.iter().filter(|r| r.origin == Origin::Person && !rows.iter().any(|q| q.id == r.id)).count();
+        if total > 256 { return Err("Invalid queue".into()); }
         let mut value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         let journal: serde_json::Value = serde_json::from_str(&serialize_queued(pending)?).map_err(|e| e.to_string())?;
         value["dispatching"] = journal["rows"].clone();

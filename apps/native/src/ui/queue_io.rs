@@ -506,6 +506,80 @@ mod job201_recovery_tests {
     }
 
     #[test]
+    fn job201_quit_does_not_dispatch_a_removal_that_lands_during_shutdown() {
+        let disk = Disk::new(serde_json::json!([{"id":"one","key":"run_one","text":"First words."}]));
+        let (mut s, ready) = boot(&disk);
+        let (sent, dispatched) = mpsc::channel();
+        s.queue_io.dispatch_hook = Some(Arc::new(move |_, _| { sent.send(()).unwrap(); "Fixture refusal".into() }));
+        press_queue_send(&mut s,&mut Tx::default(),"run_one","one",false);
+        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(disk.rows().is_empty(), "the removal has landed, its UI answer has not");
+        assert!(flush_queue_for_quit(&mut s,&mut Tx::default()).is_ok());
+        assert!(dispatched.try_recv().is_err(), "quitting does not admit a fresh turn");
+        assert!(s.flight.is_none());
+        assert_eq!(disk.rows()[0].text,"First words.");
+    }
+
+    #[test]
+    fn job201_a_dropped_window_after_dispatch_but_before_answer_reopens_held() {
+        let disk = Disk::new(serde_json::json!([{"id":"one","key":"run_one","text":"First words."}]));
+        let (mut s, ready) = boot(&disk);
+        let (sent, dispatched) = mpsc::channel();
+        let (answer, waiting) = mpsc::channel();
+        let waiting = std::sync::Mutex::new(waiting);
+        s.queue_io.dispatch_hook = Some(Arc::new(move |_, _| {
+            sent.send(()).unwrap();
+            let _ = waiting.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            "Fixture refusal".into()
+        }));
+        press_queue_send(&mut s,&mut Tx::default(),"run_one","one",false);
+        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        poll_queue_io(&mut s,&mut Tx::default());
+        dispatched.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(disk.rows().is_empty());
+        drop(s);
+        answer.send(()).unwrap();
+        let (mut reopened, _) = boot(&disk);
+        assert_eq!(reopened.queue_rows[0].text, "First words.");
+        assert_eq!(reopened.queue_rows[0].held.as_deref(), Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
+        drain_queue_after_turn(&mut reopened,&mut Tx::default());
+        assert!(reopened.flight.is_none() && !reopened.queue_io.writing());
+    }
+
+    #[test]
+    fn job201_matching_start_answer_removes_its_receipt_but_not_an_unrelated_one() {
+        let disk = Disk::new(serde_json::json!([
+            {"id":"one","key":"run_one","text":"First words."},
+            {"id":"other","key":"run_other","text":"Unknown words."}
+        ]));
+        let (mut s, ready) = boot(&disk);
+        s.browser.initialized = true;
+        // The real send path, with only the host boundary replaced.
+        s.test_send = Some(Arc::new(|target, prompt| {
+            assert_eq!(target.as_deref(),Some("run_one"));
+            assert_eq!(prompt,"First words.");
+            Ok(Started {conversation_id:"run_one".into(),mode:"ask".into(),turn:Some("turn_one".into())})
+        }));
+        let (wake, sent) = mpsc::channel();
+        s.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        // A second, unrelated receipt is left on the shelf (no live host).
+        let other = s.queue_rows.pop().unwrap();
+        composer::queue_store::write_dispatch(&disk.1, &s.queue_rows, &[other]).unwrap();
+        press_queue_send(&mut s,&mut Tx::default(),"run_one","one",false);
+        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        poll_queue_io(&mut s,&mut Tx::default());
+        sent.recv_timeout(Duration::from_secs(30)).expect("the real host answer landed");
+        assert_eq!(s.queue_io.returning.len(),1);
+        crate::poll_data(&mut s,0.0,&mut Tx::default());
+        ready.recv_timeout(Duration::from_secs(30)).expect("the exact admission's receipt was saved");
+        poll_queue_io(&mut s,&mut Tx::default());
+        let (reopened, _) = boot(&disk);
+        assert_eq!(reopened.queue_rows.len(),1);
+        assert_eq!(reopened.queue_rows[0].id,"other");
+        assert_eq!(reopened.queue_rows[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
+    }
+
+    #[test]
     fn job201_quit_flushes_the_last_deferred_queue_write_before_returning() {
         // Electron index.ts:11581 flushes before missionService.dispose().
         // Isolate on_quit's process-wide teardown from unrelated tests.
