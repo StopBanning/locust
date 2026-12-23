@@ -113,6 +113,12 @@ impl Tx {
     pub fn scroll_key_to(&mut self, key: impl Into<String>, at: f32) {
         self.scroll_offsets.push(crate::runtime::ScrollRequest { key: key.into(), x: None, y: Some(at), glide: None, anchor: true });
     }
+    /// Like [`Tx::scroll_key_to`], but glide the nearest vertical viewport to the keyed
+    /// element's requested position, leaving other viewports and the horizontal axis alone.
+    /// Reduced motion, an instant transaction, or a settled frame lands at once.
+    pub fn scroll_key_to_smooth(&mut self, key: impl Into<String>, at: f32) {
+        self.scroll_offsets.push(crate::runtime::ScrollRequest { key: key.into(), x: None, y: Some(at), glide: Some(crate::tok::motion::GLIDE), anchor: true });
+    }
     /// Keep the element keyed `key` (or at that path) where it shows on screen across the
     /// commit this handler causes, by moving the nearest vertical scroll viewport around it. A
     /// stuck [`El::sticky_top`] header that collapses its section stays under the pointer

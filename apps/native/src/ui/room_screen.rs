@@ -1854,7 +1854,7 @@ fn view_post(
             .key(format!("room-posthead-face-{}-{}", post.post_id, st.teammate_id))
             .role("button").focusable(true).cursor(rune::Cursor::Pointer)
             .help(a11y.clone()).label(a11y)
-            .on_press_tx(move |_: &mut State, tx| tx.scroll_key_to(target.clone(), 0.0))
+            .on_press_tx(move |_: &mut State, tx| tx.scroll_key_to_smooth(target.clone(), 0.0))
             .child(worn_face(
                 s,
                 &format!("room-posthead-{}-{}", post.post_id, st.teammate_id),
@@ -3230,11 +3230,15 @@ mod tests {
         let answer = "room-answer-jump-tm_pip";
         let header = elem(&rt, "room-header");
         let pane = elem(&rt, "room-thread-scroll");
-        assert!(elem(&rt, answer).rect[1] > pane.rect[1] + pane.rect[3], "answer begins below the viewport");
+        let before = elem(&rt, answer).rect[1];
+        assert!(before > pane.rect[1] + pane.rect[3], "answer begins below the viewport");
         let (x, y) = rt.find(face).unwrap();
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let moving = elem(&rt, answer).rect[1];
+        assert!(moving < before && moving > pane.rect[1] + 2.0, "smooth travel, not a jump: {moving}");
         for _ in 0..60 { rt.frame(0.05); }
         let landed = elem(&rt, answer);
         assert!(landed.rect[1] >= header.rect[1] + header.rect[3] - 1.0, "header cannot cover the answer");

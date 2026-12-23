@@ -177,3 +177,30 @@ fn scroll_center_mounts_virtual_rows_and_centres_elements_and_text_highlights() 
     let mark = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("active-hit")).unwrap();
     assert!((mark.rect[1] - 24.0).abs() < 2.0, "scroll_key_to placed TextHighlight at 24pt: {mark:?}");
 }
+
+
+// A keyed smooth scroll resolves a mounted row against the nearest vertical scroller.
+// Its horizontal offset and outer viewport are untouched; it is a one-shot motion.
+#[test]
+fn smooth_keyed_scroll_glides_then_lands_and_reduced_motion_jumps() {
+    let mut rt = app(S::default());
+    rt.update(|_, tx| tx.scroll_to_instant("board", 120.0, 0.0));
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.scroll_key_to_smooth("cell3-3", 20.0));
+    rt.frame(1.0 / 60.0);
+    let (x, y) = at(&rt, "cell3-3");
+    assert_eq!(x, 180.0, "horizontal position is held");
+    assert!(y < 300.0 && y > 20.0, "the destination is travelling: {y}");
+    assert!(settle(&mut rt) > 5);
+    assert_eq!(at(&rt, "cell3-3"), (180.0, 20.0));
+    rt.wheel(150.0, 100.0, 50.0);
+    rt.frame(0.0);
+    settle(&mut rt);
+    assert_eq!(at(&rt, "cell3-3"), (180.0, 70.0), "manual movement stays put");
+
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.scroll_key_to_smooth("cell2-3", 40.0));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(at(&rt, "cell2-3"), (180.0, 40.0), "reduced motion lands on the first frame");
+}
