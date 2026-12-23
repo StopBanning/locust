@@ -520,3 +520,20 @@ fn no_press_or_poll_waits_on_a_held_answer() {
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     assert!(w.cloud.last(is_setup).poll().is_none(), "still held");
 }
+
+#[test]
+// a folder not on GitHub gets its own window with OK, and nothing more is asked (App.tsx:9241-9247 on main)
+fn a_folder_not_on_github_is_said_with_ok_and_asks_nothing_more() {
+    let mut w = on(None);
+    w.rt.update(|s, _| check_folder(s, None));
+    let words_core = "hearth is not on GitHub. Your cloud computer works on a copy of a GitHub repository: push this folder to GitHub first, or open one that is.";
+    w.cloud.last(is_check).answer(Err(CloudComputerError::Other(words_core.into())));
+    poll(&mut w, true);
+    assert_eq!(w.rt.state.cloud_computer.setup.as_ref().map(|d| d.phase), Some(Phase::NotOnGitHub));
+    let said = words(&w);
+    assert!(said.contains(words_core) && said.contains("OK"), "{said}");
+    assert!(!said.contains("Try again"));
+    press(&mut w, "cloud-setup-Close");
+    assert!(w.rt.state.cloud_computer.setup.is_none());
+    assert_eq!(w.cloud.count(is_setup), 0);
+}

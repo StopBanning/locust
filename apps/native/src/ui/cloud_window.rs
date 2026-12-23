@@ -475,6 +475,12 @@ fn dialog(phase: crate::cloud_setup::Phase, repo: Option<String>, agent: Option<
     Setup { phase, repo, agent, computer, message, folder }
 }
 
+/// Core says a folder is not on GitHub only in these words (cloud_turns.rs `github_folder`), with no kind of its own
+/// (Electron's answer carries `notOnGitHub: true`): matched on them until core says it apart.
+fn not_on_github(message: &str) -> bool {
+    message.contains(" is not on GitHub. Your cloud computer works on a copy of a GitHub repository:")
+}
+
 fn poll_setup(s: &mut State) -> bool {
     use crate::cloud_setup::{Phase, SignStep};
     let generation = s.cloud_computer.generation;
@@ -535,7 +541,11 @@ fn land(s: &mut State, kind: Kind, answer: Result<Reply, CloudComputerError>) {
     let folder = current.as_ref().and_then(|d| d.folder.clone()).or_else(|| folder(s));
     let next = match (kind, answer) {
         (_, Err(CloudComputerError::Permission(message))) => Some(dialog(Phase::Permission, None, None, None, message, folder)),
-        // App.tsx:9241-9247: a check that could not tell, said with no repository (so no Try again).
+        // App.tsx:9241-9247 on main: a folder not on GitHub is its own window, with OK; any other check that could not
+        // tell is Failed, with no repository (so no Try again).
+        (Kind::Check(_), Err(CloudComputerError::Other(message))) if not_on_github(&message) => {
+            Some(dialog(Phase::NotOnGitHub, None, None, None, message, folder))
+        }
         (Kind::Check(_), Err(CloudComputerError::Other(message))) => Some(dialog(Phase::Failed, None, None, None, message, folder)),
         (Kind::Check(agent), Ok(Reply::Folder(found))) => match &found.computer {
             None => Some(dialog(Phase::Ask, Some(found.repo.clone()), agent, None, String::new(), folder)),
