@@ -226,9 +226,10 @@ fn home_recommends_opencode_with_a_frame_and_keeps_other_installs_quiet() {
         assert!((quiet.rect[2] - quiet_words.rect[2]).abs() < 0.25);
         assert_eq!(quiet.focusable, !npm_missing);
         if !npm_missing {
+            for _ in 0..20 { rt.frame(0.05); } // Home finds its own height first, which moves the row
             let (x, y) = rt.find("agents-install-claude").unwrap();
             rt.pointer_move(x, y);
-            rt.frame(0.0);
+            for _ in 0..20 { rt.frame(0.05); } // the ink crosses over
             let (_, hot_words) = drawn(&rt, "agents-install-claude");
             assert_eq!(hot_words.text_color, Some(look.c("text-name")));
         }
@@ -248,9 +249,9 @@ fn home_shows_the_active_install_as_a_status_and_vendor_download_as_quiet_text()
             }))
         });
     });
-    rt.frame(0.0);
+    for _ in 0..20 { rt.frame(0.05); } // the button's frame fades away
     let drawn = rt.elements();
-    let find = |key| drawn.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+    let find = |key| drawn.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
     let status = find("agents-install-opencode");
     assert_eq!(status.text.as_deref(), Some("Installing…"));
     assert_eq!(status.role, "status");

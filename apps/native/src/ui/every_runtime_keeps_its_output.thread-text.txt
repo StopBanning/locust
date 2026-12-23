@@ -20,7 +20,7 @@ Replay the recorded run. 1 step · 1 refused I was not allowed to run git status
 Replay the recorded run. Ran node -e "console.log(40+2)" 42 (time) · ran node -e "console.log(40+2)" Details
 
 ## agy-2026-10-02/conversation-not-found.jsonl
-Replay the recorded run. Antigravity CLI does not have this conversation: it began in the Antigravity app. Send it again and it starts fresh, with the conversation so far. DURABLE RECEIPT FAILED restored from local ledger antigravity / recorded · no checkpoints · record readable
+Replay the recorded run. Antigravity CLI does not have this conversation: it began in the Antigravity app. Send it again and it starts fresh, with the conversation so far. DURABLE RECEIPT Failed restored from local ledger antigravity / recorded · no checkpoints · record readable
 
 ## agy-2026-10-02/edit-then-command-denied.jsonl
 Replay the recorded run. Edited made.txt · 1 refused It stopped there. Antigravity was not allowed to run a command in this mode. Edit lets it change files but not run commands; Auto lets it do both. Edited 1 file …/agy-probe/made.txt Write Antigravity did not report the change (time) · 1 refused Details
@@ -32,7 +32,7 @@ Replay the recorded run. Read a file, edited a file I have inspected words (whic
 Replay the recorded run. Read note.txt hello from a file DONE (time) · 1 tool call Details
 
 ## agy-2026-10-02/unknown-model.jsonl
-Replay the recorded run. Antigravity could not run it: invalid model selection (--model "no-such-model" --effort ""): model no-such-model is not recognized as a known model or custom model in settings Nothing had started, so running this again cannot repeat anything. Run it again DURABLE RECEIPT FAILED restored from local ledger antigravity / recorded · no checkpoints · record readable
+Replay the recorded run. Antigravity could not run it: invalid model selection (--model "no-such-model" --effort ""): model no-such-model is not recognized as a known model or custom model in settings Nothing had started, so running this again cannot repeat anything. Run it again DURABLE RECEIPT Failed restored from local ledger antigravity / recorded · no checkpoints · record readable
 
 ## agy-2026-10-02/write-denied.jsonl
 Replay the recorded run. 1 step · 1 refused It stopped there. Antigravity was not allowed to change files in this mode. Choose Edit or Auto to let it. (time) · 1 tool call · 1 refused Details
@@ -71,7 +71,7 @@ Replay the recorded run. I’ll run the exact command once, then return its outp
 Replay the recorded run. OK Details
 
 ## copilot/policy-denied.jsonl
-Replay the recorded run. Copilot CLI ended without a terminal result record. Third-party MCP servers are disabled by your organization's Copilot policy. Only built-in servers are available. Nothing had started, so running this again cannot repeat anything. Run it again DURABLE RECEIPT FAILED restored from local ledger copilot / recorded · no checkpoints · record readable
+Replay the recorded run. Copilot CLI ended without a terminal result record. Third-party MCP servers are disabled by your organization's Copilot policy. Only built-in servers are available. Nothing had started, so running this again cannot repeat anything. Run it again DURABLE RECEIPT Failed restored from local ledger copilot / recorded · no checkpoints · record readable
 
 ## copilot/read-only-tools-denied.jsonl
 Replay the recorded run. Ran Set-Content -Path '.\blocked.txt' -Valu… · 2 failed Unable to create blocked.txt because file-writing tools are blocked. (time) · ran Set-Content -Path '.\blocked.txt' -Value 'hi' -NoNewline · it exited non-zero · 1 other tool call Details
