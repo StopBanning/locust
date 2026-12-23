@@ -194,6 +194,24 @@ fn a_pair_drawn_alike_has_no_mismatch_and_no_percentage() {
     assert_eq!(keys, ["scene", "referee", "counts", "shifts", "mismatches"]);
 }
 
+/// Electron's badges raise their first letter with CSS ::first-letter, which its dump cannot hold (shell.css:26142).
+#[test]
+fn a_badges_first_letter_is_raised_as_electron_shows_it_and_nothing_else_is() {
+    let badge = |words: &str, wh: &str| {
+        dom_el(words, [460.0, 609.0, 54.0, 14.0], "#8b9190ff", "#121415ff", wh)
+    };
+    let words = js(
+        "return c.electronItems({ elements: input }).map((e) => e.text)",
+        json!([
+            badge("cancelled", "lc-receipt > lc-tag"),
+            badge("not working", "lc-card > lc-connectorhealth__state.lc-connectorhealth__state--red"),
+            badge("step 2 of 3", "lc-receipt > lc-tagline"),
+            badge("inside", "lc-tag > lc-words"),
+        ]),
+    );
+    assert_eq!(words, json!(["Cancelled", "Not working", "step 2 of 3", "inside"]));
+}
+
 #[test]
 fn words_gone_from_rust_are_missing() {
     // The step pill's words removed (break 1).
@@ -770,13 +788,6 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "settings,settings-light",
                 "region:content/›",
                 "extra",
-                "Big Brother",
-                "2026-12-23"
-            ],
-            [
-                "thread-stopped",
-                "region:content/cancelled",
-                "words",
                 "Big Brother",
                 "2026-12-23"
             ],
