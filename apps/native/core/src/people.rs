@@ -969,13 +969,18 @@ pub fn remember_route(store: &Store, teammate_id: &str, route: &Value) -> Result
 }
 
 fn remember_route_inner(store: &Store, teammate_id: &str, route: &Value, only_if_missing: bool) -> Result<(), String> {
+    let valid = || crate::native::safe_id(&json!(teammate_id)).is_some() && is_teammate_route(route);
+    // An invalid explicit pick remains a no-op even before opening the store.
+    if !only_if_missing && !valid() {
+        return Ok(());
+    }
     let _lock = hold_writes_for(store)?;
     let mut file = team_locked(store)?;
     if only_if_missing && !file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|row|
         row["teammateId"] == teammate_id && row.get("route").is_none_or(Value::is_null))) {
         return Ok(());
     }
-    if crate::native::safe_id(&json!(teammate_id)).is_none() || !is_teammate_route(route) {
+    if !valid() {
         return Ok(());
     }
     let text = |key: &str| route.get(key).and_then(Value::as_str);
