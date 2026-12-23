@@ -14,7 +14,7 @@ fn state(name: &str) -> (Temp, State) {
     let t = Temp(std::env::temp_dir().join(format!("locust-sign-ins-{name}-{}", locust_core::invariants::unique_nanos())));
     let store = crate::store::Store::new(t.0.join("native"), t.0.join("electron")).unwrap();
     let one = |id: &str, name: &str, own: bool| {
-        let mut row = json!({"teammateId": id, "name": name, "hue": "blue", "role": "Code", "createdAt": "2026-11-12T00:00:00.000Z",
+        let mut row = json!({"teammateId": id, "name": name, "hue": "lime", "role": "Custom", "createdAt": "2026-11-12T00:00:00.000Z",
             "route": {"runtime": "codex", "model": "synthetic-model", "mode": "ask"}});
         if own { row["ownBrowser"] = json!(true); }
         row
@@ -22,7 +22,9 @@ fn state(name: &str) -> (Temp, State) {
     store.save_json("teammates.json", &json!({"schemaVersion": 1, "missionOwners": {}, "settings": {},
         "teammates": [one("tm_wren", "Wren", true), one("tm_codec", "Codec", false)]})).unwrap();
     let mut s = State::default();
+    s.people_panel.team = people::team(&store).unwrap();
     s.data = Some(store);
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     (t, s)
 }
 
@@ -36,6 +38,8 @@ fn remove(s: &mut State, id: &str) {
     s.people_panel.removing = Some(id.into());
     s.people_panel.removing_at = Some(RosterPress::Fixture(0));
     confirm_team_removal(s, id, &Tx::default());
+    assert_eq!(s.people_panel.error, "");
+    assert!(!team_has(s, id), "{id} is gone");
 }
 
 #[test]
@@ -52,7 +56,9 @@ fn removing_a_teammate_clears_its_own_sign_ins() {
 fn switching_own_sign_ins_off_clears_them_and_on_does_not() {
     let (_t, mut s) = state("switch");
     set_own_browser(&mut s, "tm_codec", true);
+    assert_eq!(s.people_panel.error, "");
     assert!(forgotten(&s).is_empty());
     set_own_browser(&mut s, "tm_wren", false);
+    assert_eq!(s.people_panel.error, "");
     assert_eq!(forgotten(&s), [Profile(Some("tm_wren".into()))]);
 }
