@@ -208,6 +208,10 @@ impl Accounts {
     }
 
     fn load_records_from(root: &Path, live: &Live) -> Result<Vec<Record>, String> {
+        Self::read_records_from(root, Some(live))
+    }
+
+    fn read_records_from(root: &Path, live: Option<&Live>) -> Result<Vec<Record>, String> {
         let text = match std::fs::read_to_string(root.join(LIST)) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -227,7 +231,7 @@ impl Accounts {
                     _ => return Err(UNREADABLE.into()),
                 };
                 // A sign-in this process is not running was interrupted.
-                if state == AccountState::Waiting && !live.pending.contains_key(id) {
+                if state == AccountState::Waiting && live.is_some_and(|live| !live.pending.contains_key(id)) {
                     state = AccountState::Failed;
                 }
                 Ok(Record {
@@ -418,7 +422,11 @@ impl Accounts {
         let account = self.get(id)?;
         // agent-accounts.ts:76–79: changing a label is not a credential operation.
         let next = name_of(name)?;
-        let mut records = self.load_records()?;
+        // Serialize only the brief record write against the owner's login callback.
+        // Read the saved state as-is: a label change cannot normalize a waiting
+        // sign-in owned by another process into an interrupted/failed sign-in.
+        let _live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = Self::read_records_from(&self.root, None)?;
         for r in records.iter_mut().filter(|r| r.account.id == account.id) {
             r.account.name = next.clone();
         }
