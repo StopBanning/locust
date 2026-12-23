@@ -2706,6 +2706,14 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
     } else {
         if !open {
             plus = plus.help("Attach files, or choose the folder teammates work in");
+        } else {
+            // PlusMenu.tsx:137–150: close on outside pointer-down, but the
+            // separately anchored satellites are part of the same seat.
+            plus = plus.on_press_outside(|s: &mut State, target, _| {
+                if !target.is_some_and(|path| path.split('/').any(|part| part == "plus-menu")) {
+                    s.plus_menu = false;
+                }
+            });
         }
         // Chromium's native button (PlusMenu.tsx:207–215) also activates on Return.
         // Rune reserves Return on a plain button for the window default; Space still uses on_press.
