@@ -3284,7 +3284,11 @@ struct ShareCardPicture {
     terminal_faces: bool,
     plush: bool,
     models: Vec<Option<String>>,
+    looks: std::collections::HashMap<String, native::FaceLook>,
+    pet_sheets: crate::pet_faces::PetSheets,
 }
+
+fn share_face_id(i: usize) -> String { format!("tm_share_{i}") }
 
 fn share_card_picture(s: &State, payload: &Value, dark: bool) -> ShareCardPicture {
     let models = payload["teammates"].as_array().into_iter().flatten().map(|mate| {
@@ -3293,12 +3297,22 @@ fn share_card_picture(s: &State, payload: &Value, dark: bool) -> ShareCardPictur
         (!model.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("own-")))
             .then(|| locust_core::teammate_tooltip::route_model_name(runtime, model))
     }).collect();
+    // Stable synthetic seats give the existing face parser the public avatar, never the actual teammate id.
+    let face_records: Vec<Value> = payload["teammates"].as_array().into_iter().flatten().enumerate().map(|(i, mate)| {
+        let mut mate = mate.clone();
+        mate["teammateId"] = json!(share_face_id(i));
+        mate["createdAt"] = json!("2026-01-01T00:00:00Z");
+        mate
+    }).collect();
+    let looks = locust_core::native::parse_looks(&json!({"schemaVersion": 1, "teammates": face_records}).to_string());
     ShareCardPicture {
         payload: payload.clone(),
         dark,
         terminal_faces: s.settings_panel.settings.terminal_faces,
         plush: crate::look::faces::plush_on(),
         models,
+        looks,
+        pet_sheets: Default::default(),
     }
 }
 
@@ -3309,7 +3323,7 @@ fn share_card_view(s: &State, p: &Palette) -> El {
     let picture = share_card_picture(s, payload, p.dark);
     let generation = s.people_panel.share_card_generation;
     let mut body = col().w_full().gap(l.t.px("space-4"))
-        .child(share_card_art(&picture, &l).self_center())
+        .child(share_card_art(s, &picture, &l).self_center())
         .child(text(TEAM_CARD_CLAIM).font(type_::LABEL).color(p.muted).wrap());
     if let Some(said) = &s.people_panel.share_card_said {
         body = body.child(text(said.clone()).key("team-card-said").font(type_::LABEL)
@@ -3327,17 +3341,8 @@ fn share_card_view(s: &State, p: &Palette) -> El {
         .key("team-card-frame").max_w(TEAM_CARD_DIALOG_WIDTH)
 }
 
-fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -> El {
+fn share_card_art(s: &State, picture: &ShareCardPicture, l: &crate::look::controls::Look) -> El {
     let mates = picture.payload["teammates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    // Stable synthetic seats give the existing face parser the public avatar, never the actual teammate id.
-    let face_id = |i| format!("tm_share_{i}");
-    let face_records: Vec<Value> = mates.iter().enumerate().map(|(i, mate)| {
-        let mut mate = mate.clone();
-        mate["teammateId"] = json!(face_id(i));
-        mate["createdAt"] = json!("2026-01-01T00:00:00Z");
-        mate
-    }).collect();
-    let looks = locust_core::native::parse_looks(&json!({"schemaVersion": 1, "teammates": face_records}).to_string());
     // TeamCard.tsx:24–48, shell.css:22301–22360. These children inherit the
     // body’s unitless line height at their own font sizes.
     let leading = l.t.raw("leading-prose").parse::<f32>().unwrap_or(type_::LEADING);
@@ -3353,13 +3358,15 @@ fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -
     for (r, pair) in mates.chunks(2).enumerate() {
         let mut line = row().w_full().gap(l.t.px("space-7"));
         for (c, mate) in pair.iter().enumerate() {
-            let id = face_id(r * 2 + c);
+            let id = share_face_id(r * 2 + c);
             let name = mate["name"].as_str().unwrap_or("");
             let role = mate["role"].as_str().unwrap_or("");
             let role = if role == "Custom" {
                 mate["roleTitle"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(role)
             } else { role };
-            let face = crate::look::faces::face(None, &id, name, looks.get(&id), 44.0, picture.terminal_faces, l);
+            // TeamCard.tsx:34 passes the avatar to the pet-aware TeammateBot.
+            let slot = format!("team-share-face-{id}");
+            let face = crate::look::faces::worn_face(s, &slot, &id, name, picture.looks.get(&id), 44.0, l);
             let mut identity = col().grow(1.0).min_w(0.0).gap(2.0)
                 .child(text(name.to_owned()).font(name_style).color(l.c("text-primary")).wrap())
                 .child(text(role.to_owned()).font(role_style).color(l.c("text-secondary")).wrap());
@@ -3414,10 +3421,11 @@ pub(super) fn supply_capture_if_unavailable_for_test(s: &mut State) {
     }
 }
 
-fn start_share_save(s: &mut State, tx: &mut Tx, generation: u64, picture: ShareCardPicture) {
+fn start_share_save(s: &mut State, tx: &mut Tx, generation: u64, mut picture: ShareCardPicture) {
     if !s.people_panel.share_card_open || s.people_panel.share_card_generation != generation || s.people_panel.share_card_busy {
         return;
     }
+    picture.pet_sheets = s.pet_faces.snapshot(picture.looks.values().filter_map(|look| look.pet.as_ref()));
     s.people_panel.share_card_busy = true;
     s.people_panel.share_card_said = None;
     let options = rune::FileDialogOptions {
@@ -3498,7 +3506,7 @@ fn write_share_card(path: &std::path::Path, picture: &ShareCardPicture,
 }
 
 // Layout of the actual exported image, shared with the dialog's card art.
-fn share_card_frame(picture: &ShareCardPicture) -> (rune::Runtime<ShareCardPicture>, f32) {
+fn share_card_frame(picture: &ShareCardPicture) -> (rune::Runtime<(ShareCardPicture, State)>, f32) {
     let _family = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     struct Plush(bool);
     impl Drop for Plush {
@@ -3506,10 +3514,14 @@ fn share_card_frame(picture: &ShareCardPicture) -> (rune::Runtime<ShareCardPictu
     }
     let _plush = Plush(crate::look::faces::plush_on());
     crate::look::faces::set_plush(picture.plush);
-    let mut rt = rune::Runtime::with_text(picture.clone(),
+    let mut face_state = State::default();
+    face_state.settings_panel.settings.terminal_faces = picture.terminal_faces;
+    face_state.reduced_motion.set(true);
+    face_state.pet_faces.restore_snapshot(picture.pet_sheets.clone());
+    let mut rt = rune::Runtime::with_text((picture.clone(), face_state),
         // The Rune root always fills its viewport. Measure the art as its
         // natural-height child, just as Electron measures the card inside its frame.
-        |picture, _| col().w_full().child(share_card_art(picture,
+        |(picture, state), _| col().w_full().child(share_card_art(state, picture,
             &crate::look::controls::Look::new(picture.dark)).shrink_weight(0.0)),
         (TEAM_CARD_WIDTH, 2048.0), rune::Env::new(picture.dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));

@@ -385,3 +385,33 @@ fn save_image_exports_the_team_cards_real_art_at_electrons_size_and_order() {
         std::fs::copy(&output.0, path).unwrap();
     }
 }
+
+#[test]
+fn the_shared_team_preview_and_export_draw_the_teammates_worn_pet() {
+    const TEAM_CARD: &str = include_str!("../../../desktop/src/renderer/src/components/TeamCard.tsx");
+    let face = TEAM_CARD.lines().find(|line| line.contains("<TeammateBot") && line.contains("avatar={teammate.avatar}")).unwrap();
+    let size: f32 = face.split_once("size={").unwrap().1.split_once('}').unwrap().0.parse().unwrap();
+    let mut rt = window();
+    rt.update(|s, _| {
+        s.people_panel.share_card_payload["teammates"][0]["avatar"]["pet"] =
+            json!({"id": "hoodie-cat", "source": "bundled"});
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let image = cache.rgba(2, 2, vec![255; 16]);
+        s.pet_faces.sheets.borrow_mut().insert("bundled/hoodie-cat".into(), crate::pet_faces::Sheet::Ready {
+            cells: [((0, 0), image)].into(),
+            rows: 11,
+            tweens: 1,
+            puppet: None,
+        });
+    });
+    frame(&mut rt);
+
+    let key = "pet-team-share-face-tm_share_0";
+    let (preview, _) = rt.presented(key).expect("the picture preview draws the pet");
+    assert_eq!([preview[2], preview[3]], [size, size]);
+    let mut picture = share_card_picture(&rt.state, &rt.state.people_panel.share_card_payload, true);
+    picture.pet_sheets = rt.state.pet_faces.snapshot(picture.looks.values().filter_map(|look| look.pet.as_ref()));
+    let (art, _) = share_card_frame(&picture);
+    let (export, _) = art.presented(key).expect("the exported picture draws the same pet");
+    assert_eq!([export[2], export[3]], [size, size]);
+}
