@@ -263,3 +263,27 @@ fn beside_changes_wraps_only_when_the_code_exceeds_its_column() {
     assert!(long[2] <= short[2] + 0.5, "a long line does not widen the grid: {short:?} → {long:?}");
     assert!(long[3] > short[3] * 2.0, "the remaining column wraps a genuinely long line: {short:?} → {long:?}");
 }
+
+// ChangesPanel.tsx:92–100: the actual tree button unfolds the target and
+// places its own header at the beginning of the diff viewport.
+#[test]
+fn job207_tree_file_press_places_its_header_at_the_top_not_the_nearest_edge() {
+    let mut patch = String::new();
+    for i in 0..8 {
+        patch.push_str(&format!("diff --git a/file-{i}.txt b/file-{i}.txt\n--- a/file-{i}.txt\n+++ b/file-{i}.txt\n@@ -1,1 +1,25 @@\n-old\n"));
+        for row in 0..25 { patch.push_str(&format!("+line {row} in file {i}\n")); }
+    }
+    let mut rt = mount(Some(Ok(changes::Folder { files: changes::parse(&patch), ..Default::default() })), true);
+    click(&mut rt, "changes-files");
+    let viewport = element(&rt, "changes-diffs").rect;
+    let before = element(&rt, "changes-file-3").rect[1];
+    assert!(before > viewport[1] + viewport[3], "the target starts beyond the first viewport");
+    click(&mut rt, "changes-tree-file-3");
+    rt.settle_all();
+    rt.frame(0.016);
+    let header = element(&rt, "changes-file-3");
+    let viewport = element(&rt, "changes-diffs").rect;
+    assert!((header.rect[1] - viewport[1]).abs() < 2.0,
+        "the actual header lands at the viewport start, not its nearest edge: {:?} {:?}", header.rect, viewport);
+    assert!(header.visible[3] > 0.0);
+}
