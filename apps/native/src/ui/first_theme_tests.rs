@@ -115,6 +115,7 @@ fn startup_and_theme_picks_apply_the_native_appearance_and_system_stays_live() {
     let mut rt = Runtime::new(state, crate::window_fallback::draw, (1215., 800.), Env::new(true, 1.0));
     let ground = |rt: &mut Runtime<State>| {
         rt.frame(0.0);
+        for _ in 0..60 { rt.frame(1.0 / 30.0); } // the ground comes to rest
         rt.elements().into_iter().find(|el| el.key.as_deref() == Some("app-window")).unwrap().fill
     };
 

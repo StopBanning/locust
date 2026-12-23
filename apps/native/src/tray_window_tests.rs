@@ -88,6 +88,7 @@ impl Rig {
         });
         s.draft.replace_text("Draft remains in this window");
         let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.on_key = Some(crate::on_key);
         let (wake, receive) = mpsc::channel();
         start(&mut rt.state, std::sync::Arc::new(move || { let _ = wake.send(()); }));
         Self { rt, seen, wake: receive, root }
@@ -174,7 +175,7 @@ fn closing_a_quiet_window_leaves_locust_in_the_dock_and_only_a_quit_ends_it() {
         let mut rig = Rig::new(false, false, false);
         let mark = |rig: &Rig| std::fs::read_to_string(rig.rt.state.data.as_ref().unwrap().root().join(locust_core::away::AWAY_FILE)).unwrap();
         let before = mark(&rig);
-        if by_key { rig.rt.key(command('w')); } else { rig.close(); }
+        if by_key { rig.rt.key(command('w')); rig.rt.frame(0.0); } else { rig.close(); }
         assert!(!rig.seen.visible.get(), "the window goes, by_key={by_key}");
         assert_eq!(*rig.seen.doors.borrow(), ["hide"], "hidden, not quit");
         assert_eq!(rig.seen.mounts.get(), 0, "Keep running is off: no menu bar icon");
@@ -187,6 +188,7 @@ fn closing_a_quiet_window_leaves_locust_in_the_dock_and_only_a_quit_ends_it() {
     }
     let mut rig = Rig::new(false, false, false);
     rig.rt.key(command('q'));
+    rig.rt.frame(0.0);
     assert!(rig.rt.state.quit_guard.quit_requested, "Command-Q quits");
     let mut rig = Rig::new(false, false, false);
     rig.rt.state.quit_guard.quit_requested = true;

@@ -13,6 +13,8 @@ fn css(selector: &str, prop: &str) -> String {
     while let Some(at) = SHELL_CSS[..before].rfind(&head) {
         let rest = &SHELL_CSS[at + head.len()..];
         let body = &rest[..rest.find('}').unwrap()];
+        // A comment can hold a `;` of its own.
+        let body: String = body.split("/*").enumerate().map(|(n, part)| if n == 0 { part } else { part.split_once("*/").unwrap().1 }).collect();
         if let Some(value) = body.split(';').map(str::trim).find_map(|d| d.strip_prefix(&format!("{prop}:"))) {
             return value.trim().to_owned();
         }

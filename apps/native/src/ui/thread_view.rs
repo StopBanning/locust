@@ -2818,6 +2818,11 @@ pub(crate) fn conversation_folder(s: &State) -> Option<std::path::PathBuf> {
         .or(s.home.folder_path.as_deref())
         .filter(|path| !path.is_empty())
         .map(std::path::PathBuf::from)
+        // Neither names one: the runner's own choice, which reads the saved folder (native::folder_for).
+        .or_else(|| match conversation_run_folder(s, selected_conversation(s).map(|(mate, _)| mate)) {
+            native::RunFolder::Here(path) if !path.as_os_str().is_empty() => Some(path),
+            _ => None,
+        })
 }
 
 type RunFolderKey = (std::path::PathBuf, Option<String>, Option<String>, Option<String>, (usize, bool));

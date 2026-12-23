@@ -288,6 +288,10 @@ pub fn worn_face(
             return drawn;
         }
     }
+    #[cfg(test)]
+    DRAWN_PET.with(|drawn| {
+        drawn.borrow_mut().remove(slot_key);
+    });
     face(s.image_cache.as_deref(), id, name, look, size, terminal_faces, l)
 }
 

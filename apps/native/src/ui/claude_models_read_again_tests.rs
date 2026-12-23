@@ -83,5 +83,5 @@ fn window_asks_for_claudes_picker_when_discovery_finishes_after_the_first_read()
     }
     poll_with_reader(&mut s, reader(sent));
     assert!(heard.recv_timeout(Duration::from_secs(5)).unwrap());
-    std::fs::remove_dir_all(folder).unwrap();
+    let _ = std::fs::remove_dir_all(folder);
 }

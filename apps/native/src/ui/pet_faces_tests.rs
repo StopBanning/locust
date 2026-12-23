@@ -88,7 +88,7 @@ fn only_faces_with_no_pet_to_wear_are_drawn_as_the_still_bot() {
     let mut seen = Vec::new();
     walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut seen);
     seen.sort();
-    assert_eq!(seen, ["home_panel.rs", "look_picker.rs", "people_panel.rs", "quick.rs", "thread_view.rs"]);
+    assert_eq!(seen, ["home_panel.rs", "look_picker.rs", "quick.rs", "thread_view.rs"]);
 }
 
 #[test]

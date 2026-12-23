@@ -389,3 +389,7 @@ pub(crate) const BROWSER_ACTIVITY_DOT: f32 = 6.0;
 
 /// PdfPages.tsx paper and waiting surface; Electron shell.css:24514–24521.
 pub(crate) const PDF_VIEWER_PAGE: f32 = 4.0;
+
+/// Rooms and Routines in the sidebar's row of places are square, so the line on their left stays straight
+/// (`.lc-sidebar__places button + button`, Electron shell.css:9584).
+pub(crate) const SIDEBAR_PLACE_AFTER_A_LINE: f32 = 0.0;

@@ -522,8 +522,7 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
 
 /// The interface's face at `--lc-text-mono-caption`: the selection bar's words and what a conversation is doing.
 fn caption(l: &crate::look::controls::Look) -> rune::TextStyle {
-    let px = l.t.px("text-mono-caption");
-    rune::TextStyle::new(px, 400.0).lh(px * type_::LEADING)
+    type_::missions_words(l.t.px("text-mono-caption"))
 }
 
 /// shell.css:11646-11664 `.lc-filter`: the pointer's wash is for the ones not chosen.
@@ -619,11 +618,10 @@ fn mission_row(
     // `.lc-rail__dot` (shell.css:9434), 7 across, in the grid's 14-point first column.
     let dot = row().w(14.0).shrink_weight(0.0).child(
         el().size(7.0, 7.0).radius(crate::look::shape::MISSIONS_SCREEN_MISSION_ROW_MISSIONS).fill(l.c(ink)));
-    let title_px = l.t.px("text-body");
     let mut title = col().grow(1.0).min_w(0.0).gap(1.0).child(
         text(entry.title.clone())
             .key(format!("missions-title-{key}"))
-            .font(rune::TextStyle::new(title_px, 400.0).lh(title_px * type_::LEADING))
+            .font(type_::missions_words(l.t.px("text-body")))
             .color(l.c("text-primary"))
             .w_full()
             .truncate());
@@ -632,7 +630,7 @@ fn mission_row(
     }
     let when = text(crate::rail::short_ago(last_at(s, entry), now_ms).unwrap_or_default())
         .key(format!("missions-when-{key}"))
-        .font(rune::TextStyle::new(type_::MISSIONS_WHEN_PX, 400.0).mono())
+        .font(type_::MISSIONS_WHEN)
         .color(l.c("text-muted"))
         .w(56.0)
         .align(rune::Align::End);
@@ -663,7 +661,7 @@ fn mission_row(
     let on = on.child(
         text(route(s, entry))
             .key(format!("missions-route-words-{key}"))
-            .font(rune::TextStyle::new(type_::MISSIONS_ROUTE_PX, 400.0))
+            .font(type_::MISSIONS_ROUTE)
             .color(l.c("text-muted"))
             .min_w(0.0)
             .shrink()

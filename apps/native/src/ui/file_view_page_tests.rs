@@ -245,15 +245,19 @@ fn the_mounted_file_point_hint_is_frosted_only_in_liquid() {
             rt.frame(0.25);
             press(&mut rt, "file-reader/point");
             let hint = info(&rt, "file-reader/pagehint");
-            let paint = rt.state.file_view_page.positioned_hint.as_ref().expect("the native hint receives its paint");
+            rt.frame(0.0);
+            let paint = rt.state.file_view_page.positioned_hint.as_ref()
+                .unwrap_or_else(|| panic!("the native hint receives its paint: dark={dark} liquid={liquid} picking={}", rt.state.file_view_page.picking.is_some()));
             let selector = if dark { ":root[data-look='liquid'] {" } else { ":root[data-look='liquid'][data-theme='light'] {" };
             let expected = if liquid {
                 crate::look::parse_color(css(selector, "--lc-liquid-float:")).unwrap()
             } else {
                 Look::new(dark).c("bg-control")
             };
-            assert_eq!(hint.fill, expected);
-            assert_eq!((paint.fill, paint.frosted), (expected, liquid));
+            // One 8-bit step of alpha apart at most: the sheet's own number and the token it became.
+            let same = |a: rune::Color, b: rune::Color| [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)].iter().all(|(a, b)| (a - b).abs() < 1.0 / 255.0);
+            assert!(same(hint.fill, expected), "dark={dark} liquid={liquid}: {:?}, the sheet's {expected:?}", hint.fill);
+            assert!(same(paint.fill, expected) && paint.frosted == liquid, "dark={dark} liquid={liquid}: {:?}", paint.fill);
             let blur = rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR
                 && i.rect.iter().zip(hint.rect).all(|(px, pt)| (px / i.params[3] - pt).abs() <= 1.0));
             assert_eq!(blur, liquid);

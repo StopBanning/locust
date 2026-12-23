@@ -752,7 +752,9 @@ mod job201_recovery_tests {
             drop(rt);
             let (mut reopened, _) = boot(&disk);
             let ids = reopened.queue_rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>();
-            assert_eq!(ids, if confirmed { vec!["other"] } else { vec!["one","two","other"] },
+            let (elsewhere, here): (Vec<&str>, Vec<&str>) = ids.into_iter().partition(|id| *id == "other");
+            // Each conversation shows its own rows, in its own order.
+            assert_eq!((here, elsewhere), (if confirmed { vec![] } else { vec!["one","two"] }, vec!["other"]),
                 "first={first}, confirmed={confirmed}: only confirmed originals are consumed");
             assert!(reopened.queue_rows.iter().all(|row|
                 row.held.as_deref() == Some(composer::queue::QUEUE_UNCERTAIN_NOTE)));

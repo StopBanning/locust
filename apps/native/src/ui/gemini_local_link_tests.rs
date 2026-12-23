@@ -152,14 +152,15 @@ fn inline_code_keeps_the_list_markers_and_wrapped_lines_on_normal_leading() {
         .max_by_key(|i| i.path.len()).unwrap();
     let no_code = painted_lines(&rt, find("Trade-offs (Sure):").rect);
     assert!(no_code.len() >= 2, "the control actually wraps: {no_code:?}");
-    // The CSS unitless body leading times the inherited li size is the line pitch.
+    // Known difference (Colin, 23 Dec): a reply's list is set at the paragraph's size, not the body's 13.5, so its line
+    // is the paragraph's own (`.lc-agentline p`: --lc-text-prose on 1.7).
     // Mixed faces can move the subpixel ascent/descent: compare actual glyph bands and
     // require every item's average line height within half a point of the CSS strut.
     let t = crate::look::tokens(true);
-    let body = t.px("text-body");
-    let css = include_str!("../../../desktop/src/renderer/src/tokens.css");
-    let leading: f32 = css.split("--lc-leading-prose:").nth(1).unwrap().split(';').next().unwrap().trim().parse().unwrap();
-    let ideal = body * leading;
+    let rule = CSS.split_once("\n.lc-agentline p {").unwrap().1.split_once('}').unwrap().0;
+    assert!(rule.contains("font-size: var(--lc-text-prose)"), "{rule}");
+    let leading: f32 = rule.split_once("line-height: ").unwrap().1.split(';').next().unwrap().trim().parse().unwrap();
+    let ideal = t.px("text-prose") * leading;
     assert!((find("Sure:").rect[0] - find("Free key").rect[0] - t.px("space-5")).abs() < 0.05,
         "the Sure and Trade-offs bullets are indented from their parent, as shell.css:19224–19227");
     assert!(find("Free key").rect[1] < find("Sure:").rect[1] && find("Sure:").rect[1] < find("Trade-offs (Sure):").rect[1]);

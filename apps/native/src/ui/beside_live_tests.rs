@@ -37,6 +37,10 @@ impl Record {
         }));
         let bytes: String = self.lines.iter().map(|line| format!("{line}\n")).collect();
         std::fs::write(self.dir.join(format!("{ID}.jsonl")), bytes).unwrap();
+        // An old folder: a reader that scans one within 100 ms of its last change scans it once more (ledger.rs
+        // `folders_unchanged`), and these reads follow each other faster than a person's.
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        std::fs::File::open(&self.dir).unwrap().set_modified(old).unwrap();
     }
 
     fn says(&mut self, words: &str, whole: bool) {
@@ -149,10 +153,10 @@ fn nothing_is_read_while_it_is_not_drawn_and_a_late_answer_for_another_is_droppe
     let (mut rt, woke) = window(&record);
     landed(&mut rt, &woke);
     // The middle now holds it, so the panel draws nothing.
-    rt.state.conversations.insert("tm_sable".into(), Conversation { conversation_id: Some(ID.into()), turns: vec![] });
+    rt.update(|s, _| { s.conversations.insert("tm_sable".into(), Conversation { conversation_id: Some(ID.into()), turns: vec![] }); });
     rt.frame(1.0);
     assert!(rt.find("beside-panel").is_none() && !away(&rt));
-    rt.state.conversations.clear();
+    rt.update(|s, _| s.conversations.clear());
     rt.frame(0.0);
     assert!(away(&rt), "drawn again, and read at once");
     // Opened on another conversation while that read was under way.

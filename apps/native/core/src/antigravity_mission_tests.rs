@@ -1129,10 +1129,8 @@ fn a_panicking_poll_keeps_watching_the_run_and_never_resends_it() {
         "poll loop should survive a panicking poll and finish reading the transcript"
     );
     assert!(stat_calls.load(Ordering::SeqCst) >= 2);
-    let sends = crate::invariants::lock(&h.api_calls)
-        .iter()
-        .filter(|c| matches!(c, ApiCall::Send(_)))
-        .count();
-    assert_eq!(sends, 1, "an uncertain run must never be re-sent");
+    let calls = crate::invariants::lock(&h.api_calls);
+    assert!(matches!(calls[..], [ApiCall::New(_)]), "an uncertain run must never be re-sent: {calls:?}");
+    drop(calls);
     h.service.dispose();
 }

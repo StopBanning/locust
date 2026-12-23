@@ -2266,7 +2266,7 @@ fn home_team_card(
                 }, l)))
         .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(name_row)
             // No presence dot: the state is said beside the name (HomeTeam.tsx:127-141).
-            .child(role)
+            .child(row().min_w(0.0).child(role.shrink()))
             .child(agent))
         .child(go)
         // HomeTeam.tsx `onClick={() => onMessage(mate.teammateId)}`: pressing the card is talking to them (App.tsx

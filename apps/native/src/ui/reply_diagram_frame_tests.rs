@@ -19,10 +19,10 @@ fn px(value: &str) -> Vec<f32> {
     value.split_whitespace().map(|v| v.trim_end_matches("px").parse().unwrap()).collect()
 }
 
-fn draw(dark: bool) -> Runtime<(State, bool)> {
+fn draw(dark: bool) -> Runtime<State> {
     let mut rt = Runtime::new(
-        (State::default(), dark),
-        |(s, dark), _| reply_markdown_for_tests(s, "Before.\n\n```mermaid\ngraph LR\n  A[Push] --> B[Tests]\n```\n\nAfter.", &Palette::new(*dark)),
+        State { appearance: Some(dark), ..State::default() },
+        |s, _| reply_markdown_for_tests(s, "Before.\n\n```mermaid\ngraph LR\n  A[Push] --> B[Tests]\n```\n\nAfter.", &Palette::new(s.appearance == Some(true))),
         (760.0, 900.0),
         Env::new(dark, 1.0),
     );
@@ -31,7 +31,7 @@ fn draw(dark: bool) -> Runtime<(State, bool)> {
     rt
 }
 
-fn info(rt: &Runtime<(State, bool)>, key: &str) -> rune::ElementInfo {
+fn info(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
     rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"))
 }
 

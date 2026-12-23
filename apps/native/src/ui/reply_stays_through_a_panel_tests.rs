@@ -10,13 +10,23 @@ fn long_reply() -> String {
         .collect::<Vec<_>>().join("\n\n")
 }
 
-/// The reply is where layout put it, its newest line inside the reply's own box.
-fn reply_is_home(rt: &rune::Runtime<State>, when: &str) {
+/// How far above the bottom of the reply's box its newest line stands.
+fn foot(rt: &rune::Runtime<State>) -> f32 {
+    let all = rt.elements();
+    let view = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some("messages")).expect("the reply's box").rect;
+    let last = words(rt, LAST).rect;
+    view[1] + view[3] - last[1] - last[3]
+}
+
+/// The reply is where layout put it, its newest line `rest` above the foot of the reply's own box.
+fn reply_is_home(rt: &rune::Runtime<State>, rest: f32, when: &str) {
     let all = rt.elements();
     let view = all.iter().find(|e| !e.exiting && e.key.as_deref() == Some("messages")).expect("the reply's box");
     let last = words(rt, LAST);
+    // Its target's height on the page is counted from the top of the whole conversation, not of the box.
+    near(foot(rt), rest, &format!("{when}: the newest line stands at the foot"));
     for side in 0..4 {
-        near(last.rect[side], last.target[side], &format!("{when}: the newest line is in its place"));
+        if side != 1 { near(last.rect[side], last.target[side], &format!("{when}: the newest line is in its place")); }
         near(view.rect[side], view.target[side], &format!("{when}: the reply's box is in its place"));
     }
     assert!(last.rect[1] >= view.rect[1] && last.rect[1] + last.rect[3] <= view.rect[1] + view.rect[3] + 1.0,
@@ -27,13 +37,14 @@ fn reply_is_home(rt: &rune::Runtime<State>, when: &str) {
 fn a_panel_opening_or_closing_beside_a_long_reply_never_empties_it() {
     let mut rt = window(&long_reply());
     for _ in 0..60 { rt.frame(0.016); }
-    reply_is_home(&rt, "at rest");
+    let rest = foot(&rt);
+    reply_is_home(&rt, rest, "at rest");
     let wide = words(&rt, LAST).rect;
     for open in [true, false, true] {
         rt.update(|s, _| s.inspector_open = open);
         for frame in 0..40 {
             rt.frame(if frame == 0 { 0.0 } else { 0.016 });
-            reply_is_home(&rt, &format!("open={open}, frame {frame}"));
+            reply_is_home(&rt, rest, &format!("open={open}, frame {frame}"));
         }
         assert_eq!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("inspector-panel")), open);
         assert_eq!((words(&rt, LAST).rect[0] - wide[0]).abs() < 1.0, !open, "the reply gave the panel its room, and took it back");
