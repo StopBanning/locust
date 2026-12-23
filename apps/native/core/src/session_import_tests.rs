@@ -675,3 +675,54 @@ fn codex_names_survive_one_torn_line_in_the_index() {
     let names = codex_names(&home);
     assert_eq!(names.get("thread_a").map(String::as_str), Some("Fix the build"));
 }
+
+// The ledger takes a prompt of 8,000 UTF-16 units (mission-store MAX_PROMPT_LENGTH), and session-import.ts `bounded` cuts by
+// `length`. Counted in characters, a long message full of emoji went in too long and the whole conversation was refused.
+#[test]
+fn a_long_message_full_of_emoji_does_not_stop_the_import() {
+    let tmp = TempRoot::new("emoji-import");
+    let store = tmp.store();
+    let places = tmp.places();
+    let work = tmp.0.join("shop");
+    fs::create_dir_all(&work).unwrap();
+    let work_s = work.to_string_lossy().into_owned();
+    let session_id = "aaaaaaaa-0000-4000-8000-000000000001";
+    let file = places.claude_home.join("projects").join("C--work-shop").join(format!("{session_id}.jsonl"));
+    let said = claude_person(session_id, &work_s);
+    assert!(said.contains("Plan the sales dashboard"));
+    write_at(&file, &said.replace("Plan the sales dashboard", &"😀".repeat(5_000)), parse_iso_ms("2026-09-29T20:00:00.000Z").unwrap());
+    let session = ImportableSession {
+        runtime: ImportRuntime::Claude,
+        session_id: session_id.into(),
+        title: "Emoji".into(),
+        cwd: work_s,
+        folder_name: "shop".into(),
+        updated_at: "2026-09-29T20:00:00.000Z".into(),
+        bytes: 0,
+        open_now: false,
+        folder_missing: false,
+    };
+    let mut seq = 0usize;
+    let turns = import_session_with_id(&store, &places, &session, None, &mut || {
+        seq += 1;
+        Ok(seq.to_string())
+    })
+    .unwrap()
+    .turns;
+    assert_eq!(turns, 2);
+    let first = fs::read_to_string(store.ledger_dir().unwrap().join("mission_1.jsonl")).unwrap();
+    let meta: Value = serde_json::from_str(first.lines().next().unwrap()).unwrap();
+    // 3,999 whole faces and the cut mark: never half a face.
+    assert_eq!(meta["metadata"]["prompt"], format!("{}…", "😀".repeat(3_999)));
+}
+
+// agent-session-import.ts gives OpenCode 30 seconds. One that hangs held the import window's list for good.
+#[test]
+fn an_opencode_that_never_answers_is_stopped() {
+    let quick = output_within(Command::new("python3").args(["-c", "print('[]')"]), Duration::from_secs(20)).unwrap();
+    assert_eq!(String::from_utf8_lossy(&quick.stdout).trim(), "[]");
+    let begun = std::time::Instant::now();
+    assert!(output_within(Command::new("python3").args(["-c", "import time; time.sleep(60)"]), Duration::from_millis(300)).is_none());
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    assert_eq!(OPENCODE_LIMIT, Duration::from_secs(30));
+}
