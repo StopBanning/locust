@@ -100,6 +100,12 @@ fn job200_completed_copy_can_be_removed_without_abandoning_an_attempt() {
     let mut execution = one(&store)["execution"].clone();
     execution["missionId"] = json!("mission_done");
     progress::save_progress(&store, &id, &execution, Some("attempt_1")).unwrap();
+    let original = root.join("work");
+    std::fs::create_dir_all(&original).unwrap();
+    std::fs::write(original.join("file.txt"), "original").unwrap();
+    let copies = crate::routine_copy::RoutineCopies::in_store(&store);
+    let copy = copies.make(&id, &original).unwrap();
+    std::fs::write(copy.join("file.txt"), "changed").unwrap();
     progress::record_run(&store, &id, "attempt_1", Some(json!({
         "attemptId":"attempt_1","finishedAt":"2026-09-05T00:00:00Z",
         "folder":root.to_string_lossy(), "changed":["file.txt"],"deleted":[]
@@ -108,5 +114,7 @@ fn job200_completed_copy_can_be_removed_without_abandoning_an_attempt() {
     assert!(progress::valid_staged(&one(&store)["staged"]));
     remove(&store, &id).unwrap();
     assert_eq!(list(&store).unwrap()["routines"], json!([]));
+    assert!(!copy.exists(), "the removed routine's copy goes too");
+    assert_eq!(std::fs::read_to_string(original.join("file.txt")).unwrap(), "original");
     std::fs::remove_dir_all(root).unwrap();
 }

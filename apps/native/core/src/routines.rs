@@ -93,8 +93,7 @@ fn list_from(store: &Store, locked: bool) -> Result<Value, String> {
 }
 pub fn awaits_review(r: &Value) -> bool {
     r.get("execution")
-        .is_some_and(|e| e["status"] != "abandoned")
-        || r.get("staged").is_some()
+        .is_some_and(|e| e["status"].as_str().is_some_and(|status| status != "abandoned"))
 }
 pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
     let _guard = crate::shared_write::lock(store, "routines.json")?;
@@ -316,8 +315,16 @@ pub fn remove(store: &Store, id: &str) -> Result<(), String> {
     {
         return Err("That routine is waiting for your review. Check what its last attempt did and abandon it first.".into());
     }
+    let before = rows.len();
     rows.retain(|r| r["routineId"] != id);
-    store.save_json("routines.json", &file)
+    let removed = rows.len() != before;
+    store.save_json("routines.json", &file)?;
+    drop(_guard);
+    // index.ts:9084: the copy belongs to the removed routine; deletion is best effort.
+    if removed {
+        let _ = crate::routine_copy::RoutineCopies::in_store(store).discard(id);
+    }
+    Ok(())
 }
 /// Drop every routine of a teammate who is gone, and only theirs (routine-store.ts `removeForTeammate`).
 pub fn remove_for_teammate(store: &Store, teammate_id: &str) -> Result<(), String> {
@@ -435,7 +442,7 @@ pub fn record_misses(
             r["execution"]["reason"]=json!("The previous dispatch needs review. Its result is uncertain; this step will not be retried.");
             changed=true;
         }
-        if r["paused"] == true || awaits_review(r) {
+        if r["paused"] == true || awaits_review(r) || r.get("staged").is_some() {
             continue;
         }
         if let Some(last) = schedule::base(r)
