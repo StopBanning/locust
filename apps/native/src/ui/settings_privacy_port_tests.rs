@@ -360,3 +360,24 @@ fn retention_preview_draws_the_raised_plan_without_moving_the_review_row() {
         assert!(confirm.focusable);
     }
 }
+
+#[test]
+fn the_trash_danger_button_uses_its_own_width_and_electrons_pressed_scale() {
+    assert!(CSS.contains(".lc-trash {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;"));
+    let pressed = CSS.split_once(".lc-button:active:not(:disabled) {").unwrap().1
+        .split_once("transform: scale(").unwrap().1.split_once(')').unwrap().0.parse::<f32>().unwrap();
+    let mut rt = fixture(true, FontSmoothing::Off, |s| {
+        s.settings_panel.privacy.trash.held = Some(Ok(vec![fake_mission()]));
+    });
+    let card = element(&rt, "trash-section");
+    let button = element(&rt, DELETE);
+    let label = element(&rt, "trash-empty");
+    near(button.rect[0] - card.rect[0], 16.0);
+    near(button.rect[2] - label.rect[2], 26.0);
+    assert!(button.rect[2] < card.rect[2] - 32.0 && button.focusable);
+    let (x, y) = rt.find(DELETE).unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    assert!((element(&rt, DELETE).scale - pressed).abs() < 0.001);
+    assert!(!rt.state.settings_panel.privacy.trash.armed);
+}

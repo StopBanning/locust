@@ -204,11 +204,13 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         let label_key = if confirm { "trash-empty-confirm" } else { "trash-empty" };
         // Keep one button identity as its child label changes: DOM click detail is counted
         // against a single target for both halves. Existing window drives click the child keys.
-        body = body.child(row().key("trash-empty-action").role("button").label(label.clone())
+        let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+        body = body.child(row().key("trash-empty-action").role("button").label(label.clone()).self_start()
             .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).center_y()
             .h(30.0).px(13.0).radius(l.t.px("radius-control"))
             .fill(l.c("red-tint")).border(1.0, l.c("red-border"))
-            .hover(l.c("hover-surface")).hover_border(l.c("hover-border")).press_scale(0.98)
+            .hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(hover, hover)
+            .press_scale(crate::look::motion::SEGMENT_PRESS_SCALE).press_motion(rune::Anim::INSTANT)
             .child(text(label).key(label_key).font(type_::BODY).color(l.c("red-text")))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| empty_all(s, tx.press_clicks(), &reviewed, drawn_root.as_deref(), confirm))
             .on_key(move |s: &mut State, key, tx| {
