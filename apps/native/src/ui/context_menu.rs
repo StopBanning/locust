@@ -425,19 +425,67 @@ fn assign_conversation(s: &mut State, id: &str, teammate_id: &str) {
     s.status_tone = StatusTone::Muted;
 }
 
-/// A letter chooses the top-level row that shows it; Left closes an open list first.
+/// ContextMenu.tsx:264–302. The active panel owns the arrows; a refused
+/// row is not a keyboard destination. Move actual Rune focus, not just the
+/// painted selection. A pointer-opened submenu does not take focus.
 fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(menu) = s.row_menu.as_ref() else { return false };
-    if matches!(event.key, Key::Left) && menu.open_sub.is_some() {
-        if let Some(m) = s.row_menu.as_mut() {
-            m.open_sub = None;
+    if event.mods.ctrl || event.mods.alt || event.mods.cmd {
+        return false;
+    }
+    let names = row_names(&menu.items);
+    let open = menu.open_sub.as_ref().and_then(|label| menu.items.iter()
+        .rposition(|item| &item.label == label && item.submenu.is_some() && item.disabled_reason.is_none()));
+    if matches!(event.key, Key::Left | Key::Escape) && let Some(i) = open {
+        let trigger = format!("row-menu-item-{}", names[i]);
+        s.row_menu.as_mut().unwrap().open_sub = None;
+        tx.focus_key(trigger);
+        return true;
+    }
+    let focused = tx.focused();
+    if matches!(event.key, Key::Right) {
+        if let Some(i) = names.iter().position(|name| focused == Some(format!("row-menu-item-{name}").as_str()))
+            && let Some(entries) = menu.items[i].submenu.as_ref()
+            && menu.items[i].disabled_reason.is_none()
+        {
+            let first = entries.iter().position(|entry| entry.disabled_reason.is_none())
+                .map(|pos| format!("row-menu-sub-item-{}", row_names(entries)[pos]));
+            let label = menu.items[i].label.clone();
+            s.row_menu.as_mut().unwrap().open_sub = Some(label);
+            if let Some(first) = first {
+                tx.focus_key(first.clone());
+                tx.scroll_into_view(first);
+            }
+            return true;
+        }
+        return false;
+    }
+    if matches!(event.key, Key::Up | Key::Down | Key::Home | Key::End) {
+        let (items, prefix) = if let Some(entries) = open.and_then(|i| menu.items[i].submenu.as_deref())
+            .filter(|_| focused.is_some_and(|key| key.starts_with("row-menu-sub-item-")))
+        {
+            (entries, "row-menu-sub-item-")
+        } else {
+            (menu.items.as_slice(), "row-menu-item-")
+        };
+        let keys: Vec<_> = row_names(items).into_iter().zip(items)
+            .filter(|(_, item)| item.disabled_reason.is_none())
+            .map(|(name, _)| format!("{prefix}{name}")).collect();
+        if !keys.is_empty() {
+            let at = keys.iter().position(|key| focused == Some(key.as_str()));
+            let next = match event.key {
+                Key::Home => 0,
+                Key::End => keys.len() - 1,
+                Key::Down => at.map_or(0, |i| (i + 1) % keys.len()),
+                Key::Up => at.map_or(keys.len() - 1, |i| (i + keys.len() - 1) % keys.len()),
+                _ => unreachable!(),
+            };
+            tx.focus_key(keys[next].clone());
+            tx.scroll_into_view(keys[next].clone());
         }
         return true;
     }
     let Key::Text(typed) = &event.key else { return false };
-    if event.mods.ctrl || event.mods.alt || event.mods.cmd {
-        return false;
-    }
     let mut chars = typed.chars();
     let (Some(c), None) = (chars.next(), chars.next()) else { return false };
     let Some(item) = menu.items.iter().find(|i| i.shortcut.is_some_and(|k| k.eq_ignore_ascii_case(&c))).cloned() else {
@@ -464,6 +512,7 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, name: &str, pare
     let mut panel = sub_surface(l, col().key(format!("row-menu-sub-{name}")).role("menu").label(parent.label.clone()))
         .min_w(SUB_MIN_WIDTH)
         .max_h(SUB_MAX_HEIGHT)
+        .focus_group()
         .scroll(ScrollSpec { stick_bottom: false });
     panel = if to_left { panel.pin(None, Some(top), Some(win.0 - (menu_left + 1.0)), None) } else { panel.absolute(at.0, top) };
     let _ = menu;
@@ -472,10 +521,11 @@ fn sub_panel(l: &crate::look::controls::Look, menu: &MenuState, name: &str, pare
         let mut r = item_row(l, &format!("row-menu-sub-item-{name}"), &entry.label, false)
             .role("menuitemradio")
             .checked(entry.checked)
-            .on_press_tx(move |s: &mut State, tx| {
-                let Some(menu) = s.row_menu.take() else { return };
-                run(s, &menu.target, &pick.action, tx);
-            });
+            .disabled(entry.disabled_reason.is_some())
+            .focusable(entry.disabled_reason.is_none());
+        if entry.disabled_reason.is_none() {
+            r = r.on_press_tx(move |s: &mut State, tx| choose(s, &pick, tx));
+        }
         if entry.checked {
             // `.lc-context__tick` (shell.css:20821-20824): lime, at the row's own size.
             r = r.child(text("✓").key(format!("row-menu-tick-{name}")).font(row_face(l)).color(l.c("lime")).a11y_hidden());
@@ -550,7 +600,8 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
         .absolute(left, top)
         .min_w(MIN_WIDTH)
         .max_w(MAX_WIDTH)
-        .on_key(on_key);
+        .focusable(true)
+        .focus_group();
     let width = size.0;
     let mut sub = None;
     for ((i, item), name) in menu.items.iter().enumerate().zip(row_names(&menu.items)) {
@@ -567,6 +618,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
             let hovered = item.label.clone();
             let mut r = item_row(&l, &key, &item.label, false)
                 .expanded(open)
+                .focusable(true)
                 // `.lc-context__more` (shell.css:20793-20796): muted, at the row's own size.
                 .child(text("›").key(format!("{key}-more")).font(row_face(&l)).color(l.c("text-muted")).a11y_hidden())
                 .on_hover_change(move |s: &mut State, over, _| {
@@ -612,7 +664,7 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
         }
         list = list.child(r);
     }
-    Some(
+    let layer =
         el().key("row-menu-layer")
             .role("none")
             .absolute(0.0, 0.0)
@@ -629,8 +681,9 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
             )
             .child(list)
             .children(sub)
-            .modal(false, close),
-    )
+            .on_key(on_key)
+            .modal(false, close);
+    Some(if let Some(anchor) = &menu.anchor { layer.focus_return(anchor.clone()) } else { layer })
 }
 
 #[cfg(test)]
