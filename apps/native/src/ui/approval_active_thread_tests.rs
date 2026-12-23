@@ -423,3 +423,67 @@ fn job181_a_pending_reply_disables_its_own_card_then_a_refusal_reopens_it() {
     assert_eq!(ch.waiting_for_mission(&mission).len(), 2);
     assert!(!disabled(&rt, "approval-confirm-denial"), "delivery failure leaves the pressed request on screen and retryable");
 }
+
+// ApprovalCard.tsx:61–95: a real runtime question takes idle focus; the numbers
+// advance, and Enter on the focused Send answers that same waiting request.
+#[test]
+fn question_numbers_move_to_the_next_question_and_enter_reaches_the_runtime() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let ch = native::approvals_channel();
+    let stop = Stop(Arc::new(AtomicBool::new(false)));
+    let mission = format!("approval_keyboard_{}", locust_core::invariants::unique_nanos());
+    let mut s = State::default();
+    s.browser.initialized = true;
+    s.engine = Some(Kind::Native);
+    s.ledger = Some(pane(&mission, "Wren"));
+    let mut rt = Runtime::new(s, crate::view, (1440., 1500.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    settle(&mut rt);
+    press(&mut rt, "composer");
+    let focused = |rt: &Runtime<State>, key: &str| rt.elements().iter()
+        .any(|e| !e.exiting && e.focused && e.key.as_deref() == Some(key));
+    assert!(focused(&rt, "composer"));
+
+    let handle = {
+        let (ch, mission, stop) = (ch.clone(), mission.clone(), stop.0.clone());
+        std::thread::spawn(move || ch.ask_codex(&mission, &mission, "item/tool/requestUserInput", &json!({
+            "questions": [
+                {"id":"database","question":"Which database?","options":[{"label":"SQLite","description":"Use a file."},{"label":"Postgres","description":"Use a server."}]},
+                {"id":"tests","question":"Run tests?","options":[{"label":"Yes","description":"Run them."},{"label":"No","description":"Not now."}]}
+            ]
+        }), json!(4), &|| stop.load(Ordering::SeqCst)))
+    };
+    let until = Instant::now() + Duration::from_secs(30);
+    let card = loop {
+        if let Some(card) = ch.waiting_for_mission(&mission).pop() { break card; }
+        assert!(Instant::now() < until, "runtime question did not arrive");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    rt.update(|s, _| { sync_approvals(s); });
+    settle(&mut rt);
+    assert!(focused(&rt, "question-database-option-0"));
+    rt.key(KeyEvent::from(Key::Text("2".into())));
+    settle(&mut rt);
+    assert!(focused(&rt, "question-tests-option-0"));
+    assert_eq!(rt.state.approval_forms[&card.approval_id].answers.chosen["database"], "Postgres");
+    rt.key(KeyEvent::from(Key::Text("1".into())));
+    settle(&mut rt);
+    assert!(focused(&rt, "send-answers"));
+    assert_eq!(rt.state.approval_forms[&card.approval_id].answers.chosen["tests"], "Yes");
+    assert!(rt.state.draft.text.is_empty());
+
+    rt.key(KeyEvent::from(Key::Enter));
+    settle(&mut rt);
+    let until = Instant::now() + Duration::from_secs(30);
+    while !handle.is_finished() {
+        assert!(Instant::now() < until, "Enter on Send did not reach the runtime");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(handle.join().unwrap().unwrap(), json!({
+        "answers":{"database":{"answers":["Postgres"]},"tests":{"answers":["Yes"]}}
+    }));
+    let recorded = ch.take_recorded_for(&mission);
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].approval_id, card.approval_id);
+    assert_eq!(recorded[0].answer, "answered");
+}
