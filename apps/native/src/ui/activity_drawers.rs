@@ -231,7 +231,7 @@ pub(super) fn shell_command_folded(summary: &str, arguments: &str) -> bool {
 
 /// `.lc-filerow.is-shell`: the command first, then its verdict in a green, red, amber or quiet badge, then the
 /// quiet words after it ("no output", the time it took). A chevron only when something is behind it (`is-static`).
-fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, took: Option<String>, in_steps: bool, expandable: bool, open: bool, p: &Palette) -> El {
+fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, badges: Vec<El>, took: Option<String>, badge_help: Option<&str>, in_steps: bool, expandable: bool, open: bool, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let marker = format!(" · {result}");
     let (title, rest) = match label.rfind(&marker) {
@@ -253,9 +253,10 @@ fn shell_heading(key: String, label: String, result: &str, badge: ShellBadge, ba
         .shrink().min_w(0.0).truncate_middle();
     let mark = crate::look::controls::glyph(&l, &crate::look::icons::TERMINAL, 14.0, Some(l.c("violet")))
         .key(format!("{key}/command-terminal")).shrink_weight(0.0);
-    let badge = el().key(format!("{key}/badge")).px(l.t.px("space-2")).py(1.0)
+    let mut badge = el().key(format!("{key}/badge")).px(l.t.px("space-2")).py(1.0)
         .radius(l.t.px("radius-control")).fill(bg)
         .shrink_weight(0.0).child(text(result.to_owned()).font(mono).color(fg));
+    if let Some(help) = badge_help { badge = badge.help(help); }
     let mut details = row().key(format!("{key}/details")).center_y().gap(gap)
         .shrink_weight(0.0).children(badges).child(badge);
     let suffix = if let Some(took) = took.as_deref() {
@@ -699,7 +700,7 @@ fn file_rows(files: &[locust_core::activity_entries::FileEntry], default: Option
             text(word.to_owned()).font(type_::LABEL).color(p.secondary).role("button").label(label).key(format!("{key}/{end}"))
         };
         let mut filename = disclosure(key.clone(), label, open, p).grow(1.0).shrink().self_center();
-        if authority.here == Some(false) { filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}")); }
+        if authority.here == Some(false) { filename = filename.help(format!("{shown}\n{CLOUD_FILES_ELSEWHERE}")); } else { filename = filename.help(shown.clone()); }
         filename = authority.file_menu(s, &entry.file.path, filename);
         let mut heading = row().w_full().center_y().gap(6.0)
             .child(row().grow(1.0).min_w(0.0).center_y().gap(crate::look::controls::Look::of(p).t.px("space-5"))
@@ -933,12 +934,20 @@ fn activity_item_with_files(item: &ledger::Item, p: &Palette, s: &State, scope: 
     let shell = match item {
         ledger::Item::Tool { name, status, detail, .. } if is_shell_tool(name) && !detail.helper => {
             let badges = [reach_badge(s, &key, detail, p), sandbox_badge(s, &key, *status, detail, p)].into_iter().flatten().collect();
-            Some((tool_result(*status, detail, finished), shell_badge(*status, detail, finished), badges, command_took(*status, detail)))
+            // ActivityCard.tsx:763,811,1256–1259,1321. The ledger keeps the refusal
+            // status, not a separate refusal explanation, so do not infer a reason
+            // from arbitrary command output.
+            let help = if matches!(detail.runtime_status.as_str(), "declined" | "refused") {
+                Some("Refused before it ran")
+            } else if detail.background && detail.background_ended == "stopped-with-run" {
+                Some("The teammate's run ended while this was still running in the background, and the work stopped with it. Ask for it again and it can run in the foreground.")
+            } else { None };
+            Some((tool_result(*status, detail, finished), shell_badge(*status, detail, finished), badges, command_took(*status, detail), help))
         }
         _ => None,
     };
-    let heading = if let Some((result, badge, badges, took)) = shell {
-        shell_heading(key.clone(), label, &result, badge, badges, took, in_steps, expandable, open, p)
+    let heading = if let Some((result, badge, badges, took, help)) = shell {
+        shell_heading(key.clone(), label, &result, badge, badges, took, help, in_steps, expandable, open, p)
     } else if expandable {
         disclosure(key.clone(), label, open, p)
     } else {
