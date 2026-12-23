@@ -2647,6 +2647,11 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             compare_view::open_first_picker(s);
         } else {
             open_route_picker(s);
+            if s.model_menu.is_some() {
+                // RoutePicker.tsx:421–430: a model request goes back to the
+                // search even when the picker was open for Effort.
+                tx.focus_key("model-search");
+            }
         }
         return true;
     }
@@ -2658,6 +2663,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             compare_view::open_first_picker(s);
         } else {
             open_route_picker(s);
+            if s.model_menu.is_some() {
+                // RoutePicker.tsx:421–430 looks for a range first, falling
+                // back to its search when the selected model has no effort.
+                s.model_query.focused = true;
+                tx.focus_key("effort-scale");
+            }
         }
         return true;
     }
