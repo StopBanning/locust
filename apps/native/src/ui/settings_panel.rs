@@ -2114,6 +2114,11 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 } else {
                     section = section.child(deferred(heading, p));
                 }
+                // Screens.tsx:3562–3689,3782–3807 and shell.css:25628–25636:
+                // the standalone tail has 20px between sections, including after Scout.
+                if matches!(heading, "Startup" | "Updates" | "Report a problem" | help_section::HEADING) {
+                    section = section.mt(12.0); // The General stack already contributes 8px.
+                }
                 body = body.child(section.key(section_key(heading)));
             }
         }

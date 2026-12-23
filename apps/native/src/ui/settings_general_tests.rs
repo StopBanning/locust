@@ -164,3 +164,20 @@ fn updates_disclosure_stays_muted_and_the_version_link_changes_ink_on_hover() {
     assert!(draws_ink(&rt, l.c("text-primary")));
     assert_eq!(node(&rt, underline).opacity, 1.0);
 }
+
+#[test]
+fn general_leaves_electrons_section_margin_between_the_standalone_settings() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let selector = ".lc-settings__pane .lc-settings__section,\n.lc-settings__pane .lc-settings__section--line {";
+    let rule = css.rsplit_once(selector).unwrap().1.split_once('}').unwrap().0;
+    let margin: f32 = rule.split_once("margin: 0 0 ").unwrap().1
+        .split_once("px;").unwrap().0.parse().unwrap();
+    let rt = drawn(general());
+    let nodes = rt.elements();
+    let keys = ["Startup", "Updates", "Report a problem", "Help"].map(section_key);
+    let rects = keys.map(|key| nodes.iter().find(|e| e.key.as_deref() == Some(key.as_str())).unwrap().rect);
+    for pair in rects.windows(2) {
+        let gap = pair[1][1] - pair[0][1] - pair[0][3];
+        assert!((gap - margin).abs() < 0.25, "expected {margin}px, drew {gap}px");
+    }
+}
