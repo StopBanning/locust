@@ -41,6 +41,19 @@ pub fn sweep_text(word: &str) -> String {
     format!("{first}{}\u{2026}", chars.as_str())
 }
 
+/// Electron's `REGISTER_WORD` (ThreadItems.tsx:1309-1318): the standing word for a live step's register.
+pub fn register_word(register: &str) -> &'static str {
+    match register {
+        "starting" => "starting",
+        "working" => "working",
+        "thinking" => "thinking",
+        "writing" => "writing",
+        "tool" => "using a tool",
+        "connector" => "using a connector",
+        _ => "",
+    }
+}
+
 /// The plan's step under way (missionView.ts:4233-4239 `planAction` and `planAside`, at 3f8b2e0b2): its words with
 /// whitespace collapsed and without its own full stop (an ellipsis the model wrote stays), and "step 2 of 3".
 fn plan_step(steps: &[PlanStepView]) -> Option<(String, String)> {
