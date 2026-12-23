@@ -305,14 +305,10 @@ fn remove_idle_teammate(s: &mut State, id: &str) {
         let file = locust_core::people::team(&store)?;
         if teammate_active(s, id) { return Err("Stop their work before removing this teammate.".into()); }
         if !s.demo {
-            if s.engine != Some(Kind::Native) {
-                return Err("Locust could not check whether this teammate is working.".into());
-            }
-            let engine = locust_core::engine_api::api();
-            if !engine.start_labels().is_empty() || engine.running_now()?.iter().any(|run|
-                file["missionOwners"][run.as_str()].as_str().is_none_or(|owner| owner == id)) {
-                return Err("Stop their work before removing this teammate.".into());
-            }
+            // The separate engine may admit a named turn between its last
+            // running answer and this window's roster write. Do not add a
+            // second destructive entry point until removal is engine-owned.
+            return Err("Locust could not check whether this teammate is working.".into());
         }
         let own = file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|row| row["teammateId"] == id && row["ownBrowser"] == true));
         locust_core::people::remove_teammate(&store, id)?;

@@ -675,6 +675,20 @@ fn job207_teammate_remove_rechecks_activity_at_the_confirming_press() {
     assert!(rt.state.status.contains("Stop"), "{}", rt.state.status);
 }
 
+// A real engine may admit work after its read of the roster. The new
+// context menu refuses instead of deleting across that unguarded boundary.
+#[test]
+fn job207_teammate_remove_cannot_delete_from_a_separate_window_owner() {
+    let (_dir, store, mut rt) = job207_teammate_menu_window("wide", false);
+    job207_open_teammate_menu(&mut rt, "teammate-tm_wren");
+    press(&mut rt, "row-menu-item-remove-teammate");
+    rt.update(|s, _| { s.demo = false; s.browser.initialized = true; });
+    for _ in 0..16 { rt.frame(0.05); }
+    press(&mut rt, "row-menu-item-remove-teammate");
+    assert_eq!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().len(), 2);
+    assert!(rt.state.status.contains("could not check"), "{}", rt.state.status);
+}
+
 #[test]
 fn job207_teammate_menu_message_them_uses_the_target_face_not_the_other_teammate() {
     let (_dir,_store,mut rt) = job207_teammate_menu_window("wide",false);
