@@ -131,6 +131,8 @@ fn the_wire_carries_a_send_an_origin_and_a_card_whole() {
     assert!(decision_from("yes").is_err(), "an answer the engine does not know is refused, never guessed");
 }
 
+// The separate engine server listens on a private 0600 Unix socket.
+#[cfg(unix)]
 #[test]
 fn a_second_engine_refuses_to_start_while_one_runs() {
     let t = Temp::new();
@@ -424,9 +426,47 @@ fn a_window_joined_over_the_socket_hears_a_start_and_one_that_came_before_it() {
     until("the start pushed to a resting window", crate::engine_api::take_conversation_starts);
 }
 
+// case: apps/desktop/src/main/index.ts:3058–3061 (a kept command list tells the open window), over the shared engine's own
+// Unix socket. The line a window really writes to join the feed is given to a real engine, so the two ends cannot drift.
+#[test]
+fn a_window_joining_over_the_socket_asks_for_and_is_told_of_changed_command_lists() {
+    let t = Temp::new();
+    let store = t.store();
+    let ear = t.0.join("ear.sock");
+    let listener = UnixListener::bind(&ear).unwrap();
+    let window = Client::resting_for_test(ear);
+    window.watch_conversation_starts();
+    window.inner.watch_conversation_starts();
+    let (heard, _) = listener.accept().unwrap();
+    heard.set_read_timeout(Some(crate::load_waits::UNDER_LOAD)).unwrap();
+    let mut request = String::new();
+    BufReader::new(heard).read_line(&mut request).unwrap();
+
+    let server = Server::start(store.root()).unwrap();
+    let mut joined = UnixStream::connect(server.socket()).unwrap();
+    joined.set_read_timeout(Some(crate::load_waits::UNDER_LOAD)).unwrap();
+    joined.write_all(request.as_bytes()).unwrap();
+    let mut feed = BufReader::new(joined);
+    let mut next = || {
+        let mut line = String::new();
+        feed.read_line(&mut line).expect("the engine says it on the feed");
+        line.trim_end().to_owned()
+    };
+    assert_eq!(next(), r#"{"started":false}"#);
+    assert_eq!(next(), r#"{"runEvent":"ready"}"#);
+    assert_eq!(next(), r#"{"commandsChanged":true}"#, "a list kept before the window joined is reread");
+    let row = crate::runtime_commands::CommandInfo {
+        name: "synthetic-review".into(), description: "Review the fixture".into(), argument_hint: String::new(),
+    };
+    assert!(crate::runtime_commands::for_store(&store).set("claude", &[row]).unwrap());
+    assert_eq!(next(), r#"{"commandsChanged":true}"#, "and one kept while it rests is pushed to it");
+}
+
 // case: apps/desktop/src/main/index.ts:9768–9784 (the remove handler reads a fresh list before removing a worktree), over
 // the shared engine's own Unix socket: a turn admitted after the window's last read is in the fresh answer, and an
 // engine that has gone answers with a refusal at once, so the copy stays.
+// Runs the shared engine over a Unix domain socket with soak_tests's #!/bin/sh fake agent.
+#[cfg(unix)]
 #[test]
 fn a_removal_check_over_the_socket_sees_a_turn_the_cached_read_missed_and_refuses_when_the_engine_is_gone() {
     let t = crate::soak_tests::Temp::new("fresh-running");
@@ -484,4 +524,42 @@ fn the_admitted_issue_survives_the_engine_request_and_copies_only_to_its_success
     let other = send(None, None);
     let other = other["ok"]["conversationId"].as_str().unwrap_or_else(|| panic!("{other}"));
     assert_eq!(crate::github_issues::remembered(&store, other), None);
+}
+
+#[test]
+fn a_window_read_hears_the_engines_memory_change_without_a_second_reader() {
+    let t = Temp::new();
+    let _guard = native::hooks::install(t.store(), None);
+    native::push_memory_changed(crate::people::MemoryChanged {
+        by: "fixture".into(), kept: vec!["fixture memory".into()], ..Default::default()
+    });
+    let ordinary = answer(&crate::engine_api::InProcess, &json!({"op": "reads"}));
+    assert!(ordinary["ok"]["memory_changes"].is_null(), "{ordinary}");
+    let window = answer(&crate::engine_api::InProcess, &json!({"op": "reads", "memoryChanges": true}));
+    assert!(window["ok"]["memory_changes"].as_array().is_some_and(|rows| rows.iter().any(|row| row["by"] == "fixture" && row["kept"] == json!(["fixture memory"]))), "{window}");
+    let next = answer(&crate::engine_api::InProcess, &json!({"op": "reads", "memoryChanges": true}));
+    assert_eq!(next["ok"]["memory_changes"], json!([]));
+}
+
+#[test]
+fn checkpoint_mutations_use_the_engines_running_folder_gate() {
+    let t = Temp::new();
+    let store = t.store();
+    let _guard = native::hooks::install(store.clone(), None);
+    let folder = t.0.join("work");
+    let file = folder.join("note.txt");
+    std::fs::write(&file, "before").unwrap();
+    let saved = crate::checkpoints::Turn::begin(&store, &folder);
+    std::fs::write(&file, "after").unwrap();
+    saved.finish(&store, "mission_old").unwrap();
+    let active = crate::checkpoints::Turn::begin(&store, &folder);
+    for op in ["undo-checkpoint", "put-back-checkpoint"] {
+        let said = answer(&crate::engine_api::InProcess, &json!({"op": op, "folder": folder, "mission": "mission_old", "turns": ["mission_old"]}));
+        assert_eq!(said["error"], "A turn is still running in this folder.", "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after");
+    }
+    drop(active);
+    let said = answer(&crate::engine_api::InProcess, &json!({"op": "undo-checkpoint", "folder": folder, "mission": "mission_old"}));
+    assert_eq!(said["ok"]["restored"], json!(["note.txt"]), "{said}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
 }

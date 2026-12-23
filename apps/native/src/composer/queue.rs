@@ -1,5 +1,6 @@
 //! Busy-turn follow-up queue — port of `steering.ts` + `conversationQueue.ts` rules.
 
+pub const QUEUE_UNCERTAIN_NOTE: &str = "may already have been sent — check the conversation before pressing Send";
 pub const QUEUE_RESTORED_NOTE: &str = "saved before Locust closed — press Send to continue";
 pub const QUEUE_SEPARATOR: &str = "\n\n";
 

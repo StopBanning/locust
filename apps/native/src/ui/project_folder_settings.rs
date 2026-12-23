@@ -175,8 +175,8 @@ fn write_check_entry(
     still_saved: impl FnOnce(&workspace_settings::WorkspaceSettings) -> bool,
 ) -> Result<workspace_settings::WorkspaceSettings, String> {
     use serde_json::json;
-    let lock = locust_core::people::hold_writes()?;
-    let mut team = locust_core::people::team(store)?;
+    let lock = locust_core::people::hold_writes_for(store)?;
+    let mut team = locust_core::people::team_locked(store)?;
     if !still_saved(&workspace_settings::parse_settings(&team["settings"])) {
         return workspace_settings::load(store);
     }

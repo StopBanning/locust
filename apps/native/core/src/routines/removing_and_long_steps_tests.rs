@@ -91,3 +91,30 @@ fn still_reads_a_routine_saved_before_with_a_step_up_to_20000() {
     assert_eq!(ids, vec![json!("rt_old")]);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn job200_completed_copy_can_be_removed_without_abandoning_an_attempt() {
+    // routine-recovery.ts:9–12 and routine-store.ts:508–518 gate removal on the unsettled
+    // execution, not the copy staged by its completed run (index.ts:9084 discards the copy).
+    let (root, store, id) = with_attempt(Some("running"));
+    let mut execution = one(&store)["execution"].clone();
+    execution["missionId"] = json!("mission_done");
+    progress::save_progress(&store, &id, &execution, Some("attempt_1")).unwrap();
+    let original = root.join("work");
+    std::fs::create_dir_all(&original).unwrap();
+    std::fs::write(original.join("file.txt"), "original").unwrap();
+    let copies = crate::routine_copy::RoutineCopies::in_store(&store);
+    let copy = copies.make(&id, &original).unwrap();
+    std::fs::write(copy.join("file.txt"), "changed").unwrap();
+    progress::record_run(&store, &id, "attempt_1", Some(json!({
+        "attemptId":"attempt_1","finishedAt":"2026-09-05T00:00:00Z",
+        "folder":root.to_string_lossy(), "changed":["file.txt"],"deleted":[]
+    })), None).unwrap();
+    assert!(one(&store).get("execution").is_none());
+    assert!(progress::valid_staged(&one(&store)["staged"]));
+    remove(&store, &id).unwrap();
+    assert_eq!(list(&store).unwrap()["routines"], json!([]));
+    assert!(!copy.exists(), "the removed routine's copy goes too");
+    assert_eq!(std::fs::read_to_string(original.join("file.txt")).unwrap(), "original");
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -34,7 +34,6 @@ pub(super) struct ExportDialogState {
 }
 
 pub(super) struct Panel {
-    pub initialized: bool,
     /// Process open time for closed-miss accounting (Electron `appOpenedAt`).
     pub opened_at: chrono::DateTime<chrono::Local>,
     pub reviewed: Option<String>,
@@ -136,7 +135,6 @@ pub(super) struct Engine {
 impl Default for Panel {
     fn default() -> Self {
         Self {
-            initialized: false,
             opened_at: chrono::Local::now(),
             reviewed: None,
             recovery_open: Default::default(),
@@ -443,7 +441,14 @@ fn save_refusal(s: &State) -> Option<String> {
     }
     // A step that names an input nobody declared is said before Save, not refused after it (RoutineDialog).
     let steps: Vec<String> = panel.steps.iter().map(|e| e.text.clone()).collect();
-    locust_core::routine_inputs::inputs_refusal(&Value::Array(serialize_input_rows(&panel.input_rows)), Some(&steps))
+    let inputs = Value::Array(serialize_input_rows(&panel.input_rows));
+    if panel.entry["routineId"].is_string() {
+        let old_steps = panel.entry["steps"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).map(ToOwned::to_owned).collect::<Vec<_>>();
+        locust_core::routine_inputs::edit_inputs_refusal(&inputs, &steps, panel.entry.get("inputs"), &old_steps)
+    } else {
+        locust_core::routine_inputs::inputs_refusal(&inputs, Some(&steps))
+    }
 }
 
 /// The mode a run will be in, as the editor says it (RoutineDialog's `shownMode`): Ask when only reading is chosen,
@@ -1021,7 +1026,12 @@ fn editor_view(s: &State, p: &Palette) -> El {
                     // What the template proposed each step for is the editor's alone; a routine never keeps it.
                     obj.remove("stepRoles");
                     if inputs_val.is_empty() {
-                        obj.remove("inputs");
+                        // Omission keeps the old declaration; a changed editor must expressly clear it.
+                        if obj.get("inputs").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+                            obj.insert("inputs".into(), Value::Null);
+                        } else {
+                            obj.remove("inputs");
+                        }
                     } else {
                         obj.insert("inputs".into(), Value::Array(inputs_val));
                     }
@@ -2416,14 +2426,6 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.routines.hook_busy = false;
         changed = true;
     }
-    if !s.routines.initialized
-        && let Some(store) = &s.data
-    {
-        s.routines.initialized = true;
-        if let Err(e) = crate::routines::record_misses(store, s.routines.opened_at) {
-            s.routines.error = e;
-        }
-    }
     let cadence = s.routines.cadence;
     let Some(engine) = engine(s) else { return changed };
     // The schedule, the watched folders and the ends of the steps it follows: one piece of work at a time.
@@ -3315,6 +3317,40 @@ mod renderer_unowned_tests {
         let (x, y) = rt.find("routine-save").expect("save button");
         rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.05);
     }
+    #[test]
+    fn job200_editor_removing_last_input_saves_the_removal() {
+        // RoutineDialog.tsx:177,220–221,763–766: removing the last input changes the
+        // editor's input list; its Save must distinguish that from leaving inputs alone.
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let temp = Scratch(std::env::temp_dir().join(format!("locust-job200-{}", native::uuid_v4().unwrap())));
+        let electron = temp.0.join("electron");
+        std::fs::create_dir_all(&electron).unwrap();
+        let team = json!({"schemaVersion":1,"teammates":[{
+            "teammateId":"tm_wren","name":"Wren","role":"Code & Migrations","hue":"lime",
+            "createdAt":"2026-09-05T05:00:00Z","folder":temp.0.to_string_lossy(),
+            "route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}
+        }]});
+        std::fs::write(electron.join("teammates.json"), team.to_string()).unwrap();
+        let store = crate::store::Store::new(temp.0.join("native"), electron).unwrap();
+        crate::routines::save(&store, json!({"name":"Read","teammateId":"tm_wren","steps":["Read"],"inputs":[
+            {"key":"topic","label":"Topic","kind":"text","required":false}
+        ]})).unwrap();
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.teammates = native::parse_roster(&team.to_string()).unwrap();
+        edit(&mut s, crate::routines::list(&store).unwrap()["routines"][0].clone());
+        let mut rt = runtime(s);
+        assert!(rt.accessibility_action("routine-input-remove-0", rune::accesskit::Action::Click, None));
+        rt.frame(0.03);
+        assert!(rt.state.routines.input_rows.is_empty());
+        press_save(&mut rt);
+        assert!(rt.state.routines.error.is_empty(), "{}", rt.state.routines.error);
+        assert!(crate::routines::list(&store).unwrap()["routines"][0].get("inputs").is_none());
+    }
+
     // case: says a run going now keeps the steps it started with
     #[test]
     fn says_a_run_going_now_keeps_the_steps_it_started_with() {
@@ -3609,8 +3645,10 @@ mod automation_audit_tests {
         crate::scenes::team_scene(&mut s);
         crate::pages::show(&mut s, crate::pages::Page::Routines);
         s.routines.file = json!({"schemaVersion": 1, "routines": [
-            {"routineId": "rt_first", "name": "Check the release", "teammateId": "codec", "steps": ["Check it."]},
-            {"routineId": "rt_second", "name": "Sort the notes", "teammateId": "codec", "steps": ["Sort them."]}
+            {"routineId": "rt_first", "name": "Check the release", "teammateId": "codec", "steps": ["Check it."],
+                "route": {"runtime":"codex","mode":"ask"}, "createdAt":"2026-11-01T00:00:00.000Z", "runs":0},
+            {"routineId": "rt_second", "name": "Sort the notes", "teammateId": "codec", "steps": ["Sort them."],
+                "route": {"runtime":"codex","mode":"ask"}, "createdAt":"2026-11-01T00:00:00.000Z", "runs":0}
         ]});
         s
     }
@@ -3751,3 +3789,130 @@ mod routine_dialog_parity_tests;
 #[cfg(test)]
 #[path = "routine_run_select_tests.rs"]
 mod routine_run_select_tests;
+
+#[cfg(test)]
+mod startup_miss_tests {
+    use super::*;
+
+    fn fixture() -> (std::path::PathBuf, crate::store::Store, String) {
+        let root = std::env::temp_dir().join(format!(
+            "locust-startup-miss-{}",
+            locust_core::native::uuid_v4().unwrap()
+        ));
+        let work = root.join("work");
+        let electron = root.join("electron");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&electron).unwrap();
+        std::fs::write(
+            electron.join("routines.json"),
+            json!({"schemaVersion": 1, "routines": []}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            electron.join("teammates.json"),
+            json!({"schemaVersion": 1, "teammates": [{
+                "teammateId": "codec", "name": "Codec", "hue": "blue", "role": "Custom",
+                "createdAt": "2026-09-01T00:00:00.000Z",
+                "folder": work.to_string_lossy(),
+                "route": {"runtime": "codex", "model": "synthetic-model", "mode": "ask"}
+            }]}).to_string(),
+        )
+        .unwrap();
+        let store = crate::store::Store::new(root.join("native"), electron).unwrap();
+        let ws = locust_core::people::workspace_id(&work);
+        (root, store, ws)
+    }
+
+    #[test]
+    fn startup_poll_respects_workspace_for_misses_does_not_clobber_running_and_reloads_card() {
+        let (root, store, ws) = fixture();
+        let three_hours_ago = (chrono::Utc::now() - chrono::Duration::hours(3))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let route = json!({"runtime": "codex", "model": "synthetic-model", "mode": "ask"});
+        store
+            .save_json(
+                "routines.json",
+                &json!({"schemaVersion": 1, "routines": [
+                    {
+                        "routineId": "rt_here", "name": "Here", "teammateId": "codec",
+                        "route": route, "steps": ["Check."], "learnedFrom": [],
+                        "createdAt": three_hours_ago, "lastRunAt": three_hours_ago, "runs": 0,
+                        "workspaceId": ws, "schedule": {"kind": "every", "hours": 1}
+                    },
+                    {
+                        "routineId": "rt_other", "name": "Elsewhere", "teammateId": "codec",
+                        "route": route, "steps": ["Check."], "learnedFrom": [],
+                        "createdAt": three_hours_ago, "lastRunAt": three_hours_ago, "runs": 0,
+                        "workspaceId": "ws_elsewhere00000000000000000000000",
+                        "schedule": {"kind": "every", "hours": 1}
+                    },
+                    {
+                        "routineId": "rt_live", "name": "Running", "teammateId": "codec",
+                        "route": route, "steps": ["Check."], "learnedFrom": [],
+                        "createdAt": three_hours_ago, "runs": 0, "workspaceId": ws,
+                        "execution": {
+                            "attemptId": "attempt_live", "status": "running", "step": 1, "of": 1,
+                            "missionId": "mission_live", "runId": "run_live", "workspaceId": ws,
+                            "startedAt": three_hours_ago, "updatedAt": three_hours_ago,
+                            "steps": ["Check."], "route": route
+                        }
+                    }
+                ]}),
+            )
+            .unwrap();
+
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.routines.opened_at = chrono::Local::now();
+        s.routines.cadence = Cadence {
+            tick: Duration::ZERO,
+            watch: Duration::from_secs(3600),
+            ended: Duration::from_secs(3600),
+        };
+        open(&mut s);
+        // Prevent the background tick/watch from firing on the very first poll so we can check
+        // that poll itself does not synchronously clobber a running execution before reconcile.
+        let now = std::time::Instant::now();
+        let eng = s.routines.engine.as_mut().unwrap();
+        eng.last_tick = Some(now);
+        eng.last_watch = Some(now);
+        s.routines.cadence.tick = Duration::from_secs(3600);
+        poll(&mut s);
+        let live_before_reconcile = locust_core::routines::progress::get(&store, "rt_live").unwrap().unwrap();
+        assert_eq!(
+            live_before_reconcile["execution"]["status"], "running",
+            "startup poll must not clobber a running attempt before RoutineRunner::reconcile checks is_live"
+        );
+
+        // Now let the real startup tick run and drain updates back into s.routines.file.
+        s.routines.engine.as_mut().unwrap().last_tick = None;
+        s.routines.cadence.tick = Duration::ZERO;
+        poll(&mut s);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while s.routines.engine.as_ref().unwrap().busy.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for startup tick");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Drain updates from the completed tick without triggering another tick.
+        s.routines.cadence.tick = Duration::from_secs(3600);
+        poll(&mut s);
+
+        let other = locust_core::routines::progress::get(&store, "rt_other").unwrap().unwrap();
+        assert!(
+            other.get("missedAt").is_none(),
+            "a routine belonging to another workspace must not be marked missed: {other}"
+        );
+        let here_in_ui = s.routines.file["routines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["routineId"] == "rt_here")
+            .unwrap();
+        assert!(
+            here_in_ui["missedAt"].as_str().is_some_and(|t| t.ends_with('Z')),
+            "the open Routines screen must reload to show the UTC missedAt recorded by startup tick: {here_in_ui}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+

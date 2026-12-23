@@ -220,6 +220,8 @@ pub struct AppleNormalizer {
     /// The helper closed its input before it had read the whole request.
     undelivered: bool,
     records: u64,
+    /// What the program said on stderr, for the run's last event (process-runner.ts keeps every runtime's).
+    pub stderr: Option<super::records::KeptStderr>,
 }
 
 impl AppleNormalizer {
@@ -298,9 +300,10 @@ impl AppleNormalizer {
             return vec![];
         }
         self.ended = true;
+        let (said, cut) = self.stderr.as_ref().map(|kept| kept.said()).unwrap_or_default();
         let process = json!({
             "exitCode": exit_code.map(Value::from).unwrap_or(Value::Null),
-            "signal": null, "stderr": "", "stderrTruncated": false,
+            "signal": null, "stderr": text(&said, 16_384), "stderrTruncated": cut,
             "recordCount": self.records, "inputDeliveryFailed": self.undelivered,
         });
         if cancelled {
@@ -351,7 +354,8 @@ fn err(message: impl ToString) -> io::Error {
 
 impl Apple {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::null())?;
+        let mut child = super::process::spawn(command, Stdio::piped(), Stdio::piped())?;
+        let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
         control.watch(child.id());
         let output = child.stdout.take().expect("spawn configured this pipe and it has not been taken");
@@ -398,7 +402,7 @@ impl Apple {
             child,
             control,
             lines,
-            normal: AppleNormalizer::default(),
+            normal: AppleNormalizer { stderr: Some(stderr), ..Default::default() },
             queued: VecDeque::new(),
             stopping: None,
             cancel: None,
@@ -465,6 +469,9 @@ impl Runtime for Apple {
         }
         if turn.prompt.trim().is_empty() {
             return Err(err("Prompt must be nonempty"));
+        }
+        if let Some(stderr) = &mut self.normal.stderr {
+            stderr.hide(&turn.prompt);
         }
         // The request goes in whole, then stdin closes: the helper reads to its end.
         let mut stdin = self.child.stdin.take().ok_or_else(|| err("Apple's on-device model helper has no input"))?;

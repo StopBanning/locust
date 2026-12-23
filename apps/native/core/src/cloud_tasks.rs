@@ -39,6 +39,66 @@ impl Ran {
 /// Command runner seam: every `codex cloud` and `git` call goes through this.
 pub type Runner<'a> = &'a dyn Fn(&[&str], &Path) -> Result<Ran, String>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloudCli {
+    Legacy,
+    Exec,
+}
+
+pub(crate) fn cloud_cli_version(ran: &Ran) -> Option<CloudCli> {
+    if ran.code != 0 {
+        return None;
+    }
+    static VERSION: OnceLock<Regex> = OnceLock::new();
+    let version = VERSION.get_or_init(|| {
+        Regex::new(r"(?m)^codex(?:-cli)? (\d+)\.(\d+)\.\d+(?:[-+][^\s]+)?\r?$")
+            .expect("Codex version regex")
+    });
+    let capture = version.captures(&ran.stdout)?;
+    let major = capture[1].parse::<u32>().ok()?;
+    let minor = capture[2].parse::<u32>().ok()?;
+    Some(if (major, minor) >= (0, 175) {
+        CloudCli::Exec
+    } else {
+        CloudCli::Legacy
+    })
+}
+
+pub(crate) fn is_cloud_thread(id: &str) -> bool {
+    static UUID: OnceLock<Regex> = OnceLock::new();
+    UUID.get_or_init(|| {
+        Regex::new(r"(?i)^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+            .expect("Cloud thread id regex")
+    })
+    .is_match(id)
+}
+
+pub(crate) const CLOUD_SIGN_IN: &str = "Sign in with ChatGPT and reopen Codex to use Cloud.";
+pub(crate) const CLOUD_START_UNCERTAIN: &str =
+    "The Cloud task may have started. Check your Cloud threads in Codex before sending again.";
+pub const CLOUD_THREAD_CHANGES: &str =
+    "Open the Cloud thread in Codex to review its changes and bring them into your folder.";
+pub const LEGACY_CLOUD_CHANGES: &str =
+    "Open the task in Codex to review its changes and bring them into your folder.";
+
+pub(crate) enum CloudExecEvent {
+    ThreadStarted(String),
+    Finished(CloudState),
+}
+
+pub(crate) fn cloud_exec_event(line: &str) -> Option<CloudExecEvent> {
+    let event: serde_json::Value = serde_json::from_str(line).ok()?;
+    match event.get("type")?.as_str()? {
+        "thread.started" => {
+            let id = event.get("thread_id")?.as_str()?;
+            is_cloud_thread(id).then(|| CloudExecEvent::ThreadStarted(id.to_owned()))
+        }
+        "turn.completed" => Some(CloudExecEvent::Finished(CloudState::Ready)),
+        "turn.failed" => Some(CloudExecEvent::Finished(CloudState::Failed)),
+        _ => None,
+    }
+}
+
 fn github_remote_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -232,6 +292,19 @@ pub struct FolderOnGitHub {
     pub branch: Option<String>,
     pub unpushed: Option<u64>,
     pub dirty: bool,
+}
+
+impl CloudTask {
+    pub fn browser_url(&self) -> Option<String> {
+        if self.is_cloud_thread() {
+            return Some(format!("https://chatgpt.com/local/{}", self.task_id));
+        }
+        (!self.url.is_empty()).then(|| self.url.clone())
+    }
+
+    pub fn is_cloud_thread(&self) -> bool {
+        is_cloud_thread(&self.task_id)
+    }
 }
 
 pub fn folder_on_github(folder: &Path, git: Runner<'_>) -> FolderOnGitHub {

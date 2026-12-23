@@ -182,6 +182,11 @@ impl RuntimeCommands<'_> {
         let by_runtime: serde_json::Map<String, Value> =
             held.iter().map(|(k, v)| (k.clone(), Value::Array(v.iter().map(CommandInfo::to_json).collect()))).collect();
         self.store.save_json(FILE, &json!({"schemaVersion": 1, "byRuntime": by_runtime}))?;
+        drop(_writing);
+        // index.ts:3058–3061, 6931: a changed durable list tells the open window at once.
+        list_changed();
+        crate::engine_process::announce_runtime_commands_changed(self.store.root());
+        crate::engine_api::changed();
         Ok(true)
     }
 
@@ -196,9 +201,7 @@ impl RuntimeCommands<'_> {
         on_models: &mut dyn FnMut(Vec<Value>),
     ) -> Result<Vec<CommandInfo>, String> {
         let listed = crate::runtime::claude_commands::read_commands(claude, folder, wait, on_models)?;
-        if self.set("claude", &listed)? {
-            LIST_CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
+        self.set("claude", &listed)?;
         Ok(listed)
     }
 
@@ -228,10 +231,16 @@ impl RuntimeCommands<'_> {
 
 /// Claude Code was asked for its lists this session (index.ts:6910-6915, `commandsAsked`).
 static CLAUDE_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Moves each time a list Claude Code gave changed what is kept, so the window reads the lists again.
+/// Moves when this process saves a changed list, or receives an invalidation from the shared engine.
 static LIST_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// How many times a list Claude Code gave changed what is kept.
+/// The feed's receipt, and a changed local write, use the same epoch. The existing window poll
+/// already rereads when this moves; no new timer or work in the resting window.
+pub(crate) fn list_changed() {
+    LIST_CHANGES.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+/// The list revision this window has heard.
 pub fn list_changes() -> u64 {
     LIST_CHANGES.load(std::sync::atomic::Ordering::SeqCst)
 }

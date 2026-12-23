@@ -126,7 +126,8 @@ fn saved_ids(s: &State) -> Vec<String> {
 
 fn routine(id: &str, name: &str, schedule: Option<Value>) -> Value {
     let mut r = json!({"routineId": id, "name": name, "teammateId": "codec", "steps": ["Review changes"], "runs": 1,
-        "createdAt": "2026-11-01T00:00:00.000Z", "learnedFrom": []});
+        "createdAt": "2026-11-01T00:00:00.000Z", "learnedFrom": [],
+        "route": {"runtime": "codex", "mode": "ask"}});
     if let Some(schedule) = schedule {
         r["schedule"] = schedule;
     }
@@ -358,7 +359,7 @@ fn last_run_is_amber_and_the_wait_is_muted() {
     let mut failed = routine("rt_a", "Alpha", None);
     failed["lastFailed"] = json!("the check still failed");
     let mut waits = routine("rt_b", "Beta", Some(daily()));
-    waits["route"] = json!({"mode": "approve-each"});
+    waits["route"] = json!({"runtime": "codex", "mode": "approve-each"});
     let (s, _root) = on_disk(json!([failed, waits.clone()]));
     let rt = window(s);
     let line = info(&rt, "routine-failed-rt_a");

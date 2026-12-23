@@ -244,7 +244,14 @@ fn take_with_git_at(store: &Store, workspace: &Path, git_here: bool, now: std::t
         // One unreadable path must not kill the whole snapshot (Electron skips with lstat/read catch).
         let info = match fs::symlink_metadata(&full) {
             Ok(info) => info,
-            Err(_) => continue,
+            Err(e) => {
+                // It is there and cannot be looked at (its folder is closed): not kept, so Undo never takes it for a file
+                // the turn made. One that is gone needs no word.
+                if e.kind() != io::ErrorKind::NotFound {
+                    not_kept.push(p);
+                }
+                continue;
+            }
         };
         if !info.is_file() {
             continue;
@@ -263,9 +270,13 @@ fn take_with_git_at(store: &Store, workspace: &Path, git_here: bool, now: std::t
     let mut copied = 0u64;
     for p in kept {
         let Ok(full) = safe(workspace, &p) else { continue };
+        // A file it could not read is not kept: Undo must leave it alone, never take it for one the turn made.
         let content = match bytes(&full) {
             Ok(content) => content,
-            Err(_) => continue,
+            Err(_) => {
+                not_kept.push(p);
+                continue;
+            }
         };
         // A file may grow between the size check and the read. The budget still applies.
         copied += content.len() as u64;
@@ -698,6 +709,13 @@ pub fn changed(v: &Value) -> Vec<String> {
     paths
 }
 pub fn undo(store: &Store, workspace: &Path, id: &str) -> io::Result<Value> {
+    if crate::engine_api::shared() {
+        return crate::engine_api::api().undo_checkpoint(workspace, id).map_err(io::Error::other);
+    }
+    undo_here(store, workspace, id)
+}
+
+pub(crate) fn undo_here(store: &Store, workspace: &Path, id: &str) -> io::Result<Value> {
     let canonical = workspace.canonicalize()?;
     let workspace = canonical.as_path();
     let _lock = UNDO
@@ -914,6 +932,13 @@ fn changed_by(dir: &Path, id: &str, path: &str) -> bool {
 /// The turns whose files went back are then marked undone, as Undo marks one. Never while a turn runs in the folder.
 /// Answers `{"putBack": [...], "leftAlone": [{path, why}], "heldBack": [...]}`.
 pub fn put_back(store: &Store, workspace: &Path, turns: &[String]) -> io::Result<Value> {
+    if crate::engine_api::shared() {
+        return crate::engine_api::api().put_back_checkpoint(workspace, turns).map_err(io::Error::other);
+    }
+    put_back_here(store, workspace, turns)
+}
+
+pub(crate) fn put_back_here(store: &Store, workspace: &Path, turns: &[String]) -> io::Result<Value> {
     let canonical = workspace.canonicalize()?;
     let workspace = canonical.as_path();
     let _lock = UNDO.lock().map_err(|_| io::Error::other("Undo unavailable"))?;
@@ -1197,6 +1222,44 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(w.join("secret"), fs::Permissions::from_mode(0o644));
+        }
+    }
+    /// A file the copy could not read before the turn is not kept, so Undo leaves it alone: it was there before the
+    /// turn, and Undo must never delete it as a file the turn made (checkpoints-plain.ts gives no Undo at all).
+    /// Only a user that file permissions bind can see it fail; root reads the file anyway.
+    #[test]
+    fn undo_never_deletes_a_file_it_could_not_copy_before_the_turn() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let (_t, s, w) = setup();
+            fs::write(w.join("data.csv"), b"keep").unwrap();
+            fs::set_permissions(w.join("data.csv"), fs::Permissions::from_mode(0o000)).unwrap();
+            let turn = Turn::begin(&s, &w);
+            // The turn makes it readable again, and changes nothing else.
+            fs::set_permissions(w.join("data.csv"), fs::Permissions::from_mode(0o644)).unwrap();
+            turn.finish(&s, "run_unreadable").unwrap();
+            let receipt = undo(&s, &w, "run_unreadable").unwrap();
+            assert_eq!(fs::read(w.join("data.csv")).unwrap(), b"keep", "Undo deleted a file that was there before the turn");
+            assert!(!receipt["restored"].as_array().unwrap().iter().any(|p| p == "data.csv"), "{receipt}");
+        }
+    }
+    /// A folder that lists its names and lets nothing in it be looked at (read, no search): the same rule.
+    #[test]
+    fn undo_never_deletes_a_file_it_could_not_look_at_before_the_turn() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let (_t, s, w) = setup();
+            fs::create_dir(w.join("closed")).unwrap();
+            fs::write(w.join("closed/data.csv"), b"keep").unwrap();
+            fs::set_permissions(w.join("closed"), fs::Permissions::from_mode(0o444)).unwrap();
+            let turn = Turn::begin(&s, &w);
+            fs::set_permissions(w.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
+            turn.finish(&s, "run_closed").unwrap();
+            // Nothing the turn made: there may be nothing to undo at all.
+            let _ = undo(&s, &w, "run_closed");
+            assert_eq!(fs::read(w.join("closed/data.csv")).unwrap(), b"keep", "Undo deleted a file that was there before the turn");
         }
     }
     #[test]

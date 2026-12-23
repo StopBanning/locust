@@ -194,6 +194,21 @@ fn the_check_defaults_to_show_me_and_only_saves_when_changed() {
     assert!(!t.path().join("electron/teammates.json").exists());
 }
 
+// While another writer (the engine, or a second Locust) holds the team file, a folder's check is not saved over it: it
+// says so, and what is on disk stays.
+#[test]
+fn a_folders_check_waits_for_whoever_is_writing_the_team_file() {
+    let (_t, mut rt) = as_project(Some(OPEN.into()));
+    let ws = check(&mut rt.state, "npm test", None);
+    let store = rt.state.data.clone().unwrap();
+    let save = |next: &str| write_check_entry(&store, "checkCommands", &ws, Some(serde_json::json!(next)), |_| true);
+    let held = locust_core::people::hold_writes_for(&store).unwrap();
+    assert!(save("pnpm test").unwrap_err().contains("Another Locust is saving this data"));
+    assert_eq!(workspace_settings::load(&store).unwrap().check_commands[&ws], "npm test");
+    drop(held);
+    assert_eq!(save("pnpm test").unwrap().check_commands[&ws], "pnpm test");
+}
+
 // case: when on, says how many fixes at most and that each is a turn
 #[test]
 fn choosing_fix_tries_persists_the_count_and_show_me_clears_it() {

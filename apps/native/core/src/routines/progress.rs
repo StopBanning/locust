@@ -5,7 +5,7 @@
 //! clearing its receipt are one write. What the runner reads is the routine as Electron's store would parse it: a
 //! hand-off list, goal, waiting copy or last failure that does not read is dropped, never the routine, and a receipt
 //! that does not read becomes a visible hold rather than being dropped and replayed.
-use super::{UNREADABLE, WRITES, list, now, schedule};
+use super::{UNREADABLE, list, list_locked, now, schedule};
 use crate::store::Store;
 use serde_json::{Value, json};
 
@@ -130,6 +130,23 @@ pub fn parsed_execution(item: &Value, steps: &Value, route: &Value) -> Value {
         "canContinue": false})
 }
 
+// Electron routine-store.ts:194–206: bound the raw tail before validating it.
+fn parsed_history(value: &Value) -> Option<Value> {
+    let entries = value.as_array()?;
+    let kept: Vec<_> = entries[entries.len().saturating_sub(HISTORY_CAP)..]
+        .iter()
+        .filter(|e| e["kind"] == "missed" && instant(&e["dueAt"]) && instant(&e["recordedAt"]))
+        .map(|e| {
+            let mut row = json!({"kind":"missed", "dueAt":e["dueAt"], "recordedAt":e["recordedAt"]});
+            if let Some(n) = e["hookCalls"].as_u64().filter(|n| (1..=9_007_199_254_740_991).contains(n)) {
+                row["hookCalls"] = json!(n);
+            }
+            row
+        })
+        .collect();
+    (!kept.is_empty()).then(|| json!(kept))
+}
+
 /// The routine as the runner reads it (`parsedRoutine`'s run fields), or None for one that cannot run at all.
 pub fn parsed(r: &Value) -> Option<Value> {
     if !safe_id(&r["routineId"])
@@ -145,7 +162,10 @@ pub fn parsed(r: &Value) -> Option<Value> {
     if r.get("lastRunAt").is_some_and(|v| !v.is_null() && !instant(v)) {
         return None;
     }
-    if r.get("inputs").is_some_and(|v| !v.is_null() && !crate::routine_inputs::valid_inputs(v)) {
+    // routine-store.ts:218: an absent declaration is legacy, but a present
+    // corrupt or mismatched declaration must not become a run without inputs.
+    let step_strings: Vec<String> = r["steps"].as_array()?.iter().map(|v| v.as_str().unwrap_or("").to_owned()).collect();
+    if r.get("inputs").is_some_and(|v| crate::routine_inputs::inputs_refusal(v, Some(&step_strings)).is_some()) {
         return None;
     }
     let mut out = r.clone();
@@ -175,7 +195,22 @@ pub fn parsed(r: &Value) -> Option<Value> {
     if o.get("paused").is_some_and(|v| v != true) {
         o.remove("paused");
     }
-    if let Some(e) = o.get("execution").filter(|e| !e.is_null()).cloned() {
+    for key in ["missedAt", "resumedAt"] {
+        if o.get(key).is_some_and(|v| !instant(v)) {
+            o.remove(key);
+        }
+    }
+    if let Some(history) = o.get("history").and_then(parsed_history) {
+        o.insert("history".into(), history);
+    } else {
+        o.remove("history");
+    }
+    if let Some(inputs) = o.remove("inputs").and_then(|v| v.as_array().map(|entries| entries.iter().filter_map(crate::routine_inputs::RoutineInput::from_json).collect::<Vec<_>>())) {
+        if !inputs.is_empty() {
+            o.insert("inputs".into(), crate::routine_inputs::kept_inputs_value(&inputs));
+        }
+    }
+    if let Some(e) = o.get("execution").cloned() {
         o.insert("execution".into(), parsed_execution(&e, &r["steps"], &r["route"]));
     } else {
         o.remove("execution");
@@ -184,32 +219,17 @@ pub fn parsed(r: &Value) -> Option<Value> {
 }
 
 pub fn get(store: &Store, id: &str) -> Result<Option<Value>, String> {
-    Ok(list(store)?["routines"].as_array().and_then(|rs| rs.iter().find(|r| r["routineId"] == id)).and_then(parsed))
+    Ok(list(store)?["routines"].as_array().and_then(|rs| rs.iter().find(|r| r["routineId"] == id)).cloned())
 }
 
 pub fn all(store: &Store) -> Result<Vec<Value>, String> {
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for entry in list(store)?["routines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(super::MAX_ROUTINES)
-    {
-        if let Some(clean) = parsed(entry)
-            && let Some(id) = clean["routineId"].as_str()
-            && seen.insert(id.to_owned())
-        {
-            out.push(clean);
-        }
-    }
-    Ok(out)
+    Ok(list(store)?["routines"].as_array().cloned().unwrap_or_default())
 }
 
 /// One routine, parsed, changed and written back in one write. `f` returns false to write nothing.
 fn change(store: &Store, id: &str, f: impl FnOnce(&mut Value) -> Result<bool, String>) -> Result<(), String> {
-    let _guard = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = list(store)?;
+    let _guard = crate::shared_write::lock(store, "routines.json")?;
+    let mut file = list_locked(store)?;
     let rows = file["routines"].as_array_mut().ok_or(UNREADABLE)?;
     let Some(at) = rows.iter().position(|r| r["routineId"] == id) else {
         return f(&mut Value::Null).map(|_| ());
@@ -320,6 +340,9 @@ pub fn keep_schedule(store: &Store, id: &str, attempt: &str, kept_at: &str) -> R
     change(store, id, |held| {
         if held.is_null() || held["execution"]["attemptId"] != attempt || held["execution"]["status"] != "held" {
             return Err(changed());
+        }
+        if held["execution"]["missionId"].as_str().is_some_and(|m| crate::engine_api::api().owns(m)) {
+            return Err("Stop the running turn before keeping this attempt.".into());
         }
         let o = held.as_object_mut().ok_or(UNREADABLE)?;
         o.remove("execution");

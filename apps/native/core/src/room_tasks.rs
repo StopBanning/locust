@@ -276,12 +276,15 @@ pub fn try_claim_row_at_start<F>(
     }
 }
 
-pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
-    let rooms = match host.list_rooms() {
-        Ok(r) => r,
-        Err(_) => return,
-    };
+/// A slot is free, regardless of whose run released it. Side questions
+/// do not supply a mission to finish: never read their reply or task blocks.
+pub fn on_slot_released<H: RoomTasksHost>(host: &H) {
+    if let Ok(rooms) = host.list_rooms() {
+        drain_queued(host, &rooms);
+    }
+}
 
+fn drain_queued<H: RoomTasksHost>(host: &H, rooms: &[PublicRoom]) {
     // 1. Drain queued room members in room/post/member order.
     let has_queued = rooms
         .iter()
@@ -289,7 +292,7 @@ pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
     if has_queued {
         let mut started = 0usize;
         let roster = host.list_teammates().unwrap_or_default();
-        'drain: for room in &rooms {
+        'drain: for room in rooms {
             for post in &room.posts {
                 for teammate_id in &post.queued {
                     if started >= MAX_DRAIN_PER_RUN {
@@ -352,7 +355,11 @@ pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
             }
         }
     }
+}
 
+pub fn on_run_ended<H: RoomTasksHost>(host: &H, ended_mission_id: &str) {
+    let Ok(rooms) = host.list_rooms() else { return };
+    drain_queued(host, &rooms);
     // 2. Find the room after the admission has been written. A wake for an
     // active claim still drains other waiting members above; only the work
     // that needs the receipt waits.
@@ -673,6 +680,53 @@ mod tests {
             refused: BTreeMap::new(),
             to: Vec::new(),
         }
+    }
+
+    #[test]
+    fn side_slot_wake_starts_waiters_without_finishing_any_room_mission() {
+        // Electron room-tasks.ts:75–100: every end drains the shared queue
+        // before reading an ended room mission. A side has no room mission.
+        let room = make_room(
+            &["tm_wren", "tm_booty"],
+            vec![make_post("post_old", &[("tm_wren", "m_private")], &[]),
+                 make_post("post_waiting", &[], &["tm_booty"])],
+        );
+        let host = FakeHost::new(vec![room]);
+        host.missions.borrow_mut().insert("m_private".into(), Some(MissionOutcomeRecord {
+            phase: "completed".into(),
+            final_text: Some("<locust-task>
+new :: Hidden task
+</locust-task>".into()),
+        }));
+        on_slot_released(&host);
+        assert_eq!(host.started.borrow().as_slice(), &["tm_booty"]);
+        assert_eq!(host.start_writes.borrow().len(), 1);
+        assert!(host.ops_calls.borrow().is_empty(), "the wake is not a named room ending");
+        assert!(host.notices.borrow().iter().all(|notice| notice.message.is_empty()));
+    }
+
+    #[test]
+    fn a_side_frees_the_slot_during_an_in_flight_room_admission() {
+        let room = make_room(&["tm_wren"], vec![make_post("post_waiting", &[], &["tm_wren"])]);
+        let host = FakeHost::new(vec![room]);
+        let mut attempts = 0;
+        let scope = host.claim_scope();
+        let answer = start_claimed(&scope, "post_waiting", "tm_wren", false, || {
+            attempts += 1;
+            if attempts == 1 {
+                // The side's end overlaps the admission's NoSlot answer.
+                // The claimed waiter gets one wake, not another concurrent start.
+                on_slot_released(&host);
+                Ok::<_, ()>(Some(StartMemberOutcome::NoSlot))
+            } else {
+                host.mark_start_queued("room_release", "post_waiting", "tm_wren", "m_wren").unwrap();
+                Ok(Some(StartMemberOutcome::Started { mission_id: "m_wren".into() }))
+            }
+        }, |_| panic!("a side wake must not supply an ended mission")).unwrap();
+        assert_eq!(answer, Some(StartMemberOutcome::Started { mission_id: "m_wren".into() }));
+        assert_eq!(attempts, 2);
+        assert!(host.started.borrow().is_empty(), "the side's drain sees the claimed waiter, not a free one");
+        assert_eq!(host.start_writes.borrow().len(), 1);
     }
 
     // ---- main/room-tasks.test.ts (6 cases) ----

@@ -174,6 +174,7 @@ pub mod door_routines;
 pub mod edit_check;
 pub mod engine;
 pub mod engine_api;
+mod quit_receipt;
 pub mod engine_process;
 pub mod folder_commit;
 pub mod diff_notes;
@@ -200,7 +201,8 @@ pub mod ledger;
 pub mod ledger_fit;
 pub mod ledger_write;
 pub mod history_check;
-#[cfg(test)]
+// Soak tests spawn Unix-socket engine servers and signal them with libc.
+#[cfg(all(test, unix))]
 mod soak_tests;
 pub mod long_answer_batch;
 pub mod limits;
@@ -318,6 +320,9 @@ pub mod skills;
 pub mod spend;
 pub mod stop_press;
 pub mod store;
+mod shared_write;
+#[cfg(test)]
+mod shared_write_tests;
 pub mod team_card;
 pub mod teammate_setup;
 pub mod teammate_skills;

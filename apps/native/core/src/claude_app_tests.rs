@@ -111,6 +111,8 @@ fn a_different_add_on_the_person_named_locust_is_never_changed_or_removed() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
 }
 
+// POSIX file mode bits are Unix-only.
+#[cfg(unix)]
 #[test]
 fn the_file_keeps_its_permissions() {
     use std::os::unix::fs::PermissionsExt;
@@ -120,6 +122,8 @@ fn the_file_keeps_its_permissions() {
     assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_settings_file_that_is_a_link_is_written_at_its_target_and_stays_a_link() {
     let (s, file, entry) = claude_folder(None);

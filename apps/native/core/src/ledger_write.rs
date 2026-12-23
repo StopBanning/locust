@@ -782,7 +782,7 @@ fn require_timestamp(value: &Value, label: &str) -> io::Result<()> {
 /// `MAX_EDIT_CHECK_LINE_LENGTH`). The checker's own bound (`edit_check::MAX_NEW_LINES`, 30 by 300) is tighter.
 pub const EDIT_CHECK_LINES: usize = 60;
 pub const EDIT_CHECK_LINE: usize = 500;
-fn utf16_cut(text: &str, limit: usize) -> String {
+pub(crate) fn utf16_cut(text: &str, limit: usize) -> String {
     let mut units = 0;
     text.chars().take_while(|c| { units += c.len_utf16(); units <= limit }).collect()
 }

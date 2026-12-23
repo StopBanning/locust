@@ -836,6 +836,11 @@ impl PhoneAnywhere {
         self.inner.state.lock().unwrap().connected
     }
 
+    /// Off was asked for and the relay has not confirmed it: the room's token is kept to reset it once the line is back.
+    pub fn closing(&self) -> bool {
+        self.inner.state.lock().unwrap().saved.as_ref().is_some_and(|held| held.closing)
+    }
+
     pub fn room(&self) -> Option<(String, String)> {
         let st = self.inner.state.lock().unwrap();
         let held = st.saved.as_ref()?;
@@ -1896,6 +1901,11 @@ impl PhoneAnywhereInner {
                         this.tell();
                     });
                     return;
+                }
+                // A relay that offers GitHub says which account the room is tied to, so a sign-in finished while this line
+                // was down is known now; one that does not says nothing (phone-anywhere.ts:683).
+                if let Some(account) = frame.get("github") {
+                    self.sync_github(account);
                 }
                 self.open_code();
                 self.tell();

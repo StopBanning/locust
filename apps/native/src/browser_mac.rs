@@ -692,6 +692,8 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
                     let mut h=crate::invariants::lock(&host);
                     if err.is_null(){h.clearing.remove(&profile);pending.borrow_mut().remove(&profile);}else{h.error=Some("Browser sign-ins could not be cleared. Try forgetting them again.".into());}
                 });
+                // WebKit starts with its first object. Asked to remove a store before that, it crashes the process (macOS 27.2).
+                let _started=unsafe{WKWebsiteDataStore::nonPersistentDataStore(mtm)};
                 unsafe {WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(&uuid,&callback,mtm);}
             }else{crate::invariants::lock(shared).clearing.remove(&profile);}
 

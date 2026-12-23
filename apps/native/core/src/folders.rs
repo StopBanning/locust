@@ -536,7 +536,8 @@ mod review_tests {
 #[path = "folders_nothing_yet_tests.rs"]
 mod folders_nothing_yet_tests;
 
-#[cfg(test)]
+// Same-folder fixture creates a directory symlink, which requires elevation on Windows.
+#[cfg(all(test, unix))]
 #[path = "folders_same_folder_tests.rs"]
 mod same_folder_tests;
 

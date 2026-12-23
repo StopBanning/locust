@@ -330,3 +330,145 @@ fn a_turn_starting_on_a_conversation_makes_its_newest_turn_busy_through_the_turn
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+// Electron index.ts:9287-9310 and codex-mission.ts:3833-3835: the
+// estimate belongs to the process that knows whether this conversation starts.
+#[test]
+fn the_window_asks_the_engine_for_context_even_before_its_turn_has_a_ledger() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    const CHILD: &str = "LOCUST_TEST_CONTEXT_OWNER_CHILD";
+    const NAME: &str = "claude_context_read_tests::the_window_asks_the_engine_for_context_even_before_its_turn_has_a_ledger";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = PathBuf::from(root);
+        let (t, store) = temp_store("owner");
+        let work = t.0.join("work");
+        for (id, session) in [("m1", "sess-one"), ("m2", "sess-held"), ("m3", "sess-idle")] {
+            write_turn(&store, id, "claude", json!({"command":{"cwd":work.to_string_lossy()}}), &finished(session));
+            keep_launch(&store, id, &work.to_string_lossy());
+        }
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("scripts/fixtures/m3-claude.py");
+        let _hook = hooks::install(store.clone(), Some((PathBuf::from("python3"), vec![fixture.to_string_lossy().into_owned(), "success".into()])));
+        set_open_folder(&store, &work).unwrap();
+        // Explicitly enable Auto only in this isolated synthetic store.
+        // The real start gate still checks the person's saved mode setting.
+        let mut settings = crate::workspace_settings::load(&store).unwrap();
+        settings.auto_mode = true;
+        crate::workspace_settings::save(&store, &settings).unwrap();
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let counted = runs.clone();
+        let (entered_tx, entered) = mpsc::channel();
+        let (stopped_tx, stopped) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let (entered_tx, stopped_tx, released) = (Mutex::new(entered_tx), Mutex::new(stopped_tx), Mutex::new(released));
+        *crate::invariants::lock(&hooks::CLAUDE_CONTEXT_RUN) = Some(Arc::new(move |command: &ContextCommand, stop: &Stop| {
+            counted.lock().unwrap().push(command.args.clone());
+            if command.args.iter().any(|arg| arg == "sess-held") {
+                entered_tx.lock().unwrap().send(()).unwrap();
+                let limit = Instant::now() + Duration::from_secs(30);
+                while !stop.is_stopped() && Instant::now() < limit {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert!(stop.is_stopped() && !stop.timed_out(), "starting a turn stopped the held inspection");
+                stopped_tx.lock().unwrap().send(()).unwrap();
+                released.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+            Ok(FIXTURE.to_owned())
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        fs::write(root.join("port.tmp"), listener.local_addr().unwrap().to_string()).unwrap();
+        fs::rename(root.join("port.tmp"), root.join("port")).unwrap();
+        let answer = || {
+            let limit = Instant::now() + Duration::from_secs(30);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < limit =>
+                        std::thread::sleep(Duration::from_millis(5)),
+                    Err(e) => panic!("The window did not ask: {e}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            let request = serde_json::from_str::<Value>(&line).unwrap();
+            writeln!(socket, "{}", crate::engine_process::answer_chat_loopback(&request)).unwrap();
+        };
+        answer(); // finished conversation: the engine itself answers from its synthetic transport.
+        answer(); // same reading via the actual window client.
+
+        let reading = std::thread::spawn(|| native::read_claude_context("m2"));
+        entered.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (sent_tx, sent) = mpsc::channel();
+        let starting = std::thread::spawn(move || {
+            let result = send_from(
+                Send { teammate: nobody(Some("claude".into()), Some("opus".into())), conversation: Some("m1".into()),
+                    prompt: "Synthetic prompt".into(), model: Some("opus".into()), effort: None },
+                // contextBusy is independent of approval mode (codex-mission.ts:3833–3835).
+                // The synthetic turn needs no permission bridge socket in an AF_UNIX-denying sandbox.
+                Origin { mode: Some(crate::approval::Mode::Auto), started_by: Some(json!({"kind":"app","name":"test"})), ..Default::default() },
+            );
+            let _ = sent_tx.send(result.map(|s| s.conversation_id));
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if stopped.try_recv().is_ok() { break; }
+            if let Ok(refusal) = sent.try_recv() { panic!("the synthetic start ended before entering its busy gate: {refusal:?}"); }
+            assert!(Instant::now() < deadline, "the synthetic start did not stop the context inspection");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(sent.try_recv().is_err());
+        assert!(!owns("m1"), "the continuation is starting but has not yet entered the running registry");
+        answer(); // only the start register in this engine can refuse the second query.
+        answer(); // the real client also carries that refusal as no reading.
+        release.send(()).unwrap();
+        assert_eq!(reading.join().unwrap(), None);
+        let id = sent.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
+        starting.join().unwrap();
+        let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+        while owns(&id) {
+            assert!(Instant::now() < deadline, "the fake turn did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!runs.lock().unwrap().iter().flatten().any(|arg| arg == "sess-one"),
+            "the busy context query never launched a second Claude process");
+        return;
+    }
+
+    let (t, _) = temp_store("window");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .env(CHILD, &t.0).spawn().unwrap();
+    struct Kill(Option<std::process::Child>);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() { let _ = child.kill(); let _ = child.wait(); }
+        }
+    }
+    let mut child = Kill(Some(child));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !t.0.join("port").exists() {
+        assert!(Instant::now() < deadline, "the separate engine did not publish its socket");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let address = fs::read_to_string(t.0.join("port")).unwrap();
+    let ask = |id| {
+        let mut socket = TcpStream::connect(&address).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        writeln!(socket, "{}", json!({"op":"claude-context","conversation":id})).unwrap();
+        let mut line = String::new();
+        BufReader::new(&socket).read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let idle = ask("m3");
+    assert_eq!(idle["ok"]["used"], 45_200, "the window reads the engine's own estimate: {idle}");
+    use crate::engine_api::EngineApi;
+    let client = crate::engine_process::Client::chat_loopback(address.parse().unwrap());
+    let from_owner = client.read_claude_context("m3").expect("the window's client reads the engine's estimate");
+    assert_eq!(from_owner.wire_value(), idle["ok"], "the entire breakdown survives the wire");
+    assert_eq!(ask("m1"), json!({"ok":null}), "starting is busy before the ledger exists");
+    assert_eq!(client.read_claude_context("m1"), None);
+    assert!(child.0.take().unwrap().wait().unwrap().success());
+}

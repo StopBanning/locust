@@ -40,11 +40,10 @@ fn task_state_from_str(s: &str) -> TaskBoardState {
     }
 }
 
-fn roster_entries(store: &Store) -> Vec<(Teammate, Option<String>, Option<String>)> {
-    let Ok(team_file) = crate::people::team(store) else {
-        return Vec::new();
-    };
-    team_file["teammates"]
+/// The team, or why it cannot be read: an unreadable team is not an empty one.
+fn roster_entries(store: &Store) -> Result<Vec<(Teammate, Option<String>, Option<String>)>, String> {
+    let team_file = crate::people::team(store)?;
+    Ok(team_file["teammates"]
         .as_array()
         .into_iter()
         .flatten()
@@ -77,7 +76,7 @@ fn roster_entries(store: &Store) -> Vec<(Teammate, Option<String>, Option<String
             };
             Some((tm, effort, row["role"].as_str().map(str::to_owned)))
         })
-        .collect()
+        .collect())
 }
 
 /// Earlier posts and finished answers in `room` strictly before `before_post_id` (`roomHistoryOf`).
@@ -100,7 +99,8 @@ pub fn room_history_of(
                 let Some(rec) = mission_record(store, mission_id) else {
                     continue;
                 };
-                if !matches!(rec.phase.as_str(), "completed" | "failed" | "cancelled") {
+                // Only a turn that completed is told: a stopped or failed one did not answer (`finishedAnswerOf`).
+                if rec.phase != "completed" {
                     continue;
                 }
                 let Some(text) = rec.final_text else {
@@ -183,7 +183,10 @@ pub fn start_room_member(
     teammate_id: &str,
     post: &RoomPost,
 ) -> (StartMemberOutcome, String) {
-    let roster_full = roster_entries(store);
+    // A team that cannot be read cannot say who this member is this time: asked again later, not refused for good.
+    let Ok(roster_full) = roster_entries(store) else {
+        return (StartMemberOutcome::Busy, teammate_id.to_owned());
+    };
     let roster_info: Vec<RoomMemberInfo> = roster_full
         .iter()
         .map(|(t, _, _)| RoomMemberInfo {
@@ -334,6 +337,9 @@ fn post_and_start(
         RecipientsResult::Ok { asked, to } => (asked, to.unwrap_or_default()),
         RecipientsResult::Refused { message } => return Err(message),
     };
+    if roster_entries(store).is_err() {
+        return Err("The teammate roster could not be read, so nothing was posted.".to_owned());
+    }
     let added = room_store::add_post(
         store,
         room_id,
@@ -374,6 +380,7 @@ fn post_and_start(
                             mission_id,
                         );
                         let roster_info: Vec<RoomMemberInfo> = roster_entries(store)
+                            .unwrap_or_default()
                             .into_iter()
                             .map(|(t, _, _)| RoomMemberInfo {
                                 teammate_id: t.id,
@@ -457,7 +464,7 @@ impl RoomTasksHost for NativeRoomHost<'_> {
         room_store::list(self.store)
     }
     fn list_teammates(&self) -> Result<Vec<RoomMemberInfo>, String> {
-        Ok(roster_entries(self.store)
+        Ok(roster_entries(self.store)?
             .into_iter()
             .map(|(t, _, _)| RoomMemberInfo {
                 teammate_id: t.id,
@@ -509,6 +516,12 @@ impl RoomTasksHost for NativeRoomHost<'_> {
     fn notify(&self, notice: RoomNotice) {
         native::push_room_notice(notice);
     }
+}
+
+/// A side's slot is shared by rooms; its reply is not.
+pub fn on_slot_released(store: &Store) {
+    let host = NativeRoomHost { store };
+    room_tasks::on_slot_released(&host);
 }
 
 /// Called from `native.rs` when any non-side run finishes (`roomTasks.onRunEnded`).

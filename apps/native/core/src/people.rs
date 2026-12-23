@@ -6,12 +6,32 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 static WRITES: Mutex<()> = Mutex::new(());
-/// The one lock every read-modify-write of teammates.json and memories.json holds (Electron's teammate store and
-/// memory store write one at a time). A writer outside this file takes it here; it is not re-entrant, so a holder
-/// calls none of this file's writers.
-pub fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
-    WRITES.lock().map_err(|e| e.to_string())
+#[cfg(test)]
+pub(crate) fn legacy_gate_is_available_for_test() -> bool { WRITES.try_lock().is_ok() }
+
+/// This process's half of `hold_writes_for`. Not re-entrant.
+fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    use std::sync::TryLockError;
+    use std::time::{Duration, Instant};
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        match WRITES.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            Err(TryLockError::WouldBlock) => return Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
+            Err(TryLockError::Poisoned(e)) => return Err(e.to_string()),
+        }
+    }
 }
+/// Every writer of teammates.json takes this, the window's project-folder settings included, so the window and the
+/// engine never write over each other. Not re-entrant: a holder calls none of this file's writers.
+pub fn hold_writes_for(store: &Store) -> Result<(std::sync::MutexGuard<'static, ()>, std::fs::File), String> {
+    // An unrelated store must not wait for this store's cross-process contention.
+    let shared = crate::shared_write::lock(store, "teammates.json")?;
+    let local = hold_writes()?;
+    Ok((local, shared))
+}
+
 pub const MEMORY_UNREADABLE: &str =
     "The memory file could not be read, so nothing was changed. Every memory is as it was.";
 pub fn bounded(text: &str, cap: usize) -> String {
@@ -39,10 +59,14 @@ fn id(prefix: &str) -> Result<String, String> {
     ))
 }
 pub fn team(store: &Store) -> Result<Value, String> {
-    let file = store.seeded_json(
-        "teammates.json",
-        json!({"schemaVersion":1,"teammates":[],"missionOwners":{},"settings":{}}),
-    )?;
+    team_from(store, false)
+}
+pub fn team_locked(store: &Store) -> Result<Value, String> {
+    team_from(store, true)
+}
+fn team_from(store: &Store, locked: bool) -> Result<Value, String> {
+    let empty = json!({"schemaVersion":1,"teammates":[],"missionOwners":{},"settings":{}});
+    let file = if locked { store.seeded_json_locked("teammates.json", empty) } else { store.seeded_json("teammates.json", empty) }?;
     if file["schemaVersion"] != 1 || !file["teammates"].is_array() {
         return Err("The teammates file could not be read, so nothing was changed.".into());
     }
@@ -71,8 +95,14 @@ pub(crate) fn team_read_only(store: &Store) -> Result<std::sync::Arc<Value>, Str
 }
 
 pub fn memories(store: &Store) -> Result<Value, String> {
-    let file = store
-        .seeded_json("memories.json", json!({"schemaVersion":1,"memories":[]}))
+    memories_from(store, false)
+}
+fn memories_locked(store: &Store) -> Result<Value, String> {
+    memories_from(store, true)
+}
+fn memories_from(store: &Store, locked: bool) -> Result<Value, String> {
+    let empty = json!({"schemaVersion":1,"memories":[]});
+    let file = if locked { store.seeded_json_locked("memories.json", empty) } else { store.seeded_json("memories.json", empty) }
         .map_err(|_| MEMORY_UNREADABLE)?;
     parsed_memories(file)
 }
@@ -178,8 +208,8 @@ fn hold(file: &mut Value, gone: Vec<Value>, by: &Value) {
 /// A memory removed, held in Recently forgotten as forgotten by `by` when it was kept (memory-store.ts `remove`):
 /// the person's Remove (`you`), or a teammate's forget in "Keep and tell me" (that teammate).
 pub fn remove_memory(store: &Store, id: &str, by: &Value) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = memories(store)?;
+    let _lock = crate::shared_write::lock(store, "memories.json")?;
+    let mut file = memories_locked(store)?;
     remove_from(&mut file, id, by)?;
     store.save_json("memories.json", &file)
 }
@@ -196,8 +226,8 @@ fn remove_from(file: &mut Value, id: &str, by: &Value) -> Result<(), String> {
 /// Forget everything (memory-store.ts `clear`): this folder's memories, or with no folder every memory everywhere. The
 /// kept ones are held in Recently forgotten, by you; proposals simply go. Answers how many went.
 pub fn clear_memories(store: &Store, workspace: Option<&str>) -> Result<usize, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = memories(store)?;
+    let _lock = crate::shared_write::lock(store, "memories.json")?;
+    let mut file = memories_locked(store)?;
     let rows = file["memories"].as_array_mut().ok_or(MEMORY_UNREADABLE)?;
     let (gone, kept): (Vec<Value>, Vec<Value>) = std::mem::take(rows)
         .into_iter()
@@ -450,9 +480,13 @@ pub fn save_teammate(store: &Store, entry: Value) -> Result<(), String> {
     save_teammate_id(store, entry).map(|_| ())
 }
 
-pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = team(store)?;
+pub fn save_teammate_id(store: &Store, entry: Value) -> Result<String, String> {
+    let _lock = hold_writes_for(store)?;
+    save_teammate_id_locked(store, entry)
+}
+
+fn save_teammate_id_locked(store: &Store, mut entry: Value) -> Result<String, String> {
+    let mut file = team_locked(store)?;
     let name = entry["name"].as_str().unwrap_or("").trim().to_owned();
     if name.is_empty() || name.encode_utf16().count() > 40 || name.chars().any(char::is_control) {
         return Err("Teammate name is invalid".into());
@@ -466,7 +500,7 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
         r["teammateId"] != entry["teammateId"]
             && r["name"]
                 .as_str()
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))
+                .is_some_and(|n| n.trim().to_lowercase() == name.to_lowercase())
     }) {
         return Err(format!(
             "Another teammate is already called {}. Pick another name.",
@@ -578,6 +612,8 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
         }
     }
     entry["name"] = json!(name);
+    // An edit that carries the record's own creation time is the whole stored record, as the window saves it.
+    let mut whole_record = false;
     if creating {
         let raw_id = id("tm")?;
         entry["teammateId"] = json!(raw_id.chars().take(27).collect::<String>());
@@ -590,6 +626,7 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
             .iter()
             .find(|r| r["teammateId"] == entry["teammateId"])
             .ok_or("Unknown teammate")?;
+        whole_record = prev["createdAt"].is_string() && entry["createdAt"] == prev["createdAt"];
         if entry["hue"].as_str().is_none_or(|h| h.is_empty()) {
             entry["hue"] = prev
                 .get("hue")
@@ -713,6 +750,10 @@ pub fn save_teammate_id(store: &Store, mut entry: Value) -> Result<String, Strin
             if carry == "voice" && voice_given {
                 continue;
             }
+            // The own-browser switch saves the whole record without `ownBrowser` to turn it off (setOwnBrowser).
+            if carry == "ownBrowser" && whole_record {
+                continue;
+            }
             if entry.get(carry).is_none()
                 && let Some(prev_val) = held.get(carry).cloned()
             {
@@ -737,8 +778,9 @@ pub fn update_teammate(store: &Store, mut patch: Value) -> Result<Value, String>
     let tid = crate::native::safe_id(&patch["teammateId"])
         .ok_or("Teammate id is invalid")?
         .to_owned();
+    let _lock = hold_writes_for(store)?;
     let existing = {
-        let file = team(store)?;
+        let file = team_locked(store)?;
         file["teammates"]
             .as_array()
             .and_then(|rows| rows.iter().find(|r| r["teammateId"] == tid))
@@ -765,8 +807,8 @@ pub fn update_teammate(store: &Store, mut patch: Value) -> Result<Value, String>
             patch[carry] = prev_val;
         }
     }
-    save_teammate_id(store, patch)?;
-    let after = team(store)?;
+    save_teammate_id_locked(store, patch)?;
+    let after = team_locked(store)?;
     after["teammates"]
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["teammateId"] == tid))
@@ -784,8 +826,8 @@ pub fn set_folder(store: &Store, teammate_id: &str, folder: Option<&str>) -> Res
     {
         return Err("That is not a folder Locust can use".into());
     }
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = team(store)?;
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
     let rows = file["teammates"].as_array_mut().ok_or("Unknown teammate")?;
     let held = rows
         .iter_mut()
@@ -810,8 +852,8 @@ pub fn set_connectors(store: &Store, teammate_id: &str, names: &Value) -> Result
         return Err("Teammate id is invalid".into());
     }
     let kept = parsed_connectors(names);
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = team(store)?;
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
     let rows = file["teammates"].as_array_mut().ok_or("Unknown teammate")?;
     let held = rows
         .iter_mut()
@@ -836,8 +878,8 @@ pub fn assign_mission(store: &Store, teammate_id: &str, mission_id: &str) -> Res
     {
         return Err("Mission assignment is invalid".into());
     }
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = team(store)?;
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
     let known = file["teammates"]
         .as_array()
         .is_some_and(|rows| rows.iter().any(|r| r["teammateId"] == teammate_id));
@@ -886,8 +928,8 @@ pub fn mission_owners(store: &Store) -> Result<std::collections::BTreeMap<String
 /// Settings' "When an agent cannot go on" (`planRunsOut`): who carries the work on, and whether without asking. None
 /// clears it ("First one ready").
 pub fn set_plan_runs_out(store: &Store, plan: Option<&crate::carry_on::PlanRunsOut>) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = team(store)?;
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
     if !file["settings"].is_object() {
         file["settings"] = json!({});
     }
@@ -926,7 +968,22 @@ pub fn is_teammate_route(route: &Value) -> bool {
 /// them, so a level chosen reaches the file, and a route with none clears the old one. Not a route, or no such teammate:
 /// nothing changes. One the organization's policy refuses is refused in its words.
 pub fn remember_route(store: &Store, teammate_id: &str, route: &Value) -> Result<(), String> {
-    if crate::native::safe_id(&json!(teammate_id)).is_none() || !is_teammate_route(route) {
+    remember_route_inner(store, teammate_id, route, false)
+}
+
+fn remember_route_inner(store: &Store, teammate_id: &str, route: &Value, only_if_missing: bool) -> Result<(), String> {
+    let valid = || crate::native::safe_id(&json!(teammate_id)).is_some() && is_teammate_route(route);
+    // An invalid explicit pick remains a no-op even before opening the store.
+    if !only_if_missing && !valid() {
+        return Ok(());
+    }
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
+    if only_if_missing && !file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|row|
+        row["teammateId"] == teammate_id && row.get("route").is_none_or(Value::is_null))) {
+        return Ok(());
+    }
+    if !valid() {
         return Ok(());
     }
     let text = |key: &str| route.get(key).and_then(Value::as_str);
@@ -941,8 +998,6 @@ pub fn remember_route(store: &Store, teammate_id: &str, route: &Value) -> Result
     ) {
         return Err(why);
     }
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = team(store)?;
     let Some(held) = file["teammates"].as_array_mut().and_then(|rows| rows.iter_mut().find(|r| r["teammateId"] == teammate_id)) else {
         return Ok(());
     };
@@ -959,20 +1014,13 @@ pub fn remember_route(store: &Store, teammate_id: &str, route: &Value) -> Result
 /// index.ts rememberRoute, for a start: a teammate that has no route yet is remembered on the one it started with. One
 /// that has a route keeps it: a conversation keeps its own model, and the default changes only where it is set.
 pub fn remember_route_of_start(store: &Store, teammate_id: &str, route: &Value) -> Result<(), String> {
-    let has_route = team(store)?["teammates"]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|r| r["teammateId"] == teammate_id))
-        .map(|own| own.get("route").is_some_and(|r| !r.is_null()));
-    match has_route {
-        Some(false) => remember_route(store, teammate_id, route),
-        _ => Ok(()),
-    }
+    remember_route_inner(store, teammate_id, route, true)
 }
 
 /// The teammate a conversation's turn belongs to (`missionOwners`), as Electron's host records it when a turn starts.
 pub fn record_owner(store: &Store, mission: &str, who: &str) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = team(store)?;
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
     if !file["missionOwners"].is_object() {
         file["missionOwners"] = json!({});
     }
@@ -982,8 +1030,8 @@ pub fn record_owner(store: &Store, mission: &str, who: &str) -> Result<(), Strin
 
 /// Set a conversation title in `missionTitles` (used by relay `remember_hub`: "<Name>'s replies").
 pub fn set_mission_title(store: &Store, mission: &str, title: &str) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = team(store)?;
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
     if !file["missionTitles"].is_object() {
         file["missionTitles"] = json!({});
     }
@@ -997,8 +1045,8 @@ pub fn remember_hub(store: &Store, teammate_id: &str, mission: &str) -> Result<(
     if crate::native::safe_id(&json!(teammate_id)).is_none() || crate::native::safe_id(&json!(mission)).is_none() {
         return Ok(());
     }
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = team(store)?;
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
     let Some(list) = file["teammates"].as_array_mut() else {
         return Ok(());
     };
@@ -1177,8 +1225,8 @@ pub fn unassign_missions(store: &Store, missions: &[String]) -> Result<(), Strin
     if missions.is_empty() {
         return Ok(());
     }
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = team(store)?;
+    let _lock = hold_writes_for(store)?;
+    let mut file = team_locked(store)?;
     if let Some(owners) = file["missionOwners"].as_object_mut() {
         for id in missions {
             owners.remove(id);
@@ -1192,8 +1240,8 @@ pub fn remove_teammate(store: &Store, who: &str) -> Result<(), String> {
         return Err("Teammate id is invalid".into());
     }
     {
-        let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-        let mut file = team(store)?;
+        let _lock = hold_writes_for(store)?;
+        let mut file = team_locked(store)?;
         if let Some(rows) = file["teammates"].as_array_mut() {
             rows.retain(|r| r["teammateId"] != who);
         }
@@ -1211,11 +1259,11 @@ pub fn remove_teammate(store: &Store, who: &str) -> Result<(), String> {
     Ok(())
 }
 pub fn settings(store: &Store, note: &str, suggestions: Option<Vec<Value>>) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = hold_writes_for(store)?;
     if let Some(kind) = secret_kind(note) {
         return Err(about_you_secret_refusal(kind));
     }
-    let mut file = team(store)?;
+    let mut file = team_locked(store)?;
     if !file["settings"].is_object() {
         file["settings"] = json!({});
     }
@@ -1343,7 +1391,7 @@ pub fn add_memory_in(
     status: &str,
     mission: Option<&str>,
 ) -> Result<Added, String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
+    let _lock = crate::shared_write::lock(store, "memories.json")?;
     let text = memory_text(text);
     if text.is_empty() {
         return Err("A memory is one line of text, up to 300 characters.".into());
@@ -1354,7 +1402,7 @@ pub fn add_memory_in(
     if !["workspace", "global"].contains(&scope) {
         return Err("A memory is for this folder or for everywhere.".into());
     }
-    let mut file = memories(store)?;
+    let mut file = memories_locked(store)?;
     let rows = file["memories"].as_array_mut().ok_or(MEMORY_UNREADABLE)?;
     let name = name.and_then(memory_name);
     let here = |r: &Value| r["scope"] == scope && (scope == "global" || r["workspaceId"] == workspace);
@@ -1434,8 +1482,8 @@ pub fn change_memory(
     action: &str,
     text: Option<&str>,
 ) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = memories(store)?;
+    let _lock = crate::shared_write::lock(store, "memories.json")?;
+    let mut file = memories_locked(store)?;
     if action == "restore" {
         restore_in(&mut file, who)?;
     } else if action == "remove" {
@@ -1516,9 +1564,13 @@ pub fn change_memory(
                 }
             }
             "edit" => {
-                let text = bounded(text.unwrap_or(""), 300);
-                if text.is_empty() || secret(&text) {
+                // memory-store.ts update: one line, as every memory is (boundedMemoryText), and a secret said as one.
+                let text = memory_text(text.unwrap_or(""));
+                if text.is_empty() {
                     return Err("A memory is one line of text, up to 300 characters.".into());
+                }
+                if let Some(kind) = secret_kind(&text) {
+                    return Err(memory_secret_refusal(kind));
                 }
                 // The person's own words are credited to the person, whoever kept the memory first (A1.6).
                 if rows[at]["text"] != text {
@@ -2268,8 +2320,8 @@ pub fn days_unused(memory: &Value, tracking_since: Option<&str>, now: chrono::Da
 /// day of runs is one write; a proposal, or an id the store does not keep, is not noted. The first note starts the
 /// count (`briefTrackingSince`).
 pub fn note_briefed(store: &Store, ids: &[String]) -> Result<(), String> {
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = memories(store)?;
+    let _lock = crate::shared_write::lock(store, "memories.json")?;
+    let mut file = memories_locked(store)?;
     let now = chrono::Utc::now();
     let mut changed = file.get("briefTrackingSince").and_then(Value::as_str).is_none();
     for row in file["memories"].as_array_mut().into_iter().flatten() {
@@ -2653,8 +2705,8 @@ pub fn record_reply_changes(
     let mut refused: Vec<String> = Vec::new();
     for (verb, name, text) in memory_ops(reply) {
         if verb == "about you" {
-            let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-            let mut current = team(store)?;
+            let _lock = hold_writes_for(store)?;
+            let mut current = team_locked(store)?;
             let mut suggestions = current["settings"]["aboutYouSuggestions"]
                 .as_array()
                 .cloned()
@@ -2735,8 +2787,8 @@ pub fn record_reply_changes(
                 // Waiting for the person, new or already asked: named for what it is either way.
                 // memory-reader.ts pushes what is waiting each time, as asked.
                 changed.proposed_forgets.push(target_text.clone());
-                let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-                let mut file = self::memories(store)?;
+                let _lock = crate::shared_write::lock(store, "memories.json")?;
+                let mut file = self::memories_locked(store)?;
                 if let Some(rows) = file["memories"].as_array_mut()
                     // Asked twice, still one proposal.
                     && !rows.iter().any(|r| r["forgets"] == target["memoryId"] && r["status"] == "proposed")
@@ -2856,8 +2908,8 @@ pub fn propose_tidy_from(
     suggestions: &[crate::memory_tidy::TidySuggestion],
 ) -> Result<(usize, Vec<String>), String> {
     use crate::memory_tidy::TidySuggestion;
-    let _lock = WRITES.lock().map_err(|e| e.to_string())?;
-    let mut file = memories(store)?;
+    let _lock = crate::shared_write::lock(store, "memories.json")?;
+    let mut file = memories_locked(store)?;
     let rows = file["memories"].as_array_mut().ok_or(MEMORY_UNREADABLE)?;
     let reachable = |rows: &[Value], id: &str| -> Option<Value> {
         rows.iter()
@@ -4055,3 +4107,11 @@ mod people_about_you_persistence_tests;
 #[cfg(test)]
 #[path = "a_person_cannot_lift_the_organizations_spend_limit_tests.rs"]
 mod a_person_cannot_lift_the_organizations_spend_limit_tests;
+
+#[cfg(test)]
+#[path = "people_settings_stick_tests.rs"]
+mod people_settings_stick_tests;
+
+#[cfg(test)]
+#[path = "people_memory_edit_tests.rs"]
+mod people_memory_edit_tests;

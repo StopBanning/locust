@@ -170,11 +170,11 @@ pub(super) struct CompareState {
     pub(super) slot_picker: bool,
     /// The key of the control in the slots row the pointer is on: its words take the hover ink.
     hovered_slot: Option<String>,
-    /// The pointer is over one of the menus over the box (`thread_view::keeps_its_presses`): a press there is the menu's.
-    pub(super) pointer_on_menu: bool,
     pub(super) compares: Vec<Compare>,
     pub(super) loaded: bool,
     pub(super) active_id: Option<String>,
+    /// The conversation a Keep became, and the page it was pressed on: opened as soon as it is listed.
+    kept_opening: Option<(String, u64)>,
     pub(super) file_column: Option<ColumnFiles>,
     scroll: CompareScroll,
     focused: Option<(String, CompareSlotId)>,
@@ -185,7 +185,6 @@ pub(super) struct CompareState {
     /// every column and judge, on every window poll while a comparison was open (review 13 Dec, W2).
     sessions: HashMap<String, ledger::Session>,
     criteria: HashMap<String, TextEdit>,
-    pub(super) followup: TextEdit,
     pub(super) three_judges: bool,
     pub(super) judge_picks: [Option<String>; 3],
     judge_picks_for: Option<String>,
@@ -196,6 +195,7 @@ pub(super) struct CompareState {
     pub(super) reruns: Option<Arc<CompareReruns>>,
     pub(super) rerun_progress: Arc<Mutex<Vec<RerunProgress>>>,
     pub(super) rerun_dirty: Arc<AtomicBool>,
+    rerun_receipt_problems: Arc<Mutex<Vec<String>>>,
     benchmark_problem: Option<(String, String)>,
     benchmark_using: Option<compare_benchmark::SettingModel>,
     add_model_pick: Option<(String, String)>,
@@ -310,6 +310,18 @@ fn cursor_family_label(s: &State, runtime: &str, model: &str) -> Option<String> 
     let family = s.models.values().flatten().filter(|agent| agent.runtime == runtime)
         .find_map(|agent| catalog_model(agent, model).filter(|entry| !entry.efforts.is_empty() && !entry.name.is_empty()))?;
     Some(locust_core::teammate_tooltip::route_model_name(runtime, &family.name))
+}
+
+/// App.tsx:4850 `compareRouteName`: the person's own name for it, else what a finished run on it reported, else the
+/// picker's spelling. A column started with its level in its name keeps it (App.tsx:5170-5171).
+fn column_route_name(s: &State, route: &CompareRoute) -> String {
+    cursor_family_label(s, &route.runtime, &route.model)
+        .filter(|family| !route.label.as_ref().is_some_and(|label| label.starts_with(&format!("{family} · "))))
+        .or_else(|| locust_core::compare::shown_route_label(&route.model, route.label.as_deref()))
+        .unwrap_or_else(|| {
+            let earned = s.resolved_model_names.get(&format!("{}:{}", route.runtime, route.model));
+            locust_core::teammate_tooltip::route_model_name_earned(&route.runtime, &route.model, earned.map(String::as_str))
+        })
 }
 
 fn picker_name(s: &State, pick: &ComparePick) -> String {
@@ -796,6 +808,7 @@ struct FileRequest {
 struct FileReceipt {
     compare: Compare,
     initial_list: Option<Vec<Compare>>,
+    receipt_problems: Vec<String>,
 }
 
 enum FileAction {
@@ -838,7 +851,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
         && request.draft_key == crate::composer_wiring::conversation_draft_key(s)
         && request.compare == s.compare.active_id;
     match answer {
-        Some(Ok(Some(FileReceipt { compare, initial_list }))) => {
+        Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems }))) => {
             // The original poll does its initial file read only when the list is absent. Carry
             // that first list with the worker receipt so landing cannot fall into its git scan.
             if !s.compare.loaded && let Some(list) = initial_list {
@@ -866,10 +879,14 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
                     FileAction::Launch { .. } => {
                         crate::pages::show(s, crate::pages::Page::Compare);
                         s.compare.active_id = Some(compare.compare_id);
+                        crate::composer_wiring::sync_draft_key(s);
                     }
-                    FileAction::Keep(slot) => carry_kept_route(s, &compare, slot),
+                    FileAction::Keep(slot) => {
+                        s.compare.kept_opening = kept_conversation(&compare).map(|id| (id.to_owned(), s.page_visit));
+                        carry_kept_route(s, &compare, slot);
+                    }
                 }
-                s.compare.problem = None;
+                s.compare.problem = (!receipt_problems.is_empty()).then(|| receipt_problems.join("\n"));
             }
         }
         Some(Err(why)) if request.draft_words.is_some() => {
@@ -967,6 +984,7 @@ fn create_and_start_columns(
         .map_err(|_| "Could not open comparisons store.".to_owned())?;
     let created = cmp_store.create(input)?;
     let copy_root = compare_root(&store);
+    let mut receipt_problems = Vec::new();
     let mut current = created;
 
     for (col, tm) in current.slots.clone().into_iter().zip(teammates) {
@@ -1040,7 +1058,9 @@ fn create_and_start_columns(
             },
             Origin {
                 mode: Some(mode),
-                folder: cwd.clone(),
+                // The person's folder, not the column's copy: what the run is filed under, and what its attachments
+                // are read from (native.rs slot_project_folder, project_folder).
+                folder: folder.clone(),
                 runtime: Some(col.route.runtime.clone()),
                 account: Some(col.route.account.clone()),
                 slot: Some(SlotOrigin {
@@ -1056,8 +1076,9 @@ fn create_and_start_columns(
         );
         match res {
             Ok(started) => {
-                if let Ok(updated) = cmp_store.add_turn(&current.compare_id, col.slot, &started.conversation_id) {
-                    current = updated;
+                match cmp_store.add_turn(&current.compare_id, col.slot, &started.conversation_id) {
+                    Ok(updated) => current = updated,
+                    Err(_) => receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
                 }
             }
             Err(why) => {
@@ -1068,7 +1089,7 @@ fn create_and_start_columns(
         }
     }
 
-    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten() })
+    Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems })
 }
 
 fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
@@ -1143,7 +1164,7 @@ fn keep_files(
         discard_compare_worktrees(f, &cmp.compare_id, &slots, &copy_root);
     }
     let _ = remove_compare_copies(&cmp.compare_id, &copy_root);
-    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten() }))
+    Ok(Some(FileReceipt { compare: kept, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems: Vec::new() }))
 }
 
 /// What the chat box carries on with once a column is kept (status.ts `routeAfterKeep`, KEEP CARRIES THE WHOLE CHOICE,
@@ -1189,6 +1210,52 @@ fn conversation_mode(s: &State, cmp: &Compare) -> Option<String> {
         let id = cmp.teammate_id.as_deref()?;
         s.teammates.iter().find(|t| t.id == id).map(|t| t.runs_in.clone())
     })
+}
+
+/// The conversation a kept comparison became: the kept column's newest (App.tsx:5206-5207).
+fn kept_conversation(cmp: &Compare) -> Option<&str> {
+    let kept = cmp.kept.as_ref()?.slot;
+    cmp.slots.iter().find(|slot| slot.slot == kept)?.mission_ids.last().map(String::as_str)
+}
+
+/// App.tsx:5205-5239: keeping an answer opens its conversation in the comparison's place, on the kept column's model and
+/// effort and in the mode the person had, never the Auto a column may have run in. It waits for the conversation to be
+/// listed, and gives up once the person has gone elsewhere.
+pub(super) fn poll_kept_opening(s: &mut State, tx: &mut Tx) -> bool {
+    let Some((id, visit)) = s.compare.kept_opening.clone() else { return false };
+    if visit != s.page_visit || on_screen(s).and_then(kept_conversation) != Some(id.as_str()) {
+        s.compare.kept_opening = None;
+        return false;
+    }
+    let Some(row) = s.recent.iter().find(|row| row.id == id).cloned() else { return false };
+    s.compare.kept_opening = None;
+    let mode = s.composer_mode.clone().or_else(|| {
+        composer_target(s).map(|target| {
+            let runtime = target.teammate.runtime.clone().unwrap_or_else(|| default_composer_runtime(s).to_owned());
+            target.mode(s, &runtime)
+        })
+    });
+    let owner = on_screen(s).and_then(|cmp| cmp.teammate_id.clone());
+    let pick = owner.as_ref().and_then(|id| s.picks.get(id).cloned());
+    open_recent(s, row, tx);
+    if let Some((owner, pick)) = owner.zip(pick) {
+        s.picks.insert(owner, pick);
+    }
+    s.composer_mode = mode;
+    true
+}
+
+/// App.tsx:5138: a message under a kept comparison goes to the conversation it became, which is the one behind it.
+pub(super) fn leave_kept(s: &mut State) {
+    let behind = selected_conversation(s).and_then(|(_, conversation)| conversation.conversation_id.clone());
+    let kept = on_screen(s).filter(|cmp| {
+        cmp.kept.as_ref().is_some_and(|kept| cmp.slots.iter().any(|slot| {
+            slot.slot == kept.slot && behind.as_ref().is_some_and(|id| slot.mission_ids.contains(id))
+        }))
+    });
+    if kept.is_some() {
+        crate::pages::show(s, crate::pages::Page::Conversation);
+    }
 }
 
 /// Keep carries the column's model and the effort it ran at into the teammate's chat box (App.tsx `keepCompareColumn`:
@@ -1641,7 +1708,7 @@ fn slot_origin_for(
     };
     let origin = Origin {
         mode: Some(mode),
-        folder: slot_cwd.clone(),
+        folder: folder.map(std::path::Path::to_path_buf),
         runtime: Some(col.route.runtime.clone()),
         account: Some(col.route.account.clone()),
         slot: Some(SlotOrigin {
@@ -1707,8 +1774,8 @@ pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
     let (_, origin) = slot_origin_for(&cmp, &col, folder.as_deref(), &copy_root, auto_is_on(&store));
     match send_column_turn(tm, &col.route, &cmp.prompt, follow_id, origin) {
         Ok(started) => {
-            let _ = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id);
-            s.compare.problem = None;
+            s.compare.problem = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id).err()
+                .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id));
             reload_compares(s);
         }
         Err(why) => {
@@ -1719,39 +1786,53 @@ pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
     }
 }
 
-pub(super) fn ask_compare(s: &mut State) {
-    let prompt = s.compare.followup.text.trim().to_owned();
+/// COMPARE_ASK_CHANNEL (main/index.ts:8073-8083, `askEveryColumn`): the message box's words, sent to every column of the
+/// comparison on screen. `Err` is what the box says when no column took them.
+pub(super) fn ask_compare(s: &mut State, prompt: &str) -> Result<(), String> {
+    ask_compare_with(s, prompt, send_column_turn)
+}
+
+fn ask_compare_with(
+    s: &mut State,
+    prompt: &str,
+    mut send: impl FnMut(locust_core::engine::Teammate, &CompareRoute, &str, Option<String>, Origin) -> Result<locust_core::engine::Started, String>,
+) -> Result<(), String> {
+    const NOT_ASKED: &str = "The comparison could not be asked. Nothing was started.";
+    let prompt = prompt.trim();
     if prompt.is_empty() {
-        s.compare.problem = Some("There is nothing to ask.".into());
-        return;
+        return Err("There is nothing to ask.".into());
     }
-    let Some(store) = s.data.clone() else { return };
-    let Some(cmp_id) = s.compare.active_id.clone() else { return };
-    let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
-    let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
+    let store = s.data.clone().ok_or("Locust is not ready yet. Nothing was sent.")?;
+    let cmp_id = s.compare.active_id.clone().ok_or(NOT_ASKED)?;
+    let cmp_store = locust_core::compare::CompareStore::from_store(&store).map_err(|_| NOT_ASKED)?;
+    let cmp = cmp_store.get(&cmp_id).map_err(|_| NOT_ASKED)?.ok_or("That comparison is no longer here.")?;
     if cmp.kept.is_some() {
-        s.compare.problem = Some("You kept one already; this conversation carries on with it.".into());
-        return;
+        return Err("You kept one already; this conversation carries on with it.".into());
     }
     if cmp.rerun_of.is_some() {
-        s.compare.problem = Some(
-            "A run of your benchmark is a measurement: nothing in it is asked again, kept or added to. Use the comparison it runs again."
-                .into(),
-        );
-        return;
+        return Err("A run of your benchmark is a measurement: nothing in it is asked again, kept or added to. Use the comparison it runs again.".into());
     }
     let folder = active_folder(s);
     let copy_root = compare_root(&store);
     let mut refused: Vec<String> = Vec::new();
+    let mut receipt_problems = Vec::new();
     for col in &cmp.slots {
         let tm = synthetic_teammate(s, cmp.teammate_id.as_deref(), &col.route);
         let follow_id = col.mission_ids.last().cloned();
         let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &copy_root, auto_is_on(&store));
-        match send_column_turn(tm, &col.route, &prompt, follow_id, origin) {
+        match send(tm, &col.route, prompt, follow_id, origin) {
             Ok(started) => {
-                let _ = cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id);
+                if cmp_store.add_turn(&cmp.compare_id, col.slot, &started.conversation_id).is_err() {
+                    receipt_problems.push(locust_core::compare::admitted_receipt_problem(&started.conversation_id));
+                }
             }
             Err(why) => {
+                // main/index.ts:7988 says it of the column.
+                let why = if why == "A turn is already running in this conversation." {
+                    "This column is still answering. Ask again when it has finished.".to_owned()
+                } else {
+                    why
+                };
                 let _ = cmp_store.refuse(&cmp.compare_id, col.slot, &why);
                 refused.push(why);
             }
@@ -1760,11 +1841,10 @@ pub(super) fn ask_compare(s: &mut State) {
     reload_compares(s);
     // App.tsx ask: every column refused, the words come back with the reason.
     if !cmp.slots.is_empty() && refused.len() >= cmp.slots.len() {
-        s.compare.problem = refused.into_iter().next();
-        return;
+        return Err(refused.swap_remove(0));
     }
-    s.compare.followup.clear();
-    s.compare.problem = None;
+    s.compare.problem = (!receipt_problems.is_empty()).then(|| receipt_problems.join("\n"));
+    Ok(())
 }
 
 pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
@@ -1811,6 +1891,7 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
             return;
         }
     };
+    s.compare.problem = None;
     if let Some(col) = added.slots.last() {
         let folder = active_folder(s);
         let tm = synthetic_teammate(s, added.teammate_id.as_deref(), &col.route);
@@ -1830,7 +1911,8 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
         };
         match send_column_turn(tm, &col.route, &added.prompt, None, origin) {
             Ok(started) => {
-                let _ = cmp_store.add_turn(&added.compare_id, col.slot, &started.conversation_id);
+                s.compare.problem = cmp_store.add_turn(&added.compare_id, col.slot, &started.conversation_id).err()
+                    .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id));
             }
             Err(why) => {
                 let _ = cmp_store.refuse(&added.compare_id, col.slot, &why);
@@ -1838,7 +1920,6 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
         }
     }
     s.compare.add_model_pick = None;
-    s.compare.problem = None;
     reload_compares(s);
 }
 
@@ -1920,6 +2001,16 @@ struct NativeRerunsHost {
     teammates: Vec<locust_core::engine::Teammate>,
     progress: Arc<Mutex<Vec<RerunProgress>>>,
     dirty: Arc<AtomicBool>,
+    receipt_problems: Arc<Mutex<Vec<String>>>,
+}
+
+impl NativeRerunsHost {
+    fn report_receipt(&self, mission_id: &str, result: Result<Compare, String>) {
+        if result.is_err() {
+            self.receipt_problems.lock().unwrap_or_else(|e| e.into_inner()).push(locust_core::compare::admitted_receipt_problem(mission_id));
+            self.dirty.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl CompareRerunsHost for NativeRerunsHost {
@@ -1945,7 +2036,7 @@ impl CompareRerunsHost for NativeRerunsHost {
             let (_, origin) = slot_origin_for(compare, col, self.folder.as_deref(), &copy_root, auto_is_on(&self.store));
             match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
                 Ok(started) => {
-                    let _ = self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id);
+                    self.report_receipt(&started.conversation_id, self.cmp_store.add_turn(&compare.compare_id, col.slot, &started.conversation_id));
                 }
                 Err(why) => {
                     let _ = self.cmp_store.refuse(&compare.compare_id, col.slot, &why);
@@ -2117,9 +2208,7 @@ impl CompareRerunsHost for NativeRerunsHost {
         };
         match send_column_turn(tm, &col.route, &compare.prompt, None, origin) {
             Ok(started) => {
-                let _ = self
-                    .cmp_store
-                    .retry(&compare.compare_id, slot, &started.conversation_id);
+                self.report_receipt(&started.conversation_id, self.cmp_store.retry(&compare.compare_id, slot, &started.conversation_id));
                 None
             }
             Err(why) => Some(why),
@@ -2160,6 +2249,7 @@ fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
         teammates: s.teammates.clone(),
         progress: Arc::clone(&s.compare.rerun_progress),
         dirty: Arc::clone(&s.compare.rerun_dirty),
+        receipt_problems: Arc::clone(&s.compare.rerun_receipt_problems),
     });
     let runner = Arc::new(CompareReruns::new(cmp_store, host));
     s.compare.reruns = Some(Arc::clone(&runner));
@@ -2198,6 +2288,11 @@ pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = compare_benchmark::poll_use_model(s) | receipt_ended;
     if !s.compare.loaded || s.compare.rerun_dirty.swap(false, Ordering::AcqRel) {
         reload_compares(s);
+        changed = true;
+    }
+    let receipt_problems = std::mem::take(&mut *s.compare.rerun_receipt_problems.lock().unwrap_or_else(|e| e.into_inner()));
+    if !receipt_problems.is_empty() {
+        s.compare.problem = Some(receipt_problems.join("\n"));
         changed = true;
     }
     let Ok(ledger_dir) = store.ledger_dir() else { return changed };
@@ -2602,6 +2697,32 @@ pub(super) fn comparing(s: &State) -> bool {
     s.compare.composer_mode != CompareComposerMode::Direct && !s.compare.picks.is_empty()
 }
 
+/// The comparison on screen, kept or not.
+pub(super) fn on_screen(s: &State) -> Option<&Compare> {
+    if !crate::pages::is(s, crate::pages::Page::Compare) {
+        return None;
+    }
+    let id = s.compare.active_id.as_deref()?;
+    s.compare.compares.iter().find(|cmp| cmp.compare_id == id)
+}
+
+/// The conversation behind a comparison that has none kept (App.tsx:9418-9422 opens it, then the comparison over it):
+/// what is typed under the comparison stays with it.
+pub(super) fn asked_conversation(cmp: &Compare) -> Option<&str> {
+    cmp.slots.iter().find_map(|slot| slot.mission_ids.first()).map(String::as_str)
+}
+
+/// The comparison on screen that the message box asks (App.tsx:11066-11068 `asking`): every column gets the next message
+/// until one is kept. Its models and its mode are its own, and fixed.
+pub(super) fn asked(s: &State) -> Option<&Compare> {
+    on_screen(s).filter(|cmp| cmp.kept.is_none())
+}
+
+/// How many of its columns started (App.tsx:11068 `columns`).
+pub(super) fn asked_columns(cmp: &Compare) -> usize {
+    cmp.slots.iter().filter(|slot| !slot.mission_ids.is_empty()).count()
+}
+
 /// The list of models to tick is open: Composer.tsx's route picker on fewer than two picks.
 pub(super) fn checklist_open(s: &State) -> bool {
     pick_place(s) == Some(PickPlace::Checklist)
@@ -2617,7 +2738,7 @@ pub(super) enum PickPlace {
 
 /// Which model picker is open over the message box while a comparison is set up.
 fn pick_place(s: &State) -> Option<PickPlace> {
-    let slot = s.compare.model_menu.filter(|_| s.compare.composer_mode != CompareComposerMode::Direct && !composer_running(s))?;
+    let slot = s.compare.model_menu.filter(|_| ticks_models(s))?;
     if s.compare.slot_picker {
         (!s.compare.picks.is_empty() && slot <= s.compare.picks.len() && slot < MAX_COMPARE_SLOTS).then_some(PickPlace::Slot(slot))
     } else {
@@ -2627,7 +2748,7 @@ fn pick_place(s: &State) -> Option<PickPlace> {
 
 /// The route chip opens the checklist and not the turn's own picker (Composer.tsx:2925 `compare`).
 pub(super) fn ticks_models(s: &State) -> bool {
-    s.compare.composer_mode != CompareComposerMode::Direct && !composer_running(s)
+    s.compare.composer_mode != CompareComposerMode::Direct && !composer_running(s) && asked(s).is_none()
 }
 
 pub(super) fn toggle_checklist(s: &mut State) {
@@ -2759,7 +2880,7 @@ fn checklist_foot(s: &State, l: &crate::look::controls::Look) -> El {
 /// Composer.tsx:1122: a chip per model in the route chip's place. Not while a turn runs, nor under the list that picks
 /// the first two.
 pub(super) fn slots_shown(s: &State) -> bool {
-    comparing(s) && !composer_running(s) && !checklist_open(s)
+    comparing(s) && !composer_running(s) && !checklist_open(s) && asked(s).is_none()
 }
 
 /// The models a comparison is set up from, the message box's own list first: what a chip shows, what its panel offers
@@ -2792,10 +2913,11 @@ fn auto_consequence(s: &State) -> &'static str {
 /// What the mode chip says while models are picked, and its hover (Composer.tsx:2647-2657): Auto only when Settings'
 /// Auto is on, otherwise the columns run in Edit and the chip says so.
 pub(super) fn comparison_mode_words(s: &State) -> Option<(&'static str, String)> {
-    if !comparing(s) {
+    let asked = asked(s);
+    if asked.is_none() && !comparing(s) {
         return None;
     }
-    Some(if !s.compare.changes {
+    Some(if !asked.map_or(s.compare.changes, |cmp| cmp.changes) {
         ("Ask", ASK_COMPARE_CONSEQUENCE.to_owned())
     } else {
         (if s.settings_panel.settings.auto_mode { "Auto" } else { "Edit" }, format!("Auto: {}", auto_consequence(s)))
@@ -2806,7 +2928,7 @@ pub(super) fn comparison_mode_words(s: &State) -> Option<(&'static str, String)>
 /// greys Auto only on a refusal main has not given since 0.555 (main/index.ts:8486), so neither row is ever greyed.
 pub(super) fn comparison_mode_menu(s: &State, l: &crate::look::controls::Look) -> El {
     let mut menu = crate::window_glass::frosted_surface(s, l.dark,
-        crate::thread_view::keeps_its_presses(crate::thread_view::menu_card(l, "comparison-mode-menu", crate::thread_view::MENU_W, "mode-chip")))
+        crate::thread_view::menu_card(l, "comparison-mode-menu", crate::thread_view::MENU_W, "mode-chip"))
         .label("What the comparison does");
     for (edits, key, name, consequence) in [
         (false, "comparison-mode-ask", "Ask", ASK_COMPARE_CONSEQUENCE),
@@ -2837,6 +2959,14 @@ pub(super) fn comparison_mode_digit(s: &mut State, nth: usize) -> bool {
 }
 
 pub(super) fn asking_label(s: &State) -> Option<String> {
+    if let Some(cmp) = asked(s) {
+        let setups = has_column_instructions(cmp);
+        let names: Vec<String> = cmp.slots.iter().map(|slot| {
+            if cmp.blind { blind_name(slot.slot, setups) } else { column_route_name(s, &slot.route) }
+        }).collect();
+        // App.tsx:11068 joins them itself.
+        return Some(names.join(" vs "));
+    }
     if s.compare.composer_mode == CompareComposerMode::Direct || s.compare.picks.is_empty() {
         return None;
     }
@@ -2858,7 +2988,12 @@ pub(super) fn asking_label(s: &State) -> Option<String> {
 pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> El {
     let cloud_on = s.cloud.on || s.cloud.codex.on;
     let background_on = crate::background_runs::chosen(s);
-    let label = if background_on { "Background" } else if cloud_on { "Cloud" } else { s.compare.composer_mode.label() };
+    let asked = asked(s);
+    let (cloud_on, background_on) = (cloud_on && asked.is_none(), background_on && asked.is_none());
+    let mode = asked.map_or(s.compare.composer_mode, |cmp| {
+        if cmp.blind { CompareComposerMode::Blind } else { CompareComposerMode::Compare }
+    });
+    let label = if background_on { "Background" } else if cloud_on { "Cloud" } else { mode.label() };
     // Composer.tsx `lc-control--chatmode`: the mode's glyph at 14 (a speech bubble for Direct), its name beside it only
     // when it is not Direct, and a chevron; named "Chat mode: ..." for a screen reader (Colin's look of 28 Nov, row 51).
     let glyph = if background_on {
@@ -2866,16 +3001,16 @@ pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> 
     } else if cloud_on {
         &crate::look::icons::CLOUD
     } else {
-        match s.compare.composer_mode {
+        match mode {
             CompareComposerMode::Direct => &crate::look::icons::MESSAGE,
             CompareComposerMode::Compare => &crate::look::icons::COLUMNS,
             CompareComposerMode::Blind => &crate::look::icons::EYE_OFF,
         }
     };
-    let words = if !cloud_on && !background_on && s.compare.composer_mode == CompareComposerMode::Direct { "" } else { label };
-    // Composer.tsx:2497 `disabled={running || ...}`: the chat mode is not changed while a turn runs, and the chip keeps
-    // the muted ink (`.lc-control:disabled`, shell.css:9153-9156).
-    let locked = composer_running(s);
+    let words = if !cloud_on && !background_on && mode == CompareComposerMode::Direct { "" } else { label };
+    // Composer.tsx:2497 `disabled={running || asking !== undefined}`: the chat mode is not changed while a turn runs or
+    // under a comparison on screen, and the chip keeps the muted ink (`.lc-control:disabled`, shell.css:9153-9156).
+    let locked = composer_running(s) || asked.is_some();
     let hovered = s.chat_mode_chip_hover && !locked;
     let ink = crate::look::controls::composer_footer_ink(l, hovered);
     let lead = crate::look::controls::glyph(l, glyph, 14.0, Some(ink));
@@ -2943,7 +3078,7 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
         (CompareComposerMode::Compare, "compare-mode-compare", "Compare", "Two or three models of your choice, side by side", &COLUMNS),
         (CompareComposerMode::Blind, "compare-mode-blind", "Blind", "Compare with the names hidden until you keep one", &EYE_OFF),
     ];
-    let mut menu = crate::window_glass::frosted_surface(s, l.dark, crate::thread_view::keeps_its_presses(crate::thread_view::menu_card(l, "compare-mode-menu", crate::thread_view::MENU_W, "compare-mode-chip")))
+    let mut menu = crate::window_glass::frosted_surface(s, l.dark, crate::thread_view::menu_card(l, "compare-mode-menu", crate::thread_view::MENU_W, "compare-mode-chip"))
         .label("Direct or compare");
     for (mode, key, title, desc, icon) in options {
         let chosen = !cloud_on && !background_on && s.compare.composer_mode == mode;
@@ -3166,7 +3301,7 @@ pub(super) fn comparison_effort_menu(s: &State, l: &crate::look::controls::Look)
     let panel = crate::effort_slider::standalone_effort_panel(s, l, &levels, Some(level.as_str()), &runtime, choose);
     let chip = format!("compare-slot-{idx}");
     Some(crate::window_glass::frosted_surface(s, l.dark,
-        crate::thread_view::keeps_its_presses(crate::thread_view::menu_card(l, "compare-effort-menu", EFFORT_MENU_W, &chip)))
+        crate::thread_view::menu_card(l, "compare-effort-menu", EFFORT_MENU_W, &chip))
         .role("group").label(format!("Reasoning effort for model {}", slot_letter(idx)))
         .padding(l.t.px("space-5"))
         .anchored(chip, rune::Side::Top, rune::Align::End, l.t.px("space-4"))
@@ -3236,11 +3371,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         } else if setups {
             compare_route_name(&slot.route)
         } else {
-            let route = &slot.route;
-            // A column started with its level in its name keeps it (App.tsx:5170-5171).
-            cursor_family_label(s, &route.runtime, &route.model)
-                .filter(|family| !route.label.as_ref().is_some_and(|label| label.starts_with(&format!("{family} · "))))
-                .unwrap_or_else(|| compare_route_name(route))
+            column_route_name(s, &slot.route)
         };
         let newest = slot.mission_ids.last().and_then(|id| s.compare.snapshots.get(id));
         let running = newest.is_some_and(|snap| snap.running);
@@ -3413,6 +3544,9 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     let wide_columns = cmp.slots.len().saturating_sub(rails).max(1) as f32;
     let available = s.compare.scroll.port[2] - COMPARE_GUTTER - 2.0 * grid_padding - rails as f32 * COLUMN_RAIL;
     let main_width = (available / wide_columns).max(COLUMN_MIN);
+    // The pane's width is known only once it has been laid out. Before that the columns stand at their least width,
+    // with the names run into their states: that one frame is not shown, and they take their own width at once.
+    let shown = if s.compare.scroll.port[2] > 0.0 { 1.0 } else { 0.0 };
     let grid_width = rails as f32 * COLUMN_RAIL + wide_columns * main_width;
     let outer_width = grid_width + 2.0 * grid_padding;
     let prompts = compare_questions(cmp, &s.compare.snapshots);
@@ -3972,44 +4106,6 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         scroll_body = scroll_body.child(ask_box);
     }
 
-    // Keep the existing follow-up field until the main composer can send to this comparison.
-    if cmp.kept.is_none() && cmp.rerun_of.is_none() && !any_col_running {
-        let follow_box = col()
-            .key("compare-followup-box")
-            .w_full()
-            .padding(14.0)
-            .gap(8.0)
-            .radius(crate::look::shape::COMPARE_VIEW_COMPARE_FOLLOWUP_BOX)
-            .fill(p.raised)
-            .border(1.0, p.hairline)
-            .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        text_input(&s.compare.followup, type_::BODY)
-                            .key("compare-followup-input")
-                            .single_line()
-                            // App.tsx:11138–11140 counts only columns that have a recorded start.
-                            .placeholder(composer::asking_placeholder(cmp.slots.iter().filter(|slot| !slot.mission_ids.is_empty()).count()), p.muted)
-                            .grow(1.0)
-                            .on_edit(|s: &mut State| &mut s.compare.followup),
-                    )
-                    .child(
-                        crate::look::controls::button(
-                            &l,
-                            "Ask all",
-                            crate::look::controls::Tone::Active,
-                            false,
-                        )
-                        .key("compare-followup-send")
-                        .on_press(|s: &mut State| ask_compare(s)),
-                    ),
-            );
-
-        scroll_body = scroll_body.child(follow_box);
-    }
     // CompareView.tsx:528–541,943–962. Another model gets the same original question, never a follow-up.
     if cmp.rerun_of.is_none() && !cmp.changes && !any_col_running && cmp.slots.len() < MAX_COMPARE_SLOTS {
         let choices = add_column_choices(s, cmp);
@@ -4057,6 +4153,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .on_scroll_offset(move |at| { feet_shift.set([-at.offset[0], 0.0]); })
             .on_layout_tx(|s: &mut State, rect, tx| {
                 let scroll = &mut s.compare.scroll;
+                if scroll.port[2] <= 0.0 { tx.instant(); }
                 let resized = (scroll.port[2] - rect[2]).abs() > 0.5;
                 scroll.port = rect;
                 for column in &scroll.columns {
@@ -4064,11 +4161,11 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 }
                 if !resized { tx.live_only(); }
             })
-            .child(scroll_body),
+            .child(scroll_body.opacity(shown)),
     ).child(
         col().key("compare-feet").w_full().min_w(0.0).clip_rounded(crate::look::shape::COMPARE_FEET_CLIP)
             .border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline")).border_layout()
-            .child(feet),
+            .child(feet.opacity(shown)),
     ).children(judge_menus)
 }
 
@@ -5571,6 +5668,40 @@ mod tests {
     use locust_core::tune::TuneSkill;
 
     // case: one clock for a run: a column adds up each run's own first event to last, never the wait between them
+    #[test]
+    fn admitted_compare_ask_keeps_the_draft_sent_and_shows_each_missing_receipt() {
+        let root = std::env::temp_dir().join(format!("locust-compare-ask-missing-{}", locust_core::invariants::unique_nanos()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let cmp_store = locust_core::compare::CompareStore::from_store(&store).unwrap();
+        let cmp = cmp_store.create(CreateCompareInput {
+            teammate_id: None, prompt: "Read this".into(),
+            routes: vec![CompareRoute::new("codex", "a"), CompareRoute::new("codex", "b")],
+            changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+        }).unwrap();
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.compare.active_id = Some(cmp.compare_id.clone());
+        s.compare.compares = vec![cmp];
+        let file = store.root().join("compares.json");
+        let mut calls = 0;
+        // Receipt arrives from engine after admission, index.ts:7988–7991.
+        // Sacrifice the fake store before add_turn; no real providers or global hooks.
+        let answer = ask_compare_with(&mut s, "Follow up", |_, _, _, _, _| {
+            calls += 1;
+            std::fs::write(&file, b"not JSON").unwrap();
+            Ok(locust_core::engine::Started {
+                conversation_id: format!("mission_{calls}"), mode: "ask".into(), turn: None,
+            })
+        });
+        assert!(answer.is_ok(), "an admitted ask must not return its words for another send");
+        assert_eq!(calls, 2);
+        let problem = s.compare.problem.unwrap();
+        assert!(problem.contains("mission_1") && problem.contains("mission_2"), "{problem}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"not JSON");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_columns_time_adds_up_each_runs_own_span_and_never_the_wait_between_turns() {
         let turn = |first: &str, last: &str| locust_core::time_marker::TurnTiming {

@@ -101,6 +101,15 @@ fn slot(id: CompareSlotId, model: &str, label: &str, missions: &[&str]) -> Compa
 /// a-failed-column-cannot-be-kept.test.tsx's comparison: Nemotron answered, Ling's provider was down. `change` edits
 /// the state before the screen is drawn.
 fn screen(change: impl FnOnce(&mut State)) -> Runtime<State> {
+    let mut rt = unsettled_screen(change);
+    for _ in 0..6 {
+        rt.frame(0.05);
+    }
+    rt
+}
+
+/// The same, before its first frame.
+fn unsettled_screen(change: impl FnOnce(&mut State)) -> Runtime<State> {
     let mut s = State::default();
     let answered = vec![ledger::Item::Assistant { item_id: "m_a_1".into(), text: "It lets you check out a second branch in its own folder.".into(), r#final: true }];
     s.compare.snapshots.insert("m_a".into(), ledger::Snapshot { tip: "m_a".into(), items: answered, ..Default::default() });
@@ -129,11 +138,7 @@ fn screen(change: impl FnOnce(&mut State)) -> Runtime<State> {
     s.compare.active_id = Some("cmp_1".into());
     s.compare.loaded = true;
     change(&mut s);
-    let mut rt = Runtime::new(s, |s: &State, _: &mut Cx<State>| col().w_full().h_full().child(view(s, &Palette::new(true))), (1400.0, 1600.0), Env::new(true, 1.0));
-    for _ in 0..6 {
-        rt.frame(0.05);
-    }
-    rt
+    Runtime::new(s, |s: &State, _: &mut Cx<State>| col().w_full().h_full().child(view(s, &Palette::new(true))), (1400.0, 1600.0), Env::new(true, 1.0))
 }
 
 fn cmp(s: &mut State) -> &mut Compare {
@@ -446,6 +451,41 @@ fn compare_columns_are_divided_unboxed_and_scroll_when_their_minimum_exceeds_the
     rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 134.0, 0.0));
     for _ in 0..16 { rt.frame(0.05); }
     assert!(info(&rt, "compare-col-b").rect[0] < previous);
+}
+
+// `.lc-compare__name` (shell.css:14947-14954) is `min-width: 0` with an ellipsis: a long name is cut before its state.
+#[test]
+fn a_long_name_in_a_narrow_column_is_cut_before_its_state() {
+    let mut rt = screen(|s| cmp(s).slots[1].route.label = Some("Nemotron 3 Ultra Free With A Very Long Name Indeed · High".into()));
+    rt.set_viewport((480.0, 700.0), 1.0);
+    for _ in 0..16 { rt.frame(0.05); }
+    for letter in ["a", "b"] {
+        let name = info(&rt, &format!("compare-name-text-{letter}")).rect;
+        let state = info(&rt, &format!("compare-state-{letter}")).rect;
+        let head = info(&rt, &format!("compare-head-{letter}")).rect;
+        assert!(name[0] + name[2] <= state[0] + 0.5, "{letter}: the name {name:?} ends before its state {state:?}");
+        assert!(name[2] > 40.0, "{letter}: and is still there to read, {name:?}");
+        assert!(state[0] + state[2] <= head[0] + head[2], "{letter}: the state stays inside the head");
+    }
+}
+
+// Seen in the window on 22 December: a comparison opened with its columns at their least width and the rest of the
+// pane empty and a long name drawn over "working", then glided out to full width. A grid in Electron (shell.css:14501-14507) is never seen at another width.
+#[test]
+fn a_comparison_is_not_seen_before_its_columns_have_their_width() {
+    let settled = info(&screen(|_| {}), "compare-col-a").rect[2];
+    let mut rt = unsettled_screen(|_| {});
+    let mut seen = 0;
+    for frame in 0..6 {
+        rt.frame(0.016);
+        let column = info(&rt, "compare-col-a");
+        if column.opacity > 0.01 {
+            assert!(column.opacity > 0.99, "frame {frame}: it does not fade in, {}", column.opacity);
+            seen += 1;
+            assert!(near(column.rect[2], settled), "frame {frame}: {:?}, settled at {settled}", column.rect);
+        }
+    }
+    assert!(seen >= 4, "and it is there at once: seen in {seen} of 6 frames");
 }
 
 // case: shell.css:15105–15124 keeps the feet under the scroll and horizontally aligned with their heads.

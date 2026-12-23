@@ -113,6 +113,7 @@ mod unique_tests {
 }
 
 /// The longest path a Unix socket may have on macOS is 104 bytes (SUN_LEN), counting the terminator; Linux allows 108.
+#[cfg(unix)]
 const SOCKET_PATH_MAX: usize = 103;
 
 /// A private (0700) folder for a local socket, with a path short enough to bind `<folder>/host`. An app opened from

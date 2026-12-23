@@ -1093,7 +1093,13 @@ pub(crate) fn join_engine(window: bool) {
             }
             let _ = locust_core::engine_api::install(engine);
         }
-        Err(why) => eprintln!("{why} Turns run in this process instead."),
+        Err(why) => {
+            eprintln!("{why} Turns run in this process instead.");
+            if window {
+                let _ = std::thread::Builder::new().name("chat-local-startup".into())
+                    .spawn(|| locust_core::engine_api::api().chat_startup());
+            }
+        }
     }
 }
 
@@ -1200,6 +1206,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.rooms.load_job.set_waker(waker.clone());
     scout_cards::setup_wakers(s, &waker);
     phone_section::setup(s, waker.clone());
+    s.rooms.change_job.set_waker(waker.clone());
     s.rooms.action_job.set_waker(waker);
     if !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && !s.demo && s.session_places.is_none() {
         s.session_places = locust_core::session_import::SessionPlaces::from_env();
@@ -1421,6 +1428,10 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
+    if compare_view::asked(s).is_some() {
+        return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)
+            && (!s.draft.text.trim().is_empty() || !s.attached.is_empty() || !s.page_points.chips.is_empty());
+    }
     if background_runs::pending(s) { return false; }
     if s.compare.composer_mode != compare_view::CompareComposerMode::Direct {
         return !compare_view::file_work_busy(s)
@@ -1449,7 +1460,7 @@ fn can_send(s: &State) -> bool {
 }
 
 fn can_queue(s: &State) -> bool {
-    !background_runs::chosen(s) && !background_runs::pending(s)
+    !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
         && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
@@ -1678,8 +1689,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
 /// carryOnOffer for a stopped turn: the person's pick in Settings (`planRunsOut`) when it can run here, else the first
 /// agent Locust suggests that can.
 fn carry_offer_for(s: &State, snapshot: &ledger::Snapshot) -> Option<(String, Option<String>, Option<String>)> {
-    let (from, why) = snapshot.items.iter().find_map(|item| match item {
-        ledger::Item::CarryOn { from, why, .. } => Some((from.as_str(), why.as_str())),
+    let from = snapshot.items.iter().find_map(|item| match item {
+        ledger::Item::CarryOn { from, .. } => Some(from.as_str()),
         _ => None,
     })?;
     let spent_account = snapshot.turn_metas.iter().find(|m| m.mission_id == snapshot.tip)
@@ -1687,13 +1698,16 @@ fn carry_offer_for(s: &State, snapshot: &ledger::Snapshot) -> Option<(String, Op
     let chosen = s.data.as_ref().and_then(|store| locust_core::people::team(store).ok())
         .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
     let ready = locust_core::carry_on::installed_runtimes();
-    carry_offer_route(s, from, why, spent_account, chosen.as_ref(), &ready)
+    carry_offer_route(s, from, spent_account, chosen.as_ref(), &ready)
 }
 
-fn carry_offer_route(s: &State, from: &str, why: &str, spent: Option<&str>, chosen: Option<&locust_core::carry_on::PlanRunsOut>, ready: &[String]) -> Option<(String, Option<String>, Option<String>)> {
-    let offered = locust_core::carry_on::carry_on_offer(from, chosen, ready);
+/// App.tsx `carryOnReady` and `carryOnOffer`: an agent at its own limit is no one to hand work to, and another signed-in
+/// account of the same agent comes before another agent whatever stopped the turn.
+fn carry_offer_route(s: &State, from: &str, spent: Option<&str>, chosen: Option<&locust_core::carry_on::PlanRunsOut>, installed: &[String]) -> Option<(String, Option<String>, Option<String>)> {
+    let ready: Vec<String> = installed.iter().filter(|runtime| !s.limited_runtimes.contains_key(*runtime)).cloned().collect();
+    let offered = locust_core::carry_on::carry_on_offer(from, chosen, &ready);
     let chosen_is_offered = chosen.is_some_and(|c| c.runtime != from && ready.contains(&c.runtime));
-    if !chosen_is_offered && why == "plan" && s.engine == Some(Kind::Native)
+    if !chosen_is_offered && s.engine == Some(Kind::Native)
         && let Some(account) = s.agent_accounts.accounts.iter().find(|a| {
             a.agent.as_str() == from && a.state == locust_core::agent_accounts::AccountState::Ready
                 && Some(a.id.as_str()) != spent
@@ -2957,11 +2971,10 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                     open_recent(s, row, tx);
                 }
             }
+            // A failed read is not an empty history: what the last read brought stays, and the words say the list could
+            // not be read (App.tsx:1536–1541).
             Err(words) => {
-                s.ledger_available = false;
-                s.ledger_summaries.clear();
-                s.recent_route_keys.clear();
-                s.resolved_model_names.clear();
+                if s.recent.is_empty() { s.ledger_available = false; }
                 s.recent_error = Some(words);
             }
         }
@@ -2983,6 +2996,10 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return data && poll_data(s, now, tx);
     }
     let stood = s.frame_clock;
+    #[cfg(not(test))]
+    if !s.demo && s.engine == Some(Kind::Native) {
+        locust_core::chat_host::window_away(!s.window_focused || !tx.shown());
+    }
     s.frame_clock = working_shimmer::on_step(now);
     if tx.shown() {
         if let Some(wake) = look::orb::tick(s, now) { tx.paint_after(wake); }
@@ -3124,6 +3141,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= side_chat::poll(s);
     changed |= review_changes::poll(s, tx);
     changed |= compare_view::poll_file_work(s);
+    changed |= compare_view::poll_kept_opening(s, tx);
     changed |= compare_view::poll_in_place(s);
     changed |= compare_view::poll(s);
     changed |= compare_view::poll_kept_sources(s);
@@ -3612,7 +3630,19 @@ fn screen_work_areas() -> Vec<locust_core::window_bounds::Rect> {
     Vec::new()
 }
 
-fn on_quit(s: &mut State, _: &mut Tx) {
+static QUEUE_QUIT_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn flush_queue_before_exit(s: &mut State, tx: &mut Tx) {
+    if let Err(why) = composer_wiring::flush_queue_for_quit(s, tx) {
+        eprintln!("{why}");
+        if !cfg!(test) {
+            *QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+        }
+    }
+}
+
+fn on_quit(s: &mut State, tx: &mut Tx) {
+    flush_queue_before_exit(s, tx);
     #[cfg(any(test, target_os = "macos"))]
     if s.quit_guard.tray.is_some() {
         // A close handled by the tray never calls on_close. Do that teardown once on
@@ -3635,10 +3665,10 @@ fn on_quit(s: &mut State, _: &mut Tx) {
         stop_this_windows_turns(s);
     } else {
         locust_core::agents::dispose_probes();
-        locust_core::engine_api::api().shut_down();
-        locust_core::engine_api::api().wait_for_shutdown();
+        let engine = locust_core::engine_api::api();
+        engine.shut_down();
         // index.ts:11606-11609 on main: a quit that could not write its checkpoint exits 1.
-        if let Some(why) = locust_core::native::shutdown_failed() {
+        if let Err(why) = engine.shutdown_receipt() {
             eprintln!("{why}");
             std::process::exit(1);
         }
@@ -3684,11 +3714,12 @@ fn clear_closing_window(s: &mut State, save_attention: bool) {
     browser_mac::dispose();
 }
 
-fn on_close(s: &mut State, _: &mut Tx) {
+fn on_close(s: &mut State, tx: &mut Tx) {
     #[cfg(any(test, target_os = "macos"))]
     if s.quit_guard.tray.is_some() && rune::quitting() {
         return; // on_quit already did the real teardown for this window.
     }
+    flush_queue_before_exit(s, tx);
     clear_closing_window(s, true);
     phone_section::dispose(s);
     save_window_bounds();
@@ -3827,6 +3858,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let page = page_shown(s);
     let home_with_composer = page == pages::Page::Home && composer_target(s).is_some();
+    // The box stays under a comparison (App.tsx:11066): it asks every column, or carries on the conversation one became.
+    let compare_with_composer = s.load_error.is_none() && compare_view::on_screen(s).is_some() && composer_target(s).is_some();
     let mut thread = match page {
         pages::Page::Changes => changes_panel::view(s, &p),
         pages::Page::Routines => routines_panel::view(s, &p),
@@ -3846,13 +3879,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .is_some_and(|n| n > 0.5);
             missions_screen::view(s, &p, narrow)
         }
+        pages::Page::Compare if compare_with_composer =>
+            thread_view_with_layout(s, &p, Some(cx)),
         pages::Page::Compare => compare_view::view(s, &p),
         pages::Page::Rooms => room_screen::view(s, &p),
         pages::Page::Conversation => thread_view_with_layout(s, &p, Some(cx)),
     };
     // App.tsx:10758 keeps the keychain diagnostic in the main pane regardless
     // of screen. Workroom's own column mounts it immediately before the composer.
-    if page != pages::Page::Conversation && !home_with_composer && s.keychain_asking {
+    if page != pages::Page::Conversation && !home_with_composer && !compare_with_composer && s.keychain_asking {
         thread = col().grow(1.0).h_full().min_w(0.0)
             .child(thread.grow(1.0).min_h(0.0))
             .children(crate::keychain_note::view(true, p.dark).map(|note| note.shrink_weight(0.0)));
@@ -4053,6 +4088,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Locust taps you on the shoulder only while its window is elsewhere (attention.ts shouldNotify).
         .on_window_focus(|s: &mut State, focused: bool, _tx: &mut Tx| {
             s.window_focused = focused;
+            #[cfg(not(test))]
+            if !s.demo && s.engine == Some(Kind::Native) {
+                locust_core::chat_host::window_away(!focused || !_tx.shown());
+            }
             // Back from a sign-in window: its row offers the button again and the agents are asked again.
             if focused {
                 agents_section::window_focused(s, std::time::Instant::now());
@@ -5073,8 +5112,17 @@ fn main() {
     // The window is gone: let cancelled records land (bounded; an unresponsive server is killed by its watchdog).
     // Then whatever the quit was asked for: an update's install (index.ts:11590-11598). A quit that could not write its
     // checkpoint exits 1 and installs nothing (index.ts:11610-11613).
-    let waited = || locust_core::engine_api::api().wait_for_shutdown();
-    if let Err(why) = quit_to_install::LAST_STEP.end(waited, locust_core::native::shutdown_failed) {
+    let engine = locust_core::engine_api::api();
+    let failed = if headless {
+        // Tooling never joins the sidecar or requests an install.
+        engine.wait_for_shutdown();
+        locust_core::native::shutdown_failed()
+    } else {
+        engine.shut_down(); // idempotent if on_close or on_quit already asked
+        engine.shutdown_receipt().err()
+    };
+    let failed = failed.or_else(|| QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).take());
+    if let Err(why) = quit_to_install::LAST_STEP.end(|| {}, || failed) {
         eprintln!("{why}");
         std::process::exit(1);
     }

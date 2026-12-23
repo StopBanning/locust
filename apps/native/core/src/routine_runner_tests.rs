@@ -525,6 +525,48 @@ mod routine_runner_ts {
         assert!(mem.execution("rt_1").is_null());
     }
 
+    #[test]
+    fn job200_a_filled_empty_step_is_refused_before_any_dispatch() {
+        // routine-runner.ts:208–212.
+        let (mem, host) = harness(vec![routine(json!({"steps":["A step", "{{topic}}"],"inputs":[
+            {"key":"topic","label":"Topic","kind":"text","required":false}
+        ]}))]);
+        let result = runner(&mem, &host).run_with_inputs("rt_1", None, Some(&json!({"topic":"  "})), None);
+        assert_eq!(refused(result), "Step 2 is empty once the values are filled in. Nothing was started.");
+        assert!(host.starts().is_empty());
+        assert!(mem.execution("rt_1").is_null());
+    }
+
+    #[test]
+    fn job200_values_are_refused_when_the_routine_asks_for_none_but_declared_unused_inputs_are_allowed() {
+        // routine-runner.ts:195–201; routine-inputs.ts:116–131 permits unused declarations.
+        for over in [json!({}), json!({"inputs":[]})] {
+            let (mem, host) = harness(vec![routine(over)]);
+            let r = runner(&mem, &host);
+            assert_eq!(refused(r.run_with_inputs("rt_1", None, Some(&json!({"topic":"entered"})), None)), "This routine does not ask for any values.");
+            assert!(host.starts().is_empty());
+            assert!(mem.execution("rt_1").is_null());
+        }
+        let (mem, host) = harness(vec![routine(json!({"steps":["Read"],"inputs":[
+            {"key":"topic","label":"Topic","kind":"text","required":false}
+        ]}))]);
+        ok(runner(&mem, &host).run_with_inputs("rt_1", None, Some(&json!({"topic":"unused"})), None));
+        assert_eq!(host.starts()[0].prompt, "Read");
+    }
+
+    #[test]
+    fn job200_link_start_announces_the_number_of_calls_without_echoing_the_body() {
+        // routine-runner.ts:702–708.
+        for (count, calls) in [(1, "1 call"), (2, "2 calls")] {
+            let (mem, host) = harness(vec![routine(json!({"steps":["Read"],"schedule":{"kind":"hook"}}))]);
+            let arrived = Arrival::Hook(crate::routine_hooks::HookBatch { ids: vec!["fixture".into()], count,
+                at: 0, body: "fixture body".into(), content_type: "text/plain".into() });
+            ok(runner(&mem, &host).run("rt_1", Some(&arrived)));
+            assert_eq!(host.starts().len(), 1);
+            assert_eq!(host.notices(), vec![format!("Started because a link was called. {calls} folded into this Ask run.")]);
+        }
+    }
+
     // --- a routine that runs on its own ---
 
     const NOON: &str = "2026-09-05T12:00:00.000Z";

@@ -2,6 +2,7 @@
 //! one ask, two or three models side by side; the person keeps one.
 
 use crate::store::Store;
+use crate::groups::utf16_prefix;
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -155,7 +156,7 @@ impl CompareRoute {
         let account = obj
             .get("account")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && s.len() <= 80)
+            .filter(|s| !s.is_empty() && units(s) <= 80)
             .map(str::to_owned);
         let effort = text_field(obj.get("effort"), 40);
         let label = text_field(obj.get("label"), 120);
@@ -386,7 +387,7 @@ impl Compare {
             let brought = k.get("brought").and_then(Value::as_array).map(|arr| {
                 arr.iter()
                     .filter_map(Value::as_str)
-                    .filter(|s| !s.is_empty() && s.len() <= 500)
+                    .filter(|s| !s.is_empty() && units(s) <= 500)
                     .take(MAX_BROUGHT)
                     .map(str::to_owned)
                     .collect()
@@ -455,9 +456,14 @@ impl Compare {
     }
 }
 
+/// A length as Electron measures it (a JavaScript string's length): UTF-16 units, not bytes.
+fn units(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
 fn text_field(val: Option<&Value>, max: usize) -> Option<String> {
     val.and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= max)
+        .filter(|s| !s.is_empty() && units(s) <= max)
         .map(str::to_owned)
 }
 
@@ -468,7 +474,7 @@ fn string_list(val: Option<&Value>, max_item_len: usize, max_items: usize) -> Ve
     let mut items: Vec<String> = arr
         .iter()
         .filter_map(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= max_item_len)
+        .filter(|s| !s.is_empty() && units(s) <= max_item_len)
         .map(str::to_owned)
         .collect();
     if items.len() > max_items {
@@ -810,6 +816,21 @@ pub struct CompareStore {
     copy_root: Option<PathBuf>,
 }
 
+/// The receipt has already been admitted by the engine, even if its comparison is now gone.
+pub fn admitted_receipt_problem(mission_id: &str) -> String {
+    format!("Conversation {mission_id} started, but Locust could not record it in the comparison.")
+}
+
+fn record_turn_error(mission_id: &str, why: String) -> String {
+    // Preserve the store's established validation errors for callers which did not admit a turn.
+    // Actual admission callers use admitted_receipt_problem even for a vanished column.
+    if matches!(why.as_str(), "That comparison has no such column." | "That comparison is no longer here.") {
+        why
+    } else {
+        admitted_receipt_problem(mission_id)
+    }
+}
+
 impl CompareStore {
     pub fn new(root_dir: PathBuf, copy_root: Option<PathBuf>) -> Result<Self, String> {
         if !root_dir.is_absolute() {
@@ -927,7 +948,7 @@ impl CompareStore {
         if let Some(msg) = compare_skill_refusal(&input.routes) {
             return Err(msg);
         }
-        if prompt.is_empty() || prompt.len() > MAX_PROMPT {
+        if prompt.is_empty() || units(&prompt) > MAX_PROMPT {
             return Err("There is nothing to compare.".into());
         }
         if !(MIN_COMPARE_SLOTS..=MAX_COMPARE_SLOTS).contains(&input.routes.len()) {
@@ -948,10 +969,10 @@ impl CompareStore {
                 if !(route.mode.as_deref() == Some("auto") && input.changes) {
                     route.mode = None;
                 }
-                route.label = route.label.map(|l| l.chars().take(120).collect());
+                route.label = route.label.map(|l| utf16_prefix(&l, 120));
                 route.why = route.why.and_then(|w| {
                     let t = w.trim();
-                    (!t.is_empty()).then(|| t.chars().take(400).collect())
+                    (!t.is_empty()).then(|| utf16_prefix(t, 400))
                 });
                 CompareSlot {
                     slot: COMPARE_SLOTS[i],
@@ -1001,7 +1022,7 @@ impl CompareStore {
                 col.mission_ids.drain(0..col.mission_ids.len() - MAX_TURNS_PER_SLOT);
             }
             Ok(c)
-        })
+        }).map_err(|why| record_turn_error(mission_id, why))
     }
 
     pub fn retry(&self, compare_id: &str, slot: CompareSlotId, mission_id: &str) -> Result<Compare, String> {
@@ -1020,7 +1041,7 @@ impl CompareStore {
             }
             col.mission_ids.push(mission_id.to_owned());
             Ok(c)
-        })
+        }).map_err(|why| record_turn_error(mission_id, why))
     }
 
     pub fn refuse(&self, compare_id: &str, slot: CompareSlotId, why: &str) -> Result<Compare, String> {
@@ -1030,7 +1051,7 @@ impl CompareStore {
                 .iter_mut()
                 .find(|s| s.slot == slot)
                 .ok_or_else(|| "That comparison has no such column.".to_string())?;
-            col.refused = Some(why.chars().take(1_000).collect());
+            col.refused = Some(utf16_prefix(why, 1_000));
             Ok(c)
         })
     }
@@ -1077,7 +1098,7 @@ impl CompareStore {
                 .find(|letter| !c.slots.iter().any(|col| col.slot == *letter))
                 .ok_or_else(|| format!("A comparison is at most {MAX_COMPARE_SLOTS} models."))?;
             route.mode = None;
-            route.label = route.label.map(|l| l.chars().take(120).collect());
+            route.label = route.label.map(|l| utf16_prefix(&l, 120));
             c.slots.push(CompareSlot {
                 slot,
                 route,
@@ -1104,7 +1125,7 @@ impl CompareStore {
                 model: r.model,
                 account: r.account,
                 effort: r.effort,
-                label: r.label.map(|l| l.chars().take(120).collect()),
+                label: r.label.map(|l| utf16_prefix(&l, 120)),
                 mode: None,
                 instructions: None,
                 why: None,
@@ -1137,7 +1158,7 @@ impl CompareStore {
             let criteria = criteria
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(MAX_JUDGE_CRITERIA).collect());
+                .map(|s| utf16_prefix(s, MAX_JUDGE_CRITERIA));
             c.judge = Some(CompareJudge {
                 route: clean_route(route),
                 mission_ids,
@@ -1231,6 +1252,24 @@ mod tests {
     }
 
     // Electron main/compare-store.ts:220–228,260–269: distinct comparisons still use
+    #[test]
+    fn an_admitted_compare_turn_whose_receipt_fails_names_its_conversation() {
+        let root = temp_dir("missing-receipt");
+        let store = CompareStore::new(root.clone(), None).unwrap();
+        let compare = store.create(CreateCompareInput {
+            teammate_id: None, prompt: "Read this".into(),
+            routes: vec![CompareRoute::new("codex", "a"), CompareRoute::new("codex", "b")],
+            changes: false, changes_in: None, blind: false, base: None, rerun_of: None,
+        }).unwrap();
+        // The engine has admitted mission_new; the store becomes unreadable before
+        // its receipt. Electron index.ts:7988–7991 records only after admission.
+        fs::write(store.file_path(), b"not JSON").unwrap();
+        let error = store.add_turn(&compare.compare_id, CompareSlotId::A, "mission_new").unwrap_err();
+        assert!(error.contains("mission_new") && error.contains("started") && error.contains("could not"), "{error}");
+        assert_eq!(fs::read(store.file_path()).unwrap(), b"not JSON");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     // the same write queue because they share one JSON file.
     #[test]
     fn overlapping_compare_writers_keep_both_receipts_in_the_shared_file() {
@@ -1801,6 +1840,10 @@ pub fn compare_route_name(route: &CompareRoute) -> String {
 #[cfg(test)]
 #[path = "compare_remembered_tests.rs"]
 mod compare_remembered_tests;
+
+#[cfg(test)]
+#[path = "compare_text_length_tests.rs"]
+mod compare_text_length_tests;
 
 #[cfg(test)]
 #[path = "compare_route_label_tests.rs"]

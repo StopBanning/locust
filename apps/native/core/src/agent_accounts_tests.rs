@@ -115,15 +115,19 @@ fn removes_only_the_home_locust_made_and_refuses_a_link_pointing_elsewhere() {
     assert_eq!(accounts.list().unwrap().iter().map(|x| x.id.clone()).collect::<Vec<_>>(), vec![b.id.clone()]);
     assert_eq!(accounts.launch_env("codex", Some(&a.id)), Err(REMOVED.into()));
     // A home swapped for a link to somewhere else: nothing there is touched.
-    let elsewhere = s.0.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    std::fs::write(elsewhere.join("keep.txt"), "mine").unwrap();
-    std::fs::remove_dir_all(accounts.home_for(&b.id)).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, accounts.home_for(&b.id)).unwrap();
-    assert_eq!(accounts.remove(&b.id), Err(MOVED.into()));
-    assert_eq!(accounts.launch_env("codex", Some(&b.id)), Err(MOVED.into()));
-    assert!(elsewhere.join("keep.txt").exists());
-    assert_eq!(accounts.list().unwrap().len(), 1);
+    // Creating symlinks without elevation is Unix-only.
+    #[cfg(unix)]
+    {
+        let elsewhere = s.0.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("keep.txt"), "mine").unwrap();
+        std::fs::remove_dir_all(accounts.home_for(&b.id)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, accounts.home_for(&b.id)).unwrap();
+        assert_eq!(accounts.remove(&b.id), Err(MOVED.into()));
+        assert_eq!(accounts.launch_env("codex", Some(&b.id)), Err(MOVED.into()));
+        assert!(elsewhere.join("keep.txt").exists());
+        assert_eq!(accounts.list().unwrap().len(), 1);
+    }
 }
 
 #[test]
@@ -157,6 +161,56 @@ fn tracks_waiting_success_cancellation_and_interrupted_sign_ins() {
     accounts.login(&a.id).unwrap();
     let (later, _) = super::tests::accounts(&s.0);
     assert_eq!(state(&later), AccountState::Failed);
+}
+
+// Electron agent-accounts.ts:142 disposes the owner's pending sign-ins on quit.
+#[test]
+fn closing_the_owner_stops_a_pending_sign_in_and_ignores_its_late_success() {
+    let s = scratch();
+    let (accounts, sign) = accounts(&s.0);
+    let a = accounts.add("codex", "Work").unwrap();
+    accounts.login(&a.id).unwrap();
+    accounts.dispose();
+    assert!(sign.cancelled.load(Ordering::SeqCst));
+    (sign.dones.lock().unwrap().remove(0))(true);
+    assert_eq!(accounts.list().unwrap()[0].state, AccountState::Failed);
+    assert!(accounts.login(&a.id).is_err(), "closing cannot start another sign-in");
+    assert_eq!(sign.started.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn closing_the_owner_also_cancels_a_sign_in_handle_returned_after_quit() {
+    use std::sync::mpsc;
+    let s = scratch();
+    let (entered, in_start) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled_by_login = cancelled.clone();
+    let login: Arc<Login> = Arc::new(move |_, _, _, done: Done| {
+        entered.send(done).unwrap();
+        held.lock().unwrap().recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+        let cancelled = cancelled_by_login.clone();
+        Ok(Box::new(move || cancelled.store(true, Ordering::SeqCst)) as Cancel)
+    });
+    let accounts = Accounts::new(&s.0, login, Box::new(|| None), Box::new(|_, _| false));
+    let a = accounts.add("codex", "Work").unwrap();
+    std::thread::scope(|threads| {
+        let worker = threads.spawn(|| accounts.login(&a.id));
+        let done = in_start.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+        accounts.dispose();
+        let before = accounts.wait_for_closed_changes(std::time::Duration::ZERO);
+        // Let the opening job hand back its process handle only now.
+        release.send(()).unwrap();
+        let _ = worker.join().unwrap();
+        let after = accounts.wait_for_closed_changes(std::time::Duration::ZERO);
+        done(true);
+        assert!(!before, "a clean quit cannot be confirmed while the child handle is outstanding");
+        assert!(after, "after the late handle was cancelled, quit can be confirmed");
+    });
+    assert!(cancelled.load(Ordering::SeqCst), "a handle that arrived after dispose must be cancelled");
+    assert_eq!(accounts.list().unwrap()[0].state, AccountState::Failed);
+    assert!(accounts.for_new("codex").unwrap().is_none());
 }
 
 #[test]
@@ -610,26 +664,29 @@ mod new_conversation_sends {
     use super::*;
     use crate::native::{Origin, Send, carry_with, send, send_from};
 
-    struct Drive {
+    pub(super) struct Drive {
         _engine: crate::native::hooks::Guard,
         _policy: NoPolicy,
         _scratch: Scratch,
-        store: crate::store::Store,
-        accounts: Arc<Accounts>,
+        pub(super) store: crate::store::Store,
+        pub(super) accounts: Arc<Accounts>,
         sign: Arc<Sign>,
         work: PathBuf,
         log: PathBuf,
     }
 
     impl Drive {
-        fn new() -> Self {
+        fn new() -> Self { Self::with_engine_account_gate(false) }
+
+        pub(super) fn with_engine_account_gate(engine_gate: bool) -> Self {
             let scratch = scratch();
             let work = scratch.0.join("work");
             let log = scratch.0.join("account-launches.jsonl");
             std::fs::create_dir_all(&work).unwrap();
             std::fs::create_dir_all(scratch.0.join("electron/mission-ledger")).unwrap();
             let store = crate::store::Store::new(scratch.0.join("native"), scratch.0.join("electron")).unwrap();
-            let (accounts, sign) = accounts(store.root());
+            let (mut accounts, sign) = accounts(store.root());
+            if engine_gate { accounts.in_use = Box::new(crate::native::account_in_use); }
             let accounts = register(Arc::new(accounts));
             let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py");
             let fake = scratch.0.join("agent.py");
@@ -658,7 +715,7 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
             Self { _engine: engine, _policy: policy, _scratch: scratch, store, accounts, sign, work, log }
         }
 
-        fn job(&self, runtime: &str, conversation: Option<&str>) -> Send {
+        pub(super) fn job(&self, runtime: &str, conversation: Option<&str>) -> Send {
             Send {
                 teammate: crate::engine::Teammate {
                     id: "tm_test_account".into(),
@@ -678,11 +735,11 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
             }
         }
 
-        fn sign_in(&self, id: &str, ok: bool) {
+        pub(super) fn sign_in(&self, id: &str, ok: bool) {
             finish_signin(&self.accounts, &self.sign, id, ok);
         }
 
-        fn observe(&self, runtime: &str, id: &str, account: Option<&str>, expected_launches: usize) -> Value {
+        pub(super) fn observe(&self, runtime: &str, id: &str, account: Option<&str>, expected_launches: usize) -> Value {
             let deadline = std::time::Instant::now() + crate::load_waits::UNDER_LOAD;
             while crate::native::owns(id) {
                 assert!(std::time::Instant::now() < deadline, "the fake agent did not settle");
@@ -729,6 +786,24 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
         d.sign_in(&max, true);
         assert!(d.accounts.list().unwrap().iter().any(|a| a.name == "max" && a.state == AccountState::Ready));
         d.start("claude", None, None, Some(&max));
+    }
+
+    // No Electron case: a rejected promise leaves its queue usable (agent-accounts.ts:80–119), and so must a panic here.
+    // Turns wait for the same gate as a sign-in, so a gate left poisoned would stop every later turn until a restart.
+    #[test]
+    fn a_sign_in_that_panics_does_not_stop_later_account_changes_or_turns() {
+        let d = Drive::new();
+        let broken = Accounts::new(&d._scratch.0.join("broken"), Arc::new(|_, _, _, _| panic!("this sign-in panics")),
+            Box::new(|| None), Box::new(|_, _| false));
+        let id = broken.add("codex", "Work").unwrap().id;
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| broken.request(Change::Login(id.clone())))).is_err());
+
+        assert_eq!(broken.request(Change::Read).unwrap().accounts.len(), 1, "the same list still reads");
+        broken.request(Change::Cancel(id.clone())).unwrap();
+        assert!(broken.request(Change::Remove(id)).unwrap().accounts.is_empty());
+        let work = d.accounts.add("claude", "Work").unwrap().id;
+        d.sign_in(&work, true);
+        d.start("claude", None, None, Some(&work));
     }
 
     // case: leaves them where they are when the sign-in fails, or when another added account already has them
@@ -868,4 +943,29 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
         let reply = d.start("claude", Some(&first), None, None);
         assert_eq!(reply, first, "the fresh default does not turn a reply into a new conversation");
     }
+    #[test]
+    fn the_actual_engine_quit_cancels_its_registered_account_sign_in() {
+        // Electron agent-accounts.ts:142 disposes the owner's sign-ins on quit.
+        // The real engine shutdown is process-wide, so isolate it.
+        const CHILD: &str = "LOCUST_ACCOUNT_QUIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "agent_accounts::tests::new_conversation_sends::the_actual_engine_quit_cancels_its_registered_account_sign_in", "--nocapture"])
+                .env(CHILD, "1").output().unwrap();
+            assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+            return;
+        }
+        let d = Drive::with_engine_account_gate(true);
+        let id = d.accounts.add("claude", "Fixture").unwrap().id;
+        d.accounts.login(&id).unwrap();
+        assert_eq!(d.accounts.list().unwrap()[0].state, AccountState::Waiting);
+        crate::native::shutdown_in_background();
+        crate::native::shutdown_receipt().unwrap();
+        assert!(d.sign.cancelled.load(Ordering::SeqCst), "the engine quit must cancel the login it owns");
+        assert!(crate::native::account_command(Change::Login(id)).unwrap_err().contains("closing"));
+    }
 }
+
+#[path = "agent_accounts_engine_tests.rs"]
+mod engine_accounts;

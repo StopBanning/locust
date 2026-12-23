@@ -14,10 +14,11 @@
 //! if the application process exits before its runner returns, it cannot promise
 //! that the child exited with it. Normal runner cleanup applies while Locust lives.
 
-use crate::cloud_computer::{
-    CloudComputerHost, CommandAnswer, GhRequest, GitRequest, SignInIo,
-    runner::{LocalSignIn, run_gh, run_git},
-};
+#[cfg(not(unix))]
+use crate::cloud_computer::SignInEvent;
+#[cfg(unix)]
+use crate::cloud_computer::runner::{LocalSignIn, run_gh, run_git};
+use crate::cloud_computer::{CloudComputerHost, CommandAnswer, GhRequest, GitRequest, SignInIo};
 use crate::cloud_tasks::Ran;
 use crate::cloud_turn_dispatch::{
     CloudDispatchError, CloudDispatchInput, CloudPrepareRequest, CloudSpawnCall, CloudTarget,
@@ -182,6 +183,7 @@ trait Ports: Send + Sync {
 }
 
 struct Local;
+#[cfg(unix)]
 impl Ports for Local {
     fn gh_path(&self) -> Option<PathBuf> {
         let preferred = PathBuf::from(crate::github_account::real_gh_command());
@@ -204,6 +206,31 @@ impl Ports for Local {
     }
     fn sign_in(&self, exe: &Path) -> Box<dyn SignInIo> {
         Box::new(LocalSignIn::new(exe.to_path_buf()))
+    }
+}
+
+#[cfg(not(unix))]
+struct UnavailableSignIn;
+#[cfg(not(unix))]
+impl SignInIo for UnavailableSignIn {
+    fn start(&mut self, _argv: &[String]) -> Result<u64, ()> { Err(()) }
+    fn next_event(&mut self, _max_wait: Duration) -> SignInEvent { SignInEvent::TimedOut }
+    fn port_free(&mut self, _port: u16) -> bool { false }
+    fn reaches(&mut self, _relay: u64, _forward: u64, _port: u16, _max_wait: Duration) -> bool { false }
+    fn stop(&mut self, _process: u64) {}
+}
+
+#[cfg(not(unix))]
+impl Ports for Local {
+    fn gh_path(&self) -> Option<PathBuf> { None }
+    fn gh(&self, _exe: &Path, _req: GhRequest<'_>) -> CommandAnswer {
+        CommandAnswer { code: 127, stdout: Vec::new(), stderr: b"Cloud computers are unavailable on this platform.".to_vec() }
+    }
+    fn git(&self, _req: GitRequest<'_>) -> CommandAnswer {
+        CommandAnswer { code: 127, stdout: Vec::new(), stderr: b"Cloud computers are unavailable on this platform.".to_vec() }
+    }
+    fn sign_in(&self, _exe: &Path) -> Box<dyn SignInIo> {
+        Box::new(UnavailableSignIn)
     }
 }
 
@@ -369,7 +396,7 @@ pub struct CloudService(Option<Arc<Inner>>);
 impl CloudService {
     pub fn new(paths: CloudServicePaths, hooks: CloudServiceHooks) -> Self {
         Self::with_ports(
-            std::env::var_os("LOCUST_NATIVE_CLOUD").is_some_and(|value| value == "1"),
+            cfg!(unix) && std::env::var_os("LOCUST_NATIVE_CLOUD").is_some_and(|value| value == "1"),
             paths,
             hooks,
             Arc::new(Local),

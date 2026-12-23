@@ -292,7 +292,12 @@ fn uncertain_progress_blocks_replay_removal_and_stale_acknowledgements() {
         .unwrap()
         .to_owned();
     mutate(&store, &id, |r| {
-        r["execution"] = json!({"attemptId":"ra_a","status":"held"});
+        // Electron routine-store.ts:232–251, 277–304: a real held
+        // receipt includes its attempt's frozen route, steps and instants.
+        // A status word alone is an unreadable receipt, not an attempt.
+        r["execution"] = json!({"attemptId":"ra_a","status":"held","step":1,"of":1,
+            "workspaceId":"ws_test","steps":r["steps"],"route":r["route"],
+            "startedAt":r["createdAt"],"updatedAt":r["createdAt"]});
         Ok(())
     })
     .unwrap();
@@ -306,7 +311,9 @@ fn uncertain_progress_blocks_replay_removal_and_stale_acknowledgements() {
     assert_eq!(after_keep["lastRunAt"], kept_at);
     assert_eq!(after_keep["schedule"]["kind"], "every");
     mutate(&store, &id, |r| {
-        r["execution"] = json!({"attemptId":"ra_b","status":"held"});
+        r["execution"] = json!({"attemptId":"ra_b","status":"held","step":1,"of":1,
+            "workspaceId":"ws_test","steps":r["steps"],"route":r["route"],
+            "startedAt":r["createdAt"],"updatedAt":r["createdAt"]});
         Ok(())
     })
     .unwrap();
@@ -353,6 +360,25 @@ fn restart_holds_dispatch_and_paused_schedule_records_no_miss() {
     assert!(!record_misses(&store, Local::now()).unwrap());
     pause(&store, &id, false, &now()).unwrap();
     assert!(!record_misses(&store, Local::now()).unwrap());
+    std::fs::remove_dir_all(root).unwrap();
+}
+// A routine whose finished copy still waits for Keep or Discard has not missed its time.
+#[test]
+fn a_routine_with_changes_waiting_to_be_kept_records_no_miss() {
+    let (root, store) = fixture();
+    save(&store, json!({"name":"Test","teammateId":"codec","steps":["One"],"schedule":{"kind":"every","hours":1}})).unwrap();
+    let id = list(&store).unwrap()["routines"][0]["routineId"].as_str().unwrap().to_owned();
+    let staged = json!({"attemptId": "a1", "finishedAt": "2026-10-01T10:00:00.000Z", "folder": "C:/work", "changed": ["receipt.txt"], "deleted": []});
+    assert!(progress::valid_staged(&staged));
+    mutate(&store, &id, |r| {
+        r["createdAt"] = json!((chrono::Utc::now() - Duration::days(7)).to_rfc3339());
+        r["staged"] = staged.clone();
+        Ok(())
+    }).unwrap();
+    assert!(!record_misses(&store, Local::now()).unwrap());
+    assert!(list(&store).unwrap()["routines"][0]["missedAt"].is_null());
+    mutate(&store, &id, |r| { r.as_object_mut().unwrap().remove("staged"); Ok(()) }).unwrap();
+    assert!(record_misses(&store, Local::now()).unwrap(), "the same routine without them has missed it");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -586,4 +612,34 @@ fn a_routine_summary_reports_step_count_and_zero_one_or_many_runs() {
         assert_eq!(super::run_summary(&serde_json::json!({"steps":steps,"runs":runs})), expected,
             "a routine describes actual steps and run counts");
     }
+}
+
+#[test]
+fn job200_edit_can_clear_last_input_by_null_or_empty_list_and_checks_new_placeholders() {
+    // routine-store.ts:461–479: omitted keeps declarations, null/[] remove, only longstanding
+    // markers in routines which never had inputs may stay undeclared.
+    let (root, store) = fixture();
+    for clear in [Value::Null, json!([])] {
+        save(&store, json!({"name":"Read","teammateId":"codec","steps":["Read {{topic}}"],"inputs":[
+            {"key":"topic","label":"Topic","kind":"text","required":false}
+        ]})).unwrap();
+        let row = list(&store).unwrap()["routines"][0].clone();
+        let id = row["routineId"].clone();
+        assert!(save(&store, json!({"routineId":id,"name":"Read","steps":["Read {{topic}}"],"inputs":clear})).unwrap_err().contains("not declared"));
+        save(&store, json!({"routineId":id,"name":"Read","steps":["Read"]})).unwrap();
+        assert_eq!(list(&store).unwrap()["routines"][0]["inputs"], row["inputs"]);
+        save(&store, json!({"routineId":id,"name":"Read","steps":["Read"],"inputs":clear})).unwrap();
+        let kept = list(&store).unwrap()["routines"][0].clone();
+        assert!(kept.get("inputs").is_none(), "clearing inputs must remove their stored declaration");
+        assert!(serde_json::from_slice::<Value>(&std::fs::read(store.root().join("routines.json")).unwrap()).unwrap()["routines"][0].get("inputs").is_none(), "not merely hidden on read");
+        assert!(save(&store, json!({"routineId":id,"name":"Read","steps":["Read {{new}}"]})).unwrap_err().contains("not declared"));
+        remove(&store, id.as_str().unwrap()).unwrap();
+    }
+    let old = json!({"routineId":"rt_legacy","name":"Read","teammateId":"codec",
+        "steps":["Read {{literal}}"],"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"},
+        "createdAt":"2026-09-05T00:00:00.000Z","runs":0,"learnedFrom":[]});
+    store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[old]})).unwrap();
+    save(&store, json!({"routineId":"rt_legacy","name":"New name","steps":["Read {{literal}}"],"inputs":[]})).unwrap();
+    assert!(save(&store, json!({"routineId":"rt_legacy","name":"New name","steps":["Read {{literal}} {{new}}"]})).unwrap_err().contains("{{new}}"));
+    std::fs::remove_dir_all(root).unwrap();
 }

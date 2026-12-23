@@ -47,11 +47,24 @@ struct Wire {
     sent: Mutex<Vec<Sent>>,
     edited: Mutex<Vec<(String, String)>>,
     next: AtomicU64,
+    journal: Option<PathBuf>,
+}
+
+impl Wire {
+    fn record(&self, word: &str) {
+        if let Some(path) = &self.journal {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            writeln!(file, "{word}").unwrap();
+        }
+    }
 }
 
 impl ChatTransport for Wire {
-    fn stop(&self) {}
+    fn stop(&self) { self.record("stop"); }
     fn send(&self, _place: &str, text: &str, extra: &ChatSendExtra) -> Option<String> {
+        if text.contains("needs your approval") { self.record("card"); }
+        if text.contains("The synthetic answer.") { self.record("reply"); }
         self.sent.lock().unwrap().push(Sent { text: text.to_owned(), extra: extra.clone() });
         Some(format!("msg_{}", self.next.fetch_add(1, Ordering::SeqCst)))
     }
@@ -119,12 +132,14 @@ impl ChatApp for StandIn {
         }
     }
     fn verify(&self, _secret: &str) -> Result<ChatBot, String> {
+        if _secret == "stand-in-rejected" { return Err(format!("Provider refused {_secret}")); }
         Ok(ChatBot { id: "7".into(), username: "tides_bot".into(), name: "Tides".into(), extra: BTreeMap::new() })
     }
     fn keeps(&self, secret: &str) -> bool {
         secret.starts_with("stand-in-")
     }
     fn connect(&self, _secret: &str, _bot: &ChatBot, events: Arc<dyn ChatEvents>) -> Arc<dyn ChatTransport> {
+        self.wire.record("connect");
         events.connected();
         self.wire.clone()
     }
@@ -527,4 +542,339 @@ fn a_record_names_how_a_card_was_answered_and_nothing_for_another_card() {
     assert_eq!(answer_in_record(&path, "appr_always"), Some(SettledHow::Allowed));
     assert_eq!(answer_in_record(&path, "appr_other"), None);
     assert_eq!(answer_in_record(&h.root.join("missing.jsonl"), &id), None);
+}
+
+// Two actual processes and the private engine socket. Only the transport, model admission
+// and final ledger reply are faked; the link, persisted pairing and host entry are real.
+const OWNER_STAGE: &str = "LOCUST_TEST_CHAT_OWNER_STAGE";
+const OWNER_ROOT: &str = "LOCUST_TEST_CHAT_OWNER_ROOT";
+const OWNER_TEST: &str = "chat_host::tests::the_window_and_engine_own_one_chat_link";
+
+fn process_link(root: &Path, journal: bool, app: &str) -> Arc<ChatLink> {
+    let wire = Arc::new(Wire { journal: journal.then(|| root.join("counts")), ..Default::default() });
+    create_chat_link(
+        Arc::new(StandIn { words: words(), wire: wire.clone(), codes: AtomicU64::new(1) }),
+        ChatLinkOptions {
+            directory: root.join(app),
+            secrets: Arc::new(XorBox),
+            refusal: Arc::new(|| None),
+            computer: Arc::new(|| "test computer".into()),
+            team: Arc::new(team),
+            start: Arc::new(move |_, _, _| {
+                wire.record("start");
+                ChatStart::Ok { mission_id: "m_owner".into() }
+            }),
+            read: Arc::new(|id| Some(ChatMission {
+                mission_id: id.into(), phase: "completed".into(),
+                events: vec![serde_json::json!({"type":"message.delta", "payload":{"itemId":"answer","operation":"replace","text":"The synthetic answer.","final":true}})],
+                started_by_kind: None, continues_from_mission_id: None, host_failure_message: None,
+            })),
+            live: Arc::new(|_| false), carried: Arc::new(|_| false),
+            waiting: Arc::new(Vec::new), decide: Arc::new(|_| false), changed: None,
+            note: None, now: None, typing_ms: None,
+        },
+    )
+}
+
+pub(super) fn process_test_host() -> Option<Arc<ChatHost>> {
+    let root = PathBuf::from(std::env::var_os(OWNER_ROOT)?);
+    let h = Arc::new(ChatHost {
+        discord: process_link(&root, true, "discord"),
+        slack: process_link(&root, true, "slack"),
+        telegram: process_link(&root, true, "telegram"),
+        stop_watch: Arc::new(AtomicBool::new(false)), watcher: Mutex::new(None), _lease: None,
+    });
+    h.discord.load();
+    h.slack.load();
+    h.telegram.load();
+    Some(h)
+}
+
+fn owner_incoming(link: &Arc<ChatLink>, id: &str, text: &str) {
+    link.handle_message(ChatIncoming {
+        from: "person".into(), bot: false, place: "chat_1".into(), direct: true,
+        id: id.into(), text: Some(text.into()), sent_at: chrono::Utc::now().timestamp_millis() as u64,
+        reply_to: None, answer_to: Some(id.into()), name: Some("Test".into()), username: None,
+        command: None, respond: None,
+    });
+}
+
+fn owner_work(h: &ChatHost) {
+    owner_incoming(&h.telegram, "same-update", "/ada hello");
+    let card = Request {
+        approval_id: "a_owner".into(), mission_id: "m_owner".into(),
+        runtime: "codex".into(), kind: Kind::Command, summary: "Check".into(),
+        detail: "echo synthetic".into(), cwd: None, requested_at: "2026-01-01T00:00:00Z".into(),
+        always_covers: None, always_key: None, data_sent_says: None, reversible_says: None,
+        patch: None, claude_input: None, skippable: false, answer_in: None, questions: Vec::new(),
+    };
+    h.telegram.card_raised(&card, Some("Ada"));
+    h.telegram.card_raised(&card, Some("Ada"));
+    on_run_ended("m_owner");
+    on_run_ended("m_owner");
+}
+
+fn await_word(read: &std::sync::mpsc::Receiver<String>, word: &str) -> String {
+    loop {
+        let line = read.recv_timeout(Duration::from_secs(30)).expect("child did not report its boundary");
+        if line.starts_with(word) { return line; }
+    }
+}
+
+#[test]
+fn the_window_and_engine_own_one_chat_link() {
+    owner_processes(OWNER_TEST, false);
+}
+
+#[test]
+fn the_window_and_engine_own_one_chat_link_over_loopback() {
+    owner_processes("chat_host::tests::the_window_and_engine_own_one_chat_link_over_loopback", true);
+}
+
+#[test]
+fn chat_settings_actions_and_away_use_the_engine_owner() {
+    owner_processes("chat_host::tests::chat_settings_actions_and_away_use_the_engine_owner", true);
+}
+
+fn owner_processes(test_name: &str, tcp: bool) {
+    let actions = test_name.ends_with("chat_settings_actions_and_away_use_the_engine_owner");
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+    }
+    use crate::engine_api::{self, EngineApi};
+    use crate::engine_process::{Client, Server, SOCKET};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let stage = std::env::var(OWNER_STAGE).unwrap_or_default();
+    if stage == "restart" {
+        engine_api::InProcess.chat_startup();
+        let h = host().unwrap();
+        assert!(h.telegram.settings().chat.is_some(), "the next owner reads the same pairing");
+        // The window may still show an older Settings row, so the owner asks the organization's policy itself.
+        let off = serde_json::json!({"version": 1, "chatApps": false}).as_object().unwrap().clone();
+        crate::org_policy::use_policy_on_this_thread(Some(crate::org_policy::PolicyState {
+            path: "/admin/policy.json".into(), present: true, policy: off, error: None,
+        }));
+        let refused = local_request(ChatAppId::Telegram, ChatChange::Remove).unwrap();
+        crate::org_policy::use_policy_on_this_thread(None);
+        assert!(refused.message.as_deref().unwrap_or_default().contains("Teammates in chat apps are off."), "{:?}", refused.message);
+        assert!(refused.chat.is_some() && h.telegram.settings().chat.is_some(), "a refused change changes nothing");
+        engine_api::InProcess.chat_shutdown();
+        return;
+    }
+    if stage == "engine" {
+        let root = PathBuf::from(std::env::var_os(OWNER_ROOT).unwrap());
+        let _server = if tcp {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().map_while(Result::ok) {
+                    let mut line = String::new();
+                    BufReader::new(&mut stream).read_line(&mut line).unwrap();
+                    if let Ok(request) = serde_json::from_str(&line) {
+                        let reply = crate::engine_process::answer_chat_loopback(&request);
+                        if actions {
+                            assert!(!reply.to_string().contains("stand-in-token"), "the private reply contains only public settings");
+                        }
+                        writeln!(stream, "{reply}").unwrap();
+                    }
+                }
+            });
+            engine_api::InProcess.chat_startup();
+            println!("OWNER_READY {address}");
+            None
+        } else {
+            let server = Server::start(&root.join("native")).expect("engine can listen");
+            assert!(server.socket().exists());
+            // Before the first request: the owner starts at engine launch.
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !std::fs::read_to_string(root.join("counts")).unwrap_or_default().lines().any(|line| line == "connect") {
+                assert!(std::time::Instant::now() < deadline, "owner never connected at startup");
+                std::thread::yield_now();
+            }
+            println!("OWNER_READY");
+            Some(server)
+        };
+        std::io::stdout().flush().unwrap();
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line).unwrap();
+        let h = host().unwrap();
+        if actions {
+            assert!(!WINDOW_AWAY.load(Ordering::SeqCst), "existing reads carried the window's focused state");
+            let code = line.trim().strip_prefix("pair ").unwrap();
+            owner_incoming(&h.telegram, "pair-action", &format!("/start {code}"));
+            assert!(h.telegram.settings().chat.is_some());
+        } else {
+            assert_eq!(line.trim(), "prepare");
+        }
+        println!("OWNER_PREPARED");
+        std::io::stdout().flush().unwrap();
+        line.clear();
+        std::io::stdin().lock().read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "work");
+        if actions {
+            assert!(h.telegram.settings().bot.is_none(), "window unlinked the owner");
+            assert!(h.telegram.settings().chat.is_none());
+        } else {
+            owner_work(&h);
+        }
+        engine_api::InProcess.chat_shutdown();
+        if !actions { owner_incoming(&h.telegram, "after-close", "/ada late"); }
+        println!("OWNER_DONE");
+        std::io::stdout().flush().unwrap();
+        return;
+    }
+    if stage == "window" {
+        let root = PathBuf::from(std::env::var_os(OWNER_ROOT).unwrap());
+        let mut child = KillOnDrop(Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(OWNER_STAGE, "engine").stdin(Stdio::piped()).stdout(Stdio::piped())
+            .spawn().unwrap());
+        let out = child.0.stdout.take().unwrap();
+        let (say, hear) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = say.send(line);
+            }
+        });
+        let ready = await_word(&hear, "OWNER_READY");
+        let client = Arc::new(if tcp {
+            Client::chat_loopback(ready.split_whitespace().nth(1).unwrap().parse().unwrap())
+        } else { Client::new(root.join("native").join(SOCKET)) });
+        assert!(client.answers());
+        engine_api::install(client.clone()).unwrap();
+        start_local();
+        assert!(HOST.get().is_none(), "a window with a shared engine never opens a chat link of its own");
+        if actions {
+            let app = ChatAppId::Telegram;
+            assert!(request(app, ChatChange::Read).unwrap().bot.is_none());
+            let linked = request(app, ChatChange::Token(TokenInput::Single("stand-in-token".into()))).unwrap();
+            let old_link = linked.link.unwrap();
+            assert!(linked.bot.is_some());
+            let fresh = request(app, ChatChange::Pair).unwrap().link.unwrap();
+            assert_ne!(old_link.url, fresh.url, "Pair produces a new code at the owner");
+            window_away(false);
+            let _ = client.running();
+            let code = fresh.url.split("start=").nth(1).unwrap();
+            writeln!(child.0.stdin.as_mut().unwrap(), "pair {code}").unwrap();
+            await_word(&hear, "OWNER_PREPARED");
+            assert!(request(app, ChatChange::Read).unwrap().chat.is_some());
+            assert_eq!(request(app, ChatChange::Alerts(true)).unwrap().alerts, Some(true));
+            // Electron chat-link.ts:379,949 omits the alerts field when off; it is not a false flag.
+            assert_eq!(request(app, ChatChange::Alerts(false)).unwrap().alerts, None);
+            assert_eq!(request(app, ChatChange::Read).unwrap().alerts, None);
+            assert_eq!(request(app, ChatChange::Alerts(true)).unwrap().alerts, Some(true));
+            let off = request(app, ChatChange::Remove).unwrap();
+            assert!(off.bot.is_none() && off.chat.is_none());
+            assert!(request(app, ChatChange::Read).unwrap().bot.is_none());
+            assert!(HOST.get().is_none(), "the window owns no transports");
+            writeln!(child.0.stdin.as_mut().unwrap(), "work").unwrap();
+            await_word(&hear, "OWNER_DONE");
+            assert!(child.0.wait().unwrap().success());
+            reader.join().unwrap();
+            let counts = std::fs::read_to_string(root.join("counts")).unwrap();
+            assert_eq!(counts.lines().collect::<Vec<_>>(), ["connect", "stop"]);
+            return;
+        }
+        let shown = settings(ChatAppId::Telegram);
+        assert!(shown.chat.is_some(), "opening Settings reads the kept pairing");
+        let _ = client.running();
+        assert_ne!(client.chat_changes(), 0, "the owner, not opening Settings, supplies a revision");
+        let refused = request(ChatAppId::Telegram, ChatChange::Token(TokenInput::Single("stand-in-rejected".into()))).unwrap();
+        assert!(refused.message.as_deref().unwrap().contains("Provider refused"));
+        assert!(!refused.message.unwrap().contains("stand-in-rejected"));
+        assert!(refused.chat.is_some(), "a refused credential did not remove pairing");
+        writeln!(child.0.stdin.as_mut().unwrap(), "prepare").unwrap();
+        await_word(&hear, "OWNER_PREPARED");
+        let owned = HOST.get().and_then(|h| h.lock().unwrap().clone());
+        // Simulate the same inbound provider update reaching whichever process
+        // opened a transport. A window with no owner never has an update to deliver.
+        if let Some(owned) = owned { owner_work(&owned); }
+        writeln!(child.0.stdin.as_mut().unwrap(), "work").unwrap();
+        await_word(&hear, "OWNER_DONE");
+        assert!(child.0.wait().unwrap().success());
+        reader.join().unwrap();
+        let counts = std::fs::read_to_string(root.join("counts")).unwrap();
+        for word in ["connect", "start", "card", "reply", "stop"] {
+            assert_eq!(counts.lines().filter(|l| *l == word).count(), 1, "one {word} from the one owner; {counts}");
+        }
+        return;
+    }
+
+    // Seed one fake paired bot without recording transport use; no actual provider or token.
+    // Keep the real Unix socket below Darwin's 104-byte sun_path limit.
+    let root = std::env::temp_dir().join(format!("ch-{:x}-{}", std::process::id(), if actions { "a" } else if tcp { "t" } else { "u" }));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = RemoveOnDrop(root.clone());
+    if !actions {
+        let seed = process_link(&root, false, "telegram");
+        let ready = seed.set_token(TokenInput::Single("stand-in-token".into()));
+        let link = ready.link.unwrap().url;
+        owner_incoming(&seed, "seed", &format!("/start {}", link.split("start=").nth(1).unwrap()));
+        assert!(seed.settings().chat.is_some());
+        seed.dispose();
+    }
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture"])
+        .env(OWNER_STAGE, "window").env(OWNER_ROOT, &root).output().unwrap();
+    assert!(child.status.success(), "child status {}\n{}\n{}", child.status,
+        String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+    if actions { return; }
+    let restart = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture"])
+        .env(OWNER_STAGE, "restart").env(OWNER_ROOT, &root).output().unwrap();
+    assert!(restart.status.success(), "restart status {}\n{}\n{}", restart.status,
+        String::from_utf8_lossy(&restart.stdout), String::from_utf8_lossy(&restart.stderr));
+    let counts = std::fs::read_to_string(root.join("counts")).unwrap();
+    assert_eq!(counts.lines().filter(|l| matches!(*l, "connect" | "stop")).collect::<Vec<_>>(),
+        ["connect", "stop", "connect", "stop"]);
+    for word in ["start", "card", "reply"] {
+        assert_eq!(counts.lines().filter(|l| *l == word).count(), 1);
+    }
+}
+
+#[test]
+fn a_second_locust_cannot_own_the_same_folders_chat_apps() {
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let root = RemoveOnDrop(std::env::temp_dir().join(format!("chat-lease-{:x}", std::process::id())));
+    let first = owner_lease(&root.0).expect("the first owner makes the folder and holds it");
+    assert!(owner_lease(&root.0).is_none(), "two owners would answer every chat message twice");
+    drop(first);
+    assert!(owner_lease(&root.0).is_some(), "the next owner can take over once the first has gone");
+}
+
+// Electron main/index.ts:11512–11559: a quit closes the chat apps too. In a process of its own: closing is for good.
+#[test]
+fn the_engines_own_quit_closes_its_chat_apps() {
+    if std::env::var_os(OWNER_ROOT).is_some() {
+        assert!(host().is_some(), "this process owns the chat apps");
+        crate::native::shutdown_in_background();
+        crate::native::shutdown_receipt().unwrap();
+        assert!(host().is_none(), "nothing opens them again once the quit has answered");
+        assert!(local_request(ChatAppId::Telegram, ChatChange::Read).is_err());
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("chat-quit-{:x}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "chat_host::tests::the_engines_own_quit_closes_its_chat_apps", "--nocapture"])
+        .env(OWNER_ROOT, &root).output().unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+}
+
+#[test]
+fn no_chat_owner_reports_no_change_to_the_window() {
+    // Ordinary core tests never install a host. Just asking about a revision
+    // must not invent an epoch and invalidate a window's unchanged settings.
+    assert_eq!(local_changes(), 0);
+    assert!(OWNER_EPOCH.get().is_none());
 }

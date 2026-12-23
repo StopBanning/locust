@@ -1,21 +1,91 @@
 //! Per-run browser MCP transport. Private 0700 Unix socket directories; no global agent config edits.
-use crate::browser::{Command, Profile, Shared, loopback, origin};
-use serde_json::{Value, json};
+#[cfg(any(unix, test))]
+use crate::browser::{Command, Profile, loopback, origin};
+use crate::browser::Shared;
+use serde_json::Value;
+#[cfg(any(unix, test))]
+use serde_json::json;
+#[cfg(unix)]
 use std::{
-    collections::HashMap,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+};
+#[cfg(any(unix, test))]
+use std::{
+    path::Path,
+    sync::atomic::Ordering,
     time::{Duration, Instant},
 };
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
+};
+// Window browser callback uses private Unix sockets and kernel peer PIDs.
+#[cfg(unix)]
+#[path = "browser_callback.rs"]
+mod callback;
+
+#[cfg(unix)]
+static CALLBACK: Mutex<Option<callback::Server>> = Mutex::new(None);
 static HOST: OnceLock<Mutex<Option<Shared>>> = OnceLock::new();
 static CONFIGS: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
 pub fn install(host: Shared) {
     *crate::invariants::lock(HOST.get_or_init(Default::default)) = Some(host);
+}
+
+/// A window owns WebKit regardless of where turns run. Announce a private callback only for a
+/// separate engine. A window without a shared engine keeps its existing in-process host.
+pub fn install_for_window(host: Shared, store: Option<&crate::store::Store>) {
+    install(host.clone());
+    if !crate::engine_api::shared() { return; }
+    let Some(store) = store else { return; };
+    #[cfg(unix)]
+    {
+        let mut offered = crate::invariants::lock(&CALLBACK);
+        if offered.is_none() {
+            match callback::Server::start(store.clone(), host.clone()) {
+                Ok(server) => *offered = Some(server),
+                Err(why) => crate::invariants::lock(&host).say(why),
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = store;
+        crate::invariants::lock(&host).say("Browser tools are unavailable on this platform.".into());
+    }
+}
+
+#[cfg(unix)]
+#[derive(Clone)]
+enum Target {
+    Here(Shared, Profile),
+    Window(Arc<callback::Remote>),
+}
+#[cfg(unix)]
+impl Target {
+    fn for_turn(mission: &str, teammate: &str, folder: &Path) -> Option<Self> {
+        if let Some(host) = crate::invariants::lock(HOST.get_or_init(Default::default)).clone() {
+            let profile = Profile(crate::invariants::lock(&host).profiles.iter()
+                .any(|(id, _)| id == teammate).then(|| teammate.to_owned()));
+            return Some(Self::Here(host, profile));
+        }
+        let store = crate::native::store()?;
+        callback::Remote::connect(&store, mission, teammate, folder)
+            .map(|remote| Self::Window(Arc::new(remote)))
+    }
+
+    fn call(&self, teammate: &str, folder: &Path, name: &str, args: &Value,
+        ask: &dyn Fn(&str, &str, &dyn Fn() -> bool) -> Result<bool, String>, cancelled: &dyn Fn() -> bool) -> Result<Value, String>
+    {
+        match self {
+            Self::Here(host, profile) => execute_for_run(host, profile, teammate, name, args, Some(folder),
+                &|title, detail| ask(title, detail, cancelled), cancelled),
+            Self::Window(remote) => remote.call(name, args, ask, cancelled),
+        }
+    }
 }
 pub fn config(mission: &str) -> Option<Value> {
     crate::invariants::lock(CONFIGS.get_or_init(Default::default))
@@ -34,6 +104,7 @@ pub fn set_test_config(mission: &str, cfg: Option<Value>) {
         }
     }
 }
+#[cfg(unix)]
 pub struct Registration {
     dir: PathBuf,
     /// Claude's browser MCP config, for its one `--mcp-config` (claude::print_args).
@@ -41,6 +112,11 @@ pub struct Registration {
     stop: Arc<AtomicBool>,
     mission: String,
 }
+#[cfg(not(unix))]
+pub struct Registration {
+    claude_config: Option<String>,
+}
+#[cfg(unix)]
 impl Drop for Registration {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
@@ -54,6 +130,7 @@ impl Registration {
     pub fn claude_config(&self) -> Option<&str> {
         self.claude_config.as_deref()
     }
+    #[cfg(unix)]
     pub fn prepare(
         command: &mut std::process::Command,
         runtime: &str,
@@ -63,13 +140,12 @@ impl Registration {
         channel: Arc<crate::approval::Channel>,
         cancel: Arc<AtomicBool>,
     ) -> Result<Option<Self>, String> {
-        let host = crate::invariants::lock(HOST.get_or_init(Default::default)).clone();
-        let Some(host) = host else {
-            return Ok(None);
-        };
         if !matches!(runtime, "claude" | "codex" | "copilot" | "opencode" | "acp") {
             return Ok(None);
         }
+        let Some(target) = Target::for_turn(mission, teammate, folder) else {
+            return Ok(None); // closed or older window, as before
+        };
         // Short enough for the socket path limit even under an app's long TMPDIR (invariants::socket_dir).
         let dir = crate::invariants::socket_dir("lcb").map_err(|e| e.to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -117,13 +193,7 @@ impl Registration {
         let mission = mission.to_owned();
         let teammate = teammate.to_owned();
         let folder = folder.to_path_buf();
-        let profile = Profile(
-            crate::invariants::lock(&host)
-                .profiles
-                .iter()
-                .any(|(id, _)| id == &teammate)
-                .then(|| teammate.clone()),
-        );
+
         // Waits in `accept` until a connection comes; dropping the registration wakes it with one of its own
         // (speed-3 row 5: a 20 ms poll woke the Mac 50 times a second while a turn had the browser).
         std::thread::Builder::new().name("locust-browser-tools".into()).spawn(move || {
@@ -132,8 +202,7 @@ impl Registration {
                 || stop.load(Ordering::SeqCst) || cancel.load(Ordering::Relaxed),
                 crate::quiet_listener::OnError::End,
                 |(mut stream, _)| {
-                    let host = host.clone();
-                    let profile = profile.clone();
+                    let target = target.clone();
                     let folder = folder.clone();
                     let channel = channel.clone();
                     let mission = mission.clone();
@@ -149,7 +218,7 @@ impl Registration {
                                 .take(262145)
                                 .read_line(&mut line)
                                 .map_err(|e| e.to_string())?;
-                            if line.len() > 262144 {
+                            if line.len() > 262144 || !line.ends_with('\n') {
                                 return Err(
                                     "Malformed browser tool request. Nothing was changed."
                                         .into(),
@@ -163,26 +232,7 @@ impl Registration {
                                     || cancel.load(Ordering::Relaxed)
                                     || Instant::now() >= deadline
                             };
-                            let mut args = v["arguments"].clone();
-                            if v["name"] == "browser_open" {
-                                let u = crate::browser::resolve(
-                                    args["url"].as_str().ok_or("Enter a web address.")?,
-                                    Some(&folder),
-                                )?;
-                                args["url"] = json!(u.as_str());
-                            }
-                            let name = v["name"].as_str().unwrap_or_default();
-                            execute_for_teammate(
-                                &host,
-                                &profile,
-                                &teammate,
-                                name,
-                                &args,
-                                &|title, detail| {
-                                    channel.ask_browser(&mission, title, detail, &cancelled)
-                                },
-                                &cancelled,
-                            )
+                            call_registered(&target, &mission, &teammate, &folder, &channel, &v, &cancelled)
                         })();
                         let answer = match result {
                             Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}]}),
@@ -198,7 +248,39 @@ impl Registration {
         .map_err(|e| e.to_string())?;
         Ok(Some(registration))
     }
+    #[cfg(not(unix))]
+    pub fn prepare(
+        _command: &mut std::process::Command,
+        runtime: &str,
+        _mission: &str,
+        _teammate: &str,
+        _folder: &std::path::Path,
+        _channel: Arc<crate::approval::Channel>,
+        _cancel: Arc<AtomicBool>,
+    ) -> Result<Option<Self>, String> {
+        let host = crate::invariants::lock(HOST.get_or_init(Default::default)).clone();
+        if host.is_none() || !matches!(runtime, "claude" | "codex" | "copilot" | "opencode" | "acp") {
+            return Ok(None);
+        }
+        Err("Browser tools are unavailable on this platform.".into())
+    }
 }
+/// The exact MCP call boundary used by local and split-process registrations. Agent-supplied
+/// mission, teammate, folder or profile fields are ignored; only the tool name and arguments go.
+#[cfg(unix)]
+fn call_registered(target: &Target, mission: &str, teammate: &str, folder: &Path,
+    channel: &crate::approval::Channel, v: &Value, cancelled: &dyn Fn() -> bool) -> Result<Value, String>
+{
+    let mut args = v["arguments"].clone();
+    if v["name"] == "browser_open" {
+        let u = crate::browser::resolve(args["url"].as_str().ok_or("Enter a web address.")?, Some(folder))?;
+        args["url"] = json!(u.as_str());
+    }
+    let name = v["name"].as_str().unwrap_or_default();
+    target.call(teammate, folder, name, &args,
+        &|title, detail, stopped| channel.ask_browser(mission, title, detail, stopped), cancelled)
+}
+#[cfg(any(unix, test))]
 fn tab_id(args: &Value, host: &crate::browser::Host, profile: &Profile) -> Result<u64, String> {
     if let Some(s) = args["tab_id"].as_str() {
         return s
@@ -213,6 +295,7 @@ fn tab_id(args: &Value, host: &crate::browser::Host, profile: &Profile) -> Resul
         .map(|t| t.id)
         .ok_or("No browser tabs are open yet.".into())
 }
+#[cfg(any(unix, test))]
 fn evaluate(
     host: &Shared,
     profile: &Profile,
@@ -224,6 +307,7 @@ fn evaluate(
     let flag = Arc::new(AtomicBool::new(false));
     {
         let mut h = crate::invariants::lock(host);
+        if cancel() { return Err("This turn already ended. Nothing was changed.".into()); }
         let tab = h.scoped(id, profile)?;
         let expected_url = tab.url.clone();
         if let Some(tab) = h.tabs.iter_mut().find(|t| t.id == id) {
@@ -248,11 +332,14 @@ fn evaluate(
         }
     }
 }
+#[cfg(any(unix, test))]
 fn dom(args: Value) -> String {
     include_str!("browser_dom.js").replace("ARGUMENT", &args.to_string())
 }
+#[cfg(any(unix, test))]
 struct LiveActivity<'a>(&'a Shared, u64);
 
+#[cfg(any(unix, test))]
 impl Drop for LiveActivity<'_> {
     fn drop(&mut self) {
         crate::invariants::lock(self.0).end_activity(self.1);
@@ -261,6 +348,7 @@ impl Drop for LiveActivity<'_> {
 
 /// The Electron captions, not the raw tool names or private typed values
 /// (browser-host.ts:817,854,880,896,950,1025,1068,1154–1190).
+#[cfg(any(unix, test))]
 fn activity<'a>(
     shared: &'a Shared,
     profile: &Profile,
@@ -298,6 +386,7 @@ fn activity<'a>(
     Some(LiveActivity(shared, id))
 }
 
+#[cfg(test)]
 fn execute_for_teammate(
     host: &Shared,
     profile: &Profile,
@@ -307,10 +396,19 @@ fn execute_for_teammate(
     ask: &dyn Fn(&str, &str) -> Result<bool, String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
-    let _activity = activity(host, profile, teammate, name, args, cancel);
-    execute(host, profile, name, args, ask, cancel)
+    execute_for_run(host, profile, teammate, name, args, None, ask, cancel)
 }
 
+#[cfg(any(unix, test))]
+fn execute_for_run(
+    host: &Shared, profile: &Profile, teammate: &str, name: &str, args: &Value,
+    folder: Option<&Path>, ask: &dyn Fn(&str, &str) -> Result<bool, String>, cancel: &dyn Fn() -> bool,
+) -> Result<Value, String> {
+    let _activity = activity(host, profile, teammate, name, args, cancel);
+    execute_in(host, profile, name, args, folder, ask, cancel)
+}
+
+#[cfg(test)]
 fn execute(
     host: &Shared,
     profile: &Profile,
@@ -319,10 +417,21 @@ fn execute(
     ask: &dyn Fn(&str, &str) -> Result<bool, String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Value, String> {
+    execute_in(host, profile, name, args, None, ask, cancel)
+}
+
+#[cfg(any(unix, test))]
+fn execute_in(
+    host: &Shared, profile: &Profile, name: &str, args: &Value, folder: Option<&Path>,
+    ask: &dyn Fn(&str, &str) -> Result<bool, String>, cancel: &dyn Fn() -> bool,
+) -> Result<Value, String> {
     if cancel() {
         return Err("This turn already ended. Nothing was changed.".into());
     }
     let mut h = crate::invariants::lock(host);
+    if cancel() {
+        return Err("This turn already ended. Nothing was changed.".into());
+    }
     if let Some(refusal) = &h.refusal {
         return Err(refusal.clone());
     }
@@ -350,6 +459,14 @@ fn execute(
     }
     let id = tab_id(args, &h, profile)?;
     let tab = h.scoped(id, profile)?;
+    // A shared profile deliberately sees the person's shared web tabs (Electron ownTab). A
+    // local page is different: the engine's run folder is never taken from the selected window.
+    if let Some(folder) = folder {
+        if tab.url.starts_with("locust-page:") && !h.preview.belongs_to(&tab.url, folder) {
+            return Err("That page is outside this conversation folder. Nothing was changed.".into());
+        }
+        if tab.url.starts_with("file:") { crate::browser::resolve(&tab.url, Some(folder))?; }
+    }
     if name == "browser_read" {
         drop(h);
         return evaluate(host, profile, id, dom(json!({"action":"read"})), cancel);
@@ -390,7 +507,7 @@ fn execute(
                 .map_err(|e| e.to_string())?;
             crate::browser::resolve(
                 target.as_str(),
-                crate::invariants::lock(host).workspace.as_deref(),
+                folder.or(crate::invariants::lock(host).workspace.as_deref()),
             )?;
         }
         if let Some((_, title, detail)) =
@@ -401,6 +518,7 @@ fn execute(
         }
         {
             let h = crate::invariants::lock(host);
+            if cancel() { return Err("This turn already ended. Nothing was changed.".into()); }
             if h.refusal.is_some() || h.scoped(id, profile)?.url != current {
                 return Err(
                     "The page changed while waiting for approval. Nothing was changed.".into(),
@@ -438,7 +556,7 @@ fn execute(
         "browser_network" => Ok(json!(tab.network)),
         "browser_open" => {
             let raw = args["url"].as_str().ok_or("Enter a web address.")?;
-            let resolved = crate::browser::resolve(raw, h.workspace.as_deref())?;
+            let resolved = crate::browser::resolve(raw, folder.or(h.workspace.as_deref()))?;
             let target = origin(&resolved);
             let current = url::Url::parse(&tab.url).ok().map(|u| origin(&u));
             let needs = !loopback(&resolved)
@@ -492,6 +610,7 @@ fn execute(
         )),
     }
 }
+#[cfg(unix)]
 pub fn serve(socket: &str) -> io::Result<()> {
     for line in io::stdin().lock().lines() {
         let line = line?;
@@ -526,6 +645,15 @@ pub fn serve(socket: &str) -> io::Result<()> {
     }
     Ok(())
 }
+#[cfg(not(unix))]
+pub fn serve(_socket: &str) -> io::Result<()> {
+    Err(io::Error::other("Browser tools are unavailable on this platform."))
+}
 #[cfg(test)]
 #[path = "browser_tests.rs"]
 mod tests;
+
+// Split-process browser callback uses private Unix sockets and peer PIDs.
+#[cfg(all(test, unix))]
+#[path = "browser_split_tests.rs"]
+mod split_tests;

@@ -1,24 +1,82 @@
-//! What the door needs to run routines through the routine card's own path (index.ts's `routines`, `runRoutine`,
-//! `routineSteps`, `routineLastStep`): the window's runner, offered once it is made, and the newest step each routine
-//! started, kept as each one starts so a step that ended between two reads is not missed.
-//!
-//! No runner offered (the door with no window, `--serve-door`) is a Locust that does not offer routines to other apps.
+//! The door runs routines through the runner that owns their schedule, hooks and active steps (index.ts's
+//! `routines`, `runRoutine`, `routineSteps`, `routineLastStep`). When the window owns the runner but the shared
+//! engine owns the outside door, a private callback socket carries just those four operations. The engine does
+//! not construct, tick or otherwise compete with the window's runner. A Locust with no offered runner has none.
 
-use crate::routine_runner::RoutineRunner;
+use crate::{routine_runner::RoutineRunner, store::Store};
+use serde_json::{Value, json};
 use std::collections::HashMap;
+#[cfg(any(unix, test))]
+use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::os::unix::{fs::{OpenOptionsExt, PermissionsExt}, net::{UnixListener, UnixStream}};
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(any(unix, test))]
+use std::time::Duration;
 
-static RUNNER: Mutex<Option<Arc<RoutineRunner>>> = Mutex::new(None);
+type Steps = Vec<(String, u64, u64, String)>;
+#[cfg(unix)]
+const SOCKET: &str = "rt.sock"; // no longer than the existing engine socket
+#[cfg(unix)]
+const LOCK: &str = "rt.lock";
+const UNAVAILABLE: &str = "This Locust does not offer routines to other apps. Nothing was started.";
+const UNKNOWN: &str = "Locust's routine runner did not answer. The request was not retried. Check its routine card before trying again.";
+#[cfg(any(unix, test))]
+const WAIT: Duration = Duration::from_secs(30);
+// Twelve values of 4,000 UTF-16 units can each need six JSON bytes (controls), plus escaped keys.
+#[cfg(any(unix, test))]
+const MAX_REQUEST: u64 = 512 * 1024;
+#[cfg(any(unix, test))]
+const MAX_REPLY: u64 = 5 * 1024 * 1024;
+
+struct Offered {
+    root: PathBuf,
+    runner: Arc<RoutineRunner>,
+}
+static RUNNER: Mutex<Option<Offered>> = Mutex::new(None);
 static LAST_STEP: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+static SERVER: Mutex<Option<Server>> = Mutex::new(None);
 
-/// The window made its routine runner: the door may run routines through it.
-pub fn offer(runner: Arc<RoutineRunner>) {
-    *crate::invariants::lock(&RUNNER) = Some(runner);
+fn root_of(store: &Store) -> PathBuf {
+    store.root().canonicalize().unwrap_or_else(|_| store.root().to_path_buf())
 }
 
-/// The runner the window offered, if any.
-pub fn runner() -> Option<Arc<RoutineRunner>> {
-    crate::invariants::lock(&RUNNER).clone()
+/// Called once when the window makes its runner. Preserve the in-process path and advertise to the
+/// shared engine only when there is one. Losing the callback never starts a second runner.
+pub fn offer(runner: Arc<RoutineRunner>) {
+    let Some(store) = crate::native::store() else { return };
+    if let Err(why) = offer_in(&store, runner, crate::engine_api::shared()) {
+        eprintln!("Locust's routine door: {why}");
+    }
+}
+
+fn offer_in(store: &Store, runner: Arc<RoutineRunner>, shared: bool) -> Result<(), String> {
+    let root = root_of(store);
+    let mut server = crate::invariants::lock(&SERVER);
+    if server.as_ref().is_some_and(|s| s.root != root || !shared) {
+        // The folder and engine mode are fixed for a window's lifetime. Refuse changing the
+        // owner while published rather than blocking the window on an admitted callback's engine call.
+        return Err("The routine runner already belongs to another Locust data folder or engine mode.".into());
+    }
+    {
+        let mut held = crate::invariants::lock(&RUNNER);
+        if held.as_ref().is_some_and(|o| o.root != root) {
+            *crate::invariants::lock(&LAST_STEP) = None;
+        }
+        *held = Some(Offered { root, runner });
+    }
+    if shared && server.is_none() {
+        *server = Some(Server::start(store.clone())?);
+    }
+    Ok(())
+}
+
+fn runner_for(store: &Store) -> Option<Arc<RoutineRunner>> {
+    let root = root_of(store);
+    crate::invariants::lock(&RUNNER).as_ref().filter(|o| o.root == root).map(|o| o.runner.clone())
 }
 
 /// A routine's step started as `mission` (index.ts, on `mission-started` from a routine).
@@ -35,4 +93,274 @@ pub fn step_started(routine_id: &str, mission: &str) {
 /// The newest step `routine_id` started since Locust opened.
 pub fn last_step(routine_id: &str) -> Option<String> {
     crate::invariants::lock(&LAST_STEP).as_ref()?.get(routine_id).cloned()
+}
+
+fn dispatch(store: &Store, runner: &RoutineRunner, request: &Value) -> Result<Value, String> {
+    let id = || request["routine"].as_str().filter(|id| crate::ledger::safe_id(id)).ok_or_else(|| "Locust's routine request has no routine id.".to_owned());
+    match request["op"].as_str() {
+        Some("list") => crate::routines::progress::all(store).map(Value::Array),
+        Some("run") => {
+            let values = &request["values"];
+            // The outside door checked these. Bound them again on the private wire, with no picker or folder choice.
+            if !values.is_null() && !values.as_object().is_some_and(|m| m.len() <= 12 && m.iter().all(|(k,v)|
+                !k.trim().is_empty() && k.encode_utf16().count() <= 80 && v.as_str().is_some_and(|s| s.encode_utf16().count() <= 4000))) {
+                return Err("Locust's routine request has invalid input values.".into());
+            }
+            runner.run_with_inputs(id()?, None, (!values.is_null()).then_some(values), None)?.map(|begun| Value::String(begun.mission_id))
+        }
+        Some("steps") => Ok(json!(runner.running().into_iter().map(|p| (p.routine_id, p.step, p.of, p.mission_id)).collect::<Steps>())),
+        Some("last") => Ok(json!(last_step(id()?))),
+        _ => Err("Locust's routine runner does not know that request.".into()),
+    }
+}
+
+/// Both the co-located door and the shared engine's door take this route. The local runner is authoritative
+/// if it exists. A request that might have reached a remote runner is never sent to another owner or retried.
+fn ask(store: &Store, request: Value) -> Result<Value, String> {
+    if let Some(runner) = runner_for(store) {
+        return dispatch(store, &runner, &request);
+    }
+    #[cfg(test)]
+    if let Some(addr) = test_remote(store) {
+        return ask_remote(|| {
+            let stream = tests::connect(addr)?;
+            stream.set_read_timeout(Some(WAIT))?;
+            stream.set_write_timeout(Some(WAIT))?;
+            Ok(stream)
+        }, &request);
+    }
+    #[cfg(unix)]
+    {
+        ask_remote(|| {
+            let stream = UnixStream::connect(root_of(store).join(SOCKET))?;
+            stream.set_read_timeout(Some(WAIT))?;
+            stream.set_write_timeout(Some(WAIT))?;
+            Ok(stream)
+        }, &request)
+    }
+    #[cfg(not(unix))]
+    {
+        Err(UNAVAILABLE.to_owned())
+    }
+}
+
+#[cfg(any(unix, test))]
+fn ask_remote<S: Read + Write>(connect: impl Fn() -> std::io::Result<S>, request: &Value) -> Result<Value, String> {
+    let mut stream = connect().map_err(|_| UNAVAILABLE.to_owned())?;
+    exchange(&mut stream, request)
+}
+
+pub(crate) fn list(store: &Store) -> Option<Vec<Value>> {
+    ask(store, json!({"op":"list"})).ok()?.as_array().cloned()
+}
+pub(crate) fn run(store: &Store, routine: &str, values: Option<&Value>) -> Result<String, String> {
+    ask(store, json!({"op":"run", "routine":routine, "values":values}))?
+        .as_str().map(str::to_owned).ok_or_else(|| UNKNOWN.to_owned())
+}
+pub(crate) fn steps(store: &Store) -> Steps {
+    ask(store, json!({"op":"steps"})).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+}
+pub(crate) fn last(store: &Store, routine: &str) -> Option<String> {
+    ask(store, json!({"op":"last", "routine":routine})).ok()?.as_str().map(str::to_owned)
+}
+
+#[cfg(any(unix, test))]
+fn read_one(input: &mut impl Read, max: u64) -> std::io::Result<Value> {
+    // A bounded whole JSON line; a truncated or oversized message never reaches the runner.
+    let mut line = Vec::new();
+    let n = BufReader::new(input.take(max + 1)).read_until(b'\n', &mut line)?;
+    if n as u64 > max || line.last() != Some(&b'\n') {
+        return Err(std::io::Error::other("Incomplete routine message."));
+    }
+    serde_json::from_slice(&line).map_err(std::io::Error::other)
+}
+
+#[cfg(any(unix, test))]
+fn exchange(stream: &mut (impl Read + Write), request: &Value) -> Result<Value, String> {
+    // A failed write may have reached the other side. No retry, even on a dropped reply.
+    writeln!(stream, "{request}").map_err(|_| UNKNOWN.to_owned())?;
+    let reply = read_one(stream, MAX_REPLY).map_err(|_| UNKNOWN.to_owned())?;
+    if let Some(error) = reply["error"].as_str() {
+        return Err(error.to_owned());
+    }
+    reply.get("ok").cloned().ok_or_else(|| UNKNOWN.to_owned())
+}
+
+#[cfg(any(unix, test))]
+fn serve_one(store: &Store, stream: &mut (impl Read + Write)) {
+    let Ok(request) = read_one(stream, MAX_REQUEST) else { return };
+    let result = runner_for(store).ok_or_else(|| UNAVAILABLE.to_owned()).and_then(|runner| {
+        if request["op"] == "run" {
+            crate::door::run_on_routine_owner(store, &request)
+        } else {
+            dispatch(store, &runner, &request)
+        }
+    });
+    let reply = match result { Ok(v) => json!({"ok":v}), Err(why) => json!({"error":why}) };
+    let _ = writeln!(stream, "{reply}");
+}
+
+#[cfg(unix)]
+struct Server {
+    root: PathBuf,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl Server {
+    fn start(store: Store) -> Result<Self, String> {
+        let root = root_of(&store);
+        let socket = root.join(SOCKET);
+        // Same-user-only, only the process holding this data folder's routine-owner lock may
+        // unlink a stale listener. The lock stays held until the listener thread actually leaves.
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600)
+            .open(root.join(LOCK)).map_err(|_| "The routine runner's lock could not be opened.".to_owned())?;
+        lock.try_lock().map_err(|_| "Another Locust already offers this folder's routine runner.".to_owned())?;
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).map_err(|_| "The routine runner could not listen on its private socket.".to_owned())?;
+        if std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).is_err() {
+            let _ = std::fs::remove_file(&socket);
+            return Err("The routine runner's socket could not be made private.".into());
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let clear = socket.clone();
+        let thread = std::thread::Builder::new().name("locust-routine-door".into()).spawn(move || {
+            let _lock = lock;
+            for stream in listener.incoming() {
+                if stopping.load(Ordering::Acquire) { break; }
+                let Ok(mut stream) = stream else { continue };
+                let _ = stream.set_read_timeout(Some(WAIT));
+                let _ = stream.set_write_timeout(Some(WAIT));
+                // No shared listener/registry lock is held across the runner's engine request.
+                serve_one(&store, &mut stream);
+            }
+            let _ = std::fs::remove_file(clear);
+        }).map_err(|_| {
+            let _ = std::fs::remove_file(socket);
+            "The routine runner's listener could not be started.".to_owned()
+        })?;
+        Ok(Self { root, stop, thread: Some(thread) })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = UnixStream::connect(self.root.join(SOCKET));
+        if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+    }
+}
+
+#[cfg(not(unix))]
+struct Server {
+    root: PathBuf,
+}
+
+#[cfg(not(unix))]
+impl Server {
+    fn start(_store: Store) -> Result<Self, String> {
+        Err(UNAVAILABLE.to_owned())
+    }
+}
+
+#[cfg(test)]
+static TCP_TESTS: std::sync::LazyLock<Mutex<HashMap<PathBuf, std::net::SocketAddr>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+#[cfg(test)]
+fn test_remote(store: &Store) -> Option<std::net::SocketAddr> {
+    crate::invariants::lock(&TCP_TESTS).get(&root_of(store)).copied()
+}
+#[cfg(test)]
+pub(crate) fn test_remote_at(store: &Store, addr: std::net::SocketAddr) {
+    assert!(addr.ip().is_loopback());
+    crate::invariants::lock(&TCP_TESTS).insert(root_of(store), addr);
+}
+#[cfg(test)]
+pub(crate) fn test_serve_one(store: &Store, stream: &mut std::net::TcpStream) {
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream.set_write_timeout(Some(WAIT)).unwrap();
+    serve_one(store, stream);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The stand-in owner's own connection, kept here so the network list holds only what the app itself opens.
+    pub(super) fn connect(address: std::net::SocketAddr) -> std::io::Result<std::net::TcpStream> {
+        std::net::TcpStream::connect(address)
+    }
+
+    /// A dropped reply is not a refusal to start: a request can reach the owner and change its
+    /// state before the connection goes away. Keep the original ask to a single wire request.
+    #[test]
+    fn a_remote_routine_run_whose_reply_was_lost_is_not_retried() {
+        let base = std::env::temp_dir().join(format!("routine-wire-{}", crate::invariants::unique_nanos()));
+        std::fs::create_dir_all(&base).unwrap();
+        let store = Store::new(base.join("native"), base.join("electron")).unwrap();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        test_remote_at(&store, listener.local_addr().unwrap());
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_one(&mut stream, MAX_REQUEST).unwrap();
+            seen_tx.send(request).unwrap();
+            // It may already have started. Close before the reply, then accept any duplicate
+            // connections without making the caller wait out a read timeout.
+            drop(stream);
+            listener.set_nonblocking(true).unwrap();
+            loop {
+                if let Ok((mut again, _)) = listener.accept() {
+                    again.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    seen_tx.send(read_one(&mut again, MAX_REQUEST).unwrap()).unwrap();
+                }
+                if done_rx.try_recv().is_ok() { break; }
+                std::thread::yield_now();
+            }
+        });
+        let answer = run(&store, "routine_one", Some(&json!({"topic":"One"})));
+        done_tx.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(answer, Err(UNKNOWN.to_owned()));
+        assert_eq!(seen_rx.try_iter().collect::<Vec<_>>(), vec![json!({"op":"run", "routine":"routine_one", "values":{"topic":"One"}})]);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_private_routine_message_must_be_complete_and_bounded() {
+        let read = |text: &[u8], max| read_one(&mut &*text, max);
+        assert_eq!(read(b"{\"op\":\"list\"}\n", 32).unwrap(), json!({"op":"list"}));
+        assert!(read(b"{\"op\":\"run\"}", 32).is_err());
+        assert!(read(b"{\"op\":\"list\"}\n", 8).is_err());
+        assert!(read(b"not-json\n", 32).is_err());
+        let values: serde_json::Map<String, Value> = (0..12).map(|i| (format!("k{i}"), json!("\u{001f}".repeat(4000)))).collect();
+        let request = json!({"op":"run", "values":values});
+        assert_eq!(read_one(&mut format!("{request}\n").as_bytes(), MAX_REQUEST).unwrap(), request);
+    }
+
+    /// The native engine's socket convention is private and owned under a lock. No process can
+    /// unlink the first window's live socket; dropping the owner releases it for another window.
+    // The routine callback server uses a private 0600 Unix socket.
+    #[cfg(unix)]
+    #[test]
+    fn the_routine_socket_is_private_and_only_its_owner_may_replace_it() {
+        let root = crate::invariants::socket_dir("rt").unwrap();
+        let store = Store::new(root.join("n"), root.join("e")).unwrap();
+        std::fs::create_dir_all(store.root()).unwrap();
+        let first = Server::start(store.clone()).unwrap();
+        let socket = store.root().join(SOCKET);
+        assert!(socket.as_os_str().len() <= 103);
+        assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(Server::start(store.clone()).is_err());
+        assert!(socket.exists());
+        drop(first);
+        assert!(!socket.exists());
+        let second = Server::start(store.clone()).unwrap();
+        drop(second);
+        assert!(!socket.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

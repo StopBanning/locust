@@ -120,9 +120,11 @@ pub fn copy_changes(compare_id: &str, slot: CompareSlotId, root: &Path) -> Resul
 
 fn in_folder(folder: &Path, rel_path: &str) -> Result<PathBuf, String> {
     let parts: Vec<&str> = rel_path.split('/').collect();
+    // `\` and `:` name another place only on Windows; elsewhere they are letters in a file's own name, and Electron's
+    // `inFolder` (compare-copies.ts:227) lets them through.
     if parts
         .iter()
-        .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains('\\') || p.contains(':'))
+        .any(|p| p.is_empty() || *p == "." || *p == ".." || (cfg!(windows) && p.contains(['\\', ':'])))
     {
         return Err("A copy named a file outside the folder.".into());
     }
@@ -198,15 +200,13 @@ pub fn remove_compare_copies(compare_id: &str, root: &Path) -> Result<(), String
     Ok(())
 }
 
+/// Counted as Electron counts it (compare-copies.ts:307, a JavaScript string's length), so a judge reads as much of a
+/// change in Japanese as of one in English.
 pub fn bounded_copy_diff(text: &str) -> String {
-    if text.len() <= COPY_DIFF_CHARS {
+    if text.encode_utf16().count() <= COPY_DIFF_CHARS {
         text.to_owned()
     } else {
-        let mut end = COPY_DIFF_CHARS;
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}\n{COPY_DIFF_CUT}", &text[..end])
+        format!("{}\n{COPY_DIFF_CUT}", crate::groups::utf16_prefix(text, COPY_DIFF_CHARS))
     }
 }
 
@@ -395,7 +395,7 @@ pub fn copy_diff(
 
     let mut text = String::new();
     for (path, (added, deleted)) in files {
-        if text.len() > COPY_DIFF_CHARS {
+        if text.encode_utf16().count() > COPY_DIFF_CHARS {
             break;
         }
         let file = local_file(&target, &path)?;
@@ -570,6 +570,23 @@ pub fn discard_compare_worktrees(
     }
 }
 
+/// The same where the project's folder is not at hand (Trash emptied): a column's own copy says which repository it is
+/// a worktree of. Plain copies belong to none, and nothing is done for them.
+pub fn discard_compare_worktrees_of(compare_id: &str, slots: &[CompareSlotId], root: &Path) {
+    let repository = slots.iter().find_map(|&slot| {
+        let target = root.join(safe_name(compare_id, slot).ok()?);
+        // Only a worktree of its own has a `.git` file: a plain copy could stand inside someone else's repository.
+        if !target.join(".git").is_file() {
+            return None;
+        }
+        let said = run_git_text(&["rev-parse", "--path-format=absolute", "--git-common-dir"], &target).ok()?;
+        Some(PathBuf::from(said.trim())).filter(|dir| dir.is_dir())
+    });
+    if let Some(repository) = repository {
+        discard_compare_worktrees(&repository, compare_id, slots, root);
+    }
+}
+
 /// The page name that can be read in this column's copy, then in the folder after Keep (`compare-page-path.ts`).
 pub fn compare_page_path(requested: &str, copy: &Path) -> Option<String> {
     let req_path = Path::new(requested);
@@ -682,7 +699,11 @@ pub fn bring_in_compare_worktree(folder: &Path, compare_id: &str, slot: CompareS
     run_git_text(&["add", "-A"], &target)?;
     let mut changed = vec!["diff", "--cached", "--name-only", "-z", base, "--"];
     changed.extend_from_slice(&NOT_BYPRODUCTS);
-    let (_, out, _) = run_git_output(&changed, &target)?;
+    // A diff git could not make is a refusal, never "nothing changed": Keep would remove the column's work.
+    let (code, out, stderr) = run_git_output(&changed, &target)?;
+    if code != 0 {
+        return Err(if stderr.trim().is_empty() { format!("git exited with {code}") } else { stderr.trim().to_owned() });
+    }
     let files: Vec<String> = out.split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
     if files.is_empty() {
         return Ok(BringIn::Nothing);
@@ -1242,3 +1263,7 @@ mod compare_branches_126_cases;
 #[cfg(test)]
 #[path = "compare_copies_127_cases.rs"]
 mod compare_copies_127_cases;
+
+#[cfg(test)]
+#[path = "compare_keep_git_fails_tests.rs"]
+mod compare_keep_git_fails_tests;

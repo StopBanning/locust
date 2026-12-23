@@ -141,3 +141,19 @@ fn the_same_agent_can_carry_on_only_with_a_different_added_account() {
     assert_eq!(attempt(Some(PRO), None).unwrap_err(), "Claude Code is the agent whose plan ran out.");
     assert!(attempt(None, Some("../elsewhere")).is_err());
 }
+
+// carry-on.ts:125: what stopped the turn does not matter, only whose account it would go on with.
+#[test]
+fn a_failed_or_finished_turn_moves_to_another_account_of_its_agent_too() {
+    const MAX: &str = "account_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const PRO: &str = "account_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let crashed = [serde_json::json!({"type":"run.started"}), serde_json::json!({"type":"run.failed","payload":{"kind":"process-failed","message":"exit 1"}})];
+    let done = [serde_json::json!({"type":"run.started"}), serde_json::json!({"type":"run.completed","payload":{}})];
+    let attempt = |phase, events: &[serde_json::Value], new: Option<&str>, message: Option<&str>| carry_decision_with_account(
+        Some(phase), events, "claude", "claude", "accept-edits",
+        &CarryOnAlso { account: new.map(str::to_owned), message: message.map(str::to_owned), ..Default::default() }, Some(PRO));
+    assert!(attempt("failed", &crashed, Some(MAX), None).is_ok());
+    assert_eq!(attempt("failed", &crashed, Some(PRO), None).unwrap_err(), "Claude Code is the agent that just failed.");
+    assert_eq!(attempt("completed", &done, Some(MAX), Some("Now the tests.")).unwrap().prompt, "Now the tests.");
+    assert_eq!(attempt("completed", &done, Some(PRO), Some("Now the tests.")).unwrap_err(), "Claude Code already runs this conversation: send it the message instead.");
+}

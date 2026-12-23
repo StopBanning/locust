@@ -67,6 +67,8 @@ fn in_window(
     }
 
     let (dirs, store, mut rt) = two_teammate_window(3);
+    // The door lists the open project's conversations only (Electron main/index.ts:10387-10399).
+    native::set_open_folder(&store, &dirs.0.join("work")).unwrap();
     let _fake = native::hooks::install(store.clone(), fake("m1-app-server.py", scenario));
     let door = locust_core::door::Door::for_store(store.clone(), "locust-native");
     assert!(door.set_enabled(true).settings.enabled);

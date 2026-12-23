@@ -175,7 +175,7 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         // in every other test's Codex turn, which the fake agent refuses outside read-only. On a Mac a test has no
         // browser view and never gets here (`attached`); elsewhere it would.
         if cfg!(any(not(test), target_os = "macos")) {
-            crate::browser_tools::install(s.browser.host.clone());
+            crate::browser_tools::install_for_window(s.browser.host.clone(), s.data.as_ref());
         }
         s.browser.initialized = true;
         #[cfg(target_os = "macos")]
@@ -261,6 +261,18 @@ pub(super) fn occluded(s: &State) -> bool {
         || crate::pages::is(s, crate::pages::Page::Team)
 }
 
+/// A teammate was removed, or its own sign-ins switched off: they are cleared now, whether or not the browser was open
+/// in this run (index.ts TEAMMATE_REMOVE_CHANNEL and TEAMMATE_OWN_BROWSER_CHANNEL, `browserHost.forgetProfile`).
+pub(super) fn forget_sign_ins(s: &State, id: &str) {
+    let mut h = crate::invariants::lock(&s.browser.host);
+    // Which store is theirs is named by the data folder, which a browser never opened has not been told.
+    if let Some(store) = &s.data {
+        h.namespace = store.root().to_string_lossy().into_owned();
+    }
+    h.profiles.retain(|(teammate, _)| teammate != id);
+    h.forget(Profile(Some(id.to_owned())));
+}
+
 /// Keeps the browser's folder, sign-ins list and occlusion up to date, and says when to look again.
 fn keep_up(s: &mut State) -> Duration {
     let mut h = crate::invariants::lock(&s.browser.host);
@@ -270,7 +282,7 @@ fn keep_up(s: &mut State) -> Duration {
         return RESTING;
     }
     {
-        let previous = h.profiles.clone();
+        let mut previous = h.profiles.clone();
         h.data_root = s.data.as_ref().map(|store| store.root().to_path_buf());
         h.namespace = s
             .data
@@ -293,7 +305,7 @@ fn keep_up(s: &mut State) -> Duration {
                 })
                 .transpose();
             match result {
-                Ok(Some(record)) => {
+                Ok(Some(record)) if record["teammates"].is_array() => {
                     s.browser.hues = record["teammates"]
                         .as_array()
                         .into_iter()
@@ -315,9 +327,12 @@ fn keep_up(s: &mut State) -> Duration {
                         .collect()
                 }
                 Ok(None) => h.profiles.clear(),
+                Ok(Some(_)) => previous.clear(),
+                // A roster that cannot be read says nothing about who has sign-ins: the list stays as it was. Cleared, every
+                // teammate below counted as switched off, and forgetting deletes their cookies for good.
                 Err(e) => {
                     h.error = Some(e);
-                    h.profiles.clear();
+                    previous.clear();
                 }
             }
             s.browser.profile_refresh = Some(std::time::Instant::now());

@@ -165,7 +165,10 @@ fn confirm_retention(s: &mut State) {
     };
     let days = *days;
     let ids = ids.clone();
-    match request_retention(s.data.as_ref(), Some(days as f64), Some(false), Some(&ids), Utc::now(), || engine_api::api().running()) {
+    let result = crate::own_copies::running_now(s)
+        .map_err(|_| "The missions could not be pruned.".to_owned())
+        .and_then(|live| request_retention(s.data.as_ref(), Some(days as f64), Some(false), Some(&ids), Utc::now(), || live));
+    match result {
         Ok(PruneResult { deleted, .. }) => {
             let gone = deleted.len();
             s.settings_panel.privacy.retention = RetentionUiState::Done(format!(
@@ -265,7 +268,13 @@ pub(crate) fn confirm_restore(s: &mut State) {
             BackupUiState::Error("Native data folder could not be determined.".into());
         return;
     };
-    let live_runs = engine_api::api().running().len();
+    let live_runs = match crate::own_copies::running_now(s) {
+        Ok(live) => live.len(),
+        Err(_) => {
+            s.settings_panel.privacy.backup = BackupUiState::Error("Locust could not check for running turns, so nothing was restored. Try again.".into());
+            return;
+        }
+    };
     match profile_backup::request_restore(
         &folder,
         store.root(),
@@ -281,6 +290,14 @@ pub(crate) fn confirm_restore(s: &mut State) {
             s.settings_panel.privacy.backup = BackupUiState::Error(reason);
         }
     }
+}
+
+/// When the backup was made, in this computer's own time (Screens.tsx:1244 `new Date(createdAt).toLocaleString()`).
+fn made_at(iso: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(iso).map_or_else(
+        |_| iso.to_owned(),
+        |at| at.with_timezone(&chrono::Local).format("%-m/%-d/%Y, %-I:%M:%S %p").to_string(),
+    )
 }
 
 const NETWORK_FOLD: &str = "privacy-network";
@@ -560,7 +577,7 @@ pub(super) fn backup_section(s: &State, p: &Palette) -> El {
             let replaces_line = format!("{}, here now", profile_backup::counts_line(current));
             let made_line = format!(
                 "{} by Locust {}",
-                reading.manifest.created_at, reading.manifest.app_version
+                made_at(&reading.manifest.created_at), reading.manifest.app_version
             );
             section = section.child(
                 col()
@@ -732,6 +749,10 @@ mod electron_backup_tests {
         rt.frame(0.0);
         let preview: Vec<_> = rt.elements().into_iter().filter_map(|item| item.text).collect();
         assert!(preview.iter().any(|line| line == "Holds: 1 teammate · 15 KB"), "{preview:?}");
+        // Screens.tsx:1244: when it was made reads as a person's clock here, never the record's UTC line.
+        let here = chrono::DateTime::parse_from_rfc3339("2026-11-03T10:00:00Z").unwrap().with_timezone(&chrono::Local);
+        let made = format!("{} by Locust 0.882.0", here.format("%-m/%-d/%Y, %-I:%M:%S %p"));
+        assert!(preview.iter().any(|line| line.ends_with(&made)), "{preview:?}");
         assert_eq!(
             backup_written_line(&profile_backup::BackupWritten { folder, counts, bytes, files: 1 }),
             "Backed up 1 teammate (15 KB) to \"backup\".",

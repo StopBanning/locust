@@ -4,7 +4,7 @@
 //! `locust_core::agent_accounts`'s.
 
 use super::*;
-use locust_core::agent_accounts::{Account, AccountState, Accounts, Agent};
+use locust_core::agent_accounts::{Account, AccountState, Accounts, Agent, Change, Snapshot};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,7 @@ pub(super) struct Card {
     /// The added accounts new conversations run on, one per agent at most (`Accounts::for_new`, Electron `forNew`).
     pub for_new: Vec<String>,
     jobs: std::collections::HashMap<Agent, Pending>,
+    reading: Option<mpsc::Receiver<Result<Snapshot, String>>>,
     #[cfg(test)]
     jobs_started: usize,
     #[cfg(test)]
@@ -83,35 +84,62 @@ thread_local! {
     static TEST_ACCOUNTS: std::cell::RefCell<Option<Arc<Accounts>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// This computer's accounts, under the native data folder. Tests never run an agent's sign-in: without accounts of
-/// their own there is no card.
-fn accounts(s: &State) -> Option<Arc<Accounts>> {
+enum Access {
+    Here(Arc<Accounts>),
+    /// A window beside a separate engine; tests hold their accounts themselves.
+    #[cfg_attr(test, allow(dead_code))]
+    Engine(std::path::PathBuf),
+}
+
+impl Access {
+    fn request(&self, change: Change) -> Result<Snapshot, String> {
+        match self {
+            Self::Here(accounts) => accounts.request(change),
+            Self::Engine(_) => locust_core::engine_api::api().accounts(change),
+        }
+    }
+    fn home_for(&self, id: &str) -> std::path::PathBuf {
+        match self {
+            Self::Here(accounts) => accounts.home_for(id),
+            Self::Engine(data) => data.join(locust_core::agent_accounts::FOLDER).join(id),
+        }
+    }
+    fn add(&self, runtime: &str, name: &str) -> Result<(), String> {
+        self.request(Change::Add { runtime: runtime.into(), name: name.into() }).map(|_| ())
+    }
+    fn rename(&self, id: &str, name: &str) -> Result<(), String> {
+        self.request(Change::Rename { id: id.into(), name: name.into() }).map(|_| ())
+    }
+    fn login(&self, id: &str) -> Result<(), String> { self.request(Change::Login(id.into())).map(|_| ()) }
+    fn cancel(&self, id: &str) -> Result<(), String> { self.request(Change::Cancel(id.into())).map(|_| ()) }
+    fn remove(&self, id: &str) -> Result<(), String> { self.request(Change::Remove(id.into())).map(|_| ()) }
+    fn use_for_new(&self, runtime: &str, id: Option<&str>) -> Result<(), String> {
+        self.request(Change::UseForNew { runtime: runtime.into(), id: id.map(str::to_owned) }).map(|_| ())
+    }
+}
+
+/// The process that can admit turns holds the account owner. In a separately
+/// running engine the window never constructs a second live sign-in handle.
+fn accounts(s: &State) -> Option<Access> {
     #[cfg(test)]
     if let Some(accounts) = &s.agent_accounts.fixture_accounts {
-        return Some(accounts.clone());
+        return Some(Access::Here(accounts.clone()));
     }
     #[cfg(test)]
     {
-        TEST_ACCOUNTS.with_borrow(Clone::clone)
+        TEST_ACCOUNTS.with_borrow(Clone::clone).map(Access::Here)
     }
     #[cfg(not(test))]
     {
+        let store = s.data.as_ref()?;
+        if locust_core::engine_api::shared() {
+            return Some(Access::Engine(store.root().to_path_buf()));
+        }
         let mut held = ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner());
         if held.is_none() {
-            let store = s.data.clone()?;
-            let login: Arc<locust_core::agent_accounts::Login> = Arc::new(|agent: Agent, home: &std::path::Path, env: &[(&'static str, String)], done| {
-                let program = crate::runtime::find_executable(agent.as_str()).map_err(|e| e.to_string())?;
-                locust_core::agent_accounts::start_login(&program, agent, home, env, done)
-            });
-            let shared = locust_core::agent_accounts::shared(
-                store.root(),
-                login,
-                Box::new(|| locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "accounts")),
-                Box::new(|agent, id| locust_core::engine_api::api().account_in_use(agent, id)),
-            );
-            *held = Some(shared);
+            *held = Some(locust_core::native::accounts_for(store));
         }
-        held.clone()
+        held.clone().map(Access::Here)
     }
 }
 
@@ -165,28 +193,44 @@ pub(super) fn reload(s: &mut State) {
         })?;
         let login: Arc<locust_core::agent_accounts::Login> =
             Arc::new(|_, _, _, _| Err(locust_core::agent_accounts::NO_SIGN_IN.into()));
-        Some(Arc::new(Accounts::new(
+        Some(Access::Here(Arc::new(Accounts::new(
             store.root(),
             login,
             Box::new(|| locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "accounts")),
             Box::new(|agent, id| locust_core::engine_api::api().account_in_use(agent, id)),
-        )))
+        ))))
     });
     let Some(accounts) = accounts else {
         s.agent_accounts.accounts.clear();
         return;
     };
-    match accounts.list() {
-        Ok(list) => {
-            s.agent_accounts.accounts = list;
+    if matches!(&accounts, Access::Engine(_)) {
+        if s.agent_accounts.reading.is_none() {
+            let (send, receive) = mpsc::channel();
+            s.agent_accounts.reading = Some(receive);
+            let _ = std::thread::Builder::new().name("locust-account-read".into()).spawn(move || {
+                if send.send(accounts.request(Change::Read)).is_ok() {
+                    // A picker or usage page may have requested this read
+                    // while Settings is closed. Wake on completion, not a new
+                    // idle poll.
+                    locust_core::engine_api::changed();
+                }
+            });
+        }
+    } else {
+        land_read(s, accounts.request(Change::Read));
+    }
+}
+
+fn land_read(s: &mut State, answer: Result<Snapshot, String>) {
+    match answer {
+        Ok(snapshot) => {
+            s.agent_accounts.accounts = snapshot.accounts;
+            s.agent_accounts.for_new = snapshot.for_new;
             s.agent_accounts.read_error = None;
         },
         Err(why) => s.agent_accounts.read_error = Some(why),
     }
-    s.agent_accounts.for_new = [Agent::Claude, Agent::Codex]
-        .into_iter()
-        .filter_map(|agent| accounts.for_new(agent.as_str()).ok().flatten())
-        .collect();
     s.agent_accounts.read_at = Some(Instant::now());
 }
 
@@ -203,6 +247,15 @@ pub(super) fn schedule(s: &State, tx: &mut Tx) {
 
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
+    if let Some(answer) = s.agent_accounts.reading.as_ref().and_then(|r| match r.try_recv() {
+        Ok(answer) => Some(answer),
+        Err(mpsc::TryRecvError::Empty) => None,
+        Err(mpsc::TryRecvError::Disconnected) => Some(Err(CHANGE_FAILED.into())),
+    }) {
+        s.agent_accounts.reading = None;
+        land_read(s, answer);
+        changed = true;
+    }
     for agent in [Agent::Claude, Agent::Codex] {
         let answer = s.agent_accounts.jobs.get(&agent).and_then(|pending| match pending.answer.try_recv() {
             Ok(answer) => Some(answer),
@@ -267,10 +320,11 @@ struct Refreshed {
 
 /// AgentAccountsSettings.tsx:51–55. Busy belongs to this runtime; the store does every
 /// mutation and its policy checks off the frame, and remains the source of the visible list.
-fn act(s: &mut State, tx: &mut Tx, agent: Agent, changed_form: ChangesForm, f: impl FnOnce(&Accounts) -> Result<(), String> + Send + 'static) {
+fn act(s: &mut State, tx: &mut Tx, agent: Agent, changed_form: ChangesForm, f: impl FnOnce(&Access) -> Result<(), String> + Send + 'static) {
     if s.agent_accounts.busy(agent) { return; }
     let Some(accounts) = accounts(s) else { return };
     let (send, answer) = mpsc::channel();
+    s.agent_accounts.reading = None; // an older snapshot cannot overwrite this change
     s.agent_accounts.form_mut(agent).message = None;
     s.agent_accounts.jobs.insert(agent, Pending { answer, changed_form, form_is_mounted: true });
     #[cfg(test)]
@@ -278,8 +332,14 @@ fn act(s: &mut State, tx: &mut Tx, agent: Agent, changed_form: ChangesForm, f: i
     schedule(s, tx);
     let _ = std::thread::Builder::new().name("locust-account-change".into()).spawn(move || {
         let result = f(&accounts);
-        let list = accounts.list().map(|all| all.into_iter().filter(|a| a.agent == agent).collect());
-        let for_new = accounts.for_new(agent.as_str());
+        let (list, for_new) = match accounts.request(Change::Read) {
+            Ok(snapshot) => {
+                let only: Vec<_> = snapshot.accounts.into_iter().filter(|a| a.agent == agent).collect();
+                let picked = snapshot.for_new.into_iter().find(|id| only.iter().any(|a| &a.id == id));
+                (Ok(only), Ok(picked))
+            }
+            Err(why) => (Err(why.clone()), Err(why)),
+        };
         let _ = send.send(Answer { result, refreshed: Some(Refreshed { list, for_new }) });
     });
 }
@@ -419,7 +479,7 @@ fn same_account(s: &State, drawn: &Account) -> bool {
     active(s, drawn.agent) && s.agent_accounts.accounts.contains(drawn)
 }
 
-fn button_allowed(s: &mut State, tx: &mut Tx, drawn: &Account, command: fn(&Accounts, &str) -> Result<(), String>) {
+fn button_allowed(s: &mut State, tx: &mut Tx, drawn: &Account, command: fn(&Access, &str) -> Result<(), String>) {
     if same_account(s, drawn) && !blocked() {
         let id = drawn.id.clone();
         act(s, tx, drawn.agent, ChangesForm::None, move |a| command(a, &id));
@@ -632,7 +692,7 @@ fn agent_block(s: &State, l: &crate::look::controls::Look, agent: Agent) -> El {
             let asked = account.clone();
             let words = if account.state == AccountState::Ready { "Sign in again" } else { "Sign in" };
             actions = actions.child(may_press(l, words, format!("account-sign-in-{short}"), locked, move |s: &mut State, tx| {
-                button_allowed(s, tx, &asked, Accounts::login);
+                button_allowed(s, tx, &asked, Access::login);
             }));
         }
         let for_new = account.state == AccountState::Ready && card.for_new.contains(&account.id);

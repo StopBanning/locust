@@ -55,6 +55,15 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn running_now(&self) -> Result<Vec<String>, String> {
         Ok(self.running())
     }
+    /// The owner's last ACP initialize answers, not a window's first-loaded disk cache.
+    fn acp_capabilities(&self) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::Map::new()
+    }
+    fn acp_capability(&self, runtime: &str) -> Option<serde_json::Value> {
+        self.acp_capabilities().get(runtime).cloned()
+    }
+    /// A local panel's ACP agent may also tell this owner what it can do.
+    fn record_acp_capabilities(&self, _runtime: &str, _said: [bool; 6]) {}
     /// Post-edit checks currently running: `(mission_id, command)`.
     fn running_checks(&self) -> Vec<(String, String)> {
         Vec::new()
@@ -84,16 +93,41 @@ pub trait EngineApi: std::marker::Send + Sync {
         let _ = also;
         self.carry(mission, runtime, model)
     }
+    /// Claude's own context estimate, read off the window's thread. The owner
+    /// alone knows about starts that have not written a ledger yet. An older
+    /// engine supplies no estimate, never an inspection in the window.
+    fn read_claude_context(&self, _conversation: &str) -> Option<crate::claude_context::ClaudeContextBreakdown> {
+        None
+    }
     /// Keep a Context choice in the engine that owns the conversation's ledger writer.
     fn choose_auto_compact(&self, _conversation: &str, _tip: &str, _runtime: &str,
         _window: Option<u64>, _level: crate::auto_compact::Level) -> Result<(), String>
     {
         Err("This engine cannot keep auto-compact levels.".into())
     }
+    /// Chat transports belong to the same engine as turns and approval cards.
+    /// An older or unsupported engine must refuse rather than open a local bot.
+    fn chat(&self, _app: crate::chat_apps::ChatAppId, _change: crate::chat_host::ChatChange)
+        -> Result<crate::chat_apps::ChatAppSettings, String> {
+        Err(crate::chat_host::UNSUPPORTED.into())
+    }
+    fn chat_changes(&self) -> u64 { 0 }
+    fn chat_away(&self, _away: bool) {}
+    fn chat_startup(&self) {}
+    fn chat_shutdown(&self) {}
     /// Ask every running turn to stop and record its ending, without waiting.
     fn shut_down(&self);
     /// Wait until the endings asked for by [`EngineApi::shut_down`] are written.
     fn wait_for_shutdown(&self);
+    /// An explicit final answer from the owner, not this process's error map.
+    /// Unsupported/old implementations cannot confirm that a quit is safe.
+    fn shutdown_receipt(&self) -> Result<(), String> {
+        Err(crate::quit_receipt::MISSING.into())
+    }
+    /// Named account metadata and changes are handled by the owner of the turns.
+    fn accounts(&self, _change: crate::agent_accounts::Change) -> Result<crate::agent_accounts::Snapshot, String> {
+        Err(crate::agent_accounts::UNSUPPORTED.into())
+    }
     /// Whether an added account currently has a live turn running in this engine.
     fn account_in_use(&self, agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
         let _ = (agent, account_id);
@@ -114,6 +148,19 @@ pub trait EngineApi: std::marker::Send + Sync {
         let _ = mission_ids;
         native::RelayLiveState::default()
     }
+    /// Memory updates from finished turns, handed over to the window once.
+    fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { Vec::new() }
+    /// The carry-on decision for a turn that has left the running list.
+    fn may_tell_of_end(&self, _mission: &str) -> Option<bool> { Some(true) }
+    /// Read bundle's authoritative ending and carried-on mission ids.
+    fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { Default::default() }
+    /// File restoration must share its running-folder gate with the turn owner.
+    fn undo_checkpoint(&self, _folder: &std::path::Path, _mission: &str) -> Result<serde_json::Value, String> {
+        Err("This engine cannot undo a checkpoint.".into())
+    }
+    fn put_back_checkpoint(&self, _folder: &std::path::Path, _turns: &[String]) -> Result<serde_json::Value, String> {
+        Err("This engine cannot put back changes.".into())
+    }
     /// Pending room notices (drained room queue wakeups, completion notices, board moves).
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice>;
 }
@@ -133,6 +180,15 @@ pub enum DoorChange {
 pub struct InProcess;
 
 impl EngineApi for InProcess {
+    fn acp_capabilities(&self) -> serde_json::Map<String, serde_json::Value> {
+        crate::acp_capabilities::local_snapshot()
+    }
+    fn acp_capability(&self, runtime: &str) -> Option<serde_json::Value> {
+        crate::acp_capabilities::local_said_by(runtime)
+    }
+    fn record_acp_capabilities(&self, runtime: &str, said: [bool; 6]) {
+        crate::acp_capabilities::record_local(runtime, said);
+    }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         native::send_from(job, origin)
     }
@@ -181,23 +237,51 @@ impl EngineApi for InProcess {
     ) -> Result<(String, Option<String>, String), String> {
         native::carry_with(mission, runtime, model, also)
     }
+    fn read_claude_context(&self, conversation: &str) -> Option<crate::claude_context::ClaudeContextBreakdown> {
+        native::read_claude_context(conversation)
+    }
     fn choose_auto_compact(&self, conversation: &str, tip: &str, runtime: &str,
         window: Option<u64>, level: crate::auto_compact::Level) -> Result<(), String>
     {
         let store = native::store().ok_or("Native data folder is unavailable.")?;
         native::choose_auto_compact(&store, conversation, tip, runtime, window, level)
     }
+    fn chat(&self, app: crate::chat_apps::ChatAppId, change: crate::chat_host::ChatChange)
+        -> Result<crate::chat_apps::ChatAppSettings, String> {
+        crate::chat_host::local_request(app, change)
+    }
+    fn chat_changes(&self) -> u64 { crate::chat_host::local_changes() }
+    fn chat_away(&self, away: bool) { crate::chat_host::local_away(away); }
+    fn chat_startup(&self) { crate::chat_host::start_local(); }
+    fn chat_shutdown(&self) { crate::chat_host::stop_local(); }
     fn shut_down(&self) {
         native::shutdown_in_background();
     }
     fn wait_for_shutdown(&self) {
         native::wait_for_shutdown();
     }
+    fn shutdown_receipt(&self) -> Result<(), String> {
+        native::shutdown_receipt()
+    }
+    fn accounts(&self, change: crate::agent_accounts::Change) -> Result<crate::agent_accounts::Snapshot, String> {
+        native::account_command(change)
+    }
     fn account_in_use(&self, agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
         native::account_in_use(agent, account_id)
     }
     fn relay_live_state(&self, mission_ids: &[String]) -> native::RelayLiveState {
         native::relay_live_state(mission_ids)
+    }
+    fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> { native::take_memory_changes() }
+    fn may_tell_of_end(&self, mission: &str) -> Option<bool> { native::may_tell_of_end(mission) }
+    fn end_attention_state(&self) -> (Vec<String>, Vec<String>) { native::end_attention_state() }
+    fn undo_checkpoint(&self, folder: &std::path::Path, mission: &str) -> Result<serde_json::Value, String> {
+        let store = native::store().ok_or("Locust's store is not available.")?;
+        crate::checkpoints::undo_here(&store, folder, mission).map_err(|e| e.to_string())
+    }
+    fn put_back_checkpoint(&self, folder: &std::path::Path, turns: &[String]) -> Result<serde_json::Value, String> {
+        let store = native::store().ok_or("Locust's store is not available.")?;
+        crate::checkpoints::put_back_here(&store, folder, turns).map_err(|e| e.to_string())
     }
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
         native::take_room_notices()

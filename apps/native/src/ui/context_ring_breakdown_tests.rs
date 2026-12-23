@@ -302,3 +302,54 @@ fn the_window_wakes_when_the_breakdown_or_the_command_lists_land() {
         assert!(woken.load(Ordering::SeqCst) > before, "the window was never woken when {what} landed");
     }
 }
+
+/// Beside Electron's cases: with the engine in a process of its own, that engine is asked for the estimate. The window
+/// keeps no launches and must not run `/context` itself. An installed engine is for the whole process, so this test
+/// runs in one of its own.
+#[test]
+fn a_window_with_its_own_engine_process_asks_that_engine_for_the_estimate() {
+    use locust_core::{approval::{Decision, Request}, approval_rules::RuleEffect, engine::Started, engine_api::{self, EngineApi}, native::{Origin, Send}};
+    struct Separate(Mutex<Vec<String>>);
+    impl EngineApi for Separate {
+        fn send(&self, _: Send, _: Origin) -> Result<Started, String> { panic!("reading an estimate starts no turn") }
+        fn stop(&self, _: &str) -> Result<String, String> { panic!("reading an estimate stops nothing") }
+        fn owns(&self, _: &str) -> bool { false }
+        fn running(&self) -> Vec<String> { vec![] }
+        fn waiting(&self) -> Vec<Request> { vec![] }
+        fn decide(&self, _: &str, _: Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+        fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+        fn save_rule_and_decide(&self, _: &Request, _: RuleEffect) -> Result<(), String> { unreachable!() }
+        fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+        fn shut_down(&self) {}
+        fn wait_for_shutdown(&self) {}
+        fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+        fn read_claude_context(&self, conversation: &str) -> Option<locust_core::claude_context::ClaudeContextBreakdown> {
+            self.0.lock().unwrap().push(conversation.into());
+            Some(locust_core::claude_context::ClaudeContextBreakdown {
+                categories: vec![locust_core::claude_context::ContextCategory::new("Messages", 24_500)],
+                used: 24_500,
+                window: 200_000,
+            })
+        }
+    }
+    const CHILD: &str = "LOCUST_TEST_CONTEXT_ENGINE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "context_ring::breakdown_tests::a_window_with_its_own_engine_process_asks_that_engine_for_the_estimate", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}\n{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let (_dirs, store) = store_with_a_finished_turn("claude");
+    let _hook = native::hooks::install(store, None);
+    let asked_here = stand_in(Ok(FIXTURE));
+    let engine = Arc::new(Separate(Mutex::default()));
+    engine_api::install(engine.clone()).unwrap();
+    let mut rt = ring_on("claude");
+    open_menu(&mut rt);
+    read_lands(&mut rt);
+    assert_eq!(*engine.0.lock().unwrap(), ["m1"]);
+    assert!(asked_here.lock().unwrap().is_empty(), "the window ran /context itself");
+    assert!(menu_words(&rt).contains("Messages take 24.5k"), "{}", menu_words(&rt));
+}

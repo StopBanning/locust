@@ -4618,3 +4618,208 @@ fn the_shared_entry_says_starting_runtime_before_any_runtime_dispatches() {
     let launched = after_reading.find("run_turn(").expect("the real common runtime dispatch");
     assert!(marked < launched, "StartingRuntime is said before the process starts");
 }
+
+/// The only real run still holding a slot is a side question; the other
+/// seven slots are inert reservations, not turns that could wake the queues.
+/// Electron codex-mission.ts:1100–1116 releases the slot before onRunEnded,
+/// and relay.ts:1538–1547 / room-tasks.ts drain waiting work on every end.
+fn side_slot_waiter(room_waiter: bool) {
+    let t = Temp::new();
+    let store = t.store();
+    let route = json!({"runtime":"codex","model":"synthetic-model","mode":"ask"});
+    store.save_json("teammates.json", &json!({
+        "schemaVersion":1,
+        "teammates":[
+            teammate_json("tm_codec","Codec","Code & Migrations",route.clone()),
+            teammate_json("tm_pip","Pip","Docs & QA",route)
+        ],
+        "missionOwners":{}, "settings":{"relay":true,"relayHopCap":2}
+    })).unwrap();
+    assert_eq!(roster_in(&store).unwrap().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["tm_codec", "tm_pip"], "the actual start host must accept both fixture teammates");
+    let _guard = hooks::install(store.clone(), fake("room-side-wake"));
+    set_open_folder(&store, &t.0.join("work")).unwrap();
+    let parent = send(job(&t, None, "Parent question")).unwrap().conversation_id;
+    finished(&parent);
+    wait("parent ending", || TURN_THREADS.load(Ordering::SeqCst) == 0);
+
+    let fake_slots = with_running(|m| {
+        let keys: Vec<_> = (0..MAX_LIVE_TURNS - 1).map(|n| format!("side-test-slot-{n}")).collect();
+        for k in &keys {
+            m.insert(k.clone(), Arc::new(AtomicBool::new(false)));
+        }
+        Registered(keys, None, None)
+    });
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *crate::invariants::lock(&hooks::ON_BEFORE_RUNTIME) = Some(Box::new(move || {
+        let _ = entered_tx.send(());
+        // A panic in the test drops the sender and releases the fake turn.
+        let _ = release_rx.recv();
+    }));
+    let side = send_from(
+        job(&t, None, "Question on the copy"),
+        Origin { mode: Some(Mode::Ask), started_by: Some(json!({"kind":"side","of":parent,"question":1})), ..Default::default() },
+    ).unwrap().conversation_id;
+    entered_rx.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
+    assert_eq!(with_running(|m| live_turns(m)), MAX_LIVE_TURNS);
+    let room = if room_waiter {
+        let room = crate::room_store::create(&store, "Writing room", &["tm_pip".into()]).unwrap();
+        let post = crate::rooms::post_to_room(&store, &room.room_id, "Check spelling", None).unwrap();
+        assert_eq!(post.post.queued, ["tm_pip"]);
+        // Even a stale association pointing at this side's ledger must
+        // not give the slot notification a room owner or a task block.
+        crate::room_store::add_post(&store, &room.room_id, crate::room_store::NewPostInput {
+            text: "Old association".into(), missions: [("tm_pip".into(), side.clone())].into(),
+            queued: Vec::new(), refused: Default::default(), to: Vec::new()
+        }).unwrap();
+        Some(room.room_id)
+    } else {
+        let workroom = crate::workroom::Workroom::for_store(&store);
+        let from = crate::workroom::Party { teammate_id: "tm_codec".into(), name: "Codec".into() };
+        let to = crate::workroom::Party { teammate_id: "tm_pip".into(), name: "Pip".into() };
+        let message = workroom.post(&from, &parent, &to, "Check spelling.", None).unwrap();
+        relay().on_shared(&crate::relay::SharingMission {
+            run_id: format!("run_{parent}"), mission_id: parent.clone(), runtime: "codex".into(),
+            sandbox: "read-only".into(), model: Some("synthetic-model".into()),
+            peer: crate::people::peer_roster_entry(&store, "tm_codec").unwrap(), relay: None, started_by: None,
+        }, &[crate::relay::RelayedMessage {
+            message_id: message.message_id, from_teammate_id: "tm_codec".into(), from_name: "Codec".into(),
+            from_mission_id: parent.clone(), to_teammate_id: "tm_pip".into(), to_name: "Pip".into(),
+            text: "Check spelling.".into(), urgent: false, defer: false, wants_answer: false,
+        }]);
+        assert!(relay_live_state(&[parent.clone()]).notices.iter().any(|n| n.message.contains("Every run slot is in use")));
+        assert!(crate::people::hub_of(&store, "tm_pip").is_none());
+        None
+    };
+
+    release_tx.send(()).unwrap();
+    // TURN_THREADS includes the side's entire ending. The reservations
+    // cannot end, so if a waiter is admitted the only wake was this side.
+    wait("side and any newly admitted turn to finish", || TURN_THREADS.load(Ordering::SeqCst) == 0);
+    assert!(!owns(&side));
+    assert_eq!(with_running(|m| live_turns(m)), MAX_LIVE_TURNS - 1);
+    if let Some(room_id) = room {
+        let room = crate::room_store::get(&store, &room_id).unwrap().unwrap();
+        let post = &room.posts[0];
+        assert!(post.queued.is_empty(), "the side's freed slot must drain queued room members");
+        assert_eq!(post.missions.len(), 1);
+        assert!(post.missions.contains_key("tm_pip"));
+        assert!(!post.missions.values().any(|id| id == &side));
+        assert!(room.tasks.is_empty(), "the side's task blocks are not room work");
+    } else {
+        assert!(crate::people::hub_of(&store, "tm_pip").is_some(), "the side's freed slot must admit the deferred reply: {}", relay_debug());
+    }
+    // A side's owner, shares and task blocks are not forwarded with a
+    // slot release. Its own answer remains in its ledger.
+    let side_record = crate::ledger::read_transcript(path_of(&t, &side));
+    assert!(side_record.peer_links.is_empty());
+    assert!(crate::workroom::Workroom::for_store(&store).read().messages.iter().all(|m| m.from_mission != side));
+    assert!(side_record.items.iter().any(|item| matches!(item, Item::Assistant { text, .. } if text.contains("Side answer from copy."))));
+    drop(fake_slots);
+}
+
+#[test]
+fn a_side_question_ending_frees_a_slot_for_a_deferred_relay() {
+    side_slot_waiter(false);
+}
+
+#[test]
+fn a_side_question_ending_frees_a_slot_for_a_queued_room_post() {
+    side_slot_waiter(true);
+}
+
+/// A chat app's follow-up is a turn of its own in the same conversation: the link waits for that turn's end, so it is
+/// told which one was admitted, not only the conversation it joined.
+#[test]
+fn a_chat_apps_follow_up_names_the_turn_it_started_and_the_conversation_it_joined() {
+    use crate::chat_link::ChatStart;
+    let t = Temp::new();
+    let store = t.store();
+    let route = json!({"runtime":"codex","model":"synthetic-model","mode":"ask"});
+    store.save_json("teammates.json", &json!({
+        "schemaVersion":1,
+        "teammates":[teammate_json("tm_codec","Codec","Code & Migrations",route)],
+        "missionOwners":{}, "settings":{}
+    })).unwrap();
+    let _guard = hooks::install(store.clone(), fake("chat-follow-up"));
+    set_open_folder(&store, &t.0.join("work")).unwrap();
+    let first = match crate::chat_host::start_turn("tm_codec", "First question", None) {
+        ChatStart::Admitted { conversation_id, .. } => conversation_id,
+        ChatStart::Ok { mission_id } => mission_id,
+        ChatStart::Err { message } => panic!("{message}"),
+    };
+    finished(&first);
+    wait("the first turn's end", || TURN_THREADS.load(Ordering::SeqCst) == 0);
+    let ChatStart::Admitted { mission_id, conversation_id } = crate::chat_host::start_turn("tm_codec", "And then?", Some(&first)) else {
+        panic!("the follow-up's own turn is named");
+    };
+    assert_eq!(conversation_id, first);
+    assert_ne!(mission_id, first);
+    finished(&mission_id);
+    wait("the follow-up's end", || TURN_THREADS.load(Ordering::SeqCst) == 0);
+    let record = fs::read_to_string(path_of(&t, &mission_id)).unwrap();
+    assert!(record.contains("And then?"), "the named turn is the one that was asked");
+}
+
+#[test]
+fn a_run_holds_its_selected_reference_before_binding_the_conversation() {
+    let t = Temp::new();
+    let store = t.store();
+    let _g = hooks::install(store.clone(), fake("success"));
+    let docs = crate::references::add_folder(&store, &t.0.join("work")).unwrap();
+    let id = docs.id.clone();
+    let in_window = store.clone();
+    *crate::invariants::lock(&hooks::BEFORE_PEER_LINKS) = Some(Box::new(move |_| {
+        // The window removes a draft's reference after its path has entered
+        // the prompt but before the conversation is bound. The lease already
+        // holds its record; the person's own folder is never removed either.
+        crate::references::discard(&in_window, &id).unwrap();
+        assert!(crate::references::select(&in_window, None, Some(std::slice::from_ref(&id))).is_ok());
+    }));
+    let start = send_from(job(&t, None, "Read the reference."), Origin { reference_ids: Some(vec![docs.id.clone()]), ..Default::default() }).unwrap();
+    finished(&start.conversation_id);
+    assert_eq!(crate::references::select(&store, Some(&start.conversation_id), None).unwrap(), vec![docs]);
+}
+
+#[path = "quit_receipt_tests.rs"]
+mod quit_receipt_tests;
+#[test]
+fn job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn() {
+    // Owns the process-wide running map briefly, so do not overlap a different test's
+    // run admission (which also counts these entries).
+    if std::env::var_os("LOCUST_JOB200_KEEP_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "native::tests::job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn", "--nocapture"])
+            .env("LOCUST_JOB200_KEEP_CHILD", "1")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    // routine-runner.ts:590–600, routine-store.ts:584–599: reconcile before keeping;
+    // like the public routines::keep check, the actual storage entry must refuse live turns.
+    let t = Temp::new();
+    let store = t.store();
+    let id = format!("mission_{}", uuid_v4().unwrap());
+    let at = "2026-09-05T00:00:00Z";
+    let route = json!({"runtime":"codex","model":"synthetic-model","mode":"ask"});
+    let row = json!({"routineId":"rt_held","name":"Read","teammateId":"tm_wren","steps":["Read"],
+        "route":route, "createdAt":at,"runs":0,"learnedFrom":[],
+        "schedule":{"kind":"every","hours":1},
+        "execution":{"attemptId":"attempt_1","missionId":id,"status":"held","step":1,"of":1,
+            "steps":["Read"],"route":route,"workspaceId":"ws_test","startedAt":at,"updatedAt":at}});
+    store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[row]})).unwrap();
+    assert_eq!(crate::routines::list(&store).unwrap()["routines"][0]["execution"]["missionId"], id);
+    let file = store.root().join("routines.json");
+    let before = fs::read(&file).unwrap();
+    with_running(|m| m.insert(id.clone(), Arc::new(AtomicBool::new(false))));
+    let answer = crate::routines::progress::keep_schedule(&store, "rt_held", "attempt_1", at);
+    with_running(|m| m.remove(&id));
+    assert_eq!(answer.unwrap_err(), "Stop the running turn before keeping this attempt.");
+    assert_eq!(fs::read(&file).unwrap(), before, "the live attempt is still recorded");
+    crate::routines::progress::keep_schedule(&store, "rt_held", "attempt_1", at).unwrap();
+    let after = crate::routines::list(&store).unwrap()["routines"][0].clone();
+    assert!(after.get("execution").is_none());
+    assert_eq!(after["lastRunAt"], at);
+    assert_eq!(after["schedule"], row["schedule"]);
+}

@@ -20,17 +20,21 @@ use crate::{
     approval::{Decision, Kind, Mode, Request},
     approval_rules::RuleEffect,
     engine::{Started, Teammate},
-    engine_api::{DoorChange, EngineApi, InProcess},
+    engine_api::{DoorChange, EngineApi},
     native::{self, Origin, Send},
 };
+#[cfg(any(unix, test))]
+use crate::engine_api::InProcess;
 use serde_json::{Value, json};
+#[cfg(any(unix, test))]
+use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
+use std::os::unix::{
+    fs::PermissionsExt,
+    net::{UnixListener, UnixStream},
+};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    io::{BufRead, BufReader, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -41,7 +45,8 @@ use std::{
 
 #[path = "engine_conversation_starts.rs"]
 mod conversation_starts;
-pub(crate) use conversation_starts::announce as announce_conversation_started;
+pub(crate) use conversation_starts::{announce as announce_conversation_started, ended as announce_run_ended, refused as announce_provider_refused, commands_changed as announce_runtime_commands_changed};
+#[cfg(unix)]
 const WATCH_STARTS: &str = "watch-conversation-starts";
 
 pub const SOCKET: &str = "engine.sock";
@@ -50,6 +55,7 @@ pub const LOCK: &str = "engine.lock";
 const REPLY_WAIT: Duration = Duration::from_secs(30);
 /// How long the engine keeps a quiet connection open: longer than a client keeps one ([`KEPT_FOR`]), so it is always the
 /// client that closes a kept connection, never the engine while a request is on its way.
+#[cfg(unix)]
 const IDLE_WAIT: Duration = Duration::from_secs(300);
 
 // ---- the wire ---------------------------------------------------------------------------------------------------
@@ -273,7 +279,9 @@ fn card_json(c: &Request) -> Value {
         "summary": c.summary, "detail": c.detail, "cwd": c.cwd, "requestedAt": c.requested_at,
         "alwaysCovers": c.always_covers, "alwaysKey": c.always_key, "dataSentSays": c.data_sent_says,
         "reversibleSays": c.reversible_says, "patch": c.patch.as_ref().map(crate::approval_patch::ToolPatch::to_json),
-        "claudeInput": c.claude_input,
+        "claudeInput": c.claude_input, "skippable": c.skippable, "answerIn": c.answer_in,
+        "toolUseId": crate::approval::tool_use_of(&c.approval_id),
+        "askedAgain": crate::approval::asked_again_of(&c.approval_id),
         "questions": crate::approval::questions_json(&c.questions)})
 }
 
@@ -292,7 +300,7 @@ fn card_from(v: &Value) -> Result<Request, String> {
         data_sent_says: text(v, "dataSentSays"),
         reversible_says: text(v, "reversibleSays"),
         patch: v.get("patch").and_then(crate::approval_patch::ToolPatch::from_json),
-        skippable: false, answer_in: None, claude_input: Some(v["claudeInput"].clone()).filter(|i| !i.is_null()),
+        skippable: v["skippable"] == true, answer_in: text(v, "answerIn"), claude_input: Some(v["claudeInput"].clone()).filter(|i| !i.is_null()),
         questions: crate::approval::questions_of(&json!({"questions": v["questions"]})),
     })
 }
@@ -392,6 +400,9 @@ fn strings(v: &Value) -> Vec<String> {
 // ---- the server -------------------------------------------------------------------------------------------------
 
 /// One request, answered by the engine in this process. Errors become `{"error": ...}`.
+#[cfg(test)]
+pub(crate) fn answer_chat_loopback(request: &Value) -> Value { answer(&crate::engine_api::InProcess, request) }
+
 fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
     let result: Result<Value, String> = (|| match request["op"].as_str().unwrap_or("") {
         "send" => {
@@ -435,6 +446,10 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 .collect();
             engine.answer(&needed(request, "approvalId")?, answers).map(|()| Value::Null)
         }
+        "claude-context" => {
+            let breakdown = engine.read_claude_context(&needed(request, "conversation")?);
+            Ok(breakdown.as_ref().map_or(Value::Null, crate::claude_context::ClaudeContextBreakdown::wire_value))
+        }
         "choose-auto-compact" => {
             let level = crate::auto_compact::Level::from_payload(&request["setting"])
                 .ok_or("Invalid auto-compact level.")?;
@@ -460,11 +475,11 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         }
         "shut-down" => {
             engine.shut_down();
-            engine.wait_for_shutdown();
+            let receipt = engine.shutdown_receipt();
             // The door closes with the engine: its connection file goes, so no app reaches a Locust that is not there.
             let doors: Vec<&'static crate::door::Door> = crate::invariants::lock(&DOORS).clone();
             doors.iter().for_each(|door| door.dispose());
-            Ok(Value::Null)
+            receipt.map(|()| json!({"shutdown": "complete"}))
         }
         "door" => change_door(door_change_from(&request["door"])?).map(|state| door_state_json(&state)),
         "room-notices" => {
@@ -475,15 +490,48 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 .collect();
             Ok(Value::Array(list))
         }
+        "agent-accounts" => engine.accounts(crate::agent_accounts::wire::decode(request)?)
+            .map(crate::agent_accounts::wire::snapshot_json),
+        "chat-app" => {
+            let (app, change) = crate::chat_host::wire::decode(request)?;
+            engine.chat(app, change).map(crate::chat_host::wire::settings_json)
+        }
+        "record-acp-capabilities" => {
+            let runtime = needed(request, "runtime")?;
+            let said = request["said"].as_array().filter(|said| said.len() == 6)
+                .and_then(|said| said.iter().map(Value::as_bool).collect::<Option<Vec<_>>>())
+                .and_then(|said| <[bool; 6]>::try_from(said).ok())
+                .ok_or("Unreadable ACP capabilities.")?;
+            if !crate::acp_capabilities::SAID_BY.contains(&runtime.as_str()) {
+                return Err("This runtime's ACP capabilities are not kept.".into());
+            }
+            engine.record_acp_capabilities(&runtime, said);
+            Ok(Value::Null)
+        }
         // Everything a window reads, in one answer (its client's reader asks this twice a second).
-        "reads" => Ok(json!({
-            "running": engine.running(),
+        "reads" => {
+            if let Some(away) = request["chatAway"].as_bool() { engine.chat_away(away); }
+            let running = engine.running();
+            let (unsaid, carried) = engine.end_attention_state();
+            let mut reads = json!({
+            "running": running,
+            "end_unsaid": unsaid,
+            "end_carried": carried,
             "running_checks": engine.running_checks(),
             "mid_turn": engine.taking_mid_turn(),
             "waiting": engine.waiting().iter().map(card_json).collect::<Vec<_>>(),
             "room_notices": notices_json(&engine.room_notices()),
             "watch_conversation_starts": true,
-        })),
+            "chat_changes": engine.chat_changes(),
+            "acp_capabilities": engine.acp_capabilities(),
+            });
+            if request["memoryChanges"] == true {
+                reads["memory_changes"] = memory_changes_json(&engine.memory_changes());
+            }
+            Ok(reads)
+        }
+        "undo-checkpoint" => engine.undo_checkpoint(Path::new(&needed(request, "folder")?), &needed(request, "mission")?),
+        "put-back-checkpoint" => engine.put_back_checkpoint(Path::new(&needed(request, "folder")?), &strings(&request["turns"])),
         "ping" => Ok(Value::from("engine")),
         other => Err(format!("The engine does not know the request {other}.")),
     })();
@@ -495,6 +543,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
 
 /// One connection's requests, answered in order until the client closes it, sends an empty line, or is quiet for
 /// [`IDLE_WAIT`].
+#[cfg(unix)]
 fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
     let _ = stream.set_read_timeout(Some(IDLE_WAIT));
     let Ok(incoming) = stream.try_clone() else { return };
@@ -507,35 +556,38 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(request) if request["op"] == WATCH_STARTS => {
-                conversation_starts::serve(root, id, stream, &mut reader);
+                conversation_starts::serve(root, id, stream, &mut reader, request["runEvents"] == true, request["commandEvents"] == true);
                 return;
             }
             Ok(request) => answer(engine, &request),
             Err(_) => json!({"error": "The engine could not read that request."}),
         };
+        if request_was(&line, "shut-down") { let _ = stream.set_write_timeout(Some(REPLY_WAIT)); }
         let mut out = &stream;
-        if out.write_all(format!("{reply}\n").as_bytes()).is_err() {
-            return;
-        }
-        // Decision 3's default: quitting the window stops its turns. Once their endings are written and the window
-        // told, `locust-native --engine` has nothing left to run, so it ends; the next window, Quick Ask or `--ask`
-        // starts one.
+        let written = out.write_all(format!("{reply}\n").as_bytes());
+        // A lost reply is not permission to keep a closing engine resident.
+        // A failed/unknown receipt is likewise never a clean process exit.
         if EXIT_ON_SHUTDOWN.load(Ordering::Relaxed) && request_was(&line, "shut-down") {
-            std::process::exit(0);
+            std::process::exit(if written.is_ok() && reply["ok"]["shutdown"] == "complete" { 0 } else { 1 });
         }
+        if written.is_err() { return; }
     }
 }
 
 /// The connections an engine is answering, so a stopped engine closes them: none of them answers after it.
+#[cfg(unix)]
 type Open = Arc<std::sync::Mutex<std::collections::HashMap<u64, UnixStream>>>;
 
+#[cfg(unix)]
 static EXIT_ON_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 fn request_was(line: &str, op: &str) -> bool {
     serde_json::from_str::<Value>(line).ok().is_some_and(|r| r["op"] == op)
 }
 
 /// Ask directly for the current list. Treat malformed engine replies like a failed read, not an empty list.
+#[cfg(any(unix, test))]
 fn running_now(call: impl FnOnce(Value) -> Result<Value, String>) -> Result<Vec<String>, String> {
     serde_json::from_value(call(json!({"op": "running"}))?)
         .map_err(|_| "Locust's engine gave an answer that could not be read.".into())
@@ -555,6 +607,7 @@ fn worktree_removal_asks_the_engine_for_current_running_ids_and_requires_a_valid
 }
 
 /// A running engine: the lock it holds and the socket it answers on.
+#[cfg(unix)]
 pub struct Server {
     socket: PathBuf,
     stopping: Arc<AtomicBool>,
@@ -565,8 +618,11 @@ pub struct Server {
     accepted: Arc<std::sync::atomic::AtomicUsize>,
     // Held for the server's life: dropping it lets another engine start.
     _lock: std::fs::File,
+    engine: Arc<dyn EngineApi>,
+    chat_startup: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl Server {
     /// Take the lock in `dir`, bind `engine.sock`, and answer on a thread. Refused while another engine holds the lock.
     pub fn start(dir: &Path) -> Result<Server, String> {
@@ -600,6 +656,7 @@ impl Server {
         let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (open_for, accepted_for) = (open.clone(), accepted.clone());
         let root = dir.to_path_buf();
+        let owner = engine.clone();
         let thread = std::thread::Builder::new()
             .name("locust-engine".into())
             .spawn(move || {
@@ -621,7 +678,13 @@ impl Server {
                 }
             })
             .map_err(|e| format!("The engine could not start: {e}"))?;
-        Ok(Server { socket, stopping, thread: Some(thread), open, accepted, _lock: lock })
+        // Only after the private socket and sole engine lock are secured. Loading kept
+        // chat credentials can wait on the keychain/provider, not the accept loop.
+        let worker = owner.clone();
+        let chat_startup = std::thread::Builder::new().name("chat-owner-startup".into())
+            .spawn(move || worker.chat_startup()).ok();
+        Ok(Server { socket, stopping, thread: Some(thread), open, accepted, _lock: lock,
+            engine: owner, chat_startup })
     }
 
     pub fn socket(&self) -> &Path {
@@ -637,6 +700,7 @@ impl Server {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Server {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Relaxed);
@@ -653,7 +717,28 @@ impl Drop for Server {
             conversation_starts::close(root);
         }
         let _ = std::fs::remove_file(&self.socket);
+        self.engine.chat_shutdown();
+        if let Some(worker) = self.chat_startup.take() { let _ = worker.join(); }
     }
+}
+
+/// A running engine: unavailable on platforms without private Unix sockets.
+#[cfg(not(unix))]
+pub struct Server {
+    socket: PathBuf,
+}
+
+#[cfg(not(unix))]
+impl Server {
+    pub fn start(_dir: &Path) -> Result<Server, String> {
+        Err("Locust's separate engine process is unavailable on this platform.".into())
+    }
+
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    pub fn run(self) {}
 }
 
 // ---- the client -------------------------------------------------------------------------------------------------
@@ -662,19 +747,24 @@ impl Drop for Server {
 pub type Restart = Arc<dyn Fn() -> Result<(), String> + std::marker::Send + Sync>;
 
 /// After a restart was tried, how long before another may be.
+#[cfg(unix)]
 const RESTART_PAUSE: Duration = Duration::from_secs(10);
 /// A kept connection unused this long is closed rather than used, well inside the engine's [`IDLE_WAIT`].
+#[cfg(unix)]
 const KEPT_FOR: Duration = Duration::from_secs(60);
 /// Connections kept for reads: one for the window's poll, a few more for jobs that read while it does.
+#[cfg(unix)]
 const KEPT_MAX: usize = 4;
 
 /// One connection to the engine.
+#[cfg(unix)]
 struct Line {
     stream: UnixStream,
     reader: BufReader<UnixStream>,
     used: std::time::Instant,
 }
 
+#[cfg(unix)]
 impl Line {
     fn open(stream: UnixStream) -> Result<Line, String> {
         let _ = stream.set_read_timeout(Some(REPLY_WAIT));
@@ -698,6 +788,7 @@ impl Line {
 }
 
 /// Requests that only read: asked again after a lost reply, they change nothing.
+#[cfg(any(unix, test))]
 fn only_reads(request: &Value) -> bool {
     matches!(request["op"].as_str(), Some("ping" | "reads" | "running" | "running_checks" | "waiting" | "owns" | "room-notices"))
 }
@@ -710,7 +801,10 @@ struct Reads {
     mid_turn: Vec<String>,
     checks: Vec<(String, String)>,
     waiting: Vec<Request>,
+    chat_changes: u64,
+    acp_capabilities: serde_json::Map<String, Value>,
     fingerprint: u64,
+    end_attention: Option<(Vec<String>, Vec<String>)>,
 }
 
 #[cfg(test)]
@@ -724,7 +818,9 @@ impl Clone for Reads {
         WHOLE_READ_COPIES.with(|n| n.set(n.get() + 1));
         Self {
             running: self.running.clone(), mid_turn: self.mid_turn.clone(),
-            checks: self.checks.clone(), waiting: self.waiting.clone(), fingerprint: self.fingerprint,
+            checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, fingerprint: self.fingerprint,
+            end_attention: self.end_attention.clone(),
+            acp_capabilities: self.acp_capabilities.clone(),
         }
     }
 }
@@ -765,6 +861,27 @@ fn notices_json(notices: &[crate::room_tasks::RoomNotice]) -> Value {
     Value::Array(notices.iter().map(|n| json!({"roomId": n.room_id, "roomName": n.room_name, "message": n.message})).collect())
 }
 
+fn memory_changes_json(rows: &[crate::people::MemoryChanged]) -> Value {
+    Value::Array(rows.iter().map(|row| json!({"by": row.by, "kept": row.kept, "proposed": row.proposed, "forgotten": row.forgotten, "rewritten": row.rewritten, "proposed_changes": row.proposed_changes, "proposed_forgets": row.proposed_forgets, "proposed_tidy": row.proposed_tidy, "tidy_refused": row.tidy_refused, "about_you_suggested": row.about_you_suggested})).collect())
+}
+
+fn memory_changes_from(v: &Value) -> Vec<crate::people::MemoryChanged> {
+    v.as_array().into_iter().flatten().filter_map(|row| {
+        Some(crate::people::MemoryChanged {
+                by: row["by"].as_str()?.to_owned(),
+                kept: strings(&row["kept"]),
+                proposed: strings(&row["proposed"]),
+                forgotten: strings(&row["forgotten"]),
+                rewritten: strings(&row["rewritten"]),
+                proposed_changes: strings(&row["proposed_changes"]),
+                proposed_forgets: strings(&row["proposed_forgets"]),
+                proposed_tidy: row["proposed_tidy"].as_u64()?.try_into().ok()?,
+                tidy_refused: strings(&row["tidy_refused"]),
+                about_you_suggested: strings(&row["about_you_suggested"]),
+        })
+    }).collect()
+}
+
 /// The engine's answer to `reads`: what the window reads, and the room notices it hands over once.
 fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     // Told apart by content, not order: a list the engine builds from a map may come back in another order unchanged.
@@ -774,35 +891,54 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         items
     };
     let mut fingerprint = DefaultHasher::new();
-    for field in ["running", "running_checks", "waiting"] {
+    for field in ["running", "running_checks", "waiting", "end_unsaid", "end_carried"] {
         sorted(&v[field]).hash(&mut fingerprint);
     }
+    let chat_changes = v["chat_changes"].as_u64().unwrap_or_default();
+    chat_changes.hash(&mut fingerprint);
+    v["end_unsaid"].is_array().hash(&mut fingerprint);
+    let acp_capabilities = v["acp_capabilities"].as_object().cloned().unwrap_or_default();
+    let mut capability_key: Vec<_> = acp_capabilities.iter().map(|(runtime, said)| (runtime, said.to_string())).collect();
+    capability_key.sort();
+    capability_key.hash(&mut fingerprint);
     let fingerprint = fingerprint.finish();
     let reads = Reads {
         running: strings(&v["running"]),
         mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
-        waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|c| card_from(c).ok()).collect(),
-        fingerprint,
+        waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {
+            let card = card_from(wire).ok()?;
+            // Display words belong to the engine's card. Do not accept them when
+            // card_from is used for a window's save-rule-and-decide request.
+            crate::approval::receive_card_words(&card.approval_id, wire["toolUseId"].as_str(), wire["askedAgain"].as_str());
+            Some(card)
+        }).collect(),
+        chat_changes, fingerprint, acp_capabilities,
+        end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))
 }
 
 /// The connection side of a [`Client`], shared with its reader thread.
 struct Inner {
+    #[cfg(unix)]
     socket: PathBuf,
-    shutting: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+    shutting: Arc<crate::quit_receipt::QuitReceipt>,
+    #[cfg(unix)]
     restart: Option<Restart>,
+    #[cfg(unix)]
     last_restart: std::sync::Mutex<Option<std::time::Instant>>,
     restarted: AtomicBool,
     /// Connections that answered a read whole, kept for the next. Taken out while used, so a long call never holds up
     /// another caller.
+    #[cfg(unix)]
     kept: std::sync::Mutex<Vec<Line>>,
     /// The last reads, kept up to date by the reader thread. None before the first and after anything this client asked
     /// to change, so the next read asks the engine itself.
     reads: std::sync::Mutex<Option<Arc<Reads>>>,
     /// Room notices the engine handed over, until the window takes them.
     notices: std::sync::Mutex<Vec<crate::room_tasks::RoomNotice>>,
+    memory_changes: std::sync::Mutex<Vec<crate::people::MemoryChanged>>,
     reader: AtomicBool,
     /// Set once the window asked the engine to shut down: from then on nothing starts it again and the reader stops.
     shut: AtomicBool,
@@ -812,8 +948,13 @@ struct Inner {
     /// Who hears a changed answer: the window's wake ([`crate::engine_api::on_change`]) unless a test gave its own.
     wake: std::sync::Mutex<Option<crate::engine_api::Wake>>,
     /// A second connection only for the window: data pushes arrive even between ordinary engine reads.
+    #[cfg(unix)]
     conversation_starts: std::sync::Mutex<Option<conversation_starts::Subscription>>,
     observe_starts: AtomicBool,
+    // 0: not a window; 1: in front; 2: away. Sent with existing bundled reads.
+    chat_away: std::sync::atomic::AtomicU8,
+    #[cfg(test)]
+    test_address: Option<std::net::SocketAddr>,
 }
 
 /// [`EngineApi`] over the socket of an engine in another process. A read (`running`, `owns`, `waiting`, the room
@@ -835,26 +976,52 @@ impl Client {
     }
 
     fn with(socket: PathBuf, restart: Option<Restart>, every: Duration) -> Self {
+        #[cfg(not(unix))]
+        let _ = (socket, restart);
         Client {
             inner: Arc::new(Inner {
+                #[cfg(unix)]
                 socket,
-                shutting: std::sync::Mutex::new(None),
+                shutting: Arc::new(crate::quit_receipt::QuitReceipt::new()),
+                #[cfg(unix)]
                 restart,
+                #[cfg(unix)]
                 last_restart: std::sync::Mutex::new(None),
                 restarted: AtomicBool::new(false),
+                #[cfg(unix)]
                 kept: std::sync::Mutex::new(Vec::new()),
                 reads: std::sync::Mutex::new(None),
                 notices: std::sync::Mutex::new(Vec::new()),
+                memory_changes: std::sync::Mutex::new(Vec::new()),
                 reader: AtomicBool::new(false),
                 shut: AtomicBool::new(false),
                 changes: std::sync::atomic::AtomicU64::new(0),
                 every,
                 wake: std::sync::Mutex::new(None),
+                #[cfg(unix)]
                 conversation_starts: std::sync::Mutex::new(None),
                 observe_starts: AtomicBool::new(false),
+                chat_away: std::sync::atomic::AtomicU8::new(0),
+                #[cfg(test)]
+                test_address: None,
             }),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn resting_for_test(socket: PathBuf) -> Self {
+        Self::with(socket, None, Duration::from_secs(3600))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chat_loopback(address: std::net::SocketAddr) -> Self {
+        let mut client = Self::resting_for_test(PathBuf::new());
+        Arc::get_mut(&mut client.inner).unwrap().test_address = Some(address);
+        client
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refresh_for_capabilities_test(&self) { self.inner.refresh(); }
 
     /// Does an engine answer on this socket?
     pub fn answers(&self) -> bool {
@@ -871,6 +1038,7 @@ impl Client {
         let (reads, notices) = reads_from(&said);
         let reads = Arc::new(reads);
         crate::invariants::lock(&self.inner.notices).extend(notices);
+        crate::invariants::lock(&self.inner.memory_changes).extend(memory_changes_from(&said["memory_changes"]));
         let mut held = crate::invariants::lock(&self.inner.reads);
         // Kept only if no change was asked meanwhile (on another thread); either way this caller gets what it asked.
         if self.inner.changes.load(Ordering::Relaxed) == asked_after {
@@ -886,9 +1054,12 @@ impl Client {
         if self.inner.reader.swap(true, Ordering::Relaxed) {
             return;
         }
+        #[cfg(not(unix))]
+        let _ = announces_starts;
         let weak = Arc::downgrade(&self.inner);
         let every = self.inner.every;
         let started = std::thread::Builder::new().name("locust-engine-reads".into()).spawn(move || {
+            #[cfg(unix)]
             if announces_starts && let Some(inner) = weak.upgrade() {
                 inner.watch_conversation_starts();
             }
@@ -923,6 +1094,7 @@ impl Client {
 impl Inner {
     /// A connection to the engine. When none answers and this client may restart it, start it once and connect again.
     /// That is no retry of a request: a request that found no engine never reached one, so nothing it asked happened.
+    #[cfg(unix)]
     fn connect(&self) -> Result<UnixStream, String> {
         if let Ok(stream) = UnixStream::connect(&self.socket) {
             return Ok(stream);
@@ -949,15 +1121,36 @@ impl Inner {
     /// One request, one reply. A request that changes something goes on a connection of its own and is never retried:
     /// whether a send that failed midway started a turn is for the ledger to say, not for a second attempt to find out.
     fn call(&self, request: Value) -> Result<Value, String> {
-        let reply = if only_reads(&request) { self.read(&request)? } else { Line::open(self.connect()?)?.exchange(&request)? };
-        match reply.get("error").and_then(Value::as_str) {
-            Some(error) => Err(error.to_owned()),
-            None => Ok(reply["ok"].clone()),
+        #[cfg(test)]
+        if let Some(address) = self.test_address {
+            use std::io::{BufRead, Write};
+            let mut socket = chat_owner_tests::connect(address).map_err(|e| e.to_string())?;
+            writeln!(socket, "{}", request).map_err(|e| e.to_string())?;
+            let mut line = String::new();
+            std::io::BufReader::new(socket).read_line(&mut line).map_err(|e| e.to_string())?;
+            let reply: Value = serde_json::from_str(&line).map_err(|_| "Unreadable engine reply.")?;
+            return match reply.get("error").and_then(Value::as_str) {
+                Some(error) => Err(error.to_owned()), None => Ok(reply["ok"].clone()),
+            };
+        }
+        #[cfg(unix)]
+        {
+            let reply = if only_reads(&request) { self.read(&request)? } else { Line::open(self.connect()?)?.exchange(&request)? };
+            match reply.get("error").and_then(Value::as_str) {
+                Some(error) => Err(error.to_owned()),
+                None => Ok(reply["ok"].clone()),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = request;
+            Err("Locust's engine is not running.".to_string())
         }
     }
 
     /// A read, on a kept connection when there is one. A kept connection the engine has closed (it stopped, or was
     /// started again) fails the read, which is asked once more on a new connection.
+    #[cfg(unix)]
     fn read(&self, request: &Value) -> Result<Value, String> {
         let kept = {
             let mut kept = crate::invariants::lock(&self.kept);
@@ -982,7 +1175,13 @@ impl Inner {
 
     /// Everything the window reads, in one round trip; asked one by one of an engine too old to know `reads`.
     fn fetch(&self) -> Result<Value, String> {
-        match self.call(json!({"op": "reads"})) {
+        let mut request = json!({"op": "reads", "memoryChanges": self.observe_starts.load(Ordering::Relaxed)});
+        match self.chat_away.load(Ordering::Relaxed) {
+            1 => request["chatAway"] = json!(false),
+            2 => request["chatAway"] = json!(true),
+            _ => {}
+        }
+        match self.call(request) {
             Err(e) if e.contains("does not know the request reads") => Ok(json!({
                 "running": self.call(json!({"op": "running"}))?,
                 "running_checks": self.call(json!({"op": "running_checks"}))?,
@@ -1001,6 +1200,7 @@ impl Inner {
             *crate::invariants::lock(&self.reads) = None;
             return;
         };
+        #[cfg(unix)]
         if said["watch_conversation_starts"] == true {
             // Rejoin a dropped feed during the already-existing reads, without a timer of its own.
             self.watch_conversation_starts();
@@ -1008,6 +1208,7 @@ impl Inner {
         self.accept_reads(asked_after, &said);
     }
 
+    #[cfg(unix)]
     fn watch_conversation_starts(self: &Arc<Self>) {
         if !self.observe_starts.load(Ordering::Relaxed) {
             return;
@@ -1019,7 +1220,7 @@ impl Inner {
         let Ok(mut stream) = UnixStream::connect(&self.socket) else { return };
         let Ok(keep) = stream.try_clone() else { return };
         let _ = stream.set_write_timeout(Some(REPLY_WAIT));
-        if writeln!(stream, "{}", json!({"op": WATCH_STARTS})).is_err() {
+        if writeln!(stream, "{}", json!({"op": WATCH_STARTS, "runEvents":true, "commandEvents":true})).is_err() {
             return;
         }
         *held = Some(conversation_starts::Subscription(keep));
@@ -1029,6 +1230,10 @@ impl Inner {
                 if weak.upgrade().is_some_and(|client| !client.shut.load(Ordering::Relaxed)) {
                     crate::engine_api::conversation_starts_changed();
                 }
+            }, |notice| {
+                let Some(client) = weak.upgrade().filter(|c| !c.shut.load(Ordering::Relaxed)) else { return };
+                let Some(root) = client.socket.parent() else { return };
+                deliver_run_notice(root, notice);
             });
             if let Some(client) = weak.upgrade() {
                 crate::invariants::lock(&client.conversation_starts).take();
@@ -1041,7 +1246,9 @@ impl Inner {
     fn accept_reads(&self, asked_after: u64, said: &Value) {
         let (reads, notices) = reads_from(said);
         // Notices are handed over once by the engine, so they are kept whatever happens to the rest of the answer.
-        let heard = !notices.is_empty();
+        let memory = memory_changes_from(&said["memory_changes"]);
+        let heard = !notices.is_empty() || !memory.is_empty();
+        crate::invariants::lock(&self.memory_changes).extend(memory);
         crate::invariants::lock(&self.notices).extend(notices);
         let changed = {
             let mut held = crate::invariants::lock(&self.reads);
@@ -1063,6 +1270,32 @@ impl Inner {
             }
         }
     }
+}
+
+#[cfg(any(unix, test))]
+fn deliver_run_notice(root: &Path, notice: conversation_starts::RunNotice) {
+    match notice {
+        conversation_starts::RunNotice::Ready => crate::scout::host::reconcile_at(root),
+        conversation_starts::RunNotice::CommandsChanged => crate::runtime_commands::list_changed(),
+        conversation_starts::RunNotice::Ended(mission) => crate::scout::host::ended_at(root, &mission),
+        conversation_starts::RunNotice::Refused(mission, why) => crate::scout::host::refused_at(root, &mission, &why),
+    }
+    crate::engine_api::changed();
+}
+
+// Linux's isolated builder cannot create AF_UNIX sockets. Its tests use the same notice
+// writer/parser/dispatcher over a private loopback stream; the real Server/Client test uses Unix.
+#[cfg(test)]
+pub(crate) fn scout_notice_stream_for_test(root: &Path, run_events: bool) -> std::io::BufReader<std::net::TcpStream> {
+    conversation_starts::tests::test_stream(root, run_events)
+}
+#[cfg(test)]
+pub(crate) fn scout_notice_line_for_test(root: &Path, line: &str) {
+    conversation_starts::read(line.as_bytes(), || {}, |notice| deliver_run_notice(root, notice));
+}
+#[cfg(test)]
+pub(crate) fn close_notice_streams_for_test(root: &Path) {
+    conversation_starts::close(root);
 }
 
 fn handoff_request(route: native::live_handoff::Request) -> Value {
@@ -1091,6 +1324,18 @@ pub(crate) fn local_handoff_request(route: native::live_handoff::Request) -> Res
 }
 
 impl EngineApi for Client {
+    fn acp_capabilities(&self) -> serde_json::Map<String, Value> {
+        crate::invariants::lock(&self.inner.reads).as_ref()
+            .map(|r| r.acp_capabilities.clone()).unwrap_or_default()
+    }
+    fn acp_capability(&self, runtime: &str) -> Option<Value> {
+        crate::invariants::lock(&self.inner.reads).as_ref()?.acp_capabilities.get(runtime).cloned()
+    }
+    fn record_acp_capabilities(&self, runtime: &str, said: [bool; 6]) {
+        // A lost reply is not retried, and an older engine's refusal does not
+        // become a second local writer. The next existing read sees the fact.
+        let _ = self.call(json!({"op":"record-acp-capabilities","runtime":runtime,"said":said}));
+    }
     fn watch_conversation_starts(&self) {
         self.inner.observe_starts.store(true, Ordering::Relaxed);
     }
@@ -1123,20 +1368,27 @@ impl EngineApi for Client {
         self.reads().map(|r| r.running.clone()).unwrap_or_default()
     }
     fn running_now(&self) -> Result<Vec<String>, String> {
-        running_now(|request| {
-            // This check runs immediately before removal on a press. Do not wait out an engine restart or
-            // the ordinary request budget when it is unavailable: keep the copy and let the person retry.
-            let socket = UnixStream::connect(&self.inner.socket).map_err(|e| e.to_string())?;
-            let mut line = Line::open(socket)?;
-            const REMOVAL_CHECK_BUDGET: Duration = Duration::from_millis(500);
-            line.stream.set_read_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
-            line.stream.set_write_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
-            let reply = line.exchange(&request)?;
-            if let Some(error) = reply.get("error").and_then(Value::as_str) {
-                return Err(error.into());
-            }
-            Ok(reply["ok"].clone())
-        })
+        #[cfg(unix)]
+        {
+            running_now(|request| {
+                // This check runs immediately before removal on a press. Do not wait out an engine restart or
+                // the ordinary request budget when it is unavailable: keep the copy and let the person retry.
+                let socket = UnixStream::connect(&self.inner.socket).map_err(|e| e.to_string())?;
+                let mut line = Line::open(socket)?;
+                const REMOVAL_CHECK_BUDGET: Duration = Duration::from_millis(500);
+                line.stream.set_read_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
+                line.stream.set_write_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
+                let reply = line.exchange(&request)?;
+                if let Some(error) = reply.get("error").and_then(Value::as_str) {
+                    return Err(error.into());
+                }
+                Ok(reply["ok"].clone())
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Err("Locust's engine is not running.".to_string())
+        }
     }
     fn running_checks(&self) -> Vec<(String, String)> {
         self.reads().map(|r| r.checks.clone()).unwrap_or_default()
@@ -1151,6 +1403,12 @@ impl EngineApi for Client {
     fn answer(&self, approval_id: &str, answers: Vec<(String, Vec<String>)>) -> Result<(), String> {
         let answers: Vec<Value> = answers.into_iter().map(|(id, given)| json!([id, given])).collect();
         self.changing(self.call(json!({"op": "answer", "approvalId": approval_id, "answers": answers}))).map(|_| ())
+    }
+    fn read_claude_context(&self, conversation: &str) -> Option<crate::claude_context::ClaudeContextBreakdown> {
+        // This can run an inspection in the engine, so do not retry a lost
+        // answer or fall back to the window's own reader.
+        let answer = self.call(json!({"op":"claude-context", "conversation":conversation})).ok()?;
+        crate::claude_context::ClaudeContextBreakdown::from_wire(&answer)
     }
     fn choose_auto_compact(&self, conversation: &str, tip: &str, runtime: &str,
         window: Option<u64>, level: crate::auto_compact::Level) -> Result<(), String>
@@ -1186,25 +1444,55 @@ impl EngineApi for Client {
         let v = self.changing(self.call(req))?;
         Ok((needed(&v, "conversation")?, text(&v, "folder"), text(&v, "mode").unwrap_or_default()))
     }
+    fn accounts(&self, change: crate::agent_accounts::Change) -> Result<crate::agent_accounts::Snapshot, String> {
+        self.call(crate::agent_accounts::wire::request(change))
+            .map_err(|why| if why.contains("does not know the request agent-accounts") {
+                crate::agent_accounts::UNSUPPORTED.into()
+            } else { why })
+            .and_then(|v| crate::agent_accounts::wire::snapshot_from(&v))
+    }
+    fn account_in_use(&self, _agent: crate::agent_accounts::Agent, _account_id: &str) -> bool {
+        // A client cannot safely check and later change locally. Use the engine's account command instead.
+        true
+    }
+    fn chat(&self, app: crate::chat_apps::ChatAppId, change: crate::chat_host::ChatChange)
+        -> Result<crate::chat_apps::ChatAppSettings, String> {
+        self.call(crate::chat_host::wire::request(app, change))
+            .map_err(|why| if why.contains("does not know the request chat-app") {
+                crate::chat_host::UNSUPPORTED.into()
+            } else { why })
+            .and_then(|v| crate::chat_host::wire::settings_from(&v))
+    }
+    fn chat_changes(&self) -> u64 {
+        // A paint/poll never reads a socket here. The existing reader wakes when
+        // the bundled revision changes, including when the engine restarts.
+        crate::invariants::lock(&self.inner.reads).as_ref().map_or(0, |r| r.chat_changes)
+    }
+    fn chat_away(&self, away: bool) {
+        self.inner.chat_away.store(if away { 2 } else { 1 }, Ordering::Relaxed);
+    }
     fn shut_down(&self) {
-        // Asked from the UI thread as the window closes, which must not wait: the request goes on its own thread, and
-        // its reply (once every ending is written) is what `wait_for_shutdown` waits for.
-        self.inner.shut.store(true, Ordering::Relaxed);
-        crate::invariants::lock(&self.inner.conversation_starts).take();
-        let socket = self.inner.socket.clone();
-        let handle = std::thread::Builder::new()
-            .name("locust-engine-shut-down".into())
-            .spawn(move || {
-                let _ = Client::new(socket).call(json!({"op": "shut-down"}));
-            })
-            .ok();
-        *crate::invariants::lock(&self.inner.shutting) = handle;
-        self.changing(());
+        // on_close and on_quit can both ask. They share the same one-shot
+        // request and result, without restarting an engine that's gone away.
+        self.inner.shutting.ask("locust-engine-shut-down", || {
+            self.inner.shut.store(true, Ordering::Relaxed);
+            #[cfg(unix)]
+            crate::invariants::lock(&self.inner.conversation_starts).take();
+            self.changing(());
+            let inner = self.inner.clone();
+            move || {
+                let answer = inner.call(json!({"op": "shut-down"})).map_err(|why|
+                    format!("{} {why}", crate::quit_receipt::MISSING))?;
+                if answer["shutdown"] == "complete" { Ok(()) }
+                else { Err(crate::quit_receipt::MISSING.into()) }
+            }
+        });
     }
     fn wait_for_shutdown(&self) {
-        if let Some(handle) = crate::invariants::lock(&self.inner.shutting).take() {
-            let _ = handle.join();
-        }
+        if self.inner.shutting.asked() { let _ = self.shutdown_receipt(); }
+    }
+    fn shutdown_receipt(&self) -> Result<(), String> {
+        self.inner.shutting.wait(REPLY_WAIT)
     }
     fn door(&self, change: DoorChange) -> Result<crate::door::State, String> {
         self.call(json!({"op": "door", "door": door_change_json(change)})).map(|v| door_state_from(&v))
@@ -1213,6 +1501,21 @@ impl EngineApi for Client {
         self.inner.restarted.swap(false, Ordering::Relaxed).then(|| {
             "Locust's engine had stopped, so it was started again. A turn it was running shows where it stopped.".to_string()
         })
+    }
+    fn memory_changes(&self) -> Vec<crate::people::MemoryChanged> {
+        std::mem::take(&mut *crate::invariants::lock(&self.inner.memory_changes))
+    }
+    fn may_tell_of_end(&self, mission: &str) -> Option<bool> {
+        let reads = self.reads()?;
+        let (unsaid, carried) = reads.end_attention.as_ref()?;
+        if unsaid.iter().any(|id| id == mission) { return None; }
+        Some(!carried.iter().any(|id| id == mission))
+    }
+    fn undo_checkpoint(&self, folder: &Path, mission: &str) -> Result<Value, String> {
+        self.call(json!({"op": "undo-checkpoint", "folder": folder, "mission": mission}))
+    }
+    fn put_back_checkpoint(&self, folder: &Path, turns: &[String]) -> Result<Value, String> {
+        self.call(json!({"op": "put-back-checkpoint", "folder": folder, "turns": turns}))
     }
     fn room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
         // The first read hands over what the engine holds; after that the reader collects them.
@@ -1224,6 +1527,7 @@ impl EngineApi for Client {
 /// The engine for a window, Quick Ask or `--ask` (plan E3): the one answering in `dir`, else a new
 /// `<exe> --engine` started there, waited for up to five seconds. Two callers starting at once both end up on the one
 /// that won the lock.
+#[cfg(unix)]
 pub fn join_or_start(dir: &Path, exe: &Path) -> Result<Arc<dyn EngineApi>, String> {
     let (dir_for, exe_for) = (dir.to_path_buf(), exe.to_path_buf());
     let restart: Restart = Arc::new(move || start_engine(&dir_for, &exe_for));
@@ -1237,7 +1541,13 @@ pub fn join_or_start(dir: &Path, exe: &Path) -> Result<Arc<dyn EngineApi>, Strin
     Ok(Arc::new(client))
 }
 
+#[cfg(not(unix))]
+pub fn join_or_start(_dir: &Path, _exe: &Path) -> Result<Arc<dyn EngineApi>, String> {
+    Err("Locust's separate engine process is unavailable on this platform.".into())
+}
+
 /// Start `<exe> --engine` in `dir` and wait up to five seconds for it to answer.
+#[cfg(unix)]
 fn start_engine(dir: &Path, exe: &Path) -> Result<(), String> {
     let probe = Client::new(dir.join(SOCKET));
     if probe.answers() {
@@ -1273,9 +1583,49 @@ fn start_engine(dir: &Path, exe: &Path) -> Result<(), String> {
 mod tests;
 
 #[cfg(test)]
+#[path = "engine_approval_wire_tests.rs"]
+mod approval_wire_tests;
+
+// Kept engine connections are tested over private Unix sockets.
+#[cfg(all(test, unix))]
 #[path = "engine_process_kept_tests.rs"]
 mod kept_tests;
 
 #[cfg(test)]
 #[path = "auto_compact_engine_tests.rs"]
 mod auto_compact_tests;
+
+#[cfg(test)]
+mod chat_owner_tests {
+    use super::*;
+
+    /// The stand-in owner's own connection, kept here so the network list holds only what the app itself opens.
+    pub(super) fn connect(address: std::net::SocketAddr) -> std::io::Result<std::net::TcpStream> {
+        std::net::TcpStream::connect(address)
+    }
+
+    #[test]
+    fn the_chat_revision_changes_the_existing_read_fingerprint() {
+        let (a, _) = reads_from(&json!({"chat_changes":1}));
+        let (b, _) = reads_from(&json!({"chat_changes":2}));
+        assert_ne!(a.fingerprint, b.fingerprint, "the existing reader wakes on a changed chat even with no run");
+    }
+
+    #[test]
+    fn an_older_engine_refuses_chat_settings_without_a_local_owner() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut socket).read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["op"], "chat-app");
+            writeln!(socket, "{{\"error\":\"The engine does not know the request chat-app.\"}}").unwrap();
+        });
+        let client = Client::chat_loopback(address);
+        assert_eq!(client.chat(crate::chat_apps::ChatAppId::Telegram, crate::chat_host::ChatChange::Read),
+            Err(crate::chat_host::UNSUPPORTED.into()));
+        worker.join().unwrap();
+    }
+}

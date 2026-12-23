@@ -387,8 +387,8 @@ fn has_saved_anywhere(dir: &std::path::Path) -> bool {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
         return false;
     };
+    // A room Off never let go is one too: its reset is asked for again at the next start (phone-anywhere.ts:832).
     val.get("v").and_then(serde_json::Value::as_u64) == Some(1)
-        && val.get("closing").and_then(serde_json::Value::as_bool) != Some(true)
         && val.get("room").and_then(serde_json::Value::as_str).is_some()
 }
 
@@ -1072,11 +1072,14 @@ fn start_saved(s: &mut State) {
         if let Some(pa) = make_anywhere(s) {
             // Live before it connects, so the routine links its first `ok` refreshes reach it.
             s.phone_anywhere_link.set_live(Some(pa.clone()));
-            let next = pa.load();
-            if !next.enabled {
+            let mut next = pa.load();
+            if pa.closing() {
+                s.phone_anywhere_link.away_gone = dir.join(SCOUT_AWAY_FILE).is_file();
+            } else if !next.enabled {
                 s.phone_anywhere_link.set_live(None);
                 pa.dispose();
                 s.phone_anywhere_link.rx = None;
+                next = pa.settings();
             }
             s.phone_anywhere = Some(next);
         }
@@ -1132,7 +1135,8 @@ fn enable_anywhere(s: &mut State) {
     }
     if let Some(pa) = s.phone_anywhere_link.live.as_ref() {
         let next = pa.set_enabled(true);
-        if next.enabled {
+        // Still being turned off: a new room waits until the old one is let go (phone-anywhere.ts:846).
+        if next.enabled || pa.closing() {
             s.phone_anywhere = Some(next);
         } else {
             if let Some(pa) = s.phone_anywhere_link.set_live(None) {
@@ -1149,8 +1153,14 @@ fn disable_anywhere(s: &mut State) {
     if let Some(pa) = s.phone_anywhere_link.set_live(None) {
         let mut next = pa.set_enabled(false);
         ServeMcp(s.phone_anywhere_link.shared.mcp.clone()).follow(&next);
-        pa.dispose();
-        s.phone_anywhere_link.rx = None;
+        if pa.closing() {
+            // No word from the relay yet: the line stays to be made again and the reset sent when it is back
+            // (phone-anywhere.ts letGo). Let go here, called links would keep taking calls.
+            s.phone_anywhere_link.set_live(Some(pa));
+        } else {
+            pa.dispose();
+            s.phone_anywhere_link.rx = None;
+        }
         next.connected = false;
         s.phone_anywhere = Some(next);
     } else if s.phone_anywhere.is_some() {
@@ -2256,9 +2266,20 @@ mod tests {
         room_taken: Arc<std::sync::atomic::AtomicBool>,
         notes: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         away_letters: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        /// No line can be made to it: this computer is off the network.
+        out_of_reach: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl FakeRelay {
+        /// The network goes: the line closes, and none can be made again.
+        fn goes_out_of_reach(&self) {
+            self.out_of_reach.store(true, std::sync::atomic::Ordering::SeqCst);
+            let line = self.callbacks.lock().unwrap().clone();
+            if let Some(line) = line {
+                line.on_close();
+            }
+        }
+
         fn new() -> Self {
             Self {
                 frames: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -2270,6 +2291,7 @@ mod tests {
                 room_taken: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 notes: Arc::new(std::sync::Mutex::new(Vec::new())),
                 away_letters: Arc::new(std::sync::Mutex::new(Vec::new())),
+                out_of_reach: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }
         }
 
@@ -2289,7 +2311,11 @@ mod tests {
             let room_taken = Arc::clone(&self.room_taken);
             let notes = Arc::clone(&self.notes);
             let away_letters = Arc::clone(&self.away_letters);
+            let out_of_reach = Arc::clone(&self.out_of_reach);
             Arc::new(move |_url: &str| {
+                if out_of_reach.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("offline".to_owned());
+                }
                 connects.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(Arc::new(FakeRelayLine {
                     callbacks: Arc::clone(&callbacks),
@@ -3052,12 +3078,12 @@ mod tests {
             "id": format!("{:013}-abcdefgh", now_ms()), "at": now_ms(), "device": phone.device, "n": note.n, "c": note.c
         }));
         relay.push_frame(serde_json::json!({ "t": "notes-changed" }));
-        // The phone's own send reads the conversation, finds none, and starts nothing: held as failed, for the phone.
+        // The phone's own send reads the conversation, finds none, and starts nothing: held as gone (index.ts:10641).
         let collected = || relay.frames.lock().unwrap().iter().find(|f| f["t"] == "notes-collected").cloned();
         pump_until(&mut rt, "the note collected", |_| collected().is_some());
         let said = collected().unwrap();
         assert_eq!(said["notes"], serde_json::json!([]));
-        assert_eq!(said["held"][0]["why"], "failed");
+        assert_eq!(said["held"][0]["why"], "gone");
         assert_eq!(said["held"][0]["note"], relay.notes.lock().unwrap()[0]["id"]);
     }
 
@@ -3444,6 +3470,41 @@ mod tests {
         assert!(relay.closed.load(std::sync::atomic::Ordering::SeqCst));
         let text_off = all_text(&rt.elements());
         assert!(text_off.contains("Turn it on to check on your teammates from your phone"), "{text_off}");
+    }
+
+    // phone-anywhere.ts:430,832,848: Off with no line to the relay cannot reset the room there, so its token is kept and
+    // the reset sent as soon as there is a line, at the next start too. Until then called links would go on taking calls.
+    #[test]
+    fn turned_off_without_a_connection_the_relay_is_asked_again_at_the_next_start() {
+        let (_root, store) = temp_store("off-offline");
+        let relay = FakeRelay::new();
+        let mut rt = headless_phone_window(store.clone(), &relay);
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        relay.goes_out_of_reach();
+        pump_until(&mut rt, "the line to be gone", |s| s.phone_anywhere.as_ref().is_some_and(|a| !a.connected));
+
+        click_key(&mut rt, "phone-switch");
+        let file = store.root().join(PHONE_ANYWHERE_FILE);
+        let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(kept["closing"], true, "the room's token is kept to reset it with");
+        assert_eq!(kept["devices"], serde_json::json!([]), "and no phone's keys");
+        assert_eq!(sent(&relay, "reset"), 0);
+        assert!(rt.state.phone_anywhere_link.is_live(), "it goes on asking for a line");
+        // On again waits for the old room to be let go.
+        click_key(&mut rt, "phone-switch");
+        assert!(rt.state.phone_anywhere.as_ref().is_some_and(|a| !a.enabled && a.message.as_deref() == Some("Turning off...")));
+        rt.update(|s, tx| crate::on_close(s, tx));
+        assert!(file.exists());
+
+        let relay = FakeRelay::new();
+        let mut rt = headless_phone_window(store, &relay);
+        pump_until(&mut rt, "the room to be let go", |_| !file.exists());
+        assert_eq!(sent(&relay, "reset"), 1);
+        assert_eq!(sent(&relay, "pair-open"), 0, "nothing is opened on a room being let go");
+        pump_until(&mut rt, "off, and nothing more to say", |s| {
+            s.phone_anywhere.as_ref().is_some_and(|a| !a.enabled && a.message.is_none())
+        });
     }
 
     // case: apps/desktop/src/main/index.ts:10737,10776 (c29efbfd1);

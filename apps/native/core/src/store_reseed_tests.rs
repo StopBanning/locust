@@ -190,6 +190,8 @@ fn a_stamp_that_is_not_a_plain_name_is_refused_before_anything_is_touched() {
     assert!(fs::read_dir(&f.root).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("seeded-before")));
 }
 
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_copy_that_is_really_a_link_into_electrons_folder_is_not_touched() {
     // `Store::refuse`: Electron's folder is only read. A Rust copy that is a link into it is where a replace could land.
@@ -316,6 +318,8 @@ fn a_pet_that_does_not_read_is_not_carried_and_the_rust_one_stays() {
     assert!(!f.root.join("seeded-before-20261126-100002").exists());
 }
 
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_pet_that_is_a_link_in_electrons_folder_is_not_followed() {
     let f = Folders::new("petslink");
@@ -332,6 +336,8 @@ fn a_pet_that_is_a_link_in_electrons_folder_is_not_followed() {
 
 /// Lane check (fix-b): a pet folder that is real but whose pet.json is a link to a file elsewhere is not carried: the
 /// copy reads only plain files of a pet's size from Electron's folder, never what a link points at.
+// Creating symlinks without elevation is Unix-only.
+#[cfg(unix)]
 #[test]
 fn a_pet_whose_pet_json_is_a_link_is_not_carried() {
     let f = Folders::new("petsjsonlink");

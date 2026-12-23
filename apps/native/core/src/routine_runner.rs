@@ -305,12 +305,12 @@ pub fn fill_inputs_with(
     given: Option<&Value>,
     folder_was_chosen: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<Value, String> {
-    let Some(raw_inputs) = routine.get("inputs").and_then(Value::as_array) else {
+    let Some(raw_inputs) = routine.get("inputs").and_then(Value::as_array).filter(|a| !a.is_empty()) else {
+        if given.is_some_and(|values| values.as_object().is_some_and(|o| !o.is_empty())) {
+            return Err("This routine does not ask for any values.".into());
+        }
         return Ok(routine.clone());
     };
-    if raw_inputs.is_empty() {
-        return Ok(routine.clone());
-    }
     let inputs = crate::routine_inputs::parse_inputs_array(&Value::Array(raw_inputs.clone()))
         .ok_or_else(|| "The inputs for this routine could not be read.".to_string())?;
     let settled = crate::routine_inputs::resolve_values(&inputs, given)?;
@@ -337,6 +337,9 @@ pub fn fill_inputs_with(
         .unwrap_or_default();
     let filled = crate::routine_inputs::substitute_steps(&steps, &settled);
     for (i, step) in filled.iter().enumerate() {
+        if step.trim().is_empty() {
+            return Err(format!("Step {} is empty once the values are filled in. Nothing was started.", i + 1));
+        }
         if step.encode_utf16().count() > 8000 {
             return Err(format!(
                 "Step {} is too long once its inputs are filled in; shorten an answer or the step.",
@@ -960,7 +963,10 @@ impl Inner {
         self.host.assign_owner(&peer.teammate_id, &begun.mission_id);
         let progress = self.announce(&routine, &peer, 1, &begun, None);
         // What started it, said: the bubble shows the saved step, not the note the run was given.
-        if let Some(Arrival::Files { folder, files }) = arrived {
+        if let Some(Arrival::Hook(batch)) = arrived {
+            let calls = if batch.count == 1 { "call" } else { "calls" };
+            self.notice(&progress, format!("Started because a link was called. {} {calls} folded into this Ask run.", batch.count), Level::Info);
+        } else if let Some(Arrival::Files { folder, files }) = arrived {
             let which = if files.len() == 1 { "a new file".to_owned() } else { format!("{} new files", files.len()) };
             self.notice(&progress, format!("Started because {which} arrived: {}.", routine_files::named(folder, files)), Level::Info);
         }
@@ -1198,6 +1204,7 @@ impl Inner {
                     .and_then(|base| crate::routines::schedule::missed(schedule, base, opened, local))
                 {
                     self.routines.record_miss(&id, &iso(slot.with_timezone(&Utc)), &iso(now))?;
+                    self.changed();
                     continue;
                 }
             }

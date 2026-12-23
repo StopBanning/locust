@@ -337,7 +337,10 @@ mod tests {
     use std::sync::Arc;
 
     fn fixture() -> (PathBuf, Store) {
-        let root = std::env::temp_dir().join(format!("locust-routine-host-{}", crate::native::uuid_v4().unwrap()));
+        fixture_at(std::env::temp_dir().join(format!("locust-routine-host-{}", crate::native::uuid_v4().unwrap())))
+    }
+
+    fn fixture_at(root: PathBuf) -> (PathBuf, Store) {
         let electron = root.join("electron");
         std::fs::create_dir_all(electron.join("mission-ledger")).unwrap();
         std::fs::create_dir_all(root.join("work")).unwrap();
@@ -436,6 +439,152 @@ mod tests {
         assert_eq!(tools.call("routine_status", &json!({"routine": id})).text, "Unknown cards scenario");
         drop(_hook);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// index.ts:10425–10428 exposes the same routine runner to outside apps. The window offers
+    /// its runner in a separate process; the engine's actual door still lists/runs/reads it.
+    fn split_routine_door(tcp: bool, test_name: &str) {
+        use crate::engine_api::{DoorChange, EngineApi};
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        const CHILD: &str = "LOCUST_ROUTINE_SPLIT_TEST";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(path);
+            let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+            // Linux cannot bind AF_UNIX. Its separate window child runs fake turns locally and
+            // carries the exact same private callback protocol over a test-only loopback stream.
+            let fake = tcp.then(|| ("python3".into(), vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py").into(), "cards-routine".into()]));
+            let _guard = crate::native::hooks::install(store.clone(), fake);
+            if !tcp {
+                let client = Arc::new(crate::engine_process::Client::new(store.root().join(crate::engine_process::SOCKET)));
+                crate::engine_api::install(client).unwrap();
+            }
+            let host = Arc::new(LiveHost::new(store.clone(), Utc::now()));
+            let runner = Arc::new(RoutineRunner::new(Arc::new(StoreRoutines(store.clone())), host));
+            crate::door_routines::offer(runner.clone());
+            if tcp {
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+                println!("ROUTINE_WINDOW_READY {}", listener.local_addr().unwrap());
+                let owned = store.clone();
+                std::thread::spawn(move || {
+                    for stream in listener.incoming() {
+                        crate::door_routines::test_serve_one(&owned, &mut stream.unwrap());
+                    }
+                });
+            } else {
+                println!("ROUTINE_WINDOW_READY");
+            }
+            std::io::stdout().flush().unwrap();
+            let mut line = String::new();
+            std::io::stdin().lock().read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "finish");
+            wait("the outside run to finish", || {
+                runner.ended().unwrap();
+                crate::routines::progress::all(&store).unwrap().iter().any(|r| r["runs"] == 1)
+            });
+            println!("ROUTINE_WINDOW_FINISHED");
+            std::io::stdout().flush().unwrap();
+            line.clear();
+            std::io::stdin().lock().read_line(&mut line).unwrap();
+            return;
+        }
+        // A short socket pathname even beneath the isolated runner's canonical /private/tmp.
+        let short = std::env::temp_dir().join(format!("rt-{}", crate::invariants::unique_nanos() % 10_000_000));
+        let (root, store) = fixture_at(short);
+        let _guard = crate::native::hooks::install(
+            store.clone(),
+            Some(("python3".into(), vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py").into(), "cards-routine".into()])),
+        );
+        crate::routines::save(&store, json!({"name": "Door steps", "teammateId": "codec", "steps": ["First.", "Second."]})).unwrap();
+        let id = crate::routines::progress::all(&store).unwrap()[0]["routineId"].as_str().unwrap().to_owned();
+        let server = (!tcp).then(|| crate::engine_process::Server::start(store.root()).unwrap());
+        let client = server.as_ref().map(|_| crate::engine_process::Client::new(store.root().join(crate::engine_process::SOCKET)));
+        let direct_door = tcp.then(|| crate::door::Door::for_store(store.clone(), "fixture-locust"));
+        if let Some(client) = &client {
+            client.door(DoorChange::Load).unwrap();
+            assert!(client.door(DoorChange::Enabled(true)).unwrap().settings.enabled);
+        } else {
+            let door = direct_door.as_ref().unwrap();
+            door.load();
+            assert!(door.set_enabled(true).settings.enabled);
+        }
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(CHILD, &root).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = Child(child);
+        let mut to = child.0.stdin.take().unwrap();
+        let from = BufReader::new(child.0.stdout.take().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in from.lines().map_while(Result::ok) {
+                if tx.send(line).is_err() { break; }
+            }
+        });
+        let read_marker = |marker: &str| loop {
+            let line = rx.recv_timeout(std::time::Duration::from_secs(40)).expect("window did not answer");
+            if line.contains(marker) { break line; }
+        };
+        let ready = read_marker("ROUTINE_WINDOW_READY");
+        if tcp {
+            let addr = ready.split_whitespace().last().unwrap().parse().unwrap();
+            crate::door_routines::test_remote_at(&store, addr);
+        }
+        let connection = store.root().join(crate::door::CONNECTION_FILE);
+        let call = |name: &str, args: Value| {
+            let v = crate::door::bridge_call(&connection, name, &args);
+            (v["isError"].as_bool().unwrap_or(false), v["content"][0]["text"].as_str().unwrap().to_owned())
+        };
+        let listed = call("list_routines", json!({}));
+        assert!(!listed.0, "engine door has no window runner: {}", listed.1);
+        assert!(serde_json::from_str::<Value>(&listed.1).unwrap().as_array().unwrap().iter().any(|r| r["id"] == id));
+        // Talk straight to the private callback, simulating a stale sender or a local app
+        // bypassing the outside HTTP door. The receiving owner applies the saved door rules.
+        let find = |name: &str| crate::routines::progress::all(&store).unwrap().into_iter()
+            .find(|row| row["name"] == name).unwrap()["routineId"].as_str().unwrap().to_owned();
+        crate::routines::pause(&store, &id, true, "2026-12-22T00:00:00Z").unwrap();
+        assert!(crate::door_routines::run(&store, &id, None).unwrap_err().contains("is paused in Locust"));
+        crate::routines::pause(&store, &id, false, "2026-12-22T00:00:00Z").unwrap();
+        crate::routines::save(&store, json!({"name": "Folder rule", "teammateId": "codec", "steps": ["Read {{folder}}."],
+            "inputs": [{"key":"folder","label":"Folder","kind":"folder","required":true}]})).unwrap();
+        assert!(crate::door_routines::run(&store, &find("Folder rule"), None).unwrap_err().contains("asks for a folder"));
+        crate::routines::save(&store, json!({"name": "Write rule", "teammateId": "codec", "mode":"accept-edits","steps": ["Write it."]})).unwrap();
+        assert!(crate::door_routines::run(&store, &find("Write rule"), None).unwrap_err().contains("Use each teammate's own mode"));
+        let ran = call("run_routine", json!({"routine": id}));
+        assert!(!ran.0, "{}", ran.1);
+        let first = serde_json::from_str::<Value>(&ran.1).unwrap()["first_conversation_id"].as_str().unwrap().to_owned();
+        assert_eq!(read_turn(&first).unwrap().started_by, json!({"kind": "routine", "routineId": id, "step": 1}));
+        assert_eq!(crate::door_routines::steps(&store), vec![(id.clone(), 1, 2, first)]);
+        assert_eq!(call("routine_status", json!({"routine": id})), (false, "Still working: step 1 of 2.".into()));
+        writeln!(to, "finish").unwrap();
+        read_marker("ROUTINE_WINDOW_FINISHED");
+        assert_eq!(call("routine_status", json!({"routine": id})), (false, "Unknown cards scenario".into()));
+        writeln!(to, "close").unwrap();
+        assert!(child.0.wait().unwrap().success());
+        assert_eq!(call("list_routines", json!({})), (true, "This Locust does not offer routines to other apps.".into()));
+        if let Some(client) = client {
+            client.shut_down();
+            client.wait_for_shutdown();
+        }
+        if let Some(door) = direct_door { door.dispose(); }
+        drop(server);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_engines_outside_door_reaches_the_windows_routine_runner() {
+        split_routine_door(false, "routine_host::tests::the_engines_outside_door_reaches_the_windows_routine_runner");
+    }
+
+    #[test]
+    fn the_outside_door_uses_the_routine_owner_over_loopback() {
+        split_routine_door(true, "routine_host::tests::the_outside_door_uses_the_routine_owner_over_loopback");
     }
 
     // apps/desktop/src/main/a-file-arriving-starts-its-routine.test.ts:185

@@ -37,6 +37,12 @@ fn text_in(rt: &Runtime<State>, key: &str) -> String {
         .join(" | ")
 }
 
+/// The account new Codex conversations use, as the window's own accounts hold it.
+fn for_new_codex(s: &State) -> Option<String> {
+    let Some(Access::Here(held)) = accounts(s) else { panic!("this window holds its accounts itself") };
+    held.for_new("codex").unwrap()
+}
+
 #[test]
 fn a_ready_account_can_be_picked_for_new_conversations_and_back_to_this_computer() {
     let _reset = test_guard();
@@ -100,7 +106,7 @@ fn a_ready_account_can_be_picked_for_new_conversations_and_back_to_this_computer
     click(&mut rt, &format!("account-for-new-{h}"));
     let picked = rt.state.agent_accounts.accounts.len();
     assert_eq!(picked, 2, "{:?}", rt.state.agent_accounts.form(Agent::Codex).message);
-    let now = accounts(&rt.state).and_then(|a| a.for_new("codex").ok().flatten());
+    let now = for_new_codex(&rt.state);
     assert_eq!(now.as_deref(), Some(home.as_str()));
     assert!(text_in(&rt, &format!("account-{h}")).contains("Signed in. New conversations use this account."));
     assert!(rt.find(&format!("account-for-new-{h}")).is_none());
@@ -108,7 +114,7 @@ fn a_ready_account_can_be_picked_for_new_conversations_and_back_to_this_computer
 
     // Back to this computer's sign-in: no added account has new conversations, and both offer the button.
     click(&mut rt, "account-for-new-this-computer-codex");
-    let now = accounts(&rt.state).and_then(|a| a.for_new("codex").ok().flatten());
+    let now = for_new_codex(&rt.state);
     assert_eq!(now, None);
     assert!(rt.find("account-for-new-this-computer-codex").is_none());
     assert!(rt.find(&format!("account-for-new-{w}")).is_some() && rt.find(&format!("account-for-new-{h}")).is_some());

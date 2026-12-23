@@ -12,6 +12,21 @@ use std::sync::{Arc, Mutex};
 pub const FOLDER: &str = "agent-accounts";
 const LIST: &str = "accounts.json";
 
+// Admission and a named account's credential changes share the engine's authority.
+pub(crate) static ADMISSION: Mutex<()> = Mutex::new(());
+
+/// Waits for `ADMISSION`. The gate holds no data, only a turn's place in line: a panic under it (an agent's sign-in)
+/// leaves nothing half changed, and refusing the gate for good would stop every later turn until a restart.
+pub(crate) fn admission() -> std::sync::MutexGuard<'static, ()> {
+    ADMISSION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_REMOVE_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+pub const UNSUPPORTED: &str = "This Locust engine cannot manage added accounts. Restart Locust before changing them.";
+
 pub const UNREADABLE: &str = "The saved account list could not be read. No account was changed.";
 pub const NAME_IT: &str = "Give the account a name of up to 80 characters.";
 pub const NOT_SUPPORTED: &str = "This agent does not support another account.";
@@ -21,6 +36,7 @@ pub const MOVED: &str = "The account folder has moved. Nothing was removed or st
 pub const MOVED_ADD: &str = "The account folder has moved. Nothing was added.";
 pub const BUSY_REMOVE: &str = "This agent is busy. Stop its runs and sign-in before removing the account.";
 pub const BUSY_LOGIN: &str = "This agent is busy. Finish its runs before signing in again.";
+const CLOSING: &str = "Locust is closing. No sign-in was started.";
 pub const NO_SIGN_IN: &str = "The agent could not open its sign-in. Your other accounts are unchanged.";
 pub const OTHER_AGENT: &str = "That account belongs to another agent. Nothing was started.";
 pub const OTHER_AGENT_FOR_NEW: &str = "That account belongs to another agent. New conversations are unchanged.";
@@ -152,6 +168,7 @@ pub type Login = dyn Fn(Agent, &Path, &[(&'static str, String)], Box<dyn FnOnce(
 struct Live {
     /// Sign-ins under way, by account, each with its own number so a stale answer changes nothing.
     pending: HashMap<String, (u64, Option<Cancel>)>,
+    closed: bool,
     next: u64,
     removing: HashSet<String>,
 }
@@ -339,6 +356,7 @@ impl Accounts {
 
     /// Removal is allowed whatever the policy says: it only takes something away.
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        let _admission = admission();
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         let account = self.get(id)?;
         self.live.lock().unwrap_or_else(|e| e.into_inner()).removing.insert(account.id.clone());
@@ -348,6 +366,8 @@ impl Accounts {
                 return Err(BUSY_REMOVE.to_owned());
             }
             let home = self.owned_home(&account.id)?;
+            #[cfg(test)]
+            BEFORE_REMOVE_SAVE.with(|hook| if let Some(hook) = hook.borrow_mut().take() { hook(); });
             // The removal is saved before the folder goes: a failed delete leaves an orphan, never a dangling account.
             let records: Vec<Record> = self.load_records()?.into_iter().filter(|r| r.account.id != account.id).collect();
             Self::save_records_to(&self.root, &records)?;
@@ -359,6 +379,7 @@ impl Accounts {
     }
 
     pub fn login(&self, id: &str) -> Result<(), String> {
+        let _admission = admission();
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         self.allowed()?;
         let account = self.get(id)?;
@@ -371,6 +392,9 @@ impl Accounts {
         let home = self.owned_home(&account.id)?;
         let job = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if live.closed {
+                return Err(CLOSING.into());
+            }
             live.next += 1;
             let job = live.next;
             live.pending.insert(account.id.clone(), (job, None));
@@ -397,16 +421,33 @@ impl Accounts {
         });
         match (self.login)(account.agent, &home, &env_for(account.agent, &home), done) {
             Ok(cancel) => {
-                let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some((j, slot)) = live.pending.get_mut(&account.id)
-                    && *j == job
-                {
-                    *slot = Some(cancel);
+                let stop = {
+                    let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+                    if live.closed {
+                        // Dispose may have drained the pending job while the CLI's
+                        // start was returning the handle. It still owns that process.
+                        Some(cancel)
+                    } else {
+                        if let Some((j, slot)) = live.pending.get_mut(&account.id)
+                            && *j == job
+                        {
+                            *slot = Some(cancel);
+                        }
+                        None
+                    }
+                };
+                if let Some(cancel) = stop {
+                    cancel();
+                    return Err(CLOSING.into());
                 }
                 Ok(())
             }
             Err(_) => {
                 let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+                if live.closed {
+                    // Do not write a failure to the next owner's saved list after dispose.
+                    return Err(CLOSING.into());
+                }
                 live.pending.remove(&account.id);
                 Self::set_state(&self.root, &live, &account.id, AccountState::Failed, None);
                 Err(NO_SIGN_IN.into())
@@ -415,6 +456,7 @@ impl Accounts {
     }
 
     pub fn cancel(&self, id: &str) -> Result<(), String> {
+        let _admission = admission();
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         let account = self.get(id)?;
         let cancel = {
@@ -482,12 +524,123 @@ impl Accounts {
         Ok(env_for(found.agent, &home))
     }
 
+    /// After disposal, wait only for a caller already returning its child
+    /// handle or completing its saved account change. Never declare a clean
+    /// owner quit while a launch can still be handed back.
+    pub(crate) fn wait_for_closed_changes(&self, limit: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            match self.serial.try_lock() {
+                Ok(_) => return true,
+                Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline =>
+                    std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(_) => return false,
+            }
+        }
+    }
+
     /// Locust is quitting: every sign-in under way stops.
     pub fn dispose(&self) {
-        let jobs: Vec<Cancel> = self.live.lock().unwrap_or_else(|e| e.into_inner()).pending.drain().filter_map(|(_, (_, c))| c).collect();
+        let jobs: Vec<Cancel> = {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.closed = true;
+            live.pending.drain().filter_map(|(_, (_, c))| c).collect()
+        };
         for cancel in jobs {
             cancel();
         }
+    }
+}
+
+/// The window exchanges only account metadata, never a login environment or credential.
+#[derive(Clone, Debug)]
+pub enum Change {
+    Read,
+    Add { runtime: String, name: String },
+    Rename { id: String, name: String },
+    Login(String),
+    Cancel(String),
+    Remove(String),
+    UseForNew { runtime: String, id: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub accounts: Vec<Account>,
+    pub for_new: Vec<String>,
+}
+
+impl Accounts {
+    pub fn request(&self, change: Change) -> Result<Snapshot, String> {
+        match change {
+            Change::Read => {}
+            Change::Add { runtime, name } => { self.add(&runtime, &name)?; }
+            Change::Rename { id, name } => self.rename(&id, &name)?,
+            Change::Login(id) => self.login(&id)?,
+            Change::Cancel(id) => self.cancel(&id)?,
+            Change::Remove(id) => self.remove(&id)?,
+            Change::UseForNew { runtime, id } => self.use_for_new(&runtime, id.as_deref())?,
+        }
+        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
+        let records = self.load_records()?;
+        let for_new = records.iter().filter(|r| r.for_new && r.account.state == AccountState::Ready)
+            .map(|r| r.account.id.clone()).collect();
+        Ok(Snapshot { accounts: records.into_iter().map(|r| r.account).collect(), for_new })
+    }
+}
+
+pub(crate) mod wire {
+    use super::*;
+    const BAD: &str = "The account request or answer could not be read.";
+
+    pub fn request(change: Change) -> Value {
+        match change {
+            Change::Read => json!({"op":"agent-accounts","change":"read"}),
+            Change::Add { runtime, name } => json!({"op":"agent-accounts","change":"add","runtime":runtime,"name":name}),
+            Change::Rename { id, name } => json!({"op":"agent-accounts","change":"rename","id":id,"name":name}),
+            Change::Login(id) => json!({"op":"agent-accounts","change":"login","id":id}),
+            Change::Cancel(id) => json!({"op":"agent-accounts","change":"cancel","id":id}),
+            Change::Remove(id) => json!({"op":"agent-accounts","change":"remove","id":id}),
+            Change::UseForNew { runtime, id } => json!({"op":"agent-accounts","change":"use-for-new","runtime":runtime,"id":id}),
+        }
+    }
+
+    pub fn decode(value: &Value) -> Result<Change, String> {
+        let word = |key: &str| value[key].as_str().map(str::to_owned).ok_or_else(|| BAD.to_owned());
+        Ok(match value["change"].as_str() {
+            Some("read") => Change::Read,
+            Some("add") => Change::Add { runtime: word("runtime")?, name: word("name")? },
+            Some("rename") => Change::Rename { id: word("id")?, name: word("name")? },
+            Some("login") => Change::Login(word("id")?),
+            Some("cancel") => Change::Cancel(word("id")?),
+            Some("remove") => Change::Remove(word("id")?),
+            Some("use-for-new") => Change::UseForNew {
+                runtime: word("runtime")?, id: if value.get("id").is_some_and(Value::is_null) { None } else { Some(word("id")?) },
+            },
+            _ => return Err(BAD.into()),
+        })
+    }
+
+    pub fn snapshot_json(snapshot: Snapshot) -> Value {
+        json!({"accounts": snapshot.accounts.into_iter().map(|a| json!({
+            "id": a.id, "runtime": a.agent.as_str(), "name": a.name, "state": a.state.as_str(),
+        })).collect::<Vec<_>>(), "forNew":snapshot.for_new})
+    }
+
+    pub fn snapshot_from(value: &Value) -> Result<Snapshot, String> {
+        let mut accounts = Vec::new();
+        for row in value["accounts"].as_array().ok_or(BAD)? {
+            accounts.push(Account {
+                id: row["id"].as_str().filter(|id| is_account_id(id)).ok_or(BAD)?.to_owned(),
+                agent: row["runtime"].as_str().and_then(Agent::parse).ok_or(BAD)?,
+                name: row["name"].as_str().ok_or(BAD)?.to_owned(),
+                state: row["state"].as_str().and_then(AccountState::parse).ok_or(BAD)?,
+            });
+        }
+        let for_new = value["forNew"].as_array().ok_or(BAD)?.iter()
+            .map(|id| id.as_str().filter(|id| accounts.iter().any(|a| a.id == *id && a.state == AccountState::Ready))
+                .map(str::to_owned).ok_or_else(|| BAD.to_owned())).collect::<Result<Vec<_>, _>>()?;
+        Ok(Snapshot { accounts, for_new })
     }
 }
 

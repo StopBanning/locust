@@ -4,19 +4,27 @@ const QUEUED_SEND_NOT_ACKNOWLEDGED: &str = "not sent — press Send to try again
 
 #[path = "queue_io.rs"]
 mod queue_io;
-pub(super) use queue_io::{QueueIo, poll_queue_io};
+pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit};
 
 fn keep_unacknowledged_queue_row(s: &mut State, row: composer::QueuedRow) {
     let originals = std::mem::take(&mut s.queue_originals);
-    keep_unacknowledged(s, row, originals);
+    restore_held_queue_rows(s, row, originals, QUEUED_SEND_NOT_ACKNOWLEDGED);
 }
 
-pub(super) fn keep_unacknowledged(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>) {
+/// The transport did not confirm the outcome. The managed queue has a
+/// durable send receipt, and these are uncertain words, not a known refusal.
+pub(super) fn keep_unacknowledged(s: &mut State, row: composer::QueuedRow, originals: Vec<composer::QueuedRow>) {
+    let note = if s.queue_io.managed() { composer::queue::QUEUE_UNCERTAIN_NOTE } else { QUEUED_SEND_NOT_ACKNOWLEDGED };
+    restore_held_queue_rows(s, row, originals, note);
+}
+
+fn restore_held_queue_rows(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>, note: &str) {
     if originals.is_empty() { originals.push(row); }
-    for original in &mut originals { original.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
+    for original in &mut originals { original.held = Some(note.into()); }
+    let ids = originals.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
     originals.append(&mut s.queue_rows);
     s.queue_rows = originals;
-    persist_queue(s);
+    if persist_queue(s) { queue_io::forget_receipt_tracking(s, &ids); }
 }
 
 pub(super) fn restore_failed_draft(s: &mut State, message: String) {
@@ -68,13 +76,22 @@ pub(super) fn requeued_after_busy(s: &mut State, error: &str) -> bool {
 /// Apply a refused send to its own queue rows, never the rows of a newer flight.
 pub(super) fn requeue_detached(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>, error: &str) -> bool {
     if row.held.as_deref() == Some(QUEUED_SEND_NOT_ACKNOWLEDGED) {
-        keep_unacknowledged(s, row, originals);
+        restore_held_queue_rows(s, row, originals, QUEUED_SEND_NOT_ACKNOWLEDGED);
         return true;
     }
     if !error.contains("already running") {
+        if s.queue_io.managed() {
+            // A definite refusal returns the words to the draft; only its own
+            // queue receipt is no longer uncertain.
+            let ids = if originals.is_empty() { vec![row.id.clone()] }
+                else { originals.iter().map(|original| original.id.clone()).collect() };
+            queue_io::finish_known_refusal(s, ids);
+        }
         return false;
     }
     let back = composer::queue::retried_after_busy(&row, &row.key, epoch_ms());
+    let ids = if originals.is_empty() { vec![row.id.clone()] }
+        else { originals.iter().map(|original| original.id.clone()).collect::<Vec<_>>() };
     if originals.is_empty() {
         s.queue_rows.insert(0, back);
     } else {
@@ -82,7 +99,7 @@ pub(super) fn requeue_detached(s: &mut State, row: composer::QueuedRow, mut orig
         originals.append(&mut s.queue_rows);
         s.queue_rows = originals;
     }
-    persist_queue(s);
+    if persist_queue(s) { queue_io::forget_receipt_tracking(s, &ids); }
     true
 }
 
@@ -92,7 +109,9 @@ fn epoch_ms() -> u64 {
 
 pub(super) fn conversation_draft_key(s: &State) -> Option<String> {
     let target = composer_target(s)?;
-    Some(composer::draft_key(target.conversation_id(), &target.teammate.id))
+    // Under a comparison the box is the conversation's behind it (App.tsx:8399-8400), not a new one's.
+    let compared = crate::compare_view::asked(s).and_then(crate::compare_view::asked_conversation);
+    Some(composer::draft_key(compared.or(target.conversation_id()), &target.teammate.id))
 }
 
 pub(super) fn sync_draft_key(s: &mut State) {
@@ -287,7 +306,8 @@ pub(super) fn persist_queue(s: &mut State) -> bool {
         return s.demo;
     };
     match composer::write_queue(store, &s.queue_rows) {
-        Ok(_) => {
+        Ok(saved) => {
+            queue_io::carry_uncertainty(&mut s.queue_rows, &saved);
             s.queue_error = None;
             return true;
         }
@@ -365,7 +385,11 @@ pub(super) fn composer_placeholder(s: &State) -> String {
 }
 
 pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'_>>) -> String {
-    // Electron 3f8b2e0b2 Composer.tsx:1153 gives the selected send destination precedence over the local status.
+    // Electron 3f8b2e0b2 Composer.tsx:1153 gives the selected send destination precedence over the local status, and a
+    // comparison on screen comes before every one of them (`asking === undefined` in each).
+    if let Some(cmp) = crate::compare_view::asked(s) {
+        return composer::asking_placeholder(crate::compare_view::asked_columns(cmp));
+    }
     if crate::background_runs::chosen(s) {
         return crate::background_runs::PLACEHOLDER.into();
     }
@@ -939,6 +963,23 @@ pub(super) fn cycle_mode(s: &mut State) {
     }
 }
 
+/// App.tsx:5127-5136 `askCompare`: the words leave the box once a column has them, and come back with the reason when
+/// none would take them.
+fn ask_comparison(s: &mut State, typed: &str) {
+    let (words, files) = crate::page_points_ui::with_points(s, typed, &s.attached);
+    let prompt = composer::with_attachments(&words, &files);
+    if let Err(why) = crate::compare_view::ask_compare(s, &prompt) {
+        s.composer_note = Some(why);
+        return;
+    }
+    crate::tag_send::send_tags(s, &composer::with_attachments(typed, &s.attached));
+    crate::page_points_ui::sent(s);
+    s.composer_note = None;
+    s.draft.clear();
+    s.attached.clear();
+    s.tagged.clear();
+}
+
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
     s.decision_press = None;
@@ -978,6 +1019,12 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         terminal_panel::run_command(s);
         return;
     }
+    // App.tsx:5127-5136: every column of the comparison on screen gets it, before any other way to send.
+    if crate::compare_view::asked(s).is_some() {
+        ask_comparison(s, &typed);
+        return;
+    }
+    crate::compare_view::leave_kept(s);
     if crate::background_runs::pending(s) {
         return;
     }

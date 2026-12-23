@@ -489,6 +489,7 @@ mod opencode_acp_profile_tests;
 #[path = "opencode_stream_closed_tests.rs"]
 mod opencode_stream_closed_tests;
 
-#[cfg(test)]
+// Spawns executable #!/usr/bin/env python3 stand-in scripts and checks /proc.
+#[cfg(all(test, unix))]
 #[path = "opencode_serve_run_case_tests.rs"]
 mod opencode_serve_run_case_tests;

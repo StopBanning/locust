@@ -34,6 +34,12 @@ pub(super) fn with_live_missions(live: Vec<String>) -> OwnCopies {
     OwnCopies { live_fixture: Some(std::sync::Arc::new(std::sync::Mutex::new(live))), ..Default::default() }
 }
 
+/// The engine's answer to a check made right now, over what the window last drew (nothing running).
+#[cfg(test)]
+pub(super) fn with_fresh_answer(fresh: Result<Vec<String>, String>) -> OwnCopies {
+    OwnCopies { fresh_fixture: Some(std::sync::Arc::new(std::sync::Mutex::new(fresh))), ..with_live_missions(Vec::new()) }
+}
+
 /// Read the folder's copies again (git's own list; a few bounded git calls).
 pub(super) fn reload(s: &mut State, folder: Option<String>) {
     s.settings_panel.own_copies = folder.map(|folder| {
@@ -108,6 +114,12 @@ pub(super) fn busy(s: &State, teammate_id: &str) -> bool {
 fn owns_running_mission(s: &State, teammate_id: &str, missions: &[String]) -> bool {
     let Some(store) = &s.data else { return false };
     missions.iter().any(|mission| locust_core::people::owner_of(store, mission).as_deref() == Some(teammate_id))
+}
+
+/// The running turns asked of the engine now, for a press that deletes or replaces what they write. The list the window
+/// draws from can still be missing a turn another window or the phone just started.
+pub(super) fn running_now(s: &State) -> Result<Vec<String>, String> {
+    running_missions(s, true)
 }
 
 fn running_missions(_s: &State, fresh: bool) -> Result<Vec<String>, String> {

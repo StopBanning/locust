@@ -84,7 +84,11 @@ pub(super) struct RoomsState {
     pub readable: bool,
     pub transcripts: HashMap<String, RoomTranscriptView>,
     pub load_job: Latest<Result<RoomsSnapshot, String>>,
+    /// A post on its way: seconds, while every member is asked.
     pub action_job: Latest<Result<RoomActionOutcome, String>>,
+    /// Everything else done to a room. Its own job, so a rename or a task ticked while a post goes out is not dropped
+    /// (Electron holds only the post box meanwhile, RoomScreen.tsx:1648).
+    pub change_job: Latest<Result<RoomActionOutcome, String>>,
     pub last_refresh: Option<Instant>,
     answer_clock_ms: Option<i64>,
     /// The second the running answer clocks have a wake for (`working_shimmer::next_grid_wake`).
@@ -93,12 +97,16 @@ pub(super) struct RoomsState {
     pub create_picks: Vec<String>,
     pub create_error: Option<String>,
     pub draft: TextEdit,
+    /// The words a post took from the box, until its answer: a post that never landed puts them back.
+    sending: Option<String>,
     pub ask_to: Vec<String>,
     pub at_dismissed: Option<usize>,
     mention_index: usize,
     pub side_by_side: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
+    /// Why the rooms could not be read, kept apart from `error` so a good read does not wipe what an action said.
+    load_error: Option<String>,
     pub menu_open: bool,
     pub confirming_remove: bool,
     pub renaming: bool,
@@ -488,6 +496,8 @@ pub(super) fn open_room(s: &mut State, room_id: String) {
     s.rooms.open_task_menu = None;
     s.rooms.confirming_task_remove = None;
     s.rooms.error = None;
+    // What one room said is not said in another (App.tsx:9748).
+    s.rooms.notice = None;
     refresh(s);
 }
 
@@ -738,13 +748,17 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         match res {
             Ok(snap) => {
                 apply_snapshot(s, snap);
-                s.rooms.error = None;
+                s.rooms.load_error = None;
             }
-            Err(e) => s.rooms.error = Some(e),
+            Err(e) => s.rooms.load_error = Some(e),
         }
     }
 
-    if let Some(res) = s.rooms.action_job.take() {
+    let posted = s.rooms.action_job.take().map(|res| (true, res));
+    let done = s.rooms.change_job.take().map(|res| (false, res));
+    // Each read the rooms as it ended: with both in at once, or one still out, the screen reads them again.
+    need_refresh |= (posted.is_some() && done.is_some()) || (done.is_some() && s.rooms.action_job.is_pending());
+    for (is_post, res) in posted.into_iter().chain(done) {
         changed = true;
         match res {
             Ok(RoomActionOutcome::Created { room, snapshot }) => {
@@ -752,6 +766,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 s.rooms.active = RoomView::Room(room.room_id);
                 apply_snapshot(s, snapshot);
                 s.rooms.create_error = None;
+                s.rooms.error = None;
                 s.rooms.create_name.replace_text("");
                 s.rooms.create_picks.clear();
             }
@@ -772,7 +787,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
             }
             Ok(RoomActionOutcome::Posted { outcome, snapshot }) => {
                 apply_snapshot(s, snapshot);
-                s.rooms.draft.replace_text("");
+                s.rooms.sending = None;
                 s.rooms.ask_to.clear();
                 s.rooms.at_dismissed = None;
                 s.rooms.error = None;
@@ -787,6 +802,10 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 s.rooms.error = None;
             }
             Err(e) => {
+                // Theirs to try again with, unless they have written something else since (RoomScreen.tsx:573).
+                if is_post && let Some(words) = s.rooms.sending.take() && s.rooms.draft.text.is_empty() {
+                    s.rooms.draft.replace_text(words);
+                }
                 if matches!(s.rooms.active, RoomView::New | RoomView::List) {
                     s.rooms.create_error = Some(e);
                 } else {
@@ -866,12 +885,12 @@ pub(super) fn submit_create(s: &mut State) {
         s.rooms.create_error = Some(reason);
         return;
     }
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         let room = room_store::create(&store, &name, &picks)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::Created { room, snapshot })
@@ -887,12 +906,12 @@ pub(super) fn submit_rename(s: &mut State, room_id: String) {
         s.rooms.error = Some("Give the room a name.".to_owned());
         return;
     }
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         room_store::rename(&store, &room_id, &name)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::Renamed { snapshot })
@@ -903,12 +922,12 @@ pub(super) fn submit_remove(s: &mut State, room_id: String) {
     let Some(store) = s.data.clone() else {
         return;
     };
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         room_store::remove(&store, &room_id)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::Removed { snapshot })
@@ -926,11 +945,21 @@ pub(super) fn submit_post(s: &mut State) {
     if text.trim().is_empty() || s.rooms.action_job.is_pending() {
         return;
     }
-    let to = (!s.rooms.ask_to.is_empty()).then(|| s.rooms.ask_to.clone());
+    // Only members still in this room: a name from another room is not asked, and nobody left named is everyone
+    // (RoomScreen.tsx:565-568).
+    let naming: Vec<String> = match s.rooms.rooms.iter().find(|room| room.room_id == room_id) {
+        Some(room) => s.rooms.ask_to.iter().filter(|id| room.teammate_ids.contains(id)).cloned().collect(),
+        None => s.rooms.ask_to.clone(),
+    };
+    let to = (!naming.is_empty()).then_some(naming);
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
     s.rooms.notice = None;
     s.rooms.error = None;
+    // The box empties now, not when every member has been asked: that can be seconds away, and until then the words read
+    // as a message that had not gone (RoomScreen.tsx:555-564).
+    s.rooms.draft.replace_text("");
+    s.rooms.sending = Some(text.clone());
     s.rooms.action_job.request((), move |()| {
         let outcome = rooms::post_to_room(&store, &room_id, &text, to.as_deref())?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
@@ -942,12 +971,12 @@ pub(super) fn submit_task(s: &mut State, request: RoomTaskRequest) {
     let Some(store) = s.data.clone() else {
         return;
     };
-    if s.rooms.action_job.is_pending() {
+    if s.rooms.change_job.is_pending() {
         return;
     }
     let live_ids = s.seen_live.clone();
     let peer_links = peer_links_from_state(s);
-    s.rooms.action_job.request((), move |()| {
+    s.rooms.change_job.request((), move |()| {
         room_store::update_task(&store, request)?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
         Ok(RoomActionOutcome::TaskUpdated { snapshot })
@@ -1261,7 +1290,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
                 .shrink(),
         )
         .child(
-            button(l, "Create room", Tone::Active, blocked.is_some() || s.rooms.action_job.is_pending())
+            button(l, "Create room", Tone::Active, blocked.is_some() || s.rooms.change_job.is_pending())
                 .key("room-create-submit")
                 .on_press(|s: &mut State| submit_create(s)),
         );
@@ -1377,6 +1406,8 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .fill(p.bg)
         .child(header);
 
+    // Added last, below: what is drawn later is drawn on top, and a menu floats over the whole screen (`onMenu`).
+    let mut room_menu = None;
     if s.rooms.menu_open {
         let room_name = room.name.clone();
         let rid_rm = room.room_id.clone();
@@ -1410,7 +1441,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .on_press(|s: &mut State| s.rooms.confirming_remove = true),
             );
         }
-        root = root.child(menu);
+        room_menu = Some(menu);
     }
 
     if !s.rooms.readable {
@@ -1459,10 +1490,6 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
             .child(feed),
     );
 
-    if let Some(task) = room.tasks.iter().find(|task| s.rooms.open_task_menu.as_deref() == Some(task.task_id.as_str())) {
-        root = root.child(view_task_menu(s, room, task, l));
-    }
-
     if let Some(notice) = &s.rooms.notice {
         root = root.child(
             row()
@@ -1474,7 +1501,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .child(text(notice.clone()).font(l.ty.label).color(p.amber).wrap()),
         );
     }
-    if let Some(err) = &s.rooms.error {
+    if let Some(err) = s.rooms.error.as_ref().or(s.rooms.load_error.as_ref()) {
         root = root.child(
             row()
                 .key("room-error")
@@ -1486,7 +1513,14 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         );
     }
 
-    root.child(view_composer(s, room, p, l))
+    root = root.child(view_composer(s, room, p, l));
+    if let Some(task) = room.tasks.iter().find(|task| s.rooms.open_task_menu.as_deref() == Some(task.task_id.as_str())) {
+        root = root.child(view_task_menu(s, room, task, l));
+    }
+    if let Some(menu) = room_menu {
+        root = root.child(menu);
+    }
+    root
 }
 
 fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
@@ -2623,7 +2657,12 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .on_press(|s: &mut State| submit_post(s)),
         );
 
-    box_col.child(input_row)
+    box_col = box_col.child(input_row);
+    // RoomScreen.tsx:1673-1677: the box is empty by now, so a line under it says the post is on its way.
+    if s.rooms.sending.is_some() {
+        box_col = box_col.child(text("Posting…").key("room-posting").font(l.ty.label).color(p.secondary));
+    }
+    box_col
 }
 
 #[cfg(test)]
@@ -2770,6 +2809,20 @@ mod tests {
         assert_eq!(choices, ["All rooms", "Rename this room", "Remove this room"]);
     }
 
+    // RoomScreen.tsx:949–971 hands its menu to the window (`onMenu`), which draws it over everything. Seen in a real
+    // window on 22 Dec: "Add a task" and the first post were drawn over the menu's rows.
+    #[test]
+    fn the_room_actions_menu_is_drawn_over_the_whole_screen() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-menu-btn");
+        let menu = job107_item(&rt, "room-menu").path;
+        let all = rt.elements();
+        let last_beneath = all.iter().rposition(|e| !e.exiting && !e.path.starts_with(&menu)).unwrap();
+        let first_of_menu = all.iter().position(|e| e.path == menu).unwrap();
+        assert!(first_of_menu > last_beneath, "{:?} is drawn over the menu", all[last_beneath].key);
+        assert!(all[..first_of_menu].iter().any(|e| e.label.as_deref() == Some("Add a task") || e.text.as_deref() == Some("Add a task")));
+    }
+
     // case: RoomScreen.tsx:942–971 — the anchored More actions menu asks before removing, and Escape disarms it.
     #[test]
     fn the_room_actions_menu_asks_before_remove_and_escape_drops_that_confirmation() {
@@ -2780,12 +2833,12 @@ mod tests {
         assert_eq!((remove.role, remove.label.as_deref(), remove.focusable), ("menuitem", Some("Remove this room"), true));
         job107_press(&mut rt, "room-remove-btn");
         assert_eq!(job107_item(&rt, "room-remove-confirm").label.as_deref(), Some("Remove for good?"));
-        assert!(rt.state.rooms.confirming_remove && !rt.state.rooms.action_job.is_pending());
+        assert!(rt.state.rooms.confirming_remove && !rt.state.rooms.change_job.is_pending());
         rt.key(Key::Escape.into());
         rt.frame(0.016);
         assert!(rt.find("room-menu").is_none());
         assert!(!rt.state.rooms.confirming_remove);
-        assert!(!rt.state.rooms.action_job.is_pending());
+        assert!(!rt.state.rooms.change_job.is_pending());
     }
 
     // case: RoomScreen.tsx:1578–1597,1636–1638 — options at the actual caret, with a role beside the selected teammate.
@@ -2835,7 +2888,7 @@ mod tests {
 
     // case: RoomScreen.tsx:1568–1572,1645–1652 — the named arrow submits the room post, not a draft reset.
     #[test]
-    fn the_named_room_submit_arrow_dispatches_a_post_and_preserves_the_draft_until_a_reply() {
+    fn the_named_room_submit_arrow_dispatches_a_post_and_a_refused_one_gives_its_words_back() {
         let (_temp, store) = crate::org::tests::temp_store();
         let mut rt = job107_room_window();
         let (send, received) = std::sync::mpsc::channel();
@@ -2849,7 +2902,10 @@ mod tests {
         assert_eq!(job107_item(&rt, "room-send").label.as_deref(), Some("Post to The Library"));
         job107_press(&mut rt, "room-send");
         received.recv_timeout(Duration::from_secs(3)).expect("the arrow dispatched the room post to the local fixture");
-        assert!(rt.state.rooms.action_job.take().unwrap().is_err(), "the fixture's missing room refused");
+        // The box empties at the press (RoomScreen.tsx:564 `setDraftText('')`); a refused post gives the words back (:573).
+        assert_eq!(rt.state.rooms.draft.text, "");
+        rt.update(|s, tx| { assert!(poll_at(s, tx, 0)); });
+        assert!(rt.state.rooms.error.is_some(), "the fixture's missing room refused");
         assert_eq!(rt.state.rooms.draft.text, "Check this.");
     }
 
@@ -3610,3 +3666,7 @@ mod room_starting_exchange_tests;
 #[cfg(test)]
 #[path = "room_relayed_transcript_tests.rs"]
 mod room_relayed_transcript_tests;
+
+#[cfg(test)]
+#[path = "room_composer_tests.rs"]
+mod room_composer_tests;
