@@ -32,6 +32,7 @@ struct Description {
     title: String,
     location: Location,
     equivalent: Option<Shortcut>,
+    before_action: Option<String>,
     keys_first: bool,
     enabled: bool,
     checked: bool,
@@ -48,7 +49,7 @@ impl<S> MenuItem<S> {
     pub fn new(title: impl Into<String>, action: fn(&mut S, &mut Tx)) -> Self {
         let title = title.into();
         Self { description: Description { id: title.clone(), title, location: Location::App,
-            equivalent: None, keys_first: false, enabled: true, checked: false, separator: false }, action }
+            equivalent: None, before_action: None, keys_first: false, enabled: true, checked: false, separator: false }, action }
     }
     /// A separator line, placed with `menu` or `dock` like an item. It has no id or title,
     /// can't be fired, and needs no unique id.
@@ -62,6 +63,12 @@ impl<S> MenuItem<S> {
     /// Rune makes is titled with the app's `Label::Menu(name)`, so the name stays the same in
     /// every language (`rune::set_labels`).
     pub fn menu(mut self, title: impl Into<String>) -> Self { self.description.location = Location::Named(title.into()); self }
+    /// In a named macOS menu, insert before the item with this AppKit action selector.
+    /// If the action is absent, append in the usual order. Selectors are independent of localization.
+    pub fn before_action(mut self, selector: impl Into<String>) -> Self {
+        self.description.before_action = Some(selector.into());
+        self
+    }
     pub fn dock(mut self) -> Self { self.description.location = Location::Dock; self }
     pub fn key_equivalent(mut self, shortcut: Shortcut) -> Self { self.description.equivalent = Some(shortcut); self }
     /// Let the window's own key handling see this item's key equivalent first. AppKit gives a
