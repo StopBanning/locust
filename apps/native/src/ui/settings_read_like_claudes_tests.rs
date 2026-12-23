@@ -191,7 +191,7 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             SettingsPageId::Appearance => &["settings-theme", "settings-send-button", "settings-line-boot-screen"],
             // Screens.tsx:3480–3489,3521–3542,3562–3632,3782–3788 with shell.css:25620–25637 enclose these
             // entire groups, never their individual settings. Screens.tsx:3635–3689 gives Updates its own box.
-            SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting", "settings-startup-box", "settings-updates-box", "settings-problem-report-box"],
+            SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting", "settings-startup-box", "settings-updates-box", "settings-problem-report-box", "settings-help"],
             SettingsPageId::Teammates => &["saved-approvals"],
             // Screens.tsx:2088–2108,2135–2210,3018–3065 and shell.css:25628–25636,25890–25906:
             // only these complete sections are grouped; the setting rows inside still sit on the section.
