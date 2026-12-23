@@ -186,3 +186,23 @@ fn reused_projection_changes_reader_when_the_same_id_moves_to_another_store() {
     assert_eq!(after,make().poll().unwrap());
     assert!(after.items.iter().any(|item|matches!(item,Item::User(s) if s=="replacement")));
 }
+
+#[test]
+fn reused_projection_reads_a_same_size_rewrite_before_the_tail_marker() {
+    let temp = Temp::new();
+    let root = |word| vec![row("root",None,word),delta(1,"Same ending","replace",true),event(2,"run.completed",json!({}))];
+    write(&temp.path("root"), &root("Old prompt"));
+    write(&temp.path("tip"), &[row("tip",Some(("root","follow-up")),"next")]);
+    let original = fs::read(temp.path("root")).unwrap();
+    let mut kept = read(&temp);
+    kept.set_rescan(Duration::from_secs(3600));
+    let first = equivalent(&temp,&mut kept);
+    write(&temp.path("root"), &root("New prompt"));
+    let revised = fs::read(temp.path("root")).unwrap();
+    assert_eq!(original.len(),revised.len());
+    assert_eq!(original[original.len()-64..],revised[revised.len()-64..]);
+    set_modified(&temp.path("root"),Duration::from_secs(10));
+    let next = equivalent(&temp,&mut kept);
+    assert_ne!(next,first);
+    assert!(next.items.iter().any(|item|matches!(item,Item::User(s) if s=="New prompt")));
+}

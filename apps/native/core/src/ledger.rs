@@ -2779,7 +2779,7 @@ pub struct Session {
     /// that scan began: a folder changes when a file is made in it, so an ended tip's follow-up shows as a change.
     folders_seen: Vec<Option<SystemTime>>,
     scan_began: Option<SystemTime>,
-    /// Folder scans made, and snapshots built, for tests.
+    /// Folder scans made, and snapshots refreshed (including live status), for tests.
     #[cfg(test)]
     scans: usize,
     #[cfg(test)]
@@ -3024,8 +3024,23 @@ impl Session {
         let mut changed = self.last.is_none();
         let prefix_len = self.prefix.as_ref().map_or(0, |prefix| prefix.len);
         let mut invalidate_prefix = false;
+        // Stat each known reader once. Even while a running tip defers
+        // periodic folder enumeration, replacing or shortening a known file
+        // may change its continuation metadata and needs a new chain now.
+        let mut stamps: Vec<_> = self.readers.iter().map(|reader|
+            fs::metadata(&reader.tail.path).ok().map(|metadata| FileStamp::of(&metadata))
+        ).collect();
+        let known_file_changed_shape = self.readers.iter().zip(&stamps).any(|(reader, stamp)| {
+            match (&reader.tail.stamp, stamp) {
+                (Some(old), Some(now)) => !old.preserves_prefix(now),
+                (Some(_), None) => true,
+                _ => false,
+            }
+        });
         // A changed branch or path invalidates anything that depended on it.
-        if self.scanned.is_none_or(|at| at.elapsed() >= self.rescan) || (tip_finished && !self.folders_unchanged()) {
+        if known_file_changed_shape || self.scanned.is_none_or(|at| at.elapsed() >= self.rescan)
+            || (tip_finished && !self.folders_unchanged())
+        {
             let paths = self.chain()?;
             changed |= paths.len() != self.readers.len()
                 || paths.iter().zip(&self.readers).any(|((id, path), r)| *id != r.id || *path != r.tail.path);
@@ -3043,6 +3058,8 @@ impl Session {
                 }));
             }
             self.scanned = Some(Instant::now());
+            // The new chain may have a different order or path.
+            stamps.clear();
         }
 
         let count = self.readers.len();
@@ -3054,10 +3071,12 @@ impl Session {
             // An ancestor can receive a late diagnostic, checkpoint or receipt
             // even after a child joined. Stat drained readers, but read their
             // body again only when their stamp changed.
-            let changed_ancestor = !is_tip && reader.drained
-                && fs::metadata(&reader.tail.path).map_or(true, |m| {
+            let changed_ancestor = !is_tip && reader.drained && match stamps.get(index) {
+                Some(stamp) => reader.tail.stamp != *stamp,
+                None => fs::metadata(&reader.tail.path).map_or(true, |m| {
                     reader.tail.stamp.as_ref().is_none_or(|old| *old != FileStamp::of(&m))
-                });
+                }),
+            };
             if is_tip || !reader.drained || changed_ancestor
                 || reader.tail.offset == 0 || !reader.tail.lines.pending.is_empty()
             {
@@ -3122,8 +3141,8 @@ impl Session {
                 changed = true;
             }
         }
-        // Legacy tests count the tip's status observations as builds. A
-        // separate projected_turns counter measures actual turn assembly.
+        // A live observation checks current status each time, but need not
+        // project a turn again. projected_turns counts those expensive folds.
         #[cfg(test)]
         if self.readers.last().is_some_and(|r| r.transcript.running) { self.builds += 1; }
         if !changed && !invalidate_prefix && let Some(last) = &self.last
@@ -3426,7 +3445,8 @@ impl Session {
                     self.headers.remove(&path);
                 }
             }
-            if self.headers.contains_key(&path) {
+            if let Some((kept_stamp, _)) = self.headers.get_mut(&path) {
+                *kept_stamp = stamp;
                 found.push((path, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
             }
         }
