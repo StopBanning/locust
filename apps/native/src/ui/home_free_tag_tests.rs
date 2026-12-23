@@ -47,6 +47,30 @@ fn keeps_the_free_tag_whole_and_lets_the_name_give_way() {
     assert!(tag.rect[0] + tag.rect[2] <= card[0] + card[2] + 0.5, "kept inside the card, whole");
 }
 
+/// Electron at 1215 by 800 gives a card's words 164.4 points and this line takes 164.3 of them (the referee's own
+/// measurements: the words start at 954.19, "Free" ends at 1118.51), so the name is whole there.
+#[test]
+fn a_free_model_that_fits_electrons_card_is_not_cut_here() {
+    let line = |window, scale| {
+        let mate = || mate("tm_scout", "opencode", Some("opencode/deepseek-v4.1-flash-free"));
+        let mut rt = home(vec![Teammate { id: "tm_a".into(), ..mate() }, Teammate { id: "tm_b".into(), ..mate() }, mate()]);
+        rt.set_viewport(window, scale);
+        for _ in 0..3 { rt.frame(0.5); }
+        let name = keyed(&rt, "home-card-model-tm_scout").expect("the model is named");
+        assert_eq!(name.text.as_deref(), Some("DeepSeek V4.1 Flash"));
+        let go = keyed(&rt, "home-card-go-tm_scout").expect("the way in").rect;
+        let free = keyed(&rt, "home-card-free-tm_scout").expect("the tag").rect;
+        assert!(free[0] + free[2] <= go[0] - 8.0, "clear of the chevron: {free:?} {go:?}");
+        (name.rect[2], keyed(&rt, "home-card-tm_scout").expect("the card").rect[2])
+    };
+    for scale in [1.0, 2.0] {
+        let (whole, _) = line((1800.0, 1200.0), scale);
+        let (shown, card) = line((1215.0, 800.0), scale);
+        assert!((card - 271.4).abs() < 1.0, "Electron's card at this window: {card}");
+        assert!(shown >= whole - 0.01, "at {scale}x the name has {shown} of the {whole} it needs");
+    }
+}
+
 #[test]
 fn draws_a_paid_model_as_the_line_it_was() {
     // case: draws a paid model as the line it was

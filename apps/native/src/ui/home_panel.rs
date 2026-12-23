@@ -1974,6 +1974,9 @@ fn card_box(short: bool, tight: bool) -> (f32, f32, f32) {
     }
 }
 
+/// What three runs of text can gain on one line by each being rounded up to a whole pixel, at one pixel to the point.
+const ROUNDED_UP: f32 = 2.0;
+
 /// A card's lines in a short window sit on `line-height: 1.2` (shell.css:24010), as the card's own text inherits.
 fn card_line(style: rune::TextStyle) -> rune::TextStyle {
     if window_short() { style.lh(style.size * 1.2) } else { style }
@@ -2179,7 +2182,9 @@ fn home_team_card(
         // `.lc-hometeam__free` as overridden (25586-25596): no box, muted, `--lc-text-description`, a "·" before it
         // with `--lc-space-2` after, and `--lc-space-2` from the name.
         let space = l.t.px("space-2");
-        agent = agent.child(
+        // Rune rounds each run of text up to a whole pixel, and this line has three; the browser rounds none. Without
+        // the point or so that takes, "DeepSeek V4.1 Flash" lost its end on a card that Electron fits it on.
+        agent = agent.mr(-ROUNDED_UP).child(
             row()
                 .ml(space - 5.0)
                 .gap(space)
