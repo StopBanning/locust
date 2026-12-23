@@ -422,6 +422,7 @@ mod buddy;
 mod buddy_dot;
 mod buddy_float;
 mod buddy_open;
+mod buddy_pixel;
 mod buddy_place;
 mod buddy_view;
 mod starters;

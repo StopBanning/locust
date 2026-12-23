@@ -5,6 +5,7 @@ pub mod board;
 pub mod claude_events;
 pub mod hook_setup;
 pub mod listener;
+pub mod moves;
 pub mod play;
 pub mod process;
 pub mod settings;

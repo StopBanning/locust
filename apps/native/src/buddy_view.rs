@@ -1,7 +1,7 @@
 //! The buddy's overlay: the pet in its corner, the bubble beside it, and the list or the setup panel on the side away
 //! from the screen's edge. The root has no fill, so whatever the parts leave clear stays transparent; only the parts
 //! are hit regions, so clicks anywhere else reach the apps underneath.
-use crate::buddy::{self, Choice, Panel, Shown, State, ASK_LINES, CARD_BUTTON_H, CARD_GAP, BUBBLE_H, BUBBLE_W, PILL_W, GAP, PET_HEADROOM, PET_SIDE_ROOM, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
+use crate::buddy::{self, Choice, Panel, PetSheet, Shown, State, ASK_LINES, CARD_BUTTON_H, CARD_GAP, BUBBLE_H, BUBBLE_W, PILL_W, GAP, PET_HEADROOM, PET_SIDE_ROOM, GHOST_HUE, GHOST_PLUSH, GHOST_SHAPE, GHOST_SLOT, LIST_MAX_H, PANEL_PAD, PET, PET_KEY, ROW_H, SETUP_H};
 use crate::look::bot_stage::{FaceDrawing, LifeAsk, PresenceDot};
 use crate::look::bots::bot_body::lit_bot_placed;
 use crate::look::bots::{draw_bot_face_shape, draw_bot_shape, BotDrawSpec};
@@ -103,21 +103,44 @@ pub(crate) const FLOAT_CURVE: &[[f32; 2]] = &[
 
 /// The chosen pet playing the top state, or Locust's ghost with the computer face in the top state's mood.
 fn pet(s: &State, light_theme: bool) -> El {
-    let drawing = match (s.pet_image(), s.ghost_activity()) {
+    let buddy = match &s.sheet {
+        PetSheet::Buddy(poses) => s.buddy_stance_now().map(|stance| crate::buddy_pixel::draw(poses, &stance)),
+        _ => None,
+    };
+    let drawing = buddy.unwrap_or_else(|| match (s.pet_image(), s.ghost_activity()) {
         (Some(image), _) => el().size(PET, PET).pixels_fit(image.pixels(), rune::SurfaceFit::Fit),
         (None, Some(activity)) => ghost(s, activity, light_theme),
         (None, None) => el().size(PET, PET),
-    };
+    });
     // The ghost hops and flips up into the room above it; only the pet itself is pressed, so a click on the empty
     // room goes to whatever is under it.
     // The ghost moves a fraction of a pixel a frame (the float, the rig's bob and tilt): snapped to whole device pixels
     // it stepped one pixel every six or seven frames, which read as ~9 frames a second (Colin, 2 Dec: "it doesn't even
     // look like it's at 15 frames"). Unsnapped it glides, as Electron's canvas draws it.
     let slot = col().size(PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM).justify_end().items_center().pixel_snap(false).child(el().key(PET_KEY).size(PET, PET).live_offset(&s.float_offset).child(drawing).label("Locust Buddy").hit().on_press(buddy::pet_clicked).on_drag(buddy::pet_dragged));
-    match hearts(s) {
-        Some(hearts) => slot.child(hearts),
-        None => slot,
+    slot.children(hearts(s)).children(zs(s))
+}
+
+/// The z's of a dozing pixel buddy, rising from beside its head.
+fn zs(s: &State) -> Option<El> {
+    zs_of(s.buddy_zs_now())
+}
+
+pub(crate) fn zs_of(zs: Vec<locust_core::buddy::play::Heart>) -> Option<El> {
+    if zs.is_empty() {
+        return None;
     }
+    let (w, h) = (PET + 2.0 * PET_SIDE_ROOM, PET + PET_HEADROOM);
+    let mut shape = rune::Shape::new();
+    for z in zs {
+        let r = 5.0 * z.size as f32;
+        let (x, y) = ((w / 2.0 + z.x as f32 * w / 2.0).min(w - r - 2.0), 62.0 + (r + 2.0 - 62.0) * z.up as f32);
+        let letter = vec![[x - r, y - r], [x + r, y - r], [x - r, y + r], [x + r, y + r]];
+        // Light, with a dark edge, so it reads on any wallpaper.
+        shape = shape.stroke_with(letter.clone(), false, 4.0, rune::LineCap::Round, Color::BLACK.alpha(0.5 * (z.alpha * z.alpha) as f32));
+        shape = shape.stroke_with(letter, false, 1.9, rune::LineCap::Round, Color::WHITE.alpha(z.alpha as f32));
+    }
+    Some(canvas(shape).key("buddy-zs").size(w, h).absolute(0.0, 0.0).a11y_hidden())
 }
 
 /// The hearts a pat sends up from the pet's head, over it and never pressed; `None` with none in the air.
