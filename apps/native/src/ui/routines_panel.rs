@@ -2875,9 +2875,13 @@ fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
                                     return Answer::RunInputs { request, result };
                                 }
                                 let check = |p: &str| chosen.contains(p);
-                                let result = match e.runner.run_with_inputs(&id, None, Some(&given_val), Some(&check)) {
-                                    Ok(Ok(_)) => Ok(()),
-                                    Ok(Err(refused)) | Err(refused) => Err(refused),
+                                // The schedule waits for this answer (`pending_input_runs`), so a fault answers too.
+                                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                                    e.runner.run_with_inputs(&id, None, Some(&given_val), Some(&check))));
+                                let result = match result {
+                                    Ok(Ok(Ok(_))) => Ok(()),
+                                    Ok(Ok(Err(refused)) | Err(refused)) => Err(refused),
+                                    Err(_) => Err("The routine could not be started.".into()),
                                 };
                                 Answer::RunInputs { request, result }
                             });
