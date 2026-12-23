@@ -187,3 +187,110 @@ fn general_leaves_electrons_section_margin_between_the_standalone_settings() {
         assert!((gap - margin).abs() < 0.25, "expected {margin}px, drew {gap}px");
     }
 }
+
+#[test]
+fn configured_general_controls_stay_inside_their_sections_at_minimum_width() {
+    use locust_core::your_account::AccountSyncState;
+
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - 268.0;
+    for (sync, phone_on, scout_on) in [
+        (AccountSyncState::Off, false, false),
+        (AccountSyncState::On, true, true),
+    ] {
+        let mut s = State::default();
+        crate::settings_reference_scenes::general(&mut s);
+        s.settings_panel.account.status.sync = sync;
+        s.settings_panel.account.status.syncing = phone_on;
+        let phone = s.settings_panel.phone.as_mut().unwrap();
+        phone.enabled = phone_on;
+        phone.url = phone_on.then(|| "http://example.invalid:47740/#example".into());
+        s.scout.state.as_mut().unwrap().settings.on = scout_on;
+
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = rune::Runtime::with_text(s, |s, _| view(s, &Palette::new(true)),
+            (width, 3400.0), rune::Env::new(true, 1.0), fonts);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let nodes = rt.elements();
+        let get = |key: &str| nodes.iter().find(|n| n.key.as_deref() == Some(key)).unwrap();
+        for (section, key) in [
+            ("settings-section-your-account", "account-switch"),
+            ("settings-section-your-phone", "phone-switch"),
+            ("settings-section-scout-keeps-watch", "scout-setting-switch"),
+        ] {
+            let section = get(section);
+            let control = get(key);
+            assert!(control.rect[0] >= section.rect[0] + 15.75, "{key}");
+            assert!(control.rect[0] + control.rect[2] <= section.rect[0] + section.rect[2] - 15.75, "{key}");
+        }
+        if phone_on {
+            assert!(!get("account-sync-now").focusable);
+        }
+    }
+}
+
+#[test]
+fn minimum_width_general_contains_account_phone_and_scout_receipts() {
+    use locust_core::phone_anywhere::{PairedDeviceView, PairingCode};
+
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - 268.0;
+    let refusal = "The request could not finish. ".repeat(14);
+    // Screens.tsx:3493–3518,3557–3560; PhoneSettings.tsx:137–181;
+    // YourAccountSettings.tsx:84–90,164–169; ScoutSetting.tsx:227–242.
+    for (which, section, names) in [
+        ("signed out", "your-account-settings-box", &["account-heading"][..]),
+        ("sign-in failed", "phone-settings-box", &["phone-anywhere-status"][..]),
+        ("not paired", "phone-settings-box", &["phone-pair"][..]),
+        ("pairing code", "phone-settings-box", &["phone-code", "phone-copy"][..]),
+        ("one paired device", "phone-settings-box", &["phone-device-fixture", "phone-remove-fixture"][..]),
+        ("sync failed", "your-account-settings-box", &["account-message"][..]),
+        ("Scout off", "scout-setting", &["scout-setting-switch"][..]),
+        ("Scout refusal", "scout-setting", &["scout-model-said"][..]),
+    ] {
+        let mut s = State::default();
+        crate::settings_reference_scenes::general(&mut s);
+        let phone = s.phone_anywhere.as_mut().unwrap();
+        phone.enabled = true;
+        phone.connected = true;
+        match which {
+            "signed out" => s.settings_panel.account.status.signed_in = None,
+            "sign-in failed" => phone.message = Some(refusal.clone()),
+            "pairing code" => phone.code = Some(PairingCode {
+                url: "https://example.invalid/#pairing-fixture".into(), until: "2099-01-01T00:00:00Z".into(), desk: false,
+            }),
+            "one paired device" => phone.devices.push(PairedDeviceView {
+                id: "fixture".into(), name: "A phone for checking a long device name ".repeat(6),
+                added: "2026-12-01T00:00:00Z".into(), seen: None, online: true, alerts: false, desk: None, github: false,
+            }),
+            "sync failed" => {
+                s.settings_panel.account.status.message = Some(refusal.clone());
+                s.settings_panel.account.status.good = Some(false);
+            }
+            "Scout off" => s.scout.state.as_mut().unwrap().settings.on = false,
+            "Scout refusal" => s.scout.state.as_mut().unwrap().model_said = Some(refusal.clone()),
+            _ => {}
+        }
+        let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+        let mut rt = rune::Runtime::with_text(s, |s, _| view(s, &Palette::new(true)),
+            (width, 4200.0), rune::Env::new(true, 1.0), fonts);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let nodes = rt.elements();
+        let get = |key: &str| nodes.iter().find(|n| n.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{which}: {key} was not drawn"));
+        let card = get(section).rect;
+        for key in names {
+            let e = get(key);
+            assert!(e.rect[0] >= card[0] - 0.25 && e.rect[0] + e.rect[2] <= card[0] + card[2] + 0.25, "{which}: {e:?}");
+            assert!(e.rect[1] >= card[1] - 0.25 && e.rect[1] + e.rect[3] <= card[1] + card[3] + 0.25, "{which}: {e:?}");
+        }
+        match which {
+            "signed out" => assert!(nodes.iter().all(|e| e.key.as_deref() != Some("account-switch"))),
+            "sign-in failed" | "sync failed" => assert_eq!(get(names[0]).text.as_deref(), Some(refusal.as_str())),
+            "Scout refusal" => assert_eq!(get(names[0]).text.as_deref(), Some(format!("Last look: {refusal}").trim_end())),
+            _ => {}
+        }
+    }
+}

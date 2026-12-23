@@ -58,9 +58,9 @@ impl Terminal {
         let drawn = screen.clone();
         let eof = Arc::new(AtomicBool::new(false));
         let ended = eof.clone();
-        terminal_frames::read(reader, move |bytes| {
-            crate::invariants::lock(&drawn).process(bytes);
-        }, move || ended.store(true, Ordering::Release));
+        drive_frames(reader, drawn, |parser, bytes| parser.process(bytes), move || {
+            ended.store(true, Ordering::Release);
+        });
         Ok(Self {
             folder: folder.into(),
             screen,
@@ -223,6 +223,96 @@ mod tests {
         let _ = std::fs::remove_file(&marker);
         assert!(!listed, "pty shell {pid} still listed after drop");
     }
+
+    #[test]
+    fn a_panicking_parser_costs_only_that_chunk_not_the_terminal() {
+        use std::{collections::VecDeque, sync::mpsc};
+
+        struct Feed(mpsc::Receiver<&'static [u8]>, VecDeque<u8>);
+        impl std::io::Read for Feed {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.1.is_empty() {
+                    let Ok(next) = self.0.recv() else { return Ok(0); };
+                    self.1.extend(next);
+                }
+                let n = self.1.len().min(buf.len());
+                for (i, b) in self.1.drain(..n).enumerate() {
+                    buf[i] = b;
+                }
+                Ok(n)
+            }
+        }
+
+        struct FlakyParser {
+            inner: vt100::Parser,
+            panicked: bool,
+        }
+
+        let screen = Arc::new(Mutex::new(FlakyParser {
+            inner: parser(24, 80),
+            panicked: false,
+        }));
+        let (feed_tx, feed_rx) = mpsc::channel();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let (eof_tx, eof_rx) = mpsc::channel();
+        let wait = std::time::Duration::from_secs(3);
+
+        drive_frames(
+            Feed(feed_rx, VecDeque::new()),
+            screen.clone(),
+            move |p, bytes| {
+                if !p.panicked && bytes == b"bad" {
+                    p.panicked = true;
+                    let _ = seen_tx.send("panicking");
+                    panic!("bad terminal escape sequence");
+                }
+                p.inner.process(bytes);
+                let _ = seen_tx.send("applied");
+            },
+            move || {
+                let _ = eof_tx.send(());
+            },
+        );
+
+        feed_tx.send(b"before ").unwrap();
+        assert_eq!(seen_rx.recv_timeout(wait).unwrap(), "applied");
+
+        feed_tx.send(b"bad").unwrap();
+        assert_eq!(seen_rx.recv_timeout(wait).unwrap(), "panicking");
+
+        feed_tx.send(b"after").unwrap();
+        assert_eq!(
+            seen_rx.recv_timeout(wait).unwrap(),
+            "applied",
+            "later frame must apply after one panicking chunk instead of panicking on a poisoned lock"
+        );
+        drop(feed_tx);
+        eof_rx.recv_timeout(wait).unwrap();
+
+        let guard = crate::invariants::lock(&screen);
+        let text = guard.inner.screen().contents();
+        assert!(text.contains("before "), "text before bad chunk stayed: {text:?}");
+        assert!(text.contains("after"), "text after bad chunk rendered: {text:?}");
+    }
+}
+
+fn drive_frames<P: Send + 'static>(
+    reader: impl std::io::Read + Send + 'static,
+    screen: Arc<Mutex<P>>,
+    mut process: impl FnMut(&mut P, &[u8]) + Send + 'static,
+    on_eof: impl FnOnce() + Send + 'static,
+) {
+    terminal_frames::read(reader, move |bytes| {
+        // Catch a parser panic while the guard is still alive so dropping it does not poison `screen`
+        // for later frames, resize, or window paint.
+        let mut guard = screen.lock().unwrap_or_else(|poisoned| {
+            screen.clear_poison();
+            poisoned.into_inner()
+        });
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            process(&mut *guard, bytes);
+        }));
+    }, on_eof);
 }
 
 pub fn nz(n: u16) -> std::num::NonZeroU16 {

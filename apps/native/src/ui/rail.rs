@@ -89,19 +89,21 @@ fn owned_by(s: &State, teammate: &Teammate) -> Vec<SidebarMission> {
 /// Settings › Appearance › Sidebar: Electron's `layout` setting, kept in the Rust app's own copy of the workspace
 /// settings (seeded once from Electron's, then separate: changing it in one app does not change the other).
 pub(super) fn choose_layout(s: &mut State, preference: &str) {
-    s.layout_pref = preference.to_owned();
-    s.settings_panel.settings.layout = preference.to_owned();
-    if let Some(store) = s.data.clone() {
-        match workspace_settings::load(&store) {
-            Ok(mut settings) => {
-                settings.layout = preference.to_owned();
-                if let Err(e) = workspace_settings::save(&store, &settings) {
-                    s.settings_panel.error = e;
-                }
+    // App.tsx:1892–1898: a rejected changeWorkspaceSettings leaves the previous choice.
+    // The local write answers synchronously, so commit only its accepted, normalized layout.
+    let accepted = if let Some(store) = s.data.clone() {
+        match workspace_settings::write_settings(&store, &serde_json::json!({"layout": preference})) {
+            Ok(settings) => settings.layout,
+            Err(e) => {
+                s.settings_panel.error = e;
+                return;
             }
-            Err(e) => s.settings_panel.error = e,
         }
-    }
+    } else {
+        preference.to_owned()
+    };
+    s.layout_pref = accepted.clone();
+    s.settings_panel.settings.layout = accepted;
 }
 
 /// The Sidebar line's words (Screens.tsx), saying which layout `auto` picked for this window.
@@ -970,6 +972,70 @@ mod tests {
             let read = locust_core::workspace_settings::parse_settings(&serde_json::json!({"layout": bad}));
             assert_eq!(read.layout, "auto", "{bad}");
         }
+    }
+
+    // App.tsx:1892–1898: chooseLayout restores the previous choice when the settings write refuses.
+    // Press the actual Appearance radios against a private malformed file and a refusal to acquire its write lock.
+    #[test]
+    fn job208_layout_write_refusal_keeps_the_drawn_previous_sidebar_choice() {
+        use rune::{Env, Runtime};
+        let dir = crate::tests::TempDir::new();
+        let store = crate::store::Store::new(dir.0.join("native"), dir.0.join("electron")).unwrap();
+        workspace_settings::write_settings(&store, &serde_json::json!({"layout":"wide"})).unwrap();
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.layout_pref = "wide".into();
+        s.settings_panel.settings.layout = "wide".into();
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Appearance);
+        fn draw(s: &State, _: &mut Cx<State>) -> El {
+            crate::settings_panel::view(s, &Palette::new(true))
+        }
+        let mut rt = Runtime::new(s, draw, (1200.0, 4000.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let press = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} on screen"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.pointer_move(0.0, 0.0);
+            for _ in 0..30 { rt.frame(0.016); }
+        };
+        let assert_drawn_choice = |rt: &Runtime<State>, picked: &str, lede: &str| {
+            let elements = rt.elements();
+            let raised = crate::look::tokens(true).color("segment-thumb");
+            for choice in ["auto", "wide", "compact"] {
+                let key = format!("settings-sidebar-{choice}");
+                let radio = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str())).unwrap();
+                assert_eq!(radio.role, "radio");
+                assert!(radio.visible[2] > 0.0 && radio.visible[3] > 0.0, "the radio is drawn");
+                assert_eq!(radio.fill == raised, choice == picked, "selected radio: {choice}");
+            }
+            assert!(elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(lede)), "missing drawn choice: {lede}");
+        };
+
+        // A working press proves this mounted control actually saves and changes what is drawn.
+        press(&mut rt, "settings-sidebar-compact");
+        assert_drawn_choice(&rt, "compact", "Rail. Faces only, whatever the window.");
+        assert_eq!(workspace_settings::load(&store).unwrap().layout, "compact");
+
+        let file = store.root().join("teammates.json");
+        let valid = std::fs::read(&file).unwrap();
+        std::fs::write(&file, b"not JSON").unwrap();
+        press(&mut rt, "settings-sidebar-wide");
+        assert_drawn_choice(&rt, "compact", "Rail. Faces only, whatever the window.");
+        assert_eq!((rt.state.layout_pref.as_str(), rt.state.settings_panel.settings.layout.as_str()), ("compact", "compact"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"not JSON");
+
+        // The record is readable again, but the writer cannot open its lock. No permission-dependent fixture or wait.
+        std::fs::write(&file, &valid).unwrap();
+        let lock = store.root().join("teammates.json.lock");
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(workspace_settings::load(&store).unwrap().layout, "compact");
+        press(&mut rt, "settings-sidebar-wide");
+        assert_drawn_choice(&rt, "compact", "Rail. Faces only, whatever the window.");
+        assert_eq!((rt.state.layout_pref.as_str(), rt.state.settings_panel.settings.layout.as_str()), ("compact", "compact"));
+        assert_eq!(std::fs::read(&file).unwrap(), valid);
     }
 
     #[test]

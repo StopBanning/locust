@@ -24,6 +24,8 @@ fn fixture(dark: bool, smoothing: FontSmoothing, width: f32, on: bool) -> Runtim
     fonts.set_font_smoothing(smoothing);
     let mut rt = Runtime::with_text(s, view, (width, 1800.0), Env::new(dark, 1.0), fonts);
     rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     rt
 }
 
@@ -114,7 +116,7 @@ fn the_connectors_pane_names_each_state_and_draws_the_switch_before_health() {
                 assert_eq!(control.label.as_deref(), Some(label));
                 assert!(control.focusable && !control.inert);
                 let l = Look::new(dark);
-                assert_eq!(control.fill, l.c(if on { "switch-on" } else { "switch-off" }));
+                assert_eq!(crate::look::controls::switch_track_is_on(&rt.elements(), &control, &l), on);
                 near(control.rect[2], px("\n.lc-switch {", "width:"));
                 near(control.rect[3], px("\n.lc-switch {", "height:"));
                 let row = element(&rt, "settings-ask-connectors-row");

@@ -501,6 +501,7 @@ impl<S: 'static> Runtime<S> {
                     self.capture_keeps(&mut tx);
                     self.commit_for(&tx, std::mem::take(&mut why) | CommitWhy::ROUTE | if self.dirty { CommitWhy::DIRTY } else { 0 });
                     tx.focus_request = None;
+                    tx.menu_scroll_source = None;
                     #[cfg(debug_assertions)]
                     { let check = self.live_check.take(); self.compare_live_check(check); ran_other = false; }
                     self.apply_keeps();
@@ -595,6 +596,7 @@ impl<S: 'static> Runtime<S> {
             self.commit_for(&tx, why | flag(self.dirty, CommitWhy::DIRTY) | flag(self.relayout, CommitWhy::RELAYOUT) | flag(self.settle, CommitWhy::SETTLE)
                 | flag(shifted, CommitWhy::VIRTUAL) | flag(ran_layout, CommitWhy::LAYOUT) | flag(read_moved, CommitWhy::READ));
             tx.focus_request = None;
+            tx.menu_scroll_source = None;
             #[cfg(debug_assertions)]
             { let check = self.live_check.take(); self.compare_live_check(check); }
             self.apply_keeps();
@@ -753,6 +755,7 @@ impl<S: 'static> Runtime<S> {
         animating |= source(self.step_growth(step as f32), AnimSource::GROWTH);
         animating |= source(self.step_scroll(step as f32), AnimSource::SCROLL);
         animating |= source(self.step_nudges(), AnimSource::SCROLL);
+        animating |= self.dismiss_scrolled_menu();
         for stack in self.stacks.values_mut() { stack.grown = 0.0; }
         animating |= source(self.reveals_active(), AnimSource::REVEAL);
         // Values set from `on_scroll_offset` show in the frame that scrolled.

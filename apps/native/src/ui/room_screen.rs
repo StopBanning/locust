@@ -1198,6 +1198,7 @@ fn new_room_card(s: &State, l: &Look) -> El {
             .hover(l.c("hover-surface"))
             .focusable(true)
             .role("checkbox")
+            .checked(on)
             .label(tm.name.clone())
             .child(worn_face(
                 s,
@@ -1579,7 +1580,7 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                         }),
                 )
                 .child(
-                    button(l, "Add", Tone::Active, false)
+                    button(l, "Add", Tone::Active, s.rooms.new_task_draft.text.trim().is_empty())
                         .key("room-task-add-submit")
                         .on_press(move |s: &mut State| {
                             let text = s.rooms.new_task_draft.text.trim().to_owned();
@@ -3259,6 +3260,33 @@ mod tests {
         assert!(rt.find("room-task-add-input").is_none(), "Escape dismisses the mounted task form");
         assert!(rt.state.rooms.new_task_draft.text.is_empty(), "Escape discards the typed words");
         assert!(!rt.state.rooms.action_job.is_pending(), "nothing was posted");
+    }
+
+    // RoomScreen.tsx:1545: whitespace alone cannot enable the mounted submit button.
+    #[test]
+    fn job208_room_task_add_is_disabled_until_there_are_words() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-task-add-open");
+        let disabled = |rt: &Runtime<State>| {
+            rt.accessibility_tree().nodes.iter()
+                .find(|(_, node)| node.author_id() == Some("room-task-add-submit"))
+                .expect("the visible Add control").1.is_disabled()
+        };
+        assert!(disabled(&rt), "the empty task cannot be submitted");
+        job107_press(&mut rt, "room-task-add-submit");
+        assert!(rt.find("room-task-add-input").is_some(), "the refused press leaves the editor open");
+        assert!(!rt.state.rooms.change_job.is_pending(), "the refused press starts no write");
+        job107_press(&mut rt, "room-task-add-input");
+        rt.key(Key::Text("  ".into()).into());
+        rt.frame(0.016);
+        assert!(disabled(&rt), "whitespace is still empty");
+        job107_press(&mut rt, "room-task-add-submit");
+        assert_eq!(rt.state.rooms.new_task_draft.text, "  ");
+        assert!(!rt.state.rooms.change_job.is_pending());
+        job107_press(&mut rt, "room-task-add-input");
+        rt.key(Key::Text("Check the result".into()).into());
+        rt.frame(0.016);
+        assert!(!disabled(&rt), "a task with words can be submitted");
     }
 
     // --- room-answer-is-whole.test.ts (3) ---

@@ -278,3 +278,95 @@ fn job207_plus_satellite_press_is_not_an_outside_press() {
     rt.frame(0.016);
     assert!(rt.state.plus_menu, "a cancelled satellite click did not choose anything");
 }
+
+
+// Composer.tsx:1733–1773,2274: the + is disabled from request through the
+// file picker's answer, including cancellation. A press cannot leak into
+// the composer's press target.
+#[test]
+fn job208_attachment_picker_holds_plus_until_its_answer() {
+    let mut rt = drawn(true, false);
+    click_plus_control(&mut rt, "plus-attach", |_| {});
+    assert_eq!(rt.file_dialog().unwrap().1.title, "Attach a file");
+    let disabled = |rt: &Rt| rt.accessibility_tree().nodes.iter()
+        .find(|(_, n)| n.author_id() == Some("plus")).unwrap().1.is_disabled();
+    assert!(disabled(&rt), "an open picker disables the +");
+    rt.update(|s, tx| {
+        s.draft.replace_text("Keep these words");
+        s.draft.set_selection(1, 3);
+        tx.blur();
+    });
+    rt.frame(0.016);
+    let (x, y) = rt.find("plus").unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(active_satellites(&rt).is_empty(), "the picker still owns the +");
+    assert!(rt.file_dialog().is_some(), "the one pending dialog stays open");
+    assert!(!plus_info(&rt, "composer").focused, "the disabled + cannot focus the field underneath");
+    assert_eq!(rt.cursor(), rune::Cursor::Default);
+    assert_eq!((rt.state.draft.anchor, rt.state.draft.focus), (1, 3));
+
+    rt.resolve_file_dialog(None).unwrap();
+    rt.frame(0.016);
+    assert!(!disabled(&rt), "cancelling the picker restores the +");
+    click_plus_control(&mut rt, "plus", |_| {});
+    click_plus_control(&mut rt, "plus-attach", |_| {});
+    let picked = std::path::PathBuf::from("fixture.png");
+    rt.resolve_file_dialog(Some(picked)).unwrap();
+    rt.frame(0.016);
+    assert!(rt.state.attached.iter().any(|a| a == "fixture.png"), "an answer for the current draft attaches");
+    assert!(!disabled(&rt), "a successful pick also restores the +");
+}
+
+// Composer.tsx:1742–1773: a rejected file picker says why, keeps the
+// message and its attachments, and re-enables the + in finally.
+// A cancelled picker is a silent answer, not a rejected promise.
+#[test]
+fn a_refused_attach_picker_says_so_and_a_cancel_keeps_the_box_silent() {
+    const WORDS: &str = "Those files could not be attached. Your message is untouched.";
+    for refusal in [true, false] {
+        let mut rt = drawn(false, false);
+        rt.update(|s, _| {
+            s.draft.replace_text("Keep this draft.");
+            s.attached = vec!["fixture.txt".into()];
+        });
+        if refusal {
+            // The host-independent Rune picker seam allows only one dialog at
+            // a time. It answers a second request as Err; no actual OS picker.
+            rt.update(|_, tx| tx.open_file(rune::FileDialogOptions {
+                title: "An already open picker".into(),
+                ..Default::default()
+            }, |_: &mut State, _, _| {}));
+        }
+        rt.frame(0.016);
+        click_plus_control(&mut rt, "plus", |_| {});
+        click_plus_control(&mut rt, "plus-attach", |_| {});
+        if refusal {
+            assert_eq!(rt.file_dialog().unwrap().1.title, "An already open picker");
+        } else {
+            assert_eq!(rt.file_dialog().unwrap().1.title, "Attach a file");
+            assert!(rt.state.attaching);
+            assert!(!plus_info(&rt, "plus").focusable, "pending picker disables the +");
+            rt.resolve_file_dialog(None).unwrap();
+        }
+        // Processing the queued rejection/cancellation does not require a live OS.
+        rt.frame(0.016);
+        rt.frame(0.016);
+        assert!(!rt.state.attaching);
+        assert!(plus_info(&rt, "plus").focusable, "every picker answer re-enables the real +");
+        assert_eq!(rt.state.draft.text, "Keep this draft.");
+        assert_eq!(rt.state.attached, ["fixture.txt"]);
+        let shown = rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(WORDS));
+        assert_eq!(shown, refusal, "a refusal draws the exact composer notice; cancellation does not");
+        if refusal {
+            assert_eq!(rt.file_dialog().unwrap().1.title, "An already open picker", "do not close another pick");
+            rt.resolve_file_dialog(None).unwrap();
+            rt.frame(0.016);
+        }
+        assert!(rt.file_dialog().is_none());
+        click_plus_control(&mut rt, "plus", |_| {});
+        assert!(rt.find("plus-attach").is_some(), "the re-enabled + opens its real satellite");
+    }
+}

@@ -269,7 +269,7 @@ fn input(l: &crate::look::controls::Look, edit: &TextEdit, key: &str, label: &st
         .px(11.0).py(line_inset)
         .border(1.0, if edit.focused { l.c("focus-edge") } else { l.c("border-card") })
         .border_layout()
-        .focus_ring(3.0, 0.0, l.c("focus-glow"))
+        .focus_within_glow(3.0, l.c("focus-glow"))
         .radius(l.t.px("radius-button"))
         .on_submit(|s: &mut State, _: &mut Tx| add(s))
 }
@@ -423,7 +423,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                             }
                         }))
                         .child(primary_button(&l, &add_label, submit_disabled)
-                            .opacity(if submit_disabled { 0.38 } else { 1.0 }).key("add-connector-add").on_press(add)),
+                            .opacity(if submit_disabled { 0.38 } else { 1.0 })
+                            .border(1.0, Color::TRANSPARENT).border_layout().key("add-connector-add").on_press(add)),
                 ),
         );
     }
@@ -453,8 +454,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .key(format!("add-connector-result-{agent}")).label(state)
                 .child(row().w_full().gap(gap).items_baseline().key(format!("add-connector-receipt-head-{agent}")).child(status).child(who));
             if let Some(detail) = detail {
-                result = result.child(text(detail).font(type_::BODY).exact_lines().color(l.c("text-muted"))
-                    .ml(112.0 + gap).wrap().key(format!("add-connector-detail-{agent}")));
+                result = result.child(col().w_full().pl(112.0 + gap).child(text(detail).font(type_::BODY).exact_lines().color(l.c("text-muted"))
+                    .wrap().key(format!("add-connector-detail-{agent}"))));
             }
             list = list.child(result);
         }

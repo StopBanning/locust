@@ -22,13 +22,15 @@ fn drawn(state: RemoteControlState) -> Drawn {
     s.remote_control = Some(state);
     let mut rt = Runtime::new(s, view, (900.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     let all = rt.elements();
     let look = crate::look::controls::Look::new(true);
     let switch = all.iter().find(|e| e.key.as_deref() == Some("remote-control-switch"));
     Drawn {
         texts: all.iter().filter_map(|e| e.text.clone()).collect(),
         status: all.iter().find(|e| e.role == "status").and_then(|e| e.text.clone()),
-        checked: switch.map(|e| e.fill == look.c("switch-on")),
+        checked: switch.map(|e| crate::look::controls::switch_track_is_on(&all, e, &look)),
         pressable: switch.map(|e| e.focusable),
         keys: all.iter().filter_map(|e| e.key.clone()).collect(),
     }

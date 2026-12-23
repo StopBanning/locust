@@ -25,6 +25,10 @@ pub(super) struct Panel {
     pub drafting: bool,
     /// Why the teammate's message is not in the box, when it is not.
     pub draft_said: Option<String>,
+    #[cfg(test)]
+    test_commit: Option<std::sync::Arc<dyn Fn(Then) -> CommitResult + Send + Sync>>,
+    #[cfg(test)]
+    test_draft: Option<std::sync::Arc<dyn Fn() -> Result<String, String> + Send + Sync>>,
 }
 
 pub(super) type ReadAnswer = (PathBuf, FolderChanges);
@@ -239,7 +243,7 @@ pub(super) fn control(s: &State, p: &Palette, narrow: bool) -> El {
 /// "Write it from the changes": the conversation's teammate writes the message from the diff, read-only.
 fn draft(s: &mut State) {
     if !s.commit.open || s.commit.drafting || s.commit.working.is_some()
-        || turn_running(s) || root(s).as_ref() != Some(&s.commit.folder)
+        || root(s).as_ref() != Some(&s.commit.folder)
     {
         return;
     }
@@ -249,7 +253,13 @@ fn draft(s: &mut State) {
     let folder = s.commit.folder.clone();
     s.commit.drafting = true;
     s.commit.draft_said = None;
-    s.commit_draft_job.request((folder, asks, teammate), |(folder, asks, teammate)| {
+    #[cfg(test)]
+    let test_draft = s.commit.test_draft.clone();
+    s.commit_draft_job.request((folder, asks, teammate), move |(folder, asks, teammate)| {
+        #[cfg(test)]
+        if let Some(test_draft) = test_draft {
+            return (folder, test_draft());
+        }
         let answer = crate::commit_draft::write(&folder, &asks, &teammate);
         (folder, answer)
     });
@@ -257,9 +267,10 @@ fn draft(s: &mut State) {
 
 fn go(s: &mut State, then: Then, shown_files: &[String]) {
     // CommitChanges.tsx:189–202 disables each action while work is live or the draft is empty. Recheck at dispatch:
-    // a hit target from the last frame can outlive its folder, running state, draft or offered actions.
+    // a hit target from the last frame can outlive its folder, draft or offered actions. An already open panel remains
+    // usable during a turn (CommitChanges.tsx:99,190–201); the commit host still verifies the shown files.
     if !s.commit.open || s.commit.result.is_some() || s.commit.working.is_some() || s.commit.drafting
-        || turn_running(s) || s.commit.message.text.trim().is_empty()
+        || s.commit.message.text.trim().is_empty()
     {
         return;
     }
@@ -283,7 +294,13 @@ fn go(s: &mut State, then: Then, shown_files: &[String]) {
     let message = s.commit.message.text.clone();
     let folder = s.commit.folder.clone();
     s.commit.working = Some(then);
-    s.commit_job.request((folder, message, then, shown), |(folder, message, then, shown)| {
+    #[cfg(test)]
+    let test_commit = s.commit.test_commit.clone();
+    s.commit_job.request((folder, message, then, shown), move |(folder, message, then, shown)| {
+        #[cfg(test)]
+        if let Some(test_commit) = test_commit {
+            return (folder, test_commit(then));
+        }
         let result = commits().commit(&folder, &message, then, Some(&shown), None);
         (folder, result)
     });
@@ -380,7 +397,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 );
             }
             card = card.child(list);
-            let busy = s.commit.working.is_some() || s.commit.drafting || turn_running(s);
+            let busy = s.commit.working.is_some() || s.commit.drafting;
             let mut label_row = row().w_full().gap(gap).items_baseline()
                 .child(text("Message").font(MESSAGE_LABEL).color(l.c("text-muted")))
                 .child(rune::spacer());
@@ -717,6 +734,64 @@ mod tests {
             rt.update(|s, _| working = s.commit.working);
             assert_eq!(working, Some(then), "{key}");
         }
+    }
+
+    fn a_turn_starts_under_the_open_panel(rt: &mut Runtime<State>) {
+        rt.update(|s, _| {
+            s.flight = Some(Flight {
+                teammate_id: s.teammates[s.selected].id.clone(),
+                conversation_id: None,
+                header: None,
+                after_tip: None,
+                message: None,
+            });
+        });
+        rt.frame(0.016);
+        assert!(turn_running(&rt.state) && rt.state.commit.open);
+    }
+
+    // CommitChanges.tsx:99,174–201: a new run hides the unopened header,
+    // not the controls of the panel which is already open. The host checks
+    // the shown files (main/folder-commit.ts:174–183), not the running flag.
+    #[test]
+    fn job208_open_commit_controls_keep_working_when_a_turn_starts() {
+        let enabled = |rt: &Runtime<State>, key: &str| {
+            !rt.accessibility_tree().nodes.iter()
+                .find(|(_, node)| node.author_id() == Some(key))
+                .expect("the open control").1.is_disabled()
+        };
+        for (key, then) in [
+            ("commit-action-commit", Then::Commit),
+            ("commit-action-push", Then::Push),
+            ("commit-action-pull-request", Then::PullRequest),
+        ] {
+            let mut rt = panel(true);
+            let (sent, heard) = std::sync::mpsc::channel();
+            rt.state.commit.test_commit = Some(std::sync::Arc::new(move |action| {
+                sent.send(action).unwrap();
+                CommitResult::Refused("Fixture refused the commit.".into())
+            }));
+            a_turn_starts_under_the_open_panel(&mut rt);
+            assert!(enabled(&rt, key), "{key} is still available");
+            press(&mut rt, key);
+            assert_eq!(heard.recv_timeout(std::time::Duration::from_secs(30)).unwrap(), then);
+        }
+        let mut rt = panel(true);
+        let (sent, heard) = std::sync::mpsc::channel();
+        rt.state.commit.test_draft = Some(std::sync::Arc::new(move || {
+            sent.send(()).unwrap();
+            Ok("Fixture commit text".into())
+        }));
+        a_turn_starts_under_the_open_panel(&mut rt);
+        assert!(enabled(&rt, "commit-message"));
+        assert!(enabled(&rt, "commit-write-it"));
+        press(&mut rt, "commit-message");
+        rt.key(Key::End.into());
+        rt.key(Key::Text(" Added.".into()).into());
+        rt.frame(0.016);
+        assert!(rt.state.commit.message.text.contains(" Added."));
+        press(&mut rt, "commit-write-it");
+        heard.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
     }
 
     #[test]

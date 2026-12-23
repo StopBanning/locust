@@ -146,12 +146,22 @@ function rustWordAnchor (e) {
   if (segments(e.path).includes('mode-chip')) return 'permission-mode'
 }
 
+// Electron lowers a badge's words and raises the first letter with CSS ::first-letter (shell.css:26142 to 26175 at the
+// referee), the only such rule it has. The dump has the lowered words, so the letter is raised here. Only words whose own
+// box is the badge: a badge further up the chain says nothing about theirs.
+const RAISED_BY_CSS = new Set(['lc-tag', 'lc-connectorhealth__state'])
+function wordsAsShown (text, where) {
+  const words = fold(text)
+  const box = String(where ?? '').split(' > ').at(-1).split('.')
+  return box.some((cls) => RAISED_BY_CSS.has(cls)) ? words.charAt(0).toUpperCase() + words.slice(1) : words
+}
+
 export function electronItems (dom) {
   const out = []
   for (const e of dom.elements ?? []) {
     const item = { side: 'electron', kind: e.kind, rect: e.rect, region: electronRegion(e.where), where: e.where }
     if (e.groundFallback !== undefined) Object.assign(item, { groundFallback: e.groundFallback, groundLayers: e.groundLayers ?? [] })
-    if (e.kind === 'text') Object.assign(item, { text: fold(e.text), color: e.color, ground: e.ground, align: e.align ?? 'left' })
+    if (e.kind === 'text') Object.assign(item, { text: wordsAsShown(e.text, e.where), color: e.color, ground: e.ground, align: e.align ?? 'left' })
     else if (e.kind === 'keyed') Object.assign(item, { key: e.key, fill: e.fill, ground: e.ground })
     else if (e.kind === 'labelled') Object.assign(item, { label: fold(e.label), fill: e.fill, ground: e.ground })
     else continue

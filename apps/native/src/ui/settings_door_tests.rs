@@ -19,13 +19,15 @@ fn drawn(door_state: door::State) -> (String, Vec<(String, bool)>) {
     open_every_switch_more(&mut state);
     let mut rt = Runtime::new(state, view, (900.0, 900.0), Env::new(true, 1.0));
     rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     let all = rt.elements();
     let look = crate::look::controls::Look::new(true);
     let words = all.iter().filter_map(|n| n.text.clone()).collect::<Vec<_>>().join("\n");
     let switches = all
         .iter()
         .filter(|n| n.role == "switch")
-        .filter_map(|n| n.label.clone().map(|l| (l, n.fill == look.c("switch-on"))))
+        .filter_map(|n| n.label.clone().map(|l| (l, crate::look::controls::switch_track_is_on(&all, n, &look))))
         .collect();
     (words, switches)
 }
@@ -146,7 +148,8 @@ impl Pressing {
 
     fn on(&self, label: &str) -> bool {
         let look = crate::look::controls::Look::new(true);
-        self.rt.elements().iter().any(|e| e.role == "switch" && e.label.as_deref() == Some(label) && e.fill == look.c("switch-on"))
+        let all = self.rt.elements();
+        all.iter().any(|e| e.role == "switch" && e.label.as_deref() == Some(label) && crate::look::controls::switch_track_is_on(&all, e, &look))
     }
 }
 

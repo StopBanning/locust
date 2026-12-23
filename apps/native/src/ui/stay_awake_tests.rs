@@ -12,13 +12,15 @@ fn drawn(stay_awake: bool) -> (String, Option<bool>, Option<String>) {
     state.settings_panel.stay_awake = stay_awake;
     let mut rt = Runtime::new(state, view, (800.0, 400.0), Env::new(true, 1.0));
     rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     let all = rt.elements();
     let look = crate::look::controls::Look::new(true);
     let words = all.iter().filter_map(|n| n.text.clone()).collect::<Vec<_>>().join("\n");
     let checked = all
         .iter()
         .find(|n| n.key.as_deref() == Some("settings-stay-awake"))
-        .map(|n| n.fill == look.c("switch-on"));
+        .map(|n| crate::look::controls::switch_track_is_on(&all, n, &look));
     let name = all.iter().find(|n| n.key.as_deref() == Some("settings-stay-awake")).and_then(|n| n.label.clone());
     (words, checked, name)
 }

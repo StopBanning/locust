@@ -590,11 +590,11 @@ fn model_row(s: &State, p: &Palette) -> El {
     let route_type = type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING);
     let mut name = row().key("team-model-line").grow(1.0).shrink().min_w(0.0).flex_wrap();
     if let Some(account) = account {
-        name = name.child(text(format!("{account} \u{b7} ")).key("team-model-account").font(route_type).color(l.c("text-primary")));
+        name = name.child(text(format!("{account} \u{b7} ")).key("team-model-account").font(route_type).color(l.c("text-primary")).shrink().min_w(0.0).wrap_anywhere());
     }
-    name = name.child(text(label).key("team-model-name").font(route_type).color(l.c("text-primary")));
+    name = name.child(text(label).key("team-model-name").font(route_type).color(l.c("text-primary")).shrink().min_w(0.0).wrap_anywhere());
     if !s.people_panel.route_changed && !s.people_panel.entry["route"].is_object() && route.is_some() {
-        name = name.child(text(" · the chat box's, until you pick one".to_owned()).key("team-model-whose").font(route_type).color(l.c("text-muted")));
+        name = name.child(text(" · the chat box's, until you pick one".to_owned()).key("team-model-whose").font(route_type).color(l.c("text-muted")).shrink().min_w(0.0).wrap());
     }
     let mut line = row().key("team-model-row").w_full().center_y().gap(l.t.px("space-3")).child(name);
     // Native always has a model provider when its engine is connected.

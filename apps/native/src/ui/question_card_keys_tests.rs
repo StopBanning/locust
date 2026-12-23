@@ -210,3 +210,22 @@ fn a_second_question_leaves_the_message_box_alone() {
     assert!(rt.elements().iter().any(|e| e.path.contains("/approval-ap_other/")), "the second question is drawn");
     assert!(in_the_box(&rt), "and the cursor is still in the message box");
 }
+
+// ApprovalCard.tsx:121–126: the picked answer exposes its checked state, not just its fill.
+#[test]
+fn job208_a_question_radio_says_which_answer_was_picked() {
+    let mut rt = window();
+    let checked = |rt: &Runtime<State>, key: &str| {
+        rt.accessibility_tree().nodes.into_iter()
+            .find(|(_, n)| n.author_id() == Some(key))
+            .expect("the answer radio").1.toggled()
+    };
+    assert_eq!(checked(&rt, "question-q1-option-0"), Some(rune::accesskit::Toggled::False));
+    assert_eq!(checked(&rt, "question-q1-option-1"), Some(rune::accesskit::Toggled::False));
+    let (x, y) = rt.find("question-q1-option-1").expect("the drawn second option");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert_eq!(checked(&rt, "question-q1-option-0"), Some(rune::accesskit::Toggled::False));
+    assert_eq!(checked(&rt, "question-q1-option-1"), Some(rune::accesskit::Toggled::True));
+}

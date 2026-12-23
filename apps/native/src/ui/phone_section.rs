@@ -1844,6 +1844,8 @@ mod tests {
             rune::Env::new(true, 1.0),
         );
         rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         rt.elements()
     }
 
@@ -1871,8 +1873,8 @@ mod tests {
         );
     }
 
-    fn switch_on(e: &rune::ElementInfo) -> bool {
-        e.fill == crate::look::controls::Look::new(true).c("switch-on")
+    fn switch_on(els: &[rune::ElementInfo], e: &rune::ElementInfo) -> bool {
+        crate::look::controls::switch_track_is_on(els, e, &crate::look::controls::Look::new(true))
     }
 
     fn radio_active(e: &rune::ElementInfo) -> bool {
@@ -1886,7 +1888,7 @@ mod tests {
         let switch = by_key(&els, "phone-switch").expect("phone switch");
         assert_eq!(switch.role, "switch");
         assert_eq!(switch.label.as_deref(), Some("Use Locust from your phone"));
-        assert!(!switch_on(switch));
+        assert!(!switch_on(&els, switch));
         let text = all_text(&els);
         assert!(text.contains("Turn it on to check on your teammates from your phone"), "{text}");
         let anywhere_radio = by_key(&els, "phone-way-anywhere").expect("From anywhere radio");
@@ -1906,7 +1908,7 @@ mod tests {
             PhoneAnywhereSettings { enabled: true, connected: true, code: Some(sample_code()), ..off_anywhere() },
         );
         let switch = by_key(&els, "phone-switch").expect("phone switch");
-        assert!(switch_on(switch));
+        assert!(switch_on(&els, switch));
         let text = all_text(&els);
         assert!(text.contains("On, from anywhere. Your phone reaches Locust"), "{text}");
         assert!(text.contains("the relay passes along what it cannot read"), "{text}");
@@ -2028,7 +2030,7 @@ mod tests {
         assert!(text.contains("Paired \u{b7} alerts on"), "{text}");
         let night = by_key(&with_alerts, "phone-night-approvals").expect("night approvals switch");
         assert_eq!(night.label.as_deref(), Some("Let approvals buzz in quiet hours"));
-        assert!(!switch_on(night));
+        assert!(!switch_on(&with_alerts, night));
 
         let with_night_on = render(
             off_wifi(),
@@ -2050,7 +2052,7 @@ mod tests {
             },
         );
         let night_on = by_key(&with_night_on, "phone-night-approvals").expect("night approvals switch");
-        assert!(switch_on(night_on));
+        assert!(switch_on(&with_night_on, night_on));
     }
 
     #[test]

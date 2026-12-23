@@ -192,6 +192,8 @@ pub(super) struct CompareState {
     pub(super) drafting: bool,
     pub(super) draft_mission_id: Option<String>,
     draft_compare_id: Option<String>,
+    // CompareView.tsx:721–733,797: a refused draft belongs to its own judge box.
+    draft_problem: Option<(String, String)>,
     pub(super) reruns: Option<Arc<CompareReruns>>,
     pub(super) rerun_progress: Arc<Mutex<Vec<RerunProgress>>>,
     pub(super) rerun_dirty: Arc<AtomicBool>,
@@ -1593,6 +1595,7 @@ pub(super) fn ask_judge(s: &mut State) {
 pub(super) fn draft_points(s: &mut State) {
     let Some(store) = s.data.clone() else { return };
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
+    s.compare.draft_problem = None;
     let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
     let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
     let choices = judge_choices(s);
@@ -1605,7 +1608,7 @@ pub(super) fn draft_points(s: &mut State) {
     let tm = synthetic_teammate(s, None, &route);
     let prompt = points_draft_request(&cmp.prompt);
     let folder = active_folder(s);
-    if let Ok(started) = locust_core::engine_api::api().send(
+    match locust_core::engine_api::api().send(
         native::Send {
             teammate: tm,
             conversation: None,
@@ -1629,10 +1632,14 @@ pub(super) fn draft_points(s: &mut State) {
             ..Default::default()
         },
     ) {
-        let _ = cmp_store.add_point_draft(&cmp.compare_id, &started.conversation_id);
-        s.compare.drafting = true;
-        s.compare.draft_compare_id = Some(cmp_id);
-        s.compare.draft_mission_id = Some(started.conversation_id);
+        Ok(started) => {
+            let _ = cmp_store.add_point_draft(&cmp.compare_id, &started.conversation_id);
+            s.compare.drafting = true;
+            s.compare.draft_compare_id = Some(cmp_id);
+            s.compare.draft_mission_id = Some(started.conversation_id);
+        }
+        // main/index.ts:8434 passes the refusal back to CompareView's draftProblem.
+        Err(why) => s.compare.draft_problem = Some((cmp_id, why)),
     }
 }
 
@@ -1743,9 +1750,17 @@ fn send_column_turn(
     )
 }
 
+// App.tsx:1994,9889 passes window-wide keepingCompare to CompareView.tsx:597.
+// A pending Keep holds retries even if the person changes comparison while it works.
+fn keeping_comparison(s: &State) -> bool {
+    s.compare.file_request.as_ref().is_some_and(|request|
+        matches!(&request.action, FileAction::Keep(_)))
+}
+
 pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
     let Some(store) = s.data.clone() else { return };
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
+    if keeping_comparison(s) { return }
     let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
     let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
     if cmp.kept.is_some() {
@@ -2312,12 +2327,15 @@ pub(super) fn poll(s: &mut State) -> bool {
     {
         let text = snapshot_final_text(&snap);
         let pts = drafted_points(&text);
-        if let Some(compare_id) = s.compare.draft_compare_id.take()
-            && !pts.is_empty()
-        {
-            let edit = s.compare.criteria.entry(compare_id).or_default();
-            if edit.text.trim().is_empty() {
-                edit.replace_text(pts.join("\n"));
+        if let Some(compare_id) = s.compare.draft_compare_id.take() {
+            if pts.is_empty() {
+                // Electron main/index.ts:8450 returns this to JudgeAsk, not to the top bar.
+                s.compare.draft_problem = Some((compare_id, "It wrote no points. Write them yourself, or pick another model.".into()));
+            } else {
+                let edit = s.compare.criteria.entry(compare_id).or_default();
+                if edit.text.trim().is_empty() {
+                    edit.replace_text(pts.join("\n"));
+                }
             }
         }
         s.compare.drafting = false;
@@ -3830,13 +3848,15 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         if !railed && cmp.kept.is_none() && cmp.rerun_of.is_none() && retryable {
             // CompareView.tsx:595-605: a `.lc-button` in Keep's place.
             let slot_id = slot.slot;
-            foot = foot.child(
-                crate::look::controls::button(&l, "Try again", crate::look::controls::Tone::Neutral, false)
-                    .key(format!("compare-retry-{}", slot.slot.as_str()))
-                    .help("Ask it again, on the same model. The answer it gives takes this one's place.")
-                    .shrink_weight(0.0)
-                    .on_press(move |s: &mut State| retry_column(s, slot_id)),
-            );
+            let keeping = keeping_comparison(s);
+            let mut retry = crate::look::controls::button(&l, "Try again", crate::look::controls::Tone::Neutral, keeping)
+                .key(format!("compare-retry-{}", slot.slot.as_str()))
+                .help("Ask it again, on the same model. The answer it gives takes this one's place.")
+                .shrink_weight(0.0);
+            if !keeping {
+                retry = retry.on_press(move |s: &mut State| retry_column(s, slot_id));
+            }
+            foot = foot.child(retry);
         } else if !railed && cmp.kept.is_none() && cmp.rerun_of.is_none() {
             let slot_id = slot.slot;
             // CompareView.tsx:606-623: `.lc-primarybutton`.
@@ -4112,6 +4132,11 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 }
                 ask_box = ask_box.child(draft);
             }
+        }
+        // CompareView.tsx:797; shell.css:14482–14484: the judge's live status, in amber ink.
+        if !drafting && let Some((id, problem)) = &s.compare.draft_problem && id == &cmp.compare_id {
+            ask_box = ask_box.child(text(problem.clone()).key("compare-draft-problem").role("status")
+                .font(l.ty.body).color(l.c("amber-text")).wrap());
         }
         if blind_setups {
             ask_box = ask_box.child(text("One run of each setup can be luck. Once the judge has scored them, run the three again, and keep the setup whose scores hold up.")

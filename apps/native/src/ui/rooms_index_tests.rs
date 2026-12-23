@@ -249,3 +249,22 @@ fn a_narrow_window_gives_the_column_its_width() {
     let (page, column) = (rect(&rt, "rooms-body"), rect(&rt, "rooms-column"));
     assert!(column[2] <= crate::room_screen::ROOMS_COLUMN && column[2] <= page[2] - 48.0 + 0.5, "{column:?} in {page:?}");
 }
+
+// RoomScreen.tsx:774–777: the roster's checkbox must say the picked state.
+#[test]
+fn job208_the_room_roster_announces_each_pick_and_unpick() {
+    let mut rt = window(rooms_screen(Vec::new()));
+    let checked = |rt: &Runtime<State>, key: &str| {
+        rt.accessibility_tree().nodes.into_iter()
+            .find(|(_, n)| n.author_id() == Some(key))
+            .expect("the real member checkbox").1.toggled()
+    };
+    let codec = "room-create-pick-codec";
+    let argon = "room-create-pick-argon";
+    assert_eq!(checked(&rt, codec), Some(rune::accesskit::Toggled::False));
+    press(&mut rt, codec);
+    assert_eq!(checked(&rt, codec), Some(rune::accesskit::Toggled::True));
+    assert_eq!(checked(&rt, argon), Some(rune::accesskit::Toggled::False));
+    press(&mut rt, codec);
+    assert_eq!(checked(&rt, codec), Some(rune::accesskit::Toggled::False));
+}

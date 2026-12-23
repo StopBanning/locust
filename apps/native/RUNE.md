@@ -68,6 +68,12 @@ so the patch reads on its own:
 Run Rune's tests in the copy with `cargo test -p rune --lib system_material` from `vendor/rune` (its own workspace).
 
 **Later changes to the copy** (each in its own commit, with its tests; `git log -- vendor/rune` lists them):
+- **Anchored transient menu scrolling** (Job 208): opt-in `El::modal_scroll_anchor` lets a
+  wheel reach a Rune viewport behind the menu scrim, but not through the menu surface.
+  The opening input’s viewport ancestry and the real offset after scroll, not pointer coordinates
+  or layout movement, decide when to dismiss (Electron ContextMenu.tsx:240–245 and
+  useDismissOnOutsidePress.ts:55–72). Ordinary modals keep their wheel policy. Held by the
+  mounted context-menu tests and the inline ordinary-modal test.
 - **HTML source scopes** (Job 178): `rune_kit::syntax::html_source` opts FileViewer's
   Source pre into the pinned ColouredCode scopes (FileViewer.tsx:369, codeColors.ts:37,
   140–143 and shell.css:1544–1561). Tags take string ink, attributes function ink,

@@ -48,12 +48,23 @@ fn the_commit_dialog_and_its_fields_measure_like_electrons_form() {
 }
 
 #[test]
-fn a_turn_starting_after_the_frame_blocks_commit_on_press() {
-    // CommitChanges.tsx:19–20, 99; the prior frame still has the enabled hit target.
+fn a_turn_starting_after_the_frame_keeps_the_open_commit_press_available() {
+    // CommitChanges.tsx:99,190–201: open keeps the panel mounted and running
+    // is not a disabling term. The prior frame still has the enabled hit
+    // target. The host will recheck the shown files, not the running flag.
     let mut rt = rendered(fixture());
+    let (sent, heard) = std::sync::mpsc::channel();
+    rt.state.commit.test_commit = Some(std::sync::Arc::new(move |action| {
+        sent.send(action).unwrap();
+        CommitResult::Refused("Fixture refused the commit.".into())
+    }));
     rt.state.opening_teammate = Some("Codec".into());
+    assert!(turn_running(&rt.state));
     press(&mut rt, "commit-action-commit");
-    assert_eq!(rt.state.commit.working, None, "an old Commit hit target sent half a turn");
+    assert_eq!(rt.state.commit.working, Some(Then::Commit), "the already open form still takes Commit");
+    assert_eq!(heard.recv_timeout(std::time::Duration::from_secs(30)).unwrap(), Then::Commit,
+        "the actual stale hit target handed the request once to the stand-in host");
+    assert!(heard.try_recv().is_err(), "nothing else was dispatched");
 }
 
 #[test]

@@ -288,14 +288,14 @@ fn field(
         .key(key.to_owned())
         .single_line()
         .label(label.to_owned())
-        .placeholder(placeholder, l.c("text-muted"))
+        .placeholder(placeholder, rune::color::hex("#757575").unwrap())
+        .spellcheck(label == "Name")
         .w_full()
         .h(34.0)
         .px(12.0).py(line_inset)
         .radius(l.t.px("radius-button"))
         .fill(l.c("bg-raised"))
-        .border(1.0, l.c("border-card"))
-        .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
+        .border(1.0, l.c(if edit.focused { "focus-edge" } else { "border-card" }))
         .focus_within_glow(3.0, l.c("focus-glow"))
         .color(l.c("text-primary"))
         .on_submit(|s: &mut State, _| add(s))
@@ -349,7 +349,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .child({
                     let id = kept.own_id.clone();
                     crate::look::controls::button(&l, "Test", crate::look::controls::Tone::Neutral, card.pending_kept.contains_key(&id))
-                        .key(format!("own-model-test-{}", kept.own_id)).on_press(move |s: &mut State| test_kept(s, id.clone()))
+                        .border_layout().key(format!("own-model-test-{}", kept.own_id)).on_press(move |s: &mut State| test_kept(s, id.clone()))
                 })
                 .child({
                     let id = kept.own_id.clone();
@@ -361,7 +361,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                     let button = crate::look::controls::button(
                         &l, if armed { &confirm } else { "Remove" }, crate::look::controls::Tone::Neutral, false,
                     )
-                        .key(format!("own-model-remove-{id}"))
+                        .border_layout().key(format!("own-model-remove-{id}"))
                         .label(if armed { confirm.clone() } else { label });
                     let button = if armed { button.help(confirm) } else { button };
                     button
@@ -422,9 +422,10 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .child(crate::look::controls::button(
                     &l, "Test", crate::look::controls::Tone::Neutral,
                     card.model.text.trim().is_empty() || card.address.text.trim().is_empty() || card.pending_draft.is_some(),
-                ).key("own-model-test-draft").on_press(test_draft))
+                ).border_layout().key("own-model-test-draft").on_press(test_draft))
                 .child(crate::look::controls::primary_button(&l, "Add model", !filled)
-                    .opacity(if filled { 1.0 } else { 0.38 }).key("own-model-add").on_press(add)),
+                    .opacity(if filled { 1.0 } else { 0.38 })
+                    .border(1.0, rune::Color::TRANSPARENT).border_layout().key("own-model-add").on_press(add)),
         );
     if let Some((words, good)) = &card.said {
         form = form.child(text(words.clone()).font(type_::BODY).color(if *good { l.c("text-secondary") } else { l.c("amber-text") })

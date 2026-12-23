@@ -91,6 +91,63 @@ impl<S: 'static> Runtime<S> {
     pub(super) fn allowed(&self, i: usize) -> bool {
         !self.nodes.get(i).is_some_and(|n| n.inert) && (self.active_modal().is_none() || self.modal_members.get(i).copied().unwrap_or(false))
     }
+    /// Wheel differs from press only on an opted-in menu's scrim. Do not turn a
+    /// menu's own padding into a wheel target for the pane behind it.
+    pub(super) fn scroll_allowed(&self, i: usize, x: f32, y: f32) -> bool {
+        if self.allowed(i) { return true; }
+        if self.nodes[i].inert { return false; }
+        let Some(m) = self.active_modal() else { return false };
+        let Some(scrim) = self.nodes[m].handlers.modal.as_ref().and_then(|m| m.scroll_anchor_scrim.as_deref()) else { return false };
+        // Never bypass a second (ordinary) modal farther down.
+        if (i + 1..m).any(|j| self.nodes[j].handlers.modal.is_some() && !self.subtree_exiting(j) && !self.subtree_unmounted(j)) {
+            return false;
+        }
+        let mut over_scrim = false;
+        for (j, n) in self.nodes.iter().enumerate().skip(m + 1) {
+            if n.parent != Some(m) || self.subtree_exiting(j) || self.subtree_unmounted(j) || !self.node_contains(j, x, y) { continue; }
+            if n.key.as_deref() != Some(scrim) { return false; }
+            over_scrim = true;
+        }
+        over_scrim
+    }
+
+    fn menu_scroll_position(&self, id: NodeId) -> Option<[f64; 2]> {
+        let st = self.scrolls.get(&id)?;
+        Some([st.x.offset, st.offset + f64::from(st.slack.height())])
+    }
+
+    /// The handler's actual source before it changes the view, not the menu's coordinates.
+    pub(super) fn menu_scroll_source(&self, i: usize) -> (NodeId, Vec<(NodeId, [f64; 2])>) {
+        let ancestors = std::iter::successors(self.nodes[i].parent, |&j| self.nodes[j].parent)
+            .filter_map(|j| { let id = self.nodes[j].id; Some((id, self.menu_scroll_position(id)?)) }).collect();
+        (self.nodes[i].id, ancestors)
+    }
+
+    pub(super) fn sync_menu_scroll_watch(&mut self, tx: &Tx) {
+        let modal = self.active_modal().filter(|&i| self.nodes[i].handlers.modal.as_ref().is_some_and(|m| m.scroll_anchor_scrim.is_some()))
+            .map(|i| self.nodes[i].id);
+        if self.menu_scroll_watch.as_ref().map(|w| w.0) == modal { return; }
+        self.menu_scroll_watch = modal.map(|id| {
+            let receipt = tx.menu_scroll_source.as_ref()
+                .filter(|(source, _)| self.node_index.get(source).is_some_and(|&i| !self.subtree_exiting(i) && !self.subtree_unmounted(i)));
+            (id, self.commits, receipt.map(|r| r.0), receipt.map_or_else(Vec::new, |r| r.1.clone()))
+        });
+    }
+
+    /// After explicit jumps, wheel, glide and bottom-follow have stepped; no new clock.
+    pub(super) fn dismiss_scrolled_menu(&mut self) -> bool {
+        let Some((modal, generation, anchor, ancestors)) = self.menu_scroll_watch.as_ref() else { return false };
+        let disconnected = anchor.is_some_and(|id| self.node_index.get(&id).is_none_or(|&i| self.subtree_exiting(i) || self.subtree_unmounted(i)));
+        let moved = !disconnected && self.active_modal().is_some_and(|i| self.nodes[i].id == *modal)
+            && ancestors.iter().any(|(id, old)| self.menu_scroll_position(*id).is_some_and(|at| at != *old));
+        if moved { self.queue.push(Action::DismissOnScroll(*modal, *generation)); }
+        if moved || disconnected {
+            // Keep this menu's identity, but consume its receipt exactly once.
+            self.menu_scroll_watch.as_mut().unwrap().3.clear();
+        }
+        moved
+    }
+
     pub(super) fn can_focus(&self, i: usize) -> bool {
         let n = &self.nodes[i];
         (n.focus.enabled || n.input.as_ref().is_some_and(|s| s.access.is_some())) && self.reachable(i)
@@ -629,6 +686,27 @@ impl<S: 'static> Runtime<S> {
 mod tests {
     use super::*;
     use crate::{col, el, row, Mods};
+
+    #[test]
+    fn an_ordinary_modal_still_blocks_both_axes_of_the_background() {
+        fn view(open: &bool, _: &mut Cx<bool>) -> El {
+            col().w_full().h_full()
+                .child(col().key("covered-scroll").size(240., 200.).scroll_xy()
+                    .child(el().key("covered-content").size(900., 900.)))
+                .children(open.then(|| col().key("dialog").absolute(100., 0.).size(100., 100.)
+                    .modal(true, |open: &mut bool| *open = false)))
+        }
+        let mut rt = Runtime::new(false, view, (300., 300.), Env::default());
+        rt.frame(0.);
+        rt.update(|open, _| *open = true);
+        rt.frame(0.016);
+        rt.wheel(50., 50., -35.);
+        rt.wheel_xy(50., 50., -40., 0.);
+        rt.frame(0.016);
+        let content = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("covered-content")).unwrap();
+        assert_eq!(content.scrolled, [0., 0.]);
+        assert!(rt.find("dialog").is_some());
+    }
 
     #[derive(Default)]
     struct State { open: bool, nested: bool, picks: usize, selected: usize, secondary_picks: usize }

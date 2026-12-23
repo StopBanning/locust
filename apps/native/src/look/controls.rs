@@ -211,14 +211,19 @@ pub fn switch(l: &Look, on: bool, label: &str, disabled: bool) -> El {
     for shadow in l.t.shadows("switch-knob-shadow") {
         knob = knob.box_shadow(shadow);
     }
+    let track_radius = crate::look::shape::CONTROLS_SWITCH_TRACK;
+    let full_track = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(track_radius).a11y_hidden();
     let mut e = row()
         .w(32.0)
         .h(18.0)
         .padding(2.0)
         .center_y()
-        .radius(crate::look::shape::CONTROLS_SWITCH_TRACK)
-        .fill(l.c(if on { "switch-on" } else { "switch-off" }))
-        .box_shadow(ring(0.5, l.c("border-hairline"))).child(knob);
+        .radius(track_radius)
+        .fill(l.c("switch-off"))
+        .child(full_track().key("switch-track-on-ink").fill(l.c("switch-on"))
+            .opacity(if on { 1.0 } else { 0.0 }).opacity_motion(ink_motion))
+        .child(full_track().key("switch-track-ring").box_shadow(ring(0.5, l.c("border-hairline"))))
+        .child(knob);
     if disabled {
         e = e.opacity(0.45);
     } else if !on {
@@ -229,6 +234,19 @@ pub fn switch(l: &Look, on: bool, label: &str, disabled: bool) -> El {
     // Says on or off and whether it can be used, as Electron's `aria-checked` and `disabled` do: a switch that only
     // looked on was silent to a screen reader.
     focusable(l, e, label, disabled).role("switch").checked(on).disabled(disabled)
+}
+
+#[cfg(test)]
+pub(crate) fn switch_track_is_on(nodes: &[rune::ElementInfo], switch: &rune::ElementInfo, l: &Look) -> bool {
+    let path = format!("{}/", switch.path);
+    let ink = nodes.iter().find(|n| n.key.as_deref() == Some("switch-track-on-ink") && n.path.starts_with(&path))
+        .expect("the switch has an on-ink layer");
+    assert_eq!(ink.fill, l.c("switch-on"));
+    assert_eq!(switch.fill, l.c("switch-off"));
+    if (ink.opacity - switch.opacity).abs() < 0.001 { true } else {
+        assert!(ink.opacity < 0.001, "settle the track before reading its final paint");
+        false
+    }
 }
 
 /// `.lc-input`: 34 high, 11 across, radius 8, a card border on the raised fill, primary text at 14. `focused` draws

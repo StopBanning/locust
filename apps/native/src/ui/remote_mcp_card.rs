@@ -741,7 +741,7 @@ mod tests {
         rt.frame(0.0);
         let els = rt.elements();
         let sw = els.iter().find(|e| e.key.as_deref() == Some("remote-mcp-switch")).expect("switch");
-        assert_ne!(sw.fill, crate::look::controls::Look::new(true).c("switch-on"));
+        assert!(!crate::look::controls::switch_track_is_on(&els, sw, &crate::look::controls::Look::new(true)));
         let off_text: String = els.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>().join("\n");
         assert!(!off_text.contains("app.locust.lol"), "{off_text}");
     }
@@ -910,8 +910,9 @@ mod tests {
             rt.frame(0.0);
         };
         let startup_on = |rt: &rune::Runtime<State>, key: &str| {
-            rt.elements().iter().find(|el| el.key.as_deref() == Some(key))
-                .expect("real Startup switch").fill == crate::look::controls::Look::new(true).c("switch-on")
+            let nodes = rt.elements();
+            let switch = nodes.iter().find(|el| el.key.as_deref() == Some(key)).expect("real Startup switch");
+            crate::look::controls::switch_track_is_on(&nodes, switch, &crate::look::controls::Look::new(true))
         };
 
         let mut rt = open(&store, true, false);

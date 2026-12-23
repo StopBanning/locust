@@ -422,3 +422,196 @@ fn job207_context_menu_hover_explains_refusals_in_both_levels() {
     job205_key(&mut rt, Key::Right);
     assert_eq!(element(&rt, "row-menu-sub-item-unavailable").help.as_deref(), Some("Not now"));
 }
+
+// ContextMenu.tsx:240–245; useDismissOnOutsidePress.ts:55–72 (3f8b2e0b2).
+// The exact control that opened the menu decides which scroll closes it.
+fn job208_scroll_menu(s: &mut State) {
+    s.row_menu = Some(MenuState {
+        x: 40., y: 100., anchor: Some("scroll-menu-anchor".into()),
+        items: electron_items(), ..Default::default()
+    });
+}
+
+fn job208_scroll_rig() -> Runtime<State> {
+    let mut rt = Runtime::new(State::default(), |s, cx| {
+        let measured = cx.layout("row-menu").map(|r| (r[2], r[3]));
+        col().w_full().h_full()
+            .child(row().w_full().h_full()
+                .child(col().key("scroll-outer").size(620., 650.)
+                    .scroll_xy()
+                    .child(col().key("scroll-content").w(1400.).h(1600.)
+                        .children((!s.demo).then(|| row().key("scroll-menu-anchor").size(150., 50.)
+                            .role("button").label("Actions").focusable(true)
+                            .on_press(job208_scroll_menu)
+                            .on_secondary_press(|s, _, _| job208_scroll_menu(s))))))
+                .child(col().key("scroll-unrelated").size(620., 650.)
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .child(el().key("scroll-other-content").w_full().h(1600.))))
+            .children(view(s, &Palette::new(true), VIEW, measured))
+    }, VIEW, Env::new(true, 1.));
+    for _ in 0..3 { rt.frame(0.016); }
+    rt
+}
+
+fn job208_scroll_frames(rt: &mut Runtime<State>) {
+    for _ in 0..4 { rt.frame(0.016); }
+}
+
+fn job208_drawn_scroll(rt: &Runtime<State>, key: &str) -> f32 {
+    element(rt, key).scrolled[1]
+}
+
+#[test]
+fn job208_context_menu_wheel_closes_only_for_the_clicked_rows_scroller() {
+    let mut rt = job208_scroll_rig();
+    let (x, y) = rt.find("scroll-menu-anchor").unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    job208_scroll_frames(&mut rt);
+    assert!(has(&rt, "row-menu"));
+    rt.wheel(900., 300., -80.);
+    job208_scroll_frames(&mut rt);
+    assert_eq!(job208_drawn_scroll(&rt, "scroll-other-content"), 80.);
+    assert_eq!(job208_drawn_scroll(&rt, "scroll-content"), 0.);
+    assert!(has(&rt, "row-menu"), "unrelated scroll leaves the menu");
+    rt.wheel(550., 300., -60.);
+    job208_scroll_frames(&mut rt);
+    assert_eq!(job208_drawn_scroll(&rt, "scroll-content"), 60.);
+    assert!(!has(&rt, "row-menu"), "the source's scroll dismisses");
+}
+
+#[test]
+fn job208_context_menu_programmatic_scroll_knows_the_primary_and_keyboard_sources() {
+    for keyboard in [false, true] {
+        let mut rt = job208_scroll_rig();
+        if keyboard {
+            rt.update(|_, tx| tx.focus_key("scroll-menu-anchor"));
+            job208_scroll_frames(&mut rt);
+            job205_focused(&rt, "scroll-menu-anchor");
+            job205_key(&mut rt, Key::ContextMenu);
+        } else {
+            press(&mut rt, "scroll-menu-anchor");
+        }
+        assert!(has(&rt, "row-menu"), "keyboard={keyboard}");
+        rt.update(|_, tx| tx.scroll_to_instant("scroll-unrelated", 0., 80.));
+        job208_scroll_frames(&mut rt);
+        assert_eq!(job208_drawn_scroll(&rt, "scroll-other-content"), 80.);
+        assert!(has(&rt, "row-menu"));
+        rt.update(|_, tx| tx.scroll_to_instant("scroll-outer", 0., 60.));
+        job208_scroll_frames(&mut rt);
+        assert_eq!(job208_drawn_scroll(&rt, "scroll-content"), 60.);
+        assert!(!has(&rt, "row-menu"), "keyboard={keyboard}");
+    }
+}
+
+#[test]
+fn job208_menu_padding_and_submenu_wheel_do_not_scroll_behind_them() {
+    let mut rt = job208_scroll_rig();
+    press(&mut rt, "scroll-menu-anchor");
+    let [x, y, _, _] = element(&rt, "row-menu").rect;
+    rt.wheel(x + 3., y + 3., -70.);
+    job208_scroll_frames(&mut rt);
+    assert_eq!(job208_drawn_scroll(&rt, "scroll-content"), 0.);
+    assert!(has(&rt, "row-menu"));
+    // Make a real scrollable submenu, then open it through the keyboard.
+    rt.update(|s, _| {
+        s.row_menu.as_mut().unwrap().items[2].submenu =
+            Some((0..40).map(|i| Item::new(&format!("Choice {i}"), "")).collect());
+    });
+    job205_key(&mut rt, Key::Home);
+    job205_key(&mut rt, Key::Down);
+    job205_key(&mut rt, Key::Down);
+    job205_key(&mut rt, Key::Right);
+    let [x, y, w, h] = element(&rt, "row-menu-sub-move-to-group").rect;
+    let before = job208_drawn_scroll(&rt, "row-menu-sub-item-choice-0");
+    rt.wheel(x + w / 2., y + h / 2., -40.);
+    job208_scroll_frames(&mut rt);
+    let after = job208_drawn_scroll(&rt, "row-menu-sub-item-choice-0");
+    assert!(after > before, "the submenu itself moved");
+    assert_eq!(job208_drawn_scroll(&rt, "scroll-content"), 0.);
+    assert_eq!(job208_drawn_scroll(&rt, "scroll-other-content"), 0.);
+    assert!(has(&rt, "row-menu"));
+}
+
+
+#[test]
+fn job208_horizontal_trackpad_uses_the_same_menu_scrim_and_anchor() {
+    let mut rt = job208_scroll_rig();
+    press(&mut rt, "scroll-menu-anchor");
+    let [x, y, _, _] = element(&rt, "row-menu").rect;
+    rt.wheel_began();
+    rt.wheel_xy(x + 3., y + 3., -50., 0.);
+    rt.wheel_ended();
+    job208_scroll_frames(&mut rt);
+    assert_eq!(element(&rt, "scroll-content").scrolled[0], 0.);
+    assert!(has(&rt, "row-menu"));
+    rt.wheel_began();
+    rt.wheel_xy(550., 300., -60., 0.);
+    rt.wheel_ended();
+    job208_scroll_frames(&mut rt);
+    assert_eq!(element(&rt, "scroll-content").scrolled[0], 60.);
+    assert!(!has(&rt, "row-menu"));
+}
+
+// The scroll-aware menu is opt-in; a normal dialog must still keep both axes inert.
+#[test]
+fn job208_an_ordinary_dialog_still_blocks_background_wheel() {
+    let mut rt = Runtime::new(false, |open: &bool, _| {
+        col().w_full().h_full()
+            .child(col().key("dialog-background-scroll").size(240., 200.).scroll_xy()
+                .child(el().key("dialog-background-content").size(900., 900.)))
+            .children(open.then(|| col().key("ordinary-dialog").absolute(100., 0.).size(100., 100.)
+                .modal(true, |open: &mut bool| *open = false)))
+    }, (300., 300.), Env::new(true, 1.));
+    rt.frame(0.);
+    rt.update(|open, _| *open = true);
+    rt.frame(0.016);
+    rt.wheel(50., 50., -35.);
+    rt.wheel_xy(50., 50., -40., 0.);
+    rt.frame(0.016);
+    let content = rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("dialog-background-content")).unwrap();
+    assert_eq!(content.scrolled, [0., 0.]);
+    assert!(rt.find("ordinary-dialog").is_some());
+}
+
+// ContextMenu.tsx:244 drops an anchor that is no longer connected.
+#[test]
+fn job208_a_disconnected_menu_anchor_does_not_follow_its_former_scroller() {
+    let mut rt = job208_scroll_rig();
+    press(&mut rt, "scroll-menu-anchor");
+    assert!(has(&rt, "row-menu"));
+    rt.update(|s, tx| {
+        s.demo = true; // remove only the opener from this mounted fixture
+        tx.scroll_to_instant("scroll-outer", 0., 60.);
+    });
+    job208_scroll_frames(&mut rt);
+    assert!(!has(&rt, "scroll-menu-anchor"));
+    assert_eq!(job208_drawn_scroll(&rt, "scroll-content"), 60.);
+    assert!(has(&rt, "row-menu"), "a disconnected anchor has no scroll ancestor left to watch");
+}
+
+// useDismissOnOutsidePress.ts:55–72: either scrolling ancestor of the opener contains it.
+#[test]
+fn job208_either_nested_ancestor_scroll_dismisses_the_context_menu() {
+    for scroller in ["nested-outer", "nested-inner"] {
+        let mut rt = Runtime::new(State::default(), |s, cx| {
+            let measured = cx.layout("row-menu").map(|r| (r[2], r[3]));
+            col().w_full().h_full()
+                .child(col().key("nested-outer").size(600., 600.).scroll(ScrollSpec { stick_bottom: false })
+                    .child(col().w_full().h(1400.)
+                        .child(col().key("nested-inner").size(500., 400.).scroll(ScrollSpec { stick_bottom: false })
+                            .child(col().key("nested-content").w_full().h(1000.)
+                                .child(row().key("scroll-menu-anchor").size(150., 50.)
+                                    .role("button").label("Actions").focusable(true).on_press(job208_scroll_menu))))))
+                .children(view(s, &Palette::new(true), VIEW, measured))
+        }, VIEW, Env::new(true, 1.));
+        job208_scroll_frames(&mut rt);
+        press(&mut rt, "scroll-menu-anchor");
+        assert!(has(&rt, "row-menu"));
+        rt.update(|_, tx| tx.scroll_to_instant(scroller, 0., 60.));
+        job208_scroll_frames(&mut rt);
+        assert_eq!(job208_drawn_scroll(&rt, "nested-content"), 60., "{scroller} really moved");
+        assert!(!has(&rt, "row-menu"), "the opener is inside {scroller}");
+    }
+}

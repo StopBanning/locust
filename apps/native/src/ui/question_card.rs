@@ -182,6 +182,7 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
                     .border(1.0, if on { p.amber } else { p.hairline })
                     .key(format!("question-{}-option-{index}", question.id))
                     .role("radio")
+                    .checked(on)
                     .focusable(!busy)
                     .disabled(busy)
                     .label(option.label.clone())

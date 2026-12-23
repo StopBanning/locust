@@ -568,6 +568,8 @@ mod tests {
         s.settings_panel.account.code = code.map(str::to_owned);
         let mut rt = Runtime::new(s, settings_view, (1200.0, 5000.0), Env::new(true, 1.0));
         rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         rt.elements().into_iter().filter(|e| !e.exiting).collect()
     }
 
@@ -618,7 +620,7 @@ mod tests {
         );
         let look = crate::look::controls::Look::new(true);
         let sw = account_switch(&els).expect("account switch");
-        assert_eq!(sw.fill, look.c("switch-off"));
+        assert!(!crate::look::controls::switch_track_is_on(&els, sw, &look));
         assert!(!said.contains("Delete my copy"));
     }
 
@@ -653,7 +655,7 @@ mod tests {
             "{said}"
         );
         let look = crate::look::controls::Look::new(true);
-        assert_eq!(account_switch(&els).unwrap().fill, look.c("switch-on"));
+        assert!(crate::look::controls::switch_track_is_on(&els, account_switch(&els).unwrap(), &look));
         assert!(said.contains("Sync now"));
         assert!(said.contains("Delete my copy"));
     }

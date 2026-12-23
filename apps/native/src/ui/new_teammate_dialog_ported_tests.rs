@@ -1128,3 +1128,79 @@ fn an_unselected_role_eases_its_hover_border_over_electrons_motion_token() {
     for _ in 0..4 { rt.frame(0.045); }
     assert!(near(info(&rt, key).hover, 1.0));
 }
+
+#[test]
+fn at_947_the_teammate_model_wraps_inside_the_inline_editor() {
+    let mut entry = wren();
+    entry["route"] = json!({"runtime":"codex","model":"very-long-model".repeat(18),"mode":"ask"});
+    let mut s = state(Some(entry));
+    s.engine = Some(Kind::Native);
+    s.demo = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (947.0, 780.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let route = info(&rt, "team-model-name");
+    let change = info(&rt, "team-model-change");
+    // NewTeammateDialog.tsx:576–590 and shell.css:11184–11198 keep the route
+    // in a shrinkable column with Change on its right.
+    assert!(route.rect[0] + route.rect[2] + 6.0 <= change.rect[0] + 0.25);
+    assert!(route.rect[3] > 13.5 * 1.55);
+    assert!(info(&rt, "person-field-0").focused);
+}
+
+#[test]
+fn narrow_teammate_editor_tabs_through_the_mounted_dialog_in_both_directions() {
+    let mut entry = wren();
+    entry["name"] = json!("W".repeat(40));
+    entry["role"] = json!("Custom");
+    entry["roleTitle"] = json!("W".repeat(60));
+    let mut s = state(Some(entry));
+    s.engine = Some(Kind::Native);
+    s.demo = true;
+    s.people_panel.error = "This teammate could not be saved. Try again.".into();
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (947.0, 780.0), Env::new(true, 1.0), fonts);
+    rt.set_tab_visits_controls(true);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let focused = |rt: &Runtime<State>| rt.elements().into_iter().find(|e| e.focused).expect("modal has focus");
+    let dialog = info(&rt, "team-form");
+    let prefix = format!("{}/", dialog.path);
+    let start = focused(&rt);
+    assert_eq!(start.key.as_deref(), Some("person-field-0"));
+    let mut forward = vec![start.path.clone()];
+    let mut keys = vec![start.key];
+    for _ in 0..256 {
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.0);
+        let next = focused(&rt);
+        assert!(next.path.starts_with(&prefix), "Tab went outside the editor: {next:?}");
+        if next.path == forward[0] { break; }
+        assert!(!forward.contains(&next.path), "repeated Tab stop: {next:?}");
+        assert!(next.rect[0] >= dialog.rect[0] - 0.25 && next.rect[0] + next.rect[2] <= dialog.rect[0] + dialog.rect[2] + 0.25, "{next:?}");
+        forward.push(next.path);
+        keys.push(next.key);
+    }
+    assert_eq!(focused(&rt).path, forward[0], "Tab wraps back to Name");
+    // NewTeammateDialog.tsx:520–589,768–820,956–1001,1074–1115.
+    let mut cursor = 0;
+    for anchor in ["person-field-0", "team-model-change", "team-role-title", "team-own-copy",
+        "team-monthly-limit", "person-field-2", "team-interview", "team-voice", "team-cancel",
+        "team-save", "team-dialog-close"] {
+        let at = keys[cursor..].iter().position(|key| key.as_deref() == Some(anchor))
+            .unwrap_or_else(|| panic!("{anchor} absent or out of order: {keys:?}"));
+        cursor += at + 1;
+    }
+    for expected in forward.iter().rev().chain(std::iter::once(&forward[0])).take(forward.len()) {
+        rt.key(rune::KeyEvent { key: rune::Key::Tab, mods: rune::Mods { shift: true, ..Default::default() } });
+        rt.frame(0.0);
+        assert_eq!(&focused(&rt).path, expected);
+    }
+    assert!(info(&rt, "team-dialog-error").rect[2] <= dialog.rect[2] - 36.0 + 0.25);
+}

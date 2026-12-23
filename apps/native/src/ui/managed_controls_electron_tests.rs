@@ -45,12 +45,13 @@ fn managed_phone_and_other_apps_are_visible_off_unfocusable_and_attributed() {
     let _guard = PolicyGuard;
     use_policy(Some(sample_policy()));
     let rt = settings_page(crate::settings_pages::SettingsPageId::App);
-    let off = crate::look::controls::Look::new(true).c("switch-off");
+    let look = crate::look::controls::Look::new(true);
+    let nodes = rt.elements();
     for (key, name) in [("phone-switch", "Use Locust from your phone"), ("door-switch", "Let your other AI apps use Locust")] {
         let switch = find(&rt, key);
         assert_eq!(switch.label.as_deref(), Some(name));
         assert_eq!(switch.role, "switch");
-        assert_eq!(switch.fill, off, "{key} must show the off state");
+        assert!(!crate::look::controls::switch_track_is_on(&nodes, &switch, &look), "{key} must show the off state");
         assert!(!switch.focusable, "{key} is disabled despite a prior phone pairing");
     }
     assert_eq!(find(&rt, "phone-managed").text.as_deref(), Some("Set by your organization"));

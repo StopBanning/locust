@@ -423,3 +423,34 @@ fn waiting_and_finished_roster_cards_draw_a_tint_over_the_raised_card() {
         assert_eq!(wash.fill, wash.uv);
     }
 }
+
+#[test]
+fn a_shared_team_import_draws_its_receipt_at_947_with_the_sidebar() {
+    let dir = crate::tests::TempDir::new();
+    let source = locust_core::store::Store::new(dir.0.join("source"), dir.0.join("electron")).unwrap();
+    source.save_json("teammates.json", &state().people_panel.team).unwrap();
+    let png = locust_core::team_card::export_team_card(&source, None, None, &[]).unwrap();
+    let path = dir.0.join("team.png");
+    std::fs::write(&path, png).unwrap();
+
+    let mut s = State::default();
+    s.browser.initialized = true;
+    s.data = Some(locust_core::store::Store::new(dir.0.join("destination"), dir.0.join("electron")).unwrap());
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (947.0, 780.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    press(&mut rt, "team-import-image");
+    rt.resolve_file_dialog(Some(path)).unwrap();
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let notice = info(&rt, "team-notice");
+    let header = info(&rt, "team-header");
+    // App.tsx:8040 and Screens.tsx:928 mount the receipt across the Team pane.
+    assert_eq!(notice.text.as_deref(), Some("Added Wren, Otto from the team card."));
+    assert!(notice.rect[0] >= header.rect[0] - 0.25);
+    assert!(notice.rect[0] + notice.rect[2] <= header.rect[0] + header.rect[2] + 0.25);
+}

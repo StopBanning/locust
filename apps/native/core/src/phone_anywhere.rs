@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const PHONE_ANYWHERE_FILE: &str = "phone-relay.json";
@@ -338,6 +338,9 @@ struct PhoneAnywhereInner {
     connect_in_flight: Mutex<Vec<std::thread::JoinHandle<()>>>,
     accepting_connects: AtomicBool,
     disposed_flag: AtomicBool,
+    wake: Condvar,
+    #[cfg(test)]
+    wait_wakes: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -771,6 +774,7 @@ impl RelaySocketCallbacks for SocketBridge {
                     st.socket = None;
                     st.connected = false;
                     st.online.clear();
+                    self.inner.wake.notify_all();
                     true
                 }
                 _ => false,
@@ -823,6 +827,9 @@ impl PhoneAnywhere {
                 connect_in_flight: Mutex::new(Vec::new()),
                 accepting_connects: AtomicBool::new(true),
                 disposed_flag: AtomicBool::new(false),
+                wake: Condvar::new(),
+                #[cfg(test)]
+                wait_wakes: AtomicU64::new(0),
             }),
         }
     }
@@ -1454,10 +1461,16 @@ impl PhoneAnywhere {
 
     pub fn dispose(&self) {
         self.inner.disposed_flag.store(true, Ordering::SeqCst);
+        // Synchronize with wait_retry so a waiter cannot miss disposed_flag before serial_lock is taken.
+        {
+            let _st = self.inner.state.lock().unwrap();
+            self.inner.wake.notify_all();
+        }
         let _guard = crate::invariants::gate(&self.inner.serial_lock);
         {
             let mut st = self.inner.state.lock().unwrap();
             st.disposed = true;
+            self.inner.wake.notify_all();
         }
         self.inner.deny_and_join_connections();
         self.inner.stop_socket();
@@ -1708,11 +1721,37 @@ impl PhoneAnywhereInner {
             let mut st = self.state.lock().unwrap();
             st.connected = false;
             st.online.clear();
-            st.socket.take().map(|(_, s)| s)
+            let old = st.socket.take().map(|(_, s)| s);
+            self.wake.notify_all();
+            old
         };
         self.pending.lock().unwrap().fail_all();
         if let Some(s) = old {
             s.close();
+        }
+    }
+
+    /// Sleep until `delay` elapses, or return `false` immediately when disposed or `stop_now(&st)` becomes true.
+    fn wait_retry(&self, delay: Duration, mut stop_now: impl FnMut(&InnerState) -> bool) -> bool {
+        let deadline = std::time::Instant::now() + delay;
+        let mut st = self.state.lock().unwrap();
+        loop {
+            #[cfg(test)]
+            self.wait_wakes.fetch_add(1, Ordering::Relaxed);
+            if self.disposed_flag.load(Ordering::SeqCst) || stop_now(&st) {
+                return false;
+            }
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return true;
+            };
+            if left.is_zero() {
+                return true;
+            }
+            st = self
+                .wake
+                .wait_timeout(st, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 
@@ -1757,12 +1796,10 @@ impl PhoneAnywhereInner {
         self.spawn_tracked(move |this| {
             // Whole, not its flag alone: a closure takes only the fields it names, and the guard would end here.
             let mut guard = guard;
-            let deadline = std::time::Instant::now() + Duration::from_millis(delay);
-            while std::time::Instant::now() < deadline {
-                if this.disposed_flag.load(Ordering::SeqCst) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(5));
+            if !this.wait_retry(Duration::from_millis(delay), |st| {
+                st.disposed || st.saved.is_none() || st.refused_by_relay
+            }) {
+                return;
             }
             {
                 let mut st = this.state.lock().unwrap();
@@ -1786,6 +1823,7 @@ impl PhoneAnywhereInner {
             st.message = None;
             st.refused_by_relay = false;
             st.mcp_room_occupied = false;
+            self.wake.notify_all();
         }
         let _w = crate::invariants::gate(&self.write_lock);
         let _ = fs::remove_file(&self.file);
@@ -1875,6 +1913,7 @@ impl PhoneAnywhereInner {
                     st.socket = None;
                     st.connected = false;
                     st.online.clear();
+                    self.wake.notify_all();
                     true
                 } else {
                     false
@@ -2916,14 +2955,10 @@ impl PhoneAnywhereInner {
         }
         if any_busy && !self.disposed_flag.load(Ordering::SeqCst) {
             self.spawn_tracked(|this| {
-                let deadline = std::time::Instant::now() + Duration::from_millis(NOTE_RETRY_MS);
-                while std::time::Instant::now() < deadline {
-                    if this.disposed_flag.load(Ordering::SeqCst)
-                        || !this.state.lock().unwrap().connected
-                    {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
+                if !this.wait_retry(Duration::from_millis(NOTE_RETRY_MS), |st| {
+                    st.disposed || !st.connected
+                }) {
+                    return;
                 }
                 this.trigger_collect_notes();
             });
@@ -3162,6 +3197,133 @@ mod desk_code_guard_tests {
         assert!(pc.connected(), "phone should reconnect after panicking retry_ms and connect");
         assert!(connect_calls.load(Ordering::SeqCst) >= 3);
         pc.dispose();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn note_retry_wait_sleeps_until_disposed_or_disconnected_without_polling() {
+        let dir = std::env::temp_dir().join(format!("locust-note-retry-wait-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let make_pc = |subdir: &str| {
+            let sub = dir.join(subdir);
+            fs::create_dir_all(&sub).unwrap();
+            PhoneAnywhere::new(PhoneAnywhereOptions {
+                directory: sub,
+                calls: Arc::new(NoopCalls),
+                relay: Arc::new(|| "https://relay.test".to_owned()),
+                refusal: None,
+                changed: None,
+                connect: Arc::new(|_| Err("unused".into())),
+                now: None,
+                protect_file: Some(Arc::new(|_| Ok(()))),
+                retry_ms: None,
+                away: None,
+                hooks: None,
+                desk: None,
+                notes: None,
+                github_user: None,
+                computer_name: None,
+                mcp: None,
+            })
+        };
+
+        // Case 1: disposed ends the 60 s busy-note wait at once, with bounded wake-ups.
+        let pc = make_pc("dispose");
+        pc.inner.state.lock().unwrap().connected = true;
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let inner = Arc::clone(&pc.inner);
+        let worker = std::thread::spawn(move || {
+            let ran = inner.wait_retry(Duration::from_millis(NOTE_RETRY_MS), |st| st.disposed || !st.connected);
+            let _ = done_tx.send(ran);
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(250)).is_err(), "wait must not finish early");
+        let wakes_while_waiting = pc.inner.wait_wakes.load(Ordering::Relaxed);
+        assert!(
+            wakes_while_waiting <= 2,
+            "note retry wait woke {wakes_while_waiting} times in 250 ms instead of sleeping"
+        );
+        pc.dispose();
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(false),
+            "dispose must end the 60 s busy-note wait immediately"
+        );
+        worker.join().unwrap();
+
+        // Case 2: losing the connection ends the 60 s busy-note wait at once.
+        let pc2 = make_pc("disconnect");
+        pc2.inner.state.lock().unwrap().connected = true;
+        let (done_tx2, done_rx2) = std::sync::mpsc::channel();
+        let inner2 = Arc::clone(&pc2.inner);
+        let worker2 = std::thread::spawn(move || {
+            let ran = inner2.wait_retry(Duration::from_millis(NOTE_RETRY_MS), |st| st.disposed || !st.connected);
+            let _ = done_tx2.send(ran);
+        });
+        assert!(done_rx2.recv_timeout(Duration::from_millis(250)).is_err(), "wait must not finish early");
+        let wakes2 = pc2.inner.wait_wakes.load(Ordering::Relaxed);
+        assert!(wakes2 <= 2, "note retry wait woke {wakes2} times in 250 ms instead of sleeping");
+        pc2.inner.stop_socket();
+        assert_eq!(
+            done_rx2.recv_timeout(Duration::from_secs(2)),
+            Ok(false),
+            "disconnect must end the 60 s busy-note wait immediately"
+        );
+        worker2.join().unwrap();
+        pc2.dispose();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconnect_retry_wait_does_not_poll_and_stops_immediately_on_dispose() {
+        let dir = std::env::temp_dir().join(format!("locust-reconnect-wait-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let (scheduled_tx, scheduled_rx) = std::sync::mpsc::channel();
+        let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+            directory: dir.clone(),
+            calls: Arc::new(NoopCalls),
+            relay: Arc::new(|| "https://relay.test".to_owned()),
+            refusal: None,
+            changed: None,
+            connect: Arc::new(|_| Err("offline".into())),
+            now: None,
+            protect_file: Some(Arc::new(|_| Ok(()))),
+            retry_ms: Some(Arc::new(move |_| {
+                let _ = scheduled_tx.send(());
+                60_000
+            })),
+            away: None,
+            hooks: None,
+            desk: None,
+            notes: None,
+            github_user: None,
+            computer_name: None,
+            mcp: None,
+        });
+
+        pc.set_enabled(true);
+        scheduled_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("failed connect should schedule a 60 s retry");
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        // Confirm the wait stays asleep across 200 ms without waking repeatedly.
+        assert!(done_rx.recv_timeout(Duration::from_millis(200)).is_err());
+        let wakes = pc.inner.wait_wakes.load(Ordering::Relaxed);
+        assert!(
+            wakes <= 2,
+            "reconnect retry wait woke {wakes} times in 200 ms instead of sleeping"
+        );
+        let pc_dispose = pc.clone();
+        std::thread::spawn(move || {
+            pc_dispose.dispose();
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("dispose must end the 60 s reconnect wait immediately");
         let _ = fs::remove_dir_all(&dir);
     }
 }
