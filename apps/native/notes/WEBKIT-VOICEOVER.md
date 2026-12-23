@@ -1,0 +1,19 @@
+# VoiceOver and embedded pages
+
+Electron uses titled iframes at the page's position in FileViewer.tsx:326–334 and ReplyPage.tsx:72–78. Rune's macOS adapter installs AccessKit 0.27.2's SubclassingAdapter on the winit content view. In the registry's subclass.rs:121–150 the three overrides call the prior class only after the adapter's associated object is gone. While attached, adapter.rs:223–293 returns the filtered AccessKit root or its filtered children, returns the focusable tree focus or nil, and converts a screen point to tree coordinates and returns a tree hit or the root. The platform nodes' children are also tree-only (node.rs:1358–1367). patch.rs forwards window focus queries to the content view where that forwarder is installed. None of these paths consults the native WebKit subviews.
+
+## Proposed integration
+
+Give Rune's macOS adapter one supported way to host native accessibility children. Use the public low-level `accesskit_macos::Adapter` from a Rune-owned content-view accessibility bridge, or add the same hook upstream to AccessKit. Both require changes at the dependency boundary. Composing the three responses in one bridge preserves AccessKit's activation and teardown. Adding an app-side subclass above AccessKit would have to coordinate with its class cache and AppKit's first-responder observation, which AccessKit explicitly handles in subclass.rs:320 onward.
+
+Register each eligible WKWebView with the accessibility slot for its FileViewer frame or reply card. Return WebKit's native subtree there with the matching parent and navigation order. For a screen-point query in a registered page's clipped visible rect, ask WebKit first. For focus, delegate to a registered page when the window's first responder belongs to it. Let AccessKit handle other queries. Use actual painted stacking order for overlapping rects.
+
+Publish and revoke registrations from browser_mac.rs at the same time as placement changes. Require an attached, ready page with a nonempty visible cut and no covering UI, hidden state, or paused snapshot. An entry in the places map alone is insufficient because `Place::cut()` can return None while the page is preparing a picture. Remove the registration on cover, close, replacement, and window recovery. Restore Rune focus when the page loses eligibility. Unit-test visibility, clipping, overlapping hits, focus ownership, and removal with fake pages before testing the bridge in AppKit.
+
+## VoiceOver acceptance checks on Mac
+
+1. Use a local HTML fixture with a distinctive heading, link, and text input. Open it in FileViewer's Page tab. With VoiceOver on, navigate from the viewer toolbar into the heading and link, interact with the page, type in the input, then leave the page and continue through Locust's controls. Check the heading and link also appear in the rotor.
+2. Run the same HTML in a reply card. Confirm the page appears between the card's own controls and the following reply content. Try two cards and confirm each page appears once, in conversation order.
+3. Use VoiceOver's item-under-pointer command over the page, the visible edge of a partially clipped page, and a Locust control next to it. Confirm each hit belongs to what is visible at that point. Click into the HTML input and back into Locust's composer and confirm VoiceOver tracks both focus changes.
+4. With focus in the page, cover it with the command palette. Confirm the page disappears from VoiceOver navigation and the rotor, and focus is in the remaining Locust UI. Dismiss the palette and confirm the page returns once. Repeat with a reply card scrolled fully out of view long enough to pause, then scroll back.
+5. Switch FileViewer from Page to Source, close it, and switch a reply card to Code. Check for stale page children or focus after each transition. Reopen or reload each page and confirm its controls return once.
