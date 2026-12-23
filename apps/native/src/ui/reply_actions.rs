@@ -1824,7 +1824,8 @@ pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_i
 
 pub(super) fn viewer_folder(s: &State) -> Option<PathBuf> {
     s.file_view_folder.clone().or_else(|| {
-        selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()).map(PathBuf::from)
+        selected_conversation(s)?;
+        crate::thread_view::conversation_folder(s)
     })
 }
 

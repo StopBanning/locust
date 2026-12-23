@@ -219,11 +219,11 @@ fn file_manager(dir: &std::path::Path) -> Result<(), String> {
     }
 }
 
-/// THE FOLDER BUTTON (App.tsx 0.797, 0.850): after Browser, before More, the folder Locust has open, opened in the
+/// THE FOLDER BUTTON (App.tsx 0.797, 0.850): after Browser, before More, the folder this conversation works in, opened in the
 /// file manager; its hover names the path. Only while a folder is open. Electron shows a failure in the button's
 /// tooltip; the window says it on the line over the message box, where its other notes are.
 pub(super) fn folder_control(s: &State, p: &Palette) -> Option<El> {
-    let path = s.home.folder_path.clone()?;
+    let path = crate::thread_view::conversation_folder(s)?.to_string_lossy().into_owned();
     let l = crate::look::controls::Look::of(p);
     // App.tsx:10419-10429 at 3f8b2e0b2: .lc-headicon with 15px folder glyph.
     Some(

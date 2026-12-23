@@ -638,3 +638,20 @@ fn an_undo_read_answer_for_a_previous_same_folder_turn_is_ignored() {
     assert!(matches!(rt.state.turn_undo.states.get("old"), Some(UndoState::None)), "a stale scope must not publish a Ready result");
     assert!(!rt.state.turn_undo.states.contains_key("replacement"));
 }
+
+/// Most teammates have no folder of their own and work in the one Locust has open. Their turns had no Undo at all.
+#[test]
+fn a_teammate_without_a_folder_of_its_own_is_offered_undo_where_it_worked() {
+    let (_temp, store, work) = turn_that_wrote("mission_plain");
+    let mut rt = window(&work, "mission_plain", UndoState::None, 800.0);
+    rt.update(|s, _| {
+        s.data = Some(store);
+        s.ledger.as_mut().unwrap().header.folder = None;
+        s.teammates[0].folder = None;
+        s.home.folder_path = Some(work.to_string_lossy().into_owned());
+    });
+    let scope = read_scope(&rt.state).expect("its turns are read for Undo");
+    assert_eq!(scope.folder, work);
+    let state = locust_core::checkpoints::undo_state(rt.state.data.as_ref().unwrap(), &scope.folder, "mission_plain");
+    assert!(matches!(state, UndoState::Ready { files: 2, .. }), "{state:?}");
+}

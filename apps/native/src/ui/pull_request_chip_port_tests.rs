@@ -176,6 +176,12 @@ fn the_cached_header_pr_requires_the_current_turn_its_workspace_and_no_own_workt
     let rt = draw(state);
     assert!(rt.find("pr-chip").is_none() && rt.find("pr-watch-toggle").is_none(), "a cached PR from the prior workspace cannot carry over");
 
+    // Most teammates have no folder of their own: they work in the one Locust has open, whose PR this is.
+    let mut state = chip_state();
+    state.home.folder_path = state.teammates[0].folder.take();
+    let rt = draw(state);
+    assert!(rt.find("pr-chip").is_some() && rt.find("pr-watch-toggle").is_some(), "the open folder's PR is shown for them");
+
     let mut state = chip_state();
     let different = PathBuf::from("/fixture/other");
     state.pr.current.as_mut().unwrap().0 = different;

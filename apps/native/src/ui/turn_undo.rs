@@ -80,7 +80,8 @@ pub(super) enum Answer {
 }
 
 fn folder(s: &State) -> Option<PathBuf> {
-    selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()).map(PathBuf::from)
+    selected_conversation(s)?;
+    crate::thread_view::conversation_folder(s)
 }
 
 fn turns(s: &State) -> Vec<String> {

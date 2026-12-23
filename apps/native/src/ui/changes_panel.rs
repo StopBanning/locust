@@ -134,16 +134,14 @@ fn button(label: impl Into<String>, p: &Palette) -> El {
         .padding(7.0)
 }
 fn root(s: &State) -> Option<PathBuf> {
-    s.home.folder_path.as_ref()
-        .or_else(|| selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()))
-        .map(PathBuf::from)
+    crate::thread_view::conversation_folder(s)
 }
 
-// App.tsx:7197,10384–10415 (3f8b2e0b2): the window's workspace, except on a
+// App.tsx:7197,10384–10415 (3f8b2e0b2): the conversation's workspace, except on a
 // teammate's own branch. An unanswered probe (or one for a different folder)
 // is not a reason to hide Changes. Undo belongs to its turn, not another icon.
 fn header_folder(s: &State) -> Option<PathBuf> {
-    let folder = PathBuf::from(s.home.folder_path.as_deref()?);
+    let folder = root(s)?;
     (!crate::review_changes::applies(s)
         && !s.changes_repo.as_ref().is_some_and(|(path, repository)| path == &folder && !repository))
         .then_some(folder)
@@ -159,8 +157,8 @@ pub(super) fn active(s: &State) -> bool {
 
 pub(super) fn beside_available(s: &State) -> bool {
     s.changes.open && crate::terminal_panel::shown_in_workroom(page_shown(s))
-        && s.home.folder_path.as_ref().is_some_and(|folder| {
-            !s.changes_repo.as_ref().is_some_and(|(path, yes)| path == std::path::Path::new(folder) && !yes)
+        && root(s).is_some_and(|folder| {
+            !s.changes_repo.as_ref().is_some_and(|(path, yes)| *path == folder && !yes)
         })
 }
 
@@ -346,7 +344,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     if s.changes.open && folder.as_ref() != Some(&s.changes.folder) {
-        if let Some(folder) = s.home.folder_path.as_ref().map(PathBuf::from) {
+        if let Some(folder) = folder.clone() {
             s.changes.folder = folder;
             s.changes.diff = None;
             s.changes.folded_paths.clear();

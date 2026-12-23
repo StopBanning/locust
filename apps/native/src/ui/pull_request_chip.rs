@@ -136,9 +136,8 @@ impl Default for PrState {
 }
 
 fn active_folder(s: &State) -> Option<PathBuf> {
-    selected_conversation(s)
-        .and_then(|(t, _)| t.folder.as_ref())
-        .map(PathBuf::from)
+    selected_conversation(s)?;
+    crate::thread_view::conversation_folder(s)
 }
 
 fn load_watched_if_needed(s: &mut State) {
