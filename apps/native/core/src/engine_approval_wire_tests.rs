@@ -149,3 +149,48 @@ fn a_wire_question_keeps_skip_and_where_it_can_be_answered_and_old_cards_still_r
     assert_eq!(approval::tool_use_of(&old.approval_id), None);
     assert_eq!(approval::asked_again_of(&old.approval_id), None);
 }
+
+#[test]
+fn repeated_engine_reads_do_not_crowd_out_another_card_and_incoming_cards_cannot_set_its_words() {
+    const CHILD: &str = "LOCUST_APPROVAL_DISPLAY_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // These two caches are process-wide; other core tests can also be asking
+        // for approvals. Give this bounded-cache witness its own process.
+        let result = Command::new(std::env::current_exe().unwrap()).args([
+            "--exact", "engine_process::approval_wire_tests::repeated_engine_reads_do_not_crowd_out_another_card_and_incoming_cards_cannot_set_its_words",
+            "--nocapture", "--test-threads=1",
+        ]).env(CHILD, "1").output().unwrap();
+        assert!(result.status.success(), "{}\n{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+    let wire = |id: &str, tool: &str, why: &str| {
+        let mut card = card_json(&question(id, false, None));
+        card["toolUseId"] = json!(tool);
+        card["askedAgain"] = json!(why);
+        card
+    };
+    let first = wire("ap_first_fixture", "tool_first", "The first rule reason.");
+    // card_from also decodes a window's save-rule-and-decide command.
+    let parsed = card_from(&first).unwrap();
+    assert_eq!(approval::tool_use_of(&parsed.approval_id), None);
+    assert_eq!(approval::asked_again_of(&parsed.approval_id), None);
+
+    let _ = reads_from(&json!({"waiting":[first]}));
+    let second = wire("ap_second_fixture", "tool_second", "The second rule reason.");
+    for _ in 0..(approval::MAX_PENDING + 1) {
+        let _ = reads_from(&json!({"waiting":[second.clone()]}));
+    }
+    assert_eq!(approval::tool_use_of("ap_first_fixture").as_deref(), Some("tool_first"));
+    assert_eq!(approval::asked_again_of("ap_first_fixture").as_deref(), Some("The first rule reason."));
+    assert_eq!(approval::tool_use_of("ap_second_fixture").as_deref(), Some("tool_second"));
+    assert_eq!(approval::asked_again_of("ap_second_fixture").as_deref(), Some("The second rule reason."));
+
+    // A card from an older engine, or malformed metadata, must not show the
+    // last value we heard for this card. No new tool id is guessed.
+    let mut stale = second;
+    stale["toolUseId"] = json!("not an id");
+    stale.as_object_mut().unwrap().remove("askedAgain");
+    let _ = reads_from(&json!({"waiting":[stale]}));
+    assert_eq!(approval::tool_use_of("ap_second_fixture"), None);
+    assert_eq!(approval::asked_again_of("ap_second_fixture"), None);
+}
