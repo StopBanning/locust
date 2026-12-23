@@ -18,6 +18,7 @@ pub(super) struct Commands {
     pub by_runtime: BTreeMap<String, Vec<CommandInfo>>,
     pub asked: bool,
     pub was_running: bool,
+    claude_ready: bool,
     /// The engine's `list_changes` and `catalog_changes` as this window last read them.
     seen_lists: u64,
     seen_catalog: u64,
@@ -43,6 +44,14 @@ pub(super) struct Commands {
 /// its own the first time they are read with it ready (index.ts:6934-6939), and with them the models its picker lists:
 /// once it has, the models are read again (index.ts `models-changed`).
 pub(super) fn poll(s: &mut State) -> bool {
+    poll_with_reader(s, locust_core::runtime_commands::read_for_window)
+}
+
+fn poll_with_reader(
+    s: &mut State,
+    read: impl FnOnce(&locust_core::store::Store, &std::path::Path, bool, Option<rune::Waker>)
+        -> BTreeMap<String, Vec<CommandInfo>> + Send + 'static,
+) -> bool {
     let mut changed = false;
     if let Some(lists) = s.runtime_commands_job.take() {
         s.runtime_commands.by_runtime = lists;
@@ -53,14 +62,19 @@ pub(super) fn poll(s: &mut State) -> bool {
     s.runtime_commands.was_running = running;
     let lists = locust_core::runtime_commands::list_changes();
     let told = lists != s.runtime_commands.seen_lists;
-    if (!s.runtime_commands.asked || ended || told) && !s.runtime_commands_job.is_pending()
+    let claude_ready = s.settings_panel.agents.as_deref().unwrap_or_default()
+        .iter().any(|agent| agent.id == "claude" && agent.installed && agent.ready);
+    let claude_became_ready = claude_ready && !s.runtime_commands.claude_ready;
+    if (!s.runtime_commands.asked || ended || told || claude_became_ready) && !s.runtime_commands_job.is_pending()
         && let Some(store) = s.data.clone()
     {
         s.runtime_commands.asked = true;
         s.runtime_commands.seen_lists = lists;
+        s.runtime_commands.claude_ready = claude_ready;
         let folder = commands_folder(s);
-        s.runtime_commands_job.request((store, folder), |(store, folder)| {
-            locust_core::runtime_commands::read_for_window(&store, &folder)
+        let wake = s.send_waker.clone();
+        s.runtime_commands_job.request((store, folder), move |(store, folder)| {
+            read(&store, &folder, claude_ready, wake)
         });
     }
     let catalog = locust_core::models::catalog_changes();
