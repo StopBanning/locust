@@ -240,8 +240,13 @@ fn a_window_policy_refusal_is_binding_on_the_engine() {
     let target = Target::for_turn("m_one","tm_one",&folder).unwrap();
     let channel = Channel::new();
     let stop = AtomicBool::new(false);
-    assert_eq!(call(&target,"m_one","tm_one",&folder,&channel,"browser_tabs",json!({"action":"new"}),&stop),
-        Err("The browser panel is off. Set by your organization.".into()));
+    // Listing is also refused, not just opening a new tab (which has its own
+    // defensive gate in Host::add). Electron browser-host.ts:773–781 applies
+    // organizational refusal before any tool including browser_tabs list.
+    for action in ["new", "list"] {
+        assert_eq!(call(&target,"m_one","tm_one",&folder,&channel,"browser_tabs",json!({"action":action}),&stop),
+            Err("The browser panel is off. Set by your organization.".into()));
+    }
     assert!(channel.waiting().is_empty());
 }
 #[test]
