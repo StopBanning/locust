@@ -243,6 +243,12 @@ fn stops_only_its_own_run_once_and_removal_keeps_the_conversation() {
     redraw(&mut rt);
     queue_press(&mut rt, "bg-stop-ad39859a");
     press(&mut rt, "bg-stop-ad39859a");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.background_runs.worker.is_some() {
+        assert!(std::time::Instant::now() < deadline, "the Stop reply did not land");
+        rt.update_if(|s, tx| poll(s, 0.0, tx));
+        std::thread::yield_now();
+    }
     let argv: Vec<Vec<String>> = std::fs::read_to_string(&calls_file).unwrap().lines()
         .map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(argv, vec![vec!["stop", "ad39859a"]]);
@@ -254,6 +260,12 @@ fn stops_only_its_own_run_once_and_removal_keeps_the_conversation() {
     redraw(&mut rt);
     queue_press(&mut rt, "bg-dismiss-bc123456");
     press(&mut rt, "bg-dismiss-bc123456");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.background_runs.worker.is_some() {
+        assert!(std::time::Instant::now() < deadline, "the Remove receipt did not land");
+        rt.update_if(|s, tx| poll(s, 0.0, tx));
+        std::thread::yield_now();
+    }
     let after_remove = std::fs::read(&runs_file).unwrap();
     assert_eq!(std::fs::read(&runs_file).unwrap(), after_remove);
     let runs_after: serde_json::Value = serde_json::from_slice(&after_remove).unwrap();

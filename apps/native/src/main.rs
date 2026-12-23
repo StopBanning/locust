@@ -3656,8 +3656,21 @@ fn flush_queue_before_exit(s: &mut State, tx: &mut Tx) {
     }
 }
 
-fn on_quit(s: &mut State, tx: &mut Tx) {
+// The queue and a background receipt share Electron's existing six-second
+// local checkpoint budget (index.ts:11519–11536), not six seconds each.
+fn flush_local_receipts_before_exit(s: &mut State, tx: &mut Tx) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     flush_queue_before_exit(s, tx);
+    if let Err(why) = background_runs::flush_for_quit(s, deadline) {
+        eprintln!("{why}");
+        if !cfg!(test) {
+            QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);
+        }
+    }
+}
+
+fn on_quit(s: &mut State, tx: &mut Tx) {
+    flush_local_receipts_before_exit(s, tx);
     #[cfg(any(test, target_os = "macos"))]
     if s.quit_guard.tray.is_some() {
         // A close handled by the tray never calls on_close. Do that teardown once on
@@ -3734,7 +3747,7 @@ fn on_close(s: &mut State, tx: &mut Tx) {
     if s.quit_guard.tray.is_some() && rune::quitting() {
         return; // on_quit already did the real teardown for this window.
     }
-    flush_queue_before_exit(s, tx);
+    flush_local_receipts_before_exit(s, tx);
     clear_closing_window(s, true);
     phone_section::dispose(s);
     save_window_bounds();
