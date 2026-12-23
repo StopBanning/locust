@@ -2033,3 +2033,7 @@ mod claude_background_policy_tests;
 #[cfg(test)]
 #[path = "claude_background_launch_guard_tests.rs"]
 mod launch_guard_tests;
+
+#[cfg(test)]
+#[path = "claude_background_journal_tests.rs"]
+mod journal_tests;

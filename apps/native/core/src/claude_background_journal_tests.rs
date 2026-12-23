@@ -1,0 +1,116 @@
+//! The CLI's detached process survives Locust, including loss of the usual receipt.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::{cell::Cell, process::{Child, Command}, time::{Duration, Instant}};
+const ACCOUNT: &str = "account_00000000000000000000000000000001";
+const SIDE: &str = "LOCUST_BACKGROUND_RECEIPT_WITNESS_SIDE";
+const ROOT: &str = "LOCUST_BACKGROUND_RECEIPT_WITNESS_ROOT";
+const NAME: &str = "claude_background::journal_tests::a_detached_run_is_recovered_after_the_window_dies_before_its_list_save";
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("locust-bg-journal-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+fn request(root: &Path) -> StartBackgroundRequest {
+    StartBackgroundRequest {
+        prompt: "Read it.".into(), folder: root.to_string_lossy().into_owned(),
+        sandbox: BackgroundSandbox::WorkspaceWrite, ask_each: false, conversation: None,
+        teammate_id: None, model: None, effort: None, account: Some(ACCOUNT.into()),
+    }
+}
+fn pending_path(root: &Path) -> PathBuf {
+    root.join("claude-background.launches").join(format!("{:x}", Sha256::digest(ACCOUNT.as_bytes()))).join("pending.json")
+}
+fn wait(path: &Path) {
+    let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "waiting for the receipt witness");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+struct Host {
+    root: PathBuf,
+    ran: Cell<usize>,
+    check_pending: bool,
+    hold_save: bool,
+    unknown: bool,
+}
+impl BackgroundHost for &Host {
+    fn replace_receipt(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        if self.hold_save {
+            fs::write(self.root.join("receipt.ready"), b"").unwrap();
+            wait(&self.root.join("never.release"));
+        }
+        fs::rename(from, to)
+    }
+    fn run_claude(&self, args: &[String], _: &Path, account: Option<&str>) -> ClaudeCliOutput {
+        assert_eq!(account, Some(ACCOUNT));
+        assert_eq!(args.first().map(String::as_str), Some("--bg"));
+        self.ran.set(self.ran.get() + 1);
+        if self.check_pending {
+            let value: Value = serde_json::from_slice(&fs::read(pending_path(&self.root)).expect("the pending launch is durable BEFORE the CLI is entered")).unwrap();
+            assert_eq!(value["run"]["account"], ACCOUNT);
+            assert_eq!(value["idKnown"], false);
+        }
+        ClaudeCliOutput { code: if self.unknown { 1 } else { 0 },
+            stdout: if self.unknown { String::new() } else { "backgrounded · ad39859a".into() }, stderr: String::new() }
+    }
+    fn session_of(&self, _: &str, _: Option<&str>) -> Option<String> { None }
+    fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { panic!("no provider run to bring back") }
+}
+fn host(root: &Path, check_pending: bool, hold_save: bool, unknown: bool) -> Host {
+    Host { root: root.into(), ran: Cell::new(0), check_pending, hold_save, unknown }
+}
+
+#[test]
+fn the_account_and_pending_launch_are_durable_before_the_detached_cli() {
+    let dir = Scratch::new();
+    let host = host(&dir.0, true, false, false);
+    let mut runs = BackgroundRuns::new(dir.0.join("claude-background.json"), &host);
+    assert!(matches!(runs.start(request(&dir.0)), StartBackgroundOutcome::Started(_)));
+    assert_eq!(host.ran.get(), 1);
+}
+
+#[test]
+fn a_detached_run_is_recovered_after_the_window_dies_before_its_list_save() {
+    if std::env::var_os(SIDE).is_some() {
+        let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+        let host = host(&root, false, true, false);
+        let mut runs = BackgroundRuns::new(root.join("claude-background.json"), &host);
+        let _ = runs.start(request(&root));
+        panic!("parent must have killed this process");
+    }
+    struct Worker(Child);
+    impl Drop for Worker { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+    let dir = Scratch::new();
+    let mut child = Worker(Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture", "--test-threads=1"]).env(SIDE,"child").env(ROOT,&dir.0).spawn().unwrap());
+    wait(&dir.0.join("receipt.ready"));
+    child.0.kill().unwrap();
+    assert!(!child.0.wait().unwrap().success());
+    let reopened_host = host(&dir.0, false, false, false);
+    let mut again = BackgroundRuns::new(dir.0.join("claude-background.json"), &reopened_host);
+    assert_eq!(again.resume(), ["ad39859a"]);
+    assert_eq!(again.list()[0].account.as_deref(), Some(ACCOUNT));
+    assert_eq!(reopened_host.ran.get(), 0, "reopening never starts another detached run");
+}
+
+#[test]
+fn an_unclear_launch_never_retries_under_the_same_account_even_after_reopening() {
+    let dir = Scratch::new();
+    let first = host(&dir.0, false, false, true);
+    let file = dir.0.join("claude-background.json");
+    assert!(matches!(BackgroundRuns::new(file.clone(), &first).start(request(&dir.0)), StartBackgroundOutcome::Refused {..}));
+    assert_eq!(first.ran.get(), 1);
+    let second = host(&dir.0, false, false, false);
+    let mut again = BackgroundRuns::new(file, &second);
+    assert!(matches!(again.start(request(&dir.0)), StartBackgroundOutcome::Refused {..}));
+    assert_eq!(second.ran.get(), 0);
+}
