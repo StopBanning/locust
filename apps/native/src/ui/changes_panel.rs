@@ -846,7 +846,8 @@ fn render_file_tree(
                     } else {
                         s.changes.folded.remove(&active);
                     }
-                    tx.scroll_into_view_in("changes-diffs", format!("changes-file-{active}"));
+                    // ChangesPanel.tsx:100 scrollIntoView({ block: "start" }).
+                    tx.scroll_key_to(format!("changes-file-{active}"), 0.0);
                 });
         out.push(if let Some(folder) = beside_folder {
             let folder = folder.to_owned();
