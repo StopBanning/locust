@@ -991,7 +991,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             // Only a press meeting an earlier unconfirmed reservation asks.
             // Use its recorded folder and exact sign-in, never the new draft's.
             let answer = self.host.run_claude(&agents_args(), Path::new(&pending.folder), pending.account.as_deref());
-            journal::proves_no_unidentified_launch(&self.file, pending, &answer)
+            journal::proves_no_unidentified_launch(&self.file, pending, &run.started_at, &answer)
         }) {
             Ok(admission) => admission,
             Err(why) => { self.save_problem = Some(journal::UNCLEAR); return refuse(why); }

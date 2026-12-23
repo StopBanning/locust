@@ -255,7 +255,7 @@ fn an_actual_nonzero_cli_exit_without_an_id_releases_the_reservation() {
 #[test]
 fn an_unclear_reservation_can_be_cleared_by_one_complete_same_account_list_before_retrying() {
     struct Reconcile {
-        launches: Cell<usize>, looks: Cell<usize>, folder: PathBuf,
+        launches: Cell<usize>, looks: Cell<usize>, folder: PathBuf, now: Cell<&'static str>,
     }
     impl BackgroundHost for &Reconcile {
         fn run_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> ClaudeCliOutput {
@@ -272,17 +272,23 @@ fn an_unclear_reservation_can_be_cleared_by_one_complete_same_account_list_befor
         }
         fn session_of(&self, _: &str, _: Option<&str>) -> Option<String> { None }
         fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { BringInOutcome::Refused("fixture".into()) }
+        fn now_iso(&self) -> String { self.now.get().into() }
     }
     let dir = Scratch::new();
     let path = dir.0.join("claude-background.json");
-    let host = Reconcile { launches: Cell::new(0), looks: Cell::new(0), folder: dir.0.clone() };
+    let host = Reconcile { launches: Cell::new(0), looks: Cell::new(0), folder: dir.0.clone(), now: Cell::new("2026-10-06T22:00:00.000Z") };
     let mut runs = BackgroundRuns::new(path.clone(), &host);
     assert!(matches!(runs.start(request(&dir.0)), StartBackgroundOutcome::Refused { .. }));
     assert_eq!(host.launches.get(), 1);
     assert_eq!(host.looks.get(), 0, "no timer or extra launch-time probe");
+    // Pressed again at once: Claude may not list that run yet, so an empty list does not say it never began.
+    host.now.set("2026-10-06T22:00:02.000Z");
+    assert!(matches!(BackgroundRuns::new(path.clone(), &host).start(request(&dir.0)), StartBackgroundOutcome::Refused { .. }));
+    assert_eq!((host.looks.get(), host.launches.get()), (1, 1), "nothing is sent again");
+    host.now.set("2026-10-06T22:01:00.000Z");
     let mut again = BackgroundRuns::new(path, &host);
     assert!(matches!(again.start(request(&dir.0)), StartBackgroundOutcome::Started(_)));
-    assert_eq!(host.looks.get(), 1);
+    assert_eq!(host.looks.get(), 2);
     assert_eq!(host.launches.get(), 2);
 }
 
@@ -337,7 +343,7 @@ fn an_unidentified_candidate_or_incomplete_listing_never_authorizes_a_second_sen
         }
         fn session_of(&self, _: &str, _: Option<&str>) -> Option<String> { None }
         fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { BringInOutcome::Refused("fixture".into()) }
-        fn now_iso(&self) -> String { "2026-10-06T22:00:00.000Z".into() }
+        fn now_iso(&self) -> String { if self.launches.get() == 0 { "2026-10-06T22:00:00.000Z" } else { "2026-10-06T22:02:00.000Z" }.into() }
     }
     let dir = Scratch::new();
     let folder = dir.0.canonicalize().unwrap();
@@ -402,6 +408,7 @@ fn a_reconciled_reservation_followed_by_a_definite_refusal_clears_only_the_old_w
         }
         fn session_of(&self, _: &str, _: Option<&str>) -> Option<String> { None }
         fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { BringInOutcome::Refused("fixture".into()) }
+        fn now_iso(&self) -> String { if self.starts.get() == 0 { "2026-10-06T22:00:00.000Z" } else { "2026-10-06T22:02:00.000Z" }.into() }
     }
     let dir = Scratch::new();
     let host = RefusalAfterLook { starts: Cell::new(0) };
@@ -417,4 +424,22 @@ fn a_reconciled_reservation_followed_by_a_definite_refusal_clears_only_the_old_w
     runs.save_problem = Some(SAVE_PROBLEM);
     assert!(matches!(runs.start(request(&dir.0)), StartBackgroundOutcome::Refused { .. }));
     assert_eq!(runs.save_problem(), Some(SAVE_PROBLEM));
+}
+
+/// A press right after an unclear start: Claude may not list that run yet, or may put its start a moment before ours.
+#[test]
+fn a_run_only_just_asked_for_is_not_called_absent_and_an_earlier_start_time_is_still_it() {
+    let dir = Scratch::new();
+    let folder = dir.0.canonicalize().unwrap();
+    let file = dir.0.join("claude-background.json");
+    let pending = BackgroundRun::from_json(&json!({"id":"000000","account":ACCOUNT,"folder":folder,"prompt":"Read it.",
+        "startedAt":"2026-10-06T22:00:00.400Z","state":"working"})).unwrap();
+    let says = |list: serde_json::Value, now: &str| journal::proves_no_unidentified_launch(&file, &pending, now,
+        &ClaudeCliOutput { code: 0, stdout: list.to_string(), stderr: String::new() });
+    assert!(!says(json!([]), "2026-10-06T22:00:02.000Z"), "two seconds later it may not be listed yet");
+    assert!(!says(json!([]), "2026-10-06T21:59:00.000Z"), "a clock set back proves nothing");
+    assert!(says(json!([]), "2026-10-06T22:00:31.000Z"), "half a minute later an empty list is an answer");
+    let row = |at: &str| json!([{"id":"deadbeef","kind":"background","cwd":folder,"startedAt":at,"state":"working"}]);
+    assert!(!says(row("2026-10-06T22:00:00Z"), "2026-10-06T22:02:00.000Z"), "rounded down to the second, it is still that launch");
+    assert!(says(row("2026-10-06T21:58:00Z"), "2026-10-06T22:02:00.000Z"), "a run from well before it is another one");
 }

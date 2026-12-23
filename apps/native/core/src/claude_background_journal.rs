@@ -232,17 +232,28 @@ pub(super) fn complete_listing(text: &str) -> Option<Vec<BackgroundAgent>> {
     parse_background_agents(text)
 }
 
+/// How long after a launch was asked for Claude's list may still not hold it.
+const LISTED_BY: chrono::Duration = chrono::Duration::seconds(30);
+/// How far before our own reservation Claude may say the same launch began.
+const START_SLACK: chrono::Duration = chrono::Duration::seconds(60);
+
 /// A once-only check of the exact reserved account. Known IDs on that same
 /// account are already receipted; every other background row must actually
 /// establish that it cannot be this earlier launch. An ended but unrecognised
 /// new agent is still a candidate and is never guessed into our receipt.
-pub(super) fn proves_no_unidentified_launch(file: &Path, pending: &BackgroundRun, answer: &ClaudeCliOutput) -> bool {
+///
+/// `now` is when the new press was made. A run that was only just asked for may not be listed yet, so its absence says
+/// nothing until `LISTED_BY` has passed; and Claude's start time may be rounded or read a little earlier than ours, so a
+/// row up to `START_SLACK` before the reservation is still a candidate. Both only ever refuse a send.
+pub(super) fn proves_no_unidentified_launch(file: &Path, pending: &BackgroundRun, now: &str, answer: &ClaudeCliOutput) -> bool {
     if answer.code != 0 { return false; }
     let Some(agents) = complete_listing(&answer.stdout) else { return false };
     let Ok(saved) = strict_list(file) else { return false };
     let (known, _) = known_runs(file);
     let Ok(folder) = fs::canonicalize(&pending.folder) else { return false };
     let Ok(when) = DateTime::parse_from_rfc3339(&pending.started_at) else { return false };
+    if DateTime::parse_from_rfc3339(now).map_or(true, |now| now - when < LISTED_BY) { return false; }
+    let earliest = when - START_SLACK;
     for agent in agents {
         let known_receipt = saved.iter().chain(&known).any(|run| {
             if run.account != pending.account || run.id != agent.id { return false; }
@@ -251,7 +262,7 @@ pub(super) fn proves_no_unidentified_launch(file: &Path, pending: &BackgroundRun
             // cannot be the same known observation.
             let prior = DateTime::parse_from_rfc3339(&run.started_at).ok();
             let actual = agent.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok());
-            !matches!((prior, actual), (Some(prior), Some(actual)) if prior < when && actual >= when)
+            !matches!((prior, actual), (Some(prior), Some(actual)) if prior < earliest && actual >= earliest)
         });
         if known_receipt { continue; }
         let Some(agent_folder) = agent.cwd.as_deref().filter(|cwd| Path::new(cwd).is_absolute())
@@ -259,7 +270,7 @@ pub(super) fn proves_no_unidentified_launch(file: &Path, pending: &BackgroundRun
         let Some(agent_when) = agent.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
             return false;
         };
-        if agent_folder == folder && agent_when >= when { return false; }
+        if agent_folder == folder && agent_when >= earliest { return false; }
     }
     true
 }
