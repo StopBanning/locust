@@ -664,7 +664,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 let detail = command.detail.clone();
                 let cmd = command.clone();
                 menu = menu.child(
-                    el().w_full()
+                    el().key(crate::composer_wiring::slash_row_key(index)).w_full()
                         .padding(6.0)
                         .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
                         .fill(if active { p.selected } else { completion_ground })

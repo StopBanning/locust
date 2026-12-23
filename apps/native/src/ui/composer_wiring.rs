@@ -510,6 +510,10 @@ pub(super) fn send_blocked_now(s: &State) -> Option<&'static str> {
     })
 }
 
+pub(super) fn slash_row_key(index: usize) -> String {
+    format!("slash-item-{index}")
+}
+
 pub(super) fn slash_choices_now(s: &State) -> Vec<composer::SlashCommand> {
     // The allow card is the decision: no menu while it waits (Composer.tsx's `commandAsk`).
     if s.own_commands.ask.is_some() {
@@ -861,6 +865,9 @@ pub(super) fn composer_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -
             } else {
                 s.slash_at = (s.slash_at + len - 1) % len;
             }
+            // Composer.tsx:771–775 scrollIntoView({ block: 'nearest' }).
+            // Reveal the actual selected menu row, not its surrounding thread.
+            tx.scroll_into_view_in("slash-menu", slash_row_key(s.slash_at));
             true
         }
         composer::KeyAction::SlashChoose => {
