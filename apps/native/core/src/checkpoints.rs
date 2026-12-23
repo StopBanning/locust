@@ -244,7 +244,14 @@ fn take_with_git_at(store: &Store, workspace: &Path, git_here: bool, now: std::t
         // One unreadable path must not kill the whole snapshot (Electron skips with lstat/read catch).
         let info = match fs::symlink_metadata(&full) {
             Ok(info) => info,
-            Err(_) => continue,
+            Err(e) => {
+                // It is there and cannot be looked at (its folder is closed): not kept, so Undo never takes it for a file
+                // the turn made. One that is gone needs no word.
+                if e.kind() != io::ErrorKind::NotFound {
+                    not_kept.push(p);
+                }
+                continue;
+            }
         };
         if !info.is_file() {
             continue;
@@ -1221,6 +1228,24 @@ mod tests {
             let receipt = undo(&s, &w, "run_unreadable").unwrap();
             assert_eq!(fs::read(w.join("data.csv")).unwrap(), b"keep", "Undo deleted a file that was there before the turn");
             assert!(!receipt["restored"].as_array().unwrap().iter().any(|p| p == "data.csv"), "{receipt}");
+        }
+    }
+    /// A folder that lists its names and lets nothing in it be looked at (read, no search): the same rule.
+    #[test]
+    fn undo_never_deletes_a_file_it_could_not_look_at_before_the_turn() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let (_t, s, w) = setup();
+            fs::create_dir(w.join("closed")).unwrap();
+            fs::write(w.join("closed/data.csv"), b"keep").unwrap();
+            fs::set_permissions(w.join("closed"), fs::Permissions::from_mode(0o444)).unwrap();
+            let turn = Turn::begin(&s, &w);
+            fs::set_permissions(w.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
+            turn.finish(&s, "run_closed").unwrap();
+            // Nothing the turn made: there may be nothing to undo at all.
+            let _ = undo(&s, &w, "run_closed");
+            assert_eq!(fs::read(w.join("closed/data.csv")).unwrap(), b"keep", "Undo deleted a file that was there before the turn");
         }
     }
     #[test]
