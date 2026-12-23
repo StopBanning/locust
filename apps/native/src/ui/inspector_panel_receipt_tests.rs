@@ -134,7 +134,10 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
         id: workspace.clone(), path: current.to_string_lossy().into_owned(), name: "current".into(),
         previous_path: None, remote: None, last_used_at: None,
     }]).unwrap();
-    std::fs::write(compare_root.join("outside.txt"), "outside the recorded folder").unwrap();
+    let outside_copy = compare_root.join("outside.txt");
+    let outside_all = root.join("outside-all.txt");
+    std::fs::write(&outside_copy, "outside the recorded folder").unwrap();
+    std::fs::write(&outside_all, "outside every authorized folder").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(compare_root.join("outside.txt"), folder.join("linked.txt")).unwrap();
 
@@ -151,13 +154,15 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
             "runtime":"codex","model":"synthetic","createdAt":at,"command":{"cwd":folder}}
     })];
     for (i, path) in ["made.txt".to_owned(), "missing.txt".to_owned(),
-        "../outside.txt".to_owned(), "linked.txt".to_owned()].into_iter().enumerate() {
+        "../outside.txt".to_owned(), "linked.txt".to_owned(),
+        outside_copy.to_string_lossy().into_owned(), outside_all.to_string_lossy().into_owned()]
+        .into_iter().enumerate() {
         let item = format!("tool_{i}");
         let payload = json!({"itemId":item,"toolKind":"file_change","name":"edit","command":path});
         records.push(event(i as u64 * 2 + 1, "tool.started", payload.clone()));
         records.push(event(i as u64 * 2 + 2, "tool.completed", payload));
     }
-    records.push(event(9, "run.completed", json!({})));
+    records.push(event(13, "run.completed", json!({})));
     temp.write(id, &records);
     // A normal older-format receipt with a workspace id but no cwd is
     // still resolvable from the stored folder. It is not a new selection.
@@ -219,6 +224,10 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
     #[cfg(unix)]
     {
         show(&mut rt, "linked.txt");
+        said(&rt, "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.");
+    }
+    for outside in [outside_copy, outside_all] {
+        show(&mut rt, &outside.to_string_lossy());
         said(&rt, "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.");
     }
 }
