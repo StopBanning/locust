@@ -682,7 +682,8 @@ pub fn ghost_button(l: &Look, label: &str) -> El {
         .center()
         .radius(l.t.px("radius-control"))
         .border(1.0, l.c("border-strong"))
-        .hover(l.c("hover-surface-strong")).hover_motion(hover, hover)
+        // The wash and the border both lift (shell.css:11285–11288).
+        .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border")).hover_motion(hover, hover)
         .child(text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary")));
     focusable(l, e, label, false)
 }
