@@ -520,6 +520,7 @@ pub(super) fn handle_escape(s: &mut State) -> bool {
         return true;
     }
     if s.rooms.adding_task {
+        s.rooms.new_task_draft.replace_text("");
         s.rooms.adding_task = false;
         return true;
     }
@@ -1522,9 +1523,13 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .child(
                     button(l, "Add a task", Tone::Neutral, false)
                         .key("room-task-add-open")
-                        .on_press(|s: &mut State| {
+                        .on_press_tx(|s: &mut State, tx| {
                             s.rooms.adding_task = !s.rooms.adding_task;
                             s.rooms.new_task_draft.replace_text("");
+                            if s.rooms.adding_task {
+                                // RoomScreen.tsx:1543, autoFocus.
+                                tx.focus_key("room-task-add-input");
+                            }
                         }),
                 ),
         );
@@ -1549,6 +1554,13 @@ fn view_task_board(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                         .color(p.text)
                         .placeholder("What needs doing?", p.muted)
                         .on_edit(|s: &mut State| &mut s.rooms.new_task_draft)
+                        // RoomScreen.tsx:1533–1539 discards the draft on Escape.
+                        .on_input_key(|s: &mut State, event, _| {
+                            if event.key != Key::Escape { return false; }
+                            s.rooms.new_task_draft.replace_text("");
+                            s.rooms.adding_task = false;
+                            true
+                        })
                         .on_submit(move |s: &mut State, _| {
                             let text = s.rooms.new_task_draft.text.trim().to_owned();
                             if !text.is_empty() {
@@ -3171,6 +3183,23 @@ mod tests {
         rt.key(Key::Text("!".into()).into());
         rt.frame(0.016);
         assert_eq!(rt.state.rooms.draft.text, "word!");
+    }
+
+    // RoomScreen.tsx:1527–1550: the new task's input autofocuses; typing
+    // and then Escape cancels the in-progress text rather than saving it.
+    #[test]
+    fn job206_room_add_task_focuses_and_escape_discards_the_typed_task() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-task-add-open");
+        assert!(job107_item(&rt, "room-task-add-input").focused, "Add a task hands focus to its input");
+        rt.key(Key::Text("temporary".into()).into());
+        rt.frame(0.016);
+        assert_eq!(rt.state.rooms.new_task_draft.text, "temporary");
+        rt.key(Key::Escape.into());
+        rt.frame(0.016);
+        assert!(rt.find("room-task-add-input").is_none(), "Escape dismisses the mounted task form");
+        assert!(rt.state.rooms.new_task_draft.text.is_empty(), "Escape discards the typed words");
+        assert!(!rt.state.rooms.action_job.is_pending(), "nothing was posted");
     }
 
     // --- room-answer-is-whole.test.ts (3) ---
