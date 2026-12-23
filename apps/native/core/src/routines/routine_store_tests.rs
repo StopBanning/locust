@@ -547,4 +547,8 @@ fn an_explicit_invalid_execution_is_a_visible_hold_not_an_empty_routine() {
     assert_eq!(row["execution"]["status"],"held");
     assert_eq!(row["execution"]["canContinue"],false);
     assert_eq!(list(&t.store).unwrap()["routines"][0],row);
+    let before = fs::read(t.routines_path()).unwrap();
+    assert!(remove(&t.store, "rt_uncertain").unwrap_err().contains("waiting for your review"),
+        "the raw remove entry must not treat a malformed receipt as a completed copy");
+    assert_eq!(fs::read(t.routines_path()).unwrap(), before);
 }
