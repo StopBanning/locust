@@ -241,3 +241,33 @@ fn a_failed_sign_in_keeps_its_lease_until_the_refusal_is_written() {
     assert_eq!(owner.list().unwrap()[0].state, AccountState::Failed);
     assert!(another_owner.lease_for_launch("claude", Some(&account.id)).unwrap().is_some());
 }
+
+// agent-accounts.ts:76–79 changes only the record's name, even while another
+// account operation owns a credential home. The live sign-in callback must not
+// lose its state or the renamed label when it eventually writes.
+#[test]
+fn renaming_changes_only_the_label_while_a_sign_in_is_waiting() {
+    let scratch = scratch();
+    let (owner, sign) = accounts(&scratch.0);
+    let waiting = owner.add("claude", "Pending").unwrap();
+    let ready = owner.add("claude", "Ready").unwrap();
+    finish_signin(&owner, &sign, &ready.id, true);
+    owner.login(&waiting.id).unwrap();
+
+    let (another_reader, _) = accounts(&scratch.0);
+    another_reader.rename(&waiting.id, "New label").unwrap();
+    let records = owner.list().unwrap();
+    let renamed = records.iter().find(|a| a.id == waiting.id).unwrap();
+    assert_eq!(renamed.state, AccountState::Waiting);
+    assert_eq!(renamed.name, "New label");
+    assert_eq!(renamed.agent, waiting.agent);
+    let unchanged = records.iter().find(|a| a.id == ready.id).unwrap();
+    assert_eq!(unchanged.name, ready.name);
+    assert_eq!(unchanged.state, AccountState::Ready);
+    assert_eq!(owner.for_new("claude").unwrap().as_deref(), Some(ready.id.as_str()));
+    (sign.dones.lock().unwrap().remove(0))(false);
+    let settled = owner.list().unwrap();
+    assert_eq!(settled.iter().find(|a| a.id == waiting.id).unwrap().name, "New label");
+    assert_eq!(settled.iter().find(|a| a.id == waiting.id).unwrap().state, AccountState::Failed);
+    assert_eq!(settled.iter().find(|a| a.id == ready.id), Some(unchanged));
+}
