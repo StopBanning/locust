@@ -363,6 +363,11 @@ impl Accounts {
         Ok(Some(file))
     }
 
+    fn detached_in_use(&self, account: &Account) -> bool {
+        account.agent == Agent::Claude
+            && self.root.parent().is_none_or(|data| crate::claude_background::named_account_in_use(data, &account.id))
+    }
+
     fn change_lease(&self, id: &str, busy: &str) -> Result<std::fs::File, String> {
         let file = self.lease_file(id)?;
         file.try_lock().map_err(|_| busy.to_owned())?;
@@ -413,7 +418,7 @@ impl Accounts {
         self.allowed()?;
         let account = self.get(id)?;
         let _lease = self.change_lease(&account.id, BUSY_CHANGE)?;
-        if (self.in_use)(account.agent, &account.id) {
+        if (self.in_use)(account.agent, &account.id) || self.detached_in_use(&account) {
             return Err(BUSY_CHANGE.into());
         }
         let next = name_of(name)?;
@@ -436,6 +441,7 @@ impl Accounts {
                 return Err(BUSY_REMOVE.to_owned());
             }
             let _lease = self.change_lease(&account.id, BUSY_REMOVE)?;
+            if self.detached_in_use(&account) { return Err(BUSY_REMOVE.into()); }
             let home = self.owned_home(&account.id)?;
             #[cfg(test)]
             BEFORE_REMOVE_SAVE.with(|hook| if let Some(hook) = hook.borrow_mut().take() { hook(); });
@@ -461,6 +467,7 @@ impl Accounts {
             return Err(BUSY_LOGIN.into());
         }
         let lease = self.change_lease(&account.id, BUSY_LOGIN)?;
+        if self.detached_in_use(&account) { return Err(BUSY_LOGIN.into()); }
         let home = self.owned_home(&account.id)?;
         let job = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());

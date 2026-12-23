@@ -739,6 +739,10 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
             finish_signin(&self.accounts, &self.sign, id, ok);
         }
 
+        pub(super) fn finish_cancelled_sign_in(&self) {
+            (self.sign.dones.lock().unwrap().remove(0))(false);
+        }
+
         pub(super) fn observe(&self, runtime: &str, id: &str, account: Option<&str>, expected_launches: usize) -> Value {
             let deadline = std::time::Instant::now() + crate::load_waits::UNDER_LOAD;
             while crate::native::owns(id) {

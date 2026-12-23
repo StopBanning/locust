@@ -1686,7 +1686,8 @@ pub(crate) fn account_use_lease(
     runtime: &str,
     account: Option<&str>,
 ) -> Result<Option<std::fs::File>, String> {
-    if account.is_some() && crate::agent_accounts::Agent::parse(runtime).is_none() {
+    if account.is_none() { return Ok(None); }
+    if crate::agent_accounts::Agent::parse(runtime).is_none() {
         return Err(crate::agent_accounts::NOT_SUPPORTED.into());
     }
     accounts_for(store).lease_for_launch(runtime, account)
@@ -3314,9 +3315,14 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     if !supported(&job.teammate) {
         return Err(format!("{} runs in Locust for now.", job.teammate.name));
     }
+    let mut account_read_problem = None;
     let effective_account = account_at_start(&job, &origin, own_agent, |runtime| {
-        accounts_for(&store).for_new(runtime).ok().flatten()
+        match accounts_for(&store).for_new(runtime) {
+            Ok(id) => id,
+            Err(why) => { account_read_problem = Some(why); None }
+        }
     });
+    if let Some(why) = account_read_problem { return Err(why); }
     // Asking Scout always runs in Ask mode (read-only) and sealed against tools/connectors,
     // with its 14-day look log brief passed via slot.instructions, before policy evaluation. An app's own work sent
     // through the door is not asking Scout (asks_scout).
