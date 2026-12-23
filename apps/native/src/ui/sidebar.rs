@@ -1186,8 +1186,10 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
         }
         "rename" => {
             s.rename_id = Some(mission_id.into());
-            let current = s.org.titles.get(mission_id).cloned().unwrap_or_default();
+            let current = row.as_ref().map(|row| row.title.clone())
+                .or_else(|| s.org.titles.get(mission_id).cloned()).unwrap_or_default();
             s.rename_draft.replace_text(&current);
+            s.rename_draft.focused = true;
             Ok(())
         }
         "pin" => {
@@ -1631,6 +1633,58 @@ pub(super) fn open_background(s: &mut State) {
     s.background_runs.open = true;
 }
 
+/// Sidebar.tsx:703–722,890–910,1774–1790: one name editor, Enter
+/// commits its current value and Escape abandons it. An old field's
+/// queued event cannot act for the next editor.
+fn cancel_name(s: &mut State, id: &str) {
+    if s.rename_id.as_deref() == Some(id) {
+        s.rename_id = None;
+        s.rename_draft.clear();
+    }
+}
+
+fn save_name(s: &mut State, id: &str) {
+    if s.rename_id.as_deref() != Some(id) { return; }
+    let title = s.rename_draft.text.clone();
+    cancel_name(s, id);
+    if let Some(store) = s.data.clone() {
+        let result = if let Some(group) = id.strip_prefix("@rename-group:") {
+            if title.trim().is_empty() { Ok(()) } else { org::rename_group(&store, &mut s.org, group, &title) }
+        } else if let Some(mission) = id.strip_prefix("@new-project:") {
+            if title.trim().is_empty() { Ok(()) } else {
+                org::create_group(&store, &mut s.org, &title).and_then(|gid| {
+                    if mission.is_empty() { Ok(()) }
+                    else { org::assign_to_group(&store, &mut s.org, mission, Some(&gid)) }
+                })
+            }
+        } else {
+            let keys = recent_missions(s).iter().find(|m| conversation_keys(m).iter().any(|key| key == id))
+                .map(conversation_keys).unwrap_or_else(|| vec![id.to_owned()]);
+            org::rename_conversation(&store, &mut s.org, id, &keys, &title)
+        };
+        if let Err(words) = result {
+            s.status = words;
+            s.status_tone = StatusTone::Amber;
+        }
+    }
+}
+
+fn name_keys(input: El, id: &str) -> El {
+    let save_id = id.to_owned();
+    let cancel_id = id.to_owned();
+    input.on_submit(move |s: &mut State, tx| {
+        save_name(s, &save_id);
+        tx.blur();
+    }).on_input_key(move |s: &mut State, event, tx| {
+        if event.key != Key::Escape || s.rename_id.as_deref() != Some(cancel_id.as_str()) {
+            return false;
+        }
+        cancel_name(s, &cancel_id);
+        tx.blur();
+        true
+    })
+}
+
 pub(super) fn sidebar(s: &State, p: &Palette) -> El {
     let l = crate::window_glass::sidebar_look(s, p.dark);
     let p = &crate::window_glass::sidebar_palette(s, p.dark);
@@ -1846,7 +1900,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 let renaming_here = s.rename_id.as_deref() == Some(rename_key.as_str());
                 let folded = s.folded_groups.contains(&gid);
                 if renaming_here {
-                    let save_gid = gid.clone();
+                    let save_id = rename_key.clone();
+                    let cancel_id = rename_key.clone();
                     recent = recent.child(
                         col()
                             .w_full()
@@ -1855,7 +1910,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                             .pb(4.0)
                             .gap(6.0)
                             .child(
-                                text_input(&s.rename_draft, type_::BODY)
+                                name_keys(text_input(&s.rename_draft, type_::BODY)
                                     .key(format!("group-rename-input-{gid}"))
                                     .w_full()
                                     .single_line()
@@ -1863,7 +1918,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                     .placeholder("Project name", p.muted)
                                     .padding(6.0)
                                     .fill(p.field)
-                                    .on_edit(|s: &mut State| &mut s.rename_draft),
+                                    .on_edit(|s: &mut State| &mut s.rename_draft), &rename_key),
                             )
                             .child(
                                 row()
@@ -1873,33 +1928,13 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                             .key(format!("group-rename-save-{gid}"))
                                             .font(type_::LABEL)
                                             .color(p.secondary)
-                                            .on_press(move |s: &mut State| {
-                                                if let Some(store) = s.data.clone() {
-                                                    let title = s.rename_draft.text.clone();
-                                                    if !title.trim().is_empty()
-                                                        && let Err(words) = org::rename_group(
-                                                            &store,
-                                                            &mut s.org,
-                                                            &save_gid,
-                                                            &title,
-                                                        )
-                                                    {
-                                                        s.status = words;
-                                                        s.status_tone = StatusTone::Amber;
-                                                    }
-                                                }
-                                                s.rename_id = None;
-                                                s.rename_draft.clear();
-                                            }),
+                                            .on_press(move |s: &mut State| save_name(s, &save_id)),
                                     )
                                     .child(
                                         text("Cancel")
                                             .font(type_::LABEL)
                                             .color(p.muted)
-                                            .on_press(|s: &mut State| {
-                                                s.rename_id = None;
-                                                s.rename_draft.clear();
-                                            }),
+                                            .on_press(move |s: &mut State| cancel_name(s, &cancel_id)),
                                     ),
                             ),
                     );
@@ -2089,7 +2124,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         }
     }
 
-    if let Some(id) = &s.rename_id {
+    if let Some(id) = s.rename_id.as_ref().filter(|id| !id.starts_with("@rename-group:")) {
         let id = id.clone();
         recent = recent.child(
             col()
@@ -2106,9 +2141,10 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                     .color(p.secondary),
                 )
                 .child(
-                    text_input(&s.rename_draft, type_::BODY)
+                    name_keys(text_input(&s.rename_draft, type_::BODY)
                         .key("rename-draft")
                         .w_full()
+                        .single_line()
                         .color(p.text)
                         .placeholder(
                             if id.starts_with("@new-project:") {
@@ -2120,50 +2156,14 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                         )
                         .padding(8.0)
                         .fill(p.field)
-                        .on_edit(|s: &mut State| &mut s.rename_draft),
+                        .on_edit(|s: &mut State| &mut s.rename_draft), &id),
                 )
                 .child(
                     text("Save")
                         .key("rename-save")
                         .font(type_::LABEL)
                         .color(p.secondary)
-                        .on_press(move |s: &mut State| {
-                            if let Some(store) = s.data.clone() {
-                                let title = s.rename_draft.text.clone();
-                                if let Err(words) = if let Some(mission) =
-                                    id.strip_prefix("@new-project:")
-                                {
-                                    org::create_group(&store, &mut s.org, &title).and_then(|gid| {
-                                        if mission.is_empty() {
-                                            Ok(())
-                                        } else {
-                                            org::assign_to_group(
-                                                &store,
-                                                &mut s.org,
-                                                mission,
-                                                Some(&gid),
-                                            )
-                                        }
-                                    })
-                                } else {
-                                    {
-                                        let keys = recent_missions(s)
-                                            .iter()
-                                            .find(|m| conversation_keys(m).contains(&id))
-                                            .map(conversation_keys)
-                                            .unwrap_or_else(|| vec![id.clone()]);
-                                        org::rename_conversation(
-                                            &store, &mut s.org, &id, &keys, &title,
-                                        )
-                                    }
-                                } {
-                                    s.status = words;
-                                    s.status_tone = StatusTone::Amber;
-                                }
-                            }
-                            s.rename_id = None;
-                            s.rename_draft.clear();
-                        }),
+                        .on_press(move |s: &mut State| save_name(s, &id)),
                 ),
         );
     }
