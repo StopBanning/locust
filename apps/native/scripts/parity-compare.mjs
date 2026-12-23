@@ -728,11 +728,15 @@ export function compareFolder (sheets, scenes, registerPath = REGISTER_PATH) {
  * One Rust scene's tree, drawn as electron-refs.mjs and picture-lock.sh draw it: the release binary's headless scene
  * mode (a build with `--features tooling`) at one second and 1x, under the isolated runner (empty HOME: never this Mac's own fonts or teammates).
  */
+// Electron's Home was captured with its accounts read and a teammate chosen: the Rust scene in that same state, which is
+// the `rustScene` electron-refs.mjs draws for it. The plain `home` scene is still waiting for its accounts.
+const RUST_TWINS = { home: 'home-reference' }
+
 export function renderRustTree (bin, scene, dir) {
   if (!existsSync(bin)) throw new Error('no locust-native binary at ' + bin)
   mkdirSync(dir, { recursive: true })
   const tree = join(dir, scene + '.tree.json')
-  const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), bin, '--scene', scene, '--snap', join(dir, scene + '.png'),
+  const run = spawnSync('python3', [join(NATIVE, 'scripts', 'isolated-test-runner.py'), bin, '--scene', RUST_TWINS[scene] ?? scene, '--snap', join(dir, scene + '.png'),
     '--tree', tree, '--at', '1', '--scale', '1'], { cwd: NATIVE, stdio: ['ignore', 'ignore', 'inherit'] })
   if (run.status !== 0) throw new Error(`rust render of ${scene} failed (${run.status})`)
   return JSON.parse(readFileSync(tree, 'utf8'))
