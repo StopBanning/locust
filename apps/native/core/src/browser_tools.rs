@@ -529,3 +529,7 @@ pub fn serve(socket: &str) -> io::Result<()> {
 #[cfg(test)]
 #[path = "browser_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "browser_split_tests.rs"]
+mod split_tests;
