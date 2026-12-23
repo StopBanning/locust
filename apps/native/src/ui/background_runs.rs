@@ -1224,6 +1224,8 @@ mod tests {
         // Take a different, later saved list: the Remove persists the actual blocked run too.
         job203_press(&mut rt,"bg-dismiss-bc123456");
         job203_until(&mut rt,5.1,|s|s.background_runs.runs.len()==1);
+        // What goes is still drawn while it fades.
+        for _ in 0..40 { rt.frame(0.016); }
         assert!(!words(&rt).contains(WARNING));
         assert_eq!(rt.state.background_runs.note.as_ref().unwrap().text,"Other notice");
         assert!(words(&rt).contains("Other notice"));

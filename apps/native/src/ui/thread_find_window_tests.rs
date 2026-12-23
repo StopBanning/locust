@@ -96,7 +96,7 @@ fn only_the_conversations_own_words_are_looked_in() {
 fn a_new_search_waits_for_the_typing_to_stop_and_then_brings_its_match_into_view() {
     let mut rt = window(long());
     let end = rect(&rt, "messages");
-    rt.update(|s, tx| { s.thread_away = true; tx.scroll_to_y("messages", 0.0); });
+    rt.update(|s, tx| { s.thread_away = true; tx.scroll_to_instant("messages", 0.0, 0.0); });
     settle(&mut rt);
     find(&mut rt, "needle");
     assert_eq!((rt.state.find_hits.len(), rt.state.find_index), (3, 0));
@@ -109,7 +109,7 @@ fn a_new_search_waits_for_the_typing_to_stop_and_then_brings_its_match_into_view
     rt.frame(TICK);
     assert_eq!(rt.state.find_index, 1, "from where the reader is");
     // And from the start, with the only match far down, the page moves only once the typing has stopped.
-    rt.update(|s, tx| { s.find_query.replace_text("Question 30"); tx.scroll_to_y("messages", 0.0); });
+    rt.update(|s, tx| { s.find_query.replace_text("Question 30"); tx.scroll_to_instant("messages", 0.0, 0.0); });
     rt.frame(TICK);
     assert!(marks(&rt, "find-now").iter().all(|m| m[1] > end[1] + end[3]), "not at the first letters");
     settle(&mut rt);
