@@ -2869,7 +2869,7 @@ mod tests {
 
     // case: RoomScreen.tsx:1568–1572,1645–1652 — the named arrow submits the room post, not a draft reset.
     #[test]
-    fn the_named_room_submit_arrow_dispatches_a_post_and_preserves_the_draft_until_a_reply() {
+    fn the_named_room_submit_arrow_dispatches_a_post_and_a_refused_one_gives_its_words_back() {
         let (_temp, store) = crate::org::tests::temp_store();
         let mut rt = job107_room_window();
         let (send, received) = std::sync::mpsc::channel();
@@ -2883,7 +2883,10 @@ mod tests {
         assert_eq!(job107_item(&rt, "room-send").label.as_deref(), Some("Post to The Library"));
         job107_press(&mut rt, "room-send");
         received.recv_timeout(Duration::from_secs(3)).expect("the arrow dispatched the room post to the local fixture");
-        assert!(rt.state.rooms.action_job.take().unwrap().is_err(), "the fixture's missing room refused");
+        // The box empties at the press (RoomScreen.tsx:564 `setDraftText('')`); a refused post gives the words back (:573).
+        assert_eq!(rt.state.rooms.draft.text, "");
+        rt.update(|s, tx| { assert!(poll_at(s, tx, 0)); });
+        assert!(rt.state.rooms.error.is_some(), "the fixture's missing room refused");
         assert_eq!(rt.state.rooms.draft.text, "Check this.");
     }
 

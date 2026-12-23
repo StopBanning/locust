@@ -30,6 +30,7 @@ fn words_typed_while_a_post_goes_out_are_kept() {
         s.rooms.action_job.set_waker(Arc::new(move || {
             let _ = send.send(());
         }));
+        s.rooms.rooms = room_store::list(&store).unwrap();
         s.rooms.draft.replace_text("First thought.");
         submit_post(s);
         assert_eq!(s.rooms.draft.text, "", "the box empties at the press");
