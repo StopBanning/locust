@@ -59,6 +59,12 @@ impl Tx {
         self.focused_ancestors.iter().any(|part| part == key)
     }
 
+    /// When dispatching Ctrl+Alt+Up or Ctrl+Alt+Down, whether a menu or listbox is
+    /// actually visible in the last frame. This is a read of the drawn tree, not a
+    /// focus test: a menu may be open without taking focus. Other keys do not
+    /// scan the tree and return false.
+    pub fn navigation_menu_visible(&self) -> bool { self.navigation_menu_visible }
+
     /// Focus the first reachable element with this exact key after the next commit,
     /// without requesting scrolling. The target must be a focusable control or field.
     /// If requested more than once, the last request wins.

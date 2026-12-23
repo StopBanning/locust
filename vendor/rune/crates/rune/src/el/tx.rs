@@ -25,6 +25,7 @@ pub struct Tx {
     pub(crate) key_base: Option<char>,
     pub(crate) focused: Option<String>,
     pub(crate) focused_ancestors: Vec<String>,
+    pub(crate) navigation_menu_visible: bool,
     pub(crate) focus_request: Option<(String, Option<String>)>,
     pub(crate) instant: bool,
     pub(crate) motion: Option<Spring>,

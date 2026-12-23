@@ -11,6 +11,18 @@ impl<S: 'static> Runtime<S> {
             std::iter::successors(Some(i), |&j| self.nodes[j].parent)
                 .filter_map(|j| self.nodes[j].key.clone()).collect()
         });
+        // Modified vertical navigation is reserved by any visible menu/listbox,
+        // including a pointer-opened overlay without keyboard focus. Do not pay
+        // for this query on ordinary typing or other keys.
+        one.navigation_menu_visible = ev.mods.ctrl && ev.mods.alt
+            && matches!(ev.key, crate::Key::Up | crate::Key::Down)
+            && self.nodes.iter().enumerate().any(|(i, node)| {
+                if !matches!(node.role, "menu" | "listbox") || self.subtree_exiting(i)
+                    || self.inh_scratch.get(i).is_some_and(|h| h.opacity <= 0.0) { return false; }
+                let clip = self.screen_clip_of_parent(node.parent).map(|v| v / self.env.scale);
+                let rect = intersect(self.drawn_edges(i), clip);
+                rect[2] > rect[0] && rect[3] > rect[1]
+            });
         if matches!(ev.key, crate::Key::Modifier { .. }) { return !repeat && self.route_modifier(ev, one); }
         one.key_repeat = repeat;
         let shown = self.keyboard_focus || self.hover_focus;
@@ -340,5 +352,38 @@ impl<S: 'static> Runtime<S> {
 
     pub fn has_focus(&self) -> bool {
         self.focused.is_some()
+    }
+}
+
+
+#[cfg(test)]
+mod menu_navigation_tests {
+    use super::*;
+
+    #[test]
+    fn modified_navigation_reads_any_visible_menu_or_listbox_not_an_invisible_one() {
+        #[derive(Default)]
+        struct State { panel: usize, reads: Vec<bool> }
+        fn view(s: &State, _: &mut Cx<State>) -> El {
+            col().w_full().h_full()
+                .child(el().key("open-menu").size(30.0, 30.0).on_press(|s: &mut State| s.panel = (s.panel + 1) % 4))
+                .children((s.panel != 0).then(|| {
+                    el().key("panel").size(100.0, 80.0).role(if s.panel == 2 { "listbox" } else { "menu" })
+                        .opacity(if s.panel == 3 { 0.0 } else { 1.0 })
+                }))
+        }
+        let mut rt = Runtime::new(State::default(), view, (300.0, 300.0), Env::default());
+        rt.on_key = Some(|s, _, tx| { s.reads.push(tx.navigation_menu_visible()); true });
+        rt.frame(0.0);
+        let key = || KeyEvent { key: Key::Down, mods: crate::Mods { ctrl: true, alt: true, ..Default::default() } };
+        for n in 0..4 {
+            if n > 0 {
+                let (x, y) = rt.find("open-menu").unwrap();
+                rt.pointer_down(x, y); rt.pointer_up(x, y);
+                rt.frame(0.05); rt.settle_all(); rt.frame(0.05);
+            }
+            rt.key(key()); rt.frame(0.016);
+        }
+        assert_eq!(rt.state.reads, [false, true, true, false]);
     }
 }
