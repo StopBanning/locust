@@ -109,6 +109,8 @@ pub(crate) fn application(app: rune::App<State>, background: bool) -> rune::App<
     let handle = app.handle();
     let app = app.init(move || {
         let mut s = State::default();
+        #[cfg(target_os = "macos")]
+        { s.native_appearance = Some(crate::os_hosts::set_app_appearance); }
         let tray = WindowTray::new(handle, |pick| crate::os_hosts::menu_bar(pick), background);
         #[cfg(target_os = "macos")]
         let tray = WindowTray { set_badge: Box::new(crate::os_hosts::set_dock_badge), ..tray };
