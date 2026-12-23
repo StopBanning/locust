@@ -557,25 +557,36 @@ fn home_with_two_held_actions() -> State {
     s
 }
 
-fn home_doing_description(rt: &Runtime<State>, key: &str) -> Option<String> {
-    fn find<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
-        if node["key"] == key { return Some(node); }
-        node["children"].as_array()?.iter().find_map(|child| find(child,key))
+/// A teammate card is one accessible button, so the nested role text need
+/// not appear as its own accessibility node. The element's help is its
+/// title (Rune el.rs:1325–1334); actually hover that node as well.
+fn assert_home_doing_title(rt: &mut Runtime<State>, key: &str, expected: &str) {
+    let line = info(rt, key);
+    assert_eq!(line.help.as_deref(), Some(expected), "whole title on {key}");
+    let [x,y,w,h] = line.rect;
+    rt.pointer_move(x+w/2.0, y+h/2.0);
+    // Advance the view's clock, not wall time. The system tooltip delay
+    // differs by platform and a previous card's tooltip may still be fading.
+    for _ in 0..80 {
+        rt.frame(0.05);
+        if rt.help_tooltip().is_some_and(|(words, _)| words == expected) {
+            return;
+        }
     }
-    find(&rt.accessibility_json(),key).and_then(|n|n["description"].as_str().map(str::to_owned))
+    panic!("hovering {key} did not show {expected:?}: {:?}", rt.help_tooltip());
 }
 
 #[test]
 fn a_home_card_says_its_own_held_live_action_instead_of_the_role() {
     let l = Look::new(true);
     let s = home_with_two_held_actions();
-    let rt = window(s,1215.0);
+    let mut rt = window(s,1215.0);
     for (id, action) in [("tm_a","Reading cart.py"),("tm_b","Reading tests.py")] {
         let key = format!("home-card-role-{id}");
         let line = info(&rt,&key);
         assert_eq!(line.text.as_deref(), Some(action));
         assert!(same(line.text_color.unwrap(),l.c(token(&decl(".lc-hometeam__role.is-doing","color")))));
-        assert_eq!(home_doing_description(&rt,&key).as_deref(),Some(action));
+        assert_home_doing_title(&mut rt,&key,action);
     }
 }
 
@@ -587,9 +598,9 @@ fn a_home_approval_line_wins_over_the_held_live_action() {
         approval_id:"approval_1".into(),kind:"command".into(),command:Some("pnpm test".into()),where_:None,
         shown:std::time::Instant::now(),
     });
-    let rt = window(s,1215.0);
+    let mut rt = window(s,1215.0);
     assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Wants to run pnpm test"));
-    assert_eq!(home_doing_description(&rt,"home-card-role-tm_a").as_deref(),Some("Wants to run pnpm test"));
+    assert_home_doing_title(&mut rt,"home-card-role-tm_a","Wants to run pnpm test");
     assert_eq!(info(&rt,"home-card-role-tm_b").text.as_deref(),Some("Reading tests.py"));
 }
 
