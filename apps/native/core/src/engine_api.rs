@@ -93,6 +93,12 @@ pub trait EngineApi: std::marker::Send + Sync {
         let _ = also;
         self.carry(mission, runtime, model)
     }
+    /// Claude's own context estimate, read off the window's thread. The owner
+    /// alone knows about starts that have not written a ledger yet. An older
+    /// engine supplies no estimate, never an inspection in the window.
+    fn read_claude_context(&self, _conversation: &str) -> Option<crate::claude_context::ClaudeContextBreakdown> {
+        None
+    }
     /// Keep a Context choice in the engine that owns the conversation's ledger writer.
     fn choose_auto_compact(&self, _conversation: &str, _tip: &str, _runtime: &str,
         _window: Option<u64>, _level: crate::auto_compact::Level) -> Result<(), String>
@@ -230,6 +236,9 @@ impl EngineApi for InProcess {
         also: &crate::carry_on::CarryOnAlso,
     ) -> Result<(String, Option<String>, String), String> {
         native::carry_with(mission, runtime, model, also)
+    }
+    fn read_claude_context(&self, conversation: &str) -> Option<crate::claude_context::ClaudeContextBreakdown> {
+        native::read_claude_context(conversation)
     }
     fn choose_auto_compact(&self, conversation: &str, tip: &str, runtime: &str,
         window: Option<u64>, level: crate::auto_compact::Level) -> Result<(), String>

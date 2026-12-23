@@ -392,6 +392,7 @@ fn the_window_asks_the_engine_for_context_even_before_its_turn_has_a_ledger() {
             writeln!(socket, "{}", crate::engine_process::answer_chat_loopback(&request)).unwrap();
         };
         answer(); // finished conversation: the engine itself answers from its synthetic transport.
+        answer(); // same reading via the actual window client.
 
         let reading = std::thread::spawn(|| native::read_claude_context("m2"));
         entered.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -408,6 +409,7 @@ fn the_window_asks_the_engine_for_context_even_before_its_turn_has_a_ledger() {
         assert!(sent.try_recv().is_err());
         assert!(!owns("m1"), "the continuation is starting but has not yet entered the running registry");
         answer(); // only the start register in this engine can refuse the second query.
+        answer(); // the real client also carries that refusal as no reading.
         release.send(()).unwrap();
         assert_eq!(reading.join().unwrap(), None);
         let id = sent.recv_timeout(Duration::from_secs(60)).unwrap().unwrap();
@@ -449,6 +451,11 @@ fn the_window_asks_the_engine_for_context_even_before_its_turn_has_a_ledger() {
     };
     let idle = ask("m3");
     assert_eq!(idle["ok"]["used"], 45_200, "the window reads the engine's own estimate: {idle}");
+    use crate::engine_api::EngineApi;
+    let client = crate::engine_process::Client::chat_loopback(address.parse().unwrap());
+    let from_owner = client.read_claude_context("m3").expect("the window's client reads the engine's estimate");
+    assert_eq!(serde_json::to_value(from_owner).unwrap(), idle["ok"], "the entire breakdown survives the wire");
     assert_eq!(ask("m1"), json!({"ok":null}), "starting is busy before the ledger exists");
+    assert_eq!(client.read_claude_context("m1"), None);
     assert!(child.0.take().unwrap().wait().unwrap().success());
 }

@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// One row of `/context`'s category table: an estimate from Claude Code itself, never one of our own.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ContextCategory {
     pub name: String,
     pub tokens: u64,
@@ -33,7 +33,7 @@ impl ContextCategory {
 }
 
 /// `ClaudeContextBreakdown`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClaudeContextBreakdown {
     pub categories: Vec<ContextCategory>,
     pub used: u64,

@@ -189,7 +189,7 @@ fn read_breakdown(s: &mut State, running: bool) -> bool {
         s.runtime_commands.breakdown_for = wanted.clone();
         s.runtime_commands.breakdown_tip = tip;
         match wanted {
-            Some(id) => s.runtime_commands.breakdown_job.request(id, |id| locust_core::native::read_claude_context(&id)),
+            Some(id) => s.runtime_commands.breakdown_job.request(id, |id| locust_core::engine_api::api().read_claude_context(&id)),
             None => s.runtime_commands.breakdown_job.cancel(),
         }
     }
