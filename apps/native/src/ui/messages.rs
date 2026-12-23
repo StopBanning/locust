@@ -1115,7 +1115,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // its space-3 gap (shell.css:10123–10129) plus the orb's 6px margin
         // (:21743–21748). This Rune row already contributes its outer gap.
         let orb_margin = 2.0 * tokens.px("space-3") - LIVE_GAP;
-        let mut line = row().w_full().center_y().gap(LIVE_GAP)
+        // The external-start marker and the first recorded items can insert siblings
+        // above the provisional line. Keep its identity as those items arrive.
+        let mut line = row().key("thread-live-line").w_full().center_y().gap(LIVE_GAP)
             // .lc-livestep (shell.css:10043–10047) pads the face, action
             // and caption together, whether the whole plan is in sight or not.
             .py(crate::look::controls::Look::of(p).t.px("space-3"))
@@ -2380,6 +2382,50 @@ mod tests {
         assert_eq!(orb.trace_namespace.map(|(_, st)| st), Some("breathing"));
         let label = els2.iter().find(|e| e.key.as_deref() == Some("live-step-label")).expect("live-step-label after send");
         assert_eq!(label.text.as_deref().or(label.label.as_deref()), Some("Starting\u{2026}"));
+    }
+
+    #[test]
+    fn the_external_send_keeps_one_live_line_when_its_origin_and_first_event_arrive() {
+        let mut s = State::default();
+        live_after_send_scene(&mut s);
+        s.flight.as_mut().unwrap().message = Some("Read the folder".into());
+        let mut rt = rune::Runtime::new(s, crate::view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+        let line = |rt: &rune::Runtime<State>| {
+            let lines: Vec<_> = rt.elements().into_iter()
+                .filter(|e| e.key.as_deref() == Some("live-step-label")).collect();
+            assert_eq!(lines.len(), 1, "include exiting copies: {lines:?}");
+            assert!(!lines[0].exiting);
+            lines[0].path.clone()
+        };
+        rt.frame(0.0);
+        let original = line(&rt);
+        rt.update(|s, _| {
+            let mut pane = composition_state(Some("mcp"), true).ledger.unwrap();
+            pane.header = s.teammates[0].clone();
+            pane.conversation.conversation_id = Some("after-send".into());
+            pane.snapshot.tip = "after-send".into();
+            pane.snapshot.turn_metas[0].mission_id = "after-send".into();
+            pane.items = vec![ledger::Item::User("Read the folder".into())];
+            pane.snapshot.items = pane.items.clone();
+            pane.snapshot.live = locust_core::thread_view::live_line_starting(
+                &[], true, "2026-09-04T21:47:00.000Z", false, Some("Reading the folder"));
+            s.ledger = Some(pane);
+            s.flight = None;
+        });
+        for _ in 0..8 {
+            rt.frame(0.016);
+            assert_eq!(line(&rt), original);
+        }
+        assert!(rt.find("started-from-another-app").is_some());
+        rt.update(|s, _| {
+            let events = [serde_json::json!({"type":"run.started","occurredAt":"2026-09-04T21:47:00.000Z","payload":{}})];
+            s.ledger.as_mut().unwrap().snapshot.live =
+                locust_core::thread_view::live_line(&events, true, "2026-09-04T21:47:00.000Z", false);
+        });
+        for _ in 0..8 {
+            rt.frame(0.016);
+            assert_eq!(line(&rt), original);
+        }
     }
 
     // case: keeps the plan pill of the running line whole, so the thread never scrolls sideways under it
