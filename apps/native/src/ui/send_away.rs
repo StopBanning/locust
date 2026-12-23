@@ -15,6 +15,7 @@ pub(super) struct Origin {
 pub(super) struct Start {
     attempt: u64,
     phase_id: Option<String>,
+    shown_phase: Option<String>,
     mode: Option<String>,
     /// The conversation and the turn the host named for it, once it is accepted on screen.
     named: Option<(String, String)>,
@@ -99,6 +100,7 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
     s.send_start = Start {
         attempt: s.send_starts,
         phase_id: Some(format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())),
+        shown_phase: None,
         mode: s.composer_mode.clone(),
         named: None,
     };
@@ -114,6 +116,17 @@ pub(super) fn phase_id(s: &State) -> Option<&str> {
     let (conversation, mission) = s.send_start.named.as_ref()?;
     let flight = s.flight.as_ref()?;
     (flight.conversation_id.as_ref() == Some(conversation)).then_some(mission.as_str())
+}
+
+/// A cache-only read for the open starting thread (including a named turn
+/// reopened from Recent). A data wake that changes just this word must still
+/// invalidate the mounted view, not merely animate its previous glyphs.
+pub(super) fn visible_phase(s: &State) -> Option<String> {
+    let engine = locust_core::engine_api::api();
+    if let Some(id) = phase_id(s) { return engine.start_label(id); }
+    let pane = s.ledger.as_ref()?;
+    if pane.snapshot.live.as_ref()?.register != "starting" { return None; }
+    engine.start_label(&pane.snapshot.tip)
 }
 
 pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
@@ -304,7 +317,10 @@ pub(super) fn unconfirmed_note(error: &str) -> String {
 pub(super) fn poll(s: &mut State) -> bool {
     let before_admitted = s.send_admitted_rows.len();
     s.send_admitted_rows.retain(|row| !row.listed_in(&s.recent));
-    let mut changed = before_admitted != s.send_admitted_rows.len();
+    let phase = visible_phase(s);
+    let phase_changed = s.send_start.shown_phase != phase;
+    s.send_start.shown_phase = phase;
+    let mut changed = before_admitted != s.send_admitted_rows.len() || phase_changed;
     let mut old = std::mem::take(&mut s.detached_sends);
     let before = old.len();
     old.retain_mut(|send| {

@@ -1732,6 +1732,7 @@ fn each_starting_row_draws_its_own_current_start_phase() {
     second_clock.track(Some(&second_id), "codex");
     second_clock.mark(Phase::Briefing);
     let label = |rt: &mut Runtime<State>, wanted: &str| {
+        rt.update_if(|s, _| send_away::poll(s));
         rt.frame(0.05);
         let drawn = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("live-step-label"))
             .expect("the selected starting row draws a headline");
@@ -1750,6 +1751,7 @@ fn each_starting_row_draws_its_own_current_start_phase() {
     press(&mut rt, &format!("conversation-open-{fresh}:2"));
     label(&mut rt, "Reading the folder…");
     second_clock.mark(Phase::StartingRuntime);
+    assert!(rt.update_if(|s, _| send_away::poll(s)), "a phase-only data wake redraws the mounted line");
     label(&mut rt, "Starting Codex…");
     press(&mut rt, &format!("conversation-open-{fresh}:1"));
     label(&mut rt, "Briefing…");
