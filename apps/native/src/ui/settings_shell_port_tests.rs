@@ -474,9 +474,15 @@ fn general_and_appearance_fit_with_the_full_sidebar_at_minimum_window_width() {
             // The wrapped status and the buttons may share a line only when
             // their combined widths and both CSS gaps fit that line.
             let gap = token("--lc-space-3:");
-            if install[1] < check[1] + check[3] && status[1] < check[1] + check[3] {
-                assert!(status[2] + check[2] + install[2] + 2.0 * gap <= row[2] + 0.25);
+            let mut lines: Vec<(f32, f32, f32)> = vec![];
+            for part in [status, check, install] {
+                let (top, bottom) = (part[1], part[1] + part[3]);
+                match lines.last_mut().filter(|line| top < line.1 && bottom > line.0) {
+                    Some(line) => *line = (line.0.min(top), line.1.max(bottom), line.2 + gap + part[2]),
+                    None => lines.push((top, bottom, part[2])),
+                }
             }
+            assert!(lines.iter().all(|line| line.2 <= row[2] + 0.25), "{lines:?} in {row:?}");
         }
     }
 }

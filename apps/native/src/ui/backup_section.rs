@@ -725,7 +725,8 @@ mod electron_backup_tests {
         );
         rt.frame(0.0);
         let preview: Vec<_> = rt.elements().into_iter().filter_map(|item| item.text).collect();
-        assert!(preview.iter().any(|line| line == "Holds: 1 teammate · 15 KB"), "{preview:?}");
+        // Screens.tsx:1246-1249: a term and its value, `<dt>Holds</dt><dd>…</dd>`.
+        assert!(preview.windows(2).any(|pair| pair[0] == "Holds" && pair[1] == "1 teammate · 15 KB"), "{preview:?}");
         // Screens.tsx:1244: when it was made reads as a person's clock here, never the record's UTC line.
         let here = chrono::DateTime::parse_from_rfc3339("2026-11-03T10:00:00Z").unwrap().with_timezone(&chrono::Local);
         let made = format!("{} by Locust 0.882.0", here.format("%-m/%-d/%Y, %-I:%M:%S %p"));
