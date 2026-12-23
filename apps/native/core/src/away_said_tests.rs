@@ -31,3 +31,16 @@ fn a_failure_says_why_and_a_long_line_is_cut() {
     let quiet = vec![json!({"type": "message.delta", "payload": {"text": "Done.", "final": true}}), json!({"type": "run.failed", "payload": {}})];
     assert_eq!(said_of(&quiet).as_deref(), Some("Done."));
 }
+
+#[test]
+fn away_reply_summary_reads_markdown_words_and_keeps_literal_marks() {
+    for (reply, expected) in [
+        ("### **Round 8** found two causes in `src/ui`. See [the notes](https://example.test/notes).", "Round 8 found two causes in src/ui. See the notes."),
+        ("- A _list_ starts here.\n- This line is omitted.", "A list starts here."),
+        ("1. First result.", "First result."),
+        ("Keep * and snake_case and a lone `.", "Keep * and snake_case and a lone `."),
+    ] {
+        let events = [serde_json::json!({"type":"message.delta","payload":{"text":reply,"final":true}})];
+        assert_eq!(said_of(&events).as_deref(), Some(expected));
+    }
+}

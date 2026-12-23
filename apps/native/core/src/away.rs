@@ -277,9 +277,29 @@ fn first_line_bounded(text: &str) -> Option<String> {
     })
 }
 
-/// lastSaid: the first line of the run's last final reply, or nothing.
+/// The first rendered line of a reply, preserving punctuation that Markdown treats as text.
+fn first_reply_line(text: &str) -> Option<String> {
+    use pulldown_cmark::{Event, Parser, TagEnd};
+
+    let mut line = String::new();
+    for event in Parser::new(text) {
+        match event {
+            Event::Text(words) | Event::Code(words) | Event::Html(words) | Event::InlineHtml(words) => line.push_str(&words),
+            Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock) => {
+                if !line.trim().is_empty() {
+                    break;
+                }
+                line.clear();
+            }
+            _ => {}
+        }
+    }
+    first_line_bounded(&line)
+}
+
+/// lastSaid: the first line of the run's last final reply, as plain words on Home.
 pub fn last_said(events: &[Value]) -> Option<String> {
-    events.iter().rev().filter(|e| e["type"] == "message.delta" && e["payload"]["final"] == true).find_map(|e| first_line_bounded(e["payload"]["text"].as_str()?))
+    events.iter().rev().filter(|e| e["type"] == "message.delta" && e["payload"]["final"] == true).find_map(|e| first_reply_line(e["payload"]["text"].as_str()?))
 }
 
 /// awaySaid: what a run that ended while the person was away came to: why it failed, else the answer's first line.
