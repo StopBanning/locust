@@ -311,6 +311,8 @@ fn a_pointer_picked_file_completion_returns_the_message_keyboard() {
     // and its centre, just as a pointer in the window can.
     let all = rt.elements();
     let label = words(&all, "README.md");
+    // Composer.tsx:2074: the completion's full path remains available on hover.
+    assert!(all.iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("file-completion-")) && e.help.as_deref() == Some("README.md")));
     let row = label.rect;
     completion_press(&mut rt, row);
     assert_eq!(rt.state.attached, ["README.md"]);
@@ -330,7 +332,11 @@ fn a_pointer_picked_runtime_command_returns_the_keyboard_for_arguments() {
     completion_type(&mut rt, "/rev");
     let index = crate::composer_wiring::slash_choices_now(&rt.state).iter()
         .position(|c| c.name == "review" && matches!(c.action, composer::SlashAction::Runtime)).unwrap();
-    let row = find(&rt.elements(), &crate::composer_wiring::slash_row_key(index)).rect;
+    // Composer.tsx:2114: the command, argument hint and detail are the title.
+    let elements = rt.elements();
+    let completion = find(&elements, &crate::composer_wiring::slash_row_key(index));
+    assert_eq!(completion.help.as_deref(), Some("/review what to review — Review a change"));
+    let row = completion.rect;
     completion_press(&mut rt, row);
     assert!(crate::composer_wiring::slash_choices_now(&rt.state).is_empty(), "the command takes arguments now");
     still_typing_after_completion(&mut rt, "/review ");

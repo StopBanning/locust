@@ -118,6 +118,9 @@ fn offers_send_now_without_stopping_where_the_run_takes_it_and_keeps_stop_and_se
     let mut rt = window(s);
     let send_now = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("queued-steer-now")).expect("Send now is offered");
     let stop_and_send = drawn(&rt, "Stop and send now").expect("Stop and send now stays");
+    // Composer.tsx:1941: Stop and send explains both effect and shortcut.
+    let stop = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("queued-stop-and-send")).unwrap();
+    assert_eq!(stop.help, Some(format!("Stops Ash and sends this now ({} while typing)", crate::sidebar::window_keys("Ctrl+Enter"))));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Send now") && e.rect[0] >= send_now.rect[0] - 0.5));
     assert!(send_now.rect[0] < stop_and_send.rect[0], "Send now comes first");
     // Its title says it goes without stopping (Composer.tsx@3dd0bca:1951).

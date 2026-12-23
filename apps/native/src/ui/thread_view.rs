@@ -681,6 +681,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 let cmd = command.clone();
                 menu = menu.child(
                     el().key(crate::composer_wiring::slash_row_key(index)).w_full()
+                        .help(format!("{name} — {detail}"))
                         .padding(6.0)
                         .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
                         .fill(if active { p.selected } else { completion_ground })
@@ -815,6 +816,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                         let picked = choice.clone();
                         menu = menu.child(
                             el().w_full()
+                                .key(format!("file-completion-{index}"))
+                                .help(path.clone())
                                 .padding(6.0)
                                 .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
                                 .fill(if active { p.selected } else { completion_ground })
@@ -885,6 +888,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             if queue_on_screen_running(s) {
                 actions = actions.child(
                     el().padding(6.0)
+                        .key("queued-stop-and-send")
+                        .help(format!("Stops {} and sends this now ({} while typing)", working_name(s), crate::sidebar::window_keys("Ctrl+Enter")))
                         .child(
                             text(composer::STOP_AND_SEND_NOW_LABEL)
                                 .font(type_::LABEL)

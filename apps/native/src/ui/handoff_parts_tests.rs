@@ -128,6 +128,11 @@ fn takes_the_words_typed_on_each_side_of_the_switch_never_the_hosts_briefing() {
 fn marks_the_earlier_messages_the_finished_steps_and_the_last_reply_as_droppable_and_nothing_else() {
     let rt = drawn(composer("claude", &[]));
     assert_eq!(controls(&rt), ["Leave out the earlier messages", "Leave out the steps it finished", "Leave out its last reply"]);
+    // Composer.tsx:2005: each omitted part explains what the press does.
+    for (id, words) in [("earlier", "the earlier messages"), ("settled", "the steps it finished"), ("summary", "its last reply")] {
+        let entry = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(format!("handoff-omit-{id}").as_str())).unwrap();
+        assert_eq!(entry.help, Some(format!("Leave out {words}: it is not sent with this message")));
+    }
     assert!(!controls(&rt).iter().any(|c| c.contains("task") || c.contains("never reported back")), "{:?}", controls(&rt));
 }
 
