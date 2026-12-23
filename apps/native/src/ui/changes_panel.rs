@@ -563,7 +563,7 @@ fn more_menu(s: &State, p: &Palette, beside: bool) -> El {
             .radius(crate::look::shape::CHANGES_PANEL_MORE_MENU_CORNER)
             .hover(l.c(if beside { "bg-control" } else { "bg-selected" }))
             .hover_group()
-            .child(text(words).font(if beside { description(&l) } else { l.ty.control })
+            .child(text(words.clone()).font(if beside { description(&l) } else { l.ty.control })
                 .color(l.c(if beside { "text-secondary" } else { "text-primary" }))
                 .group_color(l.c("text-primary")))
             .role("menuitem")
@@ -889,6 +889,9 @@ fn changed_files(panel: &Panel, diff: &changes::Folder, p: &Palette, beside: boo
                 .hover(if active { Color::TRANSPARENT } else { l.c("hover-surface") })
                 .child(text(words).font(if beside { description(&l) } else { type_::BODY })
                     .color(l.c(if active { "text-primary" } else { "text-secondary" })).truncate());
+            if sha != "all" {
+                commit = commit.help(words);
+            }
             if let Some(meta) = meta {
                 commit = commit.child(text(meta).font(rune::TextStyle { size: crate::look::type_::CHANGES_COMMIT_META_PX, line_height: crate::look::type_::CHANGES_COMMIT_META_PX * type_::LEADING, ..type_::LABEL.mono() }).color(l.c("text-muted")).truncate());
             }

@@ -225,3 +225,12 @@ fn pressing_a_commit_reads_that_commit_rather_than_all_changes() {
     assert_eq!(read.showing, first, "the press read something other than the pressed commit");
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+
+// ChangesPanel.tsx:202 gives the uncut commit subject in the title.
+#[test]
+fn job207_commit_hover_keeps_the_full_subject() {
+    let rt = draw(panel());
+    assert_eq!(element(&rt, "changes-commit-abc").help.as_deref(), Some("A change"));
+    assert_eq!(element(&rt, "changes-commit-all").help, None);
+}
