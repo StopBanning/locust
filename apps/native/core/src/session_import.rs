@@ -29,6 +29,9 @@ fn tell_import_published() {
     if let Some(hook) = AFTER_IMPORT_PUBLISH.with(|hook| hook.borrow_mut().take()) { hook(); }
 }
 
+#[path = "session_import_transaction.rs"]
+mod transaction;
+
 const HEAD_BYTES: usize = 64 * 1024;
 const TAIL_BYTES: usize = 256 * 1024;
 const OPEN_NOW_MS: i64 = 2 * 60_000;
@@ -1430,12 +1433,14 @@ pub fn import_session_with_id(
                 .into(),
         );
     }
-    let mut imports = store.seeded_json("terminal-imports.json", json!({}))?;
-    if !imports.is_object() {
-        return Err("Terminal import history could not be read. Nothing was imported.".into());
-    }
-    if imports.get(&session.session_id).is_some_and(|v| !v.is_null()) {
-        return Err("That conversation is already in Locust.".into());
+    // The source can disappear after an interrupted import. Finish its
+    // already-recorded plan before consulting the source again.
+    {
+        let _guard = crate::shared_write::lock(store, transaction::INDEX)?;
+        let mut imports = transaction::read_locked(store)?;
+        if let Some(recovered) = transaction::existing(store, &mut imports, &session.session_id)? {
+            return Ok(recovered);
+        }
     }
 
     let all = match session.runtime {
@@ -1476,6 +1481,24 @@ pub fn import_session_with_id(
     let skipped = keep_from;
     let exchanges: Vec<Exchange> = all.into_iter().skip(keep_from).collect();
 
+    // Reading the agent's transcript may take time and need no authority.
+    // Recheck under the cross-process mutation gate before recording anything.
+    let _guard = crate::shared_write::lock(store, transaction::INDEX)?;
+    let mut imports = transaction::read_locked(store)?;
+    if let Some(recovered) = transaction::existing(store, &mut imports, &session.session_id)? {
+        return Ok(recovered);
+    }
+    // Older versions may have published a ledger but not yet written a receipt.
+    // A stale listed row must not import a second conversation over that one.
+    let mut already_held = HashSet::new();
+    if let Ok(dir) = store.ledger_dir() {
+        collect_thread_ids(&dir, &mut already_held);
+    }
+    collect_thread_ids(&store.electron().join("mission-ledger"), &mut already_held);
+    if already_held.contains(&session.session_id) {
+        return Err("That conversation is already in Locust. An interrupted import may have left it there; open that conversation rather than bringing it in again.".into());
+    }
+
     let cwd = folders::same_as(store, Path::new(&session.cwd))
         .unwrap_or_else(|_| session.cwd.clone());
     let workspace_id = people::workspace_id(Path::new(&cwd));
@@ -1484,9 +1507,8 @@ pub fn import_session_with_id(
     let runtime = session.runtime.as_str();
     let resolved_route_id = format!("{runtime}-account:default");
     let mut previous: Option<String> = None;
-    let mut first: Option<String> = None;
     let mut last_finished = String::new();
-    let count = exchanges.len();
+    let mut staged = Vec::with_capacity(exchanges.len());
 
     for (idx, exchange) in exchanges.into_iter().enumerate() {
         let mission_id = format!("mission_{}", create_id()?);
@@ -1592,30 +1614,15 @@ pub fn import_session_with_id(
             writeln!(f, "{record}").map_err(|e| e.to_string())?;
         }
         f.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(
-            dir.join(&pending),
-            store.write_path(&mission_id).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-
-        #[cfg(test)]
-        tell_import_published();
+        drop(f);
+        let sha = transaction::digest_file(store, &dir.join(&pending))?;
+        staged.push(transaction::StagedTurn { mission: mission_id.clone(), digest: sha });
         last_finished = exchange.finished;
-        if first.is_none() {
-            first = Some(mission_id.clone());
-        }
         previous = Some(mission_id);
     }
 
-    imports[&session.session_id] = json!({ "through": last_finished });
-    store.save_json("terminal-imports.json", &imports)?;
-
-    Ok(ImportSuccess {
-        mission_id: previous.unwrap(),
-        first_mission_id: first.unwrap(),
-        title: session.title.clone(),
-        turns: count,
-        skipped,
+    transaction::publish(store, &mut imports, &session.session_id, transaction::Pending {
+        turns: staged, through: last_finished, title: session.title.clone(), skipped,
     })
 }
 
@@ -1626,7 +1633,7 @@ pub fn list_all_for_window(
     opencode_runner: &dyn OpenCodeRunner,
     now_ms: Option<i64>,
 ) -> (Vec<ImportableSession>, Vec<String>) {
-    let mut warnings = Vec::new();
+    let mut warnings = transaction::recover_interrupted_imports(store);
     let mut other_sessions = Vec::new();
 
     match OpenCodeSessionReader::new(RunnerRef(opencode_runner)).list(now_ms) {

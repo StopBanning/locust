@@ -230,7 +230,7 @@ impl Store {
         // over an old name. That must share the transaction gate too. A plain read must never wait
         // for it, including from paint: if busy, the next ordinary read can recover the file.
         let _repair = if !locked && is_empty() && matches!(
-            name, "teammates.json" | "memories.json" | "routines.json" | "approval-rules.json" | "conversation-references.json"
+            name, "teammates.json" | "memories.json" | "routines.json" | "approval-rules.json" | "conversation-references.json" | "terminal-imports.json"
         ) {
             Some(crate::shared_write::try_lock(self, name)?)
         } else {

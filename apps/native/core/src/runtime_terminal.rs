@@ -757,13 +757,26 @@ pub fn catch_up_with(anchor: &str, facts: &CatchUpFacts) -> Result<CaughtUp, Str
     let Some(text) = facts.reader.read(runtime, &id) else {
         return Ok(settled);
     };
-    let imports = match facts.store.seeded_json("terminal-imports.json", serde_json::json!({})) {
+    // Initial imports also change this watermark. Hold the shared gate only
+    // once the external source has been read, and do not branch from a tip
+    // another process advanced while the read was in progress.
+    let _shared = crate::shared_write::lock(facts.store, "terminal-imports.json")
+        .inspect_err(|_| facts.reader.forget(runtime, &id))?;
+    if crate::native::real_tip(anchor)? != newest {
+        facts.reader.forget(runtime, &id);
+        return Ok(settled);
+    }
+    let imports = match facts.store.seeded_json_locked("terminal-imports.json", serde_json::json!({})) {
         Ok(imports) if imports.is_object() => imports,
         _ => {
             facts.reader.forget(runtime, &id);
             return Err("Terminal import history could not be read. Nothing was imported.".into());
         }
     };
+    if imports[&id].get("pending").is_some() {
+        facts.reader.forget(runtime, &id);
+        return Err("An interrupted import has not finished. Open the import list before bringing in terminal activity.".into());
+    }
     let end = rows
         .last()
         .and_then(|r| r["occurredAt"].as_str())

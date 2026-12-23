@@ -871,6 +871,8 @@ mod interrupted_imports {
         let (store, places, session) = inputs(&tmp.0);
         let first = missions(&store);
         assert_eq!(first.len(), 1);
+        assert!(crate::shared_write::try_lock(&store, "terminal-imports.json").is_err(),
+            "publication still holds the cross-process import gate");
         let first_id = first[0].file_stem().unwrap().to_string_lossy().into_owned();
         let before = fs::read(&first[0]).unwrap();
         old.0.kill().unwrap();
@@ -888,4 +890,53 @@ mod interrupted_imports {
         let kept = store.seeded_json("terminal-imports.json", json!({})).unwrap();
         assert_eq!(kept[SESSION]["through"], "2026-09-29T20:00:15.000Z");
     }
+    #[test]
+    fn an_interrupted_import_with_a_changed_stage_is_explicit_and_never_replayed() {
+        struct NoProvider;
+        impl OpenCodeRunner for NoProvider {
+            fn run_opencode(&self, _: &[&str]) -> Result<Option<String>, String> { Ok(None) }
+        }
+        let tmp = TempRoot::new("changed-stage");
+        let mut old = spawn(KILLED, &tmp.0, "killed");
+        wait_for(&tmp.0.join("published.ready"));
+        let (store, places, session) = inputs(&tmp.0);
+        old.0.kill().unwrap();
+        assert!(!old.0.wait().unwrap().success());
+        let visible = missions(&store);
+        assert_eq!(visible.len(), 1);
+        let first = fs::read(&visible[0]).unwrap();
+        let plan = store.seeded_json("terminal-imports.json", json!({})).unwrap();
+        let missing = plan[SESSION]["pending"]["turns"][1]["mission"].as_str().unwrap();
+        let stage = store.ledger_dir().unwrap().join(format!(".{missing}.tmp"));
+        fs::write(stage, "not the staged ledger").unwrap();
+        let (_, warnings) = list_all_for_window(&store, &places, &NoProvider, None);
+        assert!(warnings.iter().any(|words| words.contains("saved turns could not all be verified")), "{warnings:?}");
+        let refused = import_session(&store, &places, &session, Some(&|_| panic!("an interrupted import must not read the source again")));
+        assert!(refused.unwrap_err().contains("nothing was imported again"));
+        assert_eq!(missions(&store), visible);
+        assert_eq!(fs::read(&visible[0]).unwrap(), first);
+    }
+
+    #[test]
+    fn opening_the_import_list_finishes_the_interrupted_conversation_without_the_provider() {
+        struct NoProvider;
+        impl OpenCodeRunner for NoProvider {
+            fn run_opencode(&self, _: &[&str]) -> Result<Option<String>, String> { Ok(None) }
+        }
+        let tmp = TempRoot::new("recover-list");
+        let mut old = spawn(KILLED, &tmp.0, "killed");
+        wait_for(&tmp.0.join("published.ready"));
+        let (store, places, session) = inputs(&tmp.0);
+        old.0.kill().unwrap();
+        assert!(!old.0.wait().unwrap().success());
+        let before = missions(&store);
+        let (_, warnings) = list_all_for_window(&store, &places, &NoProvider, None);
+        assert!(warnings.iter().any(|w| w.contains("interrupted import was finished")), "{warnings:?}");
+        let visible = missions(&store);
+        assert_eq!(visible.len(), 2);
+        assert!(visible.contains(&before[0]));
+        let again = import_session(&store, &places, &session, Some(&|_| panic!("a completed receipt must prevent source access")));
+        assert_eq!(again.unwrap_err(), "That conversation is already in Locust.");
+    }
+
 }
