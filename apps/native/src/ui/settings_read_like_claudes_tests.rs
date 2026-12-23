@@ -200,7 +200,8 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             SettingsPageId::Memory => &["settings-memory-card"],
             // Screens.tsx:3754–3762 and shell.css:25628–25636 enclose the whole Trash section,
             // not the individual rows in it (shell.css:6116–6153).
-            SettingsPageId::Privacy => &["trash-section"],
+            // Screens.tsx:3765–3779 uses the same standalone section for Backup.
+            SettingsPageId::Privacy => &["trash-section", "privacy-backup-section"],
             // Screens.tsx:2246–2332 and shell.css:25892–25906: one shared box, never boxes on the inner rows.
             SettingsPageId::Relay => &["settings-relay-box"],
             // OwnModels.tsx:122 and shell.css:12665–12680: this exact form is a card.
