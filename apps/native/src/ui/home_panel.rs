@@ -2259,8 +2259,6 @@ fn home_team_card(
         .fill(ground)
         .border(1.0, edge)
         .border_layout()
-        .hover(l.c("hover-surface"))
-        .hover_border(l.c("hover-border"))
         .hover_motion(ease, ease)
         .hover_group_focus()
         .focusable(true)
@@ -2291,6 +2289,11 @@ fn home_team_card(
         .key(format!("home-card-{}", mate.id))
         .role("button")
         .label(home_card_label(&mate.name, &mate.role, state.as_ref().map(|st| st.spoken.as_str()), mate.busy, route.as_ref().map(|r| r.route.as_str())));
+    // shell.css:7394–7402 and 7588–7593: focus reveals the chevron and keeps its ring.
+    // Only pointer hover on the card itself paints its wash and border.
+    if hovered {
+        card = card.hover(l.c("hover-surface")).hover_border(l.c("hover-border"));
+    }
     if state.is_none() {
         let last_worked = locust_core::home_team_state::last_worked_phrase(last_worked_at(s, &mate.id).as_deref(), chrono::Utc::now());
         card = card.help(last_worked);

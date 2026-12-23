@@ -847,3 +847,26 @@ fn the_sidebar_focus_stays_on_the_pressed_row_when_another_conversation_opens() 
         assert_eq!(rt.painted_fill("conversation-open-still-02"), Some(Color::TRANSPARENT), "selection wins over hover");
     }
 }
+
+// Electron shell.css:20119–20127 and tokens.css:1007–1015 reserve the wash for hover and the ring for focus.
+#[test]
+fn a_focused_sidebar_face_keeps_its_ring_without_the_hover_wash() {
+    let mut s = one("quick", "A quick check");
+    s.teammates = vec![mate("tm_wren", "Wren"), mate("tm_ada", "Ada")];
+    let mut rt = draw(s);
+    rt.set_tab_visits_controls(true);
+    let key = "teammate-tm_wren";
+    let rest = rt.painted_fill(key);
+    for _ in 0..30 {
+        if info(&rt, key).focused { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.016);
+    }
+    settle(&mut rt);
+    assert!(info(&rt, key).focus_visible);
+    assert_eq!(rt.painted_fill(key), rest);
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    assert!(info(&rt, key).hover > 0.99, "an unselected face still takes pointer hover");
+}
