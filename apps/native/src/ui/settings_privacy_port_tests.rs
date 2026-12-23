@@ -511,3 +511,16 @@ fn privacy_keeps_unavailable_review_and_backup_controls_in_place_at_minimum_widt
         assert!(button.rect[0] + button.rect[2] <= card[0] + card[2] + 0.25);
     }
 }
+
+#[test]
+fn retention_disclosure_marker_turns_over_the_css_transition() {
+    let mut rt = fixture(true, FontSmoothing::Off, |_| {});
+    let angle = |rt: &Runtime<State>| rt.presented_pose("privacy-retention-more-marker").unwrap().rotation();
+    assert_eq!(angle(&rt), 0.0);
+    press(&mut rt, "how-it-works-privacy");
+    rt.frame(0.06);
+    assert!(angle(&rt) > 0.0 && angle(&rt) < std::f32::consts::FRAC_PI_2);
+    rt.settle_all();
+    rt.frame(0.0);
+    near(angle(&rt), std::f32::consts::FRAC_PI_2);
+}

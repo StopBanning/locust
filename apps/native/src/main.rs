@@ -3120,6 +3120,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= home_panel::update_whats_new(s, tx);
     changed |= usage_line::poll(s);
     changed |= usage_panel::poll(s);
+    changed |= backup_section::poll(s, tx);
     changed |= agent_card_ui::poll(s);
     changed |= take_limits(s);
     changed |= picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
