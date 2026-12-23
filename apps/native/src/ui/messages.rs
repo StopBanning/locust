@@ -69,7 +69,7 @@ fn live_thread_face(s: &State, live: &locust_core::thread_view::LiveLine, p: &Pa
 }
 
 /// Where the ui-th bubble's turn is among the conversation's turns: every turn but the fixes Locust sent back.
-fn person_turn_at(metas: &[ledger::Metadata], ui: usize) -> Option<usize> {
+pub(super) fn person_turn_at(metas: &[ledger::Metadata], ui: usize) -> Option<usize> {
     metas.iter().enumerate().filter(|(_, m)| locust_core::conversation_turns::fix_of_turn(m).is_none()).nth(ui).map(|(i, _)| i)
 }
 

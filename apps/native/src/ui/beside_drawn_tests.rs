@@ -1,6 +1,6 @@
 //! Electron's `a-conversation-opens-beside-another.test.tsx` through the window: the conversation beside as the whole
 //! window draws it (`crate::view`, whose panes are the file viewer, the conversation beside, Review changes and the
-//! inspector), its lines from a turn's items (`beside_lines`, what the sidebar's Open beside reads), and the right-click
+//! inspector), its thread from a turn's items (what `beside::poll` reads), and the right-click
 //! menu that offers it (`context_menu::conversation_menu`). Events and words are Electron's, written out.
 use super::*;
 use serde_json::json;
@@ -31,8 +31,8 @@ fn window_with_beside(middle: &str, prep: impl FnOnce(&mut State)) -> rune::Runt
         mission_id: "mission_sable".into(),
         title: "Count from 1 to 150.".into(),
         owner_name: Some("Sable".into()),
-        prompt: String::new(),
-        reply_lines: beside_lines(&sables_turn()),
+        items: sables_turn(),
+        ..Default::default()
     });
     prep(&mut s);
     let mut rt = rune::Runtime::new(s, crate::view, (1800.0, 1000.0), rune::Env::new(true, 1.0));

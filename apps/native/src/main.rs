@@ -1193,6 +1193,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
     file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
+    s.beside_job.set_waker(waker.clone());
     s.limits_job.set_waker(waker.clone());
     usage_panel::set_waker(s, waker.clone());
     s.pet_picks.thumbs_job.set_waker(waker.clone());
@@ -3149,6 +3150,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= pet_faces::poll(s, tx);
     changed |= terminal_panel::poll(s);
     changed |= side_chat::poll(s);
+    changed |= beside::poll(s, now, tx);
     changed |= review_changes::poll(s, tx);
     changed |= compare_view::poll_file_work(s);
     changed |= compare_view::poll_kept_opening(s, tx);

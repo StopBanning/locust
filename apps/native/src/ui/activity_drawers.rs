@@ -1832,6 +1832,19 @@ pub(super) fn activity_group_for_column(
     activity_group_with_authority(items, p, s, scope, position, &CloudFileAuthority::column(column))
 }
 
+/// A run of steps as its one line, with nothing to open: the conversation beside is only watched (`beside_thread`).
+pub(super) fn steps_said(items: &[ledger::Item], scope: &str, p: &Palette) -> El {
+    let l = crate::look::controls::Look::of(p);
+    let key = format!("{scope}/group/{}", activity_id(&items[0]));
+    let finished = items.iter().all(|i| !matches!(i, ledger::Item::Tool { detail, .. } if !detail.finished));
+    let (_, line) = group_facts(&key, items, finished, None, false);
+    let rest: Vec<&locust_core::steps_line::Segment> = line.segments[1..].iter().collect();
+    let amber = line.segments[0].amber.then(|| l.c("amber-text"));
+    row().key(format!("fold/{key}")).self_start().max_w_frac(1.0).center_y().gap(STEP_LINE_GAP).py(STEP_LINE_PAD_Y)
+        .child(step_words(&key, line.segments[0].text.clone(), amber, p).first_line_that_fits(line.shorter.clone(), Some(line.title.clone())))
+        .children(step_extras(&key, &rest, &l))
+}
+
 fn activity_group_with_authority(
     items: &[ledger::Item], p: &Palette, s: &State, scope: &str, position: locust_core::steps_fold::GroupPosition, authority: &CloudFileAuthority,
 ) -> El {

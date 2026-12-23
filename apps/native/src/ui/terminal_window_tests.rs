@@ -88,7 +88,7 @@ fn terminal_opening_shows_the_workroom_and_hides_competing_panes_without_discard
         });
         s.beside = Some(beside::BesideState {
             mission_id: "another".into(), title: "Another conversation".into(), owner_name: None,
-            prompt: "First message".into(), reply_lines: vec![],
+            items: vec![ledger::Item::User("First message".into())], ..Default::default()
         });
         s.file_view = Some((reply_actions::FileTarget {
             path: "elsewhere.txt".into(), start: 1, end: 1,

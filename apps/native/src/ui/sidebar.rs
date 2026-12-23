@@ -1156,25 +1156,13 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
                 .and_then(|(_, c)| c.conversation_id.clone())
                 .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
             if beside::beside_allowed(middle.as_deref(), mission_id) {
-                let snapshot = ledger_dir()
-                    .map(|dir| native::session(dir, mission_id.into()).poll())
-                    .transpose()
-                    .map_err(|e| e.to_string());
-                let snapshot = match snapshot {
-                    Ok(value) => value,
-                    Err(error) => {
-                        s.status = error;
-                        s.status_tone = StatusTone::Amber;
-                        return;
-                    }
-                };
-                let lines = snapshot.as_ref().map(|snap| beside::beside_lines(&snap.items)).unwrap_or_default();
+                // Drawn at once, and read off the window's thread (`beside::poll`).
                 s.beside = Some(beside::BesideState {
                     mission_id: mission_id.into(),
                     title,
                     owner_name,
-                    prompt: String::new(),
-                    reply_lines: lines,
+                    reader: ledger_dir().map(|dir| native::session(dir, mission_id.into())),
+                    ..Default::default()
                 });
             }
             Ok(())

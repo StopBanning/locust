@@ -1099,8 +1099,11 @@ pub(super) fn org_beside_scene(s: &mut State) {
         mission_id: "sample-2".into(),
         title: "Count from 1 to 150.".into(),
         owner_name: Some("Sable".into()),
-        prompt: "Count from 1 to 150.".into(),
-        reply_lines: vec!["1".into(), "2".into(), "3".into()],
+        items: vec![
+            ledger::Item::User("Count from 1 to 150.".into()),
+            ledger::Item::Assistant { item_id: "count".into(), text: "Counting **one line** at a time, as `count.sh` does:\n\n1. one\n2. two\n3. three".into(), r#final: true },
+        ],
+        ..Default::default()
     });
 }
 

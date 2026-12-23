@@ -1,0 +1,182 @@
+//! The conversation beside is the conversation itself (BesideConversation.tsx:77-103 draws the middle's own `Thread`): its
+//! replies as formatted text, its steps as lines, and kept up with while it runs. Read from a record on disk, as the
+//! window reads it.
+use super::*;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+const ID: &str = "m_beside_live";
+
+struct Record {
+    dir: PathBuf,
+    lines: Vec<Value>,
+}
+
+impl Record {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("locust-beside-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir(&dir).unwrap();
+        let mut record = Self { dir, lines: vec![json!({
+            "schemaVersion": 27, "recordType": "mission.created",
+            "metadata": { "missionId": ID, "runtime": "codex", "model": "test", "createdAt": "2026-12-10T20:00:00Z", "prompt": "Tidy the notes." }
+        })] };
+        record.event("run.started", json!({}));
+        record
+    }
+
+    fn event(&mut self, name: &str, payload: Value) {
+        let n = self.lines.len();
+        self.lines.push(json!({
+            "schemaVersion": 27, "recordType": "mission.event", "event": {
+                "sequence": n, "type": name, "sourceAdapter": "codex", "payload": payload, "occurredAt": format!("2026-12-10T20:00:{n:02}Z"),
+            }
+        }));
+        let bytes: String = self.lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(self.dir.join(format!("{ID}.jsonl")), bytes).unwrap();
+    }
+
+    fn says(&mut self, words: &str, whole: bool) {
+        self.event("message.delta", json!({"itemId": "said", "operation": "replace", "text": words, "final": whole}));
+    }
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A window with `record`'s conversation beside, and what tells that a read of it landed.
+fn window(record: &Record) -> (rune::Runtime<State>, Receiver<()>) {
+    let mut s = State { demo: true, ..Default::default() };
+    s.teammates.push(Teammate { id: "tm_sable".into(), name: "Sable".into(), role: String::new(), runtime: Some("codex".into()), model: None, account: None, busy: false, runs_in: "ask".into(), folder: None });
+    if crate::pages::is(&s, crate::pages::Page::Home) {
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    }
+    s.beside = Some(BesideState {
+        mission_id: ID.into(),
+        title: "Tidy the notes.".into(),
+        owner_name: Some("Sable".into()),
+        reader: Some(ledger::Session::new(record.dir.clone(), ID.into()).with_headless_replay(None, true)),
+        ..Default::default()
+    });
+    let (wake, woke) = std::sync::mpsc::channel();
+    s.beside_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = rune::Runtime::new(
+        s,
+        |s, _| row().w_full().h_full().child(el().key("middle").grow(1.).h_full()).child(beside_panel(s, &Palette::new(true)).unwrap_or_else(col)),
+        (1200.0, 900.0),
+        rune::Env::new(true, 1.0),
+    );
+    rt.poll = Some(poll);
+    rt.frame(0.0);
+    (rt, woke)
+}
+
+fn landed(rt: &mut rune::Runtime<State>, woke: &Receiver<()>) {
+    woke.recv_timeout(Duration::from_secs(20)).expect("a read of the conversation beside lands");
+    rt.frame(0.0);
+}
+
+fn words(rt: &rune::Runtime<State>) -> String {
+    rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect::<Vec<_>>().join("\n")
+}
+
+fn away(rt: &rune::Runtime<State>) -> bool {
+    rt.state.beside.as_ref().unwrap().reader.is_none()
+}
+
+// case: draws the conversation itself -- what was asked and what has come back so far
+#[test]
+fn it_opens_at_once_and_draws_the_reply_as_formatted_text_under_the_owners_face() {
+    let mut record = Record::new();
+    record.says("Two notes are **out of date**:\n\n- `plan.md`\n- `todo.md`", true);
+    record.event("run.completed", json!({}));
+    let (mut rt, woke) = window(&record);
+    assert!(rt.find("beside-panel").is_some(), "the panel is there before its first read lands");
+    landed(&mut rt, &woke);
+    let drawn = words(&rt);
+    for said in ["Tidy the notes.", "out of date", "plan.md", "todo.md"] {
+        assert!(drawn.contains(said), "{said:?} in {drawn:?}");
+    }
+    assert!(!drawn.contains("**") && !drawn.contains('`') && !drawn.contains("- "), "the marks are formatting, not words: {drawn:?}");
+    let faces = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("beside-said-face-"))).count();
+    assert_eq!(faces, 1, "one face for the one run of speech");
+}
+
+#[test]
+fn it_keeps_up_while_the_conversation_runs_and_rests_when_it_is_over() {
+    let mut record = Record::new();
+    record.says("Reading the", false);
+    let (mut rt, woke) = window(&record);
+    landed(&mut rt, &woke);
+    assert!(words(&rt).contains("Reading the"));
+    assert!(rt.state.beside.as_ref().unwrap().running);
+    let next = rt.wake_deadline().expect("a running conversation is read again");
+    assert!(next <= READ_AGAIN + 0.01, "in a quarter of a second, not {next}");
+    rt.frame(0.1);
+    assert!(!away(&rt), "not read again before that");
+
+    record.says("Reading the notes now.", false);
+    rt.frame(READ_AGAIN);
+    landed(&mut rt, &woke);
+    assert!(words(&rt).contains("Reading the notes now."), "{:?}", words(&rt));
+
+    record.says("All tidy.", true);
+    record.event("run.completed", json!({}));
+    rt.frame(READ_AGAIN);
+    landed(&mut rt, &woke);
+    assert!(words(&rt).contains("All tidy."));
+    assert!(!rt.state.beside.as_ref().unwrap().running);
+    // Over: its record is only looked at, at most once a second, and nothing is read while it stays the same.
+    rt.frame(5.0);
+    assert!(!away(&rt), "an unchanged record is not read again");
+    // Something more was written to it (a follow-up, a note the host adds): read again.
+    record.says("All tidy. One more thing.", true);
+    rt.frame(1.1);
+    landed(&mut rt, &woke);
+    assert!(words(&rt).contains("One more thing."), "{:?}", words(&rt));
+}
+
+#[test]
+fn nothing_is_read_while_it_is_not_drawn_and_a_late_answer_for_another_is_dropped() {
+    let mut record = Record::new();
+    record.says("Reading the", false);
+    let (mut rt, woke) = window(&record);
+    landed(&mut rt, &woke);
+    // The middle now holds it, so the panel draws nothing.
+    rt.state.conversations.insert("tm_sable".into(), Conversation { conversation_id: Some(ID.into()), turns: vec![] });
+    rt.frame(1.0);
+    assert!(rt.find("beside-panel").is_none() && !away(&rt));
+    rt.state.conversations.clear();
+    rt.frame(0.0);
+    assert!(away(&rt), "drawn again, and read at once");
+    // Opened on another conversation while that read was under way.
+    rt.state.beside = Some(BesideState { mission_id: "m_other".into(), title: "Another".into(), ..Default::default() });
+    landed(&mut rt, &woke);
+    let beside = rt.state.beside.as_ref().unwrap();
+    assert!(beside.items.is_empty() && beside.reader.is_none(), "the other conversation keeps to itself");
+}
+
+/// A run of steps is its one line, and is not a button: there is nothing to open in a conversation that is only watched.
+#[test]
+fn its_steps_are_one_line_with_nothing_to_press() {
+    let mut record = Record::new();
+    record.event("tool.started", json!({"itemId": "look", "name": "shell", "toolKind": "command", "command": "git status", "title": "git status"}));
+    record.event("tool.completed", json!({"itemId": "look", "name": "shell", "toolKind": "command", "exitCode": 0}));
+    record.says("Nothing to tidy.", true);
+    record.event("run.completed", json!({}));
+    let (mut rt, woke) = window(&record);
+    landed(&mut rt, &woke);
+    let els = rt.elements();
+    let line = els.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&format!("fold/beside/{ID}/group/")))).expect("the steps line");
+    assert!(els.iter().any(|e| e.path.starts_with(&line.path) && e.text.as_deref().is_some_and(|t| !t.is_empty())), "the line says what was done");
+    assert_ne!(line.role, "button");
+    let thread = els.iter().find(|e| e.key.as_deref() == Some("beside-thread")).expect("the thread").path.clone();
+    let pressed: Vec<_> = els.iter().filter(|e| e.path.starts_with(&thread) && e.role == "button").map(|e| e.label.clone().or(e.text.clone())).collect();
+    assert!(pressed.is_empty(), "{pressed:?}");
+}
