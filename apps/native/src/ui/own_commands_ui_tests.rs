@@ -353,8 +353,15 @@ fn a_hand_back_from_an_own_command_refocuses_the_real_composer() {
     crate::scenes::composer_base_scene(&mut s, false);
     s.browser.initialized = true;
     write(&dir.0.join("electron/commands/hand.md"), "Check the notes.\n");
-    read_now(&mut s);
-    assert!(listed(&s).iter().any(|(name, _)| name == "hand"));
+    // The scene is deliberately demo-only, so main::poll returns before
+    // own-command discovery. Drive its actual local reader directly, without
+    // enabling unrelated agent discovery or touching the person's profile.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !listed(&s).iter().any(|(name, _)| name == "hand") {
+        crate::own_commands_ui::poll(&mut s, &mut Tx::default());
+        assert!(std::time::Instant::now() < deadline, "the local command must be discovered");
+        std::thread::yield_now();
+    }
     let mut rt = Runtime::new(s, crate::view, (1200., 1200.), Env::new(true, 1.));
     rt.on_key = Some(crate::on_key);
     rt.frame(0.);
