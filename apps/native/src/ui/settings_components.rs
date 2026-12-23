@@ -365,7 +365,7 @@ mod select_accessibility_tests;
 /// The marker in Electron's Settings More component (shell.css:12454–12460).
 pub(super) fn more_marker(l: &Look, key: &str, open: bool) -> El {
     text("›").key(format!("settings-{key}-more-marker")).font(type_::LABEL).w(10.0)
-        .color(l.c("text-muted")).group_color(l.c("text-secondary"))
+        .color(l.c("text-muted"))
         .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
         .rotate_motion(rune::Curve::tween(crate::look::motion::SETTINGS_MORE_DISCLOSURE_SECONDS, rune::Easing::EASE))
         .a11y_hidden()
@@ -377,12 +377,13 @@ pub(super) fn more_marker(l: &Look, key: &str, open: bool) -> El {
 pub(crate) fn section_more(s: &State, l: &Look, key: &'static str) -> El {
     let open = s.settings_panel.folds.is_open(key);
     let muted = l.c("text-muted");
-    let hover = l.c("text-secondary");
+    // The later pane-scoped color (shell.css:25775–25778) wins over :hover (12461).
     let summary = row().key(format!("how-it-works-{key}")).role("button")
         .label(crate::settings_pages::HOW_IT_WORKS).expanded(open).focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(l.t.px("space-3")).hover_group()
         .child(more_marker(l, key, open))
-        .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(muted).group_color(hover))
+        .child(text(crate::settings_pages::HOW_IT_WORKS).key(format!("settings-{key}-more-label"))
+            .font(type_::LABEL).color(muted))
         .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
     let mut details = col().w_full()
         .child(row().w_full().min_h(type_::BODY.line_height).center_y().child(summary));

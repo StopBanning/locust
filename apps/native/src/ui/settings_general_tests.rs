@@ -79,3 +79,88 @@ fn nothing_but_the_sections_own_spacing_stands_between_a_section_and_the_one_aft
     assert!(door.rect[1] + door.rect[3] < heading.rect[1], "the card ends above Your account: {:?} {:?}", door.rect, heading.rect);
     assert!(door.rect[3] < 400.0, "the card is the three switches and one line, not the commands: {:?}", door.rect);
 }
+
+#[test]
+fn updates_mounts_the_box_and_wraps_the_controls_inside_it() {
+    use locust_core::updates::AppUpdatePhase;
+    use rune::{Env, Runtime};
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    assert!(css.contains("max-width: 680px;\n  margin: 0 0 20px;\n  padding: 14px var(--lc-settings-box-pad);"));
+    assert!(css.contains("--lc-settings-box-pad: 16px;"));
+    assert!(css.contains("gap: var(--lc-space-3);\n}\n\n.lc-retention__plan"));
+    assert!(tokens.contains("--lc-space-3: 6px;"));
+    for width in [1200.0, 470.0] {
+        let mut s = general();
+        s.settings_panel.update.phase = AppUpdatePhase::Ready;
+        s.settings_panel.update.available_version = Some("1.2.3".into());
+        let mut rt = Runtime::new(s, |s, _| view(s, &Palette::new(true)), (width, 7000.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let nodes = rt.elements();
+        let by_key = |key: &str| nodes.iter().find(|n| n.key.as_deref() == Some(key)).unwrap();
+        let card = by_key("settings-updates-box");
+        let title = by_key("settings-update-heading");
+        let row = by_key("settings-update-control-row");
+        let check = by_key("settings-update-check");
+        let install = by_key("settings-update-install");
+        let beta = by_key("settings-update-beta-row");
+        let receipt = by_key("settings-update-receipt");
+        let l = crate::look::controls::Look::new(true);
+        assert_eq!(card.fill, l.c("text-primary").alpha(0.035));
+        assert_eq!(card.radius, 12.0);
+        assert!((title.rect[0] - card.rect[0] - 16.0).abs() < 0.25);
+        assert!((title.rect[1] - card.rect[1] - 14.0).abs() < 0.25);
+        assert!(row.rect[1] < beta.rect[1] && beta.rect[1] < receipt.rect[1]);
+        assert!((beta.rect[3] - 44.0).abs() < 0.25);
+        assert!((check.rect[3] - 30.0).abs() < 0.25);
+        assert!(check.focusable && install.focusable);
+        if width == 1200.0 {
+            assert!((card.rect[2] - 680.0).abs() < 0.25);
+            assert!((install.rect[0] - check.rect[0] - check.rect[2] - 6.0).abs() < 0.25);
+        } else {
+            assert!(install.rect[1] >= check.rect[1] + check.rect[3]);
+            for control in [check, install] {
+                assert!(control.rect[0] + control.rect[2] <= card.rect[0] + card.rect[2] - 15.75);
+            }
+        }
+    }
+}
+
+#[test]
+fn updates_disclosure_stays_muted_and_the_version_link_changes_ink_on_hover() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let early = css.find(".lc-settings__more > summary:hover { color: var(--lc-text-secondary); }").unwrap();
+    let later = css.rfind(".lc-settings__pane .lc-settings__more > summary {").unwrap();
+    assert!(early < later && css[later..].split_once('}').unwrap().0.contains("color: var(--lc-text-muted);"));
+    let mut rt = drawn(general());
+    let l = crate::look::controls::Look::new(true);
+    let node = |rt: &rune::Runtime<State>, key: &str| rt.elements().into_iter()
+        .find(|node| node.key.as_deref() == Some(key)).unwrap();
+    let hover = |rt: &mut rune::Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..6 { rt.frame(0.05); }
+    };
+    hover(&mut rt, "how-it-works-updates");
+    assert_eq!(node(&rt, "settings-updates-more-label").text_color, Some(l.c("text-muted")));
+
+    assert!(css.contains("color: var(--lc-text-primary);\n  text-decoration: underline;\n  text-underline-offset: 2px;"));
+    let draws_ink = |rt: &rune::Runtime<State>, color: rune::Color| {
+        let [x, y, w, h] = node(rt, "settings-update-whats-new-ink").rect;
+        rt.instances.iter().any(|glyph| {
+            let [gx, gy, gw, gh] = glyph.rect;
+            let (cx, cy) = (gx + gw / 2.0, gy + gh / 2.0);
+            glyph.params[1] == rune::render::KIND_GLYPH
+                && (x..x + w).contains(&cx) && (y..y + h).contains(&cy)
+                && [color.premul(1.0), color.premul_srgb(1.0)].into_iter().any(|rgba| {
+                    glyph.fill.into_iter().zip(rgba).all(|(a, b)| (a - b).abs() < 0.001)
+                })
+        })
+    };
+    let underline = "settings-update-whats-new-underline";
+    assert!(draws_ink(&rt, l.c("text-secondary")));
+    assert_eq!(node(&rt, underline).opacity, 0.0);
+    hover(&mut rt, "settings-update-whats-new");
+    assert!(draws_ink(&rt, l.c("text-primary")));
+    assert_eq!(node(&rt, underline).opacity, 1.0);
+}
