@@ -95,12 +95,12 @@ mod restored_folders_card;
 mod claude_cloud_panel;
 #[path = "ui/cloud_tasks.rs"]
 mod cloud_tasks;
-#[cfg(test)]
 #[path = "ui/cloud_hours.rs"]
 mod cloud_hours;
-#[cfg(test)]
 #[path = "ui/cloud_setup.rs"]
 mod cloud_setup;
+#[path = "ui/cloud_window.rs"]
+mod cloud_window;
 #[path = "ui/own_copies.rs"]
 mod own_copies;
 #[path = "ui/import_dialog.rs"]
@@ -1125,6 +1125,8 @@ fn setup(s: &mut State, waker: Waker) {
     locust_core::engine_api::on_change(waker.clone());
     #[cfg(any(test, target_os = "macos"))]
     let tray_waker = waker.clone();
+    // The cloud computer: the switch read and the waker kept; nothing built before the first frame.
+    cloud_window::setup(s, waker.clone());
     setup_presentation(s, waker, true);
     #[cfg(any(test, target_os = "macos"))]
     menu_bar::window::setup(s, tray_waker);
@@ -2995,6 +2997,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.demo {
         return changed;
     }
+    changed |= cloud_window::poll(s, cloud_window::FRAME_DRAWN.load(std::sync::atomic::Ordering::Acquire));
     changed |= s.handoff_glances.expire(now);
     changed |= teammate_faces::tick(s, now);
     cover_watch::observe(s, now, rune::last_input());
@@ -3619,6 +3622,8 @@ fn on_quit(s: &mut State, _: &mut Tx) {
         let was_visible = menu_bar::window::dispose(s);
         clear_closing_window(s, was_visible);
     }
+    // The cloud computer's owner stops taking requests; nothing here waits on a remote call.
+    cloud_window::close(s);
     // An explicit app quit can skip the window's on_close. Stop its terminal
     // host (including late creates) at this real before-quit hook as well.
     terminal_panel::dispose(s);
@@ -4010,6 +4015,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             ),
         );
     }
+    app = app.children(cloud_window::setup_layer(s, &p));
     if s.feedback_dialog.open {
         app = app.child(
             dialog_scrim("feedback").child(
@@ -4498,6 +4504,10 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("kit-light", kit_light_scene),
     ("icons", icons_scene),
     ("icons-light", icons_light_scene),
+    ("cloud-computers", cloud_window::computers_scene),
+    ("cloud-computers-light", cloud_window::computers_light_scene),
+    ("cloud-setup", cloud_window::setup_scene),
+    ("cloud-setup-light", cloud_window::setup_light_scene),
     ("browser", browser_panel::scene),
     ("browser-light", browser_panel::light_scene),
     ("terminal", terminal_panel::scene),
@@ -4752,6 +4762,7 @@ fn startup_times_watch(app: App<State>) -> App<State> {
     });
     let mut said = false;
     app.on_frame_drawn(move |_| {
+        cloud_window::frame_drawn();
         if first_frame_completes(&mut said) {
             handle.quit();
         }
@@ -5073,6 +5084,7 @@ fn main_window_app(placement: &locust_core::window_bounds::OpeningPlacement, cod
     .on_close(on_close)
     .on_open_url_at(link_open::opened)
     .on_quit(on_quit)
+    .on_frame_drawn(|_| cloud_window::frame_drawn())
 }
 
 /// The main window's glass options, glyph smoothing and frame: main() and the picture tests' render both take them here.

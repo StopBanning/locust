@@ -363,6 +363,8 @@ pub(super) struct State {
     pub(super) save_record: crate::save_record::Panel,
     pub(super) import_dialog: crate::import_dialog::Panel,
     pub(super) feedback_dialog: crate::feedback_dialog::Panel,
+    /// The cloud computer in the window, off unless LOCUST_NATIVE_CLOUD=1 (cloud_window.rs).
+    pub(super) cloud_computer: crate::cloud_window::CloudWindow,
     pub(super) quit_guard: crate::quit_guard_dialog::Panel,
     /// Where the sidebar/rail `+` button was laid out, so the add menu hangs from it.
     pub(super) add_menu_at: [f32; 4],
@@ -744,6 +746,7 @@ impl Default for State {
             save_record: crate::save_record::Panel::default(),
             import_dialog: crate::import_dialog::Panel::default(),
             feedback_dialog: crate::feedback_dialog::Panel::default(),
+            cloud_computer: crate::cloud_window::CloudWindow::default(),
             quit_guard: crate::quit_guard_dialog::Panel::default(),
             add_menu_at: [0.0; 4],
             session_places: None,

@@ -189,6 +189,11 @@ fn cloud_places(s: &State) -> CloudPlaces {
 #[path = "cloud_turn.rs"]
 mod cloud_turn;
 
+/// A cloud change card's answer came back and waits to be drawn (cloud_turn.rs `answers_waiting`).
+pub(super) fn cloud_answers_waiting() -> bool {
+    cloud_turn::answers_waiting()
+}
+
 pub(super) fn cloud_files_here(s: &State, mission: &str) -> Option<bool> {
     cloud_turn::files_here(s, mission)
 }

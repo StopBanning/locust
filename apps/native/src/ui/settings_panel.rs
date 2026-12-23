@@ -2220,6 +2220,12 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             looped = true;
             body = body.child(col().w_full().key(section_key("What your team remembers")).child(memory_settings::section(s, p)));
         }
+        // Screens.tsx:2589-2618, while the cloud computer is on (cloud_window.rs); off, the page is as it was.
+        SettingsPageId::Cloud if crate::cloud_window::port(s).is_some() => {
+            if let Some(section) = crate::cloud_window::settings_section(s, p) {
+                body = body.child(section);
+            }
+        }
         SettingsPageId::Workspace => return project_folder_settings::section(s, p),
         SettingsPageId::Relay => body = body.child(between_teammates(s, p)),
         SettingsPageId::WhatsNew => {
