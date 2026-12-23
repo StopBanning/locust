@@ -880,6 +880,12 @@ fn asked_twice(cmp: &Compare) -> Vec<usize> {
     cmp.slots.iter().map(|slot| slot.mission_ids.len()).collect()
 }
 
+/// The next turns go on in the columns' own conversations: the fake agent then takes a resumed one, and no new one.
+fn answers_on(store: &Store, guard: native::hooks::Guard) -> native::hooks::Guard {
+    drop(guard);
+    native::hooks::install(store.clone(), fake("m1-app-server.py", "resume"))
+}
+
 fn placeholder_of(rt: &Runtime<State>) -> Option<String> {
     rt.accessibility_tree().nodes.iter().find(|(_, n)| n.author_id() == Some("composer"))
         .and_then(|(_, n)| n.placeholder().map(str::to_owned))
@@ -888,9 +894,9 @@ fn placeholder_of(rt: &Runtime<State>) -> Option<String> {
 #[test]
 fn the_message_box_under_a_comparison_asks_every_column_of_it() {
     let (_dirs, store, mut rt) = window();
-    let _hooks = stand_in(&store);
+    let hooks = stand_in(&store);
     compare_on(&mut rt);
-    let first = sent(&mut rt, &store, "Compare these");
+    let first = sent(&mut rt, &store, "Synthetic prompt");
     pump(&mut rt, "both columns to answer", all_slots_answered);
     assert!(shown(&rt, "compare-scroll") && shown(&rt, "composer-box"), "the comparison, and the box under it");
     let (page, bx) = (one(&rt, "compare-scroll").rect, one(&rt, "composer-box").rect);
@@ -908,7 +914,8 @@ fn the_message_box_under_a_comparison_asks_every_column_of_it() {
     let names: Vec<String> = first.slots.iter().map(|slot| locust_core::compare::compare_route_name(&slot.route)).collect();
     assert_eq!(text_in(&rt, "model-chip"), [names.join(" vs ")]);
 
-    type_and_send(&mut rt, "And why?");
+    let _hooks = answers_on(&store, hooks);
+    type_and_send(&mut rt, "Synthetic follow-up");
     let again = CompareStore::from_store(&store).unwrap().get(&first.compare_id).unwrap().unwrap();
     assert_eq!(asked_twice(&again), [2, 2], "each column got it, in its own conversation");
     assert_eq!(CompareStore::from_store(&store).unwrap().list().unwrap().len(), 1, "and no second comparison began");
@@ -922,7 +929,7 @@ fn words_no_column_would_take_come_back_with_the_reason() {
     let (_dirs, store, mut rt) = window();
     let _hooks = stand_in(&store);
     compare_on(&mut rt);
-    let first = sent(&mut rt, &store, "Compare these");
+    let first = sent(&mut rt, &store, "Synthetic prompt");
     pump(&mut rt, "both columns to answer", all_slots_answered);
     CompareStore::from_store(&store).unwrap().remove(&first.compare_id).unwrap();
     type_and_send(&mut rt, "And why?");
@@ -939,9 +946,9 @@ fn kept_id(rt: &Runtime<State>) -> Option<String> {
 #[test]
 fn keeping_an_answer_opens_its_conversation_and_the_box_carries_it_on() {
     let (_dirs, store, mut rt) = window();
-    let _hooks = stand_in(&store);
+    let hooks = stand_in(&store);
     compare_on(&mut rt);
-    let first = sent(&mut rt, &store, "Compare these");
+    let first = sent(&mut rt, &store, "Synthetic prompt");
     pump(&mut rt, "both columns to answer", all_slots_answered);
     let column = first.slots[1].mission_ids[0].clone();
     rt.update(|s, _| s.composer_mode = Some("ask".into()));
@@ -958,7 +965,8 @@ fn keeping_an_answer_opens_its_conversation_and_the_box_carries_it_on() {
     settle(&mut rt);
     assert!(shown(&rt, "compare-scroll") && shown(&rt, "composer-box"), "the kept comparison, and the box under it");
     assert_ne!(placeholder_of(&rt).as_deref(), Some("Ask both…"), "it no longer asks the columns");
-    type_and_send(&mut rt, "Go on.");
+    let _hooks = answers_on(&store, hooks);
+    type_and_send(&mut rt, "Synthetic follow-up");
     assert!(crate::pages::is(&rt.state, crate::pages::Page::Conversation), "the message is in the conversation");
     assert_eq!(kept_id(&rt).as_deref(), Some(column.as_str()));
     let after = CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap();
@@ -971,7 +979,7 @@ fn words_typed_under_a_comparison_wait_there_and_not_at_home() {
     let (_dirs, store, mut rt) = window();
     let _hooks = stand_in(&store);
     compare_on(&mut rt);
-    let first = sent(&mut rt, &store, "Compare these");
+    let first = sent(&mut rt, &store, "Synthetic prompt");
     pump(&mut rt, "both columns to answer", all_slots_answered);
     click(&mut rt, "composer");
     rt.paste("Half a thought");

@@ -209,6 +209,7 @@ fn the_home_invitation_says_install_when_no_agent_is_there() {
 fn compare_invitation(started: usize, expected: &str) {
     use locust_core::compare::{Compare, CompareRoute, CompareSlot, CompareSlotId};
     let mut s = State::default();
+    crate::home_panel::home_reference_scene(&mut s);
     let slots = [CompareSlotId::A, CompareSlotId::B, CompareSlotId::C].into_iter().enumerate()
         .map(|(i, slot)| CompareSlot {
             slot,
