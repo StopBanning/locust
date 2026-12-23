@@ -253,7 +253,11 @@ impl CliSessions {
 
     /// The live sessions: real time, and a sweeper that ends an abandoned editor's turn.
     pub fn live(host: Arc<dyn CliHost>) -> Self {
-        let sessions = Self::new(host, CliOptions::default());
+        Self::live_with(host, CliOptions::default())
+    }
+
+    fn live_with(host: Arc<dyn CliHost>, options: CliOptions) -> Self {
+        let sessions = Self::new(host, options);
         let weak: Weak<Shared> = Arc::downgrade(&sessions.shared);
         let every = Duration::from_millis(sessions.shared.options.lease_ms.clamp(1, 1_000));
         let _ = std::thread::Builder::new().name("locust-editor-sessions".into()).spawn(move || {
@@ -263,7 +267,9 @@ impl CliSessions {
                 if shared.disposed.load(Ordering::SeqCst) {
                     return;
                 }
-                expire(&shared);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    expire(&shared);
+                }));
             }
         });
         sessions
@@ -280,7 +286,9 @@ impl CliSessions {
         let all: Vec<Arc<Session>> = lock(&self.shared.sessions).drain().map(|(_, s)| s).collect();
         let cancels: Vec<String> = all.iter().filter_map(|s| close(s)).collect();
         for run in cancels {
-            self.shared.host.cancel(&run);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.shared.host.cancel(&run);
+            }));
         }
     }
 
@@ -591,7 +599,9 @@ fn expire(shared: &Shared) {
         }
     }
     for run in cancels {
-        shared.host.cancel(&run);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            shared.host.cancel(&run);
+        }));
     }
 }
 
