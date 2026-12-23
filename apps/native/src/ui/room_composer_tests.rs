@@ -77,3 +77,31 @@ fn a_name_from_another_room_is_not_asked_and_the_post_asks_everyone() {
     assert_eq!(posts.len(), 1, "the post was made");
     assert!(posts[0].to.is_empty(), "put to everyone: {:?}", posts[0].to);
 }
+
+/// What went wrong stays said until the person tries again (RoomScreen.tsx formError). A room with a teammate still
+/// answering reads its file every second, and each read used to wipe the line within that second.
+#[test]
+fn a_rooms_error_outlasts_the_next_read_of_the_rooms() {
+    let (_temp, store) = crate::org::tests::temp_store();
+    let room = room_store::create(&store, "The Library", &["tm_gone".into()]).unwrap();
+    let mut rt = room_window(store, &room.room_id);
+    rt.update(|s, _| {
+        s.rooms.rename_draft.replace_text("   ");
+        submit_rename(s, room.room_id.clone());
+    });
+    assert_eq!(rt.state.rooms.error.as_deref(), Some("Give the room a name."));
+    let (send, done) = channel();
+    rt.update(|s, _| {
+        s.rooms.load_job.set_waker(Arc::new(move || {
+            let _ = send.send(());
+        }));
+        refresh(s);
+    });
+    wait(&done);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+    });
+    rt.frame(0.016);
+    assert!(rt.find("room-error").is_some(), "the error line is still drawn");
+    assert_eq!(rt.state.rooms.error.as_deref(), Some("Give the room a name."));
+}

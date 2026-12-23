@@ -99,6 +99,8 @@ pub(super) struct RoomsState {
     pub side_by_side: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
+    /// Why the rooms could not be read, kept apart from `error` so a good read does not wipe what an action said.
+    load_error: Option<String>,
     pub menu_open: bool,
     pub confirming_remove: bool,
     pub renaming: bool,
@@ -738,9 +740,9 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
         match res {
             Ok(snap) => {
                 apply_snapshot(s, snap);
-                s.rooms.error = None;
+                s.rooms.load_error = None;
             }
-            Err(e) => s.rooms.error = Some(e),
+            Err(e) => s.rooms.load_error = Some(e),
         }
     }
 
@@ -1483,7 +1485,7 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .child(text(notice.clone()).font(l.ty.label).color(p.amber).wrap()),
         );
     }
-    if let Some(err) = &s.rooms.error {
+    if let Some(err) = s.rooms.error.as_ref().or(s.rooms.load_error.as_ref()) {
         root = root.child(
             row()
                 .key("room-error")
