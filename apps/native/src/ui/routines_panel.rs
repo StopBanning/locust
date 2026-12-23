@@ -441,7 +441,14 @@ fn save_refusal(s: &State) -> Option<String> {
     }
     // A step that names an input nobody declared is said before Save, not refused after it (RoutineDialog).
     let steps: Vec<String> = panel.steps.iter().map(|e| e.text.clone()).collect();
-    locust_core::routine_inputs::inputs_refusal(&Value::Array(serialize_input_rows(&panel.input_rows)), Some(&steps))
+    let inputs = Value::Array(serialize_input_rows(&panel.input_rows));
+    if panel.entry["routineId"].is_string() {
+        let old_steps = panel.entry["steps"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).map(ToOwned::to_owned).collect::<Vec<_>>();
+        locust_core::routine_inputs::edit_inputs_refusal(&inputs, &steps, panel.entry.get("inputs"), &old_steps)
+    } else {
+        locust_core::routine_inputs::inputs_refusal(&inputs, Some(&steps))
+    }
 }
 
 /// The mode a run will be in, as the editor says it (RoutineDialog's `shownMode`): Ask when only reading is chosen,
@@ -1019,7 +1026,12 @@ fn editor_view(s: &State, p: &Palette) -> El {
                     // What the template proposed each step for is the editor's alone; a routine never keeps it.
                     obj.remove("stepRoles");
                     if inputs_val.is_empty() {
-                        obj.remove("inputs");
+                        // Omission keeps the old declaration; a changed editor must expressly clear it.
+                        if obj.get("inputs").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+                            obj.insert("inputs".into(), Value::Null);
+                        } else {
+                            obj.remove("inputs");
+                        }
                     } else {
                         obj.insert("inputs".into(), Value::Array(inputs_val));
                     }

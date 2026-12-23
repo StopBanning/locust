@@ -117,12 +117,6 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
         .filter_map(Value::as_str)
         .map(ToOwned::to_owned)
         .collect();
-    if let Some(inputs_val) = r.get("inputs") {
-        let check_val = if inputs_val.is_null() { json!([]) } else { inputs_val.clone() };
-        if let Some(refusal) = crate::routine_inputs::inputs_refusal(&check_val, Some(&step_strings)) {
-            return Err(refusal);
-        }
-    }
     if let Some(s) = r.get("schedule")
         && !s.is_null()
         && !schedule::valid(s)
@@ -152,6 +146,16 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
         .iter()
         .position(|held| held["routineId"] == r["routineId"] && r["routineId"].is_string())
     {
+        let empty = json!([]);
+        let old_steps = rows[at]["steps"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).map(ToOwned::to_owned).collect::<Vec<_>>();
+        let old_inputs = rows[at].get("inputs");
+        let next_inputs = r.get("inputs").or(old_inputs).filter(|v| !v.is_null()).unwrap_or(&empty);
+        if let Some(refusal) = crate::routine_inputs::edit_inputs_refusal(next_inputs, &step_strings, old_inputs, &old_steps) {
+            return Err(refusal);
+        }
+        let next_inputs = crate::routine_inputs::parse_inputs_array(next_inputs)
+            .ok_or_else(|| "Routine inputs are invalid".to_string())?;
         // Editor changes only these fields; never accept replacement progress or reset run counts.
         for key in ["name", "steps", "schedule"] {
             if r.get(key).is_none() { continue; }
@@ -163,26 +167,10 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
         }
         let owner = rows[at]["teammateId"].as_str().unwrap_or("").to_owned();
         let held = rows[at].as_object_mut().ok_or(UNREADABLE)?;
-        match r.get("inputs") {
-            Some(v) if v.is_null() => {
-                held.remove("inputs");
-            }
-            Some(v) => {
-                let parsed = crate::routine_inputs::parse_inputs_array(v)
-                    .ok_or_else(|| "Routine inputs are invalid".to_string())?;
-                held.insert(
-                    "inputs".into(),
-                    crate::routine_inputs::kept_inputs_value(&parsed),
-                );
-            }
-            None => {
-                if let Some(existing) = held.get("inputs")
-                    && let Some(refusal) =
-                        crate::routine_inputs::inputs_refusal(existing, Some(&step_strings))
-                {
-                    return Err(refusal);
-                }
-            }
+        if next_inputs.is_empty() {
+            held.remove("inputs");
+        } else {
+            held.insert("inputs".into(), crate::routine_inputs::kept_inputs_value(&next_inputs));
         }
         // Hand-offs not named are kept only while they still line up with the steps.
         let hand_offs = match r.get("handOffs") {
@@ -216,18 +204,17 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
         {
             return Err("Routine route is invalid".into());
         }
-        if r.get("inputs").is_none()
-            && let Some(refusal) =
-                crate::routine_inputs::inputs_refusal(&json!([]), Some(&step_strings))
-        {
+        let empty = json!([]);
+        let inputs = r.get("inputs").filter(|v| !v.is_null()).unwrap_or(&empty);
+        if let Some(refusal) = crate::routine_inputs::inputs_refusal(inputs, Some(&step_strings)) {
             return Err(refusal);
         }
-        if let Some(inputs_val) = r.get("inputs").filter(|v| !v.is_null()) {
-            let parsed = crate::routine_inputs::parse_inputs_array(inputs_val)
-                .ok_or_else(|| "Routine inputs are invalid".to_string())?;
+        let parsed = crate::routine_inputs::parse_inputs_array(inputs)
+            .ok_or_else(|| "Routine inputs are invalid".to_string())?;
+        if parsed.is_empty() {
+            if let Some(o) = r.as_object_mut() { o.remove("inputs"); }
+        } else {
             r["inputs"] = crate::routine_inputs::kept_inputs_value(&parsed);
-        } else if let Some(o) = r.as_object_mut() {
-            o.remove("inputs");
         }
         if !progress::safe_id(&r["teammateId"]) {
             return Err("Teammate id is invalid".into());
