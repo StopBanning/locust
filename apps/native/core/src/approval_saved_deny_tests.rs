@@ -16,6 +16,10 @@ struct Rules {
 
 impl Rules {
     fn deny_git_push() -> Self {
+        Self::deny_git_push_for(None)
+    }
+
+    fn deny_git_push_for(teammate_id: Option<&str>) -> Self {
         let root = std::env::temp_dir().join(format!("saved-deny-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
         let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
         let guard = crate::native::hooks::install(store.clone(), None);
@@ -23,9 +27,13 @@ impl Rules {
             effect: RuleEffect::Deny,
             kind: RuleKind::Command,
             pattern: "git push:*".into(),
-            teammate_id: None,
+            teammate_id: teammate_id.map(str::to_owned),
             folder: Some(FOLDER.into()),
         };
+        if let Some(id) = teammate_id {
+            let one = json!({"teammateId": id, "name": "Wren", "hue": "blue", "role": "Code", "createdAt": "2026-11-12T00:00:00.000Z"});
+            store.save_json("teammates.json", &json!({"schemaVersion": 1, "teammates": [one], "missionOwners": {}, "settings": {}})).unwrap();
+        }
         crate::approval_rule_store::add(&store, draft).unwrap();
         Self { root, _guard: guard }
     }
@@ -78,4 +86,17 @@ fn a_claude_command_a_saved_rule_refuses_says_so() {
     );
     let record = ch.take_recorded_for("m_cl").pop().unwrap();
     assert_eq!(record.words.as_deref(), Some(SENTENCE));
+}
+
+// index.ts answerByDecision hands `ruleSentence` the teammate's name: a rule for one teammate says who.
+#[test]
+fn a_rule_saved_for_one_teammate_names_that_teammate() {
+    let _rules = Rules::deny_git_push_for(Some("tm_wren"));
+    let ch = Channel::new();
+    ch.register_teammate("m_w", "tm_wren");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    ch.ask_claude("run_w", "m_w", "req_1", "Bash", &json!({"command": "git push origin main"}), FOLDER, &|| Instant::now() >= deadline)
+        .unwrap();
+    let record = ch.take_recorded_for("m_w").pop().unwrap();
+    assert_eq!(record.words.as_deref(), Some("Wren may not run commands starting \"git push\" in shop."));
 }

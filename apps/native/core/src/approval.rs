@@ -2025,8 +2025,16 @@ fn decide_by_saved_rules(
     let store = crate::native::store().ok_or(crate::approval_rule_store::UNREADABLE)?;
     let rules = crate::approval_rule_store::list(&store)?;
     let action = crate::approval_rules::ruled_action_of(request_view(request));
+    // The rule names its teammate by name, as the list in Settings does (index.ts answerByDecision `ruleSentence`).
+    let sentence_of = |rule: &crate::approval_rules::ApprovalRule| {
+        let team = rule.teammate_id.as_ref().and_then(|_| crate::people::team(&store).ok());
+        let name = team.as_ref().and_then(|team| {
+            team["teammates"].as_array()?.iter().find(|t| t["teammateId"].as_str() == teammate_id.as_deref())?["name"].as_str()
+        });
+        crate::approval_rules::rule_sentence(rule, name)
+    };
     let context = crate::approval_rules::RuleContext {
-        teammate_id,
+        teammate_id: teammate_id.clone(),
         folder: request.cwd.clone(),
     };
     Ok(
@@ -2035,12 +2043,12 @@ fn decide_by_saved_rules(
                 let _ = crate::approval_rule_store::used(&store, &rule.rule_id);
                 Ruled::Answered(
                     Answer::Decision { approval_id: request.approval_id.clone(), decision: Decision::ApproveOnce, reason: None },
-                    crate::approval_rules::rule_sentence(&rule, None),
+                    sentence_of(&rule),
                 )
             }
             crate::approval_rules::RuleVerdict::Deny { rule } => {
                 let _ = crate::approval_rule_store::used(&store, &rule.rule_id);
-                let sentence = crate::approval_rules::rule_sentence(&rule, None);
+                let sentence = sentence_of(&rule);
                 // index.ts answerByDecision: the runtime is told it was a saved rule, in the host's own words.
                 let reason = format!("{} {sentence}", crate::mission_export::SAVED_RULE_DENIAL);
                 Ruled::Answered(
