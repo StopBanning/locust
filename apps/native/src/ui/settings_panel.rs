@@ -1621,7 +1621,8 @@ fn appearance_more(s: &State, l: &crate::look::controls::Look, key: &'static str
     // shell.css:25771–25778: the disclosure starts at the section's left inset.
     components::section_more_with(s, l, key, crate::how_it_works::words(key), move |s| {
         if appearance_row_active(s, heading) { s.settings_panel.folds.toggle(key); }
-    }).mt(6.0).pb(14.0)
+    // Both rows are `--line` sections, where shell.css:13156 (one class more) keeps 2px over 25771's 6px.
+    }).mt(2.0).pb(14.0)
 }
 
 // Screens.tsx:3301–3424, App.tsx:1714–1740. Four controls, one shared workspace setting write.

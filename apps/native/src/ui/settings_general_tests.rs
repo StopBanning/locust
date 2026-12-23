@@ -116,7 +116,7 @@ fn updates_mounts_the_box_and_wraps_the_controls_inside_it() {
         assert!(check.focusable && install.focusable);
         if width == 1200.0 {
             assert!((card.rect[2] - 680.0).abs() < 0.25);
-            assert!((install.rect[0] - check.rect[0] - check.rect[2] - 6.0).abs() < 0.25);
+            assert!((install.rect[0] - check.rect[0] - check.rect[2] - 6.0).abs() < 0.25, "{:?} {:?} {:?}", by_key("settings-update-line").rect, check.rect, install.rect);
         } else {
             assert!(install.rect[1] >= check.rect[1] + check.rect[3]);
             for control in [check, install] {
