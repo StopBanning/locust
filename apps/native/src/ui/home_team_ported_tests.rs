@@ -618,3 +618,27 @@ fn a_home_card_keeps_the_role_when_its_held_action_is_stale_absent_or_blocked() 
         assert!(same(role.text_color.unwrap(),l.c(token(&decl(".lc-hometeam__role","color")))),"{case}");
     }
 }
+
+#[test]
+fn home_live_actions_also_reuse_the_held_compare_and_room_readings() {
+    let mut s = home_with_two_held_actions();
+    // The running IDs and their owners are already known. Move the two
+    // existing projections to the other places Missions reads from.
+    let pane = s.parked_ledgers.pop().unwrap();
+    s.compare.snapshots.insert("m_tm_a".into(),pane.snapshot);
+    let live = s.ledger.take().unwrap().snapshot.live.unwrap();
+    s.rooms.transcripts.insert("m_tm_b".into(),crate::room_screen::RoomTranscriptView {
+        phase:"running".into(),
+        live:Some(locust_core::room_exchange::LiveTurn {
+            thinking:live.waiting || live.register=="thinking",
+            register:live.register,label:Some(live.label),action:live.action,
+            detail:live.detail,started_at:live.started_at,
+        }),
+        ..Default::default()
+    });
+    // A list's old busy flag is not the live step; the held active action is.
+    for mate in &mut s.teammates { mate.busy=false; }
+    let rt=window(s,1215.0);
+    assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Reading cart.py"));
+    assert_eq!(info(&rt,"home-card-role-tm_b").text.as_deref(),Some("Reading tests.py"));
+}
