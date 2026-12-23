@@ -98,7 +98,7 @@ fn what_stands_right_beside_a_name_is_still_read() {
     for command in ["tskill chrome", "tskill.exe chrome", "Get-Process chrome|kill", "gps msedge|spps", "taskkill chrome.exe /IM", "osascript -e 'quit app Safari'"] {
         assert!(stopped(command), "{command}");
     }
-    for command in ["killall helper;firefox --version", "pkill -f my-server&firefox index.html", "Get-Process firefox;ls | kill 12", "pkill chrome-helper-of-mine", "tskill mychrome"] {
+    for command in ["killall helper;firefox --version", "pkill -f my-server&firefox index.html", "Get-Process firefox;ls | kill -l", "pkill chrome-helper-of-mine", "tskill mychrome"] {
         assert!(!stopped(command), "{command}");
     }
     // A long command is still answered at once.

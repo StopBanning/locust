@@ -2553,7 +2553,7 @@ mod tests {
         let kept = ch.take_recorded_for("m");
         assert_eq!(kept[0].by, "card", "an Always is an answer on the card, not a saved rule");
         assert_eq!(kept[1].by, "earlier-always");
-        assert_eq!(kept[1].words.as_deref(), Some("The Always given earlier in this run allows every Write call."));
+        assert_eq!(kept[1].words.as_deref(), Some("The Always given earlier in this run allows every use of Write."));
         let worker = ch.clone();
         let handle = std::thread::spawn(move || {
             worker.ask_claude("r", "m", "c", "Bash", &json!({}), "/tmp", &|| false)

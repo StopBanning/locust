@@ -1409,6 +1409,8 @@ mod tests {
         }
     }
 
+    // `claude_settings` is Claude Code's line without the process it names; a run's own line and Copilot's both name
+    // Locust's (command-guard.ts:32,84).
     #[test]
     fn copilot_guard_names_it_elsewhere_as_claude_code_does_and_never_fails() {
         let exe = std::path::Path::new("/Applications/Locust.app/Contents/MacOS/Locust");
@@ -1416,7 +1418,7 @@ mod tests {
         let copilot: serde_json::Value = serde_json::from_str(&copilot_hooks(exe)).unwrap();
         assert_eq!(
             copilot["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap(),
-            format!("{} || true", claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap())
+            format!("LOCUST_GUARD_PARENT={} {} || true", std::process::id(), claude["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap())
         );
     }
 
