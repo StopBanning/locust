@@ -142,15 +142,17 @@ fn chat_mode_row_hover_moves_and_stops_at_the_electron_tone() {
         let tone = crate::look::controls::Look::new(dark).c("hover-surface-strong");
         assert_eq!(rt.painted_fill(key).map(|c| c.hex()), Some(tone.hex()), "the settled row paints the strong surface");
         assert_eq!(node(rt, key).hover, 1.0);
+        // The starters drawn under the open menu stay as they were: `:hover` goes to what the pointer can reach.
+        let lit: Vec<_> = rt.elements().into_iter()
+            .filter(|e| e.hover > 0.0 && e.key.as_deref().is_some_and(|k| k.starts_with("idle-starter")))
+            .filter_map(|e| e.key).collect();
+        assert!(lit.is_empty(), "lit under the menu: {lit:?}");
         rt.pointer_move(1.0, 1.0);
         rt.frame(0.0);
         rt.frame(0.035);
         assert!(node(rt, key).hover > 0.0);
         for _ in 0..12 { rt.frame(1.0 / 60.0); }
         assert_eq!(node(rt, key).hover, resting);
-        // The starter behind the menu lights through it, and the menu's own word that the pointer left redraws the page
-        // while that starter's edge fades, so the fade takes the ordinary 0.3 s.
-        for _ in 0..12 { rt.frame(1.0 / 60.0); }
         assert!(!rt.frame(1.0 / 60.0), "the finished hover does not keep the window drawing");
     });
 }
