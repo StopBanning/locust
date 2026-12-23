@@ -335,7 +335,11 @@ impl AcpAgent {
     fn keepalive(&self) {
         let connections: Vec<_> = self.lock().sessions.values().map(|s| (s.connection.clone(), s.active.clone())).collect();
         for (connection, active) in connections {
-            if self.client.keepalive(&connection).is_err() && let Some(active) = active {
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.client.keepalive(&connection).is_err()
+            }))
+            .unwrap_or(false);
+            if failed && let Some(active) = active {
                 active.abort();
             }
         }
@@ -362,6 +366,17 @@ pub fn acp_main(connection: &Path, teammate: Option<String>) {
     acp_stdio(LocustClient::new(profile), teammate, std::io::stdin().lock(), std::io::stdout());
 }
 
+fn heartbeat_loop(agent: Arc<AcpAgent>, stop: Abort, interval: Duration) {
+    while !stop.aborted() {
+        stop.sleep(interval);
+        if !stop.aborted() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                agent.keepalive();
+            }));
+        }
+    }
+}
+
 fn acp_stdio(
     client: LocustClient,
     teammate: Option<String>,
@@ -378,12 +393,7 @@ fn acp_stdio(
     let stop = Abort::new();
     let heartbeat = {
         let (agent, stop) = (agent.clone(), stop.clone());
-        std::thread::spawn(move || {
-            while !stop.aborted() {
-                stop.sleep(Duration::from_secs(10));
-                if !stop.aborted() { agent.keepalive(); }
-            }
-        })
+        std::thread::spawn(move || heartbeat_loop(agent, stop, Duration::from_secs(10)))
     };
     for line in input.lines() {
         let Ok(line) = line else { break };
