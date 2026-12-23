@@ -6,20 +6,30 @@
 use crate::{routine_runner::RoutineRunner, store::Store};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+#[cfg(any(unix, test))]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::{fs::{OpenOptionsExt, PermissionsExt}, net::{UnixListener, UnixStream}};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+#[cfg(any(unix, test))]
 use std::time::Duration;
 
 type Steps = Vec<(String, u64, u64, String)>;
+#[cfg(unix)]
 const SOCKET: &str = "rt.sock"; // no longer than the existing engine socket
+#[cfg(unix)]
 const LOCK: &str = "rt.lock";
 const UNAVAILABLE: &str = "This Locust does not offer routines to other apps. Nothing was started.";
 const UNKNOWN: &str = "Locust's routine runner did not answer. The request was not retried. Check its routine card before trying again.";
+#[cfg(any(unix, test))]
 const WAIT: Duration = Duration::from_secs(30);
 // Twelve values of 4,000 UTF-16 units can each need six JSON bytes (controls), plus escaped keys.
+#[cfg(any(unix, test))]
 const MAX_REQUEST: u64 = 512 * 1024;
+#[cfg(any(unix, test))]
 const MAX_REPLY: u64 = 5 * 1024 * 1024;
 
 struct Offered {
@@ -119,14 +129,22 @@ fn ask(store: &Store, request: Value) -> Result<Value, String> {
             Ok(stream)
         }, &request);
     }
-    ask_remote(|| {
-        let stream = UnixStream::connect(root_of(store).join(SOCKET))?;
-        stream.set_read_timeout(Some(WAIT))?;
-        stream.set_write_timeout(Some(WAIT))?;
-        Ok(stream)
-    }, &request)
+    #[cfg(unix)]
+    {
+        ask_remote(|| {
+            let stream = UnixStream::connect(root_of(store).join(SOCKET))?;
+            stream.set_read_timeout(Some(WAIT))?;
+            stream.set_write_timeout(Some(WAIT))?;
+            Ok(stream)
+        }, &request)
+    }
+    #[cfg(not(unix))]
+    {
+        Err(UNAVAILABLE.to_owned())
+    }
 }
 
+#[cfg(any(unix, test))]
 fn ask_remote<S: Read + Write>(connect: impl Fn() -> std::io::Result<S>, request: &Value) -> Result<Value, String> {
     let mut stream = connect().map_err(|_| UNAVAILABLE.to_owned())?;
     exchange(&mut stream, request)
@@ -146,6 +164,7 @@ pub(crate) fn last(store: &Store, routine: &str) -> Option<String> {
     ask(store, json!({"op":"last", "routine":routine})).ok()?.as_str().map(str::to_owned)
 }
 
+#[cfg(any(unix, test))]
 fn read_one(input: &mut impl Read, max: u64) -> std::io::Result<Value> {
     // A bounded whole JSON line; a truncated or oversized message never reaches the runner.
     let mut line = Vec::new();
@@ -156,6 +175,7 @@ fn read_one(input: &mut impl Read, max: u64) -> std::io::Result<Value> {
     serde_json::from_slice(&line).map_err(std::io::Error::other)
 }
 
+#[cfg(any(unix, test))]
 fn exchange(stream: &mut (impl Read + Write), request: &Value) -> Result<Value, String> {
     // A failed write may have reached the other side. No retry, even on a dropped reply.
     writeln!(stream, "{request}").map_err(|_| UNKNOWN.to_owned())?;
@@ -166,6 +186,7 @@ fn exchange(stream: &mut (impl Read + Write), request: &Value) -> Result<Value, 
     reply.get("ok").cloned().ok_or_else(|| UNKNOWN.to_owned())
 }
 
+#[cfg(any(unix, test))]
 fn serve_one(store: &Store, stream: &mut (impl Read + Write)) {
     let Ok(request) = read_one(stream, MAX_REQUEST) else { return };
     let result = runner_for(store).ok_or_else(|| UNAVAILABLE.to_owned()).and_then(|runner| {
@@ -179,12 +200,14 @@ fn serve_one(store: &Store, stream: &mut (impl Read + Write)) {
     let _ = writeln!(stream, "{reply}");
 }
 
+#[cfg(unix)]
 struct Server {
     root: PathBuf,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl Server {
     fn start(store: Store) -> Result<Self, String> {
         let root = root_of(&store);
@@ -222,11 +245,24 @@ impl Server {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         let _ = UnixStream::connect(self.root.join(SOCKET));
         if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+    }
+}
+
+#[cfg(not(unix))]
+struct Server {
+    root: PathBuf,
+}
+
+#[cfg(not(unix))]
+impl Server {
+    fn start(_store: Store) -> Result<Self, String> {
+        Err(UNAVAILABLE.to_owned())
     }
 }
 
@@ -307,6 +343,8 @@ mod tests {
 
     /// The native engine's socket convention is private and owned under a lock. No process can
     /// unlink the first window's live socket; dropping the owner releases it for another window.
+    // The routine callback server uses a private 0600 Unix socket.
+    #[cfg(unix)]
     #[test]
     fn the_routine_socket_is_private_and_only_its_owner_may_replace_it() {
         let root = crate::invariants::socket_dir("rt").unwrap();
