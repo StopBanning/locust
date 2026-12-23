@@ -380,7 +380,8 @@ impl El {
         self
     }
     /// Keep a text field to one line: long text scrolls sideways under the caret instead of
-    /// wrapping. Fields are multi-line by default.
+    /// wrapping. Fields are multi-line by default. In a box taller than the line, the line stands
+    /// in the middle, as a browser's `<input>` holds it.
     pub fn single_line(mut self) -> Self {
         if let Some(i) = &mut self.input {
             i.single_line = true;
