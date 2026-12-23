@@ -2276,8 +2276,9 @@ pub(super) fn open_copy(s: &mut State, id: &str) {
 pub(super) fn show_routine(s: &mut State, id: &str, tx: &mut Tx) {
     open(s);
     s.routines.focus = Some(id.to_owned());
-    // AutomationsScreen.tsx:106–108: bring the requested row to the centre.
-    tx.scroll_center_in("routines-scroll", format!("routine-{id}"));
+    // AutomationsScreen.tsx:106–108: scrollIntoView({ block: 'center' })
+    // uses the default immediate scroll (no smooth scroll in shell.css).
+    tx.scroll_center_in_instant("routines-scroll", format!("routine-{id}"));
 }
 
 /// The runner and its host over this window's data folder, made the first time they are needed.

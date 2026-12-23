@@ -109,6 +109,6 @@ fn the_board_card_centres_its_named_routine_in_a_long_routines_shelf() {
     let row = part("routine-rt_inbox");
     let scroll = part("routines-scroll");
     let middle = |r: [f32;4]| r[1] + r[3]/2.0;
-    assert!(row.visible[3] >= row.rect[3] - 0.75, "the named row is drawn in full");
+    assert!(row.visible[3] >= row.rect[3] - 0.75, "the named row is drawn in full: visible {:?}, row {:?}, viewport {:?}", row.visible, row.rect, scroll.rect);
     assert!((middle(row.rect) - middle(scroll.rect)).abs() <= 1.0, "target row is centered, not merely revealed: {:?}, {:?}", row.rect, scroll.rect);
 }
