@@ -1925,29 +1925,15 @@ fn between_teammates(s: &State, p: &Palette) -> El {
     // Screens.tsx:1395–1401,2227–2246; shell.css:12435–12469,13125–13131,25771–25778.
     const FOLD: &str = "between-teammates";
     let open = s.settings_panel.folds.is_open(FOLD);
-    let ink = l.c("text-muted");
-    let hover = l.c("text-secondary");
-    let mut explanation = col().w_full().child(
-        row().key("how-it-works-between-teammates").role("button").label(crate::settings_pages::HOW_IT_WORKS)
-            .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
-            .gap(6.0).center_y()
-            .child(components::more_marker(&l, FOLD, open))
-            .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(ink).group_color(hover))
-            .on_press(move |s: &mut State| {
-                if crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Relay)
-                    && s.settings_panel.folds.is_open(FOLD) == open
-                {
-                    s.settings_panel.folds.toggle(FOLD);
-                }
-            }),
+    let explanation = components::section_more_with(
+        s, &l, FOLD, crate::how_it_works::words(FOLD), move |s| {
+            if crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Relay)
+                && s.settings_panel.folds.is_open(FOLD) == open
+            {
+                s.settings_panel.folds.toggle(FOLD);
+            }
+        },
     );
-    if open {
-        explanation = explanation.child(col().key("how-it-works-between-teammates-text").w_full()
-            .gap(l.t.px("space-3")).mt(l.t.px("space-3")).children(
-                crate::how_it_works::words(FOLD).iter()
-                    .map(|words| text(*words).font(type_::BODY).color(ink).pretty_lines()),
-            ));
-    }
     // shell.css:25628–25632,25719–25725: the first named section loses top/horizontal padding, not bottom.
     // Its more specific first-section box rule (25894–25906) keeps the 10px margin before that padding (25909).
     col().w_full().pb(14.0)

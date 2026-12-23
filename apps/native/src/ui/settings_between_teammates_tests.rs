@@ -209,7 +209,19 @@ fn how_it_works_stays_under_the_lede_and_opens_the_three_explanations() {
     let mut rt = window(&root.open(), true, true, FontSmoothing::Off);
     let closed_y = rt.elements().iter().find(|n| n.key.as_deref() == Some("settings-relay-box")).unwrap().rect[1];
     assert!(rt.find("how-it-works-between-teammates-text").is_none());
-    press(&mut rt, "how-it-works-between-teammates");
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let (summary, _) = css.rsplit_once(".lc-settings__pane .lc-settings__more > summary {").unwrap();
+    assert!(summary.contains("transition: transform 120ms ease;"));
+    let (x, y) = rt.find("how-it-works-between-teammates").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.frame(0.060);
+    let marker = "settings-between-teammates-more-marker";
+    let angle = rt.presented_pose(marker).unwrap().rotation();
+    assert!(angle > 0.0 && angle < std::f32::consts::FRAC_PI_2);
+    for _ in 0..4 { rt.frame(0.06); }
+    assert!((rt.presented_pose(marker).unwrap().rotation() - std::f32::consts::FRAC_PI_2).abs() < 0.001);
     assert!(rt.find("how-it-works-between-teammates-text").is_some());
     let tree = rt.elements();
     assert!(tree.iter().any(|n| n.text.as_deref().is_some_and(|t| t.starts_with("When a teammate writes to another"))));
