@@ -164,6 +164,12 @@ fn a_finish_cuts_the_first_line_it_said_not_the_whole_text() {
     s.last_said = Some("y".repeat(300));
     let body = bubble(&s, 5_000).unwrap().body;
     assert_eq!((body.chars().count(), body.ends_with('…')), (NEEDS_YOU_TEXT, true));
+    // A turn long enough to say what it took is cut there too, and neither shows the reply's Markdown marks.
+    s.took_ms = Some(4 * 60_000);
+    let body = bubble(&s, 5_000).unwrap().body;
+    assert_eq!(body.strip_suffix(" · took 4 min").map(|line| line.chars().count()), Some(NEEDS_YOU_TEXT));
+    s.last_said = Some("**Renamed** `__init__.py`.".into());
+    assert_eq!(bubble(&s, 5_000).unwrap().body, "Renamed __init__.py. · took 4 min");
 }
 
 #[test]
