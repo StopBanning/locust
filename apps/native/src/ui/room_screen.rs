@@ -1846,9 +1846,15 @@ fn view_post(
             MemberPostState::Queued => format!("{}, waiting for a slot", st.name),
             MemberPostState::Absent => format!("{}, not asked", st.name),
         };
+        let target = format!("room-answer-{}-{}", post.post_id, st.teammate_id);
+        // RoomScreen.tsx:504–525, 1077–1089: the button reveals its own answer.
+        // Our room header is outside the scroller, so the viewport's top already clears it.
+        // When there is no answer (not asked, queued, or an exchange), the keyed request is a no-op.
         let mut pip = row()
             .key(format!("room-posthead-face-{}-{}", post.post_id, st.teammate_id))
-            .label(a11y)
+            .role("button").focusable(true).cursor(rune::Cursor::Pointer)
+            .help(a11y.clone()).label(a11y)
+            .on_press_tx(move |_: &mut State, tx| tx.scroll_key_to(target.clone(), 0.0))
             .child(worn_face(
                 s,
                 &format!("room-posthead-{}-{}", post.post_id, st.teammate_id),
