@@ -223,3 +223,53 @@ fn a_linear_fade_falls_in_proportion_to_distance_from_the_edge() {
     assert!(alpha(&eased, 100, 50, 89) < alpha(&lin, 100, 50, 89) - 20, "smoothstep stays lower near the edge");
     assert_eq!(alpha(&lin, 100, 50, 50), 255, "whole above the ramp");
 }
+
+/// CSS `overflow: hidden` cuts a box's content, never its own shadow (Locust's menus and dialogs drew none).
+#[test]
+fn a_rounded_clip_leaves_the_boxs_own_outer_shadow_whole() {
+    use rune::render::{KIND_SHADOW, unpack_clip_radii};
+    #[derive(Clone, Copy, PartialEq)]
+    struct Case { clipped: bool, in_rounded: bool, opacity: f32 }
+    fn view(c: &Case, _: &mut Cx<Case>) -> El {
+        let mut card = el().key("card").size(80.0, 40.0).absolute(30.0, 20.0).radius(10.0).fill(Color::WHITE)
+            .opacity(c.opacity)
+            .box_shadow(rune::Shadow { y: 12.0, blur: 16.0, color: Color::BLACK, ..Default::default() });
+        if c.clipped { card = card.clip_rounded(10.0); }
+        // Wider than the card, so it shows whether the content is still cut.
+        let card = card.child(el().key("inner").size(200.0, 40.0).fill(Color::WHITE));
+        let page = el().size(140.0, 110.0).child(card);
+        if c.in_rounded { page.radius(30.0).clip_rounded(30.0) } else { page }
+    }
+    let run = |c: Case| {
+        let mut rt = Runtime::new(c, view, (140.0, 110.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0);
+        rt
+    };
+    let shadow = |rt: &Runtime<Case>| *rt.instances.iter().find(|i| i.params[1] == KIND_SHADOW).expect("the card's shadow");
+    let plain = Case { clipped: false, in_rounded: false, opacity: 1.0 };
+
+    let (free, cut) = (run(plain), run(Case { clipped: true, ..plain }));
+    let (a, b) = (shadow(&free), shadow(&cut));
+    assert_eq!((a.rect, a.radii, a.fill, a.clip, a.fade), (b.rect, b.radii, b.fill, b.clip, b.fade), "the same shadow as an unclipped card's");
+    let inner = cut.instances.iter().find(|i| i.rect[2] == 200.0).expect("the content");
+    assert_eq!(inner.clip, [30.0, 20.0, 110.0, 60.0], "the content is still cut to the card");
+    assert_eq!(unpack_clip_radii(inner.fade[3]), [10.0; 4]);
+
+    // A rounded page around it still cuts the shadow, with the page's own corners.
+    let paged = run(Case { clipped: true, in_rounded: true, ..plain });
+    let s = shadow(&paged);
+    assert_eq!((s.clip, unpack_clip_radii(s.fade[3])), ([0.0, 0.0, 140.0, 110.0], [30.0; 4]));
+
+    // Half faded, the card is one layer; its shadow takes the opacity once and leaves the card's middle clear.
+    let faded = run(Case { clipped: true, opacity: 0.5, ..plain });
+    let s = shadow(&faded);
+    assert!((s.fill[3] - a.fill[3] * 0.5).abs() < 0.01, "{} beside {}", s.fill[3], a.fill[3]);
+    assert_ne!(s.uv, [0.0; 4], "a hole where the card is");
+
+    // And on the screen: under the card's bottom edge there is ink.
+    let gpu = Gpu::headless();
+    let mut rt = cut;
+    let px = pixels(&gpu, &mut rt, (140, 110));
+    assert!(alpha(&px, 140, 70, 72) > 60, "no shadow is drawn below the card");
+}

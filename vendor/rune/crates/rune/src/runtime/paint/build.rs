@@ -646,17 +646,24 @@ impl<S: 'static> Runtime<S> {
             if let Some((rect, _)) = own_round { hit_clip = intersect(hit_clip, rect); }
             let (mut hit_fade, mut hit_origin) = (pinh.fade, pinh.fade_origin);
             inherit_fade(&mut hit_fade, &mut hit_origin, fade_origin, fade);
+            // CSS `overflow: hidden` cuts what is inside a box, never the box's own shadow: under its own rounded clip
+            // an element's outer shadows draw first, with only the clips from above. A cached element's layer, a native
+            // material and a dissolve keep theirs with the rest of what they paint.
+            let outside = own_round.filter(|_| !n.vis.shadows.is_empty() && !open_cache && !dissolve
+                && n.material.is_none() && n.vis.liquid.is_none())
+                .and_then(|(_, own)| match rounded {
+                    None => Some((own, clip, None)),
+                    Some((mask, radii)) if misses_corners(intersect(clip, mask), mask, radii) => Some((own, intersect(clip, mask), None)),
+                    // One instance carries one rectangle: a mask cut by another rectangle would need a layer of its own.
+                    Some((mask, radii)) => (intersect(clip, mask) == mask).then_some((own, mask, Some(radii))),
+                });
             // A rectangle wholly in either central strip misses all four corner squares.
             // Its hard edges already exclude everything the rounded mask would remove.
             for (idx, round) in [&mut rounded, &mut own_round].into_iter().enumerate() {
                 if open_cache && idx == 1 { continue; }
                 if let Some((mask, radii)) = *round {
-                    let e = radii.map(crate::render::corner_extent);
-                    let (left, right, top, bottom) = (e[0].max(e[3]), e[1].max(e[2]), e[0].max(e[1]), e[2].max(e[3]));
                     let cut = intersect(clip, mask);
-                    if cut[2] <= cut[0] || cut[3] <= cut[1]
-                        || (cut[0] >= mask[0] + left && cut[2] <= mask[2] - right)
-                        || (cut[1] >= mask[1] + top && cut[3] <= mask[3] - bottom) {
+                    if misses_corners(cut, mask, radii) {
                         clip = cut;
                         *round = None;
                     }
@@ -669,6 +676,21 @@ impl<S: 'static> Runtime<S> {
                 .then(|| paint_slots::push_backdrop_blur(&mut self.instances, (n.vis.backdrop_blur, n.vis.backdrop_saturation), ([r[0], r[1], w, h], radii, n.vis.continuous_corners),
                     (clip, fade, fade_origin), rounded, sc * s, (paint_own * pinh.paint_opacity * n.vis.paint_alpha).clamp(0.0, 1.0)));
             backdrop_blurs += blur_hole.is_some() as usize;
+            if let Some((own, clip, above)) = outside && !skip_paint && (visible || in_cache) && effective_opacity > 0.001 {
+                let o = (paint_own * pinh.paint_opacity).clamp(0.0, 1.0) * n.vis.paint_alpha;
+                let first = self.instances.len();
+                let mut out = std::mem::take(&mut self.instances);
+                self.push_outer_shadows(&mut out, i, shadow_paint::Caster {
+                    rect: [r[0], r[1], w, h], radii: own.map(f32::abs), shape: own, k_px: sc * s, scale: s, opacity: o,
+                    srgb: self.srgb_blend, clip, fade, hole: blur_hole, opaque: false,
+                });
+                self.instances = out;
+                let packed = crate::render::pack_fade(fade, fade_origin, clip);
+                for instance in &mut self.instances[first..] {
+                    instance.fade = packed;
+                    if let Some(radii) = above { instance.round_clip_corners(radii); }
+                }
+            }
             // The packed ABI carries one clip rectangle. Preserve a rectangular cut through
             // a rounded corner on a separate outer scope, never recenter the rounded mask.
             if !skip_paint && let Some((mask, _)) = rounded.or(own_round)
@@ -856,30 +878,16 @@ impl<S: 'static> Runtime<S> {
                     _ => None,
                 };
                 let stuck_k = if self.has_sticky { (self.stuck[i].abs() / sticky::SHADOW_RAMP).min(1.0) } else { 0.0 };
-                let stuck_shadows: (f32, &[crate::el::Shadow]) = match &n.sticky {
-                    Some(s) if stuck_k > 0.0 => (stuck_k, &s.shadows),
-                    _ => (0.0, &[]),
-                };
+                let stuck_shadows = shadow_paint::stuck_shadows(n, stuck_k);
                 // `El::focus_within_flat`: focus inside drops its own shadows and hover fill.
                 let focus_flat = n.focus.flat_within && self.focus_within(i);
-                let solid = !n.vis.shadows.is_empty() && native_material.is_none() && blur_hole.is_none() && n.material.is_none()
-                    && self.color(n.id, P_FILL, n.vis.fill).a >= 1.0;
-                // A box that paints itself solid hides the middle of its shadows (bands.rs). Dimmed
-                // (`El::dim`), it leaves that middle clear, as CSS clips box-shadow to outside the box.
-                let opaque = solid && o >= 1.0 && n.vis.gradient.is_none() && n.vis.radial.is_none() && n.vis.surface.is_none();
-                let dim_hole = (solid && o < 1.0).then(|| crate::system_material::clamp_radius(radii, w, h) * if n.vis.continuous_corners { -1.0 } else { 1.0 });
-                let cast = shadow_paint::Caster {
-                    rect: [r[0], r[1], w, h], radii, shape: if n.vis.continuous_corners { radii.map(|v| -v) } else { radii },
-                    k_px, scale: s, opacity: o, srgb, clip, fade, hole: native_material.or(blur_hole).or(dim_hole), opaque,
-                };
-                for (k, sh) in n.vis.shadows.iter().chain(stuck_shadows.1).enumerate() {
-                    let c = if k >= n.vis.shadows.len() { sh.color.alpha(sh.color.a * stuck_shadows.0) }
-                        else if k < P_SHADOWS.len() { self.color(n.id, P_SHADOWS[k], sh.color) } else { sh.color };
-                    if c.a <= 0.0 || sh.inset || (focus_flat && k < n.vis.shadows.len()) || n.vis.liquid.is_some() {
-                        continue;
-                    }
-                    let sh = &if k < n.vis.shadows.len() { self.shadow_at(n.id, k, sh) } else { *sh };
-                    shadow_paint::push_shadow(&mut self.instances, sh, c, &cast);
+                if outside.is_none() {
+                    let mut out = std::mem::take(&mut self.instances);
+                    self.push_outer_shadows(&mut out, i, shadow_paint::Caster {
+                        rect: [r[0], r[1], w, h], radii, shape: if n.vis.continuous_corners { radii.map(|v| -v) } else { radii },
+                        k_px, scale: s, opacity: o, srgb, clip, fade, hole: native_material.or(blur_hole), opaque: false,
+                    });
+                    self.instances = out;
                 }
                 // Shadows keep circular corners; the element's own shapes take the sign, and
                 // negative radii draw continuous corners (shader.wgsl `sd_rounded`).
