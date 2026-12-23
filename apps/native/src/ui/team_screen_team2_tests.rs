@@ -406,6 +406,9 @@ fn a_recent_rows_dot_says_nothing_of_its_own() {
 fn waiting_and_finished_roster_cards_draw_a_tint_over_the_raised_card() {
     let mut s = state();
     approval(&mut s, "m_waiting", "tm_wren", Kind::FileChange, "Read a file", "");
+    // Home reads the wait and its owner once for every place that shows it (home_panel::teammate_status).
+    s.home.waiting_for.insert("m_waiting".into(), "Read a file".into());
+    s.people_panel.team["missionOwners"]["m_waiting"] = "tm_wren".into();
     s.home.teammates_unseen.insert("tm_other".into());
     let mut rt = draw(s, 947.0);
     for _ in 0..40 { rt.frame(0.05); } // the cards fade in
