@@ -122,3 +122,44 @@ fn disabled_install_buttons_show_electrons_reason_when_hovered() {
     drop(release);
     set_npm_stand_in(None);
 }
+
+#[test]
+fn settings_install_paints_the_runtime_button_instead_of_the_generic_control() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let base = css.split_once("\n.lc-runtimecell__install {").unwrap().1.split_once('}').unwrap().0;
+    let hover = css.split_once(".lc-runtimecell__install:hover:not(:disabled) {").unwrap().1.split_once('}').unwrap().0;
+    let disabled = css.split_once(".lc-runtimecell__install:disabled {").unwrap().1.split_once('}').unwrap().0;
+    assert!(base.contains("padding: 4px 12px;") && base.contains("background: var(--lc-bg-control);"));
+    assert!(hover.contains("border-color: var(--lc-border-hover);"));
+    assert!(disabled.contains("color: var(--lc-text-muted);"));
+    let l = crate::look::controls::Look::new(true);
+    for missing in [false, true] {
+        let mut rt = window(Some(!missing));
+        let key = "agents-install-opencode";
+        let button = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some(key)).unwrap();
+        let ink = |rt: &rune::Runtime<State>| {
+            let parent = button(rt).path;
+            rt.elements().into_iter().find(|e| e.path.starts_with(&format!("{parent}/"))
+                && e.text.as_deref() == Some("Install")).unwrap()
+        };
+        let at_rest = button(&rt);
+        let label = ink(&rt);
+        assert!((at_rest.rect[2] - label.rect[2] - 26.0).abs() < 0.25);
+        assert!((at_rest.rect[3] - label.rect[3] - 10.0).abs() < 0.25);
+        assert_eq!(at_rest.opacity, 1.0);
+        assert_eq!(at_rest.fill, l.c("bg-control"));
+        assert_eq!(at_rest.radius, l.t.px("radius-control"));
+        assert_eq!(at_rest.border, l.c("border-control"));
+        assert_eq!(at_rest.focusable, !missing);
+        assert_eq!(label.text_color, Some(l.c(if missing { "text-muted" } else { "text-control-fg" })));
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert_eq!(button(&rt).border, l.c(if missing { "border-control" } else { "border-hover" }));
+        assert_eq!(ink(&rt).text_color, Some(l.c(if missing { "text-muted" } else { "text-primary" })));
+        let painted = rt.painted_fill(key).unwrap().premul(1.0);
+        assert!(painted.into_iter().zip(l.c("bg-control").premul(1.0)).all(|(a, b)| (a-b).abs() < 0.002));
+    }
+    set_npm_stand_in(None);
+}
