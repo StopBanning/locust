@@ -478,6 +478,16 @@ impl RoomTasksHost for NativeRoomHost<'_> {
         teammate_id: &str,
         post: &RoomPost,
     ) -> StartMemberOutcome {
+        // An earlier attempt's room write could have failed even without a
+        // restart. Do not let a later slot wake replay its admission.
+        match room_receipts(self.store, std::slice::from_ref(room)) {
+            Ok(receipts) => {
+                if let Some(recovered) = recovered_receipt(&receipts, room, post, teammate_id) {
+                    return recovered;
+                }
+            }
+            Err(_) => return StartMemberOutcome::Refused { message: UNKNOWN_START.into() },
+        }
         start_room_member(self.store, room, teammate_id, post).0
     }
     fn mark_start_queued(
@@ -516,6 +526,115 @@ impl RoomTasksHost for NativeRoomHost<'_> {
     fn notify(&self, notice: RoomNotice) {
         native::push_room_notice(notice);
     }
+}
+
+/// Recover only from the ledger's first record: once an admitted room
+/// mission has a header, it must not be started again merely because its
+/// post receipt did not land before the owner died. Older headers name the
+/// post but not the member; the saved owner may identify it. Never guess.
+type RoomReceipts = BTreeMap<(String, String), Vec<(String, Option<String>)>>;
+const UNKNOWN_START: &str = "Locust could not confirm which room member started before it closed. Nothing was started again.";
+
+fn room_receipts(store: &Store, rooms: &[PublicRoom]) -> Result<RoomReceipts, String> {
+    use std::io::{BufRead, Read};
+    let wanted: std::collections::HashSet<_> = rooms.iter()
+        .flat_map(|room| room.posts.iter().filter(|post| !post.queued.is_empty())
+            .map(|post| (room.room_id.clone(), post.post_id.clone())))
+        .collect();
+    let mut receipts = RoomReceipts::new();
+    if wanted.is_empty() { return Ok(receipts); }
+    let owners = crate::people::mission_owners(store).unwrap_or_default();
+    for folder in [store.ledger_dir().map_err(|e| e.to_string())?, store.electron().join("mission-ledger")] {
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry.path().extension().and_then(|ext| ext.to_str()) != Some("jsonl") { continue; }
+            if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                return Err(UNKNOWN_START.into());
+            }
+            // The only evidence we need is the bounded mission.created header,
+            // never the whole reply, tools, or other ledger contents.
+            let file = std::fs::File::open(entry.path()).map_err(|e| e.to_string())?;
+            let mut first = Vec::new();
+            std::io::BufReader::new(file).take(crate::ledger::MAX_RECORD_BYTES as u64 + 2)
+                .read_until(b'\n', &mut first).map_err(|e| e.to_string())?;
+            if first.last() != Some(&b'\n') || first.len() > crate::ledger::MAX_RECORD_BYTES + 1 {
+                return Err(UNKNOWN_START.into());
+            }
+            let header: Value = serde_json::from_slice(&first).map_err(|e| e.to_string())?;
+            if header["recordType"] != "mission.created" || !header["metadata"].is_object() {
+                return Err(UNKNOWN_START.into());
+            }
+            let metadata = &header["metadata"];
+            let origin = &metadata["startedBy"];
+            if origin["kind"] != "room" { continue; }
+            let (Some(room), Some(post)) = (origin["roomId"].as_str(), origin["postId"].as_str()) else {
+                return Err(UNKNOWN_START.into());
+            };
+            let key = (room.to_owned(), post.to_owned());
+            if !wanted.contains(&key) { continue; }
+            let mission = metadata["missionId"].as_str().filter(|id| crate::ledger::safe_id(id))
+                .ok_or(UNKNOWN_START)?.to_owned();
+            let owner = metadata["roomMemberId"].as_str().filter(|id| crate::ledger::safe_id(id))
+                .map(str::to_owned).or_else(|| owners.get(&mission).cloned());
+            let list = receipts.entry(key).or_default();
+            let receipt = (mission, owner);
+            if !list.contains(&receipt) { list.push(receipt); }
+        }
+    }
+    Ok(receipts)
+}
+
+fn recovered_receipt(receipts: &RoomReceipts, room: &PublicRoom, post: &RoomPost, member: &str) -> Option<StartMemberOutcome> {
+    let known = receipts.get(&(room.room_id.clone(), post.post_id.clone()))?;
+    let mut matching = known.iter().filter(|(mission, owner)| {
+        !post.missions.values().any(|id| id == mission) && owner.as_deref() == Some(member)
+    });
+    if let Some((mission, _)) = matching.next() {
+        if matching.next().is_none() {
+            return Some(StartMemberOutcome::Started { mission_id: mission.clone() });
+        }
+        return Some(StartMemberOutcome::Refused { message: UNKNOWN_START.into() });
+    }
+    known.iter().any(|(mission, owner)| owner.is_none() && !post.missions.values().any(|id| id == mission))
+        .then(|| StartMemberOutcome::Refused { message: UNKNOWN_START.into() })
+}
+
+/// The sole turn owner wakes the durable room queue at startup, without a
+/// synthetic mission/end or a timer. First repair any missing room receipt;
+/// a surviving but unidentifiable start is explicitly refused, never replayed.
+pub(crate) fn resume_after_restart(store: &Store) {
+    static OWNERS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>> =
+        std::sync::LazyLock::new(Default::default);
+    if !crate::invariants::lock(&OWNERS).insert(store.root().to_path_buf()) { return; }
+    let Ok(rooms) = room_store::list(store) else { return; };
+    let receipts = room_receipts(store, &rooms);
+    for room in &rooms {
+        for post in &room.posts {
+            for member in &post.queued {
+                let recovered = match &receipts {
+                    Ok(receipts) => recovered_receipt(receipts, room, post, member),
+                    Err(_) => Some(StartMemberOutcome::Refused { message: UNKNOWN_START.into() }),
+                };
+                let result = match recovered {
+                    Some(StartMemberOutcome::Started { mission_id }) =>
+                        room_store::start_queued(store, &room.room_id, &post.post_id, member, &mission_id),
+                    Some(StartMemberOutcome::Refused { message }) =>
+                        room_store::refuse_queued(store, &room.room_id, &post.post_id, member, &message),
+                    _ => Ok(()),
+                };
+                if let Err(why) = result {
+                    eprintln!("A waiting room member's admission could not be recovered: {why}");
+                    return;
+                }
+            }
+        }
+    }
+    on_slot_released(store);
 }
 
 /// A side's slot is shared by rooms; its reply is not.

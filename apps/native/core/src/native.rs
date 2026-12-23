@@ -4160,6 +4160,11 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     }
     if let Some(by) = &origin.started_by {
         extra["startedBy"] = by.clone();
+        // A room start's member belongs in the first record, before the
+        // separately persisted roster ownership or room receipt can land.
+        if by["kind"] == "room" {
+            extra["roomMemberId"] = json!(job.teammate.id);
+        }
     }
     if let Some(relay_val) = &origin.relay {
         extra["relay"] = relay_val.clone();
