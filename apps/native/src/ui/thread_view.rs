@@ -1685,7 +1685,7 @@ pub(super) fn model_picker_for(
                 digit_rows.borrow_mut().push(press.clone());
                 drawn = drawn.on_press(move |s: &mut State| press(s));
             }
-            list = list.child(crate::hover::tip(s, l, &format!("{row_key}-tip"), refused.as_deref().unwrap_or(&label), drawn));
+            list = list.child(crate::hover::row_tip(s, l, &format!("{row_key}-tip"), refused.as_deref().unwrap_or(&label), drawn));
             continue;
         }
         // status.ts:1230: a shortcut is its row copied whole, so a signed-out agent's is not a button either.
@@ -1899,7 +1899,7 @@ pub(super) fn model_picker_for(
                 digit_rows.borrow_mut().push(press.clone());
                 drawn = drawn.on_press(move |s: &mut State| press(s));
             }
-            crate::hover::tip(s, l, &tip_key, refused.as_deref().unwrap_or(&title), drawn)
+            crate::hover::row_tip(s, l, &tip_key, refused.as_deref().unwrap_or(&title), drawn)
         };
         for m in shown.into_iter().map(|i| matched[i]) {
             list = list.child(draw_row(m));

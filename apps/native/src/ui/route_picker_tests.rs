@@ -614,6 +614,21 @@ fn draws_the_rows_it_was_given() {
     assert!(words.iter().any(|s| s=="Big Pickle"),"{words:?}");
 }
 
+/// `.lc-picker__row { width: 100% }` (shell.css:14235): the chosen row's fill, and every row's press, run the width of
+/// the list, however short the model's name.
+#[test]
+fn every_row_is_as_wide_as_the_list() {
+    let mut rt = picker(vec![agent("claude", vec![m("opus", "Opus", &[]), m("sonnet", "A model with a much longer name", &["low", "high"])])], Some("opus"));
+    rt.frame(0.016);
+    let wide = |key: &str| rt.presented(key).unwrap_or_else(|| panic!("no element {key} on screen")).0;
+    let (list, short, long) = (wide("model-menu"), wide("model-claude-opus"), wide("model-claude-sonnet"));
+    let pad = crate::look::controls::Look::new(true).t.px("space-3");
+    for (name, drawn) in [("Opus", short), ("the long name", long)] {
+        assert!((drawn[0] - (list[0] + pad)).abs() < 0.5, "{name} starts at {} in a list at {}", drawn[0], list[0]);
+        assert!((drawn[2] - (list[2] - 2.0 * pad)).abs() < 0.5, "{name} is {} wide in a list {} wide", drawn[2], list[2]);
+    }
+}
+
 /// The chip's tooltip, once the pointer has rested on it.
 fn chip_tip(rt: &mut Runtime<State>) -> String {
     let (x, y) = rt.find("model-chip").expect("model-chip");
