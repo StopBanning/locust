@@ -290,7 +290,14 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let gap = l.t.px("space-3"); // shell.css:23488,23501,23535,23573,23619
     let mut card = col().w_full().max_w(380.0).gap(gap).padding(l.t.px("space-4"))
         .fill(l.c("bg-raised-2")).radius(crate::look::shape::COMMIT_PANEL_CARD).border(1.0, l.c("border-strong")).border_layout()
-        .key("commit-form").role("dialog").label("Commit");
+        .key("commit-form").role("dialog").label("Commit")
+        // CommitChanges.tsx:81–87: the header and the form are one press
+        // boundary. Outside pointer down dismisses without taking the press.
+        .on_press_outside(|s: &mut State, target, _| {
+            if s.commit.working.is_some() || s.commit.drafting { return; }
+            if target.is_some_and(|path| path.split('/').any(|part| part == "commit-header")) { return; }
+            s.commit.open = false;
+        });
     // shell.css:23507, tokens.css:589,912.
     for shadow in l.t.shadows("shadow-menu") {
         card = card.box_shadow(shadow);

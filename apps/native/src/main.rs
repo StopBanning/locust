@@ -2556,6 +2556,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.sidebar_query.clear();
             return true;
         }
+        // CommitChanges.tsx:88–90 closes the open Commit form, unless an
+        // actual commit operation is in flight.
+        if s.commit.open && crate::pages::is(s, crate::pages::Page::Conversation) && s.commit.working.is_none() {
+            s.commit.open = false;
+            return true;
+        }
         if s.side_chat.is_some() {
             side_chat::close(s);
             return true;
