@@ -292,7 +292,12 @@ fn uncertain_progress_blocks_replay_removal_and_stale_acknowledgements() {
         .unwrap()
         .to_owned();
     mutate(&store, &id, |r| {
-        r["execution"] = json!({"attemptId":"ra_a","status":"held"});
+        // Electron routine-store.ts:232–251, 277–304: a real held
+        // receipt includes its attempt's frozen route, steps and instants.
+        // A status word alone is an unreadable receipt, not an attempt.
+        r["execution"] = json!({"attemptId":"ra_a","status":"held","step":1,"of":1,
+            "workspaceId":"ws_test","steps":r["steps"],"route":r["route"],
+            "startedAt":r["createdAt"],"updatedAt":r["createdAt"]});
         Ok(())
     })
     .unwrap();
@@ -306,7 +311,9 @@ fn uncertain_progress_blocks_replay_removal_and_stale_acknowledgements() {
     assert_eq!(after_keep["lastRunAt"], kept_at);
     assert_eq!(after_keep["schedule"]["kind"], "every");
     mutate(&store, &id, |r| {
-        r["execution"] = json!({"attemptId":"ra_b","status":"held"});
+        r["execution"] = json!({"attemptId":"ra_b","status":"held","step":1,"of":1,
+            "workspaceId":"ws_test","steps":r["steps"],"route":r["route"],
+            "startedAt":r["createdAt"],"updatedAt":r["createdAt"]});
         Ok(())
     })
     .unwrap();
