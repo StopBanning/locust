@@ -424,33 +424,69 @@ mod beater {
     use super::*;
 
     static HELD: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
+    static WAKE: std::sync::Condvar = std::sync::Condvar::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
 
     pub(super) fn watch(inner: &Arc<Inner>) {
         crate::invariants::lock(&HELD).push(Arc::downgrade(inner));
+        WAKE.notify_all();
         STARTED.call_once(|| {
             let _ = std::thread::Builder::new()
                 .name("locust-session-lock-beat".into())
-                .spawn(|| beat_loop(std::time::Duration::from_secs(1), || false));
+                .spawn(|| beat_loop_on(&HELD, &WAKE, std::time::Duration::from_secs(1), || false, None));
         });
     }
 
     pub(super) fn beat_loop(every: std::time::Duration, stop: impl Fn() -> bool) {
-        while !stop() {
-            std::thread::sleep(every);
+        beat_loop_on(&HELD, &WAKE, every, stop, None);
+    }
+
+    pub(super) fn beat_loop_on(
+        held: &Mutex<Vec<Weak<Inner>>>,
+        wake: &std::sync::Condvar,
+        every: std::time::Duration,
+        stop: impl Fn() -> bool,
+        wakes: Option<&std::sync::atomic::AtomicUsize>,
+    ) {
+        let mut list = crate::invariants::lock(held);
+        loop {
+            if let Some(counter) = wakes {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
             if stop() {
                 return;
             }
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(beat_due));
+            list.retain(|w| {
+                w.upgrade()
+                    .is_some_and(|i| !i.released.load(Ordering::SeqCst) && !i.lost.load(Ordering::SeqCst))
+            });
+            if list.is_empty() {
+                // Sleep until `watch` adds a lock (or stop signals `wake`).
+                list = wake.wait(list).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            list = wake.wait_timeout(list, every).unwrap_or_else(|e| e.into_inner()).0;
+            if stop() {
+                return;
+            }
+            let due: Vec<Arc<Inner>> = {
+                list.retain(|w| {
+                    w.upgrade()
+                        .is_some_and(|i| !i.released.load(Ordering::SeqCst) && !i.lost.load(Ordering::SeqCst))
+                });
+                list.iter().filter_map(Weak::upgrade).collect()
+            };
+            drop(list);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| beat_list(&due)));
+            list = crate::invariants::lock(held);
         }
     }
 
     pub(super) fn beat_due() {
-        let held: Vec<Arc<Inner>> = {
-            let mut list = crate::invariants::lock(&HELD);
-            list.retain(|w| w.upgrade().is_some_and(|i| !i.released.load(Ordering::SeqCst) && !i.lost.load(Ordering::SeqCst)));
-            list.iter().filter_map(Weak::upgrade).collect()
-        };
+        beat_due_on(&HELD);
+    }
+
+    pub(super) fn beat_list(held: &[Arc<Inner>]) {
         for inner in held {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if (inner.seams.now)() - inner.last_beat.load(Ordering::SeqCst) >= BEAT_MS {
@@ -458,6 +494,15 @@ mod beater {
                 }
             }));
         }
+    }
+
+    fn beat_due_on(list_lock: &Mutex<Vec<Weak<Inner>>>) {
+        let held: Vec<Arc<Inner>> = {
+            let mut list = crate::invariants::lock(list_lock);
+            list.retain(|w| w.upgrade().is_some_and(|i| !i.released.load(Ordering::SeqCst) && !i.lost.load(Ordering::SeqCst)));
+            list.iter().filter_map(Weak::upgrade).collect()
+        };
+        beat_list(&held);
     }
 }
 
