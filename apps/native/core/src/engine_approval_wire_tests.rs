@@ -3,10 +3,12 @@ use super::*;
 use crate::approval;
 use std::{
     fs,
-    net::{TcpListener, SocketAddr},
     process::{Child, Command},
     time::Instant,
 };
+
+#[cfg(not(target_os = "macos"))]
+use std::net::{TcpListener, SocketAddr};
 
 const TEST: &str = "engine_process::approval_wire_tests::the_other_process_draws_the_engines_tool_attribution_and_rule_reason";
 const SIDE: &str = "LOCUST_APPROVAL_WIRE_TEST_SIDE";
@@ -64,22 +66,43 @@ fn the_other_process_draws_the_engines_tool_attribution_and_rule_reason() {
             assert_eq!(approval::tool_use_of(&card.approval_id).as_deref(), Some(TOOL));
             assert_eq!(approval::asked_again_of(&card.approval_id).as_deref(),
                 Some(crate::approval_rules::COMPOUND_REFUSAL));
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            fs::write(root.join("address.tmp"), listener.local_addr().unwrap().to_string()).unwrap();
-            fs::rename(root.join("address.tmp"), root.join("address")).unwrap();
-            for op in ["reads", "decide"] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(&mut stream).read_line(&mut line).unwrap();
-                let request: Value = serde_json::from_str(&line).unwrap();
-                assert_eq!(request["op"], op);
-                writeln!(stream, "{}", answer(&InProcess, &request)).unwrap();
+            // The real product socket on the Mac. The Linux isolated worker
+            // cannot reliably create AF_UNIX sockets, so it uses the same
+            // wire dispatcher on a private loopback listener below.
+            #[cfg(target_os = "macos")]
+            {
+                let _server = Server::start(store.root()).unwrap();
+                fs::write(root.join("address"), "unix").unwrap();
+                assert_eq!(ask.join().unwrap().unwrap()["behavior"], "deny");
+                // The card's answer is delivered before the command's reply
+                // is sent. Keep the server until the client has read its reply.
+                wait_for(|| root.join("window_done").exists().then_some(()));
+                return;
             }
-            assert_eq!(ask.join().unwrap().unwrap()["behavior"], "deny");
-            return;
+            #[cfg(not(target_os = "macos"))]
+            {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                fs::write(root.join("address.tmp"), listener.local_addr().unwrap().to_string()).unwrap();
+                fs::rename(root.join("address.tmp"), root.join("address")).unwrap();
+                for op in ["reads", "decide"] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut line = String::new();
+                    BufReader::new(&mut stream).read_line(&mut line).unwrap();
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(request["op"], op);
+                    writeln!(stream, "{}", answer(&InProcess, &request)).unwrap();
+                }
+                assert_eq!(ask.join().unwrap().unwrap()["behavior"], "deny");
+                return;
+            }
         }
-        let address: SocketAddr = fs::read_to_string(root.join("address")).unwrap().parse().unwrap();
-        let client = Client::chat_loopback(address);
+        #[cfg(target_os = "macos")]
+        let client = Client::resting_for_test(root.join("native").join(SOCKET));
+        #[cfg(not(target_os = "macos"))]
+        let client = {
+            let address: SocketAddr = fs::read_to_string(root.join("address")).unwrap().parse().unwrap();
+            Client::chat_loopback(address)
+        };
         let cards = client.waiting();
         assert_eq!(cards.len(), 1);
         let card = &cards[0];
@@ -90,10 +113,13 @@ fn the_other_process_draws_the_engines_tool_attribution_and_rule_reason() {
             format!("Nothing has happened yet. {}", crate::approval_rules::COMPOUND_REFUSAL),
             "the window draws the exact rule refusal, not its generic Always line");
         client.decide(&card.approval_id, Decision::Deny, None).unwrap();
+        fs::write(root.join("window_done"), []).unwrap();
         return;
     }
     let root = PathBuf::from(std::env::var_os("LOCUST_TEST_ROOT").unwrap()).join(
-        format!("approval-wire-{}-{}", std::process::id(), crate::invariants::unique_nanos()));
+        format!("ap-{}-{:x}", std::process::id(), crate::invariants::unique_nanos() % 0xffff_ffff_ffff));
+    // Store::new canonicalizes this runner's already-absolute temporary root.
+    assert!(root.join("native").join(SOCKET).as_os_str().len() < 104);
     fs::create_dir_all(root.join("native")).unwrap();
     fs::create_dir_all(root.join("electron")).unwrap();
     let root = Fixture(root);
