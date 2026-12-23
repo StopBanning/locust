@@ -134,6 +134,12 @@ pub const REPLY_HEADING_1: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.15, 600.
 pub const REPLY_HEADING_2: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.05, 600.0).lh(REPLY_BASE_PX * 1.05 * 1.3);
 pub const REPLY_HEADING_3: TextStyle = TextStyle::new(REPLY_BASE_PX, 600.0).lh(REPLY_BASE_PX * 1.3);
 
+/// A heading inside a reply scales with the chosen paragraph size.
+pub fn reply_heading(reply_size: &str, em: f32) -> TextStyle {
+    let size = prose_px(reply_size) * em;
+    TextStyle::new(size, 600.0).lh(size * 1.3)
+}
+
 /// A fenced block in a reply, `.lc-code` (shell.css, the later rule): `--lc-text-mono-caption` (11.5) in the mono face
 /// on a 1.6 line.
 pub const REPLY_CODE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * 1.6).mono();
@@ -155,8 +161,7 @@ pub const INLINE_CODE_PAD: f32 = 5.0 + INLINE_CODE_BORDER;
 /// plus the border outside the mono font box. The paragraph still owns line height.
 pub const REPLY_INLINE_CODE_PAD_Y: f32 = 1.0 + INLINE_CODE_BORDER;
 
-/// A list item's words in a reply: an `li`'s text is not a `p`, so `.lc-agentline p` never reaches it and it keeps the
-/// body's `--lc-text-body` (13.5) on `--lc-leading-prose`, at every reply size.
+/// Inherited body-sized text for cards and controls outside reply Markdown.
 pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_BASE_PX * LEADING);
 /// An outside list marker uses the mono caption token on the item's own line.
 pub const REPLY_LIST_MARKER: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(REPLY_LIST.line_height);

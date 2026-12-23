@@ -1419,7 +1419,7 @@ const REPLY_EMPHASIS_WEIGHT: f32 = 500.0;
 ///   (`.lc-code--inline`, set in `markdown_style`);
 /// - lists 20 in with their markers outside, 4 between items, a nested list 12 in (`.lc-list`, `.lc-list--nested`);
 /// - quotes behind a 2-point hairline rule, 6 before their words, in the secondary colour (`.lc-quote`);
-/// - a list item's own words at 13.5 on a 1.55 line (`li` text inherits the body, not `.lc-agentline p`);
+/// - list words and marker lines use the chosen paragraph line, and headings scale with it.
 /// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     use rune_kit::syntax::Syntax;
@@ -1447,9 +1447,9 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .table_header_text(p.secondary)
         .table_rules(p.hairline)
         .table_tabular_figures(true)
-        .heading_font(1, type_::REPLY_HEADING_1)
-        .heading_font(2, type_::REPLY_HEADING_2)
-        .heading_font(3, type_::REPLY_HEADING_3)
+        .heading_font(1, type_::reply_heading(reply_size, 1.15))
+        .heading_font(2, type_::reply_heading(reply_size, 1.05))
+        .heading_font(3, type_::reply_heading(reply_size, 1.0))
         .code_block_font(type_::REPLY_CODE)
         .code_block(
             color(if p.dark { "#16191a" } else { "#f7f7f4" }),
@@ -1479,8 +1479,8 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .list_markers_outside(true)
         .list_nested_indent(12.0, 12.0)
         .quote(p.hairline, 2.0, 6.0, p.secondary)
-        .list_font(type_::REPLY_LIST)
-        .list_marker_font(type_::REPLY_LIST_MARKER)
+        .list_font(type_::prose(reply_size))
+        .list_marker_font(type_::REPLY_LIST_MARKER.lh(type_::prose(reply_size).line_px()))
         .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
         // ThreadItems.tsx:385–407, shell.css:16327–16343,19224–19227: nested <ul>s
         // keep Chromium's own circle/square shapes. Blink paints the circle with a 1px stroke.
