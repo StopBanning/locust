@@ -187,3 +187,7 @@ pub(super) mod tests {
         assert_eq!(heard, 1, "a completed turn still invalidates the list on subscription");
     }
 }
+
+#[cfg(test)]
+#[path = "engine_commands_feed_tests.rs"]
+mod command_feed_tests;
