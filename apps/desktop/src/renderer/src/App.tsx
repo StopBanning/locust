@@ -2925,20 +2925,20 @@ export default function App(): ReactElement {
     void window.desktop?.cloudFolders().then(setCloudFolders).catch(() => setCloudFolders([]))
   }, [cloudPanel, cloudWhere])
   // And followed while one is in the cloud and the panel is open: Codex is asked every 15 s.
-  const cloudPending = cloudTasks.some((task) => task.status.state === 'pending')
+  const cloudPending = cloudTasks.some((task) => task.status.state === 'pending' && (task.following ?? cloudWhere?.legacyCloud !== false))
   useEffect(() => {
     if (!cloudPanel || !cloudPending) return
     const timer = setInterval(() => {
       const bridge = window.desktop
       if (bridge === undefined) return
-      for (const task of cloudTasks.filter((entry) => entry.status.state === 'pending')) {
+      for (const task of cloudTasks.filter((entry) => entry.status.state === 'pending' && (entry.following ?? cloudWhere?.legacyCloud !== false))) {
         void bridge.refreshCloudTask(task.taskId).then((next) => {
           if (next !== undefined) setCloudTasks((current) => current.map((entry) => (entry.taskId === next.taskId ? next : entry)))
         }).catch(() => undefined)
       }
     }, 15_000)
     return () => clearInterval(timer)
-  }, [cloudPanel, cloudPending, cloudTasks])
+  }, [cloudPanel, cloudPending, cloudTasks, cloudWhere?.legacyCloud])
   // Faces that just finished or just heard something: a hop and a glance, each
   // for a moment, then still. Keyed by teammate; cleared by their own timers.
   const [recentlyDone, setRecentlyDone] = useState<readonly string[]>([])
@@ -5127,7 +5127,7 @@ export default function App(): ReactElement {
     if (cloudOn && comparing === undefined) {
       if (!bridge) return 'Locust is not ready yet. Nothing was sent.'
       const started = await bridge.startCloudTask(claimCommands(prompt, draftKeyRef.current), pickedTeammate?.teammateId).catch(() => undefined)
-      if (started === undefined) return 'The cloud task could not be started. Nothing was sent.'
+      if (started === undefined) return 'The Cloud task may have started. Check your Cloud threads in Codex before sending again.'
       if (!started.ok) return started.message
       setCloudTasks((current) => [...current.filter((task) => task.taskId !== started.task.taskId), started.task])
       setCloudNotes(started.notes)

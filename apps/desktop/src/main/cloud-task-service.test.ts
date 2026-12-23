@@ -1,9 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { createCloudTaskService } from './cloud-task-service.js'
+import { createCloudTaskService, launchRunner } from './cloud-task-service.js'
 import type { Ran, Runner } from './cloud-tasks.js'
 
 /**
@@ -22,6 +22,7 @@ const setup = async (git: Partial<Record<string, Ran>> = {}) => {
   const calls: string[][] = []
   const codex: Runner = async (args) => {
     calls.push([...args])
+    if (args[0] === '--version') return ran('codex-cli 0.174.0\n')
     if (args[1] === 'exec') return ran('https://chatgpt.com/codex/tasks/task_e_abc123\n')
     if (args[1] === 'status') return ran('[READY] Update greeting in greet.js acme/widgets  •  1m ago +2/-2 • 2 files\n')
     if (args[1] === 'diff') return ran('diff --git a/greet.js b/greet.js\n--- a/greet.js\n+++ b/greet.js\n@@ -1 +1 @@\n-a\n+b\n')
@@ -38,7 +39,8 @@ describe('a cloud task', () => {
     const { service, calls } = await setup()
     const started = await service.start({ folder: '/w', prompt: 'Make the greeting louder.' })
     expect(started).toMatchObject({ ok: true, task: { taskId: 'task_e_abc123', repo: 'acme/widgets', branch: 'main' }, notes: [] })
-    expect(calls[0]).toEqual(['cloud', 'exec', '--env', 'acme/widgets', '--branch', 'main', 'Make the greeting louder.'])
+    expect(calls[0]).toEqual(['--version'])
+    expect(calls[1]).toEqual(['cloud', 'exec', '--env', 'acme/widgets', '--branch', 'main', 'Make the greeting louder.'])
     expect((await service.list('/w')).map((task) => task.taskId)).toEqual(['task_e_abc123'])
   })
 
@@ -53,7 +55,7 @@ describe('a cloud task', () => {
 
   it('refuses a folder with no GitHub repository, and starts nothing', async () => {
     const { service, calls } = await setup({ remote: ran('', 2, 'fatal: No such remote') })
-    expect(await service.start({ folder: '/w', prompt: 'x' })).toMatchObject({ ok: false, message: /GitHub repository, and this folder has none/ })
+    expect(await service.start({ folder: '/w', prompt: 'x' })).toMatchObject({ ok: false, message: expect.stringMatching(/GitHub repository, and this folder has none/) as unknown })
     expect(calls).toEqual([])
   })
 
@@ -72,5 +74,98 @@ describe('a cloud task', () => {
     const { service, calls } = await setup()
     expect(await service.apply('task_e_someone_elses')).toMatchObject({ ok: false })
     expect(calls).toEqual([])
+  })
+})
+
+const threadId = '12345678-1234-4321-8123-123456789abc'
+const modern = async (mode: 'wait' | 'die' | 'invalid' | 'failed') => {
+  const dir = await mkdtemp(join(tmpdir(), 'locust-cloud-exec-'))
+  dirs.push(dir)
+  const script = join(dir, 'codex.cjs')
+  await writeFile(script, `
+const fs = require('node:fs')
+const args = process.argv.slice(2)
+fs.appendFileSync('calls', JSON.stringify(args) + '\\n')
+if (args[0] === '--version') {
+  console.log('codex-cli 0.175.0')
+} else if (args[0] === 'exec') {
+  const mode = ${JSON.stringify(mode)}
+  process.stderr.write('x'.repeat(205000) + '\\n', () => {
+    const id = ${JSON.stringify(threadId)} + (mode === 'invalid' ? '/other' : '')
+    process.stdout.write(JSON.stringify({type: 'thread.started', thread_id: id}) + '\\n')
+    if (mode === 'invalid' || mode === 'die') {
+      process.stderr.write('Error: app-server stream disconnected: Cloud stream ended. Reopen the conversation to reconnect.\\n')
+      process.exitCode = 1
+    } else if (mode === 'failed') {
+      console.log(JSON.stringify({type: 'turn.failed', error: {message: 'turn failed'}}))
+      process.exitCode = 1
+    } else {
+      const until = Date.now() + 3000
+      const timer = setInterval(() => {
+        if (fs.existsSync('release')) {
+          clearInterval(timer)
+          console.log(JSON.stringify({type: 'turn.completed', usage: {}}))
+        } else if (Date.now() > until) {
+          clearInterval(timer)
+          fs.writeFileSync('timed-out', '')
+          process.exitCode = 1
+        }
+      }, 10)
+    }
+  })
+}
+`)
+  const codex = launchRunner(async () => ({
+    commandName: 'codex', discoveredPath: script, executablePath: process.execPath, prefixArgs: [script], kind: 'native'
+  }), 4000)
+  const git: Runner = async (args) => args[0] === 'remote' ? ran('https://github.com/acme/widgets.git') : ran('topic')
+  const options = { codex, git, file: join(dir, 'cloud-tasks.json') }
+  const service = createCloudTaskService(options)
+  const input = { folder: dir, prompt: '--help; keep this one argument' }
+  const calls = async (): Promise<unknown[]> => (await readFile(join(dir, 'calls'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as unknown)
+  return { service, options, input, calls, dir }
+}
+
+describe('Codex exec Cloud', () => {
+  it('persists and returns the receipt before completion, with stderr already drained', async () => {
+    const { service, options, input, calls, dir } = await modern('wait')
+    const result = await service.start(input)
+    try {
+      expect(result).toMatchObject({
+        ok: true, task: { taskId: threadId, url: `https://chatgpt.com/local/${threadId}`, branch: undefined, following: true, status: { state: 'pending' } }
+      })
+      expect(JSON.parse(await readFile(options.file, 'utf8'))).toMatchObject([{ taskId: threadId, status: { state: 'pending' } }])
+      expect(await createCloudTaskService(options).list()).toMatchObject([{ following: false, status: { state: 'pending' } }])
+    } finally {
+      await writeFile(join(dir, 'release'), '')
+    }
+    await expect.poll(async () => (await service.refresh(threadId))?.status.state).toBe('ready')
+    expect(await service.list()).toHaveLength(1)
+    expect(await service.environment('acme/widgets', dir)).toBe('unknown')
+    expect(await service.diff(threadId)).toBeUndefined()
+    expect(await service.apply(threadId)).toMatchObject({ ok: false, message: expect.stringMatching(/Open the Cloud thread in Codex/) as unknown })
+    expect(await calls()).toEqual([['--version'], ['exec', '--cloud', '--json', '--', input.prompt]])
+  })
+
+  it('keeps a thread with an uncertain outcome after the stream disconnects', async () => {
+    const { service, input, calls } = await modern('die')
+    expect(await service.start(input)).toMatchObject({ ok: true, task: { taskId: threadId } })
+    await expect.poll(async () => (await service.refresh(threadId))?.status.state).toBe('unknown')
+    expect(await service.list()).toMatchObject([{ taskId: threadId, message: expect.stringMatching(/may still be running/) as unknown }])
+    expect(await calls()).toHaveLength(2)
+  })
+
+  it('records a terminal failure only when Codex reports turn.failed', async () => {
+    const { service, input, calls } = await modern('failed')
+    expect(await service.start(input)).toMatchObject({ ok: true, task: { taskId: threadId } })
+    await expect.poll(async () => (await service.refresh(threadId))?.status.state).toBe('failed')
+    expect(await calls()).toHaveLength(2)
+  })
+
+  it('keeps no invalid thread ID and reports the uncertain start without relaunching', async () => {
+    const { service, input, calls } = await modern('invalid')
+    expect(await service.start(input)).toMatchObject({ ok: false, message: expect.stringMatching(/may have started.*may still be running/) as unknown })
+    expect(await service.list()).toEqual([])
+    expect(await calls()).toHaveLength(2)
   })
 })

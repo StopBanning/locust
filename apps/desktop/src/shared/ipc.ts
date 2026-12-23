@@ -1001,6 +1001,9 @@ export interface PublicCloudTask {
     readonly removed: number | undefined
     readonly files: number | undefined
   }
+  /** Whether this Locust process is following the thread's turn. Only present for Cloud threads. */
+  readonly following?: boolean
+  readonly message?: string
   readonly appliedAt?: string
 }
 /** Where this folder stands for a cloud task: a GitHub repository, its branch, what GitHub lacks. */
@@ -1020,6 +1023,7 @@ export interface PublicCloudWhere {
   readonly dirty: boolean
   /** Codex CLI is here and signed in: the cloud is reached through it. */
   readonly codexReady: boolean
+  readonly legacyCloud?: boolean
   /** The folder's own name, so a refusal can say which folder (0.504). */
   readonly folderName?: string
   /** Whether Codex Cloud has an environment for its repository, asked before a send (0.505). */
