@@ -399,3 +399,30 @@ fn a_newer_list_with_nothing_to_warm_drops_the_earlier_lists_warming() {
     assert!(!take(&mut f.state));
     assert!(f.state.parked_ledgers.is_empty());
 }
+
+
+// A real warm receipt reaches the sidebar and thread before the window
+// paints; repainting the same history must never reproject its step pieces.
+#[test]
+fn job207_a_warm_thread_paints_without_rebuilding_the_recorded_step_projection() {
+    if !in_test_process("job207_a_warm_thread_paints_without_rebuilding_the_recorded_step_projection") { return; }
+    let mut f = Fixture::new();
+    f.write("m_first");
+    let ready = waker(&f.state);
+    let _ = stage_with(&mut f.state, batch(["m_first"]), read);
+    land(&mut f.state, ready);
+    let mut rt = Box::new(rune::Runtime::new(std::mem::take(&mut f.state), thread, (1215., 800.), rune::Env::new(true, 1.)));
+    rt.frame(0.0);
+    let (x, y) = rt.find("conversation-open-m_first").expect("the warmed sidebar row");
+    locust_core::steps_fold::take_thread_piece_calls();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(rt.elements().iter().filter_map(|e| e.text.as_deref()).any(|words| words.contains(ANSWER)));
+    assert_eq!(locust_core::steps_fold::take_thread_piece_calls(), 0, "a worker already prepared the drawn history");
+    // Force another actual view commit (as typing does), still the same receipt.
+    rt.update(|s, _| s.status = "Repaint".into());
+    rt.frame(0.016);
+    assert!(rt.elements().iter().filter_map(|e| e.text.as_deref()).any(|words| words.contains(ANSWER)));
+    assert_eq!(locust_core::steps_fold::take_thread_piece_calls(), 0, "drawing unchanged history cannot fold its steps again");
+}
