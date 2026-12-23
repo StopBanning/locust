@@ -4972,8 +4972,15 @@ fn run_turn(
         return finish(&mut writer, &mut registered, &channel, &mission_id);
     }
     if runtime_name == "acp" {
+        let chosen = match crate::runtime::acp_modes::chosen_for_launch("acp") {
+            Ok(chosen) => chosen,
+            Err(why) => {
+                record_failure(&mut writer, false, &io::Error::other(why));
+                return finish(&mut writer, &mut registered, &channel, &mission_id);
+            }
+        };
         let mut runtime = match crate::runtime::acp::Acp::spawn(&mut command) {
-            Ok(r) => r.with_cancel(flag.clone()).with_agent_mode(crate::runtime::acp_modes::chosen_for("acp")),
+            Ok(r) => r.with_cancel(flag.clone()).with_agent_mode(chosen),
             Err(e) => {
                 record_failure(&mut writer, false, &e);
                 return finish(&mut writer, &mut registered, &channel, &mission_id);

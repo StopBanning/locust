@@ -1,0 +1,76 @@
+//! A bounded, process-shared mutation gate for Native's own durable indexes.
+//! The lock file is never removed: two processes must lock the same file, not
+//! two different files with the same name. An open descriptor holds the lock,
+//! which the OS gives up on close or process death.
+use crate::store::Store;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io;
+use std::time::{Duration, Instant};
+
+/// The lock file beside an index. Creation uses Store's anchored writer; an
+/// existing file is opened without creating or truncating anything.
+pub(crate) fn open(store: &Store, name: &str) -> Result<File, String> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
+        return Err("Invalid data lock name. Nothing was changed.".into());
+    }
+    let leaf = format!("{name}.lock");
+    let path = store.root().join(&leaf);
+    let safe = store.check(&path).map_err(|e| e.to_string())?;
+    if safe != path {
+        return Err("The data lock moved. Nothing was changed.".into());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match options.open(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            match store.create_new_file_in(store.root(), &leaf) {
+                Ok(file) => drop(file),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            options.open(&path).map_err(|e| e.to_string())?
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    store.check_open_file(&file).map_err(|e| e.to_string())?;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() || store.check(&path).map_err(|e| e.to_string())? != path {
+        return Err("The data lock moved. Nothing was changed.".into());
+    }
+    Ok(file)
+}
+
+/// Immediate variant for repairing an empty legacy seed: no wait during a
+/// read. When another process is changing the index, leave it alone.
+pub(crate) fn try_lock(store: &Store, name: &str) -> Result<File, String> {
+    let file = open(store, name)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
+        Err(TryLockError::Error(e)) => Err(e.to_string()),
+    }
+}
+
+/// Only mutation paths call this; do not acquire it from a paint or an index
+/// read. A caller that cannot get the gate in two seconds changes nothing.
+pub(crate) fn lock(store: &Store, name: &str) -> Result<File, String> {
+    let file = open(store, name)?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(TryLockError::WouldBlock) => return Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
+            Err(TryLockError::Error(e)) => return Err(e.to_string()),
+        }
+    }
+}

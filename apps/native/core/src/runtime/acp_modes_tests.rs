@@ -1,6 +1,7 @@
 //! The modes "Your own agent" offers and the one the person chose (round 32 piece 6, Colin's ask 50, 7 Dec 2026), kept
 //! the way Settings keeps what an agent said (acp_capabilities): a file in the app's data folder, written whole.
 use super::*;
+use std::path::PathBuf;
 
 struct Temp(PathBuf);
 impl Drop for Temp {
@@ -100,4 +101,81 @@ fn the_windows_loaded_menu_keeps_modes_the_engine_learned_later() {
     reopened.load();
     assert_eq!(reopened.offered_by("acp"), new);
     assert_eq!(reopened.chosen("acp").as_deref(), Some("ask"));
+}
+
+// The actual public menu entry points and engine-side launch read use the
+// same on-disk state, not the test-only thread-local store.
+#[test]
+fn an_engine_process_reads_the_mode_chosen_from_a_window_process() {
+    let t = temp();
+    let mut kept = AcpModesStore::new(&t.0);
+    let offered = [mode("code", "Code"), mode("architect", "Plan first")];
+    kept.remember("acp", &offered);
+    let exe = std::env::current_exe().unwrap();
+    let mut child = std::process::Command::new(exe)
+        .args(["--exact", "runtime::acp_modes::acp_modes_tests::acp_mode_reader_child", "--nocapture"])
+        .env("LOCUST_NATIVE_DATA", &t.0)
+        .env("LOCUST_JOB199_MODE_CHILD", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn().unwrap();
+    use std::io::{BufRead, Write};
+    let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0, "child before ready");
+        if line.trim() == "MODE-READER-READY" { break; }
+    }
+    // Production's menu operation writes a new choice while the engine's
+    // first-loaded copy would have remembered no selection.
+    assert!(kept.choose("acp", Some("architect")));
+    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "mode reader: {status}");
+}
+
+#[test]
+fn acp_mode_reader_child() {
+    if std::env::var_os("LOCUST_JOB199_MODE_CHILD").is_none() { return; }
+    assert_eq!(chosen_for("acp"), None);
+    assert_eq!(offered_for("acp").len(), 2);
+    println!("MODE-READER-READY");
+    use std::io::Write;
+    std::io::stdout().flush().unwrap();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "go");
+    assert_eq!(chosen_for("acp").as_deref(), Some("architect"));
+    assert_eq!(chosen_for_launch("acp").unwrap().as_deref(), Some("architect"));
+    remember_offered("acp", &[mode("code", "Code"), mode("architect", "Plan first")]);
+    assert_eq!(chosen_for("acp").as_deref(), Some("architect"));
+}
+
+#[test]
+fn a_bad_mode_index_is_not_replaced_or_used_as_the_agents_default() {
+    let t = temp();
+    let mut kept = AcpModesStore::new(&t.0);
+    let path = t.0.join(FILE_NAME);
+    std::fs::write(&path, "broken").unwrap();
+    let error = kept.snapshot("acp").unwrap_err();
+    assert!(!error.is_empty());
+    assert!(!kept.choose("acp", None));
+    kept.remember("acp", &[mode("code", "Code")]);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "broken");
+}
+
+#[test]
+fn a_mode_pick_cannot_write_through_another_processs_mutation_gate() {
+    let t = temp();
+    let mut kept = AcpModesStore::new(&t.0);
+    kept.remember("acp", &[mode("code", "Code"), mode("architect", "Plan first")]);
+    let gate = crate::shared_write::lock(&kept.store, FILE_NAME).unwrap();
+    // Independent descriptors exercise the same OS gate (not a process mutex).
+    assert!(!kept.choose("acp", Some("architect")));
+    assert_eq!(kept.chosen("acp"), None);
+    // The read above completed with the gate held, so menu reads never wait on it.
+    drop(gate);
+    assert!(kept.choose("acp", Some("architect")));
+    assert_eq!(kept.chosen("acp").as_deref(), Some("architect"));
 }
