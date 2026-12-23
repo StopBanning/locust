@@ -414,6 +414,80 @@ fn a_panicking_beat_does_not_kill_the_beater_loop_or_weaken_lost_locks() {
     ha.release();
 }
 
+#[test]
+fn beat_due_keeps_beating_other_locks_in_the_same_pass_after_a_panic() {
+    let ra = root();
+    let rb = root();
+    let now_a = Arc::new(AtomicI64::new(T0));
+    let now_b = Arc::new(AtomicI64::new(T0));
+    let test_thread = std::thread::current().id();
+    let panicked = Arc::new(AtomicBool::new(false));
+    let panicked_in = panicked.clone();
+    let now_a_in = now_a.clone();
+    let now_b_in = now_b.clone();
+
+    // Only expose the advanced clock to this test thread so any concurrent beat_loop ignores these locks.
+    let sa = Seams {
+        app: App::Native,
+        now: Arc::new(move || {
+            if std::thread::current().id() == test_thread { now_a_in.load(Ordering::SeqCst) } else { T0 }
+        }),
+        before_beat_write: Some(Arc::new(move || {
+            if !panicked_in.swap(true, Ordering::SeqCst) {
+                panic!("boom during single beat_due pass");
+            }
+        })),
+        ..seams(&ra.0)
+    };
+    let sb = Seams {
+        app: App::Native,
+        now: Arc::new(move || {
+            if std::thread::current().id() == test_thread { now_b_in.load(Ordering::SeqCst) } else { T0 }
+        }),
+        ..seams(&rb.0)
+    };
+
+    let Start::Go { held: Some(ha), .. } = at_start(&sa, RUNTIME, Some("sess-direct-a"), false, "mission_a") else {
+        panic!("lock a not held")
+    };
+    let Start::Go { held: Some(hb), .. } = at_start(&sb, RUNTIME, Some("sess-direct-b"), false, "mission_b") else {
+        panic!("lock b not held")
+    };
+
+    now_a.store(T0 + BEAT_MS, Ordering::SeqCst);
+    now_b.store(T0 + BEAT_MS, Ordering::SeqCst);
+
+    let read_beat = |p: &Path| {
+        std::fs::read_to_string(p)
+            .ok()
+            .as_deref()
+            .and_then(parse)
+            .and_then(|b| b.beat_at)
+    };
+    let want = iso(T0 + BEAT_MS);
+
+    // One direct beat_due pass must catch lock a's panic and still beat lock b in the same call.
+    beater::beat_due();
+    assert!(panicked.load(Ordering::SeqCst), "lock a should have panicked on its first beat");
+    assert_eq!(read_beat(ha.path()), None, "panicking lock a should not have written its beat yet");
+    assert_eq!(
+        read_beat(hb.path()).as_deref(),
+        Some(want.as_str()),
+        "lock b should still be beaten in the same beat_due pass after lock a panics"
+    );
+
+    // The next direct beat_due pass beats lock a cleanly once it stops panicking.
+    beater::beat_due();
+    assert_eq!(
+        read_beat(ha.path()).as_deref(),
+        Some(want.as_str()),
+        "lock a should be beaten on the next beat_due pass"
+    );
+
+    ha.release();
+    hb.release();
+}
+
 /// codex-mission.ts:3062: only a resumed session is locked; a first turn and a side question take none.
 #[test]
 fn a_first_turn_and_a_side_question_take_no_lock() {
