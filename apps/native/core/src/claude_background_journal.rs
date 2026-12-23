@@ -70,20 +70,47 @@ pub(super) fn list_lock(file: &Path) -> io::Result<File> {
     result
 }
 
-pub(super) struct Admission { dir: PathBuf }
+pub(super) struct Admission {
+    dir: PathBuf,
+    // Unlike the short journal write lock, this descriptor says the
+    // launch/reconciliation is still being attempted in this process.
+    // A second window must not ask about absence while that call is running.
+    _in_flight: File,
+}
 impl Admission {
-    pub(super) fn begin(file: &Path, run: &BackgroundRun) -> Result<Self, String> {
+    pub(super) fn begin(file: &Path, run: &BackgroundRun, reconcile: impl FnOnce(&BackgroundRun) -> bool) -> Result<Self, String> {
         let refused = |_| UNCLEAR.to_owned();
         let parent = file.parent().ok_or(UNCLEAR)?;
         fs::create_dir_all(parent).map_err(refused)?;
         directory(&root(file)).map_err(refused)?;
         let dir = account_dir(file, run.account.as_deref());
         directory(&dir).map_err(refused)?;
-        let _locked = lock_file(&dir.join("launch.lock")).map_err(refused)?;
-        // create_new is the persistent admission guard, not a lock held
-        // across the provider call. An empty/torn record is a refusal.
-        write_new(&dir.join("pending.json"), &entry(run, false)).map_err(refused)?;
-        Ok(Self { dir })
+        let in_flight = lock_file(&dir.join("admission.lock")).map_err(refused)?;
+        let pending_path = dir.join("pending.json");
+        let mut locked = lock_file(&dir.join("launch.lock")).map_err(refused)?;
+        match read_value(&pending_path) {
+            Ok(earlier) => {
+                let wanted = BackgroundRun::from_json(&earlier["run"]).filter(|old| {
+                    earlier["idKnown"] == false && old.id == "000000"
+                        && old.account == run.account && Path::new(&old.folder).is_absolute()
+                        && DateTime::parse_from_rfc3339(&old.started_at).is_ok()
+                }).ok_or(UNCLEAR)?;
+                // Do not hold the journal mutation lock during Claude's list.
+                // The admission descriptor excludes a new launch on this account.
+                drop(locked);
+                if !reconcile(&wanted) { return Err(UNCLEAR.into()); }
+                locked = lock_file(&dir.join("launch.lock")).map_err(refused)?;
+                // Do not remove a changed or damaged receipt.
+                if read_value(&pending_path).map_err(refused)? != earlier { return Err(UNCLEAR.into()); }
+                fs::remove_file(&pending_path).map_err(refused)?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(UNCLEAR.into()),
+        }
+        // A replacement reservation is durable before the next detached send.
+        write_new(&pending_path, &entry(run, false)).map_err(refused)?;
+        drop(locked);
+        Ok(Self { dir, _in_flight: in_flight })
     }
     fn pending(&self) -> PathBuf { self.dir.join("pending.json") }
     /// A definite pre-launch trust refusal has no detached process.
@@ -127,7 +154,7 @@ pub(super) fn known_runs(file: &Path) -> (Vec<BackgroundRun>, bool) {
         let Ok(entries) = fs::read_dir(dir.path()) else { unclear = true; continue };
         for path in entries {
             let Ok(path) = path else { unclear = true; continue };
-            if path.file_name() == "launch.lock" { continue; }
+            if path.file_name() == "launch.lock" || path.file_name() == "admission.lock" { continue; }
             let Ok(value) = read_value(&path.path()) else { unclear = true; continue; };
             let Some(run) = BackgroundRun::from_json(&value["run"]) else { unclear = true; continue; };
             if value["idKnown"] != true || account_dir(file, run.account.as_deref()) != dir.path() {
@@ -169,12 +196,43 @@ pub(super) fn complete_listing(text: &str) -> Option<Vec<BackgroundAgent>> {
     let mut ids = HashSet::new();
     for row in value.as_array()? {
         let kind = row["kind"].as_str()?;
-        if kind == "background" {
-            let id = row["id"].as_str().filter(|id| is_valid_session_id(id))?;
-            if !ids.insert(id) { return None; }
+        match kind {
+            "background" => {
+                let id = row["id"].as_str().filter(|id| is_valid_session_id(id))?;
+                if !ids.insert(id) { return None; }
+            }
+            "interactive" => {
+                row["id"].as_str().filter(|id| !id.trim().is_empty())?;
+            }
+            _ => return None,
         }
     }
     parse_background_agents(text)
+}
+
+/// A once-only check of the exact reserved account. Known IDs on that same
+/// account are already receipted; every other background row must actually
+/// establish that it cannot be this earlier launch. An ended but unrecognised
+/// new agent is still a candidate and is never guessed into our receipt.
+pub(super) fn proves_no_unidentified_launch(file: &Path, pending: &BackgroundRun, answer: &ClaudeCliOutput) -> bool {
+    if answer.code != 0 { return false; }
+    let Some(agents) = complete_listing(&answer.stdout) else { return false };
+    let Ok(saved) = strict_list(file) else { return false };
+    let (known, _) = known_runs(file);
+    let Ok(folder) = fs::canonicalize(&pending.folder) else { return false };
+    let Ok(when) = DateTime::parse_from_rfc3339(&pending.started_at) else { return false };
+    for agent in agents {
+        if saved.iter().chain(&known).any(|run| run.account == pending.account && run.id == agent.id) {
+            continue;
+        }
+        let Some(agent_folder) = agent.cwd.as_deref().filter(|cwd| Path::new(cwd).is_absolute())
+            .and_then(|cwd| fs::canonicalize(cwd).ok()) else { return false };
+        let Some(agent_when) = agent.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
+            return false;
+        };
+        if agent_folder == folder && agent_when >= when { return false; }
+    }
+    true
 }
 
 /// A malformed ordinary list cannot be interpreted as no active run when a
@@ -212,7 +270,7 @@ pub(super) fn account_protected(file: &Path, account: &str) -> bool {
         Ok(entries) => {
             // Any unreadable or unfinished entry is conservative. Ignore only
             // the permanent lock name, not an unrecognised record.
-            if entries.into_iter().any(|e| e.map_or(true, |e| e.file_name() != "launch.lock")) { return true; }
+            if entries.into_iter().any(|e| e.map_or(true, |e| e.file_name() != "launch.lock" && e.file_name() != "admission.lock")) { return true; }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(_) => return true,

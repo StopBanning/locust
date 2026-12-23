@@ -977,7 +977,12 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             conversation: request.conversation, teammate_id: request.teammate_id, model: request.model,
             state: BackgroundState::Working, waiting_for: None, name: None, brought_in: None, not_brought_in: None,
         };
-        let admission = match journal::Admission::begin(&self.file, &run) {
+        let admission = match journal::Admission::begin(&self.file, &run, |pending| {
+            // Only a press meeting an earlier unconfirmed reservation asks.
+            // Use its recorded folder and exact sign-in, never the new draft's.
+            let answer = self.host.run_claude(&agents_args(), Path::new(&pending.folder), pending.account.as_deref());
+            journal::proves_no_unidentified_launch(&self.file, pending, &answer)
+        }) {
             Ok(admission) => admission,
             Err(why) => { self.save_problem = Some(journal::UNCLEAR); return refuse(why); }
         };

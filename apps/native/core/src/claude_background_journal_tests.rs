@@ -52,6 +52,11 @@ impl BackgroundHost for &Host {
     }
     fn run_claude(&self, args: &[String], _: &Path, account: Option<&str>) -> ClaudeCliOutput {
         assert_eq!(account, Some(ACCOUNT));
+        if args == ["agents", "--json", "--all"] {
+            // This older output-only witness still has no complete provider
+            // answer. One look is now allowed by the user's recovery rule.
+            return ClaudeCliOutput { code: 1, stdout: String::new(), stderr: String::new() };
+        }
         assert_eq!(args.first().map(String::as_str), Some("--bg"));
         self.ran.set(self.ran.get() + 1);
         if self.check_pending {
