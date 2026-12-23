@@ -344,9 +344,18 @@ fn job205_call_show_scrolls_the_first_waiting_card_into_the_thread() {
     let target = conversation_draft_key(&s);
     s.voice.call.as_mut().unwrap().target = target;
     s.voice.call_name = Some("Ada".into());
-    // A long, real message column; retain the scroll above the call's questions.
-    s.ledger.as_mut().unwrap().items = (0..30)
-        .map(|i| ledger::Item::User(format!("Earlier message {i}"))).collect();
+    // A long, real thread of consecutive turns. The live call anchors after
+    // the newest mission, just as the call starts after an existing conversation.
+    // Distinct mission metadata matters: a call anchored to the original single
+    // mission would land after the first bubble, not below the long thread.
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items = (0..30).map(|i| ledger::Item::User(format!("Earlier message {i}"))).collect();
+    pane.snapshot.turn_metas = (0..30).map(|i| ledger::Metadata {
+        mission_id: if i == 0 { "m_typed".into() } else { format!("m_followup_{i}") },
+        ..Default::default()
+    }).collect();
+    pane.snapshot.tip = pane.snapshot.turn_metas.last().unwrap().mission_id.clone();
+    s.voice.words = Some(LiveWords::new("tm_ada".into(), "Ada".into(), Some(pane.snapshot.tip.clone()), 1_000));
     let mut rt = Runtime::new(s, |s, _| {
         let p = Palette::new(true);
         col().w_full().h_full()
