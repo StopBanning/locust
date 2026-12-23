@@ -96,7 +96,7 @@ pub fn awaits_review(r: &Value) -> bool {
     // parsed shelf renders as held. Only a confirmed abandoned receipt is
     // safe to remove; a completed staged copy alone is not an attempt.
     r.get("execution")
-        .is_some_and(|e| e["status"] != "abandoned")
+        .is_some_and(|e| progress::parsed_execution(e, &r["steps"], &r["route"])["status"] != "abandoned")
 }
 pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
     let _guard = crate::shared_write::lock(store, "routines.json")?;

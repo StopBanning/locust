@@ -551,4 +551,12 @@ fn an_explicit_invalid_execution_is_a_visible_hold_not_an_empty_routine() {
     assert!(remove(&t.store, "rt_uncertain").unwrap_err().contains("waiting for your review"),
         "the raw remove entry must not treat a malformed receipt as a completed copy");
     assert_eq!(fs::read(t.routines_path()).unwrap(), before);
+    // The word "abandoned" alone is not an acknowledged abandonment.
+    let mut malformed = raw;
+    malformed["routines"][0]["execution"] = json!({"status":"abandoned"});
+    fs::write(t.routines_path(), malformed.to_string()).unwrap();
+    let before = fs::read(t.routines_path()).unwrap();
+    assert_eq!(progress::get(&t.store, "rt_uncertain").unwrap().unwrap()["execution"]["status"], "held");
+    assert!(remove(&t.store, "rt_uncertain").unwrap_err().contains("waiting for your review"));
+    assert_eq!(fs::read(t.routines_path()).unwrap(), before);
 }
