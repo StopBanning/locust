@@ -175,6 +175,7 @@ pub(super) const SWEEPS_BEFORE_GIVING_UP: u8 = 4;
 fn check_again(s: &mut State) {
     s.settings_panel.agent_sweeps = 0;
     s.settings_panel.agents_gave_up = false;
+    s.settings_panel.agents_recheck.cancel();
     invalidate();
     request(s);
 }
@@ -197,8 +198,25 @@ fn after_a_sweep(s: &mut State) {
         p.agents_gave_up = true;
         return;
     }
+    arm_recheck(s);
+}
+
+#[cfg(test)]
+thread_local! {
+    static RECHECK_CLOCK: std::cell::RefCell<Option<Box<dyn FnOnce(std::time::Duration) + Send>>> =
+        std::cell::RefCell::new(None);
+}
+
+fn arm_recheck(s: &mut State) {
+    if s.settings_panel.agents_gave_up || s.settings_panel.agents_recheck.is_pending() {
+        return;
+    }
     #[cfg(not(test))]
-    p.agents_recheck.request((), |()| std::thread::sleep(RECHECK));
+    s.settings_panel.agents_recheck.request((), |()| std::thread::sleep(RECHECK));
+    #[cfg(test)]
+    if let Some(clock) = RECHECK_CLOCK.with(|clock| clock.borrow_mut().take()) {
+        s.settings_panel.agents_recheck.request(RECHECK, clock);
+    }
 }
 
 /// The background check's answer, when it lands; and an install's latest line and its end.
@@ -218,6 +236,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         Some(Err(_)) => {
             // Keep prior readings and never pass internal error details to the box (Composer.tsx:1181–1182).
             s.settings_panel.agents_discovery_error = true;
+            arm_recheck(s);
             true
         }
         None => false,

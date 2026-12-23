@@ -101,3 +101,61 @@ fn check_again_gives_the_budget_back() {
     assert!(!rt.state.settings_panel.agents_gave_up);
     assert_eq!(rt.state.settings_panel.agent_sweeps, 0);
 }
+
+#[test]
+fn a_refused_look_retries_at_fifteen_seconds_without_window_input() {
+    use locust_core::discovery_service::{DiscoveryService, Seams};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}, mpsc};
+    use std::time::Duration;
+    let mut rt = window();
+    rt.state.settings_panel.agents = Some(vec![codex(Probe::Ready, false)]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let worker_calls = calls.clone();
+    let mut answer = codex(Probe::Ready, false);
+    answer.version = Some("2.0.0".into());
+    use_discovery(DiscoveryService::new(Seams {
+        probe: Box::new(move || {
+            if worker_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("stand-in refusal");
+            }
+            vec![answer.clone()]
+        }),
+        now: Box::new(|| 0),
+        ttl_ms: 0,
+        held: Box::new(|| None),
+    }));
+
+    let (clock, ticks) = mpsc::channel();
+    let (observed, advanced) = mpsc::channel();
+    RECHECK_CLOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(move |due| {
+        assert_eq!(due, Duration::from_secs(15));
+        for elapsed in ticks {
+            if elapsed >= due { return; }
+            observed.send(()).unwrap();
+        }
+    })));
+    let (wake, woke) = mpsc::channel();
+    let answer_wake = wake.clone();
+    rt.state.settings_panel.agents_job.set_waker(Arc::new(move || { let _ = answer_wake.send(()); }));
+    rt.state.settings_panel.agents_recheck.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    let timeout = Duration::from_secs(5);
+    rt.update(|s, _| request(s));
+    woke.recv_timeout(timeout).unwrap();
+    rt.update(|s, _| { assert!(poll(s)); });
+    assert_eq!(rt.state.settings_panel.agent_sweeps, 0);
+    assert_eq!(rt.state.settings_panel.agents.as_ref().unwrap()[0].version.as_deref(), Some("1.0.0"));
+
+    clock.send(Duration::from_millis(14_999)).unwrap();
+    advanced.recv_timeout(timeout).unwrap();
+    assert!(woke.try_recv().is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    clock.send(Duration::from_secs(15)).unwrap();
+    woke.recv_timeout(timeout).unwrap();
+    rt.update(|s, _| { poll(s); });
+    woke.recv_timeout(timeout).unwrap();
+    rt.update(|s, _| { assert!(poll(s)); });
+    rt.frame(0.0);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(rt.state.settings_panel.agent_sweeps, 1);
+    assert_eq!(rt.state.settings_panel.agents.as_ref().unwrap()[0].version.as_deref(), Some("2.0.0"));
+}
