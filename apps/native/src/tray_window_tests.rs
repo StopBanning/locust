@@ -317,8 +317,10 @@ fn dock_badge_tracks_needs_you_changes_and_clears_on_quit() {
 #[test]
 fn the_windows_beat_paints_the_dock_badge() {
     let mut rig = Rig::new(false, false, false);
+    rig.pulse(1.0); // the first beat reads the saved memories, none here
     rig.rt.state.people_panel.memories = serde_json::json!({"memories": [{"status": "proposed"}]});
-    rig.pulse(1.0);
+    rig.rt.state.demo = false; // the scene is a demo, and a demo's beat ends early
+    rig.pulse(1.05);
     assert_eq!(rig.seen.badges.borrow().last().map(String::as_str), Some("1"));
 }
 
