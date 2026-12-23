@@ -433,6 +433,21 @@ fn check_again_close_and_reopen_never_create() {
 }
 
 #[test]
+// App.tsx:9239, CloudSetupDialog.tsx:194,245: a folder that is not on GitHub is told so, with only OK to press
+fn a_folder_that_is_not_on_github_is_said_with_nothing_to_try_again() {
+    let mut w = on(None);
+    w.rt.update(|s, _| check_folder(s, None));
+    w.cloud.last(is_check).answer(Err(CloudComputerError::NotOnGitHub("notes is not on GitHub.".into())));
+    poll(&mut w, true);
+    let said = words(&w);
+    assert!(said.contains("notes is not on GitHub.") && said.contains("OK"), "{said}");
+    assert!(!said.contains("Try again"), "{said}");
+    press(&mut w, "cloud-setup-Close");
+    assert!(w.rt.state.cloud_computer.setup.is_none());
+    assert_eq!(w.cloud.count(is_setup), 0);
+}
+
+#[test]
 // the answer of a closed setup window never reaches the next one
 fn a_closed_windows_answer_is_not_applied_to_the_next() {
     let mut w = on(None);

@@ -103,7 +103,7 @@ fn takes_what_is_typed_as_words_never_as_a_pattern() {
 #[test]
 fn finds_nothing_for_an_empty_or_blank_query_and_stops_at_the_most_it_looks_for() {
     // case: finds nothing for an empty or blank query, and stops at the most it looks for
-    let mut rt = bar(&["anything"]);
+    let rt = bar(&["anything"]);
     assert!(hits(&rt).is_empty(), "nothing typed, nothing found");
 
     let mut rt = bar(&["anything"]);

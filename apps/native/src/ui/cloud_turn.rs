@@ -112,10 +112,7 @@ impl Owner {
         let answer = self.port.ask(request)?;
         loop {
             if let Some(answer) = answer.poll() {
-                return answer.map_err(|e| match e {
-                    locust_core::cloud_turns::CloudComputerError::Permission(m)
-                    | locust_core::cloud_turns::CloudComputerError::Other(m) => m,
-                });
+                return answer.map_err(locust_core::cloud_turns::CloudComputerError::words);
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }

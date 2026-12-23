@@ -281,7 +281,7 @@ fn poll_listing(s: &mut State) -> bool {
         Ok(Reply::Computers(listing)) => Listing::Listed(listing),
         Ok(_) => Listing::Refused { message: GITHUB_UNREACHED.into(), permission: false },
         Err(CloudComputerError::Permission(message)) => Listing::Refused { message, permission: true },
-        Err(CloudComputerError::Other(message)) => Listing::Refused { message, permission: false },
+        Err(error) => Listing::Refused { message: error.words(), permission: false },
     };
     true
 }
@@ -334,8 +334,8 @@ fn poll_act(s: &mut State) -> bool {
     match answer {
         Ok(Reply::Done) => {}
         Ok(_) => s.cloud_computer.said = Some(GITHUB_UNREACHED.into()),
-        Err(CloudComputerError::Permission(message) | CloudComputerError::Other(message)) => {
-            s.cloud_computer.said = Some(message)
+        Err(error) => {
+            s.cloud_computer.said = Some(error.words())
         }
     }
     // :104-107: busy and the question go, and the list is asked again.
@@ -535,6 +535,8 @@ fn land(s: &mut State, kind: Kind, answer: Result<Reply, CloudComputerError>) {
     let folder = current.as_ref().and_then(|d| d.folder.clone()).or_else(|| folder(s));
     let next = match (kind, answer) {
         (_, Err(CloudComputerError::Permission(message))) => Some(dialog(Phase::Permission, None, None, None, message, folder)),
+        // App.tsx:9239: a folder with no repository is told so, with nothing to try again.
+        (_, Err(CloudComputerError::NotOnGitHub(message))) => Some(dialog(Phase::NotOnGitHub, None, None, None, message, folder)),
         // App.tsx:9241-9247: a check that could not tell, said with no repository (so no Try again).
         (Kind::Check(_), Err(CloudComputerError::Other(message))) => Some(dialog(Phase::Failed, None, None, None, message, folder)),
         (Kind::Check(agent), Ok(Reply::Folder(found))) => match &found.computer {
