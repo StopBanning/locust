@@ -1717,20 +1717,43 @@ impl PhoneAnywhereInner {
     }
 
     fn reconnect_later(self: &Arc<Self>) {
-        let delay = {
+        struct RetryGuard {
+            inner: Arc<PhoneAnywhereInner>,
+            active: bool,
+        }
+
+        impl Drop for RetryGuard {
+            fn drop(&mut self) {
+                // Only clear when state is not poisoned; never blindly recover poisoned InnerState
+                // or double-panic while unwinding.
+                if self.active
+                    && let Ok(mut st) = self.inner.state.lock()
+                {
+                    st.retry_scheduled = false;
+                }
+            }
+        }
+
+        let attempt = {
             let mut st = self.state.lock().unwrap();
             if st.disposed || st.saved.is_none() || st.refused_by_relay || st.retry_scheduled {
                 return;
             }
             st.attempt += 1;
             st.retry_scheduled = true;
-            let attempt = st.attempt;
-            self.options
-                .retry_ms
-                .as_ref()
-                .map(|f| f(attempt))
-                .unwrap_or_else(|| (1_000u64 << attempt.saturating_sub(1).min(6)).min(60_000))
+            st.attempt
         };
+        let mut guard = RetryGuard {
+            inner: Arc::clone(self),
+            active: true,
+        };
+        let default_delay = (1_000u64 << attempt.saturating_sub(1).min(6)).min(60_000);
+        let delay = self
+            .options
+            .retry_ms
+            .as_ref()
+            .map(|f| f(attempt))
+            .unwrap_or(default_delay);
         self.spawn_tracked(move |this| {
             let deadline = std::time::Instant::now() + Duration::from_millis(delay);
             while std::time::Instant::now() < deadline {
@@ -1742,6 +1765,7 @@ impl PhoneAnywhereInner {
             {
                 let mut st = this.state.lock().unwrap();
                 st.retry_scheduled = false;
+                guard.active = false;
                 if st.disposed || st.saved.is_none() || st.refused_by_relay {
                     return;
                 }
@@ -1792,13 +1816,15 @@ impl PhoneAnywhereInner {
     }
 
     fn connect(self: &Arc<Self>) {
+        if self.refusal().is_some() {
+            return;
+        }
         let (url, token) = {
             let st = self.state.lock().unwrap();
             if st.disposed
                 || st.saved.is_none()
                 || st.socket.is_some()
                 || st.refused_by_relay
-                || self.refusal().is_some()
             {
                 return;
             }
@@ -1812,9 +1838,11 @@ impl PhoneAnywhereInner {
             };
             (format!("{ws_base}/v1/room/{}", held.room), held.token.clone())
         };
-        let made = match (self.options.connect)(&url) {
-            Ok(s) => s,
-            Err(_) => {
+        let made = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (self.options.connect)(&url)
+        })) {
+            Ok(Ok(s)) => s,
+            Ok(Err(_)) | Err(_) => {
                 self.reconnect_later();
                 return;
             }
@@ -1834,7 +1862,27 @@ impl PhoneAnywhereInner {
             conn_id,
             token,
         });
-        made.set_callbacks(bridge);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            made.set_callbacks(bridge);
+        }))
+        .is_err()
+        {
+            let cleared = {
+                let mut st = self.state.lock().unwrap();
+                if st.socket.as_ref().is_some_and(|(id, _)| *id == conn_id) {
+                    st.socket = None;
+                    st.connected = false;
+                    st.online.clear();
+                    true
+                } else {
+                    false
+                }
+            };
+            if cleared {
+                made.close();
+                self.reconnect_later();
+            }
+        }
     }
 
     fn start(self: &Arc<Self>, held: Saved) {
@@ -3014,6 +3062,66 @@ mod desk_code_guard_tests {
         // Mark disposed while still connected so desk_code does not replace the ordinary code.
         pc.inner.state.lock().unwrap().disposed = true;
         assert!(pc.desk_code().is_none());
+        pc.dispose();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconnect_later_clears_retry_flag_and_keeps_reconnecting_after_panics() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = std::env::temp_dir().join(format!("locust-reconnect-guard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let connect_calls = Arc::new(AtomicUsize::new(0));
+        let connect_calls_in = Arc::clone(&connect_calls);
+        let retry_calls = Arc::new(AtomicUsize::new(0));
+        let retry_calls_in = Arc::clone(&retry_calls);
+
+        let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+            directory: dir.clone(),
+            calls: Arc::new(NoopCalls),
+            relay: Arc::new(|| "https://relay.test".to_owned()),
+            refusal: None,
+            changed: None,
+            connect: Arc::new(move |_| match connect_calls_in.fetch_add(1, Ordering::SeqCst) {
+                0 => Err("offline".into()),
+                1 => panic!("boom in relay connect"),
+                _ => Ok(Arc::new(AckSocket { callbacks: Mutex::new(None) }) as Arc<dyn RelaySocket>),
+            }),
+            now: None,
+            protect_file: Some(Arc::new(|_| Ok(()))),
+            retry_ms: Some(Arc::new(move |_| {
+                if retry_calls_in.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("boom in retry_ms");
+                }
+                15
+            })),
+            away: None,
+            hooks: None,
+            desk: None,
+            notes: None,
+            github_user: None,
+            computer_name: None,
+            mcp: None,
+        });
+
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pc.set_enabled(true)));
+        assert!(first.is_err(), "first retry_ms call should have panicked");
+        assert!(
+            !pc.inner.state.lock().unwrap().retry_scheduled,
+            "retry_scheduled must be cleared when reconnect_later unwinds"
+        );
+
+        // Second connect panics, is caught, schedules a retry after 15 ms, and the third connect succeeds.
+        pc.set_enabled(true);
+        let deadline = std::time::Instant::now() + Duration::from_millis(800);
+        while !pc.connected() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(pc.connected(), "phone should reconnect after panicking retry_ms and connect");
+        assert!(connect_calls.load(Ordering::SeqCst) >= 3);
         pc.dispose();
         let _ = fs::remove_dir_all(&dir);
     }
