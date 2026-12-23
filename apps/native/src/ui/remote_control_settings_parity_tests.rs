@@ -66,7 +66,7 @@ fn remote_control_names_the_organization_policy_that_holds_the_switch() {
         assert_eq!(get(&all, "remote-control-managed").text.as_deref(), Some("Set by your organization"));
         let switch = get(&all, "remote-control-switch");
         assert!(!switch.focusable);
-        assert_ne!(switch.fill, crate::look::tokens(true).color("switch-on"));
+        assert!(!crate::look::controls::switch_track_is_on(&all, switch, &crate::look::controls::Look::new(true)));
     }
 }
 

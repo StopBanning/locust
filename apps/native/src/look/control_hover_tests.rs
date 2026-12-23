@@ -20,7 +20,7 @@ fn view(s: &S, _: &mut rune::Cx<S>) -> El {
     col()
         .padding(20.0)
         .gap(12.0)
-        .child(switch(&l, s.on, "Scout", s.disabled).key("switch").on_press(|_: &mut S| {}))
+        .child(switch(&l, s.on, "Scout", s.disabled).key("switch").on_press(|s: &mut S| s.on = !s.on))
         .child(button(&l, "Save", Tone::Neutral, s.disabled).key("button").on_press(|_: &mut S| {}))
         .child(primary_button(&l, "Send", s.disabled).key("primary").on_press(|_: &mut S| {}))
         // What Electron paints under the pointer, drawn plainly to read back in the same blend.
@@ -292,5 +292,41 @@ fn the_ghost_and_deny_buttons_fade_their_wash_without_an_active_scale() {
             rt.pointer_up(295.0,395.0);
             run(&mut rt, seconds("motion-hover"));
         }
+    }
+}
+
+#[test]
+fn switch_track_crossfades_both_ways_and_keeps_its_ring_and_checked_value() {
+    use rune::accesskit::{Role, Toggled};
+    let look = Look::new(true);
+    let mut rt = window(S { dark: true, on: false, disabled: false });
+    let draw = |rt: &Runtime<S>, on| {
+        let switch = info(rt, "switch");
+        let ink = info(rt, "switch-track-on-ink");
+        // shell.css:18802–18819 and tokens.css:1007–1015.
+        assert_eq!(switch.rect[2..], [32.0, 18.0]);
+        assert_eq!(ink.rect, switch.rect);
+        assert_eq!(ink.radius, switch.radius);
+        let ring = rt.presented_pose("switch-track-ring").unwrap();
+        assert!(ring.shadows().iter().any(|s| s.inset && s.spread == 0.5 && s.color == look.c("border-hairline")));
+        let tree = rt.accessibility_tree();
+        let (_, node) = tree.nodes.iter().find(|(_, n)| n.role() == Role::Switch && n.label() == Some("Scout")).unwrap();
+        assert_eq!(node.toggled(), Some(if on { Toggled::True } else { Toggled::False }));
+        ink.opacity
+    };
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(draw(&rt, false), 0.0);
+    for on in [true, false] {
+        let (x, y) = rt.find("switch").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.08);
+        let halfway = draw(&rt, on);
+        assert!(halfway > 0.0 && halfway < 1.0, "{halfway}");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(draw(&rt, on), if on { 1.0 } else { 0.0 });
     }
 }
