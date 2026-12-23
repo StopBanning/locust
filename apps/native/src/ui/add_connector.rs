@@ -309,6 +309,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 .focusable(true).focus_ring(2.0, 0.0, l.c("focus-ring")).center()
                 .min_w(34.0).h(32.0).px(l.t.px("space-5")).radius(crate::look::shape::ADD_CONNECTOR_SECTION_CORNER)
                 .child(if on { ink } else { ink.group_color(l.c("text-secondary")) })
+                .press_scale(crate::look::motion::SEGMENT_PRESS_SCALE).press_motion(rune::Anim::INSTANT)
                 .on_press(move |s: &mut State| s.connectors.add.kind = kind);
             if on {
                 e = e.fill(l.c("segment-thumb"));
@@ -376,11 +377,10 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                         .child(field_label(&l, "Name"))
                         .child(input(&l, &form.name, "add-connector-name", "Name", "rea").on_edit(|s: &mut State| &mut s.connectors.add.name)))
                     .child(col().gap(l.t.px("space-2")).child(field_label(&l, "It runs as")).child(
-                        row().key("add-connector-track").role("radiogroup").label("It runs as")
-                            .gap(2.0).padding(2.0).radius(crate::look::shape::ADD_CONNECTOR_SECTION_ADD_CONNECTOR_TRACK).border(1.0, l.c("border-hairline"))
-                            .fill(l.c("segment-track"))
-                            .child(segment("A command", Kind::Command, "add-connector-command"))
-                            .child(segment("A web address", Kind::Url, "add-connector-url")),
+                        crate::settings_panel::components::segmented(&l, "add-connector-track", "It runs as", [
+                            segment("A command", Kind::Command, "add-connector-command"),
+                            segment("A web address", Kind::Url, "add-connector-url"),
+                        ]).self_start(),
                     )))
                 .child(
                     col()
