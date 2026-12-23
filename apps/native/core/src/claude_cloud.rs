@@ -272,6 +272,14 @@ pub fn transcript_folder_of(claude_home: &Path, folder: &str) -> PathBuf {
     claude_home.join("projects").join(slug)
 }
 
+/// Locust's own id for a session (claude-cloud.ts: `cc_` and 20 characters of a random UUID). Never a count: the ids are
+/// kept on disk, and a count starts over with the app.
+fn fresh_id() -> Option<String> {
+    let mut bytes = [0u8; 10];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(format!("cc_{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
 /// The worktree a session is read into, by Locust's own id for it: never a name the person chose.
 pub fn reading_worktree_name(id: &str) -> String {
     let bare = id.strip_prefix("cc_").unwrap_or(id);
@@ -1225,6 +1233,10 @@ impl<'a> ClaudeCloud<'a> {
         if let Some(message) = self.spend_refusal.as_ref().and_then(|check| check(&policy, teammate_id)) {
             return ClaudeCloudAnswer::Err { message };
         }
+        // Made before anything starts, so a failure here leaves no session running without an entry.
+        let Some(id) = fresh_id() else {
+            return ClaudeCloudAnswer::Err { message: "Locust could not make an id for this session, so it did not start one.".into() };
+        };
         let _ = self.remember_environment(folder, choice.and_then(|c| c.environment.as_deref()));
         let unseen = self.start_unseen(folder, &task, choice);
         if let Some(CloudStartReading::Failed {
@@ -1243,8 +1255,6 @@ impl<'a> ClaudeCloud<'a> {
             }
             asked = matches!(unseen, Some(CloudStartReading::Asks));
         }
-        static SEQ: AtomicU64 = AtomicU64::new(1);
-        let id = format!("cc_{:020x}", SEQ.fetch_add(1, Ordering::Relaxed));
         let (session_id, url, title, note) = match unseen {
             Some(CloudStartReading::Created {
                 session_id,

@@ -3078,12 +3078,12 @@ mod tests {
             "id": format!("{:013}-abcdefgh", now_ms()), "at": now_ms(), "device": phone.device, "n": note.n, "c": note.c
         }));
         relay.push_frame(serde_json::json!({ "t": "notes-changed" }));
-        // The phone's own send reads the conversation, finds none, and starts nothing: held as failed, for the phone.
+        // The phone's own send reads the conversation, finds none, and starts nothing: held as gone (index.ts:10641).
         let collected = || relay.frames.lock().unwrap().iter().find(|f| f["t"] == "notes-collected").cloned();
         pump_until(&mut rt, "the note collected", |_| collected().is_some());
         let said = collected().unwrap();
         assert_eq!(said["notes"], serde_json::json!([]));
-        assert_eq!(said["held"][0]["why"], "failed");
+        assert_eq!(said["held"][0]["why"], "gone");
         assert_eq!(said["held"][0]["note"], relay.notes.lock().unwrap()[0]["id"]);
     }
 

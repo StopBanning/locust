@@ -4291,6 +4291,20 @@ fn run_tune_and_keep_how_it_works(rt: &mut Runtime<State>, store: &Store, ask: &
     pump(rt, "kept tune strip visible", |s| {
         s.compare.compares.iter().any(|c| c.compare_id == cid && c.kept.is_some())
     });
+    // App.tsx:5205-5207: Keep opens the conversation it became, and the strip is offered there (App.tsx:10580-10596).
+    pump(rt, "the kept conversation to open", |s| {
+        crate::pages::is(s, crate::pages::Page::Conversation) && s.ledger.as_ref().is_some_and(|pane| !pane.loading)
+    });
+    // What the strip offers is read off the window's thread, a poll or two after the page.
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while rt.find("thread-kept-instructions").is_none() {
+        assert!(std::time::Instant::now() < until, "the kept conversation offers what the tune taught");
+        rt.update(|s, tx| {
+            poll(s, 0.0, tx);
+        });
+        rt.frame(0.3);
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 fn saved_codec_instructions(store: &Store) -> String {
@@ -4362,7 +4376,7 @@ fn tune_note_lesson_stores_lesson_and_next_tune_draft_prompt_includes_it() {
 
     // While the kept run is still running, nothing is noted (review, 13 Nov).
     rt.update(|s, _| {
-        let cmp = s.compare.compares.iter().find(|c| Some(&c.compare_id) == s.compare.active_id.as_ref()).cloned().unwrap();
+        let cmp = s.compare.compares.iter().find(|c| c.kept.is_some()).cloned().unwrap();
         let kept = cmp.kept.as_ref().unwrap().slot;
         let tip = cmp.slots.iter().find(|c| c.slot == kept).and_then(|c| c.mission_ids.last()).cloned().unwrap();
         s.compare.snapshots.get_mut(&tip).unwrap().running = true;
@@ -4391,17 +4405,20 @@ fn tune_note_lesson_stores_lesson_and_next_tune_draft_prompt_includes_it() {
         "{saved_banner}"
     );
 
-    // Return to conversation: an ordinary turn never sees the tune lesson, while the next /tune draft prompt does.
-    click(&mut rt, "compare-back");
+    // In the conversation Keep opened: an ordinary turn never sees the tune lesson, while the next /tune draft prompt does.
     std::fs::write(&log_path, "").unwrap();
     type_and_send(&mut rt, "Regular question");
     // Sent and answered, with the conversation idle again for the next command. Typed as the note's run ends, the
     // message can wait a poll in the queue first, so "nothing in flight" alone was true before it had gone (2 runs in
     // 5 on the Mac, 13 Dec).
     let reached = |p: &Path| std::fs::read_to_string(p).unwrap_or_default().contains("Regular question");
-    pump(&mut rt, "ordinary turn sent and done", |s| {
+    pump_saying(&mut rt, "ordinary turn sent and done", |s| {
         s.queue_rows.is_empty() && !crate::composer_wiring::turn_running(s) && reached(&log_path)
-    });
+    }, |s| format!(
+        "page={:?} draft={:?} note={:?} refused={:?} returned={:?} ledger={:?}",
+        crate::page_shown(s), s.draft.text, s.composer_note, s.send_refusals, s.draft_return_note,
+        s.ledger.as_ref().map(|p| p.items.iter().rev().take(4).map(|i| format!("{i:?}").chars().take(200).collect::<String>()).collect::<Vec<_>>()),
+    ));
     let ordinary_logged = std::fs::read_to_string(&log_path).unwrap();
     assert!(ordinary_logged.contains("Regular question"), "the ordinary turn reached Codex: {ordinary_logged}");
     assert!(
