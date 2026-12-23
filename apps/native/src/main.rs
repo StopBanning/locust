@@ -1677,8 +1677,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
 /// carryOnOffer for a stopped turn: the person's pick in Settings (`planRunsOut`) when it can run here, else the first
 /// agent Locust suggests that can.
 fn carry_offer_for(s: &State, snapshot: &ledger::Snapshot) -> Option<(String, Option<String>, Option<String>)> {
-    let (from, why) = snapshot.items.iter().find_map(|item| match item {
-        ledger::Item::CarryOn { from, why, .. } => Some((from.as_str(), why.as_str())),
+    let from = snapshot.items.iter().find_map(|item| match item {
+        ledger::Item::CarryOn { from, .. } => Some(from.as_str()),
         _ => None,
     })?;
     let spent_account = snapshot.turn_metas.iter().find(|m| m.mission_id == snapshot.tip)
@@ -1686,13 +1686,16 @@ fn carry_offer_for(s: &State, snapshot: &ledger::Snapshot) -> Option<(String, Op
     let chosen = s.data.as_ref().and_then(|store| locust_core::people::team(store).ok())
         .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
     let ready = locust_core::carry_on::installed_runtimes();
-    carry_offer_route(s, from, why, spent_account, chosen.as_ref(), &ready)
+    carry_offer_route(s, from, spent_account, chosen.as_ref(), &ready)
 }
 
-fn carry_offer_route(s: &State, from: &str, why: &str, spent: Option<&str>, chosen: Option<&locust_core::carry_on::PlanRunsOut>, ready: &[String]) -> Option<(String, Option<String>, Option<String>)> {
-    let offered = locust_core::carry_on::carry_on_offer(from, chosen, ready);
+/// App.tsx `carryOnReady` and `carryOnOffer`: an agent at its own limit is no one to hand work to, and another signed-in
+/// account of the same agent comes before another agent whatever stopped the turn.
+fn carry_offer_route(s: &State, from: &str, spent: Option<&str>, chosen: Option<&locust_core::carry_on::PlanRunsOut>, installed: &[String]) -> Option<(String, Option<String>, Option<String>)> {
+    let ready: Vec<String> = installed.iter().filter(|runtime| !s.limited_runtimes.contains_key(*runtime)).cloned().collect();
+    let offered = locust_core::carry_on::carry_on_offer(from, chosen, &ready);
     let chosen_is_offered = chosen.is_some_and(|c| c.runtime != from && ready.contains(&c.runtime));
-    if !chosen_is_offered && why == "plan" && s.engine == Some(Kind::Native)
+    if !chosen_is_offered && s.engine == Some(Kind::Native)
         && let Some(account) = s.agent_accounts.accounts.iter().find(|a| {
             a.agent.as_str() == from && a.state == locust_core::agent_accounts::AccountState::Ready
                 && Some(a.id.as_str()) != spent
