@@ -98,6 +98,12 @@ impl Admission {
 pub(super) fn known_runs(file: &Path) -> (Vec<BackgroundRun>, bool) {
     let mut known = Vec::new();
     let mut unclear = false;
+    match fs::symlink_metadata(root(file)) {
+        Ok(m) if !m.is_dir() || m.file_type().is_symlink() => return (known, true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (known, false),
+        Err(_) => return (known, true),
+        _ => {}
+    }
     let dirs = match fs::read_dir(root(file)) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return (known, false),
@@ -137,6 +143,7 @@ pub(super) fn retire(file: &Path, run: &BackgroundRun) {
         let Ok(value) = read_value(&path) else { continue };
         if value["idKnown"] == true && value["run"]["id"].as_str() == Some(&run.id)
             && value["run"]["account"].as_str() == run.account.as_deref()
+            && value["run"]["startedAt"].as_str() == Some(run.started_at.as_str())
         {
             let _ = fs::remove_file(path);
         }

@@ -905,8 +905,18 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             Ok(lease) => lease,
             Err(why) => return refuse(why),
         };
-        if journal::strict_list(&self.file).is_err() {
-            return refuse("The saved background runs could not be read. Nothing was sent.".into());
+        let saved = match journal::strict_list(&self.file) {
+            Ok(saved) => saved,
+            Err(_) => return refuse("The saved background runs could not be read. Nothing was sent.".into()),
+        };
+        // A detached acknowledgement that did not reach the normal list is
+        // already an admission, never permission to send again. Recover/watch
+        // it first instead of dispatching a second copy of the user's draft.
+        if journal::known_runs(&self.file).0.iter().any(|kept| kept.account == request.account
+            && !saved.iter().any(|old| old.id == kept.id && old.account == kept.account))
+        {
+            self.resume();
+            return refuse(journal::UNCLEAR.into());
         }
         let mut run = BackgroundRun {
             account: request.account.clone(), id: "000000".into(), session_id: resume_session_id,
@@ -930,13 +940,9 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
                 message: "Claude Code has not been told to trust this folder, so it will not work here in the background yet. Open Claude Code in this folder once, answer its question, then send again.".to_string(),
             };
         }
-        if ran.code != 0 || id.is_none() {
-            // Not success is not proof of non-admission. If Claude supplied an
-            // exact ID even beside an error, retain that ID for the watcher.
-            if let Some(id) = &id {
-                run.id = id.clone();
-                let _ = admission.known(&run);
-            }
+        // An exact "backgrounded" receipt is an admission even when a
+        // later CLI action returned an error. Never invite sending it again.
+        if id.is_none() {
             self.save_problem = Some(journal::UNCLEAR);
             let line = said
                 .lines()
@@ -958,7 +964,9 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         let journal_failed = admission.known(&run).is_err();
         let snapshot = {
             let all = self.load();
-            if !all.iter().any(|old| old.id == run.id && old.account == run.account) {
+            if let Some(old) = all.iter_mut().find(|old| old.id == run.id && old.account == run.account) {
+                if !background_is_live(old.state) { *old = run.clone(); }
+            } else {
                 all.push(run.clone());
             }
             all.clone()
