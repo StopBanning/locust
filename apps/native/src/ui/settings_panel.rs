@@ -1847,7 +1847,8 @@ fn between_teammates(s: &State, p: &Palette) -> El {
         [2u32, 4, 8, 12, 16, 24].into_iter().map(|opt| {
             // shell.css:3624–3649, 3679–3683; tokens.css:565. Only this control's numerals are mono.
             let chosen = cap == opt;
-            let style = rune::TextStyle { weight: 500.0, ..type_::SIDEBAR_MONO_CAPTION.lh(11.5 * 1.55) };
+            let style = rune::TextStyle { weight: 500.0, ..type_::SIDEBAR_MONO_CAPTION
+                .lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING).features("'tnum' 1") };
             let words = opt.to_string();
             let mut button = row().key(format!("settings-relay-cap-{opt}")).role("radio").label(words.clone())
                 .checked(chosen).focusable(relay).disabled(!relay).focus_ring(1.0, 0.0, l.c("focus-ring"))
@@ -1864,7 +1865,11 @@ fn between_teammates(s: &State, p: &Palette) -> El {
             }
             if relay {
                 let cap_root = store_root.clone();
-                button.on_press(move |s: &mut State| change_relay(s, RelayChange::Limit(opt), cap_root.as_deref()))
+                let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+                button.hover_motion(hover, hover)
+                    .press_scale(crate::look::motion::SEGMENT_PRESS_SCALE)
+                    .press_motion(rune::Anim::INSTANT)
+                    .on_press(move |s: &mut State| change_relay(s, RelayChange::Limit(opt), cap_root.as_deref()))
             } else {
                 // shell.css:710–713.
                 button.opacity(0.5).help(RELAY_FIRST)
