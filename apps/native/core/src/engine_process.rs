@@ -478,6 +478,8 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 .collect();
             Ok(Value::Array(list))
         }
+        "agent-accounts" => engine.accounts(crate::agent_accounts::wire::decode(request)?)
+            .map(crate::agent_accounts::wire::snapshot_json),
         "chat-app" => {
             let (app, change) = crate::chat_host::wire::decode(request)?;
             engine.chat(app, change).map(crate::chat_host::wire::settings_json)
@@ -1314,6 +1316,17 @@ impl EngineApi for Client {
         }
         let v = self.changing(self.call(req))?;
         Ok((needed(&v, "conversation")?, text(&v, "folder"), text(&v, "mode").unwrap_or_default()))
+    }
+    fn accounts(&self, change: crate::agent_accounts::Change) -> Result<crate::agent_accounts::Snapshot, String> {
+        self.call(crate::agent_accounts::wire::request(change))
+            .map_err(|why| if why.contains("does not know the request agent-accounts") {
+                crate::agent_accounts::UNSUPPORTED.into()
+            } else { why })
+            .and_then(|v| crate::agent_accounts::wire::snapshot_from(&v))
+    }
+    fn account_in_use(&self, _agent: crate::agent_accounts::Agent, _account_id: &str) -> bool {
+        // A client cannot safely check and later change locally. Use the engine's account command instead.
+        true
     }
     fn chat(&self, app: crate::chat_apps::ChatAppId, change: crate::chat_host::ChatChange)
         -> Result<crate::chat_apps::ChatAppSettings, String> {

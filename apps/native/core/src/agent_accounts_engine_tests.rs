@@ -85,6 +85,11 @@ fn child(root: &Path) {
                 let started = start.take().unwrap().join().unwrap();
                 let tip = crate::native::real_tip(&started.conversation_id).unwrap();
                 drive.observe("codex", &tip, Some(chosen.as_str()), 1);
+                let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+                while crate::native::account_in_use(Agent::Codex, &chosen) {
+                    assert!(Instant::now() < deadline, "waiting for the account's release");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 writeln!(socket, "{}", json!({"ok":true})).unwrap();
                 continue;
             }
@@ -124,8 +129,10 @@ fn a_window_cannot_change_the_account_an_engine_is_admitting_or_using() {
     assert_eq!(request(address, json!({"op":"fixture-settle"}))["ok"], true);
     let signed = call("login", chosen);
     assert_eq!(signed["ok"]["accounts"].as_array().unwrap().iter().find(|a| a["id"] == chosen).unwrap()["state"], "waiting");
-    let read = call("read", chosen);
-    assert_eq!(read["ok"]["accounts"].as_array().unwrap().iter().find(|a| a["id"] == chosen).unwrap()["state"], "waiting");
+    use crate::engine_api::EngineApi;
+    let client = crate::engine_process::Client::chat_loopback(address);
+    let read = client.accounts(Change::Read).unwrap();
+    assert_eq!(read.accounts.iter().find(|a| a.id == chosen).unwrap().state, AccountState::Waiting);
     assert_eq!(call("remove", chosen)["error"], BUSY_REMOVE, "the window sees a pending sign-in owned by the engine");
     let cancelled = call("cancel", chosen);
     assert_eq!(cancelled["ok"]["accounts"].as_array().unwrap().iter().find(|a| a["id"] == chosen).unwrap()["state"], "failed");
@@ -135,4 +142,22 @@ fn a_window_cannot_change_the_account_an_engine_is_admitting_or_using() {
     let mut stream = TcpStream::connect(address).unwrap();
     writeln!(stream, "{{\"op\":\"fixture-done\"}}").unwrap();
     assert!(worker.0.wait().unwrap().success());
+}
+
+#[test]
+fn an_older_engine_refuses_account_commands_without_a_window_owner() {
+    use crate::engine_api::EngineApi;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(crate::load_waits::UNDER_LOAD)).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(&mut socket).read_line(&mut line).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["op"], "agent-accounts");
+        writeln!(socket, "{}", json!({"error":"The engine does not know the request agent-accounts."})).unwrap();
+    });
+    let client = crate::engine_process::Client::chat_loopback(address);
+    assert_eq!(client.accounts(Change::Read), Err(UNSUPPORTED.to_owned()));
+    worker.join().unwrap();
 }

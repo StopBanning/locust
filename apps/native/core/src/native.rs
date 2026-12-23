@@ -1626,8 +1626,24 @@ fn with_running_accounts<T>(
     f(guard.get_or_insert_with(HashMap::new))
 }
 
+// Electron codex-mission.ts:3829 protects every account during admission; active runs
+// protect only the account they have selected. The transition has no unprotected interval.
+static STARTING_ACCOUNTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct StartingAccount;
+impl StartingAccount {
+    fn begin() -> Self {
+        let _gate = crate::invariants::lock(&crate::agent_accounts::ADMISSION);
+        STARTING_ACCOUNTS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for StartingAccount {
+    fn drop(&mut self) { STARTING_ACCOUNTS.fetch_sub(1, Ordering::SeqCst); }
+}
+
 pub fn account_in_use(agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
-    with_running_accounts(|m| m.values().any(|(a, id)| *a == agent && id == account_id))
+    STARTING_ACCOUNTS.load(Ordering::SeqCst) > 0
+        || with_running_accounts(|m| m.values().any(|(a, id)| *a == agent && id == account_id))
 }
 
 pub fn accounts_for(store: &Store) -> Arc<crate::agent_accounts::Accounts> {
@@ -1636,7 +1652,8 @@ pub fn accounts_for(store: &Store) -> Arc<crate::agent_accounts::Accounts> {
          home: &Path,
          env: &[(&'static str, String)],
          done: Box<dyn FnOnce(bool) + std::marker::Send>| {
-            crate::agent_accounts::start_login(Path::new(agent.as_str()), agent, home, env, done)
+            let program = crate::runtime::find_executable(agent.as_str()).map_err(|e| e.to_string())?;
+            crate::agent_accounts::start_login(&program, agent, home, env, done)
         },
     );
     crate::agent_accounts::shared(
@@ -3184,6 +3201,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
     }
+    let account_starting = StartingAccount::begin();
     // Where the seconds before "started" go (start_timing): the send reached the host now.
     let clock = crate::start_timing::Clock::sent();
     let own_agent = origin.runtime.is_none() || origin.runtime == job.teammate.runtime;
@@ -4000,6 +4018,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         };
         Ok(Registered(keys, account_key, teammate_key))
     })?;
+    drop(account_starting);
     let channel = approvals_channel();
     // Claude Code asks through the bridge in every mode but Auto, as Electron's host has it: a connector, a web fetch
     // or a command outside Accept edits' reach becomes a card instead of a refusal nobody sees.

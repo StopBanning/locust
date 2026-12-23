@@ -12,6 +12,10 @@ use std::sync::{Arc, Mutex};
 pub const FOLDER: &str = "agent-accounts";
 const LIST: &str = "accounts.json";
 
+// Admission and a named account's credential changes share the engine's authority.
+pub(crate) static ADMISSION: Mutex<()> = Mutex::new(());
+pub const UNSUPPORTED: &str = "This Locust engine cannot manage added accounts. Restart Locust before changing them.";
+
 pub const UNREADABLE: &str = "The saved account list could not be read. No account was changed.";
 pub const NAME_IT: &str = "Give the account a name of up to 80 characters.";
 pub const NOT_SUPPORTED: &str = "This agent does not support another account.";
@@ -339,6 +343,7 @@ impl Accounts {
 
     /// Removal is allowed whatever the policy says: it only takes something away.
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        let _admission = crate::invariants::lock(&ADMISSION);
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         let account = self.get(id)?;
         self.live.lock().unwrap_or_else(|e| e.into_inner()).removing.insert(account.id.clone());
@@ -359,6 +364,7 @@ impl Accounts {
     }
 
     pub fn login(&self, id: &str) -> Result<(), String> {
+        let _admission = crate::invariants::lock(&ADMISSION);
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         self.allowed()?;
         let account = self.get(id)?;
@@ -415,6 +421,7 @@ impl Accounts {
     }
 
     pub fn cancel(&self, id: &str) -> Result<(), String> {
+        let _admission = crate::invariants::lock(&ADMISSION);
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         let account = self.get(id)?;
         let cancel = {
@@ -488,6 +495,98 @@ impl Accounts {
         for cancel in jobs {
             cancel();
         }
+    }
+}
+
+/// The window exchanges only account metadata, never a login environment or credential.
+#[derive(Clone, Debug)]
+pub enum Change {
+    Read,
+    Add { runtime: String, name: String },
+    Rename { id: String, name: String },
+    Login(String),
+    Cancel(String),
+    Remove(String),
+    UseForNew { runtime: String, id: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub accounts: Vec<Account>,
+    pub for_new: Vec<String>,
+}
+
+impl Accounts {
+    pub fn request(&self, change: Change) -> Result<Snapshot, String> {
+        match change {
+            Change::Read => {}
+            Change::Add { runtime, name } => { self.add(&runtime, &name)?; }
+            Change::Rename { id, name } => self.rename(&id, &name)?,
+            Change::Login(id) => self.login(&id)?,
+            Change::Cancel(id) => self.cancel(&id)?,
+            Change::Remove(id) => self.remove(&id)?,
+            Change::UseForNew { runtime, id } => self.use_for_new(&runtime, id.as_deref())?,
+        }
+        let _one = crate::invariants::lock(&self.serial);
+        let records = self.load_records()?;
+        let for_new = records.iter().filter(|r| r.for_new && r.account.state == AccountState::Ready)
+            .map(|r| r.account.id.clone()).collect();
+        Ok(Snapshot { accounts: records.into_iter().map(|r| r.account).collect(), for_new })
+    }
+}
+
+pub(crate) mod wire {
+    use super::*;
+    const BAD: &str = "The account request or answer could not be read.";
+
+    pub fn request(change: Change) -> Value {
+        match change {
+            Change::Read => json!({"op":"agent-accounts","change":"read"}),
+            Change::Add { runtime, name } => json!({"op":"agent-accounts","change":"add","runtime":runtime,"name":name}),
+            Change::Rename { id, name } => json!({"op":"agent-accounts","change":"rename","id":id,"name":name}),
+            Change::Login(id) => json!({"op":"agent-accounts","change":"login","id":id}),
+            Change::Cancel(id) => json!({"op":"agent-accounts","change":"cancel","id":id}),
+            Change::Remove(id) => json!({"op":"agent-accounts","change":"remove","id":id}),
+            Change::UseForNew { runtime, id } => json!({"op":"agent-accounts","change":"use-for-new","runtime":runtime,"id":id}),
+        }
+    }
+
+    pub fn decode(value: &Value) -> Result<Change, String> {
+        let word = |key: &str| value[key].as_str().map(str::to_owned).ok_or_else(|| BAD.to_owned());
+        Ok(match value["change"].as_str() {
+            Some("read") => Change::Read,
+            Some("add") => Change::Add { runtime: word("runtime")?, name: word("name")? },
+            Some("rename") => Change::Rename { id: word("id")?, name: word("name")? },
+            Some("login") => Change::Login(word("id")?),
+            Some("cancel") => Change::Cancel(word("id")?),
+            Some("remove") => Change::Remove(word("id")?),
+            Some("use-for-new") => Change::UseForNew {
+                runtime: word("runtime")?, id: if value.get("id").is_some_and(Value::is_null) { None } else { Some(word("id")?) },
+            },
+            _ => return Err(BAD.into()),
+        })
+    }
+
+    pub fn snapshot_json(snapshot: Snapshot) -> Value {
+        json!({"accounts": snapshot.accounts.into_iter().map(|a| json!({
+            "id": a.id, "runtime": a.agent.as_str(), "name": a.name, "state": a.state.as_str(),
+        })).collect::<Vec<_>>(), "forNew":snapshot.for_new})
+    }
+
+    pub fn snapshot_from(value: &Value) -> Result<Snapshot, String> {
+        let mut accounts = Vec::new();
+        for row in value["accounts"].as_array().ok_or(BAD)? {
+            accounts.push(Account {
+                id: row["id"].as_str().filter(|id| is_account_id(id)).ok_or(BAD)?.to_owned(),
+                agent: row["runtime"].as_str().and_then(Agent::parse).ok_or(BAD)?,
+                name: row["name"].as_str().ok_or(BAD)?.to_owned(),
+                state: row["state"].as_str().and_then(AccountState::parse).ok_or(BAD)?,
+            });
+        }
+        let for_new = value["forNew"].as_array().ok_or(BAD)?.iter()
+            .map(|id| id.as_str().filter(|id| accounts.iter().any(|a| a.id == *id && a.state == AccountState::Ready))
+                .map(str::to_owned).ok_or_else(|| BAD.to_owned())).collect::<Result<Vec<_>, _>>()?;
+        Ok(Snapshot { accounts, for_new })
     }
 }
 

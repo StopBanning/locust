@@ -109,6 +109,10 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn shutdown_receipt(&self) -> Result<(), String> {
         Err(crate::quit_receipt::MISSING.into())
     }
+    /// Named account metadata and changes are handled by the owner of the turns.
+    fn accounts(&self, _change: crate::agent_accounts::Change) -> Result<crate::agent_accounts::Snapshot, String> {
+        Err(crate::agent_accounts::UNSUPPORTED.into())
+    }
     /// Whether an added account currently has a live turn running in this engine.
     fn account_in_use(&self, agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
         let _ = (agent, account_id);
@@ -231,6 +235,10 @@ impl EngineApi for InProcess {
     }
     fn shutdown_receipt(&self) -> Result<(), String> {
         native::shutdown_receipt()
+    }
+    fn accounts(&self, change: crate::agent_accounts::Change) -> Result<crate::agent_accounts::Snapshot, String> {
+        let store = native::store().ok_or("Locust's store is not available.")?;
+        native::accounts_for(&store).request(change)
     }
     fn account_in_use(&self, agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
         native::account_in_use(agent, account_id)
