@@ -175,7 +175,10 @@ pub(super) fn publish(store: &Store, imports: &mut Value, session: &str, pending
 /// running import or hide an interrupted copy: publish the rest of its staged
 /// turns, or describe why it cannot safely be resumed.
 pub(super) fn recover_interrupted_imports(store: &Store) -> Vec<String> {
-    let Ok(snapshot) = store.seeded_json(INDEX, json!({})) else { return vec![] };
+    let snapshot = match store.seeded_json(INDEX, json!({})) {
+        Ok(snapshot) if snapshot.is_object() => snapshot,
+        _ => return vec!["Terminal import history could not be read. Nothing was imported.".into()],
+    };
     if !snapshot.as_object().is_some_and(|obj| obj.values().any(|entry| entry.get("pending").is_some())) {
         return vec![];
     }
