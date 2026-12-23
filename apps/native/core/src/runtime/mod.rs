@@ -149,6 +149,8 @@ mod agy_stray_line_tests;
 #[cfg(test)]
 mod agy_stderr_tests;
 #[cfg(test)]
+mod the_programs_last_words_tests;
+#[cfg(test)]
 mod apple_tests;
 #[cfg(test)]
 mod compaction_tests;

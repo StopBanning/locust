@@ -156,7 +156,8 @@ impl Muse {
         command: &mut Command,
         prompt_file: Option<PathBuf>,
     ) -> io::Result<Self> {
-        let mut child = super::process::spawn(command, Stdio::null(), Stdio::null())?;
+        let mut child = super::process::spawn(command, Stdio::null(), Stdio::piped())?;
+        let stderr = super::records::KeptStderr::of(&mut child);
         let control = Arc::new(Control::default());
         let pid = child.id();
         control.watch(pid);
@@ -218,7 +219,7 @@ impl Muse {
             child,
             control,
             lines,
-            normal: MuseNormalizer::default(),
+            normal: MuseNormalizer::default().with_stderr(stderr),
             queued: VecDeque::new(),
             stopping: None,
             cancel: None,
@@ -283,7 +284,9 @@ impl Runtime for Muse {
         // Prompt already substituted by the host when using hooks; for real launches the
         // command was built with a placeholder the host must rewrite before spawn.
         // Synthetic fakes ignore argv. Keep a prompt file for cleanliness when present.
-        let _ = turn;
+        if let Some(stderr) = &mut self.normal.stderr {
+            stderr.hide(&turn.prompt);
+        }
         Ok(())
     }
     fn next_event(&mut self) -> io::Result<Option<Event>> {

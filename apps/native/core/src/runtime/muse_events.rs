@@ -69,9 +69,15 @@ pub struct MuseNormalizer {
     sandbox_said: bool,
     quota_said: bool,
     output_limit_exceeded: bool,
+    /// What the program said on stderr, for the run's last event (process-runner.ts keeps every runtime's).
+    pub stderr: Option<super::records::KeptStderr>,
 }
 
 impl MuseNormalizer {
+    pub fn with_stderr(mut self, kept: super::records::KeptStderr) -> Self {
+        self.stderr = Some(kept);
+        self
+    }
     #[cfg(any(test, feature = "test-hooks"))]
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn with_output_limit_exceeded(mut self, v: bool) -> Self {
@@ -91,9 +97,10 @@ impl MuseNormalizer {
         }
     }
     fn process(&self, _success: bool, cancelled: bool, exit_code: Option<i32>) -> Value {
+        let (said, cut) = self.stderr.as_ref().map(|kept| kept.said()).unwrap_or_default();
         json!({
             "exitCode": exit_code.map(Value::from).unwrap_or(Value::Null),
-            "signal": null, "stderr": "", "stderrTruncated": false,
+            "signal": null, "stderr": text(&said, 16384), "stderrTruncated": cut,
             "recordCount": self.records, "inputDeliveryFailed": false,
             "outputLimitExceeded": self.output_limit_exceeded,
             "oversizedRecordsDropped": 0, "forcedTerminationAttempted": cancelled,
