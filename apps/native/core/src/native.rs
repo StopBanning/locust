@@ -4369,7 +4369,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             });
             // Keep ownership through the final memory write so shutdown/continuation cannot race it.
             let memory_completion = registered;
-            let _account_lease = account_lease;
+            let account_user = account_lease;
             let _reference_lease = reference_lease;
             let _browser_registration = browser_registration;
             let panic_channel = channel.clone();
@@ -4429,6 +4429,9 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                 slash_command,
                 plan_fallback,
             );
+            // The provider process has ended. The ordinary registration still
+            // guards the concluding ledger and relay work as before.
+            drop(account_user);
             drop(first_setup);
             cursor_guard.end();
             // The run's process has exited: leave ACTIVE before taking the after-snapshot or firing the relay,
