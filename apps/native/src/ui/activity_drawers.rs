@@ -563,12 +563,13 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
     }
     use crate::look::orb::{Surface, view as orb};
     let underway = underway && !finished;
-    // Keep the working orb's place beside PLAN when the turn ends.
+    // The orb follows PLAN, so the word stands at the head's left edge whether or not a turn is underway. Its 24 is
+    // held to a caption's height, so showing it cannot grow the head (shell.css:9869–9877).
     let head_orb = underway.then(|| orb(format!("{id}/plan-head-orb"), "solving", Surface::PlanHead, s, p.dark))
         .flatten();
     let title = row().center_y().gap(l.t.px("space-4"))
-        .child(row().size(24.0, 12.0).shrink_weight(0.0).center().children(head_orb.map(|orb| orb.shrink_weight(0.0))))
-        .child(text("PLAN").font(head_mono(crate::look::type_::PLAN_CARD_TITLE_PX)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")));
+        .child(text("PLAN").font(head_mono(crate::look::type_::PLAN_CARD_TITLE_PX)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")))
+        .children(head_orb.map(|orb| orb.my(-l.t.px("space-3")).shrink_weight(0.0)));
     let head = row()
         .key(format!("{id}/plan-head"))
         .w_full()

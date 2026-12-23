@@ -131,7 +131,7 @@ fn rect_of<'a>(els: &'a [rune::ElementInfo], part: &str) -> [f32; 4] {
 }
 
 #[test]
-fn an_underway_plans_orb_sits_beside_plan_and_its_label_stays_put_afterward() {
+fn plan_stands_at_the_heads_left_edge_and_the_orb_comes_and_goes_after_it() {
     assert!(head_rule().contains("justify-content: space-between;"), "{}", head_rule());
     let working = underway();
     let idle = drawn(state(false, None));
@@ -139,11 +139,14 @@ fn an_underway_plans_orb_sits_beside_plan_and_its_label_stays_put_afterward() {
     let word = rect_of(&working, "plan-head-word");
     let idle_word = rect_of(&idle, "plan-head-word");
     assert!(at(&idle, "plan-head-orb").is_none());
-    assert!((word[0] - orb[0] - orb[2] - 8.0).abs() < 0.6, "orb and PLAN share the left group");
+    assert!((orb[0] - word[0] - word[2] - 8.0).abs() < 0.6, "the orb follows PLAN: {word:?} {orb:?}");
     assert!((word[0] - idle_word[0]).abs() < 0.6, "PLAN stays put when the orb goes");
+    let tall = |els: &[rune::ElementInfo]| rect_of(els, "plan-head")[3];
+    assert!((tall(&working) - tall(&idle)).abs() < 0.1, "the orb never makes the head taller");
     for els in [&working, &idle] {
         let head = rect_of(els, "plan-head");
         let counts = rect_of(els, "plan-head-counts");
+        assert!((rect_of(els, "plan-head-word")[0] - head[0] - 12.0).abs() < 0.6, "PLAN at the head's padding, no hole before it");
         assert!((head[0] + head[2] - 12.0 - counts[0] - counts[2]).abs() < 0.6, "the count stays at the right");
     }
 }
