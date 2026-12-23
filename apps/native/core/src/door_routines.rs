@@ -436,4 +436,43 @@ mod tests {
         assert!(!socket.exists());
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn serve_one_with_writes_error_reply_on_panic_and_serves_next_request() {
+        struct Duplex {
+            input: std::io::Cursor<Vec<u8>>,
+            output: Vec<u8>,
+        }
+        impl Read for Duplex {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.input.read(buf)
+            }
+        }
+        impl Write for Duplex {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.output.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.output.flush()
+            }
+        }
+
+        let mut first = Duplex {
+            input: std::io::Cursor::new(b"{\"op\":\"boom\"}\n".to_vec()),
+            output: Vec::new(),
+        };
+        serve_one_with(&mut first, |_| panic!("boom directly in serve_one_with"));
+        let first_reply: Value = serde_json::from_slice(&first.output)
+            .expect("serve_one_with must write a JSON error reply on panic");
+        assert_eq!(first_reply, json!({"error": UNKNOWN}));
+
+        let mut second = Duplex {
+            input: std::io::Cursor::new(b"{\"op\":\"list\"}\n".to_vec()),
+            output: Vec::new(),
+        };
+        serve_one_with(&mut second, |_| Ok(json!(["still-serving"])));
+        let second_reply: Value = serde_json::from_slice(&second.output).unwrap();
+        assert_eq!(second_reply, json!({"ok": ["still-serving"]}));
+    }
 }
+
