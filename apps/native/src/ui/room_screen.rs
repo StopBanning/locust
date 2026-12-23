@@ -2878,6 +2878,21 @@ mod tests {
         assert!(!rt.state.rooms.change_job.is_pending());
     }
 
+    // RoomScreen.tsx:878–895: opening the rename input puts the keys in it.
+    #[test]
+    fn job207_room_rename_opens_with_its_actual_input_focused() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-menu-btn");
+        job107_press(&mut rt, "room-rename-open");
+        assert!(job107_item(&rt, "room-rename-input").focused,
+            "Rename puts the keyboard into the newly mounted name");
+        rt.key(Key::End.into());
+        rt.key(Key::Text("!".into()).into());
+        rt.frame(0.016);
+        assert_eq!(rt.state.rooms.rename_draft.text, "The Library!");
+        assert!(job107_item(&rt, "room-rename-input").focused);
+    }
+
     // case: RoomScreen.tsx:1578–1597,1636–1638 — options at the actual caret, with a role beside the selected teammate.
     #[test]
     fn room_mention_uses_the_mid_draft_caret_and_a_named_listbox_with_role() {
