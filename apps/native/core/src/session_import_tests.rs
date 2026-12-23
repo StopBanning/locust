@@ -726,3 +726,37 @@ fn an_opencode_that_never_answers_is_stopped() {
     assert!(begun.elapsed() < Duration::from_secs(20));
     assert_eq!(OPENCODE_LIMIT, Duration::from_secs(30));
 }
+
+// Main index.ts:5392–5395 reports a failed listing without withholding the other agents' sessions.
+#[test]
+fn a_failed_cursor_listing_warns_and_keeps_the_other_sessions() {
+    struct NoOpenCode;
+    impl OpenCodeRunner for NoOpenCode {
+        fn run_opencode(&self, _: &[&str]) -> Result<Option<String>, String> { Ok(None) }
+    }
+
+    let temp = TempRoot::new("cursor-list-failure");
+    let store = temp.store();
+    let places = temp.places();
+    let now = parse_iso_ms("2026-10-19T12:00:00Z").unwrap();
+    let id = "aaaaaaaa-0000-4000-8000-000000000001";
+    let cwd = temp.0.to_string_lossy();
+    write_at(
+        &places.claude_home.join("projects").join("fixture").join(format!("{id}.jsonl")),
+        &claude_person(id, &cwd),
+        now,
+    );
+    let cursor = places.cursor_home.as_ref().unwrap();
+    let (without_cursor, warnings) = list_all_for_window(&store, &places, &NoOpenCode, Some(now));
+    assert!(warnings.is_empty(), "a runtime without any saved Cursor chats is not an error");
+    assert_eq!(without_cursor.len(), 1);
+    assert_eq!(without_cursor[0].session_id, id);
+
+    // A plain file where the chats directory belongs is a reproducible real
+    // listing failure on Linux and macOS, without chmod assumptions or an agent.
+    fs::create_dir_all(cursor).unwrap();
+    fs::write(cursor.join("chats"), "not a directory").unwrap();
+    let (sessions, warnings) = list_all_for_window(&store, &places, &NoOpenCode, Some(now));
+    assert_eq!(sessions, without_cursor, "one failed runtime does not hide the other sessions");
+    assert_eq!(warnings, ["Cursor Agent sessions could not be listed. Your other sessions are still shown."]);
+}
