@@ -232,9 +232,7 @@ impl Store {
         let _repair = if !locked && is_empty() && matches!(
             name, "teammates.json" | "memories.json" | "routines.json" | "approval-rules.json" | "conversation-references.json"
         ) {
-            let gate = crate::shared_write::open(self, name)?;
-            gate.try_lock().map_err(|_| "Another Locust is saving this data. Nothing was changed; please try again.".to_owned())?;
-            Some(gate)
+            Some(crate::shared_write::try_lock(self, name)?)
         } else {
             None
         };
