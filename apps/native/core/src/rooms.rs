@@ -478,15 +478,10 @@ impl RoomTasksHost for NativeRoomHost<'_> {
         teammate_id: &str,
         post: &RoomPost,
     ) -> StartMemberOutcome {
-        // An earlier attempt's room write could have failed even without a
-        // restart. Do not let a later slot wake replay its admission.
-        match room_receipts(self.store, std::slice::from_ref(room)) {
-            Ok(receipts) => {
-                if let Some(recovered) = recovered_receipt(&receipts, room, post, teammate_id) {
-                    return recovered;
-                }
-            }
-            Err(_) => return StartMemberOutcome::Refused { message: UNKNOWN_START.into() },
+        // The startup scan is not repeated on an ordinary slot wake. Only
+        // its already-found outcomes are retained if a room write failed.
+        if let Some(recovered) = startup_receipt(self.store, room, post, teammate_id) {
+            return recovered;
         }
         start_room_member(self.store, room, teammate_id, post).0
     }
@@ -604,6 +599,27 @@ fn recovered_receipt(receipts: &RoomReceipts, room: &PublicRoom, post: &RoomPost
         .then(|| StartMemberOutcome::Refused { message: UNKNOWN_START.into() })
 }
 
+type StartupReceiptKey = (std::path::PathBuf, String, String, String);
+static STARTUP_RECEIPTS: std::sync::LazyLock<std::sync::Mutex<BTreeMap<StartupReceiptKey, StartMemberOutcome>>> =
+    std::sync::LazyLock::new(Default::default);
+static RECOVERING_ROOMS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn startup_receipt(store: &Store, room: &PublicRoom, post: &RoomPost, member: &str) -> Option<StartMemberOutcome> {
+    if crate::invariants::lock(&RECOVERING_ROOMS).contains(store.root()) {
+        return Some(StartMemberOutcome::Busy);
+    }
+    crate::invariants::lock(&STARTUP_RECEIPTS)
+        .get(&(store.root().to_path_buf(), room.room_id.clone(), post.post_id.clone(), member.to_owned())).cloned()
+}
+
+struct RecoveringRooms(std::path::PathBuf);
+impl Drop for RecoveringRooms {
+    fn drop(&mut self) {
+        crate::invariants::lock(&RECOVERING_ROOMS).remove(&self.0);
+    }
+}
+
 /// The sole turn owner wakes the durable room queue at startup, without a
 /// synthetic mission/end or a timer. First repair any missing room receipt;
 /// a surviving but unidentifiable start is explicitly refused, never replayed.
@@ -611,8 +627,11 @@ pub(crate) fn resume_after_restart(store: &Store) {
     static OWNERS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>> =
         std::sync::LazyLock::new(Default::default);
     if !crate::invariants::lock(&OWNERS).insert(store.root().to_path_buf()) { return; }
+    let recovering = RecoveringRooms(store.root().to_path_buf());
+    crate::invariants::lock(&RECOVERING_ROOMS).insert(recovering.0.clone());
     let Ok(rooms) = room_store::list(store) else { return; };
     let receipts = room_receipts(store, &rooms);
+    let mut repairs = Vec::new();
     for room in &rooms {
         for post in &room.posts {
             for member in &post.queued {
@@ -620,20 +639,29 @@ pub(crate) fn resume_after_restart(store: &Store) {
                     Ok(receipts) => recovered_receipt(receipts, room, post, member),
                     Err(_) => Some(StartMemberOutcome::Refused { message: UNKNOWN_START.into() }),
                 };
-                let result = match recovered {
-                    Some(StartMemberOutcome::Started { mission_id }) =>
-                        room_store::start_queued(store, &room.room_id, &post.post_id, member, &mission_id),
-                    Some(StartMemberOutcome::Refused { message }) =>
-                        room_store::refuse_queued(store, &room.room_id, &post.post_id, member, &message),
-                    _ => Ok(()),
-                };
-                if let Err(why) = result {
-                    eprintln!("A waiting room member's admission could not be recovered: {why}");
-                    return;
+                if let Some(recovered) = recovered {
+                    repairs.push(((store.root().to_path_buf(), room.room_id.clone(), post.post_id.clone(), member.clone()), recovered));
                 }
             }
         }
     }
+    // Keep the startup discoveries before writing any receipts. If one
+    // write fails, a later slot release already knows what not to replay.
+    crate::invariants::lock(&STARTUP_RECEIPTS).extend(repairs.iter().cloned());
+    for ((_, room, post, member), recovered) in repairs {
+        let result = match recovered {
+            StartMemberOutcome::Started { mission_id } =>
+                room_store::start_queued(store, &room, &post, &member, &mission_id),
+            StartMemberOutcome::Refused { message } =>
+                room_store::refuse_queued(store, &room, &post, &member, &message),
+            _ => Ok(()),
+        };
+        if let Err(why) = result {
+            eprintln!("A waiting room member's admission could not be recovered: {why}");
+            return;
+        }
+    }
+    drop(recovering);
     on_slot_released(store);
 }
 

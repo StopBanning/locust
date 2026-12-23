@@ -165,6 +165,18 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
         InProcess.chat_startup();
         assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 4,
             "repeating startup is not another wake or admission");
+        // An ordinary subsequent wake has no reason to examine historical
+        // ledger headers. An unreadable unrelated header must not prevent it.
+        std::fs::write(store.ledger_dir().unwrap().join("m_unrelated.jsonl"), b"unreadable").unwrap();
+        let later = room_store::add_post(&store, &rooms[0].room_id, NewPostInput {
+            text: "Check one more fixture.".into(), missions: BTreeMap::new(),
+            queued: ids(&["tm_wren"]), refused: BTreeMap::new(), to: ids(&["tm_wren"])
+        }).unwrap();
+        on_slot_released(&store);
+        let after = room_store::get(&store, &rooms[0].room_id).unwrap().unwrap();
+        let later = after.posts.iter().find(|post| post.post_id == later.post_id).unwrap();
+        assert!(later.missions.contains_key("tm_wren"), "an ordinary wake must not rescan unrelated history: {later:?}");
+        assert!(later.refused.is_empty());
         InProcess.chat_shutdown();
         return;
     }
