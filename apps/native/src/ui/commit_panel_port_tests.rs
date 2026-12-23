@@ -328,3 +328,22 @@ fn job209_commit_receipt_returned_open_failure_stays_beside_the_receipt_until_su
     press(&mut rt, "commit-pr-link");
     assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some(refusal)));
 }
+
+#[test]
+fn job209_an_old_commit_receipt_cannot_open_the_new_result() {
+    let mut s = fixture();
+    s.commit.result = Some(CommitResult::Done {
+        sha: "1234567".into(), branch: "example".into(), files: 1, left_out: vec![],
+        new_branch: None, pushed: Some(true),
+        pull_request_url: Some("https://github.com/example/project/pull/7".into()), after: None,
+    });
+    let mut rt = rendered(s);
+    // Replace the receipt before the previously drawn button can act.
+    if let Some(CommitResult::Done { pull_request_url, .. }) = &mut rt.state.commit.result {
+        *pull_request_url = Some("https://github.com/example/project/pull/8".into());
+    }
+    press(&mut rt, "commit-pr-link");
+    assert!(rt.state.opened_links.is_empty(), "the stale hit did not open either receipt");
+    press(&mut rt, "commit-pr-link");
+    assert_eq!(rt.state.opened_links, ["https://github.com/example/project/pull/8"]);
+}
