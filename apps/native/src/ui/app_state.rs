@@ -734,9 +734,11 @@ pub(super) struct State {
     pub(super) recent_damage: native::ListDamage,
     pub(super) left_out_by_you: Vec<String>,
     /// The handoff preview under the box, as the send would compose it, and what it was composed for (the
-    /// conversation, the runtime the reply goes to, the leave-outs, the draft's size), so it is read again only when
-    /// one of those changes (handoff_divider::refresh_preview).
-    pub(super) handoff_preview: Option<(String, Option<String>)>,
+    /// conversation, the runtime the reply goes to, the leave-outs and the exact draft).
+    pub(super) handoff_preview: Option<(crate::handoff_divider::PreviewKey, Option<String>)>,
+    pub(super) handoff_preview_clock: crate::handoff_divider::PreviewClock,
+    #[cfg(test)]
+    pub(super) handoff_preview_reader: Option<crate::handoff_divider::PreviewReader>,
     pub(super) edit: crate::edit_message::Panel,
     pub(super) exchange_open: Option<String>,
     pub(super) exchange_stopping: bool,
@@ -1114,6 +1116,9 @@ impl Default for State {
             recent_damage: native::ListDamage::default(),
             left_out_by_you: Vec::new(),
             handoff_preview: None,
+            handoff_preview_clock: Default::default(),
+            #[cfg(test)]
+            handoff_preview_reader: None,
             edit: crate::edit_message::Panel::default(),
             exchange_open: None,
             exchange_stopping: false,

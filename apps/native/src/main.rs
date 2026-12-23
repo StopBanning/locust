@@ -1198,6 +1198,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
     s.handoff_job.set_waker(waker.clone());
+    s.handoff_preview_clock.set_waker(waker.clone());
     s.import_dialog.list_job.set_waker(waker.clone());
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
@@ -3580,7 +3581,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= settings_panel::tick_face_legend(s, now, tx);
     changed |= crate::composer_wiring::poll_queue_io(s, tx);
     drain_queue_after_turn(s, tx);
-    handoff_divider::refresh_preview(s);
+    changed |= handoff_divider::refresh_preview(s, now, tx);
     // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
     // band's rebuilds while anything worked. They keep that, once a minute, only while a band or sweep is drawn: a
     // window at rest still asks for no wakes, and its labels were never live at rest.

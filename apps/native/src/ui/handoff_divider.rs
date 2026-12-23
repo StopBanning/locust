@@ -25,7 +25,7 @@ fn spoken(name: &str, label: &str) -> String {
 /// Whether the next reply goes to another runtime than the conversation's last turn: only then is a choice of what to
 /// leave out of the brief sent with it (Composer.tsx: `continuation === undefined || leaveOut.length === 0`).
 pub(super) fn crosses_runtimes(s: &State) -> bool {
-    preview_key(s).is_some()
+    preview_route(s).is_some()
 }
 
 pub(super) fn view(
@@ -179,38 +179,133 @@ fn next_runtime<'a>(s: &'a State, pick: Option<&'a TurnPick>, pane: &'a LedgerPa
         .unwrap_or("codex")
 }
 
-/// What the next reply would go to and carry: the key the cached preview was composed for.
-fn preview_key(s: &State) -> Option<(String, String, String)> {
+/// What the next reply would go to and carry: the address of the preview.
+fn preview_route(s: &State) -> Option<(&str, &str, &str)> {
     let target = composer_target(s)?;
     let pane = target.ledger?;
-    let conversation = target.conversation_id()?.to_owned();
-    let runtime = next_runtime(s, target.pick(s), pane, &target.teammate).to_owned();
+    let conversation = target.conversation_id()?;
+    let runtime = next_runtime(s, target.pick(s), pane, target.teammate);
     // Only a reply on another runtime has a handoff to preview: the same runtime reads nothing.
-    if pane.snapshot.turn_metas.last().is_none_or(|meta| meta.runtime == runtime) {
+    let tip = pane.snapshot.turn_metas.last()?;
+    if tip.runtime == runtime {
         return None;
     }
-    // The draft matters only by its size (a long reply can push a section out), so it is read again per 2,000 characters.
-    let key = format!("{conversation}|{runtime}|{}|{}", s.left_out_by_you.join(","), s.draft.text.len() / 2000);
-    Some((key, conversation, runtime))
+    Some((conversation, runtime, &tip.mission_id))
 }
 
-/// Compose the handoff preview again when what it is for has changed (HANDOFF_PREVIEW_CHANNEL); otherwise keep it.
-pub(super) fn refresh_preview(s: &mut State) {
-    let Some((key, conversation, runtime)) = preview_key(s) else {
-        s.handoff_preview = None;
-        return;
-    };
-    if s.handoff_preview.as_ref().is_some_and(|(k, _)| *k == key) {
-        return;
+/// The exact input to Composer.tsx:666, not a size bucket. Comparing borrowed
+/// words avoids copying the draft at every data poll or draw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PreviewKey {
+    conversation: String,
+    runtime: String,
+    tip: String,
+    reply: String,
+    left_out: Vec<String>,
+}
+
+impl PreviewKey {
+    fn new(s: &State, conversation: &str, runtime: &str, tip: &str) -> Self {
+        Self { conversation: conversation.into(), runtime: runtime.into(), tip: tip.into(), reply: s.draft.text.clone(), left_out: s.left_out_by_you.clone() }
     }
-    let preview = native::handoff_preview(&conversation, &runtime, &s.draft.text, &s.left_out_by_you);
-    s.handoff_preview = Some((key, locust_core::carry_on::handoff_preview_line(Some(&preview))));
+    fn same_route(&self, conversation: &str, runtime: &str, tip: &str) -> bool {
+        self.conversation == conversation && self.runtime == runtime && self.tip == tip
+    }
+    fn matches(&self, s: &State, conversation: &str, runtime: &str, tip: &str) -> bool {
+        self.same_route(conversation, runtime, tip)
+            && self.reply == s.draft.text && self.left_out == s.left_out_by_you
+    }
 }
 
-/// The cached preview line, when it was composed for what is on screen now.
+#[cfg(test)]
+fn preview_key(s: &State) -> Option<PreviewKey> {
+    let (conversation, runtime, tip) = preview_route(s)?;
+    Some(PreviewKey::new(s, conversation, runtime, tip))
+}
+
+#[cfg(test)]
+pub(super) type PreviewReader = std::sync::Arc<dyn Fn(&str, &str, &str, &[String]) -> Option<String> + Send + Sync>;
+
+fn read_preview(conversation: &str, runtime: &str, reply: &str, left_out: &[String]) -> Option<String> {
+    let preview = native::handoff_preview(conversation, runtime, reply, left_out);
+    locust_core::carry_on::handoff_preview_line(Some(&preview))
+}
+
+#[derive(Default)]
+pub(super) struct PreviewClock {
+    input: Option<PreviewKey>,
+    due: Option<f64>,
+    job: rune::Latest<(PreviewKey, Option<String>)>,
+}
+
+impl PreviewClock {
+    pub(super) fn set_waker(&self, wake: rune::Waker) {
+        self.job.set_waker(wake);
+    }
+}
+
+/// Composer.tsx:657–678: a click answers at once; typing waits 350ms.
+/// Changing the continuation or draft invalidates a previous read, even
+/// if it has already started. The host composes on a worker, never here.
+pub(super) fn refresh_preview(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let Some((conversation, runtime, tip)) = preview_route(s) else {
+        if s.handoff_preview_clock.input.take().is_some() {
+            s.handoff_preview_clock.due = None;
+            s.handoff_preview_clock.job.cancel();
+        }
+        return s.handoff_preview.take().is_some();
+    };
+    if !s.handoff_preview_clock.input.as_ref().is_some_and(|key| key.matches(s, conversation, runtime, tip)) {
+        let clicked = s.handoff_preview_clock.input.as_ref().is_some_and(|key| key.left_out != s.left_out_by_you);
+        let next = PreviewKey::new(s, conversation, runtime, tip);
+        // Composer.tsx:646 and :670–674 keep the last painted preview while
+        // this edit is being read, but never borrow one from another conversation.
+        let keep_previous = s.handoff_preview.as_ref().is_some_and(|(key, _)| key.same_route(conversation, runtime, tip));
+        s.handoff_preview_clock.job.cancel();
+        s.handoff_preview_clock.input = Some(next);
+        let delay = if clicked { std::time::Duration::ZERO } else { std::time::Duration::from_millis(350) };
+        s.handoff_preview_clock.due = Some(now + delay.as_secs_f64());
+        if !delay.is_zero() {
+            tx.wake_after(delay);
+        }
+        if !keep_previous {
+            s.handoff_preview = None;
+        }
+        // Remove the one-shot post-input wake marker even when the text on
+        // screen is unchanged; the next edit must be able to mount it anew.
+        changed = true;
+    }
+    if s.handoff_preview_clock.due.is_some_and(|due| now >= due) {
+        s.handoff_preview_clock.due = None;
+        let key = s.handoff_preview_clock.input.as_ref().expect("a due preview has an input").clone();
+        #[cfg(test)]
+        let reader = s.handoff_preview_reader.clone();
+        s.handoff_preview_clock.job.request(key, move |key| {
+            #[cfg(test)]
+            let line = if let Some(reader) = reader {
+                reader(&key.conversation, &key.runtime, &key.reply, &key.left_out)
+            } else {
+                read_preview(&key.conversation, &key.runtime, &key.reply, &key.left_out)
+            };
+            #[cfg(not(test))]
+            let line = read_preview(&key.conversation, &key.runtime, &key.reply, &key.left_out);
+            (key, line)
+        });
+    }
+    if let Some((key, line)) = s.handoff_preview_clock.job.take()
+        && s.handoff_preview_clock.input.as_ref() == Some(&key)
+    {
+        s.handoff_preview = Some((key, line));
+        changed = true;
+    }
+    changed
+}
+
+/// Keep the last painted line while editing this continuation; never show a different route's words.
 fn preview_line(s: &State) -> Option<String> {
-    let (key, _, _) = preview_key(s)?;
-    s.handoff_preview.as_ref().filter(|(k, _)| *k == key).and_then(|(_, line)| line.clone())
+    let (conversation, runtime, tip) = preview_route(s)?;
+    s.handoff_preview.as_ref().filter(|(key, _)| key.same_route(conversation, runtime, tip)).and_then(|(_, line)| line.clone())
 }
 
 pub(super) fn composer_omissions(s: &State, teammate: &Teammate, p: &Palette) -> Option<El> {
@@ -279,6 +374,16 @@ pub(super) fn composer_omissions(s: &State, teammate: &Teammate, p: &Palette) ->
         .fill(l.c("bg-raised"))
         .child(carried)
         .child(parts_row);
+
+    // Rune's data poll runs before the frame's input handlers. A new draft
+    // drawn after those handlers needs its own next data frame, rather than
+    // waiting for the old debounce deadline (or a different wake).
+    if let Some((conversation, runtime, tip)) = preview_route(s)
+        && !s.handoff_preview_clock.input.as_ref().is_some_and(|key| key.matches(s, conversation, runtime, tip))
+    {
+        box_el = box_el.child(el().key("handoff-preview-needs-read").absolute(0.0, 0.0).size(1.0, 1.0)
+            .a11y_hidden().on_layout_tx(|_: &mut State, _, tx| tx.wake_after(std::time::Duration::ZERO)));
+    }
 
     if !s.left_out_by_you.is_empty() {
         box_el = box_el.child(
