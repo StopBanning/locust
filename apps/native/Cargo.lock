@@ -2366,6 +2366,7 @@ dependencies = [
  "objc2-pdf-kit",
  "p256",
  "portable-pty",
+ "pulldown-cmark",
  "regex",
  "ring",
  "serde_json",

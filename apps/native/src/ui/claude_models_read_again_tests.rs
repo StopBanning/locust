@@ -53,3 +53,35 @@ fn once_claude_code_lists_its_models_the_window_reads_the_shown_list_again_and_k
     super::poll(&mut s);
     assert_eq!(ASKED.with(|a| a.borrow().len()), 1, "once for each new list");
 }
+
+// main/index.ts:6924–6944 retries the listing when Claude Code becomes ready after the first read.
+#[test]
+fn window_asks_for_claudes_picker_when_discovery_finishes_after_the_first_read() {
+    use locust_core::agents::{Auth, Found, Probe};
+    let folder = std::env::temp_dir().join(format!("locust-claude-picker-{}-{}",
+        std::process::id(), locust_core::invariants::unique_nanos()));
+    let mut s = State::default();
+    s.data = Some(locust_core::store::Store::new(folder.join("native"), folder.join("desktop")).unwrap());
+    let (sent, heard) = std::sync::mpsc::channel();
+    let reader = |sent: std::sync::mpsc::Sender<bool>| {
+        move |_: &locust_core::store::Store, _: &std::path::Path, ready, _: Option<rune::Waker>| {
+            sent.send(ready).unwrap();
+            std::collections::BTreeMap::new()
+        }
+    };
+    poll_with_reader(&mut s, reader(sent.clone()));
+    assert!(!heard.recv_timeout(Duration::from_secs(5)).unwrap());
+    s.settings_panel.agents = Some(vec![Found {
+        id: "claude".into(), display_name: "Claude Code".into(), installed: true, version: None,
+        auth: Auth::Authenticated, ready: true, status: Probe::Ready, unsupported_note: None,
+        through_cli: false, checking: false,
+    }]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while s.runtime_commands_job.is_pending() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    poll_with_reader(&mut s, reader(sent));
+    assert!(heard.recv_timeout(Duration::from_secs(5)).unwrap());
+    let _ = std::fs::remove_dir_all(folder);
+}

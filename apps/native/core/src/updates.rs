@@ -600,9 +600,51 @@ pub fn app_updater<M: UpdaterLike + 'static>(feed: Option<&str>, mac: impl FnOnc
     mac(feed).map(|updater| Box::new(updater) as Box<dyn UpdaterLike>)
 }
 
-/// The feed this copy may update itself from, read from its environment: None in every copy until one is set.
+/// The window's live feed is available only to a packaged Mac launch on its normal profile.
 pub fn this_copys_feed() -> Option<String> {
-    self_update_feed(|name| std::env::var(name).ok())
+    if !cfg!(target_os = "macos") || cfg!(test) {
+        return None;
+    }
+    let exec = std::env::current_exe().ok()?;
+    live_mac_feed(&exec, &std::env::args().collect::<Vec<_>>(), |name| std::env::var(name).ok())
+}
+
+fn live_mac_feed(
+    exec: &std::path::Path,
+    argv: &[String],
+    get: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let macos = exec.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents"
+        || bundle.extension()? != "app"
+        || get("LOCUST_NATIVE_DATA").is_some_and(|folder| !folder.is_empty())
+        || get("LOCUST_MAC_UPDATE_TEST_DMG").is_some()
+        || get("LOCUST_LINUX_UPDATE_TEST_FEED").is_some()
+        || argv.iter().any(|arg| arg.starts_with("--remote-debugging-port") || arg == "--update-check-only")
+    {
+        return None;
+    }
+    self_update_feed(get)
+}
+
+#[test]
+fn the_live_window_feed_is_for_packaged_macs_on_the_normal_profile() {
+    use std::path::Path;
+    let packaged = Path::new("/Applications/Locust.app/Contents/MacOS/locust-native");
+    let configured = |name: &str| match name {
+        SELF_UPDATE_SWITCH | "LOCUST_UPDATE_ITSELF" => Some("1".into()),
+        SELF_UPDATE_FEED => Some("https://feed.test/releases.json".into()),
+        _ => None,
+    };
+    assert_eq!(live_mac_feed(packaged, &[], configured).as_deref(), Some("https://feed.test/releases.json"));
+    assert_eq!(live_mac_feed(Path::new("target/debug/locust-native"), &[], configured), None);
+    assert_eq!(live_mac_feed(packaged, &["--remote-debugging-port=0".into()], configured), None);
+    assert_eq!(live_mac_feed(packaged, &["--update-check-only".into()], configured), None);
+    assert_eq!(live_mac_feed(packaged, &[], |name| {
+        if name == "LOCUST_NATIVE_DATA" { Some("test-profile".into()) } else { configured(name) }
+    }), None);
 }
 
 /// The app's update service: switched off (the default) it is `NoFeedUpdater`, held back as `NoFeed`, and never asks
@@ -783,7 +825,10 @@ impl UpdateClock {
                 }
             };
             match next_timer {
-                Some(timer) => (timer.task)(),
+                Some(timer) => {
+                    // One panicking timer must not kill the update-checks thread or skip later timers.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(timer.task));
+                }
                 None => break,
             }
         }
@@ -1249,7 +1294,11 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
     pub(crate) fn look(&self, quiet: bool) -> AppUpdateResponse {
         // One check can hand over one download. An overlapping check must not reset the
         // progress receipt or start a second writer to the same pending app.
-        let Ok(_look) = self.look_gate.try_lock() else { return AppUpdateResponse::Ok(self.state()); };
+        let _look = match self.look_gate.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return AppUpdateResponse::Ok(self.state()),
+        };
         {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if guard.downloading {
@@ -1280,13 +1329,14 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                 held_back: None,
             });
         }
-        let checked = {
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut updater = self.updater.lock().unwrap_or_else(|e| e.into_inner());
             if !quiet {
                 updater.forget_refused_images();
             }
             updater.check_for_updates_deferred()
-        };
+        }))
+        .unwrap_or_else(|_| Err("Update check stopped unexpectedly.".into()));
         match checked {
             Ok(UpdateCheck { result, download }) => {
                 let version = result.as_ref().map(|r| r.update_info.version.as_str());
@@ -1359,12 +1409,29 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                 });
                 if let Some(download) = download {
                     self.inner.lock().unwrap_or_else(|e| e.into_inner()).downloading = true;
-                    let inner = self.inner.clone();
+                    let svc = self.clone();
                     std::thread::spawn(move || {
                         // The downloader already named its error through its receipt. There is
                         // no rejected task left to surface to the person, just as in updates.ts.
-                        let _ = download();
-                        inner.lock().unwrap_or_else(|e| e.into_inner()).downloading = false;
+                        let panicked =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(download)).is_err();
+                        let fail_after_panic = {
+                            let mut guard = svc.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.downloading = false;
+                            panicked && guard.downloaded_version.is_none()
+                        };
+                        if fail_after_panic {
+                            svc.publish(AppUpdateState {
+                                phase: AppUpdatePhase::Failed,
+                                current_version: svc.current_version.clone(),
+                                every_build: false,
+                                available_version: None,
+                                download_url: None,
+                                percent: None,
+                                message: Some(DOWNLOAD_FAILED_MESSAGE.to_owned()),
+                                held_back: None,
+                            });
+                        }
                     });
                 }
                 AppUpdateResponse::Ok(next)
@@ -1429,15 +1496,20 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
             if stopped_flag.load(Ordering::SeqCst) || !svc.supported {
                 return;
             }
-            let live = (svc.live_mission_count)();
-            if live > 0 {
-                Self::schedule_tick(&svc, &stopped_flag, &timer_slot, every_ms, retry_ms, retry_ms);
-                return;
+            let next_after = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let live = (svc.live_mission_count)();
+                if live > 0 {
+                    return retry_ms;
+                }
+                if periodic_check_due(&svc.state(), live) {
+                    svc.look(true);
+                }
+                every_ms
+            }))
+            .unwrap_or(every_ms);
+            if !stopped_flag.load(Ordering::SeqCst) && svc.supported {
+                Self::schedule_tick(&svc, &stopped_flag, &timer_slot, every_ms, retry_ms, next_after);
             }
-            if periodic_check_due(&svc.state(), live) {
-                svc.look(true);
-            }
-            Self::schedule_tick(&svc, &stopped_flag, &timer_slot, every_ms, retry_ms, every_ms);
         });
         *timer_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
     }

@@ -260,6 +260,9 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
     let awaiting_sends: Vec<&str> = awaiting_send_id(s).into_iter()
         .chain(s.detached_sends.iter().filter_map(|send| send.awaiting_send_id()))
         .collect();
+    // Where each conversation walked so far starts, or None while its own chain is being walked. Every turn of a chain
+    // starts where the first one walked did, so a parent is followed once: 300 turns used to follow 44,850 (job 203 C).
+    let mut root_of: HashMap<&str, Option<&str>> = HashMap::new();
     for item in &s.recent {
         // Electron's live row outranks the same history row (App.tsx:8360-8364). Until the
         // receipt gives this flight a mission id, only its exact Native send marker can match.
@@ -274,29 +277,37 @@ fn build_recent_missions(s: &State) -> Vec<SidebarMission> {
         }
         let mut root = item.id.as_str();
         // The chain walked so far, oldest last; a parent already on it is a cycle, starting where it first stood.
-        // Chains are a few links long, so a scan of it beats a map made for every row.
-        let mut path = vec![root];
-        while let Some(parent) = s
-            .ledger_summaries
-            .get(root)
-            .and_then(|m| m.parent.as_deref())
-        {
-            if !by_id.contains_key(parent) {
-                break;
+        let mut path = Vec::new();
+        loop {
+            match root_of.get(root) {
+                Some(Some(known)) => {
+                    root = *known;
+                    break;
+                }
+                Some(None) => {
+                    // Electron groups such a record by its stored rootId (status.ts:1528–1569).
+                    // Native stores only parent links: use the oldest member of the cycle
+                    // (stable ID for equal timestamps), never a branch leading to it.
+                    let cycle_start = path.iter().position(|id| *id == root).unwrap_or(0);
+                    root = path[cycle_start..]
+                        .iter()
+                        .copied()
+                        .min_by_key(|id| (s.ledger_summaries.get(*id).map_or("", |m| m.created_at.as_str()), *id))
+                        .unwrap_or(root);
+                    break;
+                }
+                None => {}
             }
-            if let Some(cycle_start) = path.iter().position(|id| *id == parent) {
-                // Electron groups such a record by its stored rootId (status.ts:1528–1569).
-                // Native stores only parent links: use the oldest member of the cycle
-                // (stable ID for equal timestamps), never a branch leading to it.
-                root = path[cycle_start..]
-                    .iter()
-                    .copied()
-                    .min_by_key(|id| (s.ledger_summaries.get(*id).map_or("", |m| m.created_at.as_str()), *id))
-                    .unwrap_or(root);
-                break;
-            }
-            root = parent;
+            root_of.insert(root, None);
             path.push(root);
+            parent_followed();
+            match s.ledger_summaries.get(root).and_then(|m| m.parent.as_deref()) {
+                Some(parent) if by_id.contains_key(parent) => root = parent,
+                _ => break,
+            }
+        }
+        for id in path {
+            root_of.insert(id, Some(root));
         }
         if let Some(&at) = group_at.get(root) {
             groups[at].1.push(item);
@@ -767,6 +778,10 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     let open_from_key = enter_on_conversation_button(open.clone());
     let actions_from_key = show_actions.clone();
     // M1: the row takes the press, so its wash goes on the title, over the row's own hover (look::press).
+    // The title button takes pointer hover. The enclosing group also sees focus,
+    // which reveals Actions and hides the age without painting a row wash.
+    let title = if picked { title } else { title.hover(l.c("hover-surface")) };
+    let title = crate::look::press::hover_fade(title, crate::look::press::Fade::CONVERSATION_ROW);
     let title = crate::look::press::pressed_wash(&l, title, l.c("hover-surface"))
         .key(open_key)
         .role("button")
@@ -802,7 +817,6 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
         .w_full()
         .radius(ROW_RADIUS)
         .fill(if picked { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
-        .hover(l.c("hover-surface"))
         .hover_group_focus_within()
         .help(hover)
         .child(title)
@@ -1153,25 +1167,13 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
                 .and_then(|(_, c)| c.conversation_id.clone())
                 .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
             if beside::beside_allowed(middle.as_deref(), mission_id) {
-                let snapshot = ledger_dir()
-                    .map(|dir| native::session(dir, mission_id.into()).poll())
-                    .transpose()
-                    .map_err(|e| e.to_string());
-                let snapshot = match snapshot {
-                    Ok(value) => value,
-                    Err(error) => {
-                        s.status = error;
-                        s.status_tone = StatusTone::Amber;
-                        return;
-                    }
-                };
-                let lines = snapshot.as_ref().map(|snap| beside::beside_lines(&snap.items)).unwrap_or_default();
+                // Drawn at once, and read off the window's thread (`beside::poll`).
                 s.beside = Some(beside::BesideState {
                     mission_id: mission_id.into(),
                     title,
                     owner_name,
-                    prompt: String::new(),
-                    reply_lines: lines,
+                    reader: ledger_dir().map(|dir| native::session(dir, mission_id.into())),
+                    ..Default::default()
                 });
             }
             Ok(())
@@ -1567,9 +1569,15 @@ fn places_tabs(l: &crate::look::controls::Look) -> El {
             // shell.css:24–37,9589–9603,25957–25959 and tokens.css:570: the inherited
             // line box is taller than the icon. Apply it to the three tabs, not the separate pinned rows.
             .h(PLACE_WORDS * 1.55 + 2.0 * PLACE_PAD_Y)
-            .shrink()
+            // `flex: 1 1 auto` and `justify-content: center` (:9592): each place starts as wide as its word and takes a
+            // third of the spare room, so its line stands halfway between two words.
+            .grow_from_content(1.0)
+            .min_w(0.0)
             .center()
             .border_sides([0.0, 0.0, 0.0, if first { 0.0 } else { 1.0 }], l.c("border-hairline"))
+            .border_layout()
+            // `.lc-sidebar__places button + button` (:9584): square, so the line does not curl at its ends.
+            .radius(if first { PLACE_RADIUS } else { crate::look::shape::SIDEBAR_PLACE_AFTER_A_LINE })
             .help(help)
             .key(format!("sidebar-place-{}", words.to_lowercase()))
             .on_press(press)
@@ -1581,10 +1589,6 @@ fn places_tabs(l: &crate::look::controls::Look) -> El {
         .px(PLACES_SIDE)
         .pb(PLACES_BOTTOM)
         .center_y()
-        // `flex: 1 1 auto` shares the spare room out a third to each place, its word centred in it: the words stand
-        // where `justify-content: space-around` puts them. Rune grows only from a zero basis, which would make the
-        // places equal thirds and cut "Conversations".
-        .justify_around()
         .child(tab(&crate::look::icons::INBOX, "Conversations", format!("All conversations ({})", window_keys("Ctrl 1")), crate::missions_screen::open, true))
         .child(tab(&crate::look::icons::USERS, "Rooms", format!("Rooms — ask several teammates at once ({})", window_keys("Ctrl 4")), crate::room_screen::open_list, false))
         .child(tab(&crate::look::icons::CLOCK, "Routines", "Routines — work that repeats".to_owned(), crate::routines_panel::open, false))
@@ -2303,9 +2307,9 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         .map(|h| locust_core::bot_rig::Handoff { key: &h.key, from: &h.from, to: &h.to })
         .collect();
     let glances = locust_core::bot_rig::glances_among(&line, &handoffs, locust_core::bot_rig::GlanceAxis::Row);
-    // App.tsx:4214–4227,9416 passes the addressed teammate, not the owner of a live turn
-    // we are merely showing. Opening a saved conversation explicitly addresses its owner.
-    let on_id = if s.ledger_restored || s.selected != usize::MAX {
+    // App.tsx:4233,9477–9480,9544–9550 clears the addressed teammate on Home.
+    // A retained conversation can still be running when Home is shown.
+    let on_id = if !crate::pages::is(s, crate::pages::Page::Home) && (s.ledger_restored || s.selected != usize::MAX) {
         selected_conversation(s).map(|(mate, _)| mate.id.as_str())
     } else {
         None
@@ -2319,6 +2323,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
         let view = views.get(&teammate.id);
         let (id, hover_id) = (teammate.id.clone(), teammate.id.clone());
         let selected = l.c("bg-selected");
+        let pointed = s.rail_over_face.as_deref() == Some(teammate.id.as_str());
         let mut face = el()
             .key(format!("teammate-{}", teammate.id))
             .padding(FACE_PAD + FACE_EDGE)
@@ -2326,7 +2331,8 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             .border(if filtering { 1.5 } else { FACE_EDGE }, if on || filtering { l.c("focus-edge") } else { Color::TRANSPARENT })
             .fill(if on { selected } else { crate::window_glass::sidebar_row_ground(s, p) })
             // In Electron the selected rule comes after :hover. Pointing at the active face keeps its square.
-            .hover(if on { Color::TRANSPARENT } else { l.c("hover-surface") })
+            // `:hover` alone paints the wash (shell.css:20119); the keyboard's focus shows the maker's mark too (26215-26226).
+            .hover(if on || !pointed { Color::TRANSPARENT } else { l.c("hover-surface") })
             .hover_group_focus()
             .child(roster_face(s, "roster", teammate, view, glances.get(&teammate.id).copied(), STRIP_FACE, l));
         if view.is_some() {
@@ -3072,6 +3078,24 @@ fn recent_list_built() {
 
 #[cfg(not(test))]
 fn recent_list_built() {}
+
+#[cfg(test)]
+thread_local! {
+    /// How many parents this thread looked up while grouping the list into conversations.
+    static PARENTS_FOLLOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn parent_followed() {
+    PARENTS_FOLLOWED.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(not(test))]
+fn parent_followed() {}
+
+#[cfg(test)]
+#[path = "sidebar_long_chain_tests.rs"]
+mod sidebar_long_chain_tests;
 
 #[cfg(test)]
 #[path = "sidebar_deleted_org_tests.rs"]

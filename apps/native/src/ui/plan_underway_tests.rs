@@ -131,27 +131,24 @@ fn rect_of<'a>(els: &'a [rune::ElementInfo], part: &str) -> [f32; 4] {
 }
 
 #[test]
-fn an_underway_plans_head_spreads_its_orb_word_and_count_so_plan_stands_between_them() {
+fn plan_stands_at_the_heads_left_edge_and_the_orb_comes_and_goes_after_it() {
     assert!(head_rule().contains("justify-content: space-between;"), "{}", head_rule());
-    let els = underway();
-    let orb = rect_of(&els, "plan-head-orb");
-    let word = rect_of(&els, "plan-head-word");
-    let counts = rect_of(&els, "plan-head-counts");
-    let before = word[0] - (orb[0] + orb[2]);
-    let after = counts[0] - (word[0] + word[2]);
-    assert!((before - after).abs() < 1.0, "equal room either side of PLAN: {before} and {after}");
-    assert!(before > 8.0, "spread, not packed at the gap: {before}");
-}
-
-#[test]
-fn a_still_plans_head_has_plan_at_the_left_and_the_count_at_the_right() {
-    let els = drawn(state(false, None));
-    assert!(at(&els, "plan-head-orb").is_none(), "no orb with no turn underway");
-    let word = rect_of(&els, "plan-head-word");
-    let counts = rect_of(&els, "plan-head-counts");
-    let head = els[els[at(&els, "plan-head-word").unwrap()].parent.expect("in the head")].rect;
-    assert!((word[0] - head[0] - 12.0).abs() < 0.6, "PLAN at the head's padding (--lc-space-5): {word:?} in {head:?}");
-    assert!((head[0] + head[2] - 12.0 - (counts[0] + counts[2])).abs() < 0.6, "the count at the right: {counts:?} in {head:?}");
+    let working = underway();
+    let idle = drawn(state(false, None));
+    let orb = rect_of(&working, "plan-head-orb");
+    let word = rect_of(&working, "plan-head-word");
+    let idle_word = rect_of(&idle, "plan-head-word");
+    assert!(at(&idle, "plan-head-orb").is_none());
+    assert!((orb[0] - word[0] - word[2] - 8.0).abs() < 0.6, "the orb follows PLAN: {word:?} {orb:?}");
+    assert!((word[0] - idle_word[0]).abs() < 0.6, "PLAN stays put when the orb goes");
+    let tall = |els: &[rune::ElementInfo]| rect_of(els, "plan-head")[3];
+    assert!((tall(&working) - tall(&idle)).abs() < 0.1, "the orb never makes the head taller");
+    for els in [&working, &idle] {
+        let head = rect_of(els, "plan-head");
+        let counts = rect_of(els, "plan-head-counts");
+        assert!((rect_of(els, "plan-head-word")[0] - head[0] - 12.0).abs() < 0.6, "PLAN at the head's padding, no hole before it");
+        assert!((head[0] + head[2] - 12.0 - counts[0] - counts[2]).abs() < 0.6, "the count stays at the right");
+    }
 }
 
 /// Electron ThreadItems.tsx:791–833,869–905; shell.css:29,9859–9902,
@@ -180,7 +177,7 @@ fn the_plan_keeps_its_border_head_and_each_steps_own_marker_box() {
     let head_height = token("text-mono-caption") * leading + 2.0 * token("space-4") + head_edge;
     let els = underway();
     let head_index = |els: &[rune::ElementInfo]| {
-        els[at(els, "plan-head-word").expect("the plan's title")].parent.expect("the title belongs to the head")
+        at(els, "plan-head").expect("the plan's head")
     };
     let head = &els[head_index(&els)];
     let [cx, cy, _, _] = els[head.parent.expect("the head belongs to the card")].rect;
@@ -198,6 +195,7 @@ fn the_plan_keeps_its_border_head_and_each_steps_own_marker_box() {
     let marker_index = |i| at(&els, &format!("plan/plan-marker/{i}")).expect("the step's marker");
     let row_of = |i| els[els[marker_index(i)].parent.expect("the marker belongs to the step")].rect;
     let first = row_of(0);
+    let first_words_x = els.iter().find(|e| e.text.as_deref() == Some(STEPS[0].0)).unwrap().rect[0];
     near(first[1] - (hy + hh), token("space-5"), "list inset below divider");
     for (index, (word, state)) in STEPS.into_iter().enumerate() {
         let row = row_of(index);
@@ -208,10 +206,11 @@ fn the_plan_keeps_its_border_head_and_each_steps_own_marker_box() {
         } else {
             ".lc-plan__marker"
         });
-        near(marker[2], px(decl(marker_css, "width")), "marker width is its own grid box");
+        near(marker[2], px(decl(css(".lc-plan__marker"), "width")), "all markers use the same column");
         near(marker[3], px(decl(marker_css, "height")), "marker height");
         near(marker[1] - row[1], px(decl(marker_css, "margin-top")), "marker top offset");
         near(words[0] - (marker[0] + marker[2]), token("space-4"), "word gap");
+        near(words[0], first_words_x, "all step words share their left edge");
         near(words[3], token("text-description") * leading, "inherited line-height");
     }
 }

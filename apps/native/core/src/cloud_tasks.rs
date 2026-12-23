@@ -489,7 +489,7 @@ where
     F: FnOnce(&[&str], &Path) -> Result<Ran, String>,
 {
     let lock = folder_lock(cwd);
-    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::invariants::gate(&lock);
     let path = cwd.join("error.log");
     let before = fs::symlink_metadata(&path)
         .ok()

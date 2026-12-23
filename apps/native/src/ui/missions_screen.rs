@@ -14,6 +14,8 @@ use std::collections::{BTreeSet, HashSet};
 pub(crate) const FILTERS: [&str; 4] = ["All", "Running", "Interrupted", "Completed"];
 /// Said on a running conversation's box (Screens.tsx), which is drawn but cannot be ticked.
 pub(crate) const STILL_RUNNING: &str = "Still running — stop it first";
+/// Hover title on the cost column (`Screens.tsx:596`).
+pub(crate) const COST_TITLE: &str = "What the runtime reported this run cost";
 
 #[derive(Default)]
 pub(crate) struct Screen {
@@ -298,10 +300,17 @@ pub(crate) fn elapsed(s: &State, entry: &Entry) -> String {
     locust_core::ledger::duration_text(ms.max(0) as u64)
 }
 
-/// The counts cell: `3 turns · 1m 39s`, or the time alone for one turn (a count of none says nothing).
+/// The counts cell: `3 turns · 1m 39s`; one turn says its checkpoints (`2 checkpoints · 41s`), or its time alone (a count
+/// of none says nothing).
 pub(crate) fn stats(s: &State, entry: &Entry) -> String {
     let elapsed = elapsed(s, entry);
-    if entry.members.len() > 1 { format!("{} turns · {elapsed}", entry.members.len()) } else { elapsed }
+    if entry.members.len() > 1 {
+        return format!("{} turns · {elapsed}", entry.members.len());
+    }
+    match s.ledger_summaries.get(&entry.leaf).map_or(0, |m| m.checkpoints) {
+        0 => elapsed,
+        n => format!("{n} checkpoint{} · {elapsed}", if n == 1 { "" } else { "s" }),
+    }
 }
 
 /// `costGlanceCell`: money, else `free` on a free model, else nothing (counted tokens say nothing).
@@ -335,6 +344,12 @@ fn last_at<'a>(s: &'a State, entry: &Entry) -> Option<&'a str> {
     s.recent.iter().find(|r| r.id == entry.leaf).map(|r| r.updated.as_str())
 }
 
+/// Hover title on the "when" column (`Screens.tsx:574` `new Date(mission.lastUpdatedAt).toLocaleString()`).
+fn when_title(iso: Option<&str>) -> Option<String> {
+    iso.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|at| at.with_timezone(&chrono::Local).format("%-m/%-d/%Y, %-I:%M:%S %p").to_string())
+}
+
 fn open_row(s: &mut State, leaf: &str, tx: &mut Tx) {
     if crate::send_away::open_row(s, leaf, tx) { return; }
     if let Some(row) = s.recent.iter().find(|r| r.id == leaf).cloned() {
@@ -343,11 +358,23 @@ fn open_row(s: &mut State, leaf: &str, tx: &mut Tx) {
     }
 }
 
-/// The list is narrower than its six fixed columns allow (`.lc-missionrows` below 960 points): rows take two lines.
-pub(crate) const NARROW_BELOW: f32 = 960.0;
+/// The list is narrower than its fixed columns allow (shell.css:11710 `@container (max-width: 1240px)`; 960 before
+/// 0.415 gave the row its "when"): rows take two lines.
+pub(crate) const NARROW_BELOW: f32 = 1240.0;
 
-/// `narrow`: the list was narrower than `NARROW_BELOW` when last laid out (the window reads `missions-rows`).
+/// Whether the rows take two lines: the list's own width once it has been laid out, and before that what the window
+/// leaves it, so opening the screen doesn't draw one line and then two.
+pub(crate) fn narrow(rows: Option<f32>, window: Option<f32>, sidebar: f32, l: &crate::look::controls::Look) -> bool {
+    rows.or_else(|| window.map(|w| w - sidebar - l.t.px("space-7") * 2.0)).is_some_and(|w| w <= NARROW_BELOW)
+}
+
+#[cfg(test)]
 pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
+    view_with_viewport(s, p, narrow, 800.0)
+}
+
+/// `narrow`: the rows take two lines ([`narrow`]). `viewport_height` is the window's, for the empty state's 14vh.
+pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_height: f32) -> El {
     let l = crate::look::controls::Look::of(p);
     let running = &s.missions.running;
     let entries = conversations(s);
@@ -358,19 +385,16 @@ pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
     let can_delete = can_delete(s);
     let now_ms = chrono::Utc::now().timestamp_millis();
 
-    let mut body = col().key("missions-screen").w_full().h_full().gap(12.0).padding(16.0);
-    body = body.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(12.0)
-            .child(text("Conversations".to_owned()).font(type_::TITLE).color(p.text))
-            .child(text(meta(s, &entries, &shown)).key("missions-meta").font(l.ty.mono).color(l.c("text-muted")).grow(1.0).truncate()),
-    );
+    // `.lc-screen`: the title bar, then each band with its own padding, the list scrolling under them.
+    let mut body = col().key("missions-screen").w_full().h_full().min_h(0.0)
+        .child(crate::conversation_board::screen_header(&l, "missions", "Conversations", &meta(s, &entries, &shown)));
+    // shell.css:11639 `.lc-filters`.
+    let band = || row().w_full().gap(l.t.px("space-3")).pt(14.0).px(l.t.px("space-7"));
+    let caption = caption(&l);
     if let Some(owner) = &s.missions.owner {
         let name = s.teammates.iter().find(|t| &t.id == owner).map(|t| t.name.clone()).unwrap_or_else(|| owner.clone());
         body = body.child(
-            row().w_full().child(
+            band().key("missions-owner-band").role("status").child(
                 filter_chip(&l, &format!("Only {name}’s · Show everyone’s"), true)
                     .key("missions-everyone")
                     .on_press(|s: &mut State| s.missions.owner = None),
@@ -378,7 +402,7 @@ pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
         );
     }
     if !s.recent.is_empty() {
-        let mut filters = row().key("missions-filters").gap(6.0);
+        let mut filters = band().key("missions-filters");
         for name in FILTERS {
             let on = s.missions.filter.as_str() == name || (name == "All" && s.missions.filter.is_empty());
             filters = filters.child(
@@ -396,12 +420,14 @@ pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
         let select_words = if all_picked { "Select none".to_owned() } else { format!("Select all {}", deletable.len()) };
         let every: Vec<String> = deletable.iter().map(|e| e.key.clone()).collect();
         body = body.child(
+            // shell.css:20333 `.lc-pickbar`.
             row()
                 .key("missions-pickbar")
-                .w_full()
-                .gap(16.0)
-                .px(16.0)
-                .py(12.0)
+                .mx(l.t.px("space-6"))
+                .mb(l.t.px("space-3"))
+                .gap(l.t.px("space-4"))
+                .px(l.t.px("space-4"))
+                .py(l.t.px("space-3"))
                 .center_y()
                 .radius(l.t.px("radius-control"))
                 .fill(l.c("bg-raised"))
@@ -411,8 +437,10 @@ pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
                 .child(
                     text("Clear".to_owned())
                         .key("missions-clear")
-                        .font(l.ty.mono)
+                        .font(caption)
                         .color(l.c("text-muted"))
+                        .hover_group()
+                        .group_color(l.c("text-secondary"))
                         .role("button")
                         .on_press(|s: &mut State| {
                             s.missions.picked.clear();
@@ -422,8 +450,10 @@ pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
                 .child(
                     text(select_words)
                         .key("missions-select-all")
-                        .font(l.ty.mono)
+                        .font(caption)
                         .color(l.c("text-muted"))
+                        .hover_group()
+                        .group_color(l.c("text-secondary"))
                         .role("button")
                         .on_press(move |s: &mut State| {
                             s.missions.armed = false;
@@ -439,14 +469,15 @@ pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
                 .child(
                     row()
                         .key("missions-delete")
-                        .px(16.0)
+                        .px(l.t.px("space-4"))
                         .py(4.0)
                         .radius(l.t.px("radius-control"))
                         .border(1.0, l.c("red-border"))
                         .fill(if armed { l.c("red-tint") } else { Color::TRANSPARENT })
+                        .hover(l.c("red-tint"))
                         .role("button")
                         .label(delete_words.clone())
-                        .child(text(delete_words).font(l.ty.body).color(l.c("red-text")))
+                        .child(text(delete_words).font(caption).color(l.c("red-text")))
                         .on_press(|s: &mut State| {
                             if s.missions.armed {
                                 delete_picked(s);
@@ -459,19 +490,14 @@ pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
     }
 
     let list: El = if shown.is_empty() && s.recent.is_empty() {
-        col()
-            .key("missions-empty")
-            .w_full()
-            .gap(6.0)
-            .padding(32.0)
-            .items_center()
-            .child(text("No conversations yet".to_owned()).font(l.ty.control).color(p.text))
-            .child(
-                text("Start one from Home, or pick a teammate on the left. Every conversation is kept here, on this computer.".to_owned())
-                    .font(l.ty.body)
-                    .color(p.muted)
-                    .wrap(),
-            )
+        crate::conversation_board::empty_state(
+            &l,
+            "missions-empty",
+            &crate::look::icons::INBOX,
+            "No conversations yet",
+            "Start one from Home, or pick a teammate on the left. Every conversation is kept here, on this computer.",
+            viewport_height,
+        )
     } else if shown.is_empty() {
         text("No conversations match this filter.".to_owned()).key("missions-none-match").font(l.ty.body).color(p.muted)
     } else {
@@ -483,26 +509,123 @@ pub(crate) fn view(s: &State, p: &Palette, narrow: bool) -> El {
             .border(1.0, l.c("border-hairline"))
             .clip_rounded(crate::look::shape::MISSIONS_SCREEN_MISSIONS_ROWS);
         for (i, entry) in shown.iter().enumerate() {
-            rows = rows.child(mission_row(s, &l, entry, running, can_delete, now_ms, i > 0, narrow));
+            rows = rows.child(mission_row(s, &l, entry, running, can_delete, now_ms, i > 0, narrow, !picked_here.is_empty()));
         }
         rows
     };
-    body = body.child(col().key("missions-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(list));
-    body
+    // shell.css:11666 `.lc-screen__scroll`.
+    body.child(
+        col()
+            .key("missions-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .pt(14.0)
+            .px(l.t.px("space-7"))
+            .pb(22.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(list),
+    )
 }
 
+/// The interface's face at `--lc-text-mono-caption`: the selection bar's words and what a conversation is doing.
+fn caption(l: &crate::look::controls::Look) -> rune::TextStyle {
+    type_::missions_words(l.t.px("text-mono-caption"))
+}
+
+/// shell.css:11646-11664 `.lc-filter`: the pointer's wash is for the ones not chosen.
 fn filter_chip(l: &crate::look::controls::Look, label: &str, on: bool) -> El {
-    row()
-        .h(26.0)
-        .px(10.0)
+    let chip = row()
+        .px(11.0)
+        .py(5.0)
         .center_y()
         .radius(l.t.px("radius-control"))
-        .fill(if on { l.c("bg-selected") } else { Color::TRANSPARENT })
-        .border(1.0, if on { l.c("border-hairline") } else { Color::TRANSPARENT })
-        .hover(l.c("hover-surface"))
+        .fill(if on { l.c("bg-bubble-user") } else { Color::TRANSPARENT })
+        .border(1.0, if on { l.c("border-card") } else { Color::TRANSPARENT })
+        .border_layout()
         .role("button")
         .label(label.to_owned())
-        .child(text(label.to_owned()).font(l.ty.body).color(l.c(if on { "text-primary" } else { "text-secondary" })))
+        .child(text(label.to_owned()).font(type_::BODY).color(l.c(if on { "text-primary" } else { "text-muted" })));
+    if on { chip } else { chip.hover(l.c("bg-raised-2")) }
+}
+
+/// What a row's conversation waits on (App.tsx:9049-9053 `missionDoing`), under its title: "Pending: Run npm test".
+fn pending(s: &State, entry: &Entry) -> Option<String> {
+    s.pending_approvals.iter().find(|r| r.mission_id == entry.leaf).map(|r| format!("Pending: {}", r.summary))
+}
+
+/// Electron's `missionDoing` (App.tsx:9056-9060) with `REGISTER_WORD` (ThreadItems.tsx:1309-1318):
+/// `word · label · detail`, omitting a label that is only thinking/working/starting and any empty part.
+fn format_live_doing(register: &str, label: Option<&str>, detail: Option<&str>) -> Option<String> {
+    let word = locust_core::thread_view::register_word(register);
+    let said = label.map(str::trim).filter(|l| {
+        !l.is_empty()
+            && !l.eq_ignore_ascii_case("thinking")
+            && !l.eq_ignore_ascii_case("working")
+            && !l.eq_ignore_ascii_case("starting")
+    });
+    let detail = detail.filter(|d| !d.is_empty());
+    let parts: Vec<&str> = [(!word.is_empty()).then_some(word), said, detail]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Whether `pane` already holds the snapshot for `mission_id` (without touching disk).
+fn pane_matches(pane: &LedgerPane, mission_id: &str) -> bool {
+    if !pane.snapshot.tip.is_empty() {
+        pane.snapshot.tip == mission_id
+    } else {
+        pane.conversation.conversation_id.as_deref() == Some(mission_id)
+    }
+}
+
+/// What a running conversation is doing from held transcripts already in memory (App.tsx:9030-9047 `liveTurnOf`,
+/// App.tsx:9049-9060 `missionDoing`, passed as `secondaryOf` at App.tsx:9594). Never loads a ledger from disk.
+fn live_doing(s: &State, mission_id: &str) -> Option<String> {
+    if let Some(live) = s
+        .ledger
+        .iter()
+        .chain(s.parked_ledgers.iter().rev())
+        .find(|pane| pane_matches(pane, mission_id))
+        .filter(|pane| pane.snapshot.running)
+        .and_then(|pane| pane.snapshot.live.as_ref())
+    {
+        return format_live_doing(&live.register, Some(&live.label), live.detail.as_deref());
+    }
+    if let Some(live) = s
+        .compare
+        .snapshots
+        .get(mission_id)
+        .filter(|snap| snap.running)
+        .and_then(|snap| snap.live.as_ref())
+    {
+        return format_live_doing(&live.register, Some(&live.label), live.detail.as_deref());
+    }
+    if let Some(live) = s
+        .rooms
+        .transcripts
+        .get(mission_id)
+        .filter(|tr| tr.phase == "running")
+        .and_then(|tr| tr.live.as_ref())
+    {
+        return format_live_doing(&live.register, live.label.as_deref(), live.detail.as_deref());
+    }
+    None
+}
+
+/// The line under a conversation's title (`secondaryOf={missionDoing}`, App.tsx:9049-9060, App.tsx:9594):
+/// a waiting approval beats what the run is doing; otherwise a running conversation whose transcript the
+/// window already holds says its live line, and a finished or unheld conversation says nothing.
+fn doing(s: &State, entry: &Entry, running: &HashSet<String>) -> Option<String> {
+    if let Some(words) = pending(s, entry) {
+        return Some(words);
+    }
+    if !running.contains(&entry.leaf) {
+        return None;
+    }
+    live_doing(s, &entry.leaf)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -515,6 +638,7 @@ fn mission_row(
     now_ms: i64,
     ruled: bool,
     narrow: bool,
+    selecting: bool,
 ) -> El {
     let key = entry.key.clone();
     let is_picked = s.missions.picked.contains(&key);
@@ -528,9 +652,12 @@ fn mission_row(
         .key(format!("missions-row-{key}"))
         .w_full()
         .center_y()
-        .pl(16.0)
-        .fill(if is_picked { l.c("bg-selected") } else { Color::TRANSPARENT })
-        .hover(l.c("hover-surface"));
+        .pl(l.t.px("space-6"))
+        .hover_group_focus()
+        .fill(if is_picked { l.c("bg-selected") } else { Color::TRANSPARENT });
+    if !is_picked {
+        wrap = wrap.hover(l.c("hover-surface"));
+    }
     if ruled {
         wrap = wrap.border_sides([1.0, 0.0, 0.0, 0.0], l.c("border-hairline"));
     }
@@ -541,7 +668,7 @@ fn mission_row(
             .key(format!("missions-pick-{key}"))
             .w(14.0)
             .h(14.0)
-            
+            .shrink_weight(0.0)
             .center()
             .radius(crate::look::shape::MISSIONS_SCREEN_MISSION_ROW_MISSIONS_PICK)
             .border(1.0, if is_picked { l.c("lime") } else { l.c("border-control") })
@@ -556,10 +683,13 @@ fn mission_row(
             boxed = boxed.child(text("✓".to_owned()).font(l.ty.mono).color(tick));
         }
         if live {
-            boxed = crate::hover::tip(s, l, &format!("missions-pick-tip-{key}"), STILL_RUNNING, boxed.opacity(0.35).disabled(true));
+            boxed = crate::hover::tip(s, l, &format!("missions-pick-tip-{key}"), STILL_RUNNING, boxed.group_opacity(0.0, 0.35).disabled(true));
         } else {
             let key = key.clone();
-            boxed = boxed.focusable(true).on_press(move |s: &mut State| toggle(s, &key));
+            // shell.css:26226-26241: a box shows on the row pointed at, and on every row once one is picked, as Mail
+            // and Finder show selection only while selecting.
+            boxed = boxed.focusable(true).group_opacity(if selecting { 1.0 } else { 0.0 }, 1.0)
+                .on_press(move |s: &mut State| toggle(s, &key));
         }
         wrap = wrap.child(boxed);
     }
@@ -567,20 +697,29 @@ fn mission_row(
     let cell = |words: String, k: &str, width: f32| {
         text(words).key(format!("missions-{k}-{key}")).font(l.ty.mono).color(l.c("text-muted")).w(width).truncate()
     };
-    let dot = row().w(8.0).h(8.0).radius(crate::look::shape::MISSIONS_SCREEN_MISSION_ROW_MISSIONS).fill(l.c(ink));
-    let title = text(entry.title.clone())
-        .key(format!("missions-title-{key}"))
-        .font(l.ty.body)
-        .color(l.c("text-primary"))
-        .grow(1.0)
-        .min_w(0.0)
-        .truncate();
-    let when = text(crate::rail::short_ago(last_at(s, entry), now_ms).unwrap_or_default())
+    // `.lc-rail__dot` (shell.css:9434), 7 across, in the grid's 14-point first column.
+    let dot = row().w(14.0).shrink_weight(0.0).child(
+        el().size(7.0, 7.0).radius(crate::look::shape::MISSIONS_SCREEN_MISSION_ROW_MISSIONS).fill(l.c(ink)));
+    let mut title = col().grow(1.0).min_w(0.0).gap(1.0).child(
+        text(entry.title.clone())
+            .key(format!("missions-title-{key}"))
+            .font(type_::missions_words(l.t.px("text-body")))
+            .color(l.c("text-primary"))
+            .w_full()
+            .truncate());
+    if let Some(words) = doing(s, entry, running) {
+        title = title.child(text(words).key(format!("missions-doing-{key}")).font(caption(l)).color(l.c("text-muted")).w_full().truncate());
+    }
+    let when_at = last_at(s, entry);
+    let mut when = text(crate::rail::short_ago(when_at, now_ms).unwrap_or_default())
         .key(format!("missions-when-{key}"))
-        .font(l.ty.mono)
+        .font(type_::MISSIONS_WHEN)
         .color(l.c("text-muted"))
         .w(56.0)
         .align(rune::Align::End);
+    if let Some(title) = when_title(when_at) {
+        when = when.help(title);
+    }
     // The narrow form's third and fourth columns are wider (170/128): the counts and the cost sit under them.
     let (who_w, tag_w) = if narrow { (170.0, 128.0) } else { (130.0, 104.0) };
     let who = text(owner.unwrap_or_else(|| "—".into()))
@@ -596,28 +735,45 @@ fn mission_row(
         .w(tag_w)
         .align(rune::Align::End)
         .truncate();
+    // The model in the interface's face behind its agent's mark (an own model stands by its own name alone).
+    let meta = s.ledger_summaries.get(&entry.leaf);
+    let mut on = row().key(format!("missions-route-{key}")).center_y().min_w(0.0);
+    if let Some(m) = meta.filter(|m| !locust_core::teammate_tooltip::is_own_route(&m.model))
+        && let Some(mark) = crate::look::controls::agent_mark(l, &m.runtime, 11.0, l.c("text-muted"))
+    {
+        // `.lc-runtimemark.is-inline`: 0.42em after it.
+        on = on.child(mark.shrink_weight(0.0).mr(0.42 * type_::MISSIONS_ROUTE_PX));
+    }
+    let on = on.child(
+        text(route(s, entry))
+            .key(format!("missions-route-words-{key}"))
+            .font(type_::MISSIONS_ROUTE)
+            .color(l.c("text-muted"))
+            .min_w(0.0)
+            .shrink()
+            .truncate());
     let button = row()
         .key(format!("missions-open-{key}"))
         .grow(1.0)
         .min_w(0.0)
-        .px(16.0)
+        .px(l.t.px("space-6"))
         .py(13.0)
         .role("button")
         .label(entry.title.clone())
         .on_press_tx(move |s: &mut State, tx| open_row(s, &leaf, tx));
     let button = if narrow {
-        // Below 960 points of list (shell.css's container query): who and what on the first line, the route, the
+        // Below `NARROW_BELOW` points of list (shell.css's container query): who and what on the first line, the route, the
         // counts and the cost under them, so the title is never the column squeezed to nothing.
         let first = row().w_full().gap(14.0).center_y().child(dot).child(title).child(when).child(who).child(state);
         let second = row()
             .w_full()
             .gap(14.0)
             .center_y()
-            .child(row().w(8.0))
-            .child(text(route(s, entry)).key(format!("missions-route-{key}")).font(l.ty.mono).color(l.c("text-muted")).grow(1.0).min_w(0.0).truncate())
+            .child(row().w(14.0).shrink_weight(0.0))
+            .child(on.grow(1.0))
             .child(row().w(56.0))
             .child(cell(stats(s, entry), "stats", 170.0))
-            .child(cell(cost(s, entry), "cost", 128.0).align(rune::Align::End));
+            .child(cell(cost(s, entry), "cost", 128.0).align(rune::Align::End).help(COST_TITLE));
         button.child(col().w_full().min_w(0.0).gap(4.0).child(first).child(second))
     } else {
         button
@@ -627,9 +783,9 @@ fn mission_row(
             .child(title)
             .child(when)
             .child(who)
-            .child(cell(route(s, entry), "route", 190.0))
+            .child(on.w(190.0))
             .child(cell(stats(s, entry), "stats", 124.0))
-            .child(cell(cost(s, entry), "cost", 118.0))
+            .child(cell(cost(s, entry), "cost", 118.0).help(COST_TITLE))
             .child(state)
     };
     wrap.child(button)
@@ -638,6 +794,10 @@ fn mission_row(
 #[cfg(test)]
 #[path = "missions_screen_tests.rs"]
 mod missions_screen_tests;
+
+#[cfg(test)]
+#[path = "missions_screen_look_tests.rs"]
+mod look_tests;
 
 #[cfg(test)]
 #[path = "design_pass_holds_tests.rs"]

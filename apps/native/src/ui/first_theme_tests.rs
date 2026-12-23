@@ -100,3 +100,30 @@ fn the_native_first_frame_uses_its_selected_ground_without_a_default_theme_frame
         assert_eq!(first_frame(chosen(&store, "linux"), !dark), Palette::new(dark).bg);
     }
 }
+
+#[test]
+fn startup_and_theme_picks_apply_the_native_appearance_and_system_stays_live() {
+    thread_local! {
+        static APPLIED: std::cell::RefCell<Vec<ThemeChoice>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    let (_dir, store) = profile();
+    workspace_settings::save_theme(&store, ThemeChoice::Dark).unwrap();
+    let mut state = State::default();
+    state.native_appearance = Some(|theme| APPLIED.with_borrow_mut(|picks| picks.push(theme)));
+    load_startup_appearance(&mut state, &store, "macos");
+    let mut rt = Runtime::new(state, crate::window_fallback::draw, (1215., 800.), Env::new(true, 1.0));
+    let ground = |rt: &mut Runtime<State>| {
+        rt.frame(0.0);
+        for _ in 0..60 { rt.frame(1.0 / 30.0); } // the ground comes to rest
+        rt.elements().into_iter().find(|el| el.key.as_deref() == Some("app-window")).unwrap().fill
+    };
+
+    rt.update(|s, _| crate::settings_panel::set_theme(s, ThemeChoice::Light));
+    assert_eq!(ground(&mut rt), Palette::new(false).bg, "explicit Light ignores Rune's dark event");
+    rt.update(|s, _| crate::settings_panel::set_theme(s, ThemeChoice::System));
+    assert_eq!(ground(&mut rt), Palette::new(true).bg);
+    rt.set_system_dark(false);
+    assert_eq!(ground(&mut rt), Palette::new(false).bg);
+    APPLIED.with_borrow(|picks| assert_eq!(picks.as_slice(), [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System]));
+}

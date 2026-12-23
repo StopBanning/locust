@@ -515,7 +515,7 @@ impl SkillLibrary {
     /// Keep: the picked skills at the commit that was looked at, every file checked against its blob id before
     /// anything kept changes. Keeping a repository again replaces what was kept from it.
     pub fn install(&self, asked: &InstallRequest) -> Result<Vec<KeptSource>, String> {
-        let _one = crate::invariants::lock(&self.changing);
+        let _one = crate::invariants::gate(&self.changing);
         let (owner, repo) = split_source(&asked.source)?;
         let source = format!("{owner}/{repo}");
         let sha = asked.sha.clone();
@@ -600,7 +600,7 @@ impl SkillLibrary {
 
     /// Remove a repository's kept skills (their folders, never anything else) and its record.
     pub fn remove(&self, source: &str) -> Result<Vec<KeptSource>, String> {
-        let _one = crate::invariants::lock(&self.changing);
+        let _one = crate::invariants::gate(&self.changing);
         let record = self.list();
         let Some(gone) = record.iter().find(|k| k.source.eq_ignore_ascii_case(source)) else { return Ok(record) };
         for s in gone.skills.iter().filter(|s| skill_name_ok(&s.name)) {

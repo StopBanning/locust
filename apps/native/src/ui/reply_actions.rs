@@ -312,12 +312,7 @@ pub(super) fn open_file(s: &mut State, target: FileTarget) {
     let root = if locust_core::image_files::is_image_path(&target.path) {
         crate::activity_drawers::foot_workspace(s).map(PathBuf::from)
     } else {
-        selected_conversation(s).and_then(|(t, _)| {
-            t.folder.as_deref().map(PathBuf::from).or_else(|| {
-                locust_core::page_preview::is_page_path(Path::new(&target.path))
-                    .then(|| s.data.as_ref().and_then(|store| native::folder_for(t, store.electron()).ok())).flatten()
-            })
-        })
+        crate::thread_view::conversation_folder(s)
     };
     open_file_in(s, target, root.as_deref());
 }
@@ -626,15 +621,24 @@ pub(super) fn status_pressed(s: &mut State, url: &str, can_draft: bool, reply: u
 
 /// The other statuses, under the reply whose chip was pressed: picking one writes "Mark <the row> as <status>." into the
 /// box for the person to send, never a change made behind the teammate's back.
-fn status_strip(change: &StatusChange, p: &Palette) -> El {
+fn status_menu(s: &State, change: &StatusChange, p: &Palette) -> El {
+    let l = crate::look::controls::Look::of(p);
     // .lc-statusmenu is an ordered column (shell.css:8288–8295), not a wrapping toolbar.
     let mut strip = col()
         .key("status-change")
         .role("menu")
         .label(format!("Change the status of {}", change.item))
-        .gap(6.0)
+        .gap(2.0)
+        .padding(4.0)
+        .radius(l.t.px("radius-control"))
+        .fill(l.c("bg-raised"))
+        .border(1.0, l.c("border-hairline"))
+        .border_layout()
         .items_start()
         .child(text(format!("Change the status of {}", change.item)).font(type_::LABEL).color(p.muted));
+    for shadow in l.t.shadows("shadow-dropdown") {
+        strip = strip.box_shadow(shadow);
+    }
     for (label, tone) in crate::markdown_prep::STATUS_CHOICES.iter().filter(|(_, tone)| *tone != change.tone) {
         let ask = crate::markdown_prep::status_ask(&change.item, label);
         let look = crate::markdown_prep::reply_link_look(&crate::markdown_prep::status_link(tone, &change.item), p.dark);
@@ -649,7 +653,10 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
         }
         let held = change.clone();
         strip = strip.child(
-            chip.key(format!("status-change-{}", tone))
+            row().w_full().items_start().px(4.0).py(3.0)
+                .radius(l.t.px("radius-control")).hover(l.c("bg-control"))
+                .child(chip)
+                .key(format!("status-change-{}", tone))
                 .role("menuitem")
                 .label((*label).to_owned())
                 .focusable(true)
@@ -661,7 +668,7 @@ fn status_strip(change: &StatusChange, p: &Palette) -> El {
                 }),
         );
     }
-    strip
+    crate::window_glass::frosted_surface(s, p.dark, strip)
 }
 
 fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures: bool, p: &Palette) -> El {
@@ -1012,9 +1019,12 @@ fn status_help(url: &str, can_draft: bool) -> Option<String> {
     Some(format!("Change the status of {item}"))
 }
 
-fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64) {
+fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64, tx: &mut Tx) {
     if crate::markdown_prep::status_of_link(url).is_some() {
         status_pressed(s, url, can_draft, chip_reply);
+        if can_draft && s.status_change.is_some() {
+            tx.scroll_into_view_in("messages", "status-change");
+        }
     } else if crate::markdown_prep::is_own_mark(url) {
         // A status chip or a colour swatch: drawn, never opened.
     } else if let Some(target) = file_target(url) {
@@ -1081,7 +1091,7 @@ fn wire_inline_links(
         }
         item = item.link(link);
     }
-    item = item.on_link(move |s: &mut State, url, _tx| handle_reply_link(s, url, can_draft, chip_reply));
+    item = item.on_link(move |s: &mut State, url, tx| handle_reply_link(s, url, can_draft, chip_reply, tx));
     if has_file_label {
         let owner = owner.cloned();
         item = item.on_link_secondary(move |s: &mut State, id, at, _| inline_file_menu::open(s, owner.as_ref(), id, at));
@@ -1404,7 +1414,7 @@ const REPLY_EMPHASIS_WEIGHT: f32 = 500.0;
 ///   (`.lc-code--inline`, set in `markdown_style`);
 /// - lists 20 in with their markers outside, 4 between items, a nested list 12 in (`.lc-list`, `.lc-list--nested`);
 /// - quotes behind a 2-point hairline rule, 6 before their words, in the secondary colour (`.lc-quote`);
-/// - a list item's own words at 13.5 on a 1.55 line (`li` text inherits the body, not `.lc-agentline p`);
+/// - list words and marker lines use the chosen paragraph line, and headings scale with it.
 /// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     use rune_kit::syntax::Syntax;
@@ -1425,16 +1435,18 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .syntax(Syntax::Type, t.color("violet-text"))
         .body_font(type_::prose(reply_size))
         .emphasis_weight(REPLY_EMPHASIS_WEIGHT)
+        // Colin, 23 Dec: long cells wrap, as Claude and ChatGPT draw them; Electron keeps each on one line (shell.css:19070).
         .table_unwrapped()
+        .table_wraps(true)
         .table_font(type_::reply_table(reply_size))
         .table_cell_padding(6.0, 4.0)
         .table_header_weight(500.0)
         .table_header_text(p.secondary)
         .table_rules(p.hairline)
         .table_tabular_figures(true)
-        .heading_font(1, type_::REPLY_HEADING_1)
-        .heading_font(2, type_::REPLY_HEADING_2)
-        .heading_font(3, type_::REPLY_HEADING_3)
+        .heading_font(1, type_::reply_heading(reply_size, 1.15))
+        .heading_font(2, type_::reply_heading(reply_size, 1.05))
+        .heading_font(3, type_::reply_heading(reply_size, 1.0))
         .code_block_font(type_::REPLY_CODE)
         .code_block(
             color(if p.dark { "#16191a" } else { "#f7f7f4" }),
@@ -1464,14 +1476,16 @@ pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
         .list_markers_outside(true)
         .list_nested_indent(12.0, 12.0)
         .quote(p.hairline, 2.0, 6.0, p.secondary)
-        .list_font(type_::REPLY_LIST)
-        .list_marker_font(type_::REPLY_LIST_MARKER)
+        .list_font(type_::prose(reply_size))
+        .list_marker_font(type_::REPLY_LIST_MARKER.lh(type_::prose(reply_size).line_px()))
         .list_bullet_dot(type_::REPLY_LIST_BULLET[0], type_::REPLY_LIST_BULLET[1])
         // ThreadItems.tsx:385–407, shell.css:16327–16343,19224–19227: nested <ul>s
         // keep Chromium's own circle/square shapes. Blink paints the circle with a 1px stroke.
         .browser_nested_bullets(1.0)
         .small_heading(p.secondary)
         .rule_width(1.0)
+        // What a drawing backs its edge labels with: the raised ground its frame stands on (`.lc-replypage`).
+        .diagram_surface(t.color("bg-raised"), t.color("border-card"), p.text.alpha(if p.dark { 0.04 } else { 0.025 }))
         .block_flow(REPLY_FLOW)
 }
 
@@ -1542,18 +1556,7 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                 file_label_menu(s, file_menu_owner.as_ref(), id, at);
             })
             .passive_links(move |url, base| file_label(url, base, secondary))
-            .on_link(move |s: &mut State, url| {
-                if crate::markdown_prep::status_of_link(url).is_some() {
-                    status_pressed(s, url, can_draft, chip_reply);
-                } else if crate::markdown_prep::is_own_mark(url) {
-                    // A status chip or a colour swatch: drawn, never opened.
-                } else if let Some(target) = file_target(url) {
-                    open_file(s, target);
-                } else {
-                    // A web address opens in the person's browser; any other scheme is refused, and says so.
-                    crate::published_cards::open_web_link(s, url);
-                }
-            })
+            .on_link_tx(move |s: &mut State, url, tx| handle_reply_link(s, url, can_draft, chip_reply, tx))
             // Where a web link really goes, under the pointer, so its label cannot lie about it (linkHost).
             // A link to a local picture the host would not draw says why (1 Dec 2026, step_pictures::link_picture).
             .link_help(move |url| {
@@ -1599,82 +1602,113 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
                     let kind = crate::diagram::diagram_kind_words(crate::diagram::diagram_kind_of(
                         frame.source,
                     ));
+                    // ReplyDiagram.tsx:54-84: one framed card, a bar with the two tabs in their track and the kind at its
+                    // right, a hairline under it, then the drawing's stage or its text (shell.css:23131-23228).
                     let p = &palette;
-                    let diagram_tab = el()
-                        .key(format!("diagram-{}/tab-diagram", frame.index))
-                        .role("tab")
-                        .label(crate::diagram::TAB_DIAGRAM)
-                        .focusable(true)
-                        .focus_selected(!code_on)
-                        .padding(6.0)
-                        .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
-                        .fill(if !code_on { p.selected } else { p.raised })
-                        .child(
-                            text(crate::diagram::TAB_DIAGRAM)
-                                .font(type_::LABEL)
-                                .color(if !code_on { p.text } else { p.secondary }),
-                        )
-                        .on_press(move |s: &mut State| {
-                            s.diagram_code_tab.insert(key, false);
-                        });
-                    let code_tab = el()
-                        .key(format!("diagram-{}/tab-code", frame.index))
-                        .role("tab")
-                        .label(crate::diagram::TAB_CODE)
-                        .focusable(true)
-                        .focus_selected(code_on)
-                        .padding(6.0)
-                        .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
-                        .fill(if code_on { p.selected } else { p.raised })
-                        .child(
-                            text(crate::diagram::TAB_CODE)
-                                .font(type_::LABEL)
-                                .color(if code_on { p.text } else { p.secondary }),
-                        )
-                        .on_press(move |s: &mut State| {
-                            s.diagram_code_tab.insert(key, true);
-                        });
+                    let l = crate::look::controls::Look::of(p);
+                    let size = l.t.px("text-description");
+                    let words = rune::TextStyle { size, ..l.ty.body }.lh(size * type_::LEADING);
+                    let tab = |name: &'static str, chosen: bool, code: bool, end: &str| {
+                        row()
+                            .key(format!("diagram-{}/tab-{end}", frame.index))
+                            .role("tab")
+                            .label(name)
+                            .focusable(true)
+                            .focus_selected(chosen)
+                            .focus_ring(2.0, 1.0, l.c("text-secondary"))
+                            .cursor(rune::Cursor::Pointer)
+                            .hover_group()
+                            .px(10.0)
+                            .py(3.0)
+                            .radius(crate::look::shape::REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB)
+                            .fill(if chosen { l.c("bg-control") } else { Color::TRANSPARENT })
+                            .child(
+                                text(name)
+                                    .font(words)
+                                    .color(l.c(if chosen { "text-primary" } else { "text-secondary" }))
+                                    .group_color(l.c("text-primary")),
+                            )
+                            .on_press(move |s: &mut State| {
+                                s.diagram_code_tab.insert(key, code);
+                            })
+                    };
+                    let track = row()
+                        .key(format!("diagram-{}/tabs", frame.index))
+                        .gap(2.0)
+                        .padding(2.0)
+                        .radius(crate::look::shape::REPLY_DIAGRAM_TAB_TRACK)
+                        .fill(l.c("bg-field"))
+                        .role("tablist")
+                        .label(crate::diagram::TABS_ARIA)
+                        .child(tab(crate::diagram::TAB_DIAGRAM, !code_on, false, "diagram"))
+                        .child(tab(crate::diagram::TAB_CODE, code_on, true, "code"));
                     let mut bar = row()
+                        .key(format!("diagram-{}/bar", frame.index))
                         .w_full()
-                        .gap(8.0)
-                        .child(
-                            row()
-                                .gap(4.0)
-                                .role("tablist")
-                                .label(crate::diagram::TABS_ARIA)
-                                .child(diagram_tab)
-                                .child(code_tab),
-                        )
-                        .child(text(kind).font(type_::LABEL).color(p.muted));
+                        .center_y()
+                        .gap(10.0)
+                        .pt(6.0)
+                        .pr(8.0)
+                        .pb(6.0)
+                        .pl(6.0)
+                        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-card"))
+                        .border_layout()
+                        .child(track);
                     if frame.open {
                         // Electron shows this while its WebView draws. An unclosed Mermaid fence reaches the
                         // reply as plain code (diagram::prepare_reply_markdown), so this is only for a fence
                         // rune-kit still counts as open.
-                        bar = bar.child(
-                            text(crate::diagram::WAITING)
-                                .font(type_::LABEL)
-                                .color(p.muted),
-                        );
+                        bar = bar.child(text(crate::diagram::WAITING).font(words).color(l.c("text-muted")));
                     }
+                    bar = bar.child(rune::spacer()).child(
+                        text(kind)
+                            .key(format!("diagram-{}/kind", frame.index))
+                            .pr(4.0)
+                            .font(words)
+                            .color(l.c("text-muted")),
+                    );
                     let body = if code_on {
-                        // Plain source — do not re-enter a ```mermaid fence.
+                        // Its text as `.lc-code` draws it, without the card this frame already is
+                        // (`.lc-replypage__code`, shell.css:23198-23204): plain source, never a ```mermaid fence again.
                         col()
+                            .key(format!("diagram-{}/code", frame.index))
                             .w_full()
-                            .gap(4.0)
-                            .child(text("mermaid").font(type_::LABEL).color(p.muted))
+                            .fill(l.c("diff-surface"))
                             .child(
-                                text(frame.source.to_owned())
-                                    .font(type_::LABEL)
-                                    .color(p.text)
-                                    .wrap_anywhere(),
+                                col().key("scroll").w_full().max_h(480.0).scroll_xy().child(
+                                    // The badge stands over the top right corner; a long line ends before it.
+                                    col().px(12.0).py(10.0).pr(96.0).child(
+                                        text(frame.source.to_owned())
+                                            .font(type_::REPLY_CODE)
+                                            .color(p.secondary)
+                                            .selectable(true)
+                                            .no_wrap(),
+                                    ),
+                                ),
+                            )
+                            .child(
+                                col()
+                                    .pin(None, Some(6.0), Some(8.0), None)
+                                    .px(6.0)
+                                    .py(1.0)
+                                    .radius(crate::look::shape::CODE_LANGUAGE_CHIP_CORNER)
+                                    .fill(l.c("bg-raised-2"))
+                                    .border(1.0, l.c("border-hairline"))
+                                    .child(text("MERMAID").font(type_::REPLY_CODE_BADGE).color(p.muted)),
                             )
                     } else {
-                        card
+                        // `.lc-replydiagram__stage`: the drawing on the frame's own ground, 20 and 18 around it.
+                        card.fill(Color::TRANSPARENT).border(0.0, Color::TRANSPARENT).radius(crate::look::shape::REPLY_DIAGRAM_STAGE).clip_rounded(crate::look::shape::REPLY_DIAGRAM_STAGE).px(18.0).py(20.0)
                     };
                     col()
                         .key(format!("diagram-{}", frame.index))
                         .w_full()
-                        .gap(8.0)
+                        .my(10.0)
+                        .radius(l.t.px("radius-card"))
+                        .fill(l.c("bg-raised"))
+                        .border(1.0, l.c("border-card"))
+                        .border_layout()
+                        .clip_rounded(l.t.px("radius-card"))
                         .role("figure")
                         .label("A diagram in this reply")
                         .child(bar)
@@ -1777,7 +1811,9 @@ fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool
         out = out.child(cards);
     }
     if can_draft && let Some(change) = s.status_change.as_ref().filter(|c| c.reply == chip_reply) {
-        out = out.child(crate::window_glass::frosted_surface(s, p.dark, status_strip(change, p)));
+        // Rich-text link actions do not expose their bounds. Give the menu room in the
+        // scroller so the last reply can reveal it without covering the composer.
+        out = out.child(row().w_full().child(status_menu(s, change, p)));
     }
     if !copy {
         return out;
@@ -1818,7 +1854,8 @@ pub(super) fn viewer_on(s: &State, p: &Palette, platform: &'static str, editor_i
 
 pub(super) fn viewer_folder(s: &State) -> Option<PathBuf> {
     s.file_view_folder.clone().or_else(|| {
-        selected_conversation(s).and_then(|(t, _)| t.folder.as_deref()).map(PathBuf::from)
+        selected_conversation(s)?;
+        crate::thread_view::conversation_folder(s)
     })
 }
 
@@ -2104,6 +2141,10 @@ mod code_path_header_tests;
 #[cfg(test)]
 #[path = "reply_file_rows_tests.rs"]
 mod reply_file_rows_tests;
+
+#[cfg(test)]
+#[path = "reply_diagram_frame_tests.rs"]
+mod reply_diagram_frame_tests;
 
 #[cfg(test)]
 #[path = "blockers1_diagram_tabs_tests.rs"]

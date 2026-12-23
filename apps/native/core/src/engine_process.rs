@@ -622,6 +622,22 @@ pub struct Server {
     chat_startup: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Reserve room recovery synchronously before allowing the socket's accept
+/// loop to run. The reservation belongs to the worker even before it is
+/// scheduled, and is dropped if that worker cannot be started.
+#[cfg(unix)]
+pub(crate) fn start_owner_worker(
+    root: &Path,
+    owner: Arc<dyn EngineApi>,
+    spawn: impl FnOnce(Box<dyn FnOnce() + std::marker::Send>) -> std::io::Result<std::thread::JoinHandle<()>>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    let room_startup = crate::rooms::reserve_owner_startup(root);
+    spawn(Box::new(move || {
+        let _room_startup = room_startup;
+        owner.chat_startup();
+    }))
+}
+
 #[cfg(unix)]
 impl Server {
     /// Take the lock in `dir`, bind `engine.sock`, and answer on a thread. Refused while another engine holds the lock.
@@ -657,9 +673,14 @@ impl Server {
         let (open_for, accepted_for) = (open.clone(), accepted.clone());
         let root = dir.to_path_buf();
         let owner = engine.clone();
+        // A bound socket may already have clients waiting. Do not dispatch
+        // any until the owner worker has been spawned and its room gate is
+        // reserved. This wait is only for thread creation, not for recovery.
+        let (accept_ready, accept_wait) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("locust-engine".into())
             .spawn(move || {
+                if accept_wait.recv().is_err() { return; }
                 for stream in listener.incoming() {
                     if stop.load(Ordering::Relaxed) {
                         break;
@@ -680,9 +701,20 @@ impl Server {
             .map_err(|e| format!("The engine could not start: {e}"))?;
         // Only after the private socket and sole engine lock are secured. Loading kept
         // chat credentials can wait on the keychain/provider, not the accept loop.
-        let worker = owner.clone();
-        let chat_startup = std::thread::Builder::new().name("chat-owner-startup".into())
-            .spawn(move || worker.chat_startup()).ok();
+        let chat_startup = match start_owner_worker(dir, owner.clone(), |work| {
+            std::thread::Builder::new().name("chat-owner-startup".into()).spawn(work)
+        }) {
+            Ok(worker) => Some(worker),
+            Err(e) => {
+                // Nothing was accepted and the unstarted worker released
+                // its reservation. The caller can use the normal fallback.
+                drop(accept_ready);
+                let _ = thread.join();
+                let _ = std::fs::remove_file(&socket);
+                return Err(format!("The engine's startup worker could not start: {e}"));
+            }
+        };
+        let _ = accept_ready.send(());
         Ok(Server { socket, stopping, thread: Some(thread), open, accepted, _lock: lock,
             engine: owner, chat_startup })
     }

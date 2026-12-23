@@ -150,73 +150,95 @@ impl TelegramTransport {
         let mut first = true;
 
         while !self.stop_flag.load(Ordering::SeqCst) {
-            let mut body = json!({
-                "timeout": if first { 0 } else { poll_seconds },
-                "allowed_updates": ["message", "callback_query"],
-            });
-            if let Some(offset) = self.events.offset() {
-                body["offset"] = json!(offset);
-            }
-            match telegram_call(&self.options, &self.token, "getUpdates", body, poll_seconds + 20) {
-                Ok(updates_val) => {
-                    if self.stop_flag.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    first = false;
-                    self.events.connected();
-                    backoff_ms = 2_000;
-                    if let Some(updates) = updates_val.as_array() {
-                        if !updates.is_empty() {
-                            let max_id = updates.iter().filter_map(|u| u["update_id"].as_i64()).max().unwrap_or(0);
-                            self.events.set_offset(max_id + 1);
-                            for one in updates {
-                                if self.stop_flag.load(Ordering::SeqCst) {
-                                    return;
-                                }
-                                if one["message"].is_object() {
-                                    self.events.message(incoming_of(&one["message"]));
-                                } else if one["callback_query"].is_object() {
-                                    let q = &one["callback_query"];
-                                    let qid = q["id"].as_str().unwrap_or("").to_owned();
-                                    let opts = self.options.clone();
-                                    let tok = self.token.clone();
-                                    self.events.press(ChatPress {
-                                        from: q["from"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
-                                        place: q["message"]["chat"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
-                                        message: q["message"]["message_id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
-                                        data: q["data"].as_str().unwrap_or("").to_owned(),
-                                        answer: Arc::new(move |text| {
-                                            let mut b = json!({"callback_query_id": qid});
-                                            if let Some(t) = text {
-                                                b["text"] = json!(t);
-                                            }
-                                            let _ = telegram_call(&opts, &tok, "answerCallbackQuery", b, 10);
-                                        }),
-                                    });
+            let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut body = json!({
+                    "timeout": if first { 0 } else { poll_seconds },
+                    "allowed_updates": ["message", "callback_query"],
+                });
+                if let Some(offset) = self.events.offset() {
+                    body["offset"] = json!(offset);
+                }
+                match telegram_call(&self.options, &self.token, "getUpdates", body, poll_seconds + 20) {
+                    Ok(updates_val) => {
+                        if self.stop_flag.load(Ordering::SeqCst) {
+                            return true;
+                        }
+                        first = false;
+                        self.events.connected();
+                        backoff_ms = 2_000;
+                        if let Some(updates) = updates_val.as_array() {
+                            if !updates.is_empty() {
+                                let max_id = updates.iter().filter_map(|u| u["update_id"].as_i64()).max().unwrap_or(0);
+                                self.events.set_offset(max_id + 1);
+                                for one in updates {
+                                    if self.stop_flag.load(Ordering::SeqCst) {
+                                        return true;
+                                    }
+                                    // Offset already moved past this batch, so a panic handling one update
+                                    // costs only that update and never replays it or stops later messages.
+                                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        if one["message"].is_object() {
+                                            self.events.message(incoming_of(&one["message"]));
+                                        } else if one["callback_query"].is_object() {
+                                            let q = &one["callback_query"];
+                                            let qid = q["id"].as_str().unwrap_or("").to_owned();
+                                            let opts = self.options.clone();
+                                            let tok = self.token.clone();
+                                            self.events.press(ChatPress {
+                                                from: q["from"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
+                                                place: q["message"]["chat"]["id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
+                                                message: q["message"]["message_id"].as_i64().map(|n| n.to_string()).unwrap_or_default(),
+                                                data: q["data"].as_str().unwrap_or("").to_owned(),
+                                                answer: Arc::new(move |text| {
+                                                    let mut b = json!({"callback_query_id": qid});
+                                                    if let Some(t) = text {
+                                                        b["text"] = json!(t);
+                                                    }
+                                                    let _ = telegram_call(&opts, &tok, "answerCallbackQuery", b, 10);
+                                                }),
+                                            });
+                                        }
+                                    }));
                                 }
                             }
                         }
+                        false
+                    }
+                    Err(err) => {
+                        if self.stop_flag.load(Ordering::SeqCst) {
+                            return true;
+                        }
+                        if err.code == 401 || err.code == 404 {
+                            self.events.trouble(
+                                "Telegram no longer takes this bot\u{2019}s token. Paste a new one from @BotFather.",
+                                true,
+                            );
+                            return true;
+                        }
+                        let msg = if err.code == 409 {
+                            "Another program is reading this bot\u{2019}s messages. Give Locust a bot of its own, made with @BotFather."
+                        } else {
+                            "Telegram could not be reached. Locust keeps trying."
+                        };
+                        self.events.trouble(msg, false);
+                        let wait_ms = if err.code == 409 { 30_000 } else { backoff_ms };
+                        let steps = (wait_ms / 100).max(1);
+                        for _ in 0..steps {
+                            if self.stop_flag.load(Ordering::SeqCst) {
+                                return true;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        backoff_ms = (backoff_ms * 2).min(60_000);
+                        false
                     }
                 }
-                Err(err) => {
-                    if self.stop_flag.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    if err.code == 401 || err.code == 404 {
-                        self.events.trouble(
-                            "Telegram no longer takes this bot\u{2019}s token. Paste a new one from @BotFather.",
-                            true,
-                        );
-                        return;
-                    }
-                    let msg = if err.code == 409 {
-                        "Another program is reading this bot\u{2019}s messages. Give Locust a bot of its own, made with @BotFather."
-                    } else {
-                        "Telegram could not be reached. Locust keeps trying."
-                    };
-                    self.events.trouble(msg, false);
-                    let wait_ms = if err.code == 409 { 30_000 } else { backoff_ms };
-                    let steps = (wait_ms / 100).max(1);
+            }));
+            match step {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(_) => {
+                    let steps = (backoff_ms / 100).max(1);
                     for _ in 0..steps {
                         if self.stop_flag.load(Ordering::SeqCst) {
                             return;

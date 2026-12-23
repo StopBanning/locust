@@ -2,11 +2,18 @@ use super::*;
 use serde_json::{Value, json};
 #[path = "team_voice_preview.rs"]
 pub(crate) mod voice_preview;
+type RosterOwners = std::collections::HashMap<String, String>;
+
+pub(super) struct TeamActivity {
+    month: Result<Vec<locust_core::usage::UsageTurn>, String>,
+    roster: Option<(RosterOwners, RosterOwners)>,
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub model_open: bool,
     pub route_changed: bool,
-    pub month_job: Latest<Result<Vec<locust_core::usage::UsageTurn>, String>>,
+    pub(super) month_job: Latest<TeamActivity>,
     pub month_turns: Vec<locust_core::usage::UsageTurn>,
     pub month_error: Option<String>,
     pub month_read: Option<std::time::Instant>,
@@ -191,7 +198,11 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     if let Some(result) = s.people_panel.month_job.take() {
-        match result {
+        if let Some((owners, last_runs)) = result.roster {
+            s.people_panel.roster_owners = owners;
+            s.people_panel.last_runs = last_runs;
+        }
+        match result.month {
             Ok(turns) => { s.people_panel.month_turns = turns; s.people_panel.month_error = None; }
             Err(e) => { s.people_panel.month_turns.clear(); s.people_panel.month_error = Some(e); }
         }
@@ -242,7 +253,10 @@ pub(super) fn refresh_memories(s: &mut State) {
 fn request_month(s: &mut State) {
     if s.people_panel.month_job.is_pending() { return; }
     if let Some(store) = s.data.clone() {
-        s.people_panel.month_job.request(store, |store| locust_core::usage_ledger::usage_turns(&store));
+        s.people_panel.month_job.request(store, |store| {
+            let roster = people::team(&store).ok().map(|team| roster_activity(&store, &team));
+            TeamActivity { roster, month: locust_core::usage_ledger::usage_turns(&store) }
+        });
         s.people_panel.month_read = Some(std::time::Instant::now());
     }
 }
@@ -272,8 +286,8 @@ fn reload(s: &mut State) {
         Ok((team, memories)) => {
             s.people_panel.memory_mode = team["settings"]["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
             s.people_panel.note = field(team["settings"]["aboutYou"].as_str().unwrap_or(""));
-            s.people_panel.roster_owners = s.data.as_ref().map_or_else(Default::default, |store| people::roster_owners(store, &team));
-            s.people_panel.last_runs = recorded_last_runs(&s.people_panel.roster_owners, s.data.as_ref());
+            (s.people_panel.roster_owners, s.people_panel.last_runs) =
+                s.data.as_ref().map_or_else(Default::default, |store| roster_activity(store, &team));
             s.people_panel.team = team;
             s.people_panel.changed_since = changed_in_folder(&memories, s.home.folder_path.as_deref());
             s.people_panel.memories = memories;
@@ -282,11 +296,12 @@ fn reload(s: &mut State) {
         Err(e) => s.people_panel.error = e,
     }
 }
-/// When each teammate last ran, from the records in both ledger folders `store` reads (native's own and Electron's).
-fn recorded_last_runs(owners: &std::collections::HashMap<String, String>, store: Option<&locust_core::store::Store>) -> std::collections::HashMap<String, String> {
-    let Some(store) = store else { return Default::default() };
+/// Keep activity for unlisted runs current alongside the ordinary mission summaries.
+fn roster_activity(store: &locust_core::store::Store, team: &Value) -> (RosterOwners, RosterOwners) {
+    let owners = people::roster_owners(store, team);
     let dirs: Vec<_> = [store.ledger_dir().ok(), Some(store.electron().join("mission-ledger"))].into_iter().flatten().collect();
-    locust_core::teammate_work::recorded_last_runs(owners, &dirs)
+    let last_runs = locust_core::teammate_work::recorded_last_runs(&owners, &dirs);
+    (owners, last_runs)
 }
 /// Which kept memories name a file in `folder` that changed after they were written (memory_file::changed_since).
 fn changed_in_folder(memories: &Value, folder: Option<&str>) -> std::collections::HashMap<String, Vec<String>> {
@@ -1365,17 +1380,23 @@ pub(super) fn edit_form(s: &State, p: &Palette) -> El {
     let mut identity_fields = col().key("team-identity-fields").grow(1.0).shrink().min_w(0.0).gap(l.t.px("space-4"));
     if !panel.fields.is_empty() {
         // `.lc-input` (shell.css:10821-10831): 34 high, 11 across, radius-button, the card edge on the raised ground.
-        let name_box = text_input(&panel.fields[0], rune::TextStyle { size: l.t.px("text-control"), weight: 400.0, line_height: 0.0, ..l.ty.body })
+        let height = 34.0;
+        let size = l.t.px("text-control");
+        let face = rune::TextStyle { size, weight: 400.0, ..l.ty.body }.lh(size * type_::LEADING);
+        let line_inset = (height - face.line_px()) * 0.5 - 1.0;
+        let name_box = text_input(&panel.fields[0], face)
             .placeholder(people::suggested_name(&taken_names), l.c("text-faint"))
             .key("person-field-0")
             .label("Name")
             .invalid(clash.is_some())
             .single_line()
             .w_full()
-            .h(34.0)
+            .h(height)
             .px(11.0)
+            .py(line_inset)
             .radius(l.t.px("radius-button"))
             .border(1.0, l.c("border-card"))
+            .border_layout()
             .focus_within_ring(1.0, -1.0, l.c("focus-edge"))
             .focus_within_glow(3.0, l.c("focus-glow"))
             .fill(l.c("bg-raised"))
@@ -1928,9 +1949,10 @@ fn team_grid(s: &State, p: &Palette) -> El {
         });
     }
     let missions: Vec<_> = missions.into_values().collect();
-    let mut owners = panel.roster_owners.clone();
-    owners.extend(panel.team["missionOwners"].as_object().into_iter().flatten()
-        .filter_map(|(mission, owner)| Some((mission.clone(), owner.as_str()?.to_owned()))));
+    let mut owners: RosterOwners = panel.team["missionOwners"].as_object().into_iter().flatten()
+        .filter_map(|(mission, owner)| Some((mission.clone(), owner.as_str()?.to_owned())))
+        .collect();
+    owners.extend(panel.roster_owners.clone());
     let groups = crate::team_board::team_board(team, |t| {
         let id = t["teammateId"].as_str().unwrap_or("");
         crate::home_panel::teammate_section(s, id, s.teammates.iter().any(|m| m.id == id && m.busy), t["route"]["runtime"].as_str())
@@ -2078,7 +2100,11 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     let last_at = if last_at.is_none_or(|at| chrono::DateTime::parse_from_rfc3339(at).is_err()) {
         locust_core::teammate_work::last_completed_routine_at(&s.routines.file, id).or(last_at)
     } else { last_at };
-    let last = locust_core::teammate_work::last_run_words(last_at, |iso| team_age(s, iso));
+    let last = if last_at.is_none() && runs > 0 {
+        "unknown".into()
+    } else {
+        locust_core::teammate_work::last_run_words(last_at, |iso| team_age(s, iso))
+    };
     let status = crate::home_panel::teammate_status(s, id, s.teammates.iter().any(|m| m.id == id && m.busy), Some(runtime), role);
     use locust_core::bot_rig::FaceActivity;
     let (presence, activity) = match status.status {
@@ -3156,7 +3182,7 @@ fn memory_meta(s: &State, memory: &Value, id: &str, l: &crate::look::controls::L
                 .center_y()
                 .shrink()
                 .min_w(0.0)
-                .child(crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), MEMORY_AUTHOR, s.settings_panel.settings.terminal_faces, l).key(format!("memory-author-{id}")))
+                .child(crate::look::faces::worn_face(s, &format!("memory-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), MEMORY_AUTHOR, l).key(format!("memory-author-{id}")))
                 .child(line),
         ),
         None => meta.child(line),
@@ -3258,7 +3284,11 @@ struct ShareCardPicture {
     terminal_faces: bool,
     plush: bool,
     models: Vec<Option<String>>,
+    looks: std::collections::HashMap<String, native::FaceLook>,
+    pet_sheets: crate::pet_faces::PetSheets,
 }
+
+fn share_face_id(i: usize) -> String { format!("tm_share_{i}") }
 
 fn share_card_picture(s: &State, payload: &Value, dark: bool) -> ShareCardPicture {
     let models = payload["teammates"].as_array().into_iter().flatten().map(|mate| {
@@ -3267,12 +3297,22 @@ fn share_card_picture(s: &State, payload: &Value, dark: bool) -> ShareCardPictur
         (!model.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("own-")))
             .then(|| locust_core::teammate_tooltip::route_model_name(runtime, model))
     }).collect();
+    // Stable synthetic seats give the existing face parser the public avatar, never the actual teammate id.
+    let face_records: Vec<Value> = payload["teammates"].as_array().into_iter().flatten().enumerate().map(|(i, mate)| {
+        let mut mate = mate.clone();
+        mate["teammateId"] = json!(share_face_id(i));
+        mate["createdAt"] = json!("2026-01-01T00:00:00Z");
+        mate
+    }).collect();
+    let looks = locust_core::native::parse_looks(&json!({"schemaVersion": 1, "teammates": face_records}).to_string());
     ShareCardPicture {
         payload: payload.clone(),
         dark,
         terminal_faces: s.settings_panel.settings.terminal_faces,
         plush: crate::look::faces::plush_on(),
         models,
+        looks,
+        pet_sheets: Default::default(),
     }
 }
 
@@ -3283,7 +3323,7 @@ fn share_card_view(s: &State, p: &Palette) -> El {
     let picture = share_card_picture(s, payload, p.dark);
     let generation = s.people_panel.share_card_generation;
     let mut body = col().w_full().gap(l.t.px("space-4"))
-        .child(share_card_art(&picture, &l).self_center())
+        .child(share_card_art(s, &picture, &l).self_center())
         .child(text(TEAM_CARD_CLAIM).font(type_::LABEL).color(p.muted).wrap());
     if let Some(said) = &s.people_panel.share_card_said {
         body = body.child(text(said.clone()).key("team-card-said").font(type_::LABEL)
@@ -3301,17 +3341,8 @@ fn share_card_view(s: &State, p: &Palette) -> El {
         .key("team-card-frame").max_w(TEAM_CARD_DIALOG_WIDTH)
 }
 
-fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -> El {
+fn share_card_art(s: &State, picture: &ShareCardPicture, l: &crate::look::controls::Look) -> El {
     let mates = picture.payload["teammates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    // Stable synthetic seats give the existing face parser the public avatar, never the actual teammate id.
-    let face_id = |i| format!("tm_share_{i}");
-    let face_records: Vec<Value> = mates.iter().enumerate().map(|(i, mate)| {
-        let mut mate = mate.clone();
-        mate["teammateId"] = json!(face_id(i));
-        mate["createdAt"] = json!("2026-01-01T00:00:00Z");
-        mate
-    }).collect();
-    let looks = locust_core::native::parse_looks(&json!({"schemaVersion": 1, "teammates": face_records}).to_string());
     // TeamCard.tsx:24–48, shell.css:22301–22360. These children inherit the
     // body’s unitless line height at their own font sizes.
     let leading = l.t.raw("leading-prose").parse::<f32>().unwrap_or(type_::LEADING);
@@ -3327,13 +3358,15 @@ fn share_card_art(picture: &ShareCardPicture, l: &crate::look::controls::Look) -
     for (r, pair) in mates.chunks(2).enumerate() {
         let mut line = row().w_full().gap(l.t.px("space-7"));
         for (c, mate) in pair.iter().enumerate() {
-            let id = face_id(r * 2 + c);
+            let id = share_face_id(r * 2 + c);
             let name = mate["name"].as_str().unwrap_or("");
             let role = mate["role"].as_str().unwrap_or("");
             let role = if role == "Custom" {
                 mate["roleTitle"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(role)
             } else { role };
-            let face = crate::look::faces::face(None, &id, name, looks.get(&id), 44.0, picture.terminal_faces, l);
+            // TeamCard.tsx:34 passes the avatar to the pet-aware TeammateBot.
+            let slot = format!("team-share-face-{id}");
+            let face = crate::look::faces::worn_face(s, &slot, &id, name, picture.looks.get(&id), 44.0, l);
             let mut identity = col().grow(1.0).min_w(0.0).gap(2.0)
                 .child(text(name.to_owned()).font(name_style).color(l.c("text-primary")).wrap())
                 .child(text(role.to_owned()).font(role_style).color(l.c("text-secondary")).wrap());
@@ -3388,10 +3421,11 @@ pub(super) fn supply_capture_if_unavailable_for_test(s: &mut State) {
     }
 }
 
-fn start_share_save(s: &mut State, tx: &mut Tx, generation: u64, picture: ShareCardPicture) {
+fn start_share_save(s: &mut State, tx: &mut Tx, generation: u64, mut picture: ShareCardPicture) {
     if !s.people_panel.share_card_open || s.people_panel.share_card_generation != generation || s.people_panel.share_card_busy {
         return;
     }
+    picture.pet_sheets = s.pet_faces.snapshot(picture.looks.values().filter_map(|look| look.pet.as_ref()));
     s.people_panel.share_card_busy = true;
     s.people_panel.share_card_said = None;
     let options = rune::FileDialogOptions {
@@ -3472,7 +3506,7 @@ fn write_share_card(path: &std::path::Path, picture: &ShareCardPicture,
 }
 
 // Layout of the actual exported image, shared with the dialog's card art.
-fn share_card_frame(picture: &ShareCardPicture) -> (rune::Runtime<ShareCardPicture>, f32) {
+fn share_card_frame(picture: &ShareCardPicture) -> (rune::Runtime<(ShareCardPicture, State)>, f32) {
     let _family = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);
     struct Plush(bool);
     impl Drop for Plush {
@@ -3480,10 +3514,14 @@ fn share_card_frame(picture: &ShareCardPicture) -> (rune::Runtime<ShareCardPictu
     }
     let _plush = Plush(crate::look::faces::plush_on());
     crate::look::faces::set_plush(picture.plush);
-    let mut rt = rune::Runtime::with_text(picture.clone(),
+    let mut face_state = State::default();
+    face_state.settings_panel.settings.terminal_faces = picture.terminal_faces;
+    face_state.reduced_motion.set(true);
+    face_state.pet_faces.restore_snapshot(picture.pet_sheets.clone());
+    let mut rt = rune::Runtime::with_text((picture.clone(), face_state),
         // The Rune root always fills its viewport. Measure the art as its
         // natural-height child, just as Electron measures the card inside its frame.
-        |picture, _| col().w_full().child(share_card_art(picture,
+        |(picture, state), _| col().w_full().child(share_card_art(state, picture,
             &crate::look::controls::Look::new(picture.dark)).shrink_weight(0.0)),
         (TEAM_CARD_WIDTH, 2048.0), rune::Env::new(picture.dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES));

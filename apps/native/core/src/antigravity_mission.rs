@@ -750,6 +750,7 @@ fn end_run(
     cancelled: bool,
     stderr: &str,
 ) {
+    let at = (inner.options.now_iso)();
     let (run_id, mission_id, withdraw_id, finished_events, disk_before, shared_tree) = {
         let mut run = crate::invariants::lock(run_arc);
         if run.ended {
@@ -763,7 +764,6 @@ fn end_run(
             .filter(|a| a.raised)
             .map(|a| a.approval_id);
         let raw = run.normalizer.finish_with_stderr(cancelled, None, stderr);
-        let at = (inner.options.now_iso)();
         let wrapped = wrap_events(
             &run.run_id,
             &run.mission_id,
@@ -794,6 +794,16 @@ fn end_run(
 }
 
 fn poll_run(inner: &ServiceInner, run_arc: &Arc<Mutex<LiveRun>>) {
+    struct ClearPolling<'a>(&'a Mutex<LiveRun>);
+    impl Drop for ClearPolling<'_> {
+        fn drop(&mut self) {
+            // Only clear when run state is unpoisoned; never blindly recover poisoned state.
+            if let Ok(run) = self.0.lock() {
+                run.polling.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+
     let (transcript_path, prev_seen, fed, conversation_id, cascade, next_seq, run_id, mission_id) = {
         let run = crate::invariants::lock(run_arc);
         if run.ended {
@@ -817,6 +827,7 @@ fn poll_run(inner: &ServiceInner, run_arc: &Arc<Mutex<LiveRun>>) {
             run.mission_id.clone(),
         )
     };
+    let _clear_polling = ClearPolling(run_arc);
 
     let poll_result = (|| {
         let info = inner
@@ -941,9 +952,6 @@ fn poll_run(inner: &ServiceInner, run_arc: &Arc<Mutex<LiveRun>>) {
         }
     })();
     let _ = poll_result;
-    crate::invariants::lock(run_arc)
-        .polling
-        .store(false, Ordering::SeqCst);
 }
 
 impl AntigravityMissionService {
@@ -1211,7 +1219,9 @@ impl AntigravityMissionService {
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                poll_run(&inner_bg, &run_bg);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    poll_run(&inner_bg, &run_bg);
+                }));
                 if stop_flag.load(Ordering::SeqCst) {
                     break;
                 }

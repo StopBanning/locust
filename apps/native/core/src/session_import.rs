@@ -19,6 +19,19 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_IMPORT_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn tell_import_published() {
+    if let Some(hook) = AFTER_IMPORT_PUBLISH.with(|hook| hook.borrow_mut().take()) { hook(); }
+}
+
+#[path = "session_import_transaction.rs"]
+mod transaction;
+
 const HEAD_BYTES: usize = 64 * 1024;
 const TAIL_BYTES: usize = 256 * 1024;
 const OPEN_NOW_MS: i64 = 2 * 60_000;
@@ -884,13 +897,20 @@ fn json_number_ms(val: &Value) -> Option<i64> {
 }
 
 pub fn list_cursor_sessions(home: &Path, now_ms: Option<i64>) -> Vec<ImportableSession> {
+    checked_cursor_sessions(home, now_ms).unwrap_or_default()
+}
+
+fn checked_cursor_sessions(home: &Path, now_ms: Option<i64>) -> io::Result<Vec<ImportableSession>> {
     let now_ms = now_ms.unwrap_or_else(now_utc_ms);
     let mut sessions = Vec::new();
     let chats = home.join("chats");
-    let Ok(projects) = fs::read_dir(&chats) else {
-        return sessions;
+    let projects = match fs::read_dir(&chats) {
+        Ok(projects) => projects,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(sessions),
+        Err(error) => return Err(error),
     };
-    for project_entry in projects.flatten() {
+    for project_entry in projects {
+        let project_entry = project_entry?;
         let project_name = project_entry.file_name();
         if !is_hex32(&project_name.to_string_lossy()) {
             continue;
@@ -948,7 +968,7 @@ pub fn list_cursor_sessions(home: &Path, now_ms: Option<i64>) -> Vec<ImportableS
             });
         }
     }
-    sessions
+    Ok(sessions)
 }
 
 fn fetch_cursor_blobs(db_path: &Path, ids: &[String]) -> Result<HashMap<String, Vec<u8>>, String> {
@@ -1339,22 +1359,54 @@ impl<R: OpenCodeRunner> OpenCodeSessionReader<R> {
 // Held sessions & importing a session into native's ledger
 // ---------------------------------------------------------------------------
 
-pub fn held_session_ids(store: &Store) -> HashSet<String> {
-    let mut held = HashSet::new();
+fn recorded_import_ids(store: &Store) -> HashSet<String> {
     if let Ok(imports) = store.seeded_json("terminal-imports.json", json!({}))
         && let Some(obj) = imports.as_object()
     {
-        for key in obj.keys() {
-            held.insert(key.clone());
-        }
+        return obj.keys().cloned().collect();
     }
+    HashSet::new()
+}
+
+pub fn held_session_ids(store: &Store) -> HashSet<String> {
+    let mut held = recorded_import_ids(store);
     if let Ok(dir) = store.ledger_dir() {
         collect_thread_ids(&dir, &mut held);
     }
-    if let Some(electron_dir) = crate::native::electron_ledger_dir() {
-        collect_thread_ids(&electron_dir, &mut held);
-    }
+    // The supplied Store is already scoped to this copy's Electron data.
+    collect_thread_ids(&store.electron().join("mission-ledger"), &mut held);
     held
+}
+
+// Test instrumentation counts actual underlying file reads, not just decoded
+// lines. It is thread-local so parallel list tests cannot change a measurement.
+#[cfg(test)]
+thread_local! {
+    static LEDGER_WORK: std::cell::Cell<(usize, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+struct LedgerInput(File);
+impl LedgerInput {
+    fn open(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        #[cfg(test)]
+        LEDGER_WORK.with(|work| {
+            let (files, bytes) = work.get();
+            work.set((files + 1, bytes));
+        });
+        Ok(Self(file))
+    }
+}
+impl Read for LedgerInput {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        #[cfg(test)]
+        LEDGER_WORK.with(|work| {
+            let (files, bytes) = work.get();
+            work.set((files, bytes + n as u64));
+        });
+        Ok(n)
+    }
 }
 
 fn collect_thread_ids(dir: &Path, into: &mut HashSet<String>) {
@@ -1366,7 +1418,7 @@ fn collect_thread_ids(dir: &Path, into: &mut HashSet<String>) {
         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
         }
-        let Ok(file) = File::open(&path) else {
+        let Ok(file) = LedgerInput::open(&path) else {
             continue;
         };
         for line in BufReader::new(file).lines().map_while(Result::ok) {
@@ -1389,6 +1441,80 @@ fn collect_thread_ids(dir: &Path, into: &mut HashSet<String>) {
     }
 }
 
+/// The window only needs to know whether the offered ids are already held.
+/// Do not assume a mission has just one thread id or that it is in the header.
+/// A missing id may require scanning every ledger, but a known id need not.
+fn still_offered_ids(store: &Store, mut remaining: HashSet<String>) -> HashSet<String> {
+    if remaining.is_empty() {
+        return remaining;
+    }
+    let mut paths = Vec::new();
+    for dir in store.ledger_dir().into_iter().chain([store.electron().join("mission-ledger")]) {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+            paths.push((modified, path));
+        }
+    }
+    // The import list offers recent sessions. Check recent Locust receipts
+    // first, across both stores, and retire each matching id as soon as found.
+    paths.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut line = String::new();
+    for (_, path) in paths {
+        let Ok(file) = LedgerInput::open(&path) else { continue };
+        let mut reader = BufReader::new(file);
+        loop {
+            line.clear();
+            if !reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                break;
+            }
+            if !may_name_an_offered_id(&line, &remaining) {
+                continue;
+            }
+            let Ok(record) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if record["recordType"] != "mission.event" {
+                continue;
+            }
+            for value in [&record["event"]["runtimeThreadId"], &record["event"]["payload"]["runtimeThreadId"]] {
+                if let Some(id) = value.as_str().filter(|id| !id.is_empty()) {
+                    remaining.remove(id);
+                }
+            }
+            if remaining.is_empty() {
+                return remaining;
+            }
+        }
+    }
+    remaining
+}
+
+/// Fast negative check only: never accept a line without parsing the entire
+/// record. JSON's escaped key/value spellings take the exact-parser path.
+fn may_name_an_offered_id(line: &str, remaining: &HashSet<String>) -> bool {
+    if line.contains("\\u") {
+        return true;
+    }
+    const KEY: &str = "\"runtimeThreadId\"";
+    for (at, _) in line.match_indices(KEY) {
+        let Some(value) = line[at + KEY.len()..].trim_start()
+            .strip_prefix(':').map(str::trim_start).and_then(|v| v.strip_prefix('"')) else {
+            continue;
+        };
+        let Some(end) = value.find('"') else { continue };
+        let spelling = &value[..end];
+        if spelling.contains('\\') || remaining.contains(spelling) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn import_session(
     store: &Store,
     places: &SessionPlaces,
@@ -1407,20 +1533,25 @@ pub fn import_session_with_id(
     read_opencode: Option<&dyn Fn(&str) -> Result<Vec<Exchange>, String>>,
     create_id: &mut dyn FnMut() -> Result<String, String>,
 ) -> Result<ImportSuccess, String> {
+    // The source can disappear after an interrupted import. Finish its
+    // already-recorded plan before consulting the source again.
+    {
+        let _guard = crate::shared_write::lock(store, transaction::INDEX)?;
+        let mut imports = transaction::read_locked(store)?;
+        if let Some(recovered) = transaction::existing(store, &mut imports, &session.session_id, session.runtime)? {
+            return Ok(recovered);
+        }
+    }
+
     if session.folder_missing {
         return Err(
             "Its folder is no longer available. Nothing was imported; restore the folder and open the list again."
                 .into(),
         );
     }
-    let mut imports = store.seeded_json("terminal-imports.json", json!({}))?;
-    if !imports.is_object() {
-        return Err("Terminal import history could not be read. Nothing was imported.".into());
+    if session.runtime == ImportRuntime::Opencode && !is_opencode_id(&session.session_id) {
+        return Err("Invalid OpenCode session ID.".into());
     }
-    if imports.get(&session.session_id).is_some_and(|v| !v.is_null()) {
-        return Err("That conversation is already in Locust.".into());
-    }
-
     let all = match session.runtime {
         ImportRuntime::Cursor | ImportRuntime::Opencode => {
             if !Path::new(&session.cwd).is_dir() {
@@ -1459,6 +1590,24 @@ pub fn import_session_with_id(
     let skipped = keep_from;
     let exchanges: Vec<Exchange> = all.into_iter().skip(keep_from).collect();
 
+    // Reading the agent's transcript may take time and need no authority.
+    // Recheck under the cross-process mutation gate before recording anything.
+    let _guard = crate::shared_write::lock(store, transaction::INDEX)?;
+    let mut imports = transaction::read_locked(store)?;
+    if let Some(recovered) = transaction::existing(store, &mut imports, &session.session_id, session.runtime)? {
+        return Ok(recovered);
+    }
+    // Older versions may have published a ledger but not yet written a receipt.
+    // A stale listed row must not import a second conversation over that one.
+    let mut already_held = HashSet::new();
+    if let Ok(dir) = store.ledger_dir() {
+        collect_thread_ids(&dir, &mut already_held);
+    }
+    collect_thread_ids(&store.electron().join("mission-ledger"), &mut already_held);
+    if already_held.contains(&session.session_id) {
+        return Err("That conversation is already in Locust. An interrupted import may have left it there; open that conversation rather than bringing it in again.".into());
+    }
+
     let cwd = folders::same_as(store, Path::new(&session.cwd))
         .unwrap_or_else(|_| session.cwd.clone());
     let workspace_id = people::workspace_id(Path::new(&cwd));
@@ -1467,9 +1616,8 @@ pub fn import_session_with_id(
     let runtime = session.runtime.as_str();
     let resolved_route_id = format!("{runtime}-account:default");
     let mut previous: Option<String> = None;
-    let mut first: Option<String> = None;
     let mut last_finished = String::new();
-    let count = exchanges.len();
+    let mut staged = Vec::with_capacity(exchanges.len());
 
     for (idx, exchange) in exchanges.into_iter().enumerate() {
         let mission_id = format!("mission_{}", create_id()?);
@@ -1575,28 +1723,15 @@ pub fn import_session_with_id(
             writeln!(f, "{record}").map_err(|e| e.to_string())?;
         }
         f.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(
-            dir.join(&pending),
-            store.write_path(&mission_id).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-
+        drop(f);
+        let sha = transaction::digest_file(store, &dir.join(&pending))?;
+        staged.push(transaction::StagedTurn { mission: mission_id.clone(), digest: sha });
         last_finished = exchange.finished;
-        if first.is_none() {
-            first = Some(mission_id.clone());
-        }
         previous = Some(mission_id);
     }
 
-    imports[&session.session_id] = json!({ "through": last_finished });
-    store.save_json("terminal-imports.json", &imports)?;
-
-    Ok(ImportSuccess {
-        mission_id: previous.unwrap(),
-        first_mission_id: first.unwrap(),
-        title: session.title.clone(),
-        turns: count,
-        skipped,
+    transaction::publish(store, &mut imports, &session.session_id, transaction::Pending {
+        turns: staged, through: last_finished, title: session.title.clone(), skipped, runtime: runtime.to_owned(),
     })
 }
 
@@ -1607,7 +1742,7 @@ pub fn list_all_for_window(
     opencode_runner: &dyn OpenCodeRunner,
     now_ms: Option<i64>,
 ) -> (Vec<ImportableSession>, Vec<String>) {
-    let mut warnings = Vec::new();
+    let mut warnings = transaction::recover_interrupted_imports(store);
     let mut other_sessions = Vec::new();
 
     match OpenCodeSessionReader::new(RunnerRef(opencode_runner)).list(now_ms) {
@@ -1618,11 +1753,18 @@ pub fn list_all_for_window(
     }
 
     if let Some(cursor_home) = &places.cursor_home {
-        other_sessions.extend(list_cursor_sessions(cursor_home, now_ms));
+        // index.ts:5394: a failed Cursor listing need not hide the other sessions,
+        // and the warning never exposes the underlying filesystem error or path.
+        match checked_cursor_sessions(cursor_home, now_ms) {
+            Ok(list) => other_sessions.extend(list),
+            Err(_) => warnings.push(
+                "Cursor Agent sessions could not be listed. Your other sessions are still shown.".into(),
+            ),
+        }
     }
 
-    let skip = held_session_ids(store);
-    let sessions = list_importable_sessions(
+    let skip = recorded_import_ids(store);
+    let mut sessions = list_importable_sessions(
         places,
         ListOptions {
             now_ms,
@@ -1631,6 +1773,8 @@ pub fn list_all_for_window(
             other_sessions,
         },
     );
+    let remaining = still_offered_ids(store, sessions.iter().map(|s| s.session_id.clone()).collect());
+    sessions.retain(|s| remaining.contains(&s.session_id));
     (sessions, warnings)
 }
 
@@ -1645,3 +1789,7 @@ impl OpenCodeRunner for RunnerRef<'_> {
 #[cfg(test)]
 #[path = "session_import_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_import_perf_tests.rs"]
+mod perf_tests;

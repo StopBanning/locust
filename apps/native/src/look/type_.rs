@@ -134,6 +134,12 @@ pub const REPLY_HEADING_1: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.15, 600.
 pub const REPLY_HEADING_2: TextStyle = TextStyle::new(REPLY_BASE_PX * 1.05, 600.0).lh(REPLY_BASE_PX * 1.05 * 1.3);
 pub const REPLY_HEADING_3: TextStyle = TextStyle::new(REPLY_BASE_PX, 600.0).lh(REPLY_BASE_PX * 1.3);
 
+/// A heading inside a reply scales with the chosen paragraph size.
+pub fn reply_heading(reply_size: &str, em: f32) -> TextStyle {
+    let size = prose_px(reply_size) * em;
+    TextStyle::new(size, 600.0).lh(size * 1.3)
+}
+
 /// A fenced block in a reply, `.lc-code` (shell.css, the later rule): `--lc-text-mono-caption` (11.5) in the mono face
 /// on a 1.6 line.
 pub const REPLY_CODE: TextStyle = TextStyle::new(11.5, 400.0).lh(11.5 * 1.6).mono();
@@ -155,8 +161,7 @@ pub const INLINE_CODE_PAD: f32 = 5.0 + INLINE_CODE_BORDER;
 /// plus the border outside the mono font box. The paragraph still owns line height.
 pub const REPLY_INLINE_CODE_PAD_Y: f32 = 1.0 + INLINE_CODE_BORDER;
 
-/// A list item's words in a reply: an `li`'s text is not a `p`, so `.lc-agentline p` never reaches it and it keeps the
-/// body's `--lc-text-body` (13.5) on `--lc-leading-prose`, at every reply size.
+/// Inherited body-sized text for cards and controls outside reply Markdown.
 pub const REPLY_LIST: TextStyle = TextStyle::new(REPLY_BASE_PX, 400.0).lh(REPLY_BASE_PX * LEADING);
 /// An outside list marker uses the mono caption token on the item's own line.
 pub const REPLY_LIST_MARKER: TextStyle = TextStyle::new(11.5, 400.0).mono().lh(REPLY_LIST.line_height);
@@ -278,6 +283,18 @@ pub const BOARD_EMPTY_TITLE: TextStyle = TextStyle::new(15.0, 600.0).lh(15.0 * L
 pub const BOARD_SCREEN_META_PX: f32 = 13.0;
 /// Board screen title.
 pub const BOARD_SCREEN_TITLE_PX: f32 = 20.0;
+/// When a conversation was last written, on its row (shell.css:11776 `.lc-missionrow__when`).
+pub const MISSIONS_WHEN_PX: f32 = 11.0;
+pub const MISSIONS_WHEN: TextStyle = TextStyle::new(MISSIONS_WHEN_PX, 400.0).mono();
+/// `.lc-boardwait__command` (shell.css:12121): `--lc-text-mono-caption` / 1.5 in the code face.
+pub const BOARD_COMMAND: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * 1.5);
+/// A conversation's model on its row, in the interface's face (shell.css:26081 `.lc-missionrow__route`).
+pub const MISSIONS_ROUTE_PX: f32 = 12.5;
+pub const MISSIONS_ROUTE: TextStyle = TextStyle::new(MISSIONS_ROUTE_PX, 400.0);
+/// A Conversations row's words at a token's size, on the page's own leading.
+pub fn missions_words(px: f32) -> TextStyle {
+    TextStyle::new(px, 400.0).lh(px * LEADING)
+}
 /// Changes commit meta.
 pub const CHANGES_COMMIT_META_PX: f32 = 11.0;
 /// Changes folder order.

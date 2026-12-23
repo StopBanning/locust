@@ -89,6 +89,23 @@ impl CompareReruns {
         if let Some(why) = rerun_refusal_of(&origin) {
             return Err(why.to_owned());
         }
+        struct BatchGuard {
+            batches: Arc<Mutex<HashMap<String, Batch>>>,
+            host: Arc<dyn CompareRerunsHost>,
+            origin_id: String,
+        }
+        impl Drop for BatchGuard {
+            fn drop(&mut self) {
+                let progress = {
+                    let mut guard = self.batches.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.remove(&self.origin_id);
+                    guard.values().map(|b| b.progress.clone()).collect()
+                };
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.host.tell(Vec::new(), progress);
+                }));
+            }
+        }
         {
             let mut guard = self.batches.lock().unwrap_or_else(|e| e.into_inner());
             if guard.contains_key(&origin.compare_id) {
@@ -112,6 +129,11 @@ impl CompareReruns {
                 },
             );
         }
+        let batch_guard = BatchGuard {
+            batches: Arc::clone(&self.batches),
+            host: Arc::clone(&self.host),
+            origin_id: origin.compare_id.clone(),
+        };
         self.tell(Vec::new());
 
         let store = self.store.clone();
@@ -119,6 +141,7 @@ impl CompareReruns {
         let batches = Arc::clone(&self.batches);
         let origin_clone = origin.clone();
         thread::spawn(move || {
+            let _guard = batch_guard;
             for run in 1..=times {
                 let stopped = batches
                     .lock()
@@ -128,16 +151,16 @@ impl CompareReruns {
                 if stopped {
                     break;
                 }
-                run_once(&store, &*host, &batches, &origin_clone, run, times);
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_once(&store, &*host, &batches, &origin_clone, run, times);
+                }))
+                .is_err()
+                {
+                    // A panic may have happened after starting a model turn: stop this batch
+                    // without retrying, and let `_guard` clear it.
+                    break;
+                }
             }
-            batches
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&origin_clone.compare_id);
-            host.tell(Vec::new(), {
-                let guard = batches.lock().unwrap_or_else(|e| e.into_inner());
-                guard.values().map(|b| b.progress.clone()).collect()
-            });
         });
 
         Ok(origin)
@@ -980,5 +1003,78 @@ mod tests {
             .map(|c| c.route.instructions.as_deref())
             .collect();
         assert_eq!(got, vec![Some("Saved."), Some(""), Some("Check twice.")]);
+    }
+
+    #[test]
+    fn a_panicking_rerun_clears_its_batch_never_retries_on_its_own_and_allows_a_later_start() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct PanickingFirstBegin {
+            inner: Arc<FakeHost>,
+            begins: Arc<AtomicUsize>,
+        }
+
+        impl CompareRerunsHost for PanickingFirstBegin {
+            fn begin(&self, compare: &Compare) {
+                if self.begins.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("boom starting rerun turn");
+                }
+                self.inner.begin(compare);
+            }
+            fn judge(
+                &self,
+                compare: &Compare,
+                route: &CompareRoute,
+                criteria: Option<&str>,
+                panel: &[CompareRoute],
+            ) -> Option<String> {
+                self.inner.judge(compare, route, criteria, panel)
+            }
+            fn live(&self, mission_id: &str) -> bool {
+                self.inner.live(mission_id)
+            }
+            fn phase_of(&self, mission_id: &str) -> Option<String> {
+                self.inner.phase_of(mission_id)
+            }
+            fn retry(&self, compare: &Compare, slot: CompareSlotId) -> Option<String> {
+                self.inner.retry(compare, slot)
+            }
+            fn stop_mission(&self, mission_id: &str) {
+                self.inner.stop_mission(mission_id);
+            }
+            fn tidy(&self, compare: &Compare) {
+                self.inner.tidy(compare);
+            }
+            fn tell(&self, compares: Vec<Compare>, progress: Vec<RerunProgress>) {
+                self.inner.tell(compares, progress);
+            }
+            fn poll_ms(&self) -> u64 {
+                self.inner.poll_ms()
+            }
+        }
+
+        let s = Setup::new(false, None, false, false, Vec::new(), false);
+        let begins = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(PanickingFirstBegin {
+            inner: Arc::clone(&s.host),
+            begins: Arc::clone(&begins),
+        });
+        let reruns = CompareReruns::new(s.store.clone(), host);
+
+        reruns.start(&s.origin.compare_id, 3, false).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while !reruns.progress().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(reruns.progress().is_empty(), "batch must be cleared after a panicking rerun");
+        assert_eq!(begins.load(Ordering::SeqCst), 1, "uncertain rerun must never retry on its own");
+
+        reruns.start(&s.origin.compare_id, 1, false).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while !reruns.progress().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(reruns.progress().is_empty());
+        assert_eq!(begins.load(Ordering::SeqCst), 2, "a later explicit rerun must still be allowed");
     }
 }

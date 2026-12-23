@@ -217,11 +217,10 @@ fn a_plain_needs_you_cards_amber_edge_wins_on_hover() {
     for dark in [true, false] {
         let l = Look::new(dark);
         let mut rt = draw(board_state(), dark, FontSmoothing::Off, (980.0, 460.0), |s, cx| {
-            let p = Palette::new(cx.system_dark());
             let l = Look::new(cx.system_dark());
             let missions = recent_as_missions(s);
             let card = conversation_board::ConversationCard { row: missions[0].clone(), parent_id: None };
-            board_card(s, &p, &l, &missions, ConversationBoardKey::NeedsYou, card,
+            board_card(s, &l, &missions, ConversationBoardKey::NeedsYou, card,
                 chrono::DateTime::from_timestamp_millis(NOW).unwrap())
         });
         let selector = ".lc-convcard[data-column='needs-you']";

@@ -35,6 +35,7 @@ pub(crate) struct PointHint {
     pub fill: rune::Color,
     pub edge: rune::Color,
     pub shadow: Option<rune::Shadow>,
+    pub frosted: bool,
 }
 
 #[derive(Default)]
@@ -440,6 +441,7 @@ pub(super) fn page_body(s: &State, l: &Look) -> Option<El> {
 fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
     let (words, ink) = s.file_view_page.picking.is_some().then_some((HINT, l.c("text-primary")))
         .or_else(|| s.file_view_page.said.as_deref().map(|said| (said, l.c("amber-text"))))?;
+    let frosted = crate::window_glass::liquid(s);
     let paint = PointHint {
         rect: [0.; 4],
         words: words.to_owned(), ink,
@@ -447,8 +449,9 @@ fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
         vertical: l.t.px("space-2"),
         radius: l.t.px("radius-control"),
         size: l.t.px("text-description"),
-        fill: l.c("bg-control"),
-        edge: l.c("border-control"),
+        fill: if frosted { crate::window_glass::liquid_float(l.dark) } else { l.c("bg-control") },
+        edge: if frosted { crate::window_glass::liquid_washes(l.dark).2 } else { l.c("border-control") },
+        frosted,
         shadow: l.t.shadows("shadow-pending").first().copied(),
     };
     let owner = owner.clone();
@@ -468,7 +471,7 @@ fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
     if let Some(shadow) = paint.shadow {
         label = label.box_shadow(shadow);
     }
-    let label = label.on_layout_tx(move |s: &mut State, rect, tx| {
+    let label = crate::window_glass::frosted_surface(s, l.dark, label).on_layout_tx(move |s: &mut State, rect, tx| {
         if !visible(s, &owner) { return; }
         // An absent hint, or an old queued layout decision, must not leave an AppKit overlay behind.
         let said_now = if s.file_view_page.picking.is_some() { Some(HINT) } else { s.file_view_page.said.as_deref() };
@@ -480,7 +483,8 @@ fn hint(s: &State, l: &Look, owner: &Owner) -> Option<El> {
             tx.wake_after(Duration::ZERO);
         }
     });
-    Some(row().key("file-reader/pagehint-band")
+    // The band comes and goes at once with its status: an element fades in over 0.2 s unless told not to.
+    Some(row().key("file-reader/pagehint-band").transition(rune::Transition::none())
         .pin(Some(HINT_SIDE_INSET), Some(l.t.px("space-4")), Some(HINT_SIDE_INSET), None)
         .center().child(label))
 }

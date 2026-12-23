@@ -404,7 +404,7 @@ fn limit_card(
     let head = row().key(format!("{key}-head")).w_full().gap(8.0).center_y()
         .children(crate::look::controls::agent_mark(&l, runtime, 15.0, l.c("text-name"))
             .map(|mark| mark.key(format!("{key}-mark"))))
-        .child(text(label).font(type_::TITLE.lh(type_::BODY.line_height)).color(l.c("text-name")).min_w(0.0).wrap());
+        .child(text(label).font(type_::TITLE.lh(type_::BODY.line_height)).color(l.c("text-name")).shrink().min_w(0.0).wrap());
     col().key(&key).w_full().min_w(0.0).gap(12.0).px(16.0).pt(14.0).pb(13.0)
         .radius(l.t.px("radius-card")).border(1.0, l.c("border-hairline")).border_layout().fill(l.c("chip-bg"))
         .child(head)
@@ -427,7 +427,7 @@ fn plan_meter(l: &crate::look::controls::Look, account_key: &str, window: UsageW
     let key = format!("{account_key}-{}", window.name);
     let mut line = col().gap(6.0).w_full().child(
         row().key(format!("{key}-head")).w_full().gap(12.0).items_baseline()
-            .child(text(name.clone()).font(type_::BODY).color(l.c("text-secondary")).grow(1.0).min_w(0.0).wrap())
+            .child(text(name.clone()).font(type_::BODY).color(l.c("text-secondary")).grow(1.0).shrink().min_w(0.0).wrap())
             .child(text(figure).font((rune::TextStyle { weight: 500.0, ..type_::BODY }).features("'tnum' 1")).color(l.c("text-secondary"))),
     );
     if !window.expired {

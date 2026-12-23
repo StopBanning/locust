@@ -61,6 +61,13 @@ impl El {
         self.style.set_grow(g);
         self
     }
+    /// CSS `flex: g 1 auto`: starts at the element's own size and takes its share of what is left over, where
+    /// [`Self::grow`] starts from nothing and shares out the whole width.
+    pub fn grow_from_content(mut self, g: f32) -> Self {
+        self.style.set_grow(g);
+        self.style.set_flex_basis(auto());
+        self
+    }
     /// Set the initial main-axis size used for flex line breaking and growth (CSS `flex-basis`).
     /// Call after [`Self::grow`], which defaults the basis to zero.
     pub fn flex_basis(mut self, points: f32) -> Self {

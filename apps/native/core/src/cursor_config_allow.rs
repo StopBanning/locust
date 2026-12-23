@@ -307,7 +307,7 @@ impl KeeperInner {
 
     fn give_back(&self, path: &Path, mine: &[String]) {
         let lock = self.lock_for(path);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::invariants::gate(&lock);
         let (original, last) = {
             let mut folders = self.folders.lock().unwrap_or_else(|e| e.into_inner());
             let Some(folder) = folders.get_mut(path) else { return };
@@ -373,7 +373,7 @@ impl CursorConnectorKeeper {
         }
         let path = workspace.join(CURSOR_PROJECT_CONFIG);
         let lock = self.inner.lock_for(&path);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::invariants::gate(&lock);
         let text = match self.inner.io.read_file(&path) {
             Ok(t) => Some(t),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -454,7 +454,7 @@ impl CursorConnectorKeeper {
         let mut changed = Vec::new();
         for (path, held) in &stored {
             let lock = self.inner.lock_for(path);
-            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = crate::invariants::gate(&lock);
             if self.inner.folders.lock().unwrap_or_else(|e| e.into_inner()).contains_key(path) {
                 continue;
             }
@@ -599,28 +599,50 @@ impl CursorConnectorCache {
     }
 
     fn spawn_refresh(&self) {
+        struct RefreshGuard {
+            state: Arc<(Mutex<CacheState>, Condvar)>,
+            active: bool,
+        }
+        impl Drop for RefreshGuard {
+            fn drop(&mut self) {
+                if self.active {
+                    let mut s = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+                    s.refreshing = false;
+                    self.state.1.notify_all();
+                }
+            }
+        }
         let mut s = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
         if s.refreshing {
             return;
         }
         s.refreshing = true;
         drop(s);
+        let guard = RefreshGuard {
+            state: Arc::clone(&self.state),
+            active: true,
+        };
         let lister = Arc::clone(&self.lister);
         let now = Arc::clone(&self.now);
         let state = Arc::clone(&self.state);
-        std::thread::Builder::new()
+        let _ = std::thread::Builder::new()
             .name("cursor-mcp-list".into())
             .spawn(move || {
-                let text = (lister)();
-                let ts = (now)();
+                // Whole, not its flag alone: a closure takes only the fields it names, and the guard would end here.
+                let mut guard = guard;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let text = (lister)();
+                    let ts = (now)();
+                    (text, ts)
+                }));
                 let mut s = state.0.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(t) = text {
+                if let Ok((Some(t), ts)) = result {
                     s.held = Some((ts, t));
                 }
                 s.refreshing = false;
+                guard.active = false;
                 state.1.notify_all();
-            })
-            .ok();
+            });
     }
 
     pub fn warm(&self) {
@@ -632,18 +654,20 @@ impl CursorConnectorCache {
     }
 
     pub fn cached_list(&self) -> Option<String> {
-        let s = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, text)) = s.held.clone() {
+        let (cached, need_spawn) = {
+            let s = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                s.held.clone().map(|(at, text)| (at, text, s.refreshing)),
+                !s.refreshing,
+            )
+        };
+        if let Some((at, text, refreshing)) = cached {
             let stale = (self.now)().saturating_sub(at) >= TTL_MS;
-            let refreshing = s.refreshing;
-            drop(s);
             if stale && !refreshing {
                 self.spawn_refresh();
             }
             return Some(text);
         }
-        let need_spawn = !s.refreshing;
-        drop(s);
         if need_spawn {
             self.spawn_refresh();
         }

@@ -157,14 +157,14 @@ fn a_reply_list_bullet_is_chromiums_round_disc_in_the_marker_colour() {
     let lift = (a - 3 * (a - a * 2 / 3) / 2) as f32 - d;
     assert_eq!(type_::REPLY_LIST_BULLET, [d, lift], "Chromium's disc for an ascent of {a}");
 
-    for dark in [true, false] {
-        let rt = draw("Two things:\n\n- one\n- two", dark, "standard");
+    for (dark, size) in [true, false].into_iter().flat_map(|dark| ["standard", "large", "largest"].map(|size| (dark, size))) {
+        let rt = draw("Two things:\n\n- one\n- two", dark, size);
         let els = rt.elements();
         assert!(els.iter().all(|e| e.text.as_deref() != Some("•")), "no • glyph, dark={dark}");
         let bullets: Vec<_> = els.iter().filter(|e| e.key.as_deref() == Some("bullet")).collect();
         assert_eq!(bullets.len(), 2, "one dot per item, dark={dark}");
         let muted = crate::look::tokens(dark).color(var(&css(marker, "color").unwrap()));
-        let ink = rune::text::ink("H", type_::REPLY_LIST).unwrap();
+        let ink = rune::text::ink("H", type_::prose(size)).unwrap();
         let space = rune::text::measure("x x", &[], type_::REPLY_LIST_MARKER, None).0
             - rune::text::measure("xx", &[], type_::REPLY_LIST_MARKER, None).0;
         for (dot, words) in bullets.iter().zip(["one", "two"]) {
@@ -232,12 +232,10 @@ fn gemini_emphasis_uses_the_same_size_and_upright_weight_as_electron() {
 }
 
 #[test]
-fn gemini_h3_and_h4_use_the_same_electron_heading_depth_ink_and_height() {
+fn gemini_h3_and_h4_use_electrons_heading_depth_and_ink_at_the_reply_size() {
     // case: agentText.ts:309–315; ThreadItems.tsx:469–478; shell.css:17172–17190.
     let expected = crate::look::tokens(true).color(var(&css(".lc-heading--3","color").unwrap()));
-    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
-    let base_px = tokens.lines().find_map(|line| line.trim().strip_prefix("--lc-text-body: ")).unwrap();
-    let size = px(base_px.trim_end_matches(';'));
+    let size = crate::look::tokens(true).px("text-prose");
     let lead: f32 = css(".lc-heading", "line-height").unwrap().parse().unwrap();
     let em: f32 = css(".lc-heading--3", "font-size").unwrap().strip_suffix("em").unwrap().parse().unwrap();
     let _fonts = rune::text::with_families(crate::look::FAMILIES.0, crate::look::FAMILIES.1);

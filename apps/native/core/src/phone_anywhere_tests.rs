@@ -3184,3 +3184,104 @@ fn github_link_returns_none_with_not_connected_message_before_relay_connects() {
     );
     pc.dispose();
 }
+
+#[test]
+fn a_phone_request_still_works_after_a_panic_under_serial_lock() {
+    let relay = MemoryRelay::new(None);
+    let dir = TempDir::new("locust-serial-lock-panic");
+    let calls = FakeCalls::new();
+    let panic_once = Arc::new(AtomicBool::new(true));
+    let panic_flag = Arc::clone(&panic_once);
+    let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+        directory: dir.path().clone(),
+        calls,
+        relay: Arc::new(move || {
+            if panic_flag.swap(false, Ordering::SeqCst) {
+                panic!("boom under serial_lock");
+            }
+            "https://relay.test".to_owned()
+        }),
+        refusal: None,
+        changed: None,
+        connect: relay.connector(),
+        now: None,
+        protect_file: Some(Arc::new(|_| Ok(()))),
+        retry_ms: Some(Arc::new(|_| 20)),
+        away: None,
+        hooks: None,
+        desk: None,
+        notes: None,
+        github_user: None,
+        computer_name: None,
+        mcp: None,
+    });
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pc.set_enabled(true);
+        }))
+        .is_err()
+    );
+    let on = pc.set_enabled(true);
+    assert!(on.enabled);
+    let url = on.code.as_ref().unwrap().url.clone();
+    until(3_000, || pc.settings().connected);
+    let phone = pair_phone(&relay, &url, None).unwrap();
+    until(3_000, || pc.settings().devices.len() == 1);
+    let mut device = PhoneSession::open(&relay, &phone, 0);
+    let (state_res, _) = device.ask("/api/state", None);
+    assert_eq!(state_res["status"], 200);
+    pc.dispose();
+}
+
+#[test]
+fn a_panicking_note_delivery_never_redelivers_that_note_and_still_collects_later_notes() {
+    let relay = MemoryRelay::new(None);
+    let mut off = off_with_a_phone(&relay);
+    let first_nid = random_text(16);
+    let first_note = json!({
+        "nid": first_nid,
+        "missionId": "m1",
+        "text": "First note panics",
+        "t": now_ms(),
+    });
+    off.session.send_note(first_note.clone(), None, "n1");
+
+    let deliver = Arc::new(DeliverFn(
+        Box::new(|_, text| {
+            if text == "First note panics" {
+                panic!("boom delivering note");
+            }
+            NoteDelivery::Sent
+        }),
+        Mutex::new(Vec::new()),
+    ));
+    let pc = make_pc(
+        &relay,
+        off.dir.path().clone(),
+        FakeCalls::new(),
+        None,
+        None,
+        None,
+        Some(deliver.clone()),
+    );
+    pc.load();
+    until(800, || deliver.1.lock().unwrap().len() == 1);
+
+    // Even if the relay hands the first note back and a new note arrives, the first is never
+    // delivered twice and the later note is still collected.
+    off.session.send_note(first_note, None, "n1_dup");
+    off.session.send_note(
+        json!({ "nid": random_text(16), "missionId": "m1", "text": "Second note lands", "t": now_ms() }),
+        None,
+        "n2",
+    );
+    until(800, || deliver.1.lock().unwrap().len() == 2);
+    assert_eq!(
+        *deliver.1.lock().unwrap(),
+        vec![
+            ("m1".to_owned(), "First note panics".to_owned()),
+            ("m1".to_owned(), "Second note lands".to_owned()),
+        ]
+    );
+    pc.dispose();
+}

@@ -618,3 +618,92 @@ fn a_session_with_no_teammate_named_takes_the_first() {
     assert_eq!(f.open()["teammate"]["id"], "mate-one");
     assert_eq!(f.call("cli/open", json!({"teammate": "two"})).unwrap()["teammate"]["id"], "mate-two");
 }
+
+#[test]
+fn the_sweeper_keeps_expiring_later_sessions_after_a_panicking_cancel() {
+    struct PanickingFirstCancel {
+        starts: AtomicUsize,
+        cancels: Mutex<Vec<String>>,
+    }
+
+    impl CliHost for PanickingFirstCancel {
+        fn teammates(&self) -> Result<Vec<CliTeammate>, String> {
+            Ok(team())
+        }
+        fn workspace(&self) -> Option<String> {
+            Some(folder())
+        }
+        fn start(&self, _request: CliStart, _update: CliSink) -> Result<CliBegun, String> {
+            let n = self.starts.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(CliBegun { mission_id: format!("mission-{n}"), run_id: format!("run-{n}") })
+        }
+        fn cancel(&self, run_id: &str) {
+            lock(&self.cancels).push(run_id.to_owned());
+            if run_id == "run-1" {
+                panic!("boom cancelling run-1");
+            }
+        }
+        fn approvals(&self) -> Vec<CliCard> {
+            Vec::new()
+        }
+        fn answer(&self, _approval_id: &str, _approve: bool) -> bool {
+            false
+        }
+        fn editor_answers(&self) -> bool {
+            false
+        }
+        fn opened(&self) {}
+        fn status(&self) -> Result<Value, String> {
+            Ok(json!({"workspace": folder(), "turns": []}))
+        }
+    }
+
+    let host = Arc::new(PanickingFirstCancel {
+        starts: AtomicUsize::new(0),
+        cancels: Mutex::new(Vec::new()),
+    });
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let now = clock.clone();
+    let sessions = CliSessions::live_with(
+        host.clone(),
+        CliOptions { now: Arc::new(move || now.load(Ordering::SeqCst)), lease_ms: 15, start_timeout_ms: START_TIMEOUT_MS },
+    );
+
+    let call = |name: &str, args: Value| -> Value {
+        let res = sessions.call(name, &args);
+        assert!(!res.is_error, "{name}: {}", res.text);
+        serde_json::from_str(&res.text).unwrap()
+    };
+    let s1 = call("cli/open", json!({}));
+    call("cli/prompt", json!({"sessionId": s1["sessionId"], "key": s1["key"], "requestId": "r1", "message": "First"}));
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while call("cli/poll", json!({"sessionId": s1["sessionId"], "key": s1["key"], "after": 0}))["turn"]["phase"] != "running" {
+        assert!(Instant::now() < deadline, "first turn did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    clock.fetch_add(20, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while !lock(&host.cancels).iter().any(|r| r == "run-1") {
+        assert!(Instant::now() < deadline, "first session did not expire");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let s2 = call("cli/open", json!({}));
+    call("cli/prompt", json!({"sessionId": s2["sessionId"], "key": s2["key"], "requestId": "r2", "message": "Second"}));
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while call("cli/poll", json!({"sessionId": s2["sessionId"], "key": s2["key"], "after": 0}))["turn"]["phase"] != "running" {
+        assert!(Instant::now() < deadline, "second turn did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    clock.fetch_add(20, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while !lock(&host.cancels).iter().any(|r| r == "run-2") {
+        assert!(Instant::now() < deadline, "sweeper stopped expiring after panicking cancel");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    sessions.dispose();
+    assert_eq!(*lock(&host.cancels), vec!["run-1".to_owned(), "run-2".to_owned()]);
+}

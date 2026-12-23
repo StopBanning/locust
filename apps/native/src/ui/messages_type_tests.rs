@@ -197,16 +197,18 @@ fn the_column_is_840_wide_at_ordinary_window_widths() {
     }
 }
 
-// case: .lc-heading--1/2/3 are 1.15em, 1.05em and 1em of the reply's 13.5 on a 1.3 line
+// The heading ratios and leading come from shell.css, applied to the chosen reply size.
 #[test]
-fn a_replys_headings_are_a_step_above_its_inherited_size() {
+fn a_replys_headings_scale_with_its_paragraph_size() {
     let heading = last_rule(".lc-heading", "line-height");
     let leading = number(value(heading, "line-height"));
-    let base = token("text-body", None);
-    let rt = window("# Big\n\nWords.\n\n## Middle\n\nMore words.\n\n### Small\n\nLast words.");
-    for (n, words_) in [(1, "Big"), (2, "Middle"), (3, "Small")] {
-        let em = number(value(last_rule(&format!(".lc-heading--{n}"), "font-size"), "font-size"));
-        near(words(&rt, words_).rect[3], base * em * leading, &format!("heading {n}'s line"));
+    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
+        let base = token("text-prose", block);
+        let rt = window_with("# Big\n\nWords.\n\n## Middle\n\nMore words.\n\n### Small\n\nLast words.", 1280.0, size);
+        for (n, words_) in [(1, "Big"), (2, "Middle"), (3, "Small")] {
+            let em = number(value(last_rule(&format!(".lc-heading--{n}"), "font-size"), "font-size"));
+            near(words(&rt, words_).rect[3], base * em * leading, &format!("heading {n}'s line at {size}"));
+        }
     }
 }
 
@@ -372,15 +374,20 @@ fn a_replys_list_stands_8_from_the_words_either_side() {
     near(between(words(&rt, "the tax").rect, words(&rt, "That is all.").rect), gap, "under a list");
 }
 
-// case: a list item's words are an li's text, not a p: --lc-text-body (13.5) on the body's --lc-leading-prose
+// Reply lists deliberately use the paragraph line, including nested and quoted lists.
 #[test]
-fn a_replys_list_item_is_the_body_size_at_every_reply_size() {
-    assert!(!SHELL_CSS.contains("\n.lc-agentline li {"), "no rule sets a reply's list item size");
-    assert!(!last_rule(".lc-list li", "text-wrap").contains("font-size"), "a list item takes no size of its own");
-    let want = token("text-body", None) * token("leading-prose", None);
-    for size in ["standard", "large", "largest"] {
-        let rt = window_with("Two things:\n\n- the cart\n- the tax", 1280.0, size);
-        near(words(&rt, "the cart").rect[3], want, &format!("a list item's line at {size}"));
+fn reply_lists_and_numbered_markers_use_the_paragraph_line_at_every_size() {
+    let leading = number(value(rule(SHELL_CSS, ".lc-agentline p", 0), "line-height"));
+    for (size, block) in [("standard", None), ("large", Some("large")), ("largest", Some("largest"))] {
+        let rt = window_with("Words.\n\n- Outer item\n  - Nested item\n\n5. Numbered item\n\n> - Quoted item", 1280.0, size);
+        let want = token("text-prose", block) * leading;
+        for item in ["Outer item", "Nested item", "Numbered item", "Quoted item"] {
+            near(words(&rt, item).rect[3], want, &format!("{item}'s line at {size}"));
+        }
+        let marker = words(&rt, "5.").rect;
+        let numbered = words(&rt, "Numbered item").rect;
+        near(marker[1], numbered[1], "the numbered marker starts on its item's line");
+        near(marker[3], want, "the numbered marker uses the larger line");
     }
 }
 
@@ -392,6 +399,9 @@ mod reply_table_layout_tests;
 
 #[path = "reply_line_layout_tests.rs"]
 mod reply_line_layout_tests;
+
+#[path = "reply_stays_through_a_panel_tests.rs"]
+mod reply_stays_through_a_panel_tests;
 
 #[path = "reply_block_gap_tests.rs"]
 mod reply_block_gap_tests;

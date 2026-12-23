@@ -252,7 +252,14 @@ impl EngineApi for InProcess {
     }
     fn chat_changes(&self) -> u64 { crate::chat_host::local_changes() }
     fn chat_away(&self, away: bool) { crate::chat_host::local_away(away); }
-    fn chat_startup(&self) { crate::chat_host::start_local(); }
+    fn chat_startup(&self) {
+        // This is the sole owner's startup worker (also used in in-process
+        // fallback); room recovery cannot wait for a chat transport.
+        if let Some(store) = native::store() {
+            crate::rooms::resume_after_restart(&store);
+        }
+        crate::chat_host::start_local();
+    }
     fn chat_shutdown(&self) { crate::chat_host::stop_local(); }
     fn shut_down(&self) {
         native::shutdown_in_background();

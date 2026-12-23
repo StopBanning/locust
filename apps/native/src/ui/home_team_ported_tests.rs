@@ -507,3 +507,23 @@ fn leaving_a_card_after_the_next_one_lit_keeps_the_next_one_lit() {
     rt.frame(0.016);
     assert_eq!(rt.state.home.hovered_card.as_deref(), Some("tm_b"), "the first card's leave put out the second");
 }
+
+// Electron shell.css:7394–7402,7588–7593 separates hover paint from the focus ring and chevron.
+#[test]
+fn a_focused_home_teammate_card_keeps_the_ring_and_chevron_without_the_hover_wash() {
+    let mut rt = window(four(), 1215.0);
+    rt.set_tab_visits_controls(true);
+    let key = "home-card-tm_a";
+    let rest = rt.painted_fill(key);
+    for _ in 0..80 {
+        if info(&rt, key).focused { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.016);
+    }
+    for _ in 0..12 { rt.frame(0.05); }
+    let card = info(&rt, key);
+    assert!(card.focus_visible, "keyboard focus reaches the card");
+    assert_eq!(rt.painted_fill(key), rest);
+    assert!(same(card.border, Look::new(true).c("border-card")));
+    assert!(info(&rt, "home-card-go-tm_a").opacity > 0.99, "focus still reveals the chevron");
+}

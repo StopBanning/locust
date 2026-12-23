@@ -68,3 +68,56 @@ fn main_scene_table_registers_thread_folder_matching_electron_refs() {
         "scripts/electron-refs.mjs SCENES must carry thread-folder"
     );
 }
+
+/// Seen 23 Dec: a lane's conversation ran in its own worktree, and Changes beside it listed another checkout's files.
+/// Electron cannot: opening a conversation takes its window to that conversation's folder (App.tsx:7618-7623).
+#[test]
+fn changes_and_the_folder_button_are_about_the_folder_the_conversation_ran_in() {
+    let mut s = State::default();
+    thread_folder_scene(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(0.05);
+    let ran = crate::thread_view::conversation_folder(&rt.state).expect("the conversation's folder is known");
+    assert!(ran.ends_with("Codex"), "{ran:?}");
+    let help = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("thread-header-folder"))
+        .expect("the Folder button").help.unwrap_or_default();
+    assert_eq!(help, format!("Open the folder: {}", ran.display()));
+
+    let (x, y) = rt.find("thread-header-changes").expect("the Changes button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    assert!(rt.state.changes.open, "Changes opened beside the conversation");
+    assert_eq!(rt.state.changes.folder, ran, "Changes reads where the conversation ran");
+    rt.update(|s, _| { crate::changes_panel::poll(s); });
+    assert!(rt.state.changes.open && rt.state.changes.folder == ran, "and the next poll does not take it to the window's folder");
+}
+
+#[test]
+fn a_conversation_whose_folder_is_unknown_shows_no_other_folders_changes() {
+    let mut s = State::default();
+    thread_folder_scene(&mut s);
+    s.ledger.as_mut().unwrap().snapshot.turn_metas[0].workspace_id = Some("ws_never_seen".into());
+    assert_eq!(crate::thread_view::conversation_folder(&s), None);
+    // A record that names no folder, as an older build wrote it, is about the folder the window has open.
+    for unnamed in [None, Some("native".to_owned())] {
+        s.ledger.as_mut().unwrap().snapshot.turn_metas[0].workspace_id = unnamed;
+        assert_eq!(crate::thread_view::conversation_folder(&s), s.home.folder_path.as_ref().map(std::path::PathBuf::from));
+    }
+}
+
+/// The same folder for what a reply opens beside the thread and for a page in the browser there: a file it names is read
+/// where the conversation ran, not in the window's folder (App.tsx:2268-2274 reads it in the active workspace).
+#[test]
+fn a_file_a_reply_names_opens_from_the_folder_the_conversation_ran_in() {
+    let mut s = State::default();
+    thread_folder_scene(&mut s);
+    let ran = crate::thread_view::conversation_folder(&s).expect("the conversation's folder is known");
+    let open = std::path::PathBuf::from(s.home.folder_path.clone().unwrap());
+    std::fs::write(ran.join("same-name.txt"), "from the conversation").unwrap();
+    std::fs::write(open.join("same-name.txt"), "from the window").unwrap();
+    crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: "same-name.txt".into(), start: 0, end: 0 });
+    let (_, body) = s.file_view.as_ref().expect("the viewer opened");
+    assert!(body.as_ref().is_ok_and(|text| text.contains("from the conversation")), "{body:?}");
+}

@@ -644,6 +644,60 @@ fn scroll_wide_keeps_a_wide_tables_cells_on_one_line_and_scrolls_it_sideways() {
     assert_eq!(text(&rt, "a sentence")[0], long[0] - 120.0, "the table scrolls sideways");
 }
 
+fn unframed(src: &str, wraps: bool, width: f32) -> Runtime<(String, bool)> {
+    fn view((src, wraps): &(String, bool), _: &mut Cx<(String, bool)>) -> El {
+        let style = MarkdownStyle::neutral(true).table_unwrapped().table_wraps(*wraps);
+        col().w_full().child(Markdown::new(src.clone()).render(&style))
+    }
+    let mut rt = Runtime::new((src.to_owned(), wraps), view, (width, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+/// The drawn boxes of a row's cells.
+fn row_cells(rt: &Runtime<(String, bool)>, row: &str, n: usize) -> Vec<[f32; 4]> {
+    let all = rt.elements();
+    let r = all.iter().position(|e| e.key.as_deref() == Some(row)).unwrap();
+    (0..n).map(|j| {
+        let key = format!("c{j}");
+        all.iter().find(|e| e.parent == Some(r) && e.key.as_deref() == Some(key.as_str())).unwrap().rect
+    }).collect()
+}
+
+/// `table-layout: auto`: a table wider than the text wraps to it, and every row keeps the same columns.
+#[test]
+fn an_unframed_table_that_wraps_fits_the_text_with_its_columns_in_line() {
+    let rt = unframed(LONG_CELL, true, 300.0);
+    let rows = ["th", "r0", "r1"].map(|row| row_cells(&rt, row, 2));
+    let text = |t: &str| rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|x| x.starts_with(t))).unwrap().rect;
+    let (term, long, hit) = (text("cache"), text("a sentence"), text("hit"));
+    assert!(long[3] > 2.5 * term[3], "the long cell takes several lines: {long:?} against {term:?}");
+    for row in &rows {
+        assert!((row[1][0] + row[1][2] - 300.0).abs() < 0.6, "the table fills the text: {row:?}");
+        assert!((row[1][0] - rows[0][1][0]).abs() < 0.1, "one column edge for every row: {rows:?}");
+    }
+    assert!(hit[1] >= long[1] + long[3], "the next row starts under the wrapped one");
+    assert_eq!(term[3], hit[3], "a short word is never broken");
+    // A table that fits keeps its natural columns; without the option it keeps one line and scrolls.
+    assert_eq!(row_cells(&unframed(LONG_CELL, true, 1200.0), "r0", 2), row_cells(&unframed(LONG_CELL, false, 1200.0), "r0", 2));
+    let one_line = unframed(LONG_CELL, false, 300.0);
+    assert!(row_cells(&one_line, "r0", 2)[1][2] > 400.0);
+}
+
+/// When the longest words alone are too wide, the table keeps them whole and scrolls sideways.
+#[test]
+fn an_unframed_table_that_wraps_scrolls_only_for_words_too_long_for_it() {
+    let word = "a".repeat(80);
+    let src = format!("| Path | Note |\n|---|---|\n| {word} | two words |\n");
+    let mut rt = unframed(&src, true, 300.0);
+    let path = |rt: &Runtime<(String, bool)>| rt.elements().into_iter().find(|e| e.text.as_deref() == Some(word.as_str())).unwrap().rect;
+    let before = path(&rt);
+    assert!(before[2] > 400.0, "the word stays whole: {before:?}");
+    rt.wheel_xy(150.0, before[1] + 4.0, -120.0, 0.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(path(&rt)[0], before[0] - 120.0, "the table scrolls sideways");
+}
+
 #[test]
 fn table_like_draws_markdown_tables_with_the_data_tables_metrics() {
     fn shared(src: &String, _: &mut Cx<String>) -> El {

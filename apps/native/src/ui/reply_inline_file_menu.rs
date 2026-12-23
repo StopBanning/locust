@@ -32,7 +32,7 @@ fn changes_owner(s: &State) -> Option<Owner> {
     }
     let draft = crate::composer_wiring::conversation_draft_key(s)?;
     let folder = s.changes.folder.to_str().filter(|path| Path::new(path).is_absolute())?;
-    (s.home.folder_path.as_deref() == Some(folder)).then(|| Owner {
+    (crate::thread_view::conversation_folder(s).as_deref() == Some(Path::new(folder))).then(|| Owner {
         draft, folder: Some(folder.to_owned()), changes: true, viewer: None,
     })
 }

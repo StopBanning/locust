@@ -231,6 +231,24 @@ impl DiscordTransport {
     }
 
     fn open(self: &Arc<Self>) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open_once())).is_err() {
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let wait = {
+                let mut gw = crate::invariants::lock(&self.gw);
+                if gw.socket.is_some() {
+                    return;
+                }
+                let w = gw.backoff_ms;
+                gw.backoff_ms = (gw.backoff_ms * 2).min(60_000);
+                w
+            };
+            self.later(wait);
+        }
+    }
+
+    fn open_once(self: &Arc<Self>) {
         if self.stopped.load(Ordering::SeqCst) {
             return;
         }
@@ -336,7 +354,9 @@ impl DiscordTransport {
             }
             gw.seq = Some(s);
         }
-        match op {
+        // Sequence is already recorded above so one panicking event costs only that event
+        // and is never replayed on resume.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match op {
             Some(10) => {
                 let interval = payload["d"]["heartbeat_interval"].as_u64().unwrap_or(41_250);
                 let (ws, identify_payload, beat_stop) = {
@@ -361,12 +381,13 @@ impl DiscordTransport {
                 let t = self.clone();
                 std::thread::spawn(move || {
                     let steps = (interval / 100).max(1);
+                    let step_ms = if interval < 100 { interval.max(1) } else { 100 };
                     loop {
                         for _ in 0..steps {
                             if beat_stop.load(Ordering::SeqCst) || t.stopped.load(Ordering::SeqCst) {
                                 return;
                             }
-                            std::thread::sleep(Duration::from_millis(100));
+                            std::thread::sleep(Duration::from_millis(step_ms));
                         }
                         let (ws, seq, acked) = {
                             let mut gw = crate::invariants::lock(&t.gw);
@@ -379,10 +400,14 @@ impl DiscordTransport {
                         };
                         if let Some(ws) = ws {
                             if !acked {
-                                ws.close(4000, "no heartbeat answer");
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    ws.close(4000, "no heartbeat answer");
+                                }));
                                 return;
                             }
-                            let _ = ws.send_text(&json!({ "op": 1, "d": seq }).to_string());
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                let _ = ws.send_text(&json!({ "op": 1, "d": seq }).to_string());
+                            }));
                         } else {
                             return;
                         }
@@ -426,7 +451,7 @@ impl DiscordTransport {
                 }
             }
             _ => {}
-        }
+        }));
     }
 
     fn dispatched(self: &Arc<Self>, conn_id: u64, kind: &str, data: &Value) {
@@ -634,7 +659,9 @@ impl DiscordTransport {
             (was_ready, wait)
         };
         if !was_ready {
-            self.events.trouble("Discord could not be reached. Locust keeps trying.", false);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.events.trouble("Discord could not be reached. Locust keeps trying.", false);
+            }));
         }
         self.later(wait_ms);
     }
@@ -1057,5 +1084,128 @@ mod tests {
     #[test]
     fn discord_bot_shape_does_not_keep_a_telegram_value() {
         assert_eq!(discord_for_shape_case().keeps("123456789:AAHfakefakefakefakefakefakefakefake1"), false, "discord bot shape does not keep a telegram value");
+    }
+
+    #[test]
+    fn discord_panicking_message_and_heartbeat_do_not_kill_transport() {
+        use std::sync::atomic::{AtomicU16, AtomicUsize};
+
+        struct PanickingBeatWs {
+            beats: Arc<AtomicUsize>,
+            closed_code: Arc<AtomicU16>,
+        }
+        impl WsConnection for PanickingBeatWs {
+            fn send_text(&self, text: &str) -> Result<(), String> {
+                if let Ok(v) = serde_json::from_str::<Value>(text)
+                    && v["op"] == 1
+                    && self.beats.fetch_add(1, Ordering::SeqCst) == 0
+                {
+                    panic!("boom in discord heartbeat send");
+                }
+                Ok(())
+            }
+            fn close(&self, code: u16, _reason: &str) {
+                self.closed_code.store(code, Ordering::SeqCst);
+            }
+        }
+        struct BeatWsClient {
+            callbacks: Mutex<Option<Arc<dyn WsCallbacks>>>,
+            beats: Arc<AtomicUsize>,
+            closed_code: Arc<AtomicU16>,
+        }
+        impl WsClient for BeatWsClient {
+            fn connect(&self, _url: &str, callbacks: Arc<dyn WsCallbacks>) -> Result<Arc<dyn WsConnection>, String> {
+                *self.callbacks.lock().unwrap() = Some(callbacks.clone());
+                callbacks.on_message(json!({"op": 10, "d": {"heartbeat_interval": 25}}).to_string());
+                callbacks.on_message(json!({"op": 0, "s": 1, "t": "READY", "d": {"session_id": "s1", "resume_gateway_url": "ws://127.0.0.1:9999"}}).to_string());
+                Ok(Arc::new(PanickingBeatWs {
+                    beats: self.beats.clone(),
+                    closed_code: self.closed_code.clone(),
+                }))
+            }
+        }
+
+        static SEQ: AtomicU64 = AtomicU64::new(100);
+        let dir = std::env::temp_dir().join(format!("locust-dc-panic-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::create_dir_all(&dir);
+        let fake_http = FakeDiscord::new();
+        let beats = Arc::new(AtomicUsize::new(0));
+        let closed_code = Arc::new(AtomicU16::new(0));
+        let ws_client = Arc::new(BeatWsClient {
+            callbacks: Mutex::new(None),
+            beats: beats.clone(),
+            closed_code: closed_code.clone(),
+        });
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let panicked = Arc::new(AtomicBool::new(false));
+        let link = create_discord_link(
+            DiscordOptions { http: fake_http.clone(), ws: ws_client.clone(), api: Some(Arc::new(|| "http://127.0.0.1:1".into())), version: None },
+            ChatLinkOptions {
+                directory: dir.clone(),
+                secrets: Arc::new(FakeSecretBox),
+                refusal: Arc::new(|| None),
+                computer: Arc::new(|| "DESK-PC".into()),
+                team: Arc::new(|| vec![ChatTeammate { teammate_id: "t_ada".into(), name: "Ada".into(), role: "Research".into() }]),
+                start: {
+                    let st = started.clone();
+                    let panicked = panicked.clone();
+                    Arc::new(move |tid, text, _| {
+                        st.lock().unwrap().push((tid.to_owned(), text.to_owned()));
+                        if !panicked.swap(true, Ordering::SeqCst) {
+                            panic!("boom while starting discord turn");
+                        }
+                        ChatStart::Ok { mission_id: "m2".into() }
+                    })
+                },
+                read: Arc::new(|_| None),
+                live: Arc::new(|_| false),
+                carried: Arc::new(|_| false),
+                waiting: Arc::new(|| vec![]),
+                decide: Arc::new(|_| false),
+                changed: None,
+                note: None,
+                now: None,
+                typing_ms: Some(100),
+            },
+        );
+        let s = link.set_token(TokenInput::Single(fake_http.token.clone()));
+        let code = s.code.unwrap().code;
+        for _ in 0..40 {
+            if ws_client.callbacks.lock().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let cb = ws_client.callbacks.lock().unwrap().clone().unwrap();
+        let base_id = (now_ms() - 1_420_070_400_000) << 22;
+        cb.on_message(json!({
+            "op": 0, "s": 2, "t": "MESSAGE_CREATE",
+            "d": { "id": base_id.to_string(), "channel_id": "dm_1", "author": { "id": "u_1", "username": "colin" }, "content": code, "type": 0 }
+        }).to_string());
+        cb.on_message(json!({
+            "op": 0, "s": 3, "t": "MESSAGE_CREATE",
+            "d": { "id": (base_id + 1).to_string(), "channel_id": "dm_1", "author": { "id": "u_1", "username": "colin" }, "content": "/ada first", "type": 0 }
+        }).to_string());
+        cb.on_message(json!({
+            "op": 0, "s": 4, "t": "MESSAGE_CREATE",
+            "d": { "id": (base_id + 2).to_string(), "channel_id": "dm_1", "author": { "id": "u_1", "username": "colin" }, "content": "/ada second", "type": 0 }
+        }).to_string());
+        assert_eq!(
+            started.lock().unwrap().as_slice(),
+            &[("t_ada".into(), "first".into()), ("t_ada".into(), "second".into())]
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_millis(800);
+        while closed_code.load(Ordering::SeqCst) != 4000 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(beats.load(Ordering::SeqCst) >= 1, "heartbeat should have fired at least once");
+        assert_eq!(
+            closed_code.load(Ordering::SeqCst),
+            4000,
+            "heartbeat loop should survive first send panic and close on missed ack"
+        );
+        link.dispose();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

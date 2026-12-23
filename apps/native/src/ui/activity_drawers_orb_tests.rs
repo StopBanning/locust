@@ -61,7 +61,9 @@ fn a_running_plan_draws_both_orbs_at_their_own_sizes() {
         .iter()
         .position(|e| e.key.as_deref() == Some("orb-plan/plan-head-orb"))
         .unwrap();
-    assert!(head < plan);
+    // Known difference: PLAN stands at the head's left edge and the orb follows it (Electron's three children under
+    // `space-between` put the word in the middle of the card while it runs, ThreadItems.tsx:845-860).
+    assert!(plan < head);
     assert_eq!(elements[head].trace_name, Some("thinking-orb"));
     assert_eq!(&elements[head].rect[2..], &[24.0, 24.0]);
     let orb = elements

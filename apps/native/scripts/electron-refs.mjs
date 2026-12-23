@@ -594,7 +594,7 @@ const CREATED = '2026-11-01T09:00:00.000Z'
 const teammates = TEAM.map((t) => ({
   ...t, hue: hueFor(t.teammateId), avatar: seedAvatar(t.teammateId), createdAt: CREATED,
   ...(['context', 'end', 'files', 'files-seen'].includes(scene.turn) ? (t.teammateId === 'codec' ? { route: { runtime: 'claude', model: 'sonnet', mode: 'ask' } } : {}) : {}),
-  ...(scene.turn?.startsWith('gemini-') && t.teammateId === 'codec' ? { route: { runtime: 'antigravity', model: 'gemini-4-neon', mode: 'ask' } } : {})
+  ...(scene.turn?.startsWith('gemini-') && t.teammateId === 'codec' ? { route: { runtime: 'antigravity', model: 'gemini-4-neon', mode: 'ask' } } : {}),
   ...(scene.turn === 'limit-edits' && t.teammateId === 'codec' ? { route: { runtime: 'antigravity', model: 'Gemini 3.8 Flash', mode: 'ask' } } : {})
 }))
 

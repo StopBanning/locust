@@ -11,6 +11,7 @@ struct Seen {
     tips: RefCell<Vec<String>>,
     menus: RefCell<Vec<Vec<MenuItem>>>,
     pick: RefCell<Option<Pick>>,
+    badges: RefCell<Vec<String>>,
 }
 
 impl Window for Rc<Seen> {
@@ -73,6 +74,8 @@ impl Rig {
             Ok(MenuBar::new(Box::new(FakeTray(door.clone()))))
         }, start_in_background);
         tray.now_local = clock;
+        let badge = seen.clone();
+        tray.set_badge = Box::new(move |label| badge.badges.borrow_mut().push(label.to_owned()));
         let mut s = State::default();
         crate::team_scene(&mut s);
         s.teammates[0].name = "Wren".into();
@@ -85,6 +88,7 @@ impl Rig {
         });
         s.draft.replace_text("Draft remains in this window");
         let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));
+        rt.on_key = Some(crate::on_key);
         let (wake, receive) = mpsc::channel();
         start(&mut rt.state, std::sync::Arc::new(move || { let _ = wake.send(()); }));
         Self { rt, seen, wake: receive, root }
@@ -157,6 +161,39 @@ fn a_window_set_to_keep_running_hides_and_the_real_tray_beat_names_the_next_rout
     rig.close();
     assert!(rig.seen.visible.get() && !rig.rt.state.quit_guard.open, "an app quit bypasses hide and the question");
     assert_eq!(rig.seen.mounts.get(), 0);
+}
+
+// Electron main/index.ts:11497-11499: on a Mac the last window closing does not quit the app, so a routine due later
+// still runs. Only a quit (Command-Q, the menu, the updater) ends it.
+#[test]
+fn closing_a_quiet_window_leaves_locust_in_the_dock_and_only_a_quit_ends_it() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let command = |letter: char| rune::KeyEvent {
+        key: rune::Key::Command(letter), mods: rune::Mods { cmd: true, ..Default::default() },
+    };
+    for by_key in [false, true] {
+        let mut rig = Rig::new(false, false, false);
+        let mark = |rig: &Rig| std::fs::read_to_string(rig.rt.state.data.as_ref().unwrap().root().join(locust_core::away::AWAY_FILE)).unwrap();
+        let before = mark(&rig);
+        if by_key { rig.rt.key(command('w')); rig.rt.frame(0.0); } else { rig.close(); }
+        assert!(!rig.seen.visible.get(), "the window goes, by_key={by_key}");
+        assert_eq!(*rig.seen.doors.borrow(), ["hide"], "hidden, not quit");
+        assert_eq!(rig.seen.mounts.get(), 0, "Keep running is off: no menu bar icon");
+        assert!(!rig.rt.state.quit_guard.quit_requested && !rig.rt.state.quit_guard.open, "nothing asked and nothing torn down");
+        assert_ne!(mark(&rig), before, "the visit that just ended is remembered");
+        rig.wake.try_recv().expect("the hidden window's work goes on");
+        assert_eq!(rig.rt.state.draft.text, "Draft remains in this window");
+        rig.rt.update(|s, tx| assert!(!reopen(s, false, tx), "the Dock icon uses the system's own way back to the window"));
+        assert!(!rig.rt.state.quit_guard.kept_in_background);
+    }
+    let mut rig = Rig::new(false, false, false);
+    rig.rt.key(command('q'));
+    rig.rt.frame(0.0);
+    assert!(rig.rt.state.quit_guard.quit_requested, "Command-Q quits");
+    let mut rig = Rig::new(false, false, false);
+    rig.rt.state.quit_guard.quit_requested = true;
+    rig.close();
+    assert!(rig.seen.visible.get(), "a quit under way is not turned into a hidden window");
 }
 
 // This is the live-window companion to the existing named quit-guard.test.ts:54 cases in
@@ -251,4 +288,60 @@ fn a_failed_routine_read_still_updates_the_tray_tooltip_at_the_next_poll() {
     assert_eq!(*rig.seen.tips.borrow(), ["Locust: Wren is working.", "Locust: Sable is working."],
         "failed routines must not suppress the new owner tooltip");
     assert_eq!(*rig.seen.menus.borrow(), menu, "a failed routine read leaves the built menu alone");
+}
+
+// Electron App.tsx:8684–8687 sends the full Needs You count, including non-conversation items.
+// main/index.ts:11245–11252 paints that count and uses an empty label for zero.
+#[test]
+fn dock_badge_tracks_needs_you_changes_and_clears_on_quit() {
+    let mut rig = Rig::new(false, false, false);
+    let s = &mut rig.rt.state;
+    sync_badge(s);
+    assert!(rig.seen.badges.borrow().is_empty());
+
+    s.people_panel.memories = serde_json::json!({"memories": [{"status": "proposed"}, {"status": "proposed"}]});
+    assert!(close_to_dock(s));
+    sync_badge(s);
+    sync_badge(s);
+    assert_eq!(*rig.seen.badges.borrow(), ["1"], "two proposals form one Needs You row, even while hidden");
+
+    s.people_panel.memories = serde_json::Value::Null;
+    sync_badge(s);
+    s.people_panel.memories = serde_json::json!({"memories": [{"status": "proposed"}]});
+    sync_badge(s);
+    dispose(s);
+    assert_eq!(*rig.seen.badges.borrow(), ["1", "", "1", ""]);
+}
+
+// Electron App.tsx:8684–8687 chooses the first conversation wait, and main/index.ts:11508–11516
+// opens it whether or not the window needs restoring.
+#[test]
+fn dock_reopen_opens_the_first_waiting_conversation_from_a_visible_or_hidden_window() {
+    for hidden in [false, true] {
+        let mut rig = Rig::new(false, false, false);
+        rig.rt.state.demo = true;
+        rig.rt.state.people_panel.memories = serde_json::json!({"memories": [{"status": "proposed"}]});
+        rig.rt.update(|s, tx| assert!(!reopen(s, true, tx), "memory alone leaves the current page alone"));
+        let card = |mission: &str| locust_core::approval::Request {
+            approval_id: format!("approval-{mission}"), mission_id: mission.into(), runtime: "codex".into(),
+            kind: locust_core::approval::Kind::Command, summary: "Check storage".into(), detail: String::new(),
+            cwd: None, requested_at: String::new(), always_covers: None, always_key: None,
+            data_sent_says: None, reversible_says: None, patch: None, claude_input: None, skippable: false,
+            answer_in: None, questions: Vec::new(),
+        };
+        rig.rt.state.pending_approvals = vec![card("first"), card("second")];
+        rig.rt.state.recent = ["first", "second"].map(|id| crate::ConversationRow {
+            id: id.into(), title: id.into(), teammate: "Wren".into(), state: "running".into(),
+            started_by: "native".into(), updated: "2026-11-10T08:00:00Z".into(),
+        }).into();
+        rig.rt.update(|s, tx| {
+            if hidden { assert!(close_to_dock(s)); }
+            assert_eq!(reopen(s, !hidden, tx), hidden);
+        });
+        assert!(rig.seen.visible.get());
+        assert_eq!(crate::selected_conversation(&rig.rt.state).and_then(|(_, conv)| conv.conversation_id.as_deref()), Some("first"));
+        rig.rt.state.draft.replace_text("A reply in progress");
+        rig.rt.update(|s, tx| assert!(!reopen(s, true, tx)));
+        assert_eq!(rig.rt.state.draft.text, "A reply in progress");
+    }
 }

@@ -84,6 +84,13 @@ impl MarkdownStyle {
         self.table_head_fill = Color::TRANSPARENT;
         self
     }
+    /// Whether a [`Self::table_unwrapped`] table wider than the text wraps its cells to fit, each column
+    /// giving room by how much longer its longest line is than its longest word, as a browser lays out
+    /// `table-layout: auto`. It scrolls sideways only when the longest words alone are too wide. Off by default.
+    pub fn table_wraps(mut self, on: bool) -> Self {
+        self.table_wraps = on;
+        self
+    }
     /// The rounded outline around a table, or `None` for none; a rule then runs under the
     /// last row too, as on a web page. A [`Self::table_frame`] draws in its place.
     pub fn table_outline(mut self, outline: Option<Color>) -> Self {
@@ -267,7 +274,11 @@ impl Renderer {
         if s.table_unwrapped {
             let header = self.table_row(&t.head, head_maps, t, &cols, Some(&cols.natural), self.head_font(), s.table_head_text, self.head_pad(), "columnheader").key("th");
             let sep = |key: String| el().key(key).w_full().h(1.0).fill(s.table_rule).a11y_hidden();
-            let mut table = col().role("table").w(total).child(header).child(sep("s-head".into()));
+            let mut table = col().role("table").w(total);
+            if s.table_wraps {
+                table = table.max_w_frac(1.0).min_w(cols.fit.iter().sum());
+            }
+            table = table.child(header).child(sep("s-head".into()));
             for (i, cells) in t.rows.iter().enumerate() {
                 let map = row_maps.get(i).map_or(&[][..], Vec::as_slice);
                 table = table.child(self.table_row(cells, map, t, &cols, Some(&cols.natural), self.body_font(), s.text, s.table_pad, "cell").key(format!("r{i}")));
@@ -417,12 +428,18 @@ impl Renderer {
                         .align(align),
                 )
                 .w_full();
-            let content = if self.s.table_unwrapped { content.no_wrap() } else { content };
+            let content = if self.s.table_unwrapped && !self.s.table_wraps { content.no_wrap() } else { content };
             // Full width: each column's share of the row is its share of the natural width, so
             // a wider row widens columns in proportion and a narrower one shrinks them as
             // without it. A table that scrolls never shrinks a column below its content.
             let cell = col().key(format!("c{j}")).role(cell_role);
             let cell = match (widths.and_then(|w| w.get(j)), self.s.table_full_width && total > 0.0, self.scroll_wide) {
+                // The weight is scaled up because flex hands out only part of the room when the weights add up to
+                // less than one.
+                (Some(w), ..) if self.s.table_unwrapped && self.s.table_wraps => {
+                    let fit = cols.fit[j].min(*w);
+                    cell.w(*w).min_w(fit).shrink_weight(if *w > 0.0 { (*w - fit) / *w * 1000.0 } else { 0.0 })
+                }
                 (Some(w), ..) => cell.w(*w),
                 (None, false, _) => cell.w(*natural).shrink().min_w(*min),
                 (None, true, false) => cell.w_frac(natural / total).shrink().min_w(*min),

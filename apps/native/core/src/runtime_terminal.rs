@@ -723,7 +723,7 @@ pub fn catch_up(anchor: &str) -> Result<usize, String> {
 /// newest turn, recorded as the next turns of the conversation, owned by its teammate. The newest tip and the durable
 /// watermark keep anything from coming back twice.
 pub fn catch_up_with(anchor: &str, facts: &CatchUpFacts) -> Result<CaughtUp, String> {
-    let _one = crate::invariants::lock(&CATCHING_UP);
+    let _one = crate::invariants::gate(&CATCHING_UP);
     let unchanged = CaughtUp { imported: 0, latest: anchor.to_owned(), owners: Default::default() };
     let newest = crate::native::real_tip(anchor)?;
     // A running turn is its conversation's newest: nothing continues one.
@@ -757,13 +757,26 @@ pub fn catch_up_with(anchor: &str, facts: &CatchUpFacts) -> Result<CaughtUp, Str
     let Some(text) = facts.reader.read(runtime, &id) else {
         return Ok(settled);
     };
-    let imports = match facts.store.seeded_json("terminal-imports.json", serde_json::json!({})) {
+    // Initial imports also change this watermark. Hold the shared gate only
+    // once the external source has been read, and do not branch from a tip
+    // another process advanced while the read was in progress.
+    let _shared = crate::shared_write::lock(facts.store, "terminal-imports.json")
+        .inspect_err(|_| facts.reader.forget(runtime, &id))?;
+    if crate::native::real_tip(anchor)? != newest {
+        facts.reader.forget(runtime, &id);
+        return Ok(settled);
+    }
+    let imports = match facts.store.seeded_json_locked("terminal-imports.json", serde_json::json!({})) {
         Ok(imports) if imports.is_object() => imports,
         _ => {
             facts.reader.forget(runtime, &id);
             return Err("Terminal import history could not be read. Nothing was imported.".into());
         }
     };
+    if imports[&id].get("pending").is_some() {
+        facts.reader.forget(runtime, &id);
+        return Err("An interrupted import has not finished. Open the import list before bringing in terminal activity.".into());
+    }
     let end = rows
         .last()
         .and_then(|r| r["occurredAt"].as_str())

@@ -285,8 +285,7 @@ pub(super) fn load_composer_store(s: &mut State) {
 // The app and its first-frame tests enter through the same persisted preference path.
 pub(super) fn load_startup_appearance(s: &mut State, store: &store::Store, platform: &str) {
     let prefs = crate::workspace_settings::load_appearance_for_platform(store, platform);
-    s.appearance = prefs.theme.to_appearance();
-    s.settings_panel.theme = prefs.theme;
+    crate::settings_panel::apply_theme(s, prefs.theme);
     s.settings_panel.look = prefs.look;
     s.settings_panel.glass_ground = prefs.glass_ground;
     // Put behind the page before the window is first shown (main/index.ts:1606).

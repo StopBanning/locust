@@ -226,6 +226,47 @@ fn the_file_view_point_hint_floats_over_both_frames_without_moving_the_page() {
     }
 }
 
+// FileViewer.tsx:319–325 and shell.css:21214–21234,25494–25501.
+#[test]
+fn the_mounted_file_point_hint_is_frosted_only_in_liquid() {
+    let css = |selector: &str, token: &str| {
+        CSS.split_once(selector).unwrap().1.split_once('}').unwrap().0
+            .lines().find_map(|line| line.trim().strip_prefix(token))
+            .unwrap().trim().trim_end_matches(';')
+    };
+    for dark in [true, false] {
+        for liquid in [true, false] {
+            let (_folder, mut rt) = fixture(dark);
+            rt.update(|s, _| {
+                s.mac_glass = liquid;
+                s.settings_panel.liquid_offered = liquid;
+                s.settings_panel.look = if liquid { locust_core::workspace_settings::LookChoice::Liquid } else { locust_core::workspace_settings::LookChoice::Standard };
+            });
+            rt.frame(0.25);
+            press(&mut rt, "file-reader/point");
+            // The page's measured width sets the hint's own on the frame after, so it is read once it has settled.
+            rt.frame(0.0);
+            let hint = info(&rt, "file-reader/pagehint");
+            let paint = rt.state.file_view_page.positioned_hint.as_ref()
+                .unwrap_or_else(|| panic!("the native hint receives its paint: dark={dark} liquid={liquid} picking={}", rt.state.file_view_page.picking.is_some()));
+            let selector = if dark { ":root[data-look='liquid'] {" } else { ":root[data-look='liquid'][data-theme='light'] {" };
+            let expected = if liquid {
+                crate::look::parse_color(css(selector, "--lc-liquid-float:")).unwrap()
+            } else {
+                Look::new(dark).c("bg-control")
+            };
+            // One 8-bit step of alpha apart at most: the sheet's own number and the token it became.
+            let same = |a: rune::Color, b: rune::Color| [(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)].iter().all(|(a, b)| (a - b).abs() < 1.0 / 255.0);
+            assert!(same(hint.fill, expected), "dark={dark} liquid={liquid}: {:?}, the sheet's {expected:?}", hint.fill);
+            assert!(same(paint.fill, expected) && paint.frosted == liquid, "dark={dark} liquid={liquid}: {:?}", paint.fill);
+            let blur = rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR
+                && i.rect.iter().zip(hint.rect).all(|(px, pt)| (px / i.params[3] - pt).abs() <= 1.0));
+            assert_eq!(blur, liquid, "dark={dark}: {:?}, blurs {:?}", hint.rect, rt.instances.iter()
+                .filter(|i| i.params[1] == rune::render::KIND_BACKDROP_BLUR).map(|i| i.rect).collect::<Vec<_>>());
+        }
+    }
+}
+
 // App.tsx:2341–2343 stays on the source when the page is refused; the reason it swallows is shown as DocPreview.tsx:57,64
 // shows it, in `.lc-viewer__refusal`'s ink (shell.css:21690–21695).
 #[test]

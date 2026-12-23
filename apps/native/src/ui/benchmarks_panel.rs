@@ -222,7 +222,7 @@ fn render_row(s: &State, entry: &BenchmarkEntry, now_ms: i64, first: bool, l: &c
     let owner = entry.teammate_id.as_ref().and_then(|id| s.teammates.iter().find(|t| &t.id == id));
     let face = owner.map_or_else(
         || glyph(l, &TARGET, 14.0, Some(ink_muted)).key("benchmark-target"),
-        |t| crate::look::faces::face(None, &t.id, &t.name, s.looks.get(&t.id), 22.0, false, l),
+        |t| crate::look::faces::worn_face(s, &format!("benchmark-{}", entry.compare_id), &t.id, &t.name, s.looks.get(&t.id), 22.0, l),
     );
     let ago = crate::rail::short_ago(Some(&entry.last_at), now_ms).unwrap_or_default();
     let question = rune::TextStyle { weight: 500.0, ..type_::SIDEBAR_HEAD }.lh(14.0 * type_::LEADING);

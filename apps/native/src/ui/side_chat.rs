@@ -529,7 +529,11 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
     let mut chip = el().key("selection-ask");
     // In Liquid glass the frosted ground holds under the pointer (shell.css:25494 outweighs `.lc-selectionask:hover`).
     if !crate::window_glass::liquid(s) {
-        chip = chip.hover(l.c("bg-selected"));
+        chip = chip.hover(l.c("hover-surface-strong"));
+    }
+    // shell.css:22509,22512 and tokens.css:353,905.
+    for shadow in l.t.shadows("shadow-pending") {
+        chip = chip.box_shadow(shadow);
     }
     Some(crate::window_glass::frosted_surface(s, p.dark,
         chip
@@ -541,7 +545,7 @@ pub(super) fn selection_ask_chip(s: &State, p: &Palette) -> Option<El> {
             .px(12.0)
             .py(6.0)
             .radius(crate::look::shape::SIDE_CHAT_SELECTION_ASK_CHIP_SELECTION_ASK)
-            .fill(l.c("bg-raised-2"))
+            .fill(l.c("bg-raised"))
             .border(1.0, l.c("border-strong"))
             .child(
                 text("Ask about this")

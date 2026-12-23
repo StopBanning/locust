@@ -76,6 +76,7 @@ impl DeactivationHandler for Deactivation {
 pub struct AccessibilityLink {
     shared: Arc<Shared>,
     adopted: bool,
+    clip_bounds: bool,
 }
 
 impl Default for AccessibilityLink {
@@ -87,7 +88,7 @@ impl AccessibilityLink {
     pub fn new() -> Self { Self::default() }
 
     pub(crate) fn with_wake(wake: crate::Waker) -> Self {
-        AccessibilityLink { shared: Arc::new(Shared { inbox: Mutex::default(), wake }), adopted: false }
+        AccessibilityLink { shared: Arc::new(Shared { inbox: Mutex::default(), wake }), adopted: false, clip_bounds: false }
     }
 
     /// What an assistive client's first request does: the next update holds the whole tree.
@@ -114,7 +115,7 @@ impl AccessibilityLink {
         self.adopt(rt);
         let inbox = self.take();
         if inbox.deactivate { rt.a11y_deactivate(); }
-        if inbox.activate { rt.a11y_activate(name); }
+        if inbox.activate { rt.a11y_activate_with_clipping(name, self.clip_bounds); }
         if log() && (inbox.activate || inbox.deactivate) { eprintln!("rune: a11y {name:?}: {}", if inbox.activate { "activated" } else { "deactivated" }); }
         let mut queued = false;
         for request in &inbox.actions {
@@ -150,7 +151,10 @@ impl Adapter {
     /// (the `accessibility` feature off, the web, iOS).
     #[allow(unused_variables)]
     pub(crate) fn new(window: &winit::window::Window, wake: crate::Waker) -> Option<Self> {
-        let link = AccessibilityLink::with_wake(wake);
+        let link = AccessibilityLink {
+            clip_bounds: cfg!(target_os = "macos"),
+            ..AccessibilityLink::with_wake(wake)
+        };
         #[cfg(all(feature = "accessibility", target_os = "windows"))]
         return windows::Adapter::new(window, Activation(link.shared.clone()), Actions(link.shared.clone())).map(|inner| Adapter { link, inner });
         #[cfg(all(feature = "accessibility", target_os = "macos"))]

@@ -933,3 +933,28 @@ fn linked_chat_closing_other_runs_during_admission_replays_only_the_links_own_en
     assert_eq!(own[1].extra.answer_to.as_deref(), Some("78"));
     assert!(!sent.iter().any(|m| m.text.contains("Do not send this.")));
 }
+
+#[test]
+fn a_chat_app_still_answers_after_a_panic_under_turn_lock() {
+    let h = make_harness("panic-turn-lock", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    *h.app.transport.during_post.lock().unwrap() = Some(Box::new(|| {
+        panic!("boom during chat reply");
+    }));
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            h.link.handle_message(incoming("user_1", "chat_1", "90", Some("/help"), now));
+        }))
+        .is_err()
+    );
+    let before = h.app.transport.sent.lock().unwrap().len();
+    h.link.handle_message(incoming("user_1", "chat_1", "91", Some("/who"), now));
+    let sent = h.app.transport.sent.lock().unwrap();
+    assert_eq!(sent.len(), before + 1, "chat app should send a new reply after an earlier panic under turn_lock");
+    assert!(
+        sent.last().unwrap().text.contains("Your teammates"),
+        "expected /who reply after panic, got: {}",
+        sent.last().unwrap().text
+    );
+}

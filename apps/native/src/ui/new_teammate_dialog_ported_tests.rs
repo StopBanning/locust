@@ -384,6 +384,20 @@ fn it_is_a_dialog_560_wide_with_its_head_sub_title_and_close() {
     assert_eq!(info(&rt, "team-dialog-title").text.as_deref(), Some(said("{editing ? '", "'").as_str()));
 }
 
+// NewTeammateDialog.tsx:517–530 and shell.css:10821–10830 use a centered single-line input.
+#[test]
+fn the_name_line_is_centered_in_the_input() {
+    let mut rt = draw_screen(state(None), (1100.0, 900.0));
+    press(&mut rt, "person-field-0");
+    rt.paste("Ada");
+    rt.frame(0.05);
+    let entry = info(&rt, "person-field-0");
+    let [_, y, _, height] = entry.rect;
+    let [_, caret_y, _, caret_height] = entry.caret.expect("Name takes focus");
+    assert!(near(height, length(&look(), decl(".lc-input", "height"))));
+    assert!((caret_y + caret_height / 2.0 - (y + height / 2.0)).abs() < 2.0, "{entry:?}");
+}
+
 #[test]
 fn the_foot_is_cancel_then_the_primary_at_the_right_and_the_body_scrolls_between() {
     // `.lc-dialog__foot` (shell.css:11262-11270), `.lc-dialog__body` (10785-10794), `max-height` (10708); the buttons

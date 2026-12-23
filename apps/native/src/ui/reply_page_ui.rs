@@ -68,16 +68,8 @@ pub(super) fn page_control(key: String, path: String, p: &Palette) -> El {
     crate::look::controls::button(&l, RUN_THE_PAGE, crate::look::controls::Tone::Neutral, false)
         .key(key)
         .on_press(move |s: &mut State| {
-            let folder = selected_conversation(s)
-                .and_then(|(t, _)| {
-                    t.folder.clone().filter(|f| !f.is_empty()).or_else(|| {
-                        s.data
-                            .as_ref()
-                            .and_then(|store| native::folder_for(t, store.electron()).ok())
-                            .map(|p| p.to_string_lossy().into_owned())
-                    })
-                })
-                .or_else(|| s.home.folder_path.clone().filter(|f| !f.is_empty()));
+            // Where the conversation ran, as Changes and the file links beside it have it, not where a new one would.
+            let folder = crate::thread_view::conversation_folder(s).map(|path| path.to_string_lossy().into_owned());
             let Some(folder) = folder else {
                 s.status = "This conversation has no folder, so the page has nowhere to run.".into();
                 s.status_tone = StatusTone::Muted;

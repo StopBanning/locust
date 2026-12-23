@@ -660,8 +660,8 @@ fn runner_choice(s: &State, p: &Palette) -> El {
         line.push('.');
         let l = crate::look::controls::Look::of(p);
         return row().gap(l.t.px("space-2")).center_y()
-            .child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name,
-                s.looks.get(&teammate.id), 22.0, s.settings_panel.settings.terminal_faces, &l)
+            .child(crate::look::faces::worn_face(s, "routine-runner", &teammate.id, &teammate.name,
+                s.looks.get(&teammate.id), 22.0, &l)
                 .key("routine-runner-face"))
             .child(text(line).key("routine-runs-it").font(type_::LABEL).color(p.secondary).wrap().shrink());
     }
@@ -1370,7 +1370,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
     actions = actions.child(remove);
     let mut face = el().size(22.0, 22.0).key(format!("routine-face-{id}"));
     if let Some(mate) = owner {
-        face = crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 22.0, s.settings_panel.settings.terminal_faces, l)
+        face = crate::look::faces::worn_face(s, &format!("routine-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), 22.0, l)
             .key(format!("routine-face-{id}"));
     }
     let mut line = row().key(format!("routine-line-{id}")).w_full().gap(gap).items_start();
@@ -1663,7 +1663,7 @@ fn empty_shelf(s: &State, p: &Palette, templates: &[locust_core::routine_templat
             // The owner's face at `BOT_SIZE.savableRow` (AutomationsScreen.tsx:240-243, botSizes.ts:51).
             if let Some(mate) = s.teammates.iter().find(|t| t.id == item.row.teammate) {
                 line = line.child(
-                    crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, s.settings_panel.settings.terminal_faces, &l)
+                    crate::look::faces::worn_face(s, &format!("routine-savable-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, &l)
                         .key(format!("routine-savable-face-{id}")),
                 );
             }
@@ -2226,41 +2226,36 @@ fn changes_card(s: &State, r: &Value, card: El, p: &Palette) -> El {
 
 /// BoardScreen.tsx's routine wait: a routine whose copy waits for Keep or Discard sits in Needs you, above the
 /// conversations, with its teammate's face, Keep, Discard (asked first) and Open the copy -- the same settle the
-/// Routines screen uses. The rest of the card opens Routines with that routine in view.
+/// Routines screen uses. Its title line opens Routines with that routine in view.
 pub(super) fn board_wait_card(s: &State, id: &str, name: &str, l: &crate::look::controls::Look) -> El {
-    use crate::look::controls::{self, Tone};
+    use crate::conversation_board::{wait_card, wait_open};
     let mate = s.org.routines.iter().find(|r| r.id == id).and_then(|r| r.teammate.as_deref())
         .and_then(|tid| s.teammates.iter().find(|t| t.id == tid));
-    let mut meta = row().gap(6.0).center_y();
-    if let Some(mate) = mate {
-        meta = meta.child(text(mate.name.clone()).font(type_::LABEL).color(l.c("text-secondary")));
-    }
-    meta = meta.child(text("Waiting for you").font(type_::LABEL).color(l.c("amber-text")));
+    // `faceOf` (BoardScreen.tsx:129-134): the owner's face at `BOT_SIZE.conversationOwner`, or an empty ring.
+    let face = mate.map(|mate| crate::look::faces::worn_face(s, &format!("board-routine-{id}"), &mate.id, &mate.name, s.looks.get(&mate.id), 20.0, l));
     let target = s.routines.file["routines"].as_array().into_iter().flatten()
         .find(|r| r["routineId"] == id).and_then(|r| DiscardTarget::from_row(r, true));
     let (keep, copy, open) = (id.to_owned(), id.to_owned(), id.to_owned());
-    let actions = row().w_full().gap(8.0).flex_wrap()
-        .child(controls::button(l, "Keep", Tone::Active, false).role("button").label("Keep").key(format!("board-routine-keep-{id}"))
-            .on_press(move |s: &mut State| settle(s, &keep, locust_core::routine_recovery::Settle::Keep)))
-        .child(discard_button(s, l, name, format!("board-routine-discard-{id}"), target))
-        .child(controls::ghost_button(l, "Open the copy").role("button").label("Open the copy").key(format!("board-routine-copy-{id}"))
-            .on_press(move |s: &mut State| open_copy(s, &copy)));
-    let mut card = row().w_full().gap(12.0).padding(10.0).radius(crate::look::shape::ROUTINES_PANEL_BOARD_WAIT_CARD_BOARD_ROUTINE).fill(l.c("amber-tint")).border(1.0, l.c("amber-border"))
-        .key(format!("board-routine-{id}"));
-    if let Some(mate) = mate {
-        card = card.child(crate::look::faces::face(s.image_cache.as_deref(), &mate.id, &mate.name, s.looks.get(&mate.id), 26.0,
-            s.settings_panel.settings.terminal_faces, l));
-    }
-    card.child(col().grow(1.0).shrink().gap(6.0)
-            .child(text(name.to_owned()).font(type_::BODY).color(l.c("text-primary")).wrap().key(format!("board-routine-name-{id}")))
-            .child(meta)
-            .child(actions))
+    let head = wait_open(l, id, face, name, mate.map(|mate| mate.name.as_str()), "Waiting for you")
+        .key(format!("board-routine-open-{id}"))
         .on_press_tx(move |s: &mut State, tx| {
             if crate::pages::is(s, crate::pages::Page::Board) {
                 crate::pages::show(s, crate::pages::Page::Conversation);
             }
             show_routine(s, &open, tx);
-        })
+        });
+    let acts = vec![
+        crate::look::controls::primary_button(l, "Keep", false).key(format!("board-routine-keep-{id}"))
+            .on_press(move |s: &mut State| settle(s, &keep, locust_core::routine_recovery::Settle::Keep)),
+        discard_button(s, l, name, format!("board-routine-discard-{id}"), target),
+        // `.lc-linkbutton` (shell.css:4029-4037), at the card's own size.
+        row().center_y().key(format!("board-routine-copy-{id}")).role("button").label("Open the copy").focusable(true)
+            .focus_ring(2.0, 2.0, l.c("focus-ring"))
+            .child(text("Open the copy").font(type_::BODY).color(l.c("lime"))
+                .spans(vec![rune::Span::new(0, "Open the copy".len()).underline(l.c("lime"))]))
+            .on_press(move |s: &mut State| open_copy(s, &copy)),
+    ];
+    wait_card(l, format!("board-routine-{id}"), head, Vec::new(), acts)
 }
 
 /// Open the folder a routine's copy is in (the Routines screen's and the Board's Open the copy).

@@ -173,7 +173,7 @@ impl RuntimeCommands<'_> {
         if !COMMAND_RUNTIMES.contains(&runtime) {
             return Err(format!("{runtime} lists no commands of its own."));
         }
-        let _writing = crate::invariants::lock(&WRITING);
+        let _writing = crate::invariants::gate(&WRITING);
         let mut held = self.held();
         if held.get(runtime).map(Vec::as_slice).unwrap_or(&[]) == commands {
             return Ok(false);
@@ -248,15 +248,22 @@ pub fn list_changes() -> u64 {
 /// The lists the window shows, as it reads them (index.ts:6934-6939, the window's runtime-commands read): the first
 /// read with Claude Code ready here asks it for its own in the background (`refreshListedCommands('claude')`), and with
 /// them the models its picker lists, so both are there for the window's next read.
-pub fn read_for_window(store: &Store, folder: &std::path::Path) -> BTreeMap<String, Vec<CommandInfo>> {
-    let ready = crate::agents::held_answer().is_some_and(|found| found.iter().any(|f| f.id == "claude" && f.installed && f.ready));
+pub fn read_for_window(
+    store: &Store,
+    folder: &std::path::Path,
+    claude_ready: bool,
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+) -> BTreeMap<String, Vec<CommandInfo>> {
     let (asking, at) = (store.clone(), folder.to_path_buf());
-    ask_claude_once_with(ready, move || {
+    ask_claude_once_with(claude_ready, move || {
         let learned = crate::runtime::claude::bare_command(&at)
             .map_err(|e| e.to_string())
             .and_then(|claude| learn_claude_for_window(&asking, claude, &at, crate::runtime::claude_commands::Wait::default()));
         if let Err(why) = learned {
             crate::diagnostic_log::note(asking.root(), "runtime-commands", &format!("could not list claude's commands: {why}"));
+        }
+        if let Some(wake) = wake {
+            wake();
         }
     });
     for_store(store).list()

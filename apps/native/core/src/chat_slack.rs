@@ -172,6 +172,24 @@ impl SlackTransport {
     }
 
     fn open(self: &Arc<Self>) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.open_once())).is_err() {
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let wait = {
+                let mut s = crate::invariants::lock(&self.sock);
+                if s.socket.is_some() {
+                    return;
+                }
+                let w = s.backoff_ms;
+                s.backoff_ms = (s.backoff_ms * 2).min(60_000);
+                w
+            };
+            self.later(wait);
+        }
+    }
+
+    fn open_once(self: &Arc<Self>) {
         if self.stopped.load(Ordering::SeqCst) {
             return;
         }
@@ -292,10 +310,14 @@ impl SlackTransport {
         let Ok(env) = serde_json::from_str::<Value>(raw) else { return };
         if let Some(eid) = env["envelope_id"].as_str() {
             if let Some(ws) = crate::invariants::lock(&self.sock).socket.clone() {
-                let _ = ws.send_text(&json!({ "envelope_id": eid }).to_string());
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = ws.send_text(&json!({ "envelope_id": eid }).to_string());
+                }));
             }
         }
-        match env["type"].as_str() {
+        // Envelope is already acknowledged above so one panicking message costs only that
+        // message and is never replayed.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match env["type"].as_str() {
             Some("hello") => {
                 {
                     let mut s = crate::invariants::lock(&self.sock);
@@ -344,7 +366,7 @@ impl SlackTransport {
                 });
             }
             _ => {}
-        }
+        }));
     }
 
     fn closed(self: &Arc<Self>, conn_id: u64) {
@@ -368,7 +390,9 @@ impl SlackTransport {
             (was_hello, wait)
         };
         if !was_hello {
-            self.events.trouble("Slack could not be reached. Locust keeps trying.", false);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.events.trouble("Slack could not be reached. Locust keeps trying.", false);
+            }));
         }
         self.later(wait_ms);
     }
@@ -797,6 +821,77 @@ mod tests {
             "payload": { "event": { "type": "message", "channel": "D01", "channel_type": "im", "user": "U01", "text": "Ada: check the build", "ts": now_ts2 } }
         }).to_string());
         assert_eq!(started.lock().unwrap().as_slice(), &[("t_ada".into(), "check the build".into())]);
+        link.dispose();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slack_panicking_message_costs_only_that_message_and_never_replays_it() {
+        static SEQ: AtomicU64 = AtomicU64::new(100);
+        let dir = std::env::temp_dir().join(format!("locust-sl-panic-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::create_dir_all(&dir);
+        let fake = FakeSlack::new();
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let panicked = Arc::new(AtomicBool::new(false));
+        let link = create_slack_link(
+            SlackOptions { http: fake.clone(), ws: fake.clone(), api: Some(Arc::new(|| "http://127.0.0.1:1".into())) },
+            ChatLinkOptions {
+                directory: dir.clone(),
+                secrets: Arc::new(FakeSecretBox),
+                refusal: Arc::new(|| None),
+                computer: Arc::new(|| "DESK-PC".into()),
+                team: Arc::new(|| vec![ChatTeammate { teammate_id: "t_ada".into(), name: "Ada".into(), role: "Research".into() }]),
+                start: {
+                    let st = started.clone();
+                    let panicked = panicked.clone();
+                    Arc::new(move |tid, text, _| {
+                        st.lock().unwrap().push((tid.to_owned(), text.to_owned()));
+                        if !panicked.swap(true, Ordering::SeqCst) {
+                            panic!("boom while starting slack turn");
+                        }
+                        ChatStart::Ok { mission_id: "m2".into() }
+                    })
+                },
+                read: Arc::new(|_| None),
+                live: Arc::new(|_| false),
+                carried: Arc::new(|_| false),
+                waiting: Arc::new(|| vec![]),
+                decide: Arc::new(|_| false),
+                changed: None,
+                note: None,
+                now: None,
+                typing_ms: Some(100),
+            },
+        );
+        let ok = link.set_token(TokenInput::Slack(SlackTokens { bot: fake.bot_token.clone(), app: fake.app_token.clone() }));
+        let code = ok.code.unwrap().code;
+        for _ in 0..40 {
+            if fake.callbacks.lock().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let cb = fake.callbacks.lock().unwrap().clone().unwrap();
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        cb.on_message(json!({
+            "type": "events_api",
+            "envelope_id": "env_pair",
+            "payload": { "event": { "type": "message", "channel": "D01", "channel_type": "im", "user": "U01", "text": code, "ts": format!("{secs}.000001") } }
+        }).to_string());
+        cb.on_message(json!({
+            "type": "events_api",
+            "envelope_id": "env_bad",
+            "payload": { "event": { "type": "message", "channel": "D01", "channel_type": "im", "user": "U01", "text": "Ada: first", "ts": format!("{secs}.000002") } }
+        }).to_string());
+        cb.on_message(json!({
+            "type": "events_api",
+            "envelope_id": "env_good",
+            "payload": { "event": { "type": "message", "channel": "D01", "channel_type": "im", "user": "U01", "text": "Ada: second", "ts": format!("{secs}.000003") } }
+        }).to_string());
+        assert_eq!(
+            started.lock().unwrap().as_slice(),
+            &[("t_ada".into(), "first".into()), ("t_ada".into(), "second".into())]
+        );
         link.dispose();
         let _ = std::fs::remove_dir_all(&dir);
     }

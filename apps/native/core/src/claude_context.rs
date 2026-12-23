@@ -548,7 +548,7 @@ impl ClaudeContextReader {
 
     /// `remember`: keep a turn's launch so `/context` can run with the same flags after it ends.
     pub fn remember(&self, mission_id: &str, launch: ClaudeContextLaunch) -> Result<(), String> {
-        let _write = self.writes.lock().unwrap();
+        let _write = crate::invariants::gate(&self.writes);
         let saved = {
             let mut inner = self.inner.lock().unwrap();
             self.load(&mut inner)?;
@@ -631,7 +631,7 @@ impl ClaudeContextReader {
             None
         };
         let launch = {
-            drop(self.writes.lock().unwrap());
+            drop(crate::invariants::gate(&self.writes));
             let mut inner = self.inner.lock().unwrap();
             if self.load(&mut inner).is_err() {
                 drop(inner);

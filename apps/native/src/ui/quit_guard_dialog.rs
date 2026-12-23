@@ -42,7 +42,18 @@ fn live_runs_and_names(s: &State) -> (usize, Vec<String>) {
     (running.len(), names)
 }
 
+/// Quit, asked first when somebody is working.
 pub(super) fn request_close(s: &mut State, tx: &mut Tx) {
+    close(s, tx, false);
+}
+
+/// The window's own close: the red button and Command-W. A Mac app stays in the Dock with no window
+/// (Electron main/index.ts:11497-11499), so its routines, rooms and background runs go on; only a quit ends them.
+pub(super) fn request_window_close(s: &mut State, tx: &mut Tx) {
+    close(s, tx, true);
+}
+
+fn close(s: &mut State, tx: &mut Tx, window_only: bool) {
     let (live_runs, names) = live_runs_and_names(s);
     let moment = CloseMoment {
         live_runs,
@@ -63,6 +74,12 @@ pub(super) fn request_close(s: &mut State, tx: &mut Tx) {
         s.quit_guard.detail = q.detail;
         return;
     }
+    #[cfg(any(test, target_os = "macos"))]
+    if window_only && !moment.app_quitting && !moment.confirmed && crate::menu_bar::window::close_to_dock(s) {
+        return;
+    }
+    #[cfg(not(any(test, target_os = "macos")))]
+    let _ = window_only;
     s.quit_guard.quit_requested = true;
     tx.quit();
 }

@@ -66,6 +66,7 @@ fn reload(s: &mut State) {
     // The shell and own-command host is also window-owned here; Reload must not kill its processes.
     let mut fresh = State::default();
     fresh.engine = s.engine;
+    fresh.native_appearance = s.native_appearance;
     if fresh.engine.is_none() {
         // A first engine choice already under way must not be started twice.
         fresh.team = std::mem::take(&mut s.team);

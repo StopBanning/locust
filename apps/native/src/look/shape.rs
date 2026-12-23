@@ -57,7 +57,6 @@ pub(crate) const BACKUP_SECTION_DANGER_BUTTON_CORNER: f32 = 6.0;
 pub(crate) const BACKUP_SECTION_NETWORK_RECEIPT_PRIVACY_NETWORK_FOLD: f32 = 4.0;
 pub(crate) const BENCHMARKS_PANEL_RENDER_ROW_BENCHMARK_METER: f32 = 2.0;
 pub(crate) const BENCHMARKS_PANEL_RENDER_ROW_BENCHMARK_SCORE: f32 = 2.0;
-pub(crate) const BESIDE_BESIDE_PANEL_CORNER: f32 = 8.0;
 pub(crate) const BOOT_SCREEN_BOOT_BEZEL: f32 = 24.0;
 pub(crate) const BOOT_SCREEN_BOOT_GLASS: f32 = 12.0;
 pub(crate) const BOOT_SCREEN_BOOT_LED: f32 = 2.5;
@@ -150,12 +149,10 @@ pub(crate) const HOME_PANEL_COVER_GLASS: f32 = 10.0;
 pub(crate) const HOME_PANEL_COVER_HOME_COVER_GLASS: f32 = 10.0;
 pub(crate) const HOME_PANEL_COVER_MACHINE: f32 = 18.0;
 pub(crate) const HOME_PANEL_HOME_TEAM_CARD_EYE: f32 = 6.0;
-pub(crate) const HOME_PANEL_PRIMARY_CORNER: f32 = 6.0;
 // Existing Electron reference: shell.css:6112–6114.
 pub(crate) const HOME_PANEL_SPLASH_WHATS_NEW_SPLASH: f32 = 14.0;
 pub(crate) const HOME_PANEL_STATE_PILL_HOME_CARD_STATE_DOT: f32 = 3.0;
 pub(crate) const HOME_PANEL_STATE_PILL_PILL: f32 = 999.0;
-pub(crate) const HOME_PANEL_TEAMMATE_PRESENCE_CORNER: f32 = 3.0;
 pub(crate) const IMPORT_DIALOG_VIEW_AT_IMPORT_DIALOG_LIST: f32 = 8.0;
 pub(crate) const INSPECTOR_PANEL_BUTTON: f32 = 6.0;
 pub(crate) const INSPECTOR_PANEL_CORNER: f32 = 6.0;
@@ -176,7 +173,7 @@ pub(crate) const MESSAGES_PLAN_PEEK_LIVE_STEP_PEEK_WORDS: f32 = 999.0;
 pub(crate) const MESSAGES_SAID_MID_TURN_CORNER: f32 = 10.0;
 pub(crate) const MESSAGES_SENT_FILES_ROW_PILL: f32 = 999.0;
 pub(crate) const MISSIONS_SCREEN_MISSIONS_ROWS: f32 = 12.0;
-pub(crate) const MISSIONS_SCREEN_MISSION_ROW_MISSIONS: f32 = 4.0;
+pub(crate) const MISSIONS_SCREEN_MISSION_ROW_MISSIONS: f32 = 3.5;
 pub(crate) const MISSIONS_SCREEN_MISSION_ROW_MISSIONS_PICK: f32 = 3.0;
 pub(crate) const NOTICED_ROWS_ROW_CORNER: f32 = 8.0;
 pub(crate) const PDF_PAGES_UI_CARD_PDF_CARD: f32 = 3.0;
@@ -229,7 +226,12 @@ pub(crate) const REFERENCE_CHIPS_PICKER_BUTTON_PILL: f32 = 50.0;
 pub(crate) const REMOTE_CONTROL_CARD_SECTION_REMOTE_CONTROL: f32 = 12.0;
 // Existing Electron reference: shell.css:25607–25622.
 pub(crate) const REMOTE_MCP_CARD_IN_DOOR_BOX_REMOTE_MCP_DOOR_BOX: f32 = 12.0;
-pub(crate) const REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB: f32 = 4.0;
+// `.lc-replypage__tab` (shell.css:23155-23165).
+pub(crate) const REPLY_ACTIONS_REPLY_MARKDOWN_DIAGRAM_MODE_TAB: f32 = 6.0;
+/// `.lc-replypage__tabs` (shell.css:23147-23153).
+pub(crate) const REPLY_DIAGRAM_TAB_TRACK: f32 = 8.0;
+/// The drawing's stage is square: its frame's own corners round it.
+pub(crate) const REPLY_DIAGRAM_STAGE: f32 = 0.0;
 pub(crate) const REPLY_ACTIONS_REPLY_STYLE_OVERLAY: f32 = 8.0;
 pub(crate) const REPLY_ACTIONS_STATUS_STRIP_CORNER: f32 = 3.0;
 // Existing Electron reference: shell.css:21020–21057.
@@ -249,7 +251,6 @@ pub(crate) const ROOM_SCREEN_VIEW_ROOM_ROOM_SIDE_BY_SIDE: f32 = 6.0;
 pub(crate) const ROOM_SCREEN_VIEW_TASK_BOARD_ROOM_TASKS: f32 = 8.0;
 pub(crate) const ROOM_SCREEN_VIEW_TASK_BOARD_ROOM_TASK_ADD_INPUT: f32 = 6.0;
 pub(crate) const ROOM_SCREEN_VIEW_TASK_ROW_ROOM_TASK_ACTIONS: f32 = 6.0;
-pub(crate) const ROUTINES_PANEL_BOARD_WAIT_CARD_BOARD_ROUTINE: f32 = 8.0;
 pub(crate) const ROUTINES_PANEL_HOOK_LINK_ROUTINE_HOOK_SECTION: f32 = 6.0;
 pub(crate) const ROUTINES_PANEL_INPUTS_EDITOR_ITEM: f32 = 6.0;
 pub(crate) const RUNTIME_COMMANDS_UI_AUTO_COMPACT_SECTION_AUTO_COMPACT_RECOMMENDED: f32 = 999.0;
@@ -388,3 +389,7 @@ pub(crate) const BROWSER_ACTIVITY_DOT: f32 = 6.0;
 
 /// PdfPages.tsx paper and waiting surface; Electron shell.css:24514–24521.
 pub(crate) const PDF_VIEWER_PAGE: f32 = 4.0;
+
+/// Rooms and Routines in the sidebar's row of places are square, so the line on their left stays straight
+/// (`.lc-sidebar__places button + button`, Electron shell.css:9584).
+pub(crate) const SIDEBAR_PLACE_AFTER_A_LINE: f32 = 0.0;

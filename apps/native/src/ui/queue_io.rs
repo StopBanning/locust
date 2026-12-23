@@ -25,7 +25,7 @@ pub(crate) struct QueueIo {
     closing: bool,
     flush_result: Option<Result<(), String>>,
     returning: Vec<TrackedStart>,
-    known_refusals: Vec<String>,
+    settled_ids: Vec<String>,
     deferred: std::collections::VecDeque<Intent>,
     #[cfg(test)]
     read_hook: Option<ReadHook>,
@@ -42,6 +42,16 @@ impl QueueIo {
     pub(crate) fn reading(&self) -> bool { self.managed && self.readable.is_none() }
     pub(crate) fn blocked(&self) -> bool {
         self.managed && (self.readable != Some(true) || self.writing())
+    }
+
+    /// An actual successful host reply owns both its attempt and its original
+    /// queue IDs. Navigation and the sidebar's provisional rows prove nothing.
+    pub(crate) fn admitted(&mut self, attempt: u64, originals: &[composer::QueuedRow]) {
+        if !self.managed || originals.is_empty() { return; }
+        let Some(at) = self.returning.iter().position(|entry|
+            entry.attempt == attempt && entry.ids.iter().map(String::as_str).eq(originals.iter().map(|row| row.id.as_str()))
+        ) else { return; };
+        self.settled_ids.extend(self.returning.remove(at).ids);
     }
 }
 
@@ -86,7 +96,6 @@ impl DraftAtPress {
 
 struct TrackedStart {
     attempt: u64,
-    page_visit: u64,
     ids: Vec<String>,
 }
 
@@ -303,27 +312,13 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Only a matching positively named start is proof of admission. A missing
-/// flight, a Stop, cancellation, or another start never clears this receipt.
-/// Detached first starts supply their matching admitted-row attempt too.
+/// Reply handlers have proved these exact IDs were admitted or definitely
+/// refused. Serialize their cleanup behind the current queue write, never
+/// infer proof from a missing flight, a page visit, or a list refresh.
 fn finish_proven_receipts(s: &mut State) {
-    if s.queue_io.blocked() || (s.queue_io.returning.is_empty() && s.queue_io.known_refusals.is_empty()) { return; }
+    if s.queue_io.blocked() || s.queue_io.settled_ids.is_empty() { return; }
     let Some(store) = s.data.clone() else { return; };
-    let on_screen = s.flight.as_ref().and_then(|f| f.conversation_id.as_deref())
-        .is_some_and(|conversation| crate::send_away::turn_on_screen(s, conversation).is_some());
-    let attempt = s.send_starts;
-    let page_visit = s.page_visit;
-    let admitted = &s.send_admitted_rows;
-    let mut ids = std::mem::take(&mut s.queue_io.known_refusals);
-    s.queue_io.returning.retain(|entry| {
-        // No navigation means the same Start remains on screen. Opening an
-        // older detached Start always increments page_visit (send_away.rs).
-        let proven = (on_screen && entry.attempt == attempt && entry.page_visit == page_visit)
-            || admitted.iter().any(|row| row.attempt == entry.attempt);
-        if proven { ids.extend(entry.ids.iter().cloned()); }
-        !proven
-    });
-    if ids.is_empty() { return; }
+    let ids = std::mem::take(&mut s.queue_io.settled_ids);
     s.queue_io.writing = Some(Intent::FinishReceipt);
     s.queue_io.answer.request((store, ids), move |(store, ids)| {
         Answer::Finished(composer::queue_store::finish_dispatch(&store, &ids))
@@ -346,7 +341,7 @@ pub(super) fn forget_receipt_tracking(s: &mut State, ids: &[String]) {
 
 pub(super) fn finish_known_refusal(s: &mut State, ids: Vec<String>) {
     forget_receipt_tracking(s, &ids);
-    s.queue_io.known_refusals.extend(ids);
+    s.queue_io.settled_ids.extend(ids);
     finish_proven_receipts(s);
 }
 
@@ -398,7 +393,7 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
             dispatch(s, tx);
             let attempt = crate::send_away::attempt_on_screen(s);
             if s.send_starts != before && attempt != u64::MAX {
-                s.queue_io.returning.push(TrackedStart { attempt, page_visit: s.page_visit, ids });
+                s.queue_io.returning.push(TrackedStart { attempt, ids });
             }
             if s.flight.is_none() && let Some(row) = s.queue_in_flight.take() {
                 keep_unacknowledged_queue_row(s, row);
@@ -637,7 +632,7 @@ mod job201_recovery_tests {
         // A second, unrelated receipt is left on the shelf (no live host).
         let other = s.queue_rows.pop().unwrap();
         composer::queue_store::write_dispatch(&disk.1, &s.queue_rows, &[other]).unwrap();
-        s.queue_io.returning.push(TrackedStart {attempt:17,page_visit:s.page_visit,ids:vec!["other".into()]});
+        s.queue_io.returning.push(TrackedStart {attempt:17,ids:vec!["other".into()]});
         press_queue_send(&mut s,&mut Tx::default(),"run_one","one",false);
         ready.recv_timeout(Duration::from_secs(30)).unwrap();
         poll_queue_io(&mut s,&mut Tx::default());
@@ -650,6 +645,122 @@ mod job201_recovery_tests {
         assert_eq!(reopened.queue_rows.len(),1);
         assert_eq!(reopened.queue_rows[0].id,"other");
         assert_eq!(reopened.queue_rows[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
+    }
+
+    #[test]
+    fn job202_admission_must_name_the_original_attempt_and_whole_fold() {
+        let disk = Disk::new(serde_json::json!([
+            {"id":"one","key":"run_one","text":"First words."},
+            {"id":"two","key":"run_one","text":"Second words."},
+            {"id":"other","key":"run_one","text":"Unconfirmed else."}
+        ]));
+        let (mut s, _) = boot(&disk);
+        let rows = s.queue_rows.clone();
+        composer::queue_store::write_dispatch(&disk.1, &[], &rows).unwrap();
+        s.queue_rows.clear();
+        s.queue_io.returning.push(TrackedStart {attempt:7,ids:vec!["one".into(),"two".into()]});
+        s.queue_io.admitted(6,&rows[..2]); // another attempt
+        s.queue_io.admitted(7,&rows[..1]); // not the fold we sent
+        s.queue_io.admitted(7,&rows[2..]); // another send in the same conversation
+        finish_proven_receipts(&mut s);
+        assert!(!s.queue_io.writing());
+        let (reopened, _) = boot(&disk);
+        assert_eq!(reopened.queue_rows.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["one","two","other"]);
+        assert!(reopened.queue_rows.iter().all(|r| r.held.as_deref() == Some(composer::queue::QUEUE_UNCERTAIN_NOTE)));
+    }
+
+    // conversationQueue.ts:44–63: success consumes exactly the rows removed
+    // for that send, irrespective of whether the conversation is still shown.
+    #[test]
+    fn job202_an_admitted_detached_queue_send_does_not_return_held_but_an_unknown_one_does() {
+        use rune::{Env, Runtime};
+        for (first, confirmed) in [(false, true), (true, true), (false, false)] {
+            let key = if first { "pending:tm_wren" } else { "run_one" };
+            let admitted = if first { "run_admitted" } else { "run_one" };
+            let disk = Disk::new(serde_json::json!([
+                {"id":"one","key":key,"text":"First words."},
+                {"id":"two","key":key,"text":"Second words."},
+                {"id":"other","key":"run_other","text":"Unconfirmed elsewhere."}
+            ]));
+            let (mut s, ready) = boot(&disk);
+            s.browser.initialized = true;
+            let _host = native::hooks::install(disk.1.clone(), None);
+            if first { s.conversations.get_mut("tm_wren").unwrap().conversation_id = None; }
+
+            // Another genuinely uncertain original must never be cleared by
+            // this success. It has no relationship to this send's attempt.
+            let other = s.queue_rows.pop().unwrap();
+            composer::queue_store::write_dispatch(&disk.1, &s.queue_rows, &[other]).unwrap();
+            let (entered, started) = mpsc::channel();
+            let (release, waiting) = mpsc::channel();
+            let waiting = std::sync::Mutex::new(waiting);
+            s.test_send = Some(Arc::new(move |target, prompt| {
+                assert_eq!(target.as_deref(), if first { None } else { Some("run_one") });
+                assert_eq!(prompt, "First words.\n\nSecond words.");
+                entered.send(()).unwrap();
+                waiting.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+                if confirmed {
+                    Ok(Started { conversation_id: admitted.into(), mode: "ask".into(), turn: Some("turn_accepted".into()) })
+                } else {
+                    Err("Locust's engine did not answer: fixture lost receipt".into())
+                }
+            }));
+            let (wake, answered) = mpsc::channel();
+            let waker: Waker = Arc::new(move || { let _ = wake.send(()); });
+            s.sending.set_waker(waker.clone());
+            s.send_waker = Some(waker);
+            let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+            rt.frame(0.0);
+            let [x,y,w,h] = rt.elements().into_iter().find(|e| !e.exiting
+                && e.text.as_deref() == Some("Send now") && e.path.contains("/queued"))
+                .expect("the actual queued Send now is mounted").rect;
+            rt.pointer_down(x+w/2., y+h/2.);
+            rt.pointer_up(x+w/2., y+h/2.);
+            rt.frame(0.016);
+            ready.recv_timeout(Duration::from_secs(30)).expect("queue removal written");
+            rt.update(|s,tx| { poll_queue_io(s,tx); });
+            started.recv_timeout(Duration::from_secs(30)).expect("the actual send reached the held host");
+            assert!(disk.rows().is_empty());
+
+            // Leave this conversation via the real sidebar button. Wait for
+            // its host answer while the other screen has no such flight.
+            rt.frame(0.016);
+            let (x,y) = rt.find("sidebar-home-button").expect("Home button");
+            rt.pointer_down(x,y);
+            rt.pointer_up(x,y);
+            rt.frame(0.016);
+            assert!(pages::is(&rt.state,pages::Page::Home));
+            if first {
+                rt.state.recents.cancel();
+                // A late list can already have the first conversation. This
+                // receipt has no provisional admitted sidebar row to observe.
+                rt.state.recent.push(ConversationRow {
+                    id: admitted.into(), teammate: "Wren".into(), title: "First words.".into(),
+                    started_by: "the person".into(), state: "running".into(), updated: String::new(),
+                });
+            }
+            release.send(()).unwrap();
+            answered.recv_timeout(Duration::from_secs(30)).expect("the detached host answer landed");
+            rt.update(|s,tx| { crate::poll_data(s,0.0,tx); });
+            assert!(rt.state.detached_sends.is_empty(), "the detached receipt was taken");
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while rt.state.queue_io.writing() {
+                assert!(std::time::Instant::now() < deadline, "the queue receipt did not settle");
+                ready.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap();
+                rt.update(|s,tx| { poll_queue_io(s,tx); });
+            }
+            drop(rt);
+            let (mut reopened, _) = boot(&disk);
+            let ids = reopened.queue_rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>();
+            let (elsewhere, here): (Vec<&str>, Vec<&str>) = ids.into_iter().partition(|id| *id == "other");
+            // Each conversation shows its own rows, in its own order.
+            assert_eq!((here, elsewhere), (if confirmed { vec![] } else { vec!["one","two"] }, vec!["other"]),
+                "first={first}, confirmed={confirmed}: only confirmed originals are consumed");
+            assert!(reopened.queue_rows.iter().all(|row|
+                row.held.as_deref() == Some(composer::queue::QUEUE_UNCERTAIN_NOTE)));
+            drain_queue_after_turn(&mut reopened,&mut Tx::default());
+            assert!(reopened.flight.is_none() && !reopened.queue_io.writing(), "no uncertain row is retried");
+        }
     }
 
     #[test]

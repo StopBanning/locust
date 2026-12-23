@@ -34,3 +34,29 @@ fn a_follow_up_runs_in_auto_only_while_settings_auto_is_still_on() {
     assert_eq!(mode(Some("auto"), false), Some(locust_core::approval::Mode::AcceptEdits), "switched off since, so it edits and no more");
     assert_eq!(mode(None, true), Some(locust_core::approval::Mode::AcceptEdits));
 }
+
+// codex-mission.ts:2524-2527 (origin/main): a column may answer in a copy of the folder, but "the ledger's workspace id
+// stays the FOLDER's: history is per folder". The window files the column under the person's folder and runs it in the
+// copy, so a kept answer can be carried on once the copy is gone.
+#[test]
+fn a_column_that_answers_in_a_copy_is_filed_under_the_persons_folder() {
+    let root = std::env::temp_dir().join(format!("locust-compare-filed-{}", locust_core::invariants::unique_nanos()));
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _gone = Gone(root.clone());
+    let (folder, copies) = (root.join("project"), root.join("copies"));
+    // The column's copy is already there, so none is made.
+    let copy = copies.join("cmp_mode-a");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut cmp = comparison(None);
+    cmp.changes_in = Some(ChangesIn::Copy);
+    let (runs_in, origin) = slot_origin_for(&cmp, &cmp.slots[0], Some(&folder), &copies, false);
+    assert_eq!(runs_in.as_deref(), Some(copy.as_path()), "the column answers in its copy");
+    assert_eq!(origin.slot.as_ref().and_then(|slot| slot.cwd.as_deref()), Some(copy.as_path()));
+    assert_eq!(origin.folder.as_deref(), Some(folder.as_path()), "and is filed under the person's folder, not the copy");
+}

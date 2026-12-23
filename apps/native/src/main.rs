@@ -1193,6 +1193,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
     file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
+    s.beside_job.set_waker(waker.clone());
     s.limits_job.set_waker(waker.clone());
     usage_panel::set_waker(s, waker.clone());
     s.pet_picks.thumbs_job.set_waker(waker.clone());
@@ -2605,7 +2606,16 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if decision_card::handle_key(s, event, tx) {
         return true;
     }
-    if !event.mods.shift && !event.mods.alt && (event.is_command('q') || event.is_command('w')) {
+    #[cfg(target_os = "macos")]
+    if event.mods.ctrl && !event.mods.shift && !event.mods.alt && event.is_command('f') {
+        tx.toggle_full_screen();
+        return true;
+    }
+    if !event.mods.shift && !event.mods.alt && event.is_command('w') {
+        quit_guard_dialog::request_window_close(s, tx);
+        return true;
+    }
+    if !event.mods.shift && !event.mods.alt && event.is_command('q') {
         quit_guard_dialog::request_close(s, tx);
         return true;
     }
@@ -3139,6 +3149,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= pet_faces::poll(s, tx);
     changed |= terminal_panel::poll(s);
     changed |= side_chat::poll(s);
+    changed |= beside::poll(s, now, tx);
     changed |= review_changes::poll(s, tx);
     changed |= compare_view::poll_file_work(s);
     changed |= compare_view::poll_kept_opening(s, tx);
@@ -3364,6 +3375,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         }
                     }
                     edit_message::sent(s, &started.conversation_id);
+                    send_away::settle_queue_on_screen(s);
                     s.queue_in_flight = None;
                     s.queue_originals.clear();
                     // The acknowledged start replaces only its own temporary queue address.
@@ -3565,6 +3577,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     phone_section::mirror_desk(s);
+    #[cfg(any(test, target_os = "macos"))]
+    menu_bar::window::sync_badge(s);
     changed
 }
 
@@ -3874,10 +3888,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         pages::Page::Team => people_panel::view(s, &p),
         pages::Page::Benchmarks => benchmarks_panel::view(s, &p),
         pages::Page::Missions => {
-            let narrow = cx
-                .layout_with("missions-rows", |r| if r[2] < missions_screen::NARROW_BELOW { 1.0 } else { 0.0 })
-                .is_some_and(|n| n > 0.5);
-            missions_screen::view(s, &p, narrow)
+            let sidebar = if s.layout_compact.get() { window_glass::rail_width(s) } else { window_glass::sidebar_width(s) };
+            let narrow = missions_screen::narrow(
+                cx.layout_with("missions-rows", |r| r[2]),
+                cx.layout_with("app-window", |r| r[2]),
+                sidebar,
+                &look::controls::Look::of(&p),
+            );
+            missions_screen::view_with_viewport(s, &p, narrow, cx.layout_with("app-window", |r| r[3]).unwrap_or(0.0))
         }
         pages::Page::Compare if compare_with_composer =>
             thread_view_with_layout(s, &p, Some(cx)),
@@ -3928,6 +3946,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if terminal_shown && s.layout_compact.get() {
         thread = thread.pr(terminal_panel::panel_width(window));
     }
+    // A side panel, the terminal or the sidebar taking or giving back room re-wraps the reply at once, as Electron does
+    // (.lc-inspector and its neighbours have no transition, shell.css:9320). Sliding every line from its old place while
+    // the scroll place jumps emptied the reply until the lines came home. The panel itself keeps its own entrance.
+    let reply_width = cx.layout_with("messages", |r| r[2]);
+    let thread = if thread_view::reply_rewraps(s, reply_width) { thread.instant_changes() } else { thread };
     let thread = pages::pane(s, thread, cx);
     let mut right = row().key("app-panes").grow(1.0).h_full().min_w(0.0).fill(window_glass::pane_ground(s, &p)).child(thread);
     if let Some(browser) = browser_panel::view(s, &p) { right = right.child(browser); }

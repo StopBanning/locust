@@ -169,8 +169,7 @@ fn peer_ink(l: &crate::look::controls::Look, hue: &str) -> Color {
 fn peer_face(s: &State, id: &str, name: &str, size: f32, l: &crate::look::controls::Look) -> El {
     let fallback = locust_core::native::FaceLook { hue: "clay".into(), ..Default::default() };
     let look = s.looks.get(id).filter(|_| s.teammates.iter().any(|t| t.id == id)).unwrap_or(&fallback);
-    crate::look::faces::face(s.image_cache.as_deref(), id, name, Some(look), size,
-        s.settings_panel.settings.terminal_faces, l)
+    crate::look::faces::worn_face(s, &format!("peer-{id}-{size}"), id, name, Some(look), size, l)
 }
 
 pub(super) fn cards_for_mission(

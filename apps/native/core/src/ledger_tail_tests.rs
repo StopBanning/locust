@@ -300,3 +300,25 @@ fn a_ledger_written_beside_its_writer_is_read_whole_after_it() {
     assert_eq!(observed(&path, "host.after").unwrap_err().to_string(), "Mission ledger is unavailable");
     assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
 }
+
+/// Screens.tsx:592-594 `mission.checkpoints.length`: the list's count of a turn's checkpoints, the same from the light
+/// listing and from the history cache, and none for a turn that made none.
+#[test]
+fn both_history_lists_count_a_turns_checkpoints() {
+    for count in [0, 1, 2] {
+        let (_t, path) = ledger(&format!("checkpoints-{count}"), 3);
+        for epoch in 1..=count {
+            let read = records(&path);
+            let events: Vec<Value> = read.iter().filter_map(|r| r.get("event").cloned()).collect();
+            let checkpoint = crate::carry_on::reconcile(&read[0]["metadata"], &events, false, "manual", epoch, &now());
+            raw_append(&path, &line(json!({"schemaVersion": read[0]["schemaVersion"], "recordType": "mission.checkpoint",
+                "ledgerSequence": read.len() + 1, "occurredAt": checkpoint["createdAt"], "checkpoint": checkpoint})));
+        }
+        assert!(crate::ledger::read_ledger(&path).unwrap().issues.is_empty(), "{count}: the reader keeps them all");
+        let folder = path.parent().unwrap();
+        let light = crate::ledger::try_list_recent(folder, 10).unwrap();
+        let cached = crate::history_cache::HistoryCache::new().list_recent_summaries(folder, 10).unwrap();
+        assert_eq!((light.len(), cached.len()), (1, 1));
+        assert_eq!((light[0].checkpoints, cached[0].checkpoints), (count as usize, count as usize));
+    }
+}

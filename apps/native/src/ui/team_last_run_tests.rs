@@ -92,16 +92,21 @@ fn reads_electrons_records_too_and_a_listed_conversation_newer_than_the_records_
     let _ = std::fs::remove_dir_all(root);
 }
 
-// case: Screens.tsx:787–795 (3f8b2e0b2): no lastRunAt means "never"; a supplied date that cannot be read means "unknown".
+// Screens.tsx:787–795 supplies "unknown" for an unreadable date. Rust also says it when owned runs have lost their dates.
 #[test]
-fn absent_dates_say_never_even_with_an_owner_and_an_unreadable_date_says_unknown() {
+fn an_owned_run_with_no_ledger_and_an_unreadable_date_both_say_unknown() {
     let (root, store) = store("gone");
-    store.save_json("teammates.json", &team(json!({"m_trashed": "tm_wren", "m_unreadable_clock": "tm_scout"}))).unwrap();
+    let mut owners = serde_json::Map::new();
+    owners.insert("m_unreadable_clock".into(), json!("tm_scout"));
+    for number in 0..76 {
+        owners.insert(format!("m_trashed_{number}"), json!("tm_wren"));
+    }
+    store.save_json("teammates.json", &team(Value::Object(owners))).unwrap();
     let rt = team_screen(&store, vec![locust_core::ledger::Summary {
         mission_id: "m_unreadable_clock".into(), updated: "not a timestamp".into(), ..Default::default()
     }]);
     let wren = text_in(&rt, "team-card-tm_wren");
-    assert!(wren.contains("Runs | 1") && wren.contains("Last run | never"), "{wren}");
+    assert!(wren.contains("Runs | 76") && wren.contains("Last run | unknown"), "{wren}");
     let newt = text_in(&rt, "team-card-tm_newt");
     assert!(newt.contains("Runs | 0") && newt.contains("Last run | never"), "{newt}");
     let scout = text_in(&rt, "team-card-tm_scout");
@@ -298,4 +303,30 @@ fn render_job158_team_last_run() {
         rune::tooling::headless(app, rune::tooling::Args::parse_from(args));
     }
     SCRATCH.with(|dirs| for root in dirs.borrow_mut().drain(..) { let _ = std::fs::remove_dir_all(root); });
+}
+
+// teammateWork.ts:47–60 and Screens.tsx:787–795 display the newest work known to the open card.
+#[test]
+fn team_poll_reads_off_list_work_finished_after_the_card_opened() {
+    let (root, store) = store("live-roster");
+    store.save_json("teammates.json", &team(json!({}))).unwrap();
+    let mut rt = draw_team(team_state(&store, chrono::Utc::now()), true);
+    assert_eq!(text_in(&rt, "team-last-run-tm_scout"), "Last run | never");
+
+    record(&store.ledger_dir().unwrap(), "look_late", Duration::from_secs(2 * 3_600 + 60));
+    store.save_json("teammates.json", &team(json!({"look_late": "tm_scout"}))).unwrap();
+    rt.update(|s, _| {
+        s.people_panel.month_read = None;
+        poll(s);
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while rt.state.people_panel.last_runs.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the Team refresh did not see the new record");
+        rt.update(|s, _| { poll(s); });
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    rt.frame(0.0);
+    assert_eq!(text_in(&rt, "team-runs-tm_scout"), "Runs | 1");
+    assert_eq!(text_in(&rt, "team-last-run-tm_scout"), "Last run | 2 hours ago");
+    std::fs::remove_dir_all(root).unwrap();
 }

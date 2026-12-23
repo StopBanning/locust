@@ -322,6 +322,7 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
     }
 
     let host = records.iter().rev().find_map(ledger::host_failure).map(|(message, when)| (message.to_owned(), when.to_owned()));
+    let checkpoints = ledger::checkpoints_in(&records);
     let mut events_map: BTreeMap<u64, Value> = BTreeMap::new();
     let mut peer_links: Vec<PeerLink> = Vec::new();
     // The records are taken apart as they are read: each event is moved out, not copied, and all of it is dropped
@@ -415,6 +416,7 @@ fn parse_file(path: &Path, modified: SystemTime, stamp: (u64, u128)) -> CachedFi
         failed,
         run_end,
         waiting_question,
+        checkpoints,
         integrity_issues: !issues.is_empty(),
         cancelled,
         updated,

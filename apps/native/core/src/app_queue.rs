@@ -121,7 +121,7 @@ impl AppQueue {
     }
 
     fn change<T>(&self, edit: impl FnOnce(&mut Vec<Row>) -> (bool, T)) -> Result<T, String> {
-        let _one = crate::invariants::lock(&WRITING);
+        let _one = crate::invariants::gate(&WRITING);
         let mut rows = self.read()?;
         let (changed, answer) = edit(&mut rows);
         if changed {
@@ -131,7 +131,7 @@ impl AppQueue {
     }
 
     pub fn list(&self) -> Result<Vec<Row>, String> {
-        let _one = crate::invariants::lock(&WRITING);
+        let _one = crate::invariants::gate(&WRITING);
         self.read()
     }
 

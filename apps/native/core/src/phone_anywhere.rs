@@ -828,7 +828,7 @@ impl PhoneAnywhere {
     }
 
     pub fn settings(&self) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         self.inner.settings_snapshot()
     }
 
@@ -852,7 +852,7 @@ impl PhoneAnywhere {
     }
 
     pub fn load(&self) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         {
             let st = self.inner.state.lock().unwrap();
             if st.disposed || st.saved.is_some() {
@@ -878,7 +878,7 @@ impl PhoneAnywhere {
     }
 
     pub fn set_enabled(&self, enabled: bool) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         if self.inner.disposed_flag.load(Ordering::SeqCst) {
             return self.inner.settings_snapshot();
         }
@@ -979,7 +979,7 @@ impl PhoneAnywhere {
     }
 
     pub fn new_code(&self) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         let ok = {
             let st = self.inner.state.lock().unwrap();
             !st.disposed && st.saved.as_ref().is_some_and(|s| !s.closing)
@@ -993,7 +993,7 @@ impl PhoneAnywhere {
     /// Open in your browser (0.838): makes a one-time code for the full window (`desk: true`), opened at the relay.
     pub fn desk_code(&self) -> Option<String> {
         let made = {
-            let _guard = self.inner.serial_lock.lock().unwrap();
+            let _guard = crate::invariants::gate(&self.inner.serial_lock);
             let ok = {
                 let st = self.inner.state.lock().unwrap();
                 !st.disposed && st.saved.as_ref().is_some_and(|s| !s.closing)
@@ -1075,7 +1075,7 @@ impl PhoneAnywhere {
 
     /// No browser signs in with GitHub any more. Browsers already let in stay paired until removed.
     pub fn github_sign_out(&self) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         let has_github = {
             let st = self.inner.state.lock().unwrap();
             !st.disposed && st.saved.as_ref().is_some_and(|s| s.github.is_some())
@@ -1103,7 +1103,7 @@ impl PhoneAnywhere {
     }
 
     pub fn set_desk(&self, device: &str, on: bool) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         let found = {
             let mut st = self.inner.state.lock().unwrap();
             if st.disposed {
@@ -1136,7 +1136,7 @@ impl PhoneAnywhere {
 
     /// phone-anywhere.ts:1032–1037. The choice lives on the saved phone link.
     pub fn set_night_approvals(&self, on: bool) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         {
             let mut st = self.inner.state.lock().unwrap();
             if st.disposed {
@@ -1156,7 +1156,7 @@ impl PhoneAnywhere {
     }
 
     pub fn remove(&self, device: &str) -> PhoneAnywhereSettings {
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         let (found, is_connected) = {
             let mut st = self.inner.state.lock().unwrap();
             if st.disposed {
@@ -1454,7 +1454,7 @@ impl PhoneAnywhere {
 
     pub fn dispose(&self) {
         self.inner.disposed_flag.store(true, Ordering::SeqCst);
-        let _guard = self.inner.serial_lock.lock().unwrap();
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
         {
             let mut st = self.inner.state.lock().unwrap();
             st.disposed = true;
@@ -1599,7 +1599,7 @@ impl PhoneAnywhereInner {
     }
 
     fn persist(&self) -> Result<(), String> {
-        let _w = self.write_lock.lock().unwrap();
+        let _w = crate::invariants::gate(&self.write_lock);
         let held = {
             let st = self.state.lock().unwrap();
             st.saved.clone()
@@ -1717,21 +1717,46 @@ impl PhoneAnywhereInner {
     }
 
     fn reconnect_later(self: &Arc<Self>) {
-        let delay = {
+        struct RetryGuard {
+            inner: Arc<PhoneAnywhereInner>,
+            active: bool,
+        }
+
+        impl Drop for RetryGuard {
+            fn drop(&mut self) {
+                // Only clear when state is not poisoned; never blindly recover poisoned InnerState
+                // or double-panic while unwinding.
+                if self.active
+                    && let Ok(mut st) = self.inner.state.lock()
+                {
+                    st.retry_scheduled = false;
+                }
+            }
+        }
+
+        let attempt = {
             let mut st = self.state.lock().unwrap();
             if st.disposed || st.saved.is_none() || st.refused_by_relay || st.retry_scheduled {
                 return;
             }
             st.attempt += 1;
             st.retry_scheduled = true;
-            let attempt = st.attempt;
-            self.options
-                .retry_ms
-                .as_ref()
-                .map(|f| f(attempt))
-                .unwrap_or_else(|| (1_000u64 << attempt.saturating_sub(1).min(6)).min(60_000))
+            st.attempt
         };
+        let guard = RetryGuard {
+            inner: Arc::clone(self),
+            active: true,
+        };
+        let default_delay = (1_000u64 << attempt.saturating_sub(1).min(6)).min(60_000);
+        let delay = self
+            .options
+            .retry_ms
+            .as_ref()
+            .map(|f| f(attempt))
+            .unwrap_or(default_delay);
         self.spawn_tracked(move |this| {
+            // Whole, not its flag alone: a closure takes only the fields it names, and the guard would end here.
+            let mut guard = guard;
             let deadline = std::time::Instant::now() + Duration::from_millis(delay);
             while std::time::Instant::now() < deadline {
                 if this.disposed_flag.load(Ordering::SeqCst) {
@@ -1742,6 +1767,7 @@ impl PhoneAnywhereInner {
             {
                 let mut st = this.state.lock().unwrap();
                 st.retry_scheduled = false;
+                guard.active = false;
                 if st.disposed || st.saved.is_none() || st.refused_by_relay {
                     return;
                 }
@@ -1761,7 +1787,7 @@ impl PhoneAnywhereInner {
             st.refused_by_relay = false;
             st.mcp_room_occupied = false;
         }
-        let _w = self.write_lock.lock().unwrap();
+        let _w = crate::invariants::gate(&self.write_lock);
         let _ = fs::remove_file(&self.file);
     }
 
@@ -1792,13 +1818,15 @@ impl PhoneAnywhereInner {
     }
 
     fn connect(self: &Arc<Self>) {
+        if self.refusal().is_some() {
+            return;
+        }
         let (url, token) = {
             let st = self.state.lock().unwrap();
             if st.disposed
                 || st.saved.is_none()
                 || st.socket.is_some()
                 || st.refused_by_relay
-                || self.refusal().is_some()
             {
                 return;
             }
@@ -1812,9 +1840,11 @@ impl PhoneAnywhereInner {
             };
             (format!("{ws_base}/v1/room/{}", held.room), held.token.clone())
         };
-        let made = match (self.options.connect)(&url) {
-            Ok(s) => s,
-            Err(_) => {
+        let made = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (self.options.connect)(&url)
+        })) {
+            Ok(Ok(s)) => s,
+            Ok(Err(_)) | Err(_) => {
                 self.reconnect_later();
                 return;
             }
@@ -1834,7 +1864,27 @@ impl PhoneAnywhereInner {
             conn_id,
             token,
         });
-        made.set_callbacks(bridge);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            made.set_callbacks(bridge);
+        }))
+        .is_err()
+        {
+            let cleared = {
+                let mut st = self.state.lock().unwrap();
+                if st.socket.as_ref().is_some_and(|(id, _)| *id == conn_id) {
+                    st.socket = None;
+                    st.connected = false;
+                    st.online.clear();
+                    true
+                } else {
+                    false
+                }
+            };
+            if cleared {
+                made.close();
+                self.reconnect_later();
+            }
+        }
     }
 
     fn start(self: &Arc<Self>, held: Saved) {
@@ -1896,7 +1946,7 @@ impl PhoneAnywhereInner {
                 };
                 if closing {
                     self.spawn_tracked(|this| {
-                        let _g = this.serial_lock.lock().unwrap();
+                        let _g = crate::invariants::gate(&this.serial_lock);
                         this.let_go();
                         this.tell();
                     });
@@ -2077,7 +2127,7 @@ impl PhoneAnywhereInner {
                     self.stop_socket();
                     if closing {
                         self.spawn_tracked(|this| {
-                            let _g = this.serial_lock.lock().unwrap();
+                            let _g = crate::invariants::gate(&this.serial_lock);
                             this.let_go();
                             this.tell();
                         });
@@ -2387,7 +2437,7 @@ impl PhoneAnywhereInner {
                     .or_insert_with(|| Arc::new(Mutex::new(()))),
             )
         };
-        let _dev_guard = dev_lock.lock().unwrap();
+        let _dev_guard = crate::invariants::gate(&dev_lock);
 
         let (room, link) = {
             let st = self.state.lock().unwrap();
@@ -2696,6 +2746,21 @@ impl PhoneAnywhereInner {
         if self.options.notes.is_none() {
             return;
         }
+        struct CollectGuard {
+            inner: Arc<PhoneAnywhereInner>,
+            active: bool,
+        }
+        impl Drop for CollectGuard {
+            fn drop(&mut self) {
+                // Only clear when state is not poisoned; never blindly recover poisoned InnerState
+                // or double-panic while unwinding.
+                if self.active
+                    && let Ok(mut st) = self.inner.state.lock()
+                {
+                    st.collecting_notes = false;
+                }
+            }
+        }
         {
             let mut st = self.state.lock().unwrap();
             if st.collecting_notes {
@@ -2705,20 +2770,30 @@ impl PhoneAnywhereInner {
             st.collecting_notes = true;
             st.collect_notes_again = false;
         }
-        self.spawn_tracked(|this| loop {
-            this.collect_notes_once();
-            let again = {
-                let mut st = this.state.lock().unwrap();
-                if st.collect_notes_again && st.connected && !st.disposed {
-                    st.collect_notes_again = false;
-                    true
-                } else {
-                    st.collecting_notes = false;
-                    false
+        let guard = CollectGuard {
+            inner: Arc::clone(self),
+            active: true,
+        };
+        self.spawn_tracked(move |this| {
+            let mut guard = guard;
+            loop {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    this.collect_notes_once();
+                }));
+                let again = {
+                    let mut st = this.state.lock().unwrap();
+                    if st.collect_notes_again && st.connected && !st.disposed {
+                        st.collect_notes_again = false;
+                        true
+                    } else {
+                        st.collecting_notes = false;
+                        guard.active = false;
+                        false
+                    }
+                };
+                if !again {
+                    break;
                 }
-            };
-            if !again {
-                break;
             }
         });
     }
@@ -2804,7 +2879,17 @@ impl PhoneAnywhereInner {
                 }
                 continue;
             }
-            let outcome = notes_cb.deliver(&written.mission_id, written.text.trim());
+            let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                notes_cb.deliver(&written.mission_id, written.text.trim())
+            })) {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    // A panic is an uncertain delivery result: keep `written.nid` recorded in
+                    // `notes_taken` so this note is never delivered twice.
+                    held_out.push(json!({ "note": item.id, "why": "failed" }));
+                    continue;
+                }
+            };
             if outcome == NoteDelivery::Sent {
                 collected.push(item.id);
                 continue;
@@ -3014,6 +3099,68 @@ mod desk_code_guard_tests {
         // Mark disposed while still connected so desk_code does not replace the ordinary code.
         pc.inner.state.lock().unwrap().disposed = true;
         assert!(pc.desk_code().is_none());
+        pc.dispose();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconnect_later_clears_retry_flag_and_keeps_reconnecting_after_panics() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = std::env::temp_dir().join(format!("locust-reconnect-guard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let connect_calls = Arc::new(AtomicUsize::new(0));
+        let connect_calls_in = Arc::clone(&connect_calls);
+        let retry_calls = Arc::new(AtomicUsize::new(0));
+        let retry_calls_in = Arc::clone(&retry_calls);
+
+        let pc = PhoneAnywhere::new(PhoneAnywhereOptions {
+            directory: dir.clone(),
+            calls: Arc::new(NoopCalls),
+            relay: Arc::new(|| "https://relay.test".to_owned()),
+            refusal: None,
+            changed: None,
+            connect: Arc::new(move |_| match connect_calls_in.fetch_add(1, Ordering::SeqCst) {
+                0 => Err("offline".into()),
+                1 => panic!("boom in relay connect"),
+                _ => Ok(Arc::new(AckSocket { callbacks: Mutex::new(None) }) as Arc<dyn RelaySocket>),
+            }),
+            now: None,
+            protect_file: Some(Arc::new(|_| Ok(()))),
+            retry_ms: Some(Arc::new(move |_| {
+                if retry_calls_in.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("boom in retry_ms");
+                }
+                400
+            })),
+            away: None,
+            hooks: None,
+            desk: None,
+            notes: None,
+            github_user: None,
+            computer_name: None,
+            mcp: None,
+        });
+
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pc.set_enabled(true)));
+        assert!(first.is_err(), "first retry_ms call should have panicked");
+        assert!(
+            !pc.inner.state.lock().unwrap().retry_scheduled,
+            "retry_scheduled must be cleared when reconnect_later unwinds"
+        );
+
+        // Second connect panics, is caught, schedules a retry after 400 ms, and the third connect succeeds.
+        pc.set_enabled(true);
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(pc.inner.state.lock().unwrap().retry_scheduled, "a retry that waits is still scheduled, so no second one starts");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !pc.connected() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(pc.connected(), "phone should reconnect after panicking retry_ms and connect");
+        assert!(connect_calls.load(Ordering::SeqCst) >= 3);
         pc.dispose();
         let _ = fs::remove_dir_all(&dir);
     }

@@ -250,6 +250,26 @@ fn an_ordinary_button_does_not_tween_its_active_transform() {
     assert_eq!(info(&rt, "button").scale, 1.0);
 }
 
+// `.lc-ghostbutton:hover` lifts its border too (shell.css:11285–11288); `.lc-denybutton:hover` does not (:15260).
+#[test]
+fn the_ghost_button_lifts_its_border_and_the_deny_button_keeps_its_red_one() {
+    for dark in [true, false] {
+        let l = Look::new(dark);
+        let mut rt = window(S { dark, on: false, disabled: false });
+        for (key, rest, lit) in [("ghost", "border-strong", "hover-border"), ("deny", "red-border", "red-border")] {
+            let edge = |rt: &Runtime<S>| {
+                let r = info(rt, key).rect;
+                rt.instances.iter().find(|i| (0..4).all(|k| (i.rect[k] - r[k]).abs() < 0.75) && i.border[3] > 0.0)
+                    .unwrap_or_else(|| panic!("{key} has a border")).border
+            };
+            assert!(near(edge(&rt), l.c(rest).premul(1.0)), "dark {dark}: {key} at rest");
+            point_at(&mut rt, key);
+            run(&mut rt, 0.3);
+            assert!(near(edge(&rt), l.c(lit).premul(1.0)), "dark {dark}: {key} under the pointer");
+        }
+    }
+}
+
 // .lc-ghostbutton (shell.css:11272–11288) and .lc-denybutton
 // (:15248–15265) fade backgrounds, neither authors an active transform.
 #[test]

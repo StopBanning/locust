@@ -684,3 +684,93 @@ fn a_version_held_back_by_the_release_check_says_so_and_still_offers_update() {
     assert_eq!(update_line(Some(&v), at_noon()).as_deref(), Some("0.160.0 is out, and held back: Locust's check of new versions could not read it yet. Update to try it anyway."));
     assert!(offers_update(Some(&v)));
 }
+
+#[test]
+fn a_panicking_install_or_changed_clears_updating_records_failed_and_never_retries_on_its_own() {
+    struct Panicking {
+        saved: Mutex<Option<Saved>>,
+        installs: Mutex<Vec<String>>,
+        panic_on_install: bool,
+        panic_on_changed: bool,
+    }
+
+    impl Effects for Arc<Panicking> {
+        fn discover(&self) -> Vec<Discovered> {
+            vec![codex()]
+        }
+        fn npm_root(&self) -> Option<String> {
+            Some(MAC_ROOT.into())
+        }
+        fn real_path(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn latest(&self, _: &str) -> Option<Release> {
+            Some(released("0.156.1", 14))
+        }
+        fn held_versions(&self) -> Option<BTreeMap<String, Vec<String>>> {
+            None
+        }
+        fn in_use(&self, _: &str) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn install(&self, runtime: &str, version: &str) -> Result<(), String> {
+            self.installs.lock().unwrap().push(format!("{runtime}@{version}"));
+            if self.panic_on_install {
+                panic!("boom during install");
+            }
+            Ok(())
+        }
+        fn load(&self) -> Option<Saved> {
+            self.saved.lock().unwrap().clone()
+        }
+        fn save(&self, saved: &Saved) {
+            *self.saved.lock().unwrap() = Some(saved.clone());
+        }
+        fn updated(&self, _: &str) {}
+        fn changed(&self) {
+            if self.panic_on_changed {
+                panic!("boom during changed");
+            }
+        }
+        fn now(&self) -> i64 {
+            now()
+        }
+    }
+
+    let fx_install = Arc::new(Panicking {
+        saved: Mutex::new(None),
+        installs: Mutex::new(Vec::new()),
+        panic_on_install: true,
+        panic_on_changed: false,
+    });
+    let u = Updates::new(Box::new(fx_install.clone()));
+    u.tick();
+    assert_eq!(u.updating(), None, "updating must be cleared after a panicking install");
+    assert!(
+        matches!(first(&u), Status::Failed { ref version, ref what, .. } if version == "0.156.1" && what.contains("stopped unexpectedly")),
+        "expected Failed view saying the update stopped unexpectedly, got {:?}",
+        first(&u)
+    );
+    assert!(!u.take_updated());
+    assert_eq!(*fx_install.installs.lock().unwrap(), vec!["codex@0.156.1"]);
+    // A second automatic tick must never retry an install after an uncertain panic.
+    u.tick();
+    assert_eq!(*fx_install.installs.lock().unwrap(), vec!["codex@0.156.1"]);
+    assert_eq!(u.updating(), None);
+
+    let fx_changed = Arc::new(Panicking {
+        saved: Mutex::new(None),
+        installs: Mutex::new(Vec::new()),
+        panic_on_install: false,
+        panic_on_changed: true,
+    });
+    let u2 = Updates::new(Box::new(fx_changed.clone()));
+    u2.tick();
+    assert_eq!(u2.updating(), None, "updating must be cleared after a panicking changed callback");
+    assert!(
+        matches!(first(&u2), Status::Failed { ref version, ref what, .. } if version == "0.156.1" && what.contains("stopped unexpectedly")),
+        "expected Failed view after panicking changed callback, got {:?}",
+        first(&u2)
+    );
+    assert!(fx_changed.installs.lock().unwrap().is_empty(), "install must not run if changed panicked before it");
+}

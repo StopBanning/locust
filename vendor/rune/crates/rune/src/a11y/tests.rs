@@ -246,6 +246,52 @@ fn scrolling_changes_only_the_viewport_node() {
     assert!(update.nodes.iter().all(|(_, n)| n.role() != Role::Label), "rows keep their content-space bounds: {changed:?}");
 }
 
+struct HeaderList {
+    header_first: bool,
+    scale: f32,
+}
+
+fn header_list(s: &HeaderList, _: &mut Cx<HeaderList>) -> El {
+    let header = row().key("header").role("button").size(100.0, 40.0).absolute(0.0, 0.0);
+    let list = col().key("viewport").size(100.0, 80.0).absolute(0.0, 40.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(row().key("hidden-row").role("button").size(100.0, 20.0))
+        .child(row().key("half-row").role("button").size(100.0, 40.0))
+        .child(row().size(100.0, 200.0));
+    let frame = col().size(100.0, 120.0).scale(s.scale);
+    if s.header_first { frame.child(header).child(list) } else { frame.child(list).child(header) }
+}
+
+#[test]
+fn mac_hit_bounds_keep_scrolled_rows_out_of_the_header_in_either_order() {
+    for header_first in [true, false] {
+        for scale in [1.0, 1.5] {
+            let mut rt = Runtime::new(HeaderList { header_first, scale }, header_list,
+                (240.0, 200.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt.a11y_activate_with_clipping("List", true);
+            rt.a11y_update().expect("initial tree");
+            let scroll = request(&rt, "viewport", Ak::SetScrollOffset,
+                Some(ActionData::SetScrollOffset(accesskit::Point { x: 0.0, y: 40.0 })));
+            assert!(rt.a11y_action(&scroll));
+            for _ in 0..4 { rt.frame(0.0); }
+            rt.a11y_update().expect("scrolled tree");
+
+            let tree = rt.accessibility_json();
+            let header = find(&tree, "header").unwrap();
+            let viewport = find(&tree, "viewport").unwrap();
+            let hidden = find(&tree, "hidden-row").unwrap();
+            let half = find(&tree, "half-row").unwrap();
+            assert!(actions(hidden).contains(&"scroll-into-view"));
+            assert_eq!(hidden["bounds"][3].as_f64().unwrap(), 0.0);
+            let clip_top = viewport["bounds"][1].as_f64().unwrap();
+            assert_eq!(half["bounds"][1].as_f64().unwrap(), clip_top);
+            assert_eq!(half["bounds"][3].as_f64().unwrap(),
+                header["bounds"][3].as_f64().unwrap() / 2.0);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Field {
     edit: TextEdit,

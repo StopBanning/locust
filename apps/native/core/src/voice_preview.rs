@@ -1,7 +1,7 @@
 //! A short greeting recorded for a voice, and the synthetic question that prompts it.
 
 use crate::{
-    invariants::{lock, unique_nanos},
+    invariants::{gate, unique_nanos},
     store::Store,
     voice_call_rules::is_voice,
 };
@@ -95,7 +95,7 @@ pub fn save(store: &Store, voice: &str, bytes: &[u8]) -> io::Result<()> {
 
 /// A greeting request is made once per profile. A failed attempt is tried again, and readers only see whole WAVs.
 pub fn trigger(store: &Store, speak: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<Vec<u8>> {
-    let _serial = lock(&TRIGGER);
+    let _serial = gate(&TRIGGER);
     let dir = store.check(&store.root().join(DIRECTORY))?;
     let path = store.check(&dir.join("hello.wav"))?;
     if let Some(bytes) = read(store, &path).filter(|bytes| valid_wave(bytes)) {

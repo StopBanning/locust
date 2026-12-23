@@ -427,11 +427,22 @@ fn the_places_stand_4_under_the_search_and_brighten_under_the_pointer() {
     assert_eq!(css(".lc-sidebar__places button", "flex"), "1 1 auto");
     let rooms = info(&rt, "sidebar-place-rooms").rect;
     let routines = info(&rt, "sidebar-place-routines").rect;
-    let first = conversations[0] - (places[0] + bar[3]);
-    let last = right(places) - bar[1] - right(routines);
-    close(first, last, "a sixth of the spare room at each end");
-    close(rooms[0] - right(conversations), first + last, "a third between places");
-    close(routines[0] - right(rooms), first + last, "a third between places");
+    // The places fill the bar, so the line on Rooms' and Routines' left edge (:9584) stands halfway between two words.
+    close(conversations[0], places[0] + bar[3], "from the bar's own padding");
+    close(rooms[0], right(conversations), "one place ends where the next begins");
+    close(routines[0], right(rooms), "one place ends where the next begins");
+    close(right(routines), right(places) - bar[1], "to the bar's own padding");
+    let room = |words: &str, place: [f32; 4], line: f32| {
+        let drawn = words_in(&rt, words, place).rect;
+        // The 14 icon and its 4 gap stand before the word, inside the line and 3 of padding.
+        let before = drawn[0] - 18.0 - place[0] - line;
+        close(before, right(place) - right(drawn), "the word is centred in its place");
+        before
+    };
+    let sixth = room("Conversations", conversations, 0.0);
+    close(room("Rooms", rooms, 1.0), sixth, "the same room beside every word");
+    close(room("Routines", routines, 1.0), sixth, "the same room beside every word");
+    assert_eq!(css(".lc-sidebar__places button + button", "border-radius"), "0", "a straight line");
     near(ink(&rt, words_in(&rt, "Rooms", rooms).rect), rest, "at rest");
     point_at(&mut rt, rooms);
     near(ink(&rt, words_in(&rt, "Rooms", info(&rt, "sidebar-place-rooms").rect).rect), lit, "under the pointer");
@@ -822,4 +833,72 @@ fn the_team_pill_has_the_selected_surface_on_team_and_not_elsewhere() {
         assert_eq!(info(&rt, "sidebar-faces-team-words").text_color, Some(if page == Page::Team { chosen } else { rest }), "Team ink follows the current page");
         assert_eq!(button.fill == chosen_ground, page == Page::Team, "Team selected surface follows the current page");
     }
+}
+
+// shell.css:19933–19941 and 20081–20089: focus reveals Actions without lighting the old row.
+#[test]
+fn the_sidebar_focus_stays_on_the_pressed_row_when_another_conversation_opens() {
+    for dark in [true, false] {
+        let mut rt = list_during_conversation_open(dark, rune::FontSmoothing::On, (1215.0, 800.0), false, false);
+        click_and_watch_sidebar(&mut rt, "still-01", "still-00");
+        rt.update(|s, tx| {
+            let other = s.recent.iter().find(|row| row.id == "still-02").unwrap().clone();
+            open_recent(s, other, tx);
+        });
+        settle(&mut rt);
+        let p = Palette::new(dark);
+        let l = crate::window_glass::sidebar_look(&rt.state, dark);
+        assert_eq!(rt.painted_fill("recent-still-01"), Some(crate::window_glass::sidebar_row_ground(&rt.state, &p)));
+        assert_eq!(rt.painted_fill("conversation-open-still-01"), Some(Color::TRANSPARENT));
+        assert_eq!(rt.painted_fill("recent-still-02"), Some(l.c("bg-selected")));
+        assert_eq!(info(&rt, "org-menu-open-still-01").opacity, 1.0, "Actions still follows focus");
+        let (x, y) = rt.find("conversation-open-still-02").unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.painted_fill("conversation-open-still-02"), Some(Color::TRANSPARENT), "selection wins over hover");
+    }
+}
+
+// Electron shell.css:20119–20127 and tokens.css:1007–1015 reserve the wash for hover and the ring for focus.
+#[test]
+fn a_focused_sidebar_face_keeps_its_ring_without_the_hover_wash() {
+    let mut s = one("quick", "A quick check");
+    s.teammates = vec![mate("tm_wren", "Wren"), mate("tm_ada", "Ada")];
+    let mut rt = draw(s);
+    rt.set_tab_visits_controls(true);
+    let key = "teammate-tm_wren";
+    let rest = rt.painted_fill(key);
+    for _ in 0..30 {
+        if info(&rt, key).focused { break; }
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.016);
+    }
+    settle(&mut rt);
+    assert!(info(&rt, key).focus_visible);
+    assert_eq!(rt.painted_fill(key), rest);
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    assert!(info(&rt, key).hover > 0.99, "an unselected face still takes pointer hover");
+}
+
+// Electron App.tsx:9477–9480,9544–9550 clears the picked teammate on Home.
+#[test]
+fn going_home_turns_off_the_last_teammate_face_while_the_turn_keeps_running() {
+    let mut s = State::default();
+    crate::team_scene(&mut s);
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.selected = 0;
+    let id = s.teammates[0].id.clone();
+    s.flight = Some(crate::Flight {
+        teammate_id: id.clone(), conversation_id: None, header: None, after_tip: None, message: None,
+    });
+    let key = format!("teammate-{id}");
+    let mut rt = draw(s);
+    let selected = crate::window_glass::sidebar_look(&rt.state, true).c("bg-selected");
+    assert_eq!(info(&rt, &key).fill, selected);
+    rt.update(|s, _| crate::rail::go_home(s));
+    settle(&mut rt);
+    assert!(rt.state.flight.is_some(), "Home leaves the running turn alone");
+    assert_ne!(info(&rt, &key).fill, selected, "Home clears the painted selection");
 }

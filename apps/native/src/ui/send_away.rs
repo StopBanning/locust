@@ -293,6 +293,9 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
         match result {
             Ok(started) => {
+                if send.queued.is_some() {
+                    s.queue_io.admitted(send.start.attempt, &send.originals);
+                }
                 issue_list::reload_on_receipt(s);
                 if let Some(flight) = send.flight.take().filter(|flight| flight.conversation_id.is_none()) {
                     let admitted = AdmittedRow { conversation: started.conversation_id.clone(),
@@ -557,6 +560,14 @@ pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
         if matches!(s.page, pages::Page::Home | pages::Page::Conversation) {
             s.draft_return_note = Some(RETURNED_ELSEWHERE.to_owned());
         }
+    }
+}
+
+/// Called before the successful on-screen reply clears its own queue rows.
+/// A rekey is not a receipt: for a continued conversation it may be a no-op.
+pub(super) fn settle_queue_on_screen(s: &mut State) {
+    if s.queue_in_flight.is_some() {
+        s.queue_io.admitted(s.send_start.attempt, &s.queue_originals);
     }
 }
 

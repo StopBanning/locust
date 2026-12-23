@@ -19,6 +19,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 ctrlc = "3"
 regex = "1"
+# Read reply summaries as text using the same Markdown parser as the window.
+pulldown-cmark = { version = "0.13", default-features = false }
 # Look-around, for the command guard's patterns (command_guard.rs BY_NAME). Already in the tree through the math renderer.
 fancy-regex = "0.14"
 portable-pty = "0.9"

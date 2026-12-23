@@ -114,7 +114,9 @@ pub(crate) fn relabel(app: &NSApplication) {
             }
             for entry in (0..menu.numberOfItems()).filter_map(|i| menu.itemAtIndex(i)).filter(|i| i.tag() == STANDARD) {
                 if let Some(standard) = entry.action().and_then(|a| super::standard::by_action(a.name())) {
-                    entry.setTitle(&NSString::from_str(&crate::labels::label(standard.label())));
+                    if standard.role != super::standard::Role::Close || name(&top) != "File" {
+                        entry.setTitle(&NSString::from_str(&crate::labels::label(standard.label())));
+                    }
                 }
             }
         }
@@ -157,17 +159,22 @@ const APP_ITEM: isize = 0x5255_4e46;
 /// The standard items, into menus of their titles (made if absent) in the menu bar, or in a
 /// new one whose empty app menu waits for `promote`. An action a menu already has is skipped.
 /// Never adds Quit.
-pub(crate) fn add_standard(app: &NSApplication) {
+pub(crate) fn add_standard(app: &NSApplication, file_close: bool) {
     let mtm = MainThreadMarker::from(app);
     // SAFETY: main-thread AppKit calls on retained menus; nil-target items keep no target.
     unsafe {
         let root = app.mainMenu().unwrap_or_else(|| empty_root(app));
-        for standard in &super::standard::ITEMS {
+        for standard in super::standard::items(file_close) {
             let menu = top(mtm, &root, standard.menu);
             let action = Sel::register(standard.action);
             if (0..menu.numberOfItems()).filter_map(|i| menu.itemAtIndex(i)).any(|i| i.action() == Some(action)) { continue; }
             if standard.separator_before && menu.numberOfItems() > 0 { menu.addItem(&NSMenuItem::separatorItem(mtm)); }
-            let entry = item(mtm, &crate::labels::label(standard.label()), Some(action), &standard.key.to_string());
+            let title = if standard.role == super::standard::Role::Close && file_close {
+                standard.title.to_owned()
+            } else {
+                crate::labels::label(standard.label())
+            };
+            let entry = item(mtm, &title, Some(action), &standard.key.to_string());
             let mut flags = NSEventModifierFlags::NSEventModifierFlagCommand;
             if standard.shift { flags |= NSEventModifierFlags::NSEventModifierFlagShift; }
             entry.setKeyEquivalentModifierMask(flags);

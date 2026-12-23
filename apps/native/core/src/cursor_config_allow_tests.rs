@@ -812,3 +812,58 @@ fn no_model_the_account_default_with_nothing_to_turn() {
         (None, None)
     );
 }
+
+#[test]
+fn a_panicking_lister_unblocks_waiters_and_allows_the_next_refresh() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let lister: McpLister = {
+        let calls = Arc::clone(&calls);
+        Arc::new(move || {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("boom listing cursor connectors");
+            }
+            Some("notion: ready\n".to_owned())
+        })
+    };
+    let cache = Arc::new(CursorConnectorCache::new(lister, Arc::new(|| 1_000)));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cache_bg = Arc::clone(&cache);
+    std::thread::spawn(move || {
+        let _ = tx.send(cache_bg.cached_list());
+    });
+    let first = rx
+        .recv_timeout(Duration::from_millis(800))
+        .expect("cached_list must not stay blocked after a panicking refresh");
+    assert_eq!(first, None);
+
+    let second = cache.cached_list();
+    assert_eq!(second.as_deref(), Some("notion: ready\n"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+/// The first reader waits for Cursor's own answer, however long the listing takes, and nobody starts a second listing.
+#[test]
+fn a_listing_under_way_is_waited_for_and_never_started_twice() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&started);
+    let cache = Arc::new(CursorConnectorCache::new(
+        Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let _ = held.lock().unwrap().recv_timeout(std::time::Duration::from_secs(20));
+            Some("linear: ready".into())
+        }),
+        Arc::new(|| 1),
+    ));
+    cache.warm();
+    let reader = std::thread::spawn({ let cache = Arc::clone(&cache); move || cache.cached_list() });
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert!(!reader.is_finished(), "the reader waits while the listing is under way");
+    cache.warm();
+    release.send(()).unwrap();
+    assert_eq!(reader.join().unwrap().as_deref(), Some("linear: ready"));
+    assert_eq!(started.load(Ordering::SeqCst), 1, "one listing");
+}

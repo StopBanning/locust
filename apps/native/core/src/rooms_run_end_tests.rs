@@ -125,3 +125,154 @@ fn a_waiting_member_keeps_waiting_while_the_team_cannot_be_read() {
     assert_eq!(post.queued, ids(&["tm_wren"]));
     assert!(post.refused.is_empty(), "{:?}", post.refused);
 }
+
+/// The persisted room queue survives the old owner. The first engine startup
+/// is the only wake: no unrelated mission has to finish to release its wait.
+/// Electron room-tasks.ts:75-111 and index.ts:4636-4673 use the same slot drain.
+#[test]
+fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::ledger_write::LedgerWriter;
+    use std::time::{Duration, Instant};
+    const CHILD: &str = "LOCUST_TEST_ROOM_RESTART_OWNER";
+    const NAME: &str = "rooms::rooms_run_end_tests::the_restarted_owner_wakes_only_members_that_did_not_already_start";
+    if let Some(root) = std::env::var_os(CHILD) {
+        let root = std::path::PathBuf::from(root);
+        let store = Store::new(root.join("root"), root.join("electron")).unwrap();
+        let fixture = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("scripts/fixtures/m1-app-server.py");
+        let _hooks = native::hooks::install(store.clone(), Some(("python3".into(), vec![fixture.to_string_lossy().into_owned(), "success".into()])));
+        native::set_open_folder(&store, &root.join("work")).unwrap();
+        // The production owner scheduler must reserve its gate before it can
+        // dispatch a run end. Hold the worker itself, not an arbitrary sleep,
+        // and deliver a peerless wake during that interval.
+        #[cfg(unix)]
+        {
+            let failed = crate::engine_process::start_owner_worker(store.root(), std::sync::Arc::new(InProcess), |_| {
+                Err(std::io::Error::other("synthetic worker refused"))
+            });
+            assert!(failed.is_err());
+            let before = room_store::list(&store).unwrap();
+            assert!(startup_receipt(&store, &before[0], &before[0].posts[0], "tm_wren").is_none(),
+                "the reservation was released when the worker could not start");
+            let (go, held) = std::sync::mpsc::channel();
+            let worker = crate::engine_process::start_owner_worker(store.root(), std::sync::Arc::new(InProcess), |work| {
+                std::thread::Builder::new().spawn(move || {
+                    held.recv_timeout(Duration::from_secs(30)).unwrap();
+                    work();
+                })
+            }).unwrap();
+            on_slot_released(&store);
+            assert_eq!(room_store::list(&store).unwrap(), before,
+                "an end before the owner worker is scheduled is not permission to replay a queued start");
+            go.send(()).unwrap();
+            worker.join().unwrap();
+        }
+        #[cfg(not(unix))]
+        InProcess.chat_startup();
+        let rooms = room_store::list(&store).unwrap();
+        let posts = &rooms[0].posts;
+        assert!(posts[0].queued.is_empty(), "the new engine left a waiting member asleep: {:?}", posts[0]);
+        let new = posts[0].missions.get("tm_wren").expect("the member with no receipt now ran");
+        assert_eq!(posts[0].missions.get("tm_booty").map(String::as_str), Some("m_admitted"), "recover an already admitted member, never start it again");
+        assert_eq!(posts[0].missions.get("tm_saved").map(String::as_str), Some("m_saved"), "do not touch recorded members");
+        assert!(posts[1].queued.is_empty() && posts[1].refused.contains_key("tm_unclear"), "an ambiguous admitted start is not put back into the queue");
+        assert!(posts[1].missions.is_empty());
+        assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 5,
+            "exactly one new conversation was admitted");
+        let first_record = std::fs::read_to_string(store.ledger_dir().unwrap().join(format!("{new}.jsonl"))).unwrap();
+        let header: Value = serde_json::from_str(first_record.lines().next().unwrap()).unwrap();
+        assert_eq!(header["metadata"]["roomMemberId"], "tm_wren", "admission records the member before the separate owner receipt");
+        let end = Instant::now() + crate::load_waits::UNDER_LOAD;
+        while native::owns(new) {
+            assert!(Instant::now() < end, "the fake room turn did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        InProcess.chat_startup();
+        assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 5,
+            "repeating startup is not another wake or admission");
+        // Recreate the still-queued row a failed startup receipt write would
+        // leave. The owner's remembered evidence repairs it on the next wake
+        // without consulting history again, even if history is now unreadable.
+        let mut old: Value = serde_json::from_slice(&std::fs::read(store.root().join("rooms.json")).unwrap()).unwrap();
+        let old_post = &mut old["rooms"][0]["posts"][0];
+        old_post["missions"].as_object_mut().unwrap().remove("tm_booty");
+        old_post["queued"] = json!(["tm_booty"]);
+        store.save_json("rooms.json", &old).unwrap();
+        std::fs::write(store.ledger_dir().unwrap().join("m_unrelated.jsonl"), b"unreadable").unwrap();
+        on_slot_released(&store);
+        let repaired = room_store::get(&store, &rooms[0].room_id).unwrap().unwrap();
+        assert_eq!(repaired.posts[0].missions.get("tm_booty").map(String::as_str), Some("m_admitted"));
+        assert!(repaired.posts[0].queued.is_empty());
+        // An ordinary subsequent wake has no reason to examine historical
+        // ledger headers. An unreadable unrelated header must not prevent it.
+        let later = room_store::add_post(&store, &rooms[0].room_id, NewPostInput {
+            text: "Check one more fixture.".into(), missions: BTreeMap::new(),
+            queued: ids(&["tm_wren"]), refused: BTreeMap::new(), to: ids(&["tm_wren"])
+        }).unwrap();
+        on_slot_released(&store);
+        let after = room_store::get(&store, &rooms[0].room_id).unwrap().unwrap();
+        let later = after.posts.iter().find(|post| post.post_id == later.post_id).unwrap();
+        assert!(later.missions.contains_key("tm_wren"), "an ordinary wake must not rescan unrelated history: {later:?}");
+        assert!(later.refused.is_empty());
+        InProcess.chat_shutdown();
+        return;
+    }
+
+    let t = temp();
+    let work = t.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let members = ["tm_wren", "tm_booty", "tm_saved", "tm_unclear"];
+    t.1.save_json("teammates.json", &json!({
+        "schemaVersion":1,
+        "teammates":members.iter().enumerate().map(|(i, id)| json!({
+            "teammateId":id,"name":(["Wren","Booty","Saved","Unclear"][i]),"role":"Code & Migrations","hue":"lime",
+            "createdAt":"2026-01-01T00:00:00Z","folder":work.to_string_lossy(),"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}
+        })).collect::<Vec<_>>(),
+        "missionOwners":{},"settings":{}
+    })).unwrap();
+    let room = room_store::create(&t.1, "Release", &ids(&members)).unwrap();
+    let first = room_store::add_post(&t.1, &room.room_id, NewPostInput {
+        text: "Check the fixture.".into(), missions: BTreeMap::from([("tm_saved".into(), "m_saved".into())]),
+        queued: ids(&["tm_wren", "tm_booty"]), refused: BTreeMap::new(), to: Vec::new()
+    }).unwrap();
+    let second = room_store::add_post(&t.1, &room.room_id, NewPostInput {
+        text: "Check another fixture.".into(), missions: BTreeMap::new(),
+        queued: ids(&["tm_unclear"]), refused: BTreeMap::new(), to: ids(&["tm_unclear"])
+    }).unwrap();
+    for (id, post) in [("m_admitted",&first), ("m_saved",&first), ("m_unclear",&second)] {
+        let mut writer = LedgerWriter::create_runtime_with(&t.1, id, &post.text, "synthetic-model", "codex", "codex", &[], None,
+            &json!({"startedBy":{"kind":"room","roomId":room.room_id,"postId":post.post_id}})).unwrap();
+        writer.append("run.started", json!({}), None).unwrap();
+        writer.append("run.completed", json!({}), None).unwrap();
+    }
+    crate::people::record_owner(&t.1, "m_admitted", "tm_booty").unwrap();
+    crate::people::record_owner(&t.1, "m_saved", "tm_saved").unwrap();
+    // A damaged conversation from long before these posts says nothing about them, and refuses nobody.
+    let damaged = std::fs::File::create(t.1.ledger_dir().unwrap().join("m_damaged.jsonl")).unwrap();
+    damaged.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    drop(damaged);
+    // Nor is an old file time proof that a post did not start a conversation: the clock may have gone back, or a
+    // backup put the file there. m_admitted is still found, and tm_booty is not started twice.
+    std::fs::File::options().append(true).open(t.1.ledger_dir().unwrap().join("m_admitted.jsonl")).unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    // m_unclear ended between recording its ledger and keeping its owner;
+    // a new owner has no evidence that it would be safe to start it again.
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"]).env(CHILD, &t.0).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            // A child whose fixture name no longer matches can report success with zero tests.
+            assert!(status.success(), "the restarted engine did not recover the waiting members");
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the restarted engine did not finish");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let room = room_store::get(&t.1, &room.room_id).unwrap().unwrap();
+    assert!(room.posts[0].missions.contains_key("tm_wren"), "the child actually executed the startup");
+}

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::look::controls::{Look, Tone, button, chip, label};
-use crate::look::faces::face;
+use crate::look::faces::worn_face;
 use chrono::{DateTime, Utc};
 use locust_core::ledger::{self, Item};
 use locust_core::relay::{ExchangeMission, ExchangePeerMessage, exchange_across};
@@ -16,7 +16,6 @@ use locust_core::room_exchange::{
 use locust_core::room_store::{
     self, MAX_ROOM_TEAMMATES, PublicRoom, RoomPost, RoomTask, RoomTaskRequest,
 };
-use locust_core::room_task::strip_task_blocks;
 use locust_core::rooms::{self, RoomPostOutcome};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -622,18 +621,7 @@ pub(super) fn load_snapshot_for(
             "completed"
         }
         .to_owned();
-        let answer_text = tr
-            .items
-            .iter()
-            .rev()
-            .find_map(|item| {
-                let Item::Assistant { text, .. } = item else {
-                    return None;
-                };
-                let stripped = strip_task_blocks(text);
-                (!stripped.trim().is_empty()).then_some(stripped)
-            })
-            .unwrap_or_default();
+        let answer_text = locust_core::thread_view::said_in_a_room(&tr.items);
         let note_error = if phase == "failed" && answer_text.is_empty() {
             tr.items.iter().rev().find_map(|item| {
                 let Item::Note { level, text } = item else {
@@ -1116,17 +1104,7 @@ pub const MAKE_A_TEAMMATE_FIRST: &str = "Make a teammate first; a room is a set 
 /// `.lc-screen__header` (shell.css:11538, the title at 20/650 from 26240, the meta at 13 from 26062): 60 high, the
 /// title, then its meta beside it, on the chrome ground over a hairline.
 fn screen_header(l: &Look, title: &str, meta: String) -> El {
-    row()
-        .key("rooms-header")
-        .w_full()
-        .h(60.0)
-        .px(24.0)
-        .gap(12.0)
-        .center_y()
-        .fill(l.c("bg-chrome"))
-        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text(title.to_owned()).key("rooms-title").font(crate::conversation_board::SCREEN_TITLE).color(l.c("text-primary")))
-        .child(text(meta).key("rooms-meta").font(crate::conversation_board::SCREEN_META).color(l.c("text-muted")))
+    crate::conversation_board::screen_header(l, "rooms", title, &meta)
 }
 
 /// RoomScreen.tsx:684-851: the Rooms screen with no room open. The rooms there are, as cards, under "Your rooms";
@@ -1220,13 +1198,13 @@ fn new_room_card(s: &State, l: &Look) -> El {
             .focusable(true)
             .role("checkbox")
             .label(tm.name.clone())
-            .child(face(
-                s.image_cache.as_deref(),
+            .child(worn_face(
+                s,
+                &format!("room-create-{}", tm.id),
                 &tm.id,
                 &tm.name,
                 s.looks.get(&tm.id),
                 20.0,
-                s.settings_panel.settings.terminal_faces,
                 l,
             ))
             .child(text(tm.name.clone()).font(l.ty.body).color(l.c(ink)));
@@ -1871,13 +1849,13 @@ fn view_post(
         let mut pip = row()
             .key(format!("room-posthead-face-{}-{}", post.post_id, st.teammate_id))
             .label(a11y)
-            .child(face(
-                s.image_cache.as_deref(),
+            .child(worn_face(
+                s,
+                &format!("room-posthead-{}-{}", post.post_id, st.teammate_id),
                 &st.teammate_id,
                 &st.name,
                 s.looks.get(&st.teammate_id),
                 20.0,
-                s.settings_panel.settings.terminal_faces,
                 l,
             ));
         if matches!(st.state, MemberPostState::NotAsked | MemberPostState::Absent) {
@@ -2219,13 +2197,13 @@ fn view_exchange(
                 .w(gutter_w)
                 .label(name.to_owned())
                 .help(name.to_owned())
-                .child(face(
-                    s.image_cache.as_deref(),
+                .child(worn_face(
+                    s,
+                    &format!("room-exchange-{}-{key}", post.post_id),
                     teammate_id,
                     name,
                     s.looks.get(teammate_id),
                     gutter_w,
-                    s.settings_panel.settings.terminal_faces,
                     l,
                 ))
         };
@@ -2448,13 +2426,13 @@ fn view_answer_card(
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(face(
-            s.image_cache.as_deref(),
+        .child(worn_face(
+            s,
+            &format!("room-answer-{}-{}", post.post_id, ans.teammate_id),
             ans.teammate_id,
             &ans.name,
             s.looks.get(ans.teammate_id),
             24.0,
-            s.settings_panel.settings.terminal_faces,
             l,
         ))
         .child(
@@ -2578,13 +2556,13 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .on_hover_change(move |s: &mut State, over, _| {
                         if over { s.rooms.mention_index = index; }
                     })
-                    .child(face(
-                        s.image_cache.as_deref(),
+                    .child(worn_face(
+                        s,
+                        &format!("room-mention-{cid}"),
                         &cid,
                         &cname,
                         s.looks.get(&cid),
                         20.0,
-                        s.settings_panel.settings.terminal_faces,
                         l,
                     ))
                     .child(text(cname).font(l.ty.body).color(p.text))
@@ -2711,6 +2689,30 @@ mod tests {
         finish_creating_a_room(&mut rt);
         assert_eq!(crate::page_shown(&rt.state), crate::pages::Page::Rooms);
         assert_eq!(rt.state.rooms.active, RoomView::Room("room_created".into()));
+    }
+
+    // RoomScreen.tsx create (:527-537) clears the form's error as it tries again: a room made after a refused one
+    // leaves no refusal under Create room for the next time the list is open
+    #[test]
+    fn a_room_made_after_a_refused_one_leaves_no_refusal_under_create_room() {
+        let mut rt = room_creation_window();
+        let (ready, result_ready) = std::sync::mpsc::channel();
+        rt.state.rooms.action_job.set_waker(std::sync::Arc::new(move || {
+            let _ = ready.send(());
+        }));
+        rt.state.rooms.action_job.request((), |()| Err("Rooms could not be saved.".to_owned()));
+        result_ready.recv_timeout(Duration::from_secs(5)).expect("room job completed");
+        rt.update(|s, tx| {
+            assert!(poll_at(s, tx, 0));
+        });
+        assert_eq!(rt.state.rooms.create_error.as_deref(), Some("Rooms could not be saved."), "the refusal is under the form");
+        finish_creating_a_room(&mut rt);
+        // "All rooms" in the room's menu.
+        rt.update(|s, _| {
+            s.rooms.active = RoomView::List;
+            open_list(s);
+        });
+        assert_eq!(rt.state.rooms.create_error, None, "the room was made: no refusal is left for the list's form");
     }
 
     // case: App.tsx makeRoom remembers the created room without taking the current screen

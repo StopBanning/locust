@@ -493,6 +493,7 @@ pub(super) struct State {
     pub(super) demo: bool,
     // None follows the system; snapshot scenes explicitly choose an appearance.
     pub(super) appearance: Option<bool>,
+    pub(super) native_appearance: Option<fn(locust_core::workspace_settings::ThemeChoice)>,
     /// The window is on a Mac's glass (window_glass.rs): set once by the real window, never in a headless run.
     pub(super) mac_glass: bool,
     /// macOS would not make the glass view when Liquid was last asked for (window_glass.rs `attach_glass`).
@@ -632,6 +633,7 @@ pub(super) struct State {
     pub(super) palette_index: usize,
     pub(super) palette_actions: Vec<command_palette::PaletteAction>,
     pub(super) beside: Option<beside::BesideState>,
+    pub(super) beside_job: Latest<beside::BesideAnswer>,
     pub(super) rename_id: Option<String>,
     pub(super) rename_draft: TextEdit,
     pub(super) org_menu_id: Option<String>,
@@ -917,6 +919,7 @@ impl Default for State {
             window_send_id: None,
             demo: false,
             appearance: None,
+            native_appearance: None,
             mac_glass: false,
             glass_refused: false,
             gallery: false,
@@ -941,6 +944,7 @@ impl Default for State {
             ledger: None,
             parked_ledgers: Vec::new(),
             ledger_job: Latest::default(),
+            beside_job: Latest::default(),
             ledger_disk_check_at: 0.0,
             calls: crate::call_words::ThreadCalls::default(),
             voice: crate::voice_panel::Panel::live(),

@@ -163,15 +163,6 @@ fn button(label: impl Into<String>, p: &Palette) -> El {
         .padding(7.0)
 }
 
-fn primary(label: impl Into<String>, p: &Palette) -> El {
-    text(label.into())
-        .font(type_::LABEL)
-        .color(p.text)
-        .padding(7.0)
-        .fill(p.selected)
-        .radius(crate::look::shape::HOME_PANEL_PRIMARY_CORNER)
-}
-
 pub(super) fn open_home(s: &mut State) {
     // Electron's Home press deselects the teammate and the shown conversation (App.tsx onHome: setSelectedTeammateId and
     // setShownKey to undefined), so Home's message box starts a new conversation. Leaving the conversation open behind
@@ -1715,10 +1706,6 @@ pub(super) fn teammate_status(s: &State, id: &str, busy: bool, runtime: Option<&
 pub(super) fn teammate_status_color(view: &locust_core::teammate_reach::StatusView, p: &Palette) -> Color {
     match view.tone { "red" => p.red, "amber" => p.amber, "live" => p.green, _ => p.muted }
 }
-pub(super) fn teammate_presence(view: &locust_core::teammate_reach::StatusView, p: &Palette) -> El {
-    if view.presence == "none" { return el().w(6.0).h(6.0); }
-    el().w(6.0).h(6.0).radius(crate::look::shape::HOME_PANEL_TEAMMATE_PRESENCE_CORNER).fill(teammate_status_color(view, p)).role("status").label(view.presence)
-}
 /// Use recorded owner ids, never matching a person's display name.
 pub(super) fn teammate_section(s: &State, id: &str, busy: bool, runtime: Option<&str>) -> crate::team_board::Section {
     use crate::team_board::{Status, board_section_of};
@@ -1804,10 +1791,15 @@ fn home_intro(s: &State, l: &crate::look::controls::Look) -> Option<El> {
 }
 
 fn home_discovery_claim(s: &State, l: &crate::look::controls::Look) -> Option<El> {
-    // FirstLaunch.tsx:890–897. Native's discovery job retains the previous list on error;
-    // None is an initial read only, not evidence that discovery returned an empty list.
+    // FirstLaunch.tsx:891–897. A failed first discovery is different from a pending
+    // discovery. A later failure keeps the last true list, so no claim replaces it.
     s.settings_panel.agents.is_none().then(|| {
-        row().w_full().justify_center().child(text("looking for the AI agents on this machine")
+        let words = if s.settings_panel.agents_discovery_error {
+            "Locust could not look for AI agents — nothing of yours was read"
+        } else {
+            "looking for the AI agents on this machine"
+        };
+        row().w_full().justify_center().child(text(words)
             .font(type_::HOME_DISCOVERY_CLAIM).color(l.c("text-muted")).pretty_lines()
             .align(Align::Center).shrink().key("home-discovery-claim"))
     })
@@ -2254,8 +2246,6 @@ fn home_team_card(
         .fill(ground)
         .border(1.0, edge)
         .border_layout()
-        .hover(l.c("hover-surface"))
-        .hover_border(l.c("hover-border"))
         .hover_motion(ease, ease)
         .hover_group_focus()
         .focusable(true)
@@ -2275,9 +2265,8 @@ fn home_team_card(
                     ..Default::default()
                 }, l)))
         .child(col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(name_row)
-            // Electron's card has no presence dot (HomeTeam.tsx:139-141): kept here because renderer_runtime_tests pins
-            // its "blocked" label on Home.
-            .child(row().gap(5.0).center_y().min_w(0.0).child(teammate_presence(&status, p)).child(role.shrink()))
+            // No presence dot: the state is said beside the name (HomeTeam.tsx:127-141).
+            .child(row().min_w(0.0).child(role.shrink()))
             .child(agent))
         .child(go)
         // HomeTeam.tsx `onClick={() => onMessage(mate.teammateId)}`: pressing the card is talking to them (App.tsx
@@ -2286,6 +2275,11 @@ fn home_team_card(
         .key(format!("home-card-{}", mate.id))
         .role("button")
         .label(home_card_label(&mate.name, &mate.role, state.as_ref().map(|st| st.spoken.as_str()), mate.busy, route.as_ref().map(|r| r.route.as_str())));
+    // shell.css:7394–7402 and 7588–7593: focus reveals the chevron and keeps its ring.
+    // Only pointer hover on the card itself paints its wash and border.
+    if hovered {
+        card = card.hover(l.c("hover-surface")).hover_border(l.c("hover-border"));
+    }
     if state.is_none() {
         let last_worked = locust_core::home_team_state::last_worked_phrase(last_worked_at(s, &mate.id).as_deref(), chrono::Utc::now());
         card = card.help(last_worked);
@@ -2842,7 +2836,7 @@ pub(super) fn board_view_with_viewport(s: &State, p: &Palette, viewport_height: 
                 }
             }
             for card in section.members {
-                cards.push(board_card(s, p, &l, &missions, section.key, card, now));
+                cards.push(board_card(s, &l, &missions, section.key, card, now));
             }
             columns.push(conversation_board::board_column(&l, section.key, count, cards));
         }
@@ -2858,18 +2852,7 @@ pub(super) fn board_view_with_viewport(s: &State, p: &Palette, viewport_height: 
 
 // BoardScreen.tsx:311–316; shell.css:11564–11601, shared centered empty treatment.
 fn board_empty(l: &crate::look::controls::Look, viewport_height: f32) -> El {
-    let muted = l.c("text-muted");
-    col().key("board-empty").w_full().max_w(440.0).min_w(0.0)
-        .self_center().items_center().mt(viewport_height * 0.14)
-        .gap(l.t.px("space-3")).px(l.t.px("space-6"))
-        .child(el().key("board-empty-tile").size(44.0, 44.0).center().mb(l.t.px("space-2"))
-            .radius(crate::look::shape::BOARD_EMPTY_TILE)
-            .fill(l.c("chip-bg")).border(1.0, l.c("border-hairline"))
-            .child(crate::look::controls::glyph(l, &crate::look::icons::COLUMNS, 18.0, Some(muted)).key("board-empty-columns")))
-        .child(text(BOARD_CLEAR).key("board-empty-title").font(type_::BOARD_EMPTY_TITLE)
-            .align(rune::Align::Center).color(l.c("text-name")))
-        .child(text(BOARD_CLEAR_LINE).key("board-empty-description").w_full().font(type_::BODY)
-            .pretty_lines().align(rune::Align::Center).color(muted))
+    conversation_board::empty_state(l, "board-empty", &crate::look::icons::COLUMNS, BOARD_CLEAR, BOARD_CLEAR_LINE, viewport_height)
 }
 
 // BoardScreen.tsx:317–320 and shell.css:11605–11612; the anonymous text is the second item of the flex row.
@@ -2883,21 +2866,11 @@ fn board_quiet_note(l: &crate::look::controls::Look) -> El {
             .color(muted).wrap().min_w(0.0).shrink())
 }
 
-#[cfg(test)]
-thread_local! {
-    static DRAWN_BOARD_COMMAND: std::cell::Cell<Option<rune::TextStyle>> = const { std::cell::Cell::new(None) };
-}
-
-fn board_command_style() -> rune::TextStyle {
-    type_::LABEL.mono()
-}
-
 /// One conversation on the Board: Electron's two-line card (`conversation_board::conv_card`), its teammate's face at 20
 /// beside the title and the one line `Who · under … · state`; a request the conversation is making keeps its words and
-/// its buttons under the card, as `lc-boardwait` draws them (`answer_board` is the approval path).
+/// its buttons inside the same card, as `lc-boardwait` draws them (`answer_board` is the approval path).
 fn board_card(
     s: &State,
-    p: &Palette,
     l: &crate::look::controls::Look,
     missions: &[crate::conversation_list::SidebarMission],
     column: ConversationBoardKey,
@@ -2940,11 +2913,42 @@ fn board_card(
                 .role("img").label(locust_core::inspector::runtime_display_name(runtime))
         })
     });
-    let meta = (who.as_deref(), under.as_deref(), state_line.as_str());
-    let open_id = mission_id.clone();
-    let conv = conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, meta);
-    let conv = away_or_board_button(conv, move |s: &mut State| {
-        // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
+    let Some(ask) = ask else {
+        let meta = (who.as_deref(), under.as_deref(), state_line.as_str());
+        return open_from_board(conversation_board::conv_card(l, column, &mission_id, face, &card.row.title, meta).help(card.row.title.clone()), &mission_id);
+    };
+    // BoardScreen.tsx:153-182: one card holds the conversation, what it asks and the answers.
+    let state = if ask.command.is_some() { WANTS_TO_RUN } else { state_line.as_str() };
+    let open = open_from_board(conversation_board::wait_open(l, &mission_id, face, &card.row.title, who.as_deref(), state)
+        .key(format!("board-card-{mission_id}")).help(card.row.title.clone()), &mission_id);
+    let name = who.as_deref().unwrap_or("This conversation");
+    let mut said = Vec::new();
+    let acts = if let Some(command) = &ask.command {
+        said.push(conversation_board::wait_command(l, &ask.approval_id, crate::approval_card::command_text("", command)));
+        if let Some(where_) = &ask.where_ {
+            said.push(conversation_board::wait_where(l, &ask.approval_id, where_));
+        }
+        let (allow_id, deny_id) = (ask.approval_id.clone(), ask.approval_id.clone());
+        vec![
+            crate::look::controls::primary_button(l, ALLOW_ONCE, false).label(format!("Allow {name} to run this once"))
+                .key(format!("board-allow-{mission_id}"))
+                .on_press(move |s: &mut State| answer_board(s, &allow_id, true)),
+            crate::look::controls::ghost_button(l, DENY).label(format!("Deny {name} this command"))
+                .key(format!("board-deny-{mission_id}"))
+                .on_press(move |s: &mut State| answer_board(s, &deny_id, false)),
+        ]
+    } else {
+        let label = if ask.kind == "question" { ANSWER } else { REVIEW };
+        vec![open_from_board(conversation_board::wait_boxed(l, label).key(format!("board-review-{mission_id}")), &mission_id)]
+    };
+    conversation_board::wait_card(l, format!("board-request-{}", ask.approval_id), open, said, acts)
+}
+
+/// A press that opens this conversation from the Board, as a pressed notification does (main.rs
+/// `open_pressed_notification`): the row, or its conversation's tip. It is also what takes a finish out of Ready to look at.
+fn open_from_board(el: El, mission_id: &str) -> El {
+    let open_id = mission_id.to_owned();
+    away_or_board_button(el, move |s: &mut State| {
         s.open_when_listed = Some((open_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
         load_unseen(s);
         if s.home.to_look_at.remove(&open_id) {
@@ -2953,48 +2957,7 @@ fn board_card(
         if crate::pages::is(s, crate::pages::Page::Board) {
             crate::pages::show(s, crate::pages::Page::Conversation);
         }
-    });
-    let Some(ask) = ask else { return conv };
-    let state = if ask.command.is_some() { WANTS_TO_RUN.into() } else { state_line };
-    // The request's own mark (BoardScreen.tsx `data-board-ask`), on the line that says what it needs.
-    let mut wait = col().w_full().gap(6.0).px(16.0).child(text(state).font(type_::LABEL).color(p.amber).key(format!("board-request-{}", ask.approval_id)));
-    if let Some(command) = &ask.command {
-        // BoardScreen.tsx: the command held at its flags (`CommandText`), in the code face (`.lc-boardwait__command`).
-        let style = board_command_style();
-        #[cfg(test)]
-        DRAWN_BOARD_COMMAND.with(|f| f.set(Some(style)));
-        wait = wait.child(
-            crate::approval_card::command_text("", command)
-                .key(format!("board-command-{}", ask.approval_id))
-                .font(style)
-                .color(p.secondary)
-                .wrap(),
-        );
-    }
-    if let Some(where_) = &ask.where_ {
-        wait = wait.child(text(conversation_board::in_where(where_)).font(type_::LABEL.mono()).color(p.muted));
-    }
-    let approval_id = ask.approval_id.clone();
-    if ask.command.is_some() {
-        let deny_id = approval_id.clone();
-        wait = wait.child(
-            row()
-                .gap(8.0)
-                .child(primary(ALLOW_ONCE, p).key(format!("board-allow-{mission_id}")).on_press(move |s: &mut State| answer_board(s, &approval_id, true)))
-                .child(button(DENY, p).on_press(move |s: &mut State| answer_board(s, &deny_id, false))),
-        );
-    } else {
-        let label = if ask.kind == "question" { ANSWER } else { REVIEW };
-        let open_id = mission_id.clone();
-        wait = wait.child(button(label, p).on_press(move |s: &mut State| {
-            // Opened as a pressed notification is (main.rs open_pressed_notification): the row, or its conversation's tip.
-            s.open_when_listed = Some((open_id.clone(), std::time::Instant::now() + std::time::Duration::from_secs(10)));
-            if crate::pages::is(s, crate::pages::Page::Board) {
-                crate::pages::show(s, crate::pages::Page::Conversation);
-            }
-        }));
-    }
-    col().w_full().gap(8.0).child(conv).child(wait)
+    })
 }
 
 #[path = "boot_screen.rs"]
@@ -3784,7 +3747,14 @@ mod renderer_runtime_tests {
             // Home's card says it beside the name, mid-line (HomeTeam.tsx, homeTeamState `lowerFirst`); Team says it as a line.
             let said = if home { "sign-in needed" } else { "Sign-in needed" };
             assert!(elements.iter().any(|e| e.text.as_deref() == Some(said)), "home={home}");
-            assert!(elements.iter().any(|e| e.label.as_deref() == Some("blocked")), "home={home}");
+            // Home's card has no presence dot (HomeTeam.tsx:112-141): its name says the state, and Team's face keeps its mark.
+            let blocked = elements.iter().any(|e| e.label.as_deref() == Some("blocked"));
+            if home {
+                assert!(!blocked, "no dot before the role");
+                assert!(elements.iter().any(|e| e.key.as_deref() == Some("home-card-tm_wisp") && e.label.as_deref().is_some_and(|name| name.to_lowercase().contains("sign-in needed"))));
+            } else {
+                assert!(blocked);
+            }
             assert!(!elements.iter().any(|e| e.text.as_ref().is_some_and(|t| t.contains("Docs & QA · idle"))), "home={home}");
         }
     }
@@ -3991,7 +3961,6 @@ mod home_issue_starter_tests {
 
     #[test]
     fn board_request_command_uses_the_code_face() {
-        DRAWN_BOARD_COMMAND.with(|f| f.set(None));
         let mut s = State::default();
         crate::pages::show(&mut s, crate::pages::Page::Board);
         s.recent = vec![ConversationRow {
@@ -4025,8 +3994,9 @@ mod home_issue_starter_tests {
             .find(|e| e.key.as_deref() == Some("board-command-ap_cmd"))
             .expect("board command element");
         assert_eq!(el.text.as_deref().map(|t| t.replace('\u{2060}', "")).as_deref(), Some("ls -la"));
-        let style = DRAWN_BOARD_COMMAND.with(|f| f.get()).expect("board command style recorded");
-        assert_eq!(style.family, rune::Family::Mono, "board request command uses the code face (lc-mono)");
+        // shell.css:12121 `font: var(--lc-text-mono-caption) / 1.5 var(--lc-font-mono)`: one line of it is that tall.
+        assert_eq!(type_::BOARD_COMMAND.family, rune::Family::Mono, "board request command uses the code face (lc-mono)");
+        assert!((el.rect[3] - type_::BOARD_COMMAND.line_height).abs() < 0.6, "{:?}", el.rect);
     }
 }
 
@@ -4227,6 +4197,67 @@ mod first_launch_tests {
             assert!(rt.find("home-discovery-claim").is_none());
             assert!(rt.find("home-intro").is_some());
             assert!(rt.find("home-agents").is_some());
+        }
+    }
+
+    // FirstLaunch.tsx:891–897; App.tsx:3748–3765. Drive the real discovery
+    // request and receipt, not a painted fixture's error flag.
+    #[test]
+    fn failed_first_discovery_says_so_and_later_failures_keep_the_true_list() {
+        use locust_core::discovery_service::{DiscoveryService, Seams};
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        use std::time::{Duration, Instant};
+
+        let true_list = vec![ready("opencode", "OpenCode")];
+        for dark in [true, false] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let worker_calls = calls.clone();
+            let worker_list = true_list.clone();
+            let service = crate::agents_section::use_discovery(DiscoveryService::new(Seams {
+                probe: Box::new(move || {
+                    if worker_calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                        worker_list.clone()
+                    } else {
+                        panic!("synthetic discovery error")
+                    }
+                }),
+                now: Box::new(|| 0),
+                ttl_ms: 10_000,
+                held: Box::new(|| None),
+            }));
+            let mut rt = launch(first_launch_state(), dark, FontSmoothing::Off);
+            let ask = |rt: &mut Runtime<State>, failed: bool| {
+                service.invalidate();
+                rt.update(|s, _| crate::agents_section::request(s));
+                let until = Instant::now() + Duration::from_secs(30);
+                loop {
+                    rt.update(|s, _| { crate::agents_section::poll(s); });
+                    if rt.state.settings_panel.agents_discovery_error == failed
+                        && !rt.state.settings_panel.agents_job.is_pending()
+                    {
+                        break;
+                    }
+                    assert!(Instant::now() < until, "discovery receipt did not land");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                rt.frame(0.0);
+            };
+            ask(&mut rt, true);
+            assert!(rt.state.settings_panel.agents.is_none());
+            let claim = visible(&rt, "home-discovery-claim");
+            assert_eq!(claim.text.as_deref(), Some("Locust could not look for AI agents — nothing of yours was read"));
+            assert_eq!(claim.text_color, Some(crate::look::tokens(dark).color("text-muted")));
+
+            ask(&mut rt, false);
+            assert_eq!(rt.state.settings_panel.agents.as_ref(), Some(&true_list));
+            assert!(rt.find("home-discovery-claim").is_none());
+            assert!(rt.find("home-agents").is_some());
+
+            ask(&mut rt, true);
+            assert_eq!(rt.state.settings_panel.agents.as_ref(), Some(&true_list));
+            assert!(rt.find("home-discovery-claim").is_none());
+            assert!(rt.find("home-agents").is_some());
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
         }
     }
 

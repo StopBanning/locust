@@ -1,5 +1,20 @@
 use super::*;
 
+/// Keeps where the reply's viewport was last laid out; the window builds again when that moved.
+fn note_reply_box(s: &mut State, r: [f32; 4], tx: &mut Tx) {
+    let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
+    s.prompt_rail.viewport_rect = r;
+    if !changed {
+        tx.live_only();
+    }
+}
+
+/// Whether this commit gives the reply another width than it was last drawn at.
+pub(super) fn reply_rewraps(s: &State, width: Option<f32>) -> bool {
+    let was = s.prompt_rail.viewport_rect[2];
+    was > 0.0 && width.is_some_and(|now| (now - was).abs() > 0.5)
+}
+
 fn account_on_route<'a>(s: &'a State, target: &ComposerTarget<'a>, runtime: &str, picked: Option<&'a TurnPick>) -> Option<&'a str> {
     let teammate = target.teammate;
     if let Some(explicit) = picked.and_then(|p| p.account.as_ref()) {
@@ -212,6 +227,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             };
             let mut empty = col()
                 .key("messages")
+                .on_layout_tx(note_reply_box)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -253,13 +269,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .on_at_bottom(|s: &mut State, at| {
                         s.thread_away = !at;
                     })
-                    .on_layout_tx(|s: &mut State, r, tx| {
-                        let changed = (0..4).any(|i| (s.prompt_rail.viewport_rect[i] - r[i]).abs() > 0.5);
-                        s.prompt_rail.viewport_rect = r;
-                        if !changed {
-                            tx.live_only();
-                        }
-                    })
+                    .on_layout_tx(note_reply_box)
                     .child(
                         row().w_full().justify_center().child(
                             col()
@@ -2668,7 +2678,8 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
 /// folder; a file outside it is attached as the drop path attaches one) and Choose a folder (Home's folder dialog), each
 /// a droplet with its words beside it on the liquid's own surface, outside the liquid.
 fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) -> El {
-    let folder = teammate.folder.clone().or_else(|| s.home.folder_path.clone());
+    let folder = conversation_folder(s).map(|path| path.to_string_lossy().into_owned())
+        .or_else(|| teammate.folder.clone()).or_else(|| s.home.folder_path.clone());
     let attach = {
         let folder = folder.clone();
         move |s: &mut State, tx: &mut rune::Tx| {
@@ -2746,17 +2757,7 @@ pub(crate) fn conversation_run_folder(s: &State, teammate: Option<&Teammate>) ->
 /// The open conversation's run folder (as above) and, beside it, where a NEW conversation would start (the same choice
 /// with no earlier turn), for the chip's hover when the two differ.
 pub(crate) fn conversation_folders(s: &State, teammate: Option<&Teammate>) -> (native::RunFolder, native::RunFolder) {
-    let recorded = s
-        .ledger
-        .as_ref()
-        .filter(|pane| teammate.is_none_or(|t| pane.header.id == t.id))
-        // The runner reads only the turn it continues (the last one: resolve_run_folder's turn_records), never an
-        // earlier turn's folder.
-        .and_then(|pane| match pane.snapshot.turn_metas.last() {
-            Some(turn) => turn.workspace_id.clone(),
-            // App.tsx:7551–7556 starts the folder change from the history row, not the later transcript.
-            None => opening_summary(s, pane).and_then(|summary| summary.workspace_id.clone()),
-        });
+    let recorded = recorded_workspace(s, teammate);
     let mate = teammate.or_else(|| s.ledger.as_ref().map(|pane| &pane.header));
     // Nothing to ask the runner (no data folder or no teammate): where a new turn would start. An empty path means
     // no folder is known at all; chip_folder names it as none (the chip's "No folder").
@@ -2783,6 +2784,45 @@ pub(crate) fn conversation_folders(s: &State, teammate: Option<&Teammate>) -> (n
         m.insert(key, chosen.clone());
     });
     chosen
+}
+
+/// The folder the open conversation's last turn recorded, by its id.
+pub(crate) fn recorded_workspace(s: &State, teammate: Option<&Teammate>) -> Option<String> {
+    s.ledger
+        .as_ref()
+        .filter(|pane| teammate.is_none_or(|t| pane.header.id == t.id))
+        // The runner reads only the turn it continues (the last one: resolve_run_folder's turn_records), never an
+        // earlier turn's folder.
+        .and_then(|pane| match pane.snapshot.turn_metas.last() {
+            Some(turn) => turn.workspace_id.clone(),
+            // App.tsx:7551–7556 starts the folder change from the history row, not the later transcript.
+            None => opening_summary(s, pane).and_then(|summary| summary.workspace_id.clone()),
+        })
+}
+
+/// The folder everything beside the open conversation is about: Changes, the Folder button, its pull request, Undo and
+/// the files its replies name. Electron has one folder for all of these because opening a conversation takes the window
+/// to its folder (App.tsx:7618–7623, 0.458). This window keeps its own folder for new conversations
+/// (KNOWN-DIFFERENCES, 2 Dec), so they read where the conversation ran, as the title and the folder chip do. None when
+/// that folder is gone or unknown: another folder's changes are never shown as this conversation's.
+pub(crate) fn conversation_folder(s: &State) -> Option<std::path::PathBuf> {
+    // "native" is the placeholder of a record that names no folder (native::run_folder_choice).
+    if s.data.is_some() && recorded_workspace(s, None).is_some_and(|id| id != "native") {
+        return match conversation_run_folder(s, None) {
+            native::RunFolder::Here(path) if !path.as_os_str().is_empty() => Some(path),
+            _ => None,
+        };
+    }
+    selected_conversation(s)
+        .and_then(|(mate, _)| mate.folder.as_deref())
+        .or(s.home.folder_path.as_deref())
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        // Neither names one: the runner's own choice, which reads the saved folder (native::folder_for).
+        .or_else(|| match conversation_run_folder(s, selected_conversation(s).map(|(mate, _)| mate)) {
+            native::RunFolder::Here(path) if !path.as_os_str().is_empty() => Some(path),
+            _ => None,
+        })
 }
 
 type RunFolderKey = (std::path::PathBuf, Option<String>, Option<String>, Option<String>, (usize, bool));

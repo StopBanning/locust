@@ -12,6 +12,10 @@
 use super::*;
 use crate::conversation_list::{SidebarMission, by_live_then_recent};
 
+fn conversations_hint() -> String {
+    crate::keyboard_shortcuts::keycaps(&crate::sidebar::window_keys("Ctrl 1"), cfg!(target_os = "macos"))[0].join(" ")
+}
+
 /// COMPACT_MAX_WIDTH: at or below this width `auto` chooses the rail.
 pub(super) const COMPACT_MAX_WIDTH: f32 = 1199.0;
 /// RAIL_ROWS_SHOWN: the card lists this many conversations.
@@ -430,7 +434,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         .pt(12.0)
         .px(12.0)
         .pb(10.0)
-        .child(crate::look::faces::face(s.image_cache.as_deref(), &teammate.id, &teammate.name, s.looks.get(&teammate.id), 30.0, s.settings_panel.settings.terminal_faces, &l))
+        .child(crate::look::faces::worn_face(s, "rail-flyout", &teammate.id, &teammate.name, s.looks.get(&teammate.id), 30.0, &l))
         .child(
             col()
                 .grow(1.0)
@@ -449,9 +453,12 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
         .radius(crate::look::shape::RAIL_FLYOUT_RAIL_FLYOUT)
-        .shadow(if p.dark { 24.0 } else { 18.0 }, if p.dark { 60.0 } else { 48.0 }, Color::BLACK.alpha(if p.dark { 0.6 } else { 0.16 }))
         .child(head)
         .child(rule());
+    // shell.css:18539, tokens.css:589,912 include Light's outer hairline.
+    for shadow in l.t.shadows("shadow-menu") {
+        card = card.box_shadow(shadow);
+    }
     if owned.is_empty() {
         card = card.child(text(empty_line(&teammate.name)).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_EMPTY_PX, 400.0)).color(l.c("text-muted")).w_full().px(12.0).py(10.0).wrap());
     } else {
@@ -562,7 +569,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
             .gap(1.0)
             .child(action(&crate::look::icons::INBOX, format!("All of {}'s conversations", teammate.name))
                 .key("rail-all-theirs")
-                .child(text("Ctrl 1").font(l.ty.mono).color(l.c("text-muted")))
+                .child(text(conversations_hint()).font(l.ty.mono).color(l.c("text-muted")))
                 .focusable(true).on_press({
                     let name = teammate.name.clone();
                     move |s: &mut State| {

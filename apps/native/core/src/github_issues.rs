@@ -100,7 +100,7 @@ pub(crate) fn remember_admitted(
     store: &crate::store::Store, mission: &str, issue: Option<&StartedIssue>, previous: Option<&str>,
 ) -> Result<(), String> {
     if !crate::ledger::safe_id(mission) || (issue.is_none() && previous.is_none()) { return Ok(()); }
-    let _write = crate::invariants::lock(&ISSUE_ORIGINS_WRITE);
+    let _write = crate::invariants::gate(&ISSUE_ORIGINS_WRITE);
     let mut file = origins(store)?;
     let issue = issue.and_then(|one| StartedIssue::from_json(&one.to_json())).or_else(|| {
         let previous = previous.filter(|id| crate::ledger::safe_id(id))?;

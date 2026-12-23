@@ -106,7 +106,7 @@ fn changes_yields_to_viewer_beside_and_review_but_precedes_activity() {
     rt.update(|s, _| {
         s.beside = Some(crate::beside::BesideState {
             mission_id: "another".into(), title: "Another conversation".into(), owner_name: None,
-            prompt: "Look here too.".into(), reply_lines: vec![],
+            items: vec![ledger::Item::User("Look here too.".into())], ..Default::default()
         });
         s.file_view = Some((reply_actions::FileTarget { path: "readme.txt".into(), start: 1, end: 1 },
             Ok("A file in the viewer".into())));

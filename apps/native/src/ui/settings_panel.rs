@@ -283,18 +283,15 @@ fn reload(s: &mut State) {
                 .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
             s.settings_panel.carry_choices = locust_core::carry_on::installed_runtimes();
             let prefs = workspace_settings::load_appearance(store);
-            s.settings_panel.theme = prefs.theme;
             s.settings_panel.look = prefs.look;
             s.settings_panel.glass_ground = prefs.glass_ground;
-            s.appearance = prefs.theme.to_appearance();
-            // Round-trip keeps State.appearance and the stored theme aligned.
-            s.settings_panel.theme = ThemeChoice::from_appearance(s.appearance);
             s.settings_panel.keep_running = locust_core::keep_awake::read_keep_running(
                 &store.root().join(locust_core::keep_awake::BACKGROUND_FILE),
             );
             s.settings_panel.stay_awake = locust_core::keep_awake::read_stay_awake(
                 &store.root().join(locust_core::keep_awake::AWAKE_FILE),
             );
+            apply_theme(s, prefs.theme);
             read_login_item(s);
             crate::phone_section::read(s);
             crate::your_account_section::read(s);
@@ -398,9 +395,16 @@ fn set_code_font(s: &mut State, font: &str, tx: &mut Tx) {
 
 
 
-fn set_theme(s: &mut State, theme: ThemeChoice) {
+pub(super) fn apply_theme(s: &mut State, theme: ThemeChoice) {
     s.settings_panel.theme = theme;
     s.appearance = theme.to_appearance();
+    if let Some(set_native) = s.native_appearance {
+        set_native(theme);
+    }
+}
+
+pub(super) fn set_theme(s: &mut State, theme: ThemeChoice) {
+    apply_theme(s, theme);
     save_appearance_panel(s);
 }
 
@@ -827,7 +831,7 @@ fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
         if let Some(card) = crate::claude_app_card::section(s, p)
             .filter(|_| !managed || matches!(s.claude_app.connection, Some(locust_core::claude_app::Connection::Added { .. })))
         {
-            section = section.child(card);
+            section = section.child(card.transition(rune::Transition::none()));
         }
         return section.key("door-card");
     }
@@ -885,7 +889,7 @@ fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
             ));
     }
     if let Some(card) = crate::claude_app_card::section(s, p) {
-        section = section.child(card);
+        section = section.child(card.transition(rune::Transition::none()));
     }
     if set.enabled {
         section = section.child(by_hand_fold(s, &l, door));
@@ -2069,6 +2073,10 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
     match page {
         SettingsPageId::Appearance => return appearance_body(s, p),
         SettingsPageId::App => {
+            // LocustMcpSettings.tsx mounts the Claude-app row after its read.
+            // Lay out the General stack in the same frame as an inserted row,
+            // including the sections after it, so their old positions cannot overlap it.
+            body = body.motion(rune::Spring::NONE);
             let check_command = active_project_folder(s).and_then(|folder| {
                 let ws = workspace_settings::workspace_id_for(std::path::Path::new(&folder));
                 s.settings_panel.settings.check_commands.get(&ws).cloned()
