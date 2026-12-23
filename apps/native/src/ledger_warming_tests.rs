@@ -436,35 +436,57 @@ fn job207_a_warm_thread_paints_without_rebuilding_the_recorded_step_projection()
 fn job207_the_prepared_thread_draws_the_exact_cold_rows() {
     if !in_test_process("job207_the_prepared_thread_draws_the_exact_cold_rows") { return; }
     let mut f = Fixture::new();
-    let row = |id: &str, parent: Option<&str>, words: &str, failed: bool| {
-        let mut metadata = serde_json::json!({"missionId":id,"prompt":words,"runtime":"claude","model":"claude","createdAt":AT,"sandbox":"read-only"});
-        if let Some(parent) = parent {
-            metadata["continuesFrom"] = serde_json::json!({"missionId":parent,"reason":"follow-up"});
+    // Use the channel that posts on disk, not fabricated projected peer
+    // rows: the actual ledger links are joined to the actual workroom read.
+    let workroom = locust_core::workroom::Workroom::for_store(f.state.data.as_ref().unwrap());
+    let peer = workroom.post(
+        &locust_core::workroom::Party { teammate_id: "tm_peer".into(), name: "Fixture peer".into() },
+        "m_peer",
+        &locust_core::workroom::Party { teammate_id: "tm_owner".into(), name: "Fixture owner".into() },
+        "The peer checked the sample.", None,
+    ).unwrap();
+    f.state.workroom_messages = workroom.read().messages.into_iter().map(|m| (m.message_id.clone(), m)).collect();
+    let row = |id: &str, parent: Option<(&str, &str)>, words: &str, ending: &str| {
+        let handoff = parent.is_some_and(|(_, reason)| reason == "route-switch");
+        let mut metadata = serde_json::json!({"missionId":id,"prompt":words,"runtime":if handoff {"codex"} else {"claude"},"model":if handoff {"gpt-5"} else {"claude"},"createdAt":AT,"sandbox":"read-only"});
+        if let Some((parent, reason)) = parent {
+            metadata["continuesFrom"] = serde_json::json!({"missionId":parent,"reason":reason});
         }
+        if handoff { metadata["startedBy"] = serde_json::json!({"kind":"carry-on","from":"claude"}); }
         let header = serde_json::json!({"schemaVersion":27,"recordType":"mission.created","metadata":metadata});
         let event = |sequence, kind, payload: serde_json::Value| serde_json::json!({
             "schemaVersion":27,"recordType":"mission.event",
             "event":{"sequence":sequence,"type":kind,"occurredAt":AT,"payload":payload}
         });
-        let events = [
-            event(1,"run.started",serde_json::json!({})),
-            event(2,"tool.started",serde_json::json!({"itemId":"read","name":"Read","arguments":{"file_path":"sample.txt"}})),
-            event(3,"tool.completed",serde_json::json!({"itemId":"read","name":"Read","output":"Sample"})),
-            event(4,"plan.updated",serde_json::json!({"itemId":"plan","plan":[{"content":"Check the sample","status":"completed"}]})),
-            event(5,"message.delta",serde_json::json!({"itemId":"answer","operation":"append","text":ANSWER,"final":true})),
-            event(6,if failed {"run.failed"} else {"run.completed"},serde_json::json!({})),
-        ];
+        let mut events = vec![event(1,"run.started",serde_json::json!({}))];
+        if ending != "run.cancelled" {
+            events.extend([
+                event(2,"tool.started",serde_json::json!({"itemId":format!("{id}-read"),"name":"Read","toolKind":"file_read","arguments":{"file_path":"sample.txt"}})),
+                event(3,"tool.completed",serde_json::json!({"itemId":format!("{id}-read"),"name":"Read","toolKind":"file_read","output":"Sample"})),
+                event(4,"plan.updated",serde_json::json!({"itemId":format!("{id}-plan"),"plan":[{"content":"Check the sample","status":"completed"}]})),
+                event(5,"message.delta",serde_json::json!({"itemId":format!("{id}-answer"),"operation":"append","text":ANSWER,"final":true})),
+            ]);
+        }
+        let payload = if ending == "run.failed" { serde_json::json!({"kind":"authentication-failed","message":"Provider needs sign-in"}) } else { serde_json::json!({}) };
+        events.push(event(if ending == "run.cancelled" { 2 } else { 6 },ending,payload));
+        if id == "m_first" {
+            events.push(serde_json::json!({"schemaVersion":27,"recordType":"mission.peer","ledgerSequence":9,
+                "occurredAt":AT,"link":{"direction":"received","messageId":peer.message_id,
+                "peerTeammateId":"tm_peer","occurredAt":AT}}));
+        }
         let lines = std::iter::once(header).chain(events).map(|v|v.to_string()).collect::<Vec<_>>().join("\n");
         std::fs::write(f.dir.join(format!("{id}.jsonl")), format!("{lines}\n")).unwrap();
     };
-    row("m_first",None,ASK,true);
-    row("m_second",Some("m_first"),"Check again",false);
+    row("m_first",None,ASK,"run.completed");
+    row("m_stopped",Some(("m_first","follow-up")),"Check again","run.cancelled");
+    row("m_retry",Some(("m_stopped","follow-up")),"Check again","run.failed");
+    row("m_handoff",Some(("m_retry","route-switch")),"Carry on","run.completed");
     let ready = waker(&f.state);
     let listed = stage_with(&mut f.state, batch(["m_first"]), read);
     f.state.recent = listed.rows;
     f.state.ledger_summaries = listed.summaries.into();
     land(&mut f.state, ready);
-    let mut rt = Box::new(rune::Runtime::new(std::mem::take(&mut f.state), thread, (1215., 1400.), rune::Env::new(true, 1.)));
+    let mut rt = Box::new(rune::Runtime::new(std::mem::take(&mut f.state), thread, (1215., 3000.), rune::Env::new(true, 1.)));
     rt.frame(0.0);
     let (x, y) = rt.find("conversation-open-m_first").expect("the real warmed row");
     rt.pointer_down(x, y);
@@ -478,7 +500,15 @@ fn job207_the_prepared_thread_draws_the_exact_cold_rows() {
         .map(|e| (e.key,e.role,e.text,e.rect)).collect::<Vec<_>>();
     let prepared = actual(&rt);
     assert!(prepared.iter().any(|(_,_,words,_)| words.as_ref().is_some_and(|w| w.contains(ANSWER))));
-    assert!(prepared.iter().any(|(_,_,words,_)| words.as_ref().is_some_and(|w| w.contains("Check again"))));
+    let items = &rt.state.ledger.as_ref().unwrap().items;
+    assert!(items.iter().any(|item| matches!(item,ledger::Item::Tool { .. })));
+    assert!(items.iter().any(|item| matches!(item,ledger::Item::Plan { .. })));
+    assert!(items.iter().any(|item| matches!(item,ledger::Item::Handoff { .. })));
+    assert_eq!(locust_core::sent_again::given_way(items).len(), 1, "the stopped copy really gives way");
+    assert_eq!(prepared.iter().filter(|(_,_,words,_)| words.as_deref() == Some("Check again")).count(), 1);
+    assert!(prepared.iter().any(|(_,_,words,_)| words.as_deref() == Some("Handed off")), "the real stitched handoff is drawn");
+    assert!(prepared.iter().any(|(key,_,_,_)| key.as_deref().is_some_and(|k| k.starts_with("peer-toggle-"))), "the ledger-linked workroom card is drawn");
+    assert!(prepared.iter().any(|(_,_,words,_)| words.as_ref().is_some_and(|w| w.contains("The peer checked the sample."))), "its real workroom text comes through");
     rt.update(|s,_| s.ledger_history = None);
     rt.frame(0.016);
     rt.settle_all();

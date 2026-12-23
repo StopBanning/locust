@@ -361,8 +361,13 @@ mod prepared_history_tests {
             Item::Thought { id: "next".into(), text: "Next step".into(), duration_ms: None },
             tool("four", Status::Running),
         ];
-        let first = HistoryProjection::update(None, 0, &items);
-        equal(&first, &items);
+        // Append one ledger item at a time, including the seams and the
+        // still-open calls, and compare every intermediate drawing index.
+        let mut first = HistoryProjection::update(None, 0, &[]);
+        for end in 1..=items.len() {
+            first = HistoryProjection::update(Some(&first), end - 1, &items[..end]);
+            equal(&first, &items[..end]);
+        }
         let before = items.len();
         items.push(said("last-answer", "Streaming", false));
         let appended = HistoryProjection::update(Some(&first), before, &items);
