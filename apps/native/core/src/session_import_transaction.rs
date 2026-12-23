@@ -20,6 +20,7 @@ pub(super) struct Pending {
     pub through: String,
     pub title: String,
     pub skipped: usize,
+    pub runtime: String,
 }
 
 pub(super) fn read_locked(store: &Store) -> Result<Value, String> {
@@ -52,8 +53,11 @@ pub(super) fn digest_file(store: &Store, path: &Path) -> Result<String, String> 
 
 /// Presence is distinguished from an ordinary completed receipt. Invalid
 /// pending data is a refusal, not permission to start another conversation.
-pub(super) fn existing(store: &Store, imports: &mut Value, session: &str) -> Result<Option<ImportSuccess>, String> {
+pub(super) fn existing(store: &Store, imports: &mut Value, session: &str, runtime: ImportRuntime) -> Result<Option<ImportSuccess>, String> {
     if imports[session].get("pending").is_some() {
+        if imports[session]["pending"]["runtime"].as_str() != Some(runtime.as_str()) {
+            return Err(UNFINISHED.into());
+        }
         return finish(store, imports, session).map(Some);
     }
     if imports.get(session).is_some_and(|v| !v.is_null()) {
@@ -67,11 +71,15 @@ pub(super) fn existing(store: &Store, imports: &mut Value, session: &str) -> Res
 /// exposing a missing member, keep original IDs, and never replace a file.
 fn finish(store: &Store, imports: &mut Value, session: &str) -> Result<ImportSuccess, String> {
     let pending: Pending = serde_json::from_value(imports[session]["pending"].clone()).map_err(|_| UNFINISHED)?;
-    if pending.turns.is_empty() || pending.turns.len() > MAX_IMPORTED_EXCHANGES || parse_iso_ms(&pending.through).is_none() {
+    if pending.turns.is_empty() || pending.turns.len() > MAX_IMPORTED_EXCHANGES || parse_iso_ms(&pending.through).is_none()
+        || !["claude", "codex", "cursor", "opencode"].contains(&pending.runtime.as_str())
+        || !runtime_terminal::is_resumable_session_id(session)
+    {
         return Err(UNFINISHED.into());
     }
     let dir = store.ledger_dir().map_err(|_| UNFINISHED)?;
     let mut seen = HashSet::new();
+    let mut previous: Option<&str> = None;
     for turn in &pending.turns {
         if !turn.mission.starts_with("mission_") || !seen.insert(&turn.mission)
             || turn.digest.len() != 64 || !turn.digest.bytes().all(|b| b.is_ascii_hexdigit())
@@ -87,6 +95,25 @@ fn finish(store: &Store, imports: &mut Value, session: &str) -> Result<ImportSuc
         if digest_file(store, &file)? != turn.digest {
             return Err(UNFINISHED.into());
         }
+        // Even a syntactically valid receipt may not name an unrelated
+        // mission, runtime or source. These are the first two records the
+        // initial importer writes, never a running or hand-off mission.
+        let mut records = BufReader::new(File::open(&file).map_err(|_| UNFINISHED)?).lines();
+        let mut next = || -> Result<Value, String> {
+            let line = records.next().ok_or(UNFINISHED)?.map_err(|_| UNFINISHED)?;
+            serde_json::from_str(&line).map_err(|_| UNFINISHED.into())
+        };
+        let header = next()?;
+        let started = next()?;
+        if header["recordType"] != "mission.created" || header["metadata"]["startedBy"]["kind"] != "terminal"
+            || header["metadata"]["missionId"] != turn.mission || header["metadata"]["runtime"] != pending.runtime
+            || header["metadata"]["continuesFrom"]["missionId"].as_str() != previous
+            || started["event"]["type"] != "run.started" || started["event"]["runtimeThreadId"] != session
+            || started["event"]["payload"]["evidence"]["runtimeEventType"] != "import.transcript"
+        {
+            return Err(UNFINISHED.into());
+        }
+        previous = Some(&turn.mission);
     }
     for turn in &pending.turns {
         let final_path = store.write_path(&turn.mission).map_err(|_| UNFINISHED)?;

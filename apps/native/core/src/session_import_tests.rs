@@ -766,7 +766,7 @@ mod interrupted_imports {
     use std::{process::{Child, Command}, time::Instant};
     const SIDE: &str = "LOCUST_IMPORT_WITNESS_SIDE";
     const ROOT: &str = "LOCUST_IMPORT_WITNESS_ROOT";
-    const SESSION: &str = "ses_import_witness";
+    const SESSION: &str = "ses_importwitness";
     const CONCURRENT: &str = "session_import::tests::interrupted_imports::two_windows_cannot_import_the_same_session_twice";
     const KILLED: &str = "session_import::tests::interrupted_imports::an_import_killed_after_publish_keeps_one_conversation";
 
@@ -877,7 +877,9 @@ mod interrupted_imports {
         let before = fs::read(&first[0]).unwrap();
         old.0.kill().unwrap();
         assert!(!old.0.wait().unwrap().success());
-        let recovered = import_session(&store, &places, &session, Some(&|_| Ok(exchanges()))).unwrap();
+        let mut missing = session.clone();
+        missing.folder_missing = true;
+        let recovered = import_session(&store, &places, &missing, Some(&|_| panic!("the saved import must be finished without consulting its vanished source"))).unwrap();
         assert_eq!(recovered.first_mission_id, first_id, "the interrupted import must keep its original first turn");
         assert_eq!(recovered.turns, 2);
         let files = missions(&store);

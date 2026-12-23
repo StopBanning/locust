@@ -1427,22 +1427,25 @@ pub fn import_session_with_id(
     read_opencode: Option<&dyn Fn(&str) -> Result<Vec<Exchange>, String>>,
     create_id: &mut dyn FnMut() -> Result<String, String>,
 ) -> Result<ImportSuccess, String> {
+    // The source can disappear after an interrupted import. Finish its
+    // already-recorded plan before consulting the source again.
+    {
+        let _guard = crate::shared_write::lock(store, transaction::INDEX)?;
+        let mut imports = transaction::read_locked(store)?;
+        if let Some(recovered) = transaction::existing(store, &mut imports, &session.session_id, session.runtime)? {
+            return Ok(recovered);
+        }
+    }
+
     if session.folder_missing {
         return Err(
             "Its folder is no longer available. Nothing was imported; restore the folder and open the list again."
                 .into(),
         );
     }
-    // The source can disappear after an interrupted import. Finish its
-    // already-recorded plan before consulting the source again.
-    {
-        let _guard = crate::shared_write::lock(store, transaction::INDEX)?;
-        let mut imports = transaction::read_locked(store)?;
-        if let Some(recovered) = transaction::existing(store, &mut imports, &session.session_id)? {
-            return Ok(recovered);
-        }
+    if session.runtime == ImportRuntime::Opencode && !is_opencode_id(&session.session_id) {
+        return Err("Invalid OpenCode session ID.".into());
     }
-
     let all = match session.runtime {
         ImportRuntime::Cursor | ImportRuntime::Opencode => {
             if !Path::new(&session.cwd).is_dir() {
@@ -1485,7 +1488,7 @@ pub fn import_session_with_id(
     // Recheck under the cross-process mutation gate before recording anything.
     let _guard = crate::shared_write::lock(store, transaction::INDEX)?;
     let mut imports = transaction::read_locked(store)?;
-    if let Some(recovered) = transaction::existing(store, &mut imports, &session.session_id)? {
+    if let Some(recovered) = transaction::existing(store, &mut imports, &session.session_id, session.runtime)? {
         return Ok(recovered);
     }
     // Older versions may have published a ledger but not yet written a receipt.
@@ -1622,7 +1625,7 @@ pub fn import_session_with_id(
     }
 
     transaction::publish(store, &mut imports, &session.session_id, transaction::Pending {
-        turns: staged, through: last_finished, title: session.title.clone(), skipped,
+        turns: staged, through: last_finished, title: session.title.clone(), skipped, runtime: runtime.to_owned(),
     })
 }
 
