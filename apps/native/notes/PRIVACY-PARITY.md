@@ -1,0 +1,13 @@
+# Privacy & data state comparison
+
+Electron puts Privacy & local data, Trash, then Back up and restore under `Screens.tsx:3692–3779`. Native draws that same order in `settings_panel.rs:2066–2085`. CSS references below use `shell.css` at `3f8b2e0b2`.
+
+| Area and state | Electron | Native comparison |
+|---|---|---|
+| Record unopened or read | Screens.tsx:3693–3726 shows Record, On disk, Network. Before the count arrives it says “measuring…”. The flush receipt grid uses CSS :2826–2851,9514–9516,13161–13167. | Same order and placeholders. `backup_section.rs:391–413` uses a two-column row. Its terms can stretch to the wrapped value’s full height because the row does not top-align them. |
+| Network and retention disclosures | Screens.tsx:3725–3748. The late pane rules keep the summary sentence case. The marker turns over 120ms under CSS :12454–12458. | Passage and link already have mounted tests. Retention’s marker changes angle immediately in `backup_section.rs:415–439`. |
+| Retention idle, empty record, preview, confirmed, refusal | Screens.tsx:1136–1173. Empty record disables Review. Preview leaves choices on and includes Delete them for good only for a nonempty plan. Done is a regular note, refusal is red. CSS :15985–16005,16033 onward. | Same idle, empty, preview, and final states in `backup_section.rs:442–513`. Electron also has a disabled “Working…” using a pending promise. Native has no equivalent displayed state. |
+| Trash loading, empty, populated, armed, receipts | Screens.tsx:1018–1075. The receipt precedes rows, row actions say Put back, and the count appears on the second danger-button press. CSS :6124–6153 and :690–713. | Same row order, narrow title treatment and confirmation. `trash_section.rs:158–169` treats a list refusal as an empty list while also displaying the error note. |
+| Backup idle, preview, restarted, saved, refusal | Screens.tsx:1224–1269. Back up and Restore are available before a choice. Receipt order is Backup, Made, Holds, Replaces, then the restore warning and actions. CSS :15985–16030 and :25614–25622. | Same sequence and a disabled pair while restarting in `backup_section.rs:516–615`. The transient workflow labels “Backing up…”, “Reading the backup…”, and “Asking for the restore…” are absent. Native’s final backup receipts use its smaller label style. |
+
+The existing mounted tests cover the section rhythm, preview frames and chips, Trash clipping and confirmation, and the network disclosure. The new mounted check covers disabled Review on an empty record and disabled backup actions during restart at the effective minimum content width. The remaining production differences are in `backup_section.rs` and `trash_section.rs`, outside this pass’s file ownership.
