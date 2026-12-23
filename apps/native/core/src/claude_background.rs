@@ -544,6 +544,10 @@ pub enum BringInOutcome {
 
 /// Host hooks for `BackgroundRuns` (CLI runner, session lookup, bring-in, clock, change notice).
 pub trait BackgroundHost {
+    fn replace_receipt(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::rename(from, to)
+    }
+
     fn run_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> ClaudeCliOutput;
     fn session_of(&self, conversation: &str, account: Option<&str>) -> Option<String>;
     fn auto_compact_flags(&self, _conversation: &str) -> Option<[String; 2]> { None }
@@ -698,6 +702,10 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         self.runs.as_mut().expect("runs loaded")
     }
 
+    pub fn save_problem(&self) -> Option<&str> {
+        None
+    }
+
     fn save(&self) {
         let Some(ref runs) = self.runs else {
             return;
@@ -714,7 +722,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             .file
             .with_extension(format!("json.{}.tmp", std::process::id()));
         if fs::write(&temp, body).is_ok() {
-            let _ = fs::rename(&temp, &self.file);
+            let _ = self.host.replace_receipt(&temp, &self.file);
         }
     }
 
@@ -1506,6 +1514,8 @@ mod tests {
 
     struct FakeHost {
         agents: RefCell<String>,
+        replace_attempts: std::cell::Cell<usize>,
+        replace_failures: std::cell::Cell<usize>,
         start_says: RefCell<Option<String>>,
         calls: RefCell<Vec<Vec<String>>>,
         session: Option<(String, String)>,
@@ -1518,6 +1528,8 @@ mod tests {
         fn new(bring_in_id: &str) -> Self {
             Self {
                 agents: RefCell::new("[]".to_string()),
+                replace_attempts: std::cell::Cell::new(0),
+                replace_failures: std::cell::Cell::new(0),
                 start_says: RefCell::new(None),
                 calls: RefCell::new(Vec::new()),
                 session: None,
@@ -1529,6 +1541,15 @@ mod tests {
     }
 
     impl BackgroundHost for &FakeHost {
+        fn replace_receipt(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            let attempt = self.replace_attempts.get() + 1;
+            self.replace_attempts.set(attempt);
+            if attempt <= self.replace_failures.get() {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            fs::rename(from, to)
+        }
+
         fn run_claude(&self, args: &[String], _cwd: &Path, _account: Option<&str>) -> ClaudeCliOutput {
             self.calls.borrow_mut().push(args.to_vec());
             match args.first().map(String::as_str) {
@@ -1583,6 +1604,48 @@ mod tests {
         fs::create_dir_all(&dir).expect("temp dir");
         let file = dir.join("claude-background.json");
         (dir, file)
+    }
+
+    fn background_request_for_receipt_test(dir: &Path) -> StartBackgroundRequest {
+        StartBackgroundRequest {
+            prompt: "Read it.".into(), folder: dir.to_string_lossy().into_owned(),
+            sandbox: BackgroundSandbox::WorkspaceWrite, ask_each: false,
+            conversation: None, teammate_id: None, model: None, effort: None, account: None,
+        }
+    }
+
+    #[test]
+    fn a_background_receipt_held_briefly_is_tried_again_after_admission() {
+        // Electron claude-background-runs.ts:89–101 / replace-file.ts:12–26.
+        let (dir, path) = temp_bg_file("retry-receipt");
+        let host = FakeHost::new("mission_back");
+        host.replace_failures.set(2);
+        let mut runs = BackgroundRuns::new(path.clone(), &host);
+        assert!(matches!(runs.start(background_request_for_receipt_test(&dir)), StartBackgroundOutcome::Started(_)));
+        assert_eq!(host.replace_attempts.get(), 3);
+        assert!(path.exists());
+        assert_eq!(host.calls.borrow().len(), 1, "retry the file, never the admitted run");
+        assert!(runs.save_problem().is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_background_run_with_an_unwritten_receipt_keeps_working_and_says_so() {
+        let (dir, path) = temp_bg_file("failed-receipt");
+        let host = FakeHost::new("mission_back");
+        // All 20 replacement attempts fail. Only a file write is retried;
+        // the accepted background start remains live in memory.
+        host.replace_failures.set(20);
+        let mut runs = BackgroundRuns::new(path.clone(), &host);
+        assert!(matches!(runs.start(background_request_for_receipt_test(&dir)), StartBackgroundOutcome::Started(_)));
+        assert_eq!(runs.list().len(), 1);
+        assert_eq!(runs.watching(), vec!["ad39859a".to_owned()]);
+        assert_eq!(host.calls.borrow().len(), 1);
+        let problem = runs.save_problem().expect("the admitted run's missing record is not silent");
+        assert!(problem.contains("goes on") && problem.contains("could not write"), "{problem}");
+        assert_eq!(host.replace_attempts.get(), 20);
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
