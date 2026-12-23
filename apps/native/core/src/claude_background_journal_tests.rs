@@ -63,7 +63,7 @@ impl BackgroundHost for &Host {
             stdout: if self.unknown { String::new() } else { "backgrounded · ad39859a".into() }, stderr: String::new() }
     }
     fn session_of(&self, _: &str, _: Option<&str>) -> Option<String> { None }
-    fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { panic!("no provider run to bring back") }
+    fn bring_in(&self, _: &BackgroundRun) -> BringInOutcome { BringInOutcome::Refused("No synthetic transcript".into()) }
 }
 fn host(root: &Path, check_pending: bool, hold_save: bool, unknown: bool) -> Host {
     Host { root: root.into(), ran: Cell::new(0), check_pending, hold_save, unknown }
@@ -99,6 +99,7 @@ fn a_detached_run_is_recovered_after_the_window_dies_before_its_list_save() {
     let mut again = BackgroundRuns::new(dir.0.join("claude-background.json"), &reopened_host);
     assert_eq!(again.resume(), ["ad39859a"]);
     assert_eq!(again.list()[0].account.as_deref(), Some(ACCOUNT));
+    assert!(named_account_in_use(&dir.0, ACCOUNT), "ordinary receipt lost; the journal protects the exact named account");
     assert_eq!(reopened_host.ran.get(), 0, "reopening never starts another detached run");
 }
 
@@ -113,4 +114,29 @@ fn an_unclear_launch_never_retries_under_the_same_account_even_after_reopening()
     let mut again = BackgroundRuns::new(file, &second);
     assert!(matches!(again.start(request(&dir.0)), StartBackgroundOutcome::Refused {..}));
     assert_eq!(second.ran.get(), 0);
+    assert!(named_account_in_use(&dir.0, ACCOUNT), "an ambiguous launch protects its account");
+    assert!(!named_account_in_use(&dir.0, "account_00000000000000000000000000000002"));
+}
+
+#[test]
+fn only_a_complete_provider_list_for_the_same_account_can_release_a_known_detached_run() {
+    let dir = Scratch::new();
+    let host = host(&dir.0, false, false, false);
+    let mut runs = BackgroundRuns::new(dir.0.join("claude-background.json"), &host);
+    assert!(matches!(runs.start(request(&dir.0)), StartBackgroundOutcome::Started(_)));
+    assert!(named_account_in_use(&dir.0, ACCOUNT));
+    let other = "account_00000000000000000000000000000002";
+    assert!(!named_account_in_use(&dir.0, other));
+    let PollStart::Ask(ask) = runs.begin_poll() else { panic!("a known receipt is watched") };
+    assert_eq!(ask.accounts, vec![Some(ACCOUNT.into())]);
+    let incomplete = ClaudeCliOutput { code: 0, stdout: r#"[{"kind":"background"}]"#.into(), stderr: String::new() };
+    assert!(runs.finish_poll(&[incomplete]).is_err(), "missing IDs cannot establish absence");
+    assert!(named_account_in_use(&dir.0, ACCOUNT));
+    let PollStart::Ask(_) = runs.begin_poll() else { panic!("still watched") };
+    let complete = ClaudeCliOutput { code: 0, stdout: "[]".into(), stderr: String::new() };
+    runs.finish_poll(&[complete]).unwrap();
+    assert!(!named_account_in_use(&dir.0, ACCOUNT), "a definite same-account absence ends the run");
+    fs::write(dir.0.join("claude-background.json"), "not readable JSON").unwrap();
+    assert!(named_account_in_use(&dir.0, ACCOUNT), "an unreadable list is not an empty one");
+    assert!(named_account_in_use(&dir.0, other));
 }
