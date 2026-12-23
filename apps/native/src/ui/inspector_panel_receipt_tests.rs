@@ -108,3 +108,81 @@ fn receipt_names_the_machine_and_the_selected_turns_recorded_folder() {
             .is_some_and(|said| said.contains("todays-folder") || said == expected)
     }));
 }
+
+// Inspector.tsx:239–255; main/index.ts:6574–6621: a file named by the
+// selected recorded turn is shown in the file manager, or a refusal is
+// shown beside its artifact list. A column's copy is not today's folder.
+#[test]
+fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files() {
+    let temp = TempDir::new();
+    let root = temp.0.canonicalize().unwrap();
+    let folder = root.join("copy");
+    let current = root.join("current");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&current).unwrap();
+    std::fs::write(folder.join("made.txt"), "column's file").unwrap();
+    std::fs::write(current.join("made.txt"), "not the column's file").unwrap();
+    std::fs::write(root.join("outside.txt"), "outside the recorded folder").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("outside.txt"), folder.join("linked.txt")).unwrap();
+
+    let id = "m_inspector_show";
+    let at = "2026-11-23T10:00:00.000Z";
+    let event = |n: u64, kind: &str, payload: serde_json::Value| json!({
+        "schemaVersion": 24, "recordType": "mission.event", "occurredAt": at,
+        "event": {"id": format!("e{n}"), "sequence": n, "type": kind,
+            "sourceAdapter":"codex", "occurredAt":at, "payload":payload}
+    });
+    let mut records = vec![json!({
+        "schemaVersion":24, "recordType":"mission.created", "occurredAt":at,
+        "metadata":{"missionId":id,"runId":"r_inspector_show","prompt":"Make files",
+            "runtime":"codex","model":"synthetic","createdAt":at,"command":{"cwd":folder}}
+    })];
+    for (i, path) in ["made.txt".to_owned(), "missing.txt".to_owned(),
+        "../outside.txt".to_owned(), "linked.txt".to_owned()].into_iter().enumerate() {
+        let item = format!("tool_{i}");
+        let payload = json!({"itemId":item,"toolKind":"file_change","name":"edit","command":path});
+        records.push(event(i as u64 * 2 + 1, "tool.started", payload.clone()));
+        records.push(event(i as u64 * 2 + 2, "tool.completed", payload));
+    }
+    records.push(event(9, "run.completed", json!({})));
+    temp.write(id, &records);
+    let mut worker = ledger::Session::new(root.clone(), id.into());
+    let snapshot = worker.poll().unwrap();
+    let mut state = State::default();
+    team_scene(&mut state);
+    let mut header = state.teammates[0].clone();
+    header.folder = Some(current.to_string_lossy().into_owned());
+    state.inspector_open = true;
+    state.ledger = Some(LedgerPane {
+        header, conversation: Conversation { conversation_id: Some(id.into()), turns: vec![] },
+        items: snapshot.items.clone(), dir: root, worker: Some(worker), snapshot, cold_tip: None,
+        due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+    });
+    let mut rt = Runtime::new(state, |s, _| panel(s, &Palette::new(true)).expect("open inspector"),
+        (500.0, 700.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    click(&mut rt, "inspector-tab-artifacts");
+    let show = |rt: &mut Runtime<State>, path: &str| {
+        let label = format!("Show {path} in the file manager");
+        let key = rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some(&label))
+            .and_then(|e| e.key).unwrap_or_else(|| panic!("missing {label}"));
+        click(rt, &key);
+    };
+    // The existing fake file-manager result in activity_drawers returns
+    // the exact reached path as a refusal. No actual file manager is started.
+    show(&mut rt, "made.txt");
+    let said = |rt: &Runtime<State>, why: &str| {
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(why)), "{why}");
+    };
+    said(&rt, &folder.join("made.txt").to_string_lossy());
+    show(&mut rt, "missing.txt");
+    said(&rt, "That file is not there. The teammate named it but did not write it.");
+    show(&mut rt, "../outside.txt");
+    said(&rt, "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.");
+    #[cfg(unix)]
+    {
+        show(&mut rt, "linked.txt");
+        said(&rt, "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.");
+    }
+}
