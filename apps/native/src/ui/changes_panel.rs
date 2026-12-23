@@ -315,7 +315,7 @@ pub(super) type ReadResult = (
     Result<changes::Folder, String>,
     Result<Vec<(String, serde_json::Value)>, String>,
 );
-pub(super) fn poll(s: &mut State, _tx: &mut Tx) -> bool {
+pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
     let folder = root(s);
     if folder != s.changes_repo_root {
@@ -390,6 +390,9 @@ pub(super) fn poll(s: &mut State, _tx: &mut Tx) -> bool {
                 Ok(walk) => Walk::Shown(walk),
                 Err(why) => Walk::Failed(why),
             });
+            // ChangesPanel.tsx:58 — the completed (or refused) walkthrough
+            // starts its reading at the top, once, when the answer lands.
+            tx.scroll_to_instant("changes-diffs", 0.0, 0.0);
         }
         changed = true;
     }
