@@ -290,7 +290,7 @@ impl<S: 'static> Runtime<S> {
         }
         changed
     }
-    pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>) -> bool {
+    pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>, explicit: Option<&str>) -> bool {
         for old in &self.nodes {
             if let Some(input) = &old.input
                 && input.edit.focused
@@ -355,9 +355,33 @@ impl<S: 'static> Runtime<S> {
         let newly_requested = |p: &str, edit: &crate::edit::TextEdit| {
             self.focused.as_deref() != Some(p) && !was_focused(edit, p)
         };
-        let next = requested.clone().find(|&(p, edit)| newly_requested(p, edit))
+        let new_input = requested.clone().find(|&(p, edit)| newly_requested(p, edit))
             .or_else(|| virtual_req().filter(|&(p, edit)| newly_requested(p, edit)).min_by_key(|&(p, _)| p))
-            .map(|(p, _)| p.to_owned())
+            .map(|(p, _)| p.to_owned());
+        let modal = nodes.iter().rposition(|n| n.handlers.get().is_some_and(|h| h.modal.is_some()));
+        let reachable = |j: usize| shown(j) && modal.is_none_or(|m| j >= m)
+            && (nodes[j].focus.enabled || nodes[j].input.as_ref().is_some_and(|i| i.access.is_some()));
+        let direct = explicit.and_then(|key| (0..nodes.len())
+            .find(|&j| reachable(j) && nodes[j].key.as_deref() == Some(key))
+            .map(|j| nodes[j].path.clone()));
+        let held = new_input.as_deref().or(self.focused.as_deref());
+        let mount = (0..nodes.len()).find_map(|j| {
+            let node = &nodes[j];
+            let token = node.focus.request_token.as_ref()?;
+            if !reachable(j) || self.focus_mounts.get(&node.path) == Some(token) { return None; }
+            if let Some(key) = node.focus.request_from_empty.as_deref() {
+                let active = held.and_then(|p| nodes.iter().find(|n| n.path == p));
+                let idle = active.map_or_else(
+                    || held.is_none_or(|p| !self.virtual_inputs.contains_key(p)),
+                    |n| n.key.as_deref() == Some(key) && n.input.as_ref().is_some_and(|i| i.edit.text.trim().is_empty()),
+                );
+                if !idle { return None; }
+            }
+            Some(node.path.clone())
+        });
+        self.focus_mounts = nodes.iter().filter_map(|n| n.focus.request_token.as_ref()
+            .map(|token| (n.path.clone(), token.clone()))).collect();
+        let next = direct.or(mount).or(new_input)
             .or(restore)
             .or_else(|| self.focused.clone().filter(|p| (0..nodes.len()).any(|j| &nodes[j].path == p && shown(j)
                 && (nodes[j].focus.enabled || nodes[j].input.as_ref().is_some_and(|i| i.edit.focused)))

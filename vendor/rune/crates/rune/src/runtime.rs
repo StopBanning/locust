@@ -607,6 +607,8 @@ pub struct Runtime<S: 'static> {
     /// Focus when the running commit began, before a new view's focus request applied: what a
     /// modal that opens in this commit returns focus to.
     focus_before_commit: Option<String>,
+    /// Declarative requests present in the last commit; unmounting forgets them.
+    focus_mounts: HashMap<String, String>,
     /// Focus before the current gesture/commit blurred it, so a scrim press that blurs on
     /// pointer-down and closes its overlay on pointer-up still honours `focus_return`.
     last_focused: Option<String>,
@@ -984,6 +986,7 @@ impl<S: 'static> Runtime<S> {
             tab_visits_controls: false,
             modal_stack: Vec::new(),
             focus_before_commit: None,
+            focus_mounts: HashMap::new(),
             last_focused: None,
             unmounted_focused: Vec::new(),
             modal_index: None,

@@ -1198,6 +1198,20 @@ impl El {
         self.focus.return_to = Some(trigger.into());
         self
     }
+    /// Focus this reachable control when it is mounted or its token changes. Ordinary
+    /// redraws with the same token leave the person's focus alone. No scroll is requested.
+    pub fn focus_on_change(mut self, token: impl Into<String>) -> Self {
+        self.focus.request_token = Some(token.into());
+        self.focus.request_from_empty = None;
+        self
+    }
+    /// Like focus_on_change, but only when nothing has focus or the named text field
+    /// has focus and is empty (whitespace is empty). Never interrupts a typed reply.
+    pub fn focus_on_change_if_idle(mut self, token: impl Into<String>, empty_input: impl Into<String>) -> Self {
+        self.focus.request_token = Some(token.into());
+        self.focus.request_from_empty = Some(empty_input.into());
+        self
+    }
     /// Keyboard-only ring, on this element or a visual child of the focused control. A
     /// control with no ring of its own draws the default one (see [`El::no_focus_ring`]).
     pub fn focus_ring(mut self, width: f32, offset: f32, color: Color) -> Self {

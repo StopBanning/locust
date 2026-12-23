@@ -32,6 +32,8 @@ pub(crate) struct FocusSpec {
     pub highlight: Option<Color>,
     pub follows: bool,
     pub return_to: Option<String>,
+    pub request_token: Option<String>,
+    pub request_from_empty: Option<String>,
     /// `on_step`: a slider's arrow and page keys.
     pub step: Option<StepFn>,
     /// `on_step_limit`: a slider's Home and End.
@@ -63,6 +65,8 @@ impl crate::cold::Empty for FocusSpec {
         highlight: None,
         follows: false,
         return_to: None,
+        request_token: None,
+        request_from_empty: None,
         step: None,
         step_limit: None,
         key_up: None,
