@@ -865,6 +865,139 @@ mod tests {
         assert_eq!(s.background_runs.runs[0].state, BackgroundState::Done, "and its answer lands");
     }
 
+    // claude-background-runs.ts:89–124,137–148,227–233: finish a receipt
+    // asynchronously before acting on the next snapshot.
+    fn job203_fixture() -> (crate::org::tests::Temp, store::Store, State) {
+        let (root, store) = crate::org::tests::temp_store();
+        let rows = serde_json::json!([
+            {"id":"ad39859a","folder":store.root(),"prompt":"First live","startedAt":"2026-11-28T16:00:00Z","state":"working"},
+            {"id":"bc123456","folder":store.root(),"prompt":"Old finished","startedAt":"2026-11-28T15:59:00Z","state":"done","broughtIn":"mission_old"}
+        ]);
+        std::fs::write(store.root().join("claude-background.json"),rows.to_string()).unwrap();
+        let mut watcher = native::background_runs_for_with_program(
+            &store, "python3", vec![fixture_script().to_string_lossy().into_owned()],
+            vec![
+                ("CLAUDE_BG_AGENTS_FILE".into(),store.root().join("agents.json").to_string_lossy().into_owned()),
+                ("CLAUDE_BG_CALLS_FILE".into(),store.root().join("calls.jsonl").to_string_lossy().into_owned()),
+            ],
+        );
+        std::fs::write(store.root().join("agents.json"),
+            r#"[{"id":"ad39859a","kind":"background","state":"blocked","waitingFor":"fixture"}]"#).unwrap();
+        assert_eq!(watcher.resume(),vec!["ad39859a"]);
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.background_runs.open = true;
+        s.background_runs.runs = watcher.list();
+        s.background_runs.watcher = Some(watcher);
+        (root,store,s)
+    }
+
+    fn job203_mount(s: State) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::new(s, |s,_| {
+            view_at(s,&Palette::new(true),420.0,"2026-11-28T16:02:00Z".parse().unwrap()).unwrap()
+        }, (800.0,720.0),rune::Env::new(true,1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn job203_press(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x,y) = rt.find(key).expect("the background row control");
+        rt.pointer_down(x,y);
+        rt.pointer_up(x,y);
+        rt.frame(0.016);
+    }
+
+    fn job203_until(rt: &mut rune::Runtime<State>, now: f64, mut done: impl FnMut(&State) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,tx| poll(s,now,tx));
+            rt.frame(0.016);
+            if done(&rt.state) { return; }
+            assert!(std::time::Instant::now() < deadline, "background receipt did not arrive");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn job203_held_look_receipt_keeps_the_list_and_serializes_stop_then_remove() {
+        let (_root,store,mut s) = job203_fixture();
+        let ui = std::thread::current().id();
+        let (entered, replacing) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            let call = calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            let thread = std::thread::current().id();
+            entered.send((call,thread)).unwrap();
+            // A red implementation invokes the real replacement on the UI;
+            // let it return so the witness fails without a deadlock.
+            if thread != ui { wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap(); }
+            std::fs::rename(from,to)
+        }));
+        let before = std::fs::read(store.root().join("claude-background.json")).unwrap();
+        let mut rt = job203_mount(s);
+        let mut observed = None;
+        job203_until(&mut rt,0.0, |_| { observed = replacing.try_recv().ok(); observed.is_some() });
+        assert_eq!(observed.unwrap().0,0);
+        assert_ne!(observed.unwrap().1,ui,"look receipt must not run on the window");
+        assert_eq!(rt.state.background_runs.runs[0].state,BackgroundState::Working);
+        assert_eq!(std::fs::read(store.root().join("claude-background.json")).unwrap(),before);
+        job203_press(&mut rt,"bg-stop-ad39859a");
+        job203_press(&mut rt,"bg-dismiss-bc123456");
+        assert!(rt.find("bg-card-bc123456").is_some(),"last saved list remains drawn");
+        let log = std::fs::read_to_string(store.root().join("calls.jsonl")).unwrap();
+        assert_eq!(log.lines().count(),1,"Stop waits for the same manager, not a second owner");
+
+        release.send(()).unwrap();
+        let mut second = None;
+        job203_until(&mut rt,0.1, |_| { second = replacing.try_recv().ok(); second.is_some() });
+        assert_eq!(second.unwrap().0,1,"Remove is next receipt after the look");
+        assert_ne!(second.unwrap().1,ui,"Remove receipt must not run on the window");
+        assert!(rt.find("bg-card-bc123456").is_some());
+        let calls = std::fs::read_to_string(store.root().join("calls.jsonl")).unwrap();
+        let args = calls.lines().map(|line|serde_json::from_str::<Vec<String>>(line).unwrap()).collect::<Vec<_>>();
+        assert_eq!(args,vec![vec!["agents".to_owned(),"--json".into(),"--all".into()],vec!["stop".into(),"ad39859a".into()]]);
+
+        release.send(()).unwrap();
+        job203_until(&mut rt,0.2,|s|s.background_runs.runs.len()==1);
+        assert_eq!(rt.state.background_runs.runs[0].state,BackgroundState::Blocked);
+        let rows: serde_json::Value = serde_json::from_slice(&std::fs::read(store.root().join("claude-background.json")).unwrap()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(),1);
+        assert_eq!(rows[0]["id"],"ad39859a");
+        assert_eq!(rows[0]["state"],"blocked");
+    }
+
+    #[test]
+    fn job203_failed_receipt_note_is_separate_and_clears_only_on_later_success() {
+        let (_root,store,mut s) = job203_fixture();
+        let failures = std::sync::atomic::AtomicUsize::new(0);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            if failures.fetch_add(1,std::sync::atomic::Ordering::SeqCst)==0 {
+                return Err(std::io::Error::other("fixture receipt refusal"));
+            }
+            std::fs::rename(from,to)
+        }));
+        s.background_runs.note = Some(BackgroundNote{text:"Other notice".into(),set_up:false});
+        let mut rt = job203_mount(s);
+        const WARNING: &str = "A background run goes on outside Locust, but Locust could not write it down.";
+        job203_until(&mut rt,0.0,|s|s.background_runs.runs[0].state==BackgroundState::Blocked);
+        assert_eq!(rt.state.background_runs.note.as_ref().unwrap().text,"Other notice");
+        assert!(words(&rt).contains(WARNING));
+        assert!(words(&rt).contains("Other notice"));
+        // An unchanged look does not write anything and cannot clear the warning.
+        std::fs::write(store.root().join("agents.json"),
+            r#"[{"id":"ad39859a","kind":"background","state":"blocked","waitingFor":"fixture"}]"#).unwrap();
+        // Take a different, later saved list: the Remove persists the actual blocked run too.
+        job203_press(&mut rt,"bg-dismiss-bc123456");
+        job203_until(&mut rt,0.1,|s|s.background_runs.runs.len()==1);
+        assert!(!words(&rt).contains(WARNING));
+        assert_eq!(rt.state.background_runs.note.as_ref().unwrap().text,"Other notice");
+        assert!(words(&rt).contains("Other notice"));
+        let rows: serde_json::Value = serde_json::from_slice(&std::fs::read(store.root().join("claude-background.json")).unwrap()).unwrap();
+        assert_eq!(rows[0]["state"],"blocked");
+    }
+
     fn fixture_script() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("scripts")
