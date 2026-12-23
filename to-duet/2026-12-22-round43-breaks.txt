@@ -1,0 +1,86 @@
+# Round 43 breaks: path (from apps/native)|||old ==> new. One line each; the old text occurs exactly once in that file at ce736f0bd.
+
+# crate locust-native
+## hover
+../../vendor/rune/crates/rune/src/runtime/input/hover.rs|||self.node_contains(i, x, y)) && !self.covered(i, overlay) ==> self.node_contains(i, x, y))
+## signins
+src/ui/browser_panel.rs|||                Ok(Some(_)) => previous.clear(), ==>                 Ok(Some(_)) => h.profiles.clear(),
+src/ui/people_panel.rs|||    if result == Ok(true) { crate::browser_panel::forget_sign_ins(s, id); } ==>     let _ = result == Ok(true);
+src/ui/people_panel.rs|||        if !on { crate::browser_panel::forget_sign_ins(s, id); } ==>         let _ = on;
+src/ui/browser_panel.rs|||        h.namespace = store.root().to_string_lossy().into_owned(); ==>         let _ = store;
+src/ui/backup_section.rs|||    let live_runs = match crate::own_copies::running_now(s) { ==>     let live_runs = match Ok::<Vec<String>, String>(engine_api::api().running()) {
+src/ui/backup_section.rs|||    let result = crate::own_copies::running_now(s) ==>     let result = Ok::<Vec<String>, String>(engine_api::api().running())
+src/main.rs|||installed.iter().filter(|runtime| !s.limited_runtimes.contains_key(*runtime)).cloned().collect(); ==> installed.iter().cloned().collect();
+## rooms-window
+src/ui/room_screen.rs|||s.rooms.ask_to.iter().filter(|id| room.teammate_ids.contains(id)).cloned().collect(), ==> s.rooms.ask_to.clone(),
+src/ui/room_screen.rs|||s.rooms.load_error = None; ==> { s.rooms.load_error = None; s.rooms.error = None; }
+src/ui/room_screen.rs|||s.rooms.sending = Some(text.clone()); ==> s.rooms.sending = None;
+src/ui/room_screen.rs|||                if is_post && let Some(words) = s.rooms.sending.take() ==>                 if let Some(words) = s.rooms.sending.take()
+src/ui/room_screen.rs|||                s.rooms.create_error = None; ==>                 let _ = &s.rooms.create_error;
+src/ui/room_screen.rs|||if is_post && let Some(words) = s.rooms.sending.take() && s.rooms.draft.text.is_empty() { ==> if is_post && let Some(words) = s.rooms.sending.take() {
+## import
+src/ui/import_dialog.rs|||    s.import_dialog.list_job.cancel(); ==>     s.import_dialog.list_job.cancel(); s.import_dialog.import_job.cancel();
+src/ui/import_dialog.rs|||Err(message) if here => { ==> Err(message) if here || true => {
+## filed-window
+src/ui/compare_view.rs|||        folder: folder.map(std::path::Path::to_path_buf), ==>         folder: slot_cwd.clone(),
+
+# crate locust-core
+## cloud-history
+core/src/checkpoints.rs|||let content = match bytes(&full) { ==> let content = match bytes(&full).or_else(|_| Ok::<_, io::Error>(Vec::new())) {
+core/src/carry_on.rs|||    crate::ledger_write::utf16_cut(&full, 300) ==>     full.chars().take(300).collect()
+core/src/carry_on.rs|||crate::ledger_write::utf16_cut(&latest_final(events).unwrap_or_default().replace('\0', ""), MAX_CHECKPOINT_SUMMARY_LENGTH) ==> latest_final(events).unwrap_or_default().replace('\0', "").chars().take(MAX_CHECKPOINT_SUMMARY_LENGTH).collect::<String>()
+core/src/mission_export.rs|||String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned() ==> String::from_utf8(std::fs::read(path).ok()?).ok()?
+core/src/mission_export.rs|||rec["ledgerSequence"].as_u64() != Some(expected) { ==> rec["ledgerSequence"].as_u64() < Some(expected) {
+core/src/profile_backup.rs|||        if rel == OLD_UNDO_COPIES { ==>         if rel.ends_with("checkpoints") {
+core/src/profile_backup.rs|||        if rel == OLD_UNDO_COPIES { ==>         if rel.is_empty() {
+core/src/session_import.rs|||let text = String::from_utf8_lossy(&bytes); ==> let text = String::from_utf8(bytes).unwrap_or_default();
+core/src/session_import.rs|||let raw = String::from_utf8_lossy(&bytes); ==> let raw = String::from_utf8(bytes.clone()).map_err(io::Error::other)?;
+core/src/secrets.rs|||                    && key.iter().any(u8::is_ascii_alphabetic) ==>                     && key.iter().any(u8::is_ascii_lowercase) && key.iter().any(u8::is_ascii_uppercase)
+core/src/secrets.rs|||if base64(bytes[start]) && !base64(bytes[start - 1]) { ==> if base64(bytes[start]) {
+core/src/secrets.rs|||bytes.get(start + run) != Some(&b'=') ==> bytes.get(start + run) != Some(&b'~')
+core/src/session_import.rs|||    if text.encode_utf16().count() <= max { ==>     if text.chars().count() <= max {
+core/src/session_import.rs|||    match said.recv_timeout(limit) { ==>     match said.recv_timeout(limit * 1000) {
+core/src/mission_export.rs|||                        && event["sequence"].as_u64() != Some(events.len() as u64 + 1) ==>                         && false
+core/src/mission_export.rs|||    let phase = phase_for(&events, &host_failures); ==>     let phase = if host_failures.is_empty() { phase_for(&events, &host_failures) } else { "failed" };
+core/src/checkpoints.rs|||                if e.kind() != io::ErrorKind::NotFound { ==>                 if false {
+core/src/carry_on.rs|||    let other_account = also.account.as_deref() ==>     let other_account = reason == Some(Reason::Plan) && also.account.as_deref()
+## cloud-people
+core/src/people.rs|||            if carry == "ownBrowser" && whole_record { ==>             if carry == "ownBrowser" && false {
+core/src/people.rs|||        whole_record = prev["createdAt"].is_string() && entry["createdAt"] == prev["createdAt"]; ==>         whole_record = true;
+core/src/people.rs|||                let text = memory_text(text.unwrap_or("")); ==>                 let text = bounded(text.unwrap_or(""), 300);
+core/src/people.rs|||                    return Err(memory_secret_refusal(kind)); ==>                     { let _ = kind; return Err("A memory is one line of text, up to 300 characters.".into()); }
+core/src/compare_copies.rs|||        return Err(if stderr.trim().is_empty() { format!("git exited with {code}") } else { stderr.trim().to_owned() }); ==>         let _ = &stderr;
+core/src/compare.rs|||    s.encode_utf16().count() ==>     s.len()
+core/src/compare.rs|||            col.refused = Some(utf16_prefix(why, 1_000)); ==>             col.refused = Some(why.to_owned());
+core/src/compare.rs|||                .map(|s| utf16_prefix(s, MAX_JUDGE_CRITERIA)); ==>                 .map(|s| s.to_owned());
+core/src/teammate_setup.rs|||    let raw = String::from_utf8_lossy(&std::fs::read(folder.join(WORKSPACE_BRIEF)).ok()?).into_owned(); ==>     let raw = std::fs::read_to_string(folder.join(WORKSPACE_BRIEF)).ok()?;
+core/src/compare_copies.rs|||(cfg!(windows) && p.contains(['\\', ':']))) ==> p.contains(['\\', ':']))
+core/src/compare_copies.rs|||    if text.encode_utf16().count() <= COPY_DIFF_CHARS { ==>     if text.len() <= COPY_DIFF_CHARS {
+core/src/compare_copies.rs|||        if text.encode_utf16().count() > COPY_DIFF_CHARS { ==>         if text.len() > COPY_DIFF_CHARS {
+core/src/trash.rs|||            if compare.changes && compare.changes_in.is_none() { ==>             if false {
+core/src/people.rs|||is_some_and(|n| n.trim().to_lowercase() == name.to_lowercase()) ==> is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))
+## cloud-runtime-approvals
+core/src/runtime/antigravity.rs|||        match tx.try_send(Ok(String::from_utf8_lossy(trimmed).into_owned())) { ==>         match tx.try_send(serde_json::from_slice::<Value>(trimmed).map(|v| v.to_string()).map_err(|_| err("bad"))) {
+core/src/runtime/opencode_config.rs|||                Some("ask") => "ask", ==>                 Some("ask") => "deny",
+core/src/command_guard.rs|||            at = if ahead { g.end() } else { ==>             at = if false { g.end() } else {
+core/src/command_guard.rs|||\\{{?{escaped}\\b" ==> {escaped}\\b"
+core/src/approval.rs|||                    Some(&|| None), ==>                     None,
+core/src/approval.rs|||                record.words = Some(sentence); ==>                 let _ = sentence;
+core/src/approval.rs|||                let reason = format!("{} {sentence}", crate::mission_export::SAVED_RULE_DENIAL); ==>                 let reason = sentence.clone();
+core/src/approval.rs|||                Some(port) => format!("{name}:{port}"), ==>                 Some(_) => name,
+core/src/command_plain.rs|||let host = if authority.contains('\\') { ==> let host = if !authority.is_empty() {
+core/src/approval.rs|||                let sentence = sentence_of(&rule); ==>                 let sentence = crate::approval_rules::rule_sentence(&rule, None);
+core/src/claude_background.rs|||.map(|part| crate::groups::utf16_prefix(part, 300)); ==> .map(|part| &part[..part.len().min(300)]);
+core/src/runtime/antigravity.rs|||        self.normal.keep_stderr(said, truncated); ==>         let _ = (said, truncated);
+core/src/runtime/antigravity.rs|||crate::invariants::lock(&self.stderr).text(&self.prompt); ==> crate::invariants::lock(&self.stderr).text("");
+core/src/runtime/muse.rs|||match tx.try_send(Ok(String::from_utf8_lossy(trimmed).into_owned())) { ==> match tx.try_send(if serde_json::from_slice::<serde_json::Value>(trimmed).is_ok() { Ok(String::from_utf8_lossy(trimmed).into_owned()) } else { Err(err("not json")) }) {
+core/src/runtime/muse.rs|||spawn(command, Stdio::null(), Stdio::piped())?; ==> spawn(command, Stdio::null(), Stdio::null())?;
+core/src/runtime/cursor.rs|||            stderr.hide(&turn.prompt); ==>             let _ = stderr;
+core/src/runtime/apple.rs|||"stderr": text(&said, 16_384), "stderrTruncated": cut ==> "stderr": "", "stderrTruncated": cut
+## cloud-rooms
+core/src/rooms.rs|||if rec.phase != "completed" { ==> if !matches!(rec.phase.as_str(), "completed" | "cancelled") {
+core/src/rooms.rs|||if roster_entries(store).is_err() { ==> if false {
+core/src/rooms.rs|||return (StartMemberOutcome::Busy, teammate_id.to_owned()); ==> return (StartMemberOutcome::Refused { message: "No longer on the roster.".into() }, teammate_id.to_owned());
+core/src/command_plain.rs|||let host = if authority.contains('\\') { ==> let host = if false {
+core/src/command_plain.rs|||Some(port) => format!("{name}:{port}"), ==> Some(_) => name,
+core/src/command_plain.rs|||let scheme = scheme.to_ascii_lowercase(); ==> let scheme = scheme.to_owned();
