@@ -1846,9 +1846,10 @@ fn start_shutdown(limit: Duration, stop_chat: bool) {
         move || {
             // No login is owned by the window in split mode. Cancel the
             // already-registered owner only; do not create one just to quit.
-            if let Some(accounts) = store().and_then(|store| crate::agent_accounts::registered(store.root())) {
+            let accounts_closed = if let Some(accounts) = store().and_then(|store| crate::agent_accounts::registered(store.root())) {
                 accounts.dispose();
-            }
+                accounts.wait_for_closed_changes(Duration::from_secs(2))
+            } else { true };
             #[cfg(not(test))]
             crate::agents::dispose_probes();
             let deadline = Instant::now() + limit;
@@ -1859,6 +1860,9 @@ fn start_shutdown(limit: Duration, stop_chat: bool) {
             checkpoint_cut_short(&cut_short);
             if stop_chat { crate::chat_host::stop_local(); }
             if let Some(why) = shutdown_failed() { return Err(why); }
+            if !accounts_closed {
+                return Err("Locust could not finish closing its account sign-ins. The update was not installed.".into());
+            }
             if still_running {
                 return Err("Locust stopped waiting before every turn could write its ending. The update was not installed.".into());
             }

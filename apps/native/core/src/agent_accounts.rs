@@ -517,6 +517,21 @@ impl Accounts {
         Ok(env_for(found.agent, &home))
     }
 
+    /// After disposal, wait only for a caller already returning its child
+    /// handle or completing its saved account change. Never declare a clean
+    /// owner quit while a launch can still be handed back.
+    pub(crate) fn wait_for_closed_changes(&self, limit: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            match self.serial.try_lock() {
+                Ok(_) => return true,
+                Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline =>
+                    std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(_) => return false,
+            }
+        }
+    }
+
     /// Locust is quitting: every sign-in under way stops.
     pub fn dispose(&self) {
         let jobs: Vec<Cancel> = {

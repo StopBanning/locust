@@ -195,10 +195,14 @@ fn closing_the_owner_also_cancels_a_sign_in_handle_returned_after_quit() {
         let worker = threads.spawn(|| accounts.login(&a.id));
         let done = in_start.recv_timeout(crate::load_waits::UNDER_LOAD).unwrap();
         accounts.dispose();
+        let before = accounts.wait_for_closed_changes(std::time::Duration::ZERO);
         // Let the opening job hand back its process handle only now.
         release.send(()).unwrap();
         let _ = worker.join().unwrap();
+        let after = accounts.wait_for_closed_changes(std::time::Duration::ZERO);
         done(true);
+        assert!(!before, "a clean quit cannot be confirmed while the child handle is outstanding");
+        assert!(after, "after the late handle was cancelled, quit can be confirmed");
     });
     assert!(cancelled.load(Ordering::SeqCst), "a handle that arrived after dispose must be cancelled");
     assert_eq!(accounts.list().unwrap()[0].state, AccountState::Failed);
