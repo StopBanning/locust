@@ -2,11 +2,18 @@ use super::*;
 use serde_json::{Value, json};
 #[path = "team_voice_preview.rs"]
 pub(crate) mod voice_preview;
+type RosterOwners = std::collections::HashMap<String, String>;
+
+pub(super) struct TeamActivity {
+    month: Result<Vec<locust_core::usage::UsageTurn>, String>,
+    roster: Option<(RosterOwners, RosterOwners)>,
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub model_open: bool,
     pub route_changed: bool,
-    pub month_job: Latest<Result<Vec<locust_core::usage::UsageTurn>, String>>,
+    pub(super) month_job: Latest<TeamActivity>,
     pub month_turns: Vec<locust_core::usage::UsageTurn>,
     pub month_error: Option<String>,
     pub month_read: Option<std::time::Instant>,
@@ -191,7 +198,11 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     if let Some(result) = s.people_panel.month_job.take() {
-        match result {
+        if let Some((owners, last_runs)) = result.roster {
+            s.people_panel.roster_owners = owners;
+            s.people_panel.last_runs = last_runs;
+        }
+        match result.month {
             Ok(turns) => { s.people_panel.month_turns = turns; s.people_panel.month_error = None; }
             Err(e) => { s.people_panel.month_turns.clear(); s.people_panel.month_error = Some(e); }
         }
@@ -242,7 +253,10 @@ pub(super) fn refresh_memories(s: &mut State) {
 fn request_month(s: &mut State) {
     if s.people_panel.month_job.is_pending() { return; }
     if let Some(store) = s.data.clone() {
-        s.people_panel.month_job.request(store, |store| locust_core::usage_ledger::usage_turns(&store));
+        s.people_panel.month_job.request(store, |store| {
+            let roster = people::team(&store).ok().map(|team| roster_activity(&store, &team));
+            TeamActivity { roster, month: locust_core::usage_ledger::usage_turns(&store) }
+        });
         s.people_panel.month_read = Some(std::time::Instant::now());
     }
 }
@@ -272,8 +286,8 @@ fn reload(s: &mut State) {
         Ok((team, memories)) => {
             s.people_panel.memory_mode = team["settings"]["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
             s.people_panel.note = field(team["settings"]["aboutYou"].as_str().unwrap_or(""));
-            s.people_panel.roster_owners = s.data.as_ref().map_or_else(Default::default, |store| people::roster_owners(store, &team));
-            s.people_panel.last_runs = recorded_last_runs(&s.people_panel.roster_owners, s.data.as_ref());
+            (s.people_panel.roster_owners, s.people_panel.last_runs) =
+                s.data.as_ref().map_or_else(Default::default, |store| roster_activity(store, &team));
             s.people_panel.team = team;
             s.people_panel.changed_since = changed_in_folder(&memories, s.home.folder_path.as_deref());
             s.people_panel.memories = memories;
@@ -282,11 +296,12 @@ fn reload(s: &mut State) {
         Err(e) => s.people_panel.error = e,
     }
 }
-/// When each teammate last ran, from the records in both ledger folders `store` reads (native's own and Electron's).
-fn recorded_last_runs(owners: &std::collections::HashMap<String, String>, store: Option<&locust_core::store::Store>) -> std::collections::HashMap<String, String> {
-    let Some(store) = store else { return Default::default() };
+/// Keep activity for unlisted runs current alongside the ordinary mission summaries.
+fn roster_activity(store: &locust_core::store::Store, team: &Value) -> (RosterOwners, RosterOwners) {
+    let owners = people::roster_owners(store, team);
     let dirs: Vec<_> = [store.ledger_dir().ok(), Some(store.electron().join("mission-ledger"))].into_iter().flatten().collect();
-    locust_core::teammate_work::recorded_last_runs(owners, &dirs)
+    let last_runs = locust_core::teammate_work::recorded_last_runs(&owners, &dirs);
+    (owners, last_runs)
 }
 /// Which kept memories name a file in `folder` that changed after they were written (memory_file::changed_since).
 fn changed_in_folder(memories: &Value, folder: Option<&str>) -> std::collections::HashMap<String, Vec<String>> {
@@ -1928,9 +1943,10 @@ fn team_grid(s: &State, p: &Palette) -> El {
         });
     }
     let missions: Vec<_> = missions.into_values().collect();
-    let mut owners = panel.roster_owners.clone();
-    owners.extend(panel.team["missionOwners"].as_object().into_iter().flatten()
-        .filter_map(|(mission, owner)| Some((mission.clone(), owner.as_str()?.to_owned()))));
+    let mut owners: RosterOwners = panel.team["missionOwners"].as_object().into_iter().flatten()
+        .filter_map(|(mission, owner)| Some((mission.clone(), owner.as_str()?.to_owned())))
+        .collect();
+    owners.extend(panel.roster_owners.clone());
     let groups = crate::team_board::team_board(team, |t| {
         let id = t["teammateId"].as_str().unwrap_or("");
         crate::home_panel::teammate_section(s, id, s.teammates.iter().any(|m| m.id == id && m.busy), t["route"]["runtime"].as_str())

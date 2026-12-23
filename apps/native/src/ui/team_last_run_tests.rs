@@ -299,3 +299,29 @@ fn render_job158_team_last_run() {
     }
     SCRATCH.with(|dirs| for root in dirs.borrow_mut().drain(..) { let _ = std::fs::remove_dir_all(root); });
 }
+
+// teammateWork.ts:47–60 and Screens.tsx:787–795 display the newest work known to the open card.
+#[test]
+fn team_poll_reads_off_list_work_finished_after_the_card_opened() {
+    let (root, store) = store("live-roster");
+    store.save_json("teammates.json", &team(json!({}))).unwrap();
+    let mut rt = draw_team(team_state(&store, chrono::Utc::now()), true);
+    assert_eq!(text_in(&rt, "team-last-run-tm_scout"), "Last run | never");
+
+    record(&store.ledger_dir().unwrap(), "look_late", Duration::from_secs(2 * 3_600 + 60));
+    store.save_json("teammates.json", &team(json!({"look_late": "tm_scout"}))).unwrap();
+    rt.update(|s, _| {
+        s.people_panel.month_read = None;
+        poll(s);
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while rt.state.people_panel.last_runs.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the Team refresh did not see the new record");
+        rt.update(|s, _| { poll(s); });
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    rt.frame(0.0);
+    assert_eq!(text_in(&rt, "team-runs-tm_scout"), "Runs | 1");
+    assert_eq!(text_in(&rt, "team-last-run-tm_scout"), "Last run | 2 hours ago");
+    std::fs::remove_dir_all(root).unwrap();
+}
