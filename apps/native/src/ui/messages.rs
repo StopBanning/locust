@@ -2755,6 +2755,47 @@ mod renderer_newest_interaction_tests {
 #[cfg(test)]
 mod renderer_newest_scroll_tests {
     use super::*;
+    // Thread.tsx:1641–1668 keeps the old line in its screen position on
+    // both manual and automatic loading, rather than jumping to the new rows.
+    #[test]
+    fn job207_loading_earlier_turns_holds_the_readers_old_line() {
+        for automatic in [false, true] {
+            let items = || (0..21).flat_map(|n| std::iter::once(ledger::Item::User(format!("Question number {n}.")))
+                .chain((0..60).map(move |at| ledger::Item::Assistant { item_id: format!("m_{n}_{at}"), text: format!("Answer {n}.{at}"), r#final: true }))).collect::<Vec<_>>();
+            let s = State::default();
+            let (first, _) = held_back(&s, &items());
+            assert!(first > 0);
+            let key = format!("{}-person-bubble", item_key(&s, first));
+            let mut rt = Box::new(rune::Runtime::new(s, move |s, _| {
+                let port = col().key("messages").w_full().h_full().scroll(ScrollSpec { stick_bottom: true })
+                    .on_layout_tx(|s: &mut State, r, _| s.prompt_rail.viewport_rect = r);
+                // Also exercise the actual button without the intersection
+                // observer pre-empting its press at the top of this fixture.
+                let port = if automatic { port.on_at_bottom(|s: &mut State, at| s.thread_away = !at) } else { port };
+                port.child(message_column(&items(), "", &Palette::new(true), s))
+            }, (1000.0, 600.0), rune::Env::new(true, 1.0)));
+            let rect = |rt: &rune::Runtime<State>, key: &str| {
+                rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).expect(key).rect
+            };
+            for _ in 0..8 { rt.frame(0.016); }
+            let view = rect(&rt, "messages");
+            assert!(rect(&rt, &key)[1] < view[1] - 600.0, "history must exceed the viewport");
+            rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, 100000.0);
+            rt.frame(0.016);
+            let before = rect(&rt, &key)[1];
+            assert!(before > view[1] + 2.0 && before < view[1] + view[3] - 2.0, "the reader sees the old bubble: {before} {view:?}");
+            if !automatic {
+                let (x, y) = rt.find("show-earlier-turns").expect("pressable earlier turns");
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            }
+            for _ in 0..90 { rt.frame(0.016); }
+            let after = rect(&rt, &key)[1];
+            assert_eq!(rt.state.earlier_turn_budgets.get("preview"), Some(&800), "one earlier page revealed");
+            assert!((after - before).abs() < 1.5, "{automatic}: the old line must stay at {before}, not {after}");
+        }
+    }
+
     #[test]
     fn scrolling_to_the_older_edge_reveals_the_next_budget() {
         let mut rt = rune::Runtime::new(State::default(), |s, _| {
