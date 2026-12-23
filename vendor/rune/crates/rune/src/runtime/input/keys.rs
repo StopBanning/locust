@@ -358,6 +358,7 @@ impl<S: 'static> Runtime<S> {
 
 #[cfg(test)]
 mod menu_navigation_tests {
+    use crate::{col, el, Key};
     use super::*;
 
     #[test]
