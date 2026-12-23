@@ -760,3 +760,132 @@ fn a_failed_cursor_listing_warns_and_keeps_the_other_sessions() {
     assert_eq!(sessions, without_cursor, "one failed runtime does not hide the other sessions");
     assert_eq!(warnings, ["Cursor Agent sessions could not be listed. Your other sessions are still shown."]);
 }
+
+mod interrupted_imports {
+    use super::*;
+    use std::{process::{Child, Command}, time::Instant};
+    const SIDE: &str = "LOCUST_IMPORT_WITNESS_SIDE";
+    const ROOT: &str = "LOCUST_IMPORT_WITNESS_ROOT";
+    const SESSION: &str = "ses_import_witness";
+    const CONCURRENT: &str = "session_import::tests::interrupted_imports::two_windows_cannot_import_the_same_session_twice";
+    const KILLED: &str = "session_import::tests::interrupted_imports::an_import_killed_after_publish_keeps_one_conversation";
+
+    fn inputs(root: &Path) -> (Store, SessionPlaces, ImportableSession) {
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        let electron = root.join("electron");
+        fs::create_dir_all(&electron).unwrap();
+        let store = Store::new(root.join("native"), electron).unwrap();
+        let places = SessionPlaces { claude_home: root.join(".claude"), codex_home: root.join(".codex"), cursor_home: None };
+        let session = ImportableSession {
+            runtime: ImportRuntime::Opencode, session_id: SESSION.into(), title: "A fixture".into(),
+            cwd: work.canonicalize().unwrap().to_string_lossy().into_owned(), folder_name: "work".into(),
+            updated_at: "2026-09-29T20:00:00.000Z".into(), bytes: 0, open_now: false, folder_missing: false,
+        };
+        (store, places, session)
+    }
+
+    fn exchanges() -> Vec<Exchange> {
+        let now_ms = parse_iso_ms("2026-09-29T20:00:00.000Z").unwrap();
+        let mut first = open_code_exchanges(&opencode_export(SESSION, now_ms), SESSION).unwrap();
+        let mut second = open_code_exchanges(&opencode_export(SESSION, now_ms + 20_000), SESSION).unwrap();
+        second[0].prompt = "Then revise the chart".into();
+        first.extend(second);
+        assert_eq!(first.len(), 2);
+        first
+    }
+
+    fn wait_for(path: &Path) {
+        let deadline = Instant::now() + crate::load_waits::UNDER_LOAD;
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "the import witness did not ready {}", path.file_name().unwrap().to_string_lossy());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    struct Worker(Child);
+    impl Drop for Worker {
+        fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+    }
+    fn spawn(test: &str, root: &Path, side: &str) -> Worker {
+        Worker(Command::new(std::env::current_exe().unwrap()).args(["--exact",test,"--nocapture","--test-threads=1"])
+            .env(SIDE,side).env(ROOT,root).spawn().unwrap())
+    }
+
+    fn missions(store: &Store) -> Vec<PathBuf> {
+        let mut paths: Vec<_> = fs::read_dir(store.ledger_dir().unwrap()).unwrap().flatten()
+            .map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect();
+        paths.sort();
+        paths
+    }
+
+    // Electron session-import.ts:322 and :347–391 read the receipt, publish
+    // turns and finally save it; two Native windows must not do that twice.
+    #[test]
+    fn two_windows_cannot_import_the_same_session_twice() {
+        if let Ok(side) = std::env::var(SIDE) {
+            let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+            let (store, places, session) = inputs(&root);
+            let reader = |_: &str| {
+                fs::write(root.join(format!("{side}.ready")), "").unwrap();
+                wait_for(&root.join("read.release"));
+                Ok(exchanges())
+            };
+            let result = import_session(&store, &places, &session, Some(&reader));
+            fs::write(root.join(format!("{side}.result")), match result {
+                Ok(_) => "imported".to_owned(), Err(why) => why,
+            }).unwrap();
+            return;
+        }
+        let tmp = TempRoot::new("parallel");
+        let mut a = spawn(CONCURRENT, &tmp.0, "first");
+        let mut b = spawn(CONCURRENT, &tmp.0, "second");
+        wait_for(&tmp.0.join("first.ready"));
+        wait_for(&tmp.0.join("second.ready"));
+        fs::write(tmp.0.join("read.release"), "").unwrap();
+        assert!(a.0.wait().unwrap().success());
+        assert!(b.0.wait().unwrap().success());
+        let mut results = [fs::read_to_string(tmp.0.join("first.result")).unwrap(), fs::read_to_string(tmp.0.join("second.result")).unwrap()];
+        results.sort();
+        assert_eq!(results, ["That conversation is already in Locust.", "imported"]);
+        assert_eq!(missions(&tmp.store()).len(), 2, "only one chain may become visible");
+    }
+
+    // Simulate a real kill after the first ledger is published, not a returned
+    // error that lets Rust destructors clean up. Restart through the app's import entry.
+    #[test]
+    fn an_import_killed_after_publish_keeps_one_conversation() {
+        if std::env::var_os(SIDE).is_some() {
+            let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+            let (store, places, session) = inputs(&root);
+            AFTER_IMPORT_PUBLISH.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+                fs::write(root.join("published.ready"), "").unwrap();
+                wait_for(&root.join("never.release"));
+            })));
+            let _ = import_session(&store, &places, &session, Some(&|_| Ok(exchanges())));
+            panic!("parent must have killed this process");
+        }
+        let tmp = TempRoot::new("killed");
+        let mut old = spawn(KILLED, &tmp.0, "killed");
+        wait_for(&tmp.0.join("published.ready"));
+        let (store, places, session) = inputs(&tmp.0);
+        let first = missions(&store);
+        assert_eq!(first.len(), 1);
+        let first_id = first[0].file_stem().unwrap().to_string_lossy().into_owned();
+        let before = fs::read(&first[0]).unwrap();
+        old.0.kill().unwrap();
+        assert!(!old.0.wait().unwrap().success());
+        let recovered = import_session(&store, &places, &session, Some(&|_| Ok(exchanges()))).unwrap();
+        assert_eq!(recovered.first_mission_id, first_id, "the interrupted import must keep its original first turn");
+        assert_eq!(recovered.turns, 2);
+        let files = missions(&store);
+        assert_eq!(files.len(), 2);
+        assert_eq!(fs::read(&first[0]).unwrap(), before);
+        let tip = store.write_path(&recovered.mission_id).unwrap();
+        let body = fs::read_to_string(tip).unwrap();
+        let header: Value = serde_json::from_str(body.lines().next().unwrap()).unwrap();
+        assert_eq!(header["metadata"]["continuesFrom"]["missionId"], first_id);
+        let kept = store.seeded_json("terminal-imports.json", json!({})).unwrap();
+        assert_eq!(kept[SESSION]["through"], "2026-09-29T20:00:15.000Z");
+    }
+}

@@ -19,6 +19,16 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_IMPORT_PUBLISH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn tell_import_published() {
+    if let Some(hook) = AFTER_IMPORT_PUBLISH.with(|hook| hook.borrow_mut().take()) { hook(); }
+}
+
 const HEAD_BYTES: usize = 64 * 1024;
 const TAIL_BYTES: usize = 256 * 1024;
 const OPEN_NOW_MS: i64 = 2 * 60_000;
@@ -1588,6 +1598,8 @@ pub fn import_session_with_id(
         )
         .map_err(|e| e.to_string())?;
 
+        #[cfg(test)]
+        tell_import_published();
         last_finished = exchange.finished;
         if first.is_none() {
             first = Some(mission_id.clone());
