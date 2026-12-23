@@ -66,3 +66,55 @@ fn a_record_written_into_a_conversation_already_there_is_told_once() {
     assert!(seen.look(Some(dir.0.clone())), "a record written into a conversation already there is told");
     assert!(!seen.look(Some(dir.0.clone())), "and told once");
 }
+
+#[test]
+fn the_watcher_loop_keeps_announcing_later_starts_after_a_panicking_wake() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    let dir = folder("panic-loop");
+    let mut seen = Seen::default();
+    seen.look(Some(dir.0.clone()));
+
+    let panicked = Arc::new(AtomicBool::new(false));
+    let notified = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let path = dir.0.clone();
+    let panicked_bg = panicked.clone();
+    let notified_bg = notified.clone();
+    let stop_bg = stop.clone();
+    let worker = std::thread::spawn(move || {
+        watch_loop(
+            seen,
+            Duration::from_millis(10),
+            move || Some(path.clone()),
+            move || {
+                if !panicked_bg.swap(true, Ordering::SeqCst) {
+                    panic!("boom in wake");
+                }
+                notified_bg.fetch_add(1, Ordering::SeqCst);
+            },
+            move || stop_bg.load(Ordering::SeqCst),
+        );
+    });
+
+    std::fs::write(dir.0.join("mission_1.jsonl"), "{}\n").unwrap();
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while !panicked.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(panicked.load(Ordering::SeqCst), "first change should have triggered the panic");
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(notified.load(Ordering::SeqCst), 0, "first change must not be replayed");
+
+    std::fs::write(dir.0.join("mission_2.jsonl"), "{}\n").unwrap();
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while notified.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    stop.store(true, Ordering::SeqCst);
+    worker.join().unwrap();
+    assert_eq!(notified.load(Ordering::SeqCst), 1, "later conversation start should still be announced");
+}
