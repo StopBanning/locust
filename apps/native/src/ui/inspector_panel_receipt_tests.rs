@@ -195,14 +195,23 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
     click(&mut rt, "inspector-tab-artifacts");
     let show = |rt: &mut Runtime<State>, path: &str| {
         let label = format!("Show {path} in the file manager");
-        let key = rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some(label.as_str()))
+        let key = rt.elements().into_iter().find(|e| !e.exiting && e.role == "button" && e.label.as_deref() == Some(label.as_str()))
             .and_then(|e| e.key).unwrap_or_else(|| panic!("missing {label}"));
+        let (x, y) = rt.find(&key).expect("the drawn Show button");
+        let picked = rt.element_at(x, y);
+        assert!(picked.as_ref().is_some_and(|hit| hit.path().contains(&key)),
+            "the rendered control {label} must be reachable, not covered: {picked:?} at ({x}, {y})");
         click(rt, &key);
+        rt.frame(0.25);
     };
     // The existing fake file-manager result in activity_drawers returns
     // the exact reached path as a refusal. No actual file manager is started.
     let said = |rt: &Runtime<State>, why: &str| {
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(why)), "{why}");
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| !e.exiting && e.text.as_deref() == Some(why)),
+            "expected {why}; receipt {:?}; drawn {:?}",
+            rt.state.inspector_artifact_refusal,
+            elements.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>());
     };
     click(&mut rt, "inspector-turn-1");
     show(&mut rt, "made.txt");

@@ -355,8 +355,11 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                         .py(4.0)
                         .fill(if on { p.selected } else { p.field })
                         .radius(crate::look::shape::INSPECTOR_PANEL_BUTTON)
-                        .on_press(move |s: &mut State| {
+                        .on_press_tx(move |s: &mut State, tx| {
                             s.inspector_turn = Some(idx);
+                            // Like the adjacent tabs, a report's own rows
+                            // replace the previous report immediately.
+                            tx.instant();
                         }),
                 );
             }
@@ -455,11 +458,15 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                             report.mission_id.clone(), art.path.clone());
                         // Inspector.tsx:235–255; shell.css:18033–18060,
                         // 2168–2199. Reuse the Activity card's own reveal control.
-                        let show = crate::activity_drawers::foot_icon(&l, format!("inspector-artifact-show-{i}"),
+                        let row_key = format!("inspector-artifact-row-{mission}-{i}");
+                        let show = crate::activity_drawers::foot_icon(&l, format!("inspector-artifact-show-{mission}-{i}"),
                             name, &crate::look::icons::FOLDER).mr(l.t.px("space-4"))
                             .cursor(rune::Cursor::Pointer)
-                            .on_press(move |s: &mut State| show_artifact(s, &dir, &mission, &path));
-                        let mut line = row().w_full().center_y().gap(l.t.px("space-4")).py(l.t.px("space-3"))
+                            .on_press_tx(move |s: &mut State, tx| {
+                                show_artifact(s, &dir, &mission, &path);
+                                tx.instant();
+                            });
+                        let mut line = row().key(row_key).w_full().center_y().gap(l.t.px("space-4")).py(l.t.px("space-3"))
                             .child(text(art.shown.clone()).help(art.path.clone())
                                 .font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
                                 .grow(1.0).shrink().min_w(0.0).truncate())
