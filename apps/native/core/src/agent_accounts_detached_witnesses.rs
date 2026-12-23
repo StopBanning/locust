@@ -153,6 +153,9 @@ fn a_cancelled_sign_in_protects_the_account_until_its_actual_process_end() {
     let account = owner.add("claude", "Fixture").unwrap();
     let (other, _) = accounts(&scratch.0);
     owner.login(&account.id).unwrap();
+    other.cancel(&account.id).unwrap();
+    assert_eq!(owner.list().unwrap()[0].state, AccountState::Waiting,
+        "a process without this sign-in cannot cancel it or write a failed state");
     assert_eq!(other.lease_for_launch("claude", Some(&account.id)).unwrap_err(), IN_PROGRESS);
     owner.cancel(&account.id).unwrap();
     assert_eq!(other.remove(&account.id), Err(BUSY_REMOVE.into()));
@@ -186,4 +189,23 @@ fn a_broken_account_list_never_falls_back_to_the_machines_sign_in() {
         teammate, conversation: None, prompt: "Read the fixture".into(), model: None, effort: None,
     }, native::Origin::default());
     assert!(result.is_err_and(|why| why == UNREADABLE));
+}
+
+#[test]
+fn a_failed_sign_in_keeps_its_lease_until_the_refusal_is_written() {
+    let scratch = scratch();
+    let (another_owner, _) = accounts(&scratch.0);
+    let another_owner = Arc::new(another_owner);
+    let checked = another_owner.clone();
+    let login: Arc<Login> = Arc::new(move |_, home, _, done| {
+        let id = home.file_name().unwrap().to_str().unwrap();
+        drop(done); // Failed spawn returns no callback.
+        assert_eq!(checked.lease_for_launch("claude", Some(id)).unwrap_err(), IN_PROGRESS);
+        Err("synthetic failure".into())
+    });
+    let owner = Accounts::new(&scratch.0, login, Box::new(|| None), Box::new(|_, _| false));
+    let account = owner.add("claude", "Fixture").unwrap();
+    assert_eq!(owner.login(&account.id), Err(NO_SIGN_IN.into()));
+    assert_eq!(owner.list().unwrap()[0].state, AccountState::Failed);
+    assert!(another_owner.lease_for_launch("claude", Some(&account.id)).unwrap().is_some());
 }

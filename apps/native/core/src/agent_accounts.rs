@@ -466,7 +466,7 @@ impl Accounts {
         if (self.in_use)(account.agent, &account.id) {
             return Err(BUSY_LOGIN.into());
         }
-        let lease = self.change_lease(&account.id, BUSY_LOGIN)?;
+        let lease = Arc::new(self.change_lease(&account.id, BUSY_LOGIN)?);
         if self.detached_in_use(&account) { return Err(BUSY_LOGIN.into()); }
         let home = self.owned_home(&account.id)?;
         let job = {
@@ -481,10 +481,13 @@ impl Accounts {
             job
         };
         let (live, root, account_id, agent) = (self.live.clone(), self.root.clone(), account.id.clone(), account.agent);
+        // Keep the original through the synchronous launch result as well: a
+        // failed spawn may drop the callback before we write the refused state.
+        let callback_lease = lease.clone();
         let done: Box<dyn FnOnce(bool) + Send> = Box::new(move |ok| {
             // The child has actually exited, not just received Stop. Even a
             // cancelled or stale completion keeps the lease until this point.
-            let _lease = lease;
+            let _lease = callback_lease;
             let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
             if live.pending.get(&account_id).map(|(j, _)| *j) != Some(job) {
                 return;
@@ -543,7 +546,9 @@ impl Accounts {
         let account = self.get(id)?;
         let cancel = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            let cancel = live.pending.remove(&account.id).and_then(|(_, c)| c);
+            // Only the owner of a login can cancel it. A different process's
+            // waiting record is not an interrupted login to write as Failed.
+            let Some((_, cancel)) = live.pending.remove(&account.id) else { return Ok(()); };
             Self::set_state(&self.root, &live, &account.id, AccountState::Failed, Some(AccountState::Waiting));
             cancel
         };
