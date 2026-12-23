@@ -1,0 +1,125 @@
+//! Scratch-only witnesses for the missing account lease, not intended for a shipping patch
+//! until both the durable detached-start receipt and the transient panel lease are in place.
+//! Electron main/index.ts:2834, codex-mission.ts:3829.
+use super::*;
+use crate::{claude_background::{BackgroundSandbox, StartBackgroundOutcome, StartBackgroundRequest},
+            engine_api::{EngineApi, InProcess}, native, store::Store};
+use std::{fs, process::{Command, Child}, time::{Duration, Instant}};
+
+const SIDE: &str = "LOCUST_ACCOUNT_DETACHED_WITNESS";
+const ROOT: &str = "LOCUST_ACCOUNT_DETACHED_ROOT";
+const ACCOUNT: &str = "LOCUST_ACCOUNT_DETACHED_ID";
+
+struct Worker(Child);
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_file(path: &Path) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !path.is_file() {
+        assert!(Instant::now() < until, "fake process did not reach its boundary");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn run_child(root: &Path, background: bool) {
+    let account = std::env::var(ACCOUNT).unwrap();
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let program = root.join("fake.py");
+    let _engine = native::hooks::install(store.clone(), Some((PathBuf::from("python3"), vec![program.to_string_lossy().into_owned()])));
+    let _policy = NoPolicy::set();
+    if background {
+        let mut runs = native::background_runs_for_with_program(
+            &store, "python3", vec![program.to_string_lossy().into_owned()], vec![],
+        );
+        let started = runs.start(StartBackgroundRequest {
+            prompt: "Read the fixture".into(),
+            folder: root.to_string_lossy().into_owned(),
+            sandbox: BackgroundSandbox::ReadOnly, ask_each: false, conversation: None,
+            teammate_id: None, model: None, effort: None, account: Some(account),
+        });
+        assert!(matches!(started, StartBackgroundOutcome::Started(_)), "{started:?}");
+        assert!(store.root().join("claude-background.json").is_file());
+        fs::write(root.join("ready"), "").unwrap();
+        wait_file(&root.join("release"));
+        // Disposing Locust's watcher never stops this detached session.
+        runs.dispose();
+    } else {
+        let teammate = crate::engine::Teammate {
+            id: "tm_fixture".into(), name: "Fixture".into(), role: "Code".into(),
+            runtime: Some("codex".into()), model: Some("synthetic-model".into()), account: Some(account),
+            busy: false, runs_in: "ask".into(), folder: Some(root.to_string_lossy().into_owned()),
+        };
+        // The fake process writes "ready" after the provider process starts. The
+        // parent writes "release" after the engine checks the account.
+        let _ = native::run_once(&teammate, root, "Synthetic prompt");
+    }
+}
+
+fn witness(background: bool, test: &str) {
+    if std::env::var_os(SIDE).is_some() {
+        run_child(&PathBuf::from(std::env::var_os(ROOT).unwrap()), background);
+        return;
+    }
+    let scratch = scratch();
+    let root = &scratch.0;
+    let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    let _engine = native::hooks::install(store.clone(), None);
+    let _policy = NoPolicy::set();
+    let (mut account_owner, sign) = accounts(store.root());
+    account_owner.in_use = Box::new(native::account_in_use);
+    let account_owner = register(Arc::new(account_owner));
+    let account = account_owner.add(if background { "claude" } else { "codex" }, "Fixture").unwrap();
+    finish_signin(&account_owner, &sign, &account.id, true);
+    let appserver = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py");
+    let fake = root.join("fake.py");
+    // A detached CLI acknowledges its start and exits. A panel CLI instead stays
+    // alive at the boundary where the credential env is already selected.
+    let script = if background {
+        "print('backgrounded · ad39859a')".to_owned()
+    } else {
+        format!(r#"
+import os, pathlib, sys, time
+root = pathlib.Path({:?})
+(root / 'ready').write_text('')
+until = time.monotonic() + 30
+while not (root / 'release').is_file():
+    if time.monotonic() >= until: sys.exit(1)
+    time.sleep(.005)
+os.execv(sys.executable, [sys.executable, {appserver:?}, 'success'])
+"#, root.to_string_lossy())
+    };
+    fs::write(&fake, script).unwrap();
+    let mut worker = Worker(Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env(SIDE, "window").env(ROOT, root).env(ACCOUNT, &account.id).spawn().unwrap());
+    wait_file(&root.join("ready"));
+    // The window and the engine have separate native hooks and account stores.
+    // This is the exact handler used by the shared engine's agent-accounts RPC.
+    let answer = InProcess.accounts(Change::Remove(account.id.clone()));
+    fs::write(root.join("release"), "").unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = worker.0.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(Instant::now() < until, "window witness did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(answer.unwrap_err(), BUSY_REMOVE, "a named account must survive its window-owned run");
+}
+
+#[test]
+fn a_panel_run_in_the_window_protects_its_account_from_the_engine() {
+    witness(false, "agent_accounts::tests::detached_witnesses::a_panel_run_in_the_window_protects_its_account_from_the_engine");
+}
+
+#[test]
+fn a_detached_background_run_protects_its_account_from_the_engine() {
+    witness(true, "agent_accounts::tests::detached_witnesses::a_detached_background_run_protects_its_account_from_the_engine");
+}

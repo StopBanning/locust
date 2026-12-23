@@ -969,3 +969,6 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
 
 #[path = "agent_accounts_engine_tests.rs"]
 mod engine_accounts;
+
+#[path = "agent_accounts_detached_witnesses.rs"]
+mod detached_witnesses;
