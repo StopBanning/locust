@@ -587,3 +587,33 @@ fn a_routine_summary_reports_step_count_and_zero_one_or_many_runs() {
             "a routine describes actual steps and run counts");
     }
 }
+
+#[test]
+fn job200_edit_can_clear_last_input_by_null_or_empty_list_and_checks_new_placeholders() {
+    // routine-store.ts:461–479: omitted keeps declarations, null/[] remove, only longstanding
+    // markers in routines which never had inputs may stay undeclared.
+    let (root, store) = fixture();
+    for clear in [Value::Null, json!([])] {
+        save(&store, json!({"name":"Read","teammateId":"codec","steps":["Read {{topic}}"],"inputs":[
+            {"key":"topic","label":"Topic","kind":"text","required":false}
+        ]})).unwrap();
+        let row = list(&store).unwrap()["routines"][0].clone();
+        let id = row["routineId"].clone();
+        assert!(save(&store, json!({"routineId":id,"name":"Read","steps":["Read {{topic}}"],"inputs":clear})).unwrap_err().contains("not declared"));
+        save(&store, json!({"routineId":id,"name":"Read","steps":["Read"]})).unwrap();
+        assert_eq!(list(&store).unwrap()["routines"][0]["inputs"], row["inputs"]);
+        save(&store, json!({"routineId":id,"name":"Read","steps":["Read"],"inputs":clear})).unwrap();
+        let kept = list(&store).unwrap()["routines"][0].clone();
+        assert!(kept.get("inputs").is_none(), "clearing inputs must remove their stored declaration");
+        assert!(serde_json::from_slice::<Value>(&std::fs::read(store.root().join("routines.json")).unwrap()).unwrap()["routines"][0].get("inputs").is_none(), "not merely hidden on read");
+        assert!(save(&store, json!({"routineId":id,"name":"Read","steps":["Read {{new}}"]})).unwrap_err().contains("not declared"));
+        remove(&store, id.as_str().unwrap()).unwrap();
+    }
+    let old = json!({"routineId":"rt_legacy","name":"Read","teammateId":"codec",
+        "steps":["Read {{literal}}"],"route":{"runtime":"codex","model":"synthetic-model","mode":"ask"},
+        "createdAt":"2026-09-05T00:00:00.000Z","runs":0,"learnedFrom":[]});
+    store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[old]})).unwrap();
+    save(&store, json!({"routineId":"rt_legacy","name":"New name","steps":["Read {{literal}}"],"inputs":[]})).unwrap();
+    assert!(save(&store, json!({"routineId":"rt_legacy","name":"New name","steps":["Read {{literal}} {{new}}"]})).unwrap_err().contains("{{new}}"));
+    std::fs::remove_dir_all(root).unwrap();
+}

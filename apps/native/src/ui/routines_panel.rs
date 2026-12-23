@@ -3305,6 +3305,40 @@ mod renderer_unowned_tests {
         let (x, y) = rt.find("routine-save").expect("save button");
         rt.pointer_down(x, y); rt.pointer_up(x, y); rt.frame(0.05);
     }
+    #[test]
+    fn job200_editor_removing_last_input_saves_the_removal() {
+        // RoutineDialog.tsx:177,220–221,763–766: removing the last input changes the
+        // editor's input list; its Save must distinguish that from leaving inputs alone.
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let temp = Scratch(std::env::temp_dir().join(format!("locust-job200-{}", native::uuid_v4().unwrap())));
+        let electron = temp.0.join("electron");
+        std::fs::create_dir_all(&electron).unwrap();
+        let team = json!({"schemaVersion":1,"teammates":[{
+            "teammateId":"tm_wren","name":"Wren","role":"Code & Migrations","hue":"lime",
+            "createdAt":"2026-09-05T05:00:00Z","folder":temp.0.to_string_lossy(),
+            "route":{"runtime":"codex","model":"synthetic-model","mode":"ask"}
+        }]});
+        std::fs::write(electron.join("teammates.json"), team.to_string()).unwrap();
+        let store = crate::store::Store::new(temp.0.join("native"), electron).unwrap();
+        crate::routines::save(&store, json!({"name":"Read","teammateId":"tm_wren","steps":["Read"],"inputs":[
+            {"key":"topic","label":"Topic","kind":"text","required":false}
+        ]})).unwrap();
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.teammates = native::parse_roster(&team.to_string()).unwrap();
+        edit(&mut s, crate::routines::list(&store).unwrap()["routines"][0].clone());
+        let mut rt = runtime(s);
+        let (x,y) = rt.find("routine-input-remove-0").expect("the saved input has Remove");
+        rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.03);
+        assert!(rt.state.routines.input_rows.is_empty());
+        press_save(&mut rt);
+        assert!(rt.state.routines.error.is_empty(), "{}", rt.state.routines.error);
+        assert!(crate::routines::list(&store).unwrap()["routines"][0].get("inputs").is_none());
+    }
+
     // case: says a run going now keeps the steps it started with
     #[test]
     fn says_a_run_going_now_keeps_the_steps_it_started_with() {

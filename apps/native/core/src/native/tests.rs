@@ -4783,3 +4783,32 @@ fn a_run_holds_its_selected_reference_before_binding_the_conversation() {
 
 #[path = "quit_receipt_tests.rs"]
 mod quit_receipt_tests;
+#[test]
+fn job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn() {
+    // routine-runner.ts:590–600, routine-store.ts:584–599: reconcile before keeping;
+    // like the public routines::keep check, the actual storage entry must refuse live turns.
+    let t = Temp::new();
+    let store = t.store();
+    let id = format!("mission_{}", uuid_v4().unwrap());
+    let at = "2026-09-05T00:00:00Z";
+    let route = json!({"runtime":"codex","model":"synthetic-model","mode":"ask"});
+    let row = json!({"routineId":"rt_held","name":"Read","teammateId":"tm_wren","steps":["Read"],
+        "route":route, "createdAt":at,"runs":0,"learnedFrom":[],
+        "schedule":{"kind":"every","hours":1},
+        "execution":{"attemptId":"attempt_1","missionId":id,"status":"held","step":1,"of":1,
+            "steps":["Read"],"route":route,"workspaceId":"ws_test","startedAt":at,"updatedAt":at}});
+    store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[row]})).unwrap();
+    assert_eq!(crate::routines::list(&store).unwrap()["routines"][0]["execution"]["missionId"], id);
+    let file = store.root().join("routines.json");
+    let before = fs::read(&file).unwrap();
+    with_running(|m| m.insert(id.clone(), Arc::new(AtomicBool::new(false))));
+    let answer = crate::routines::progress::keep_schedule(&store, "rt_held", "attempt_1", at);
+    with_running(|m| m.remove(&id));
+    assert_eq!(answer.unwrap_err(), "Stop the running turn before keeping this attempt.");
+    assert_eq!(fs::read(&file).unwrap(), before, "the live attempt is still recorded");
+    crate::routines::progress::keep_schedule(&store, "rt_held", "attempt_1", at).unwrap();
+    let after = crate::routines::list(&store).unwrap()["routines"][0].clone();
+    assert!(after.get("execution").is_none());
+    assert_eq!(after["lastRunAt"], at);
+    assert_eq!(after["schedule"], row["schedule"]);
+}
