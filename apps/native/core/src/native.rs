@@ -155,6 +155,9 @@ pub mod hooks {
     /// Fired once on the turn's thread after the start is timed as starting the runtime, before the runtime is run.
     #[cfg(test)]
     pub(crate) static ON_BEFORE_RUNTIME: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
+    /// Held by the account admission witness after environment selection, before a run is registered.
+    #[cfg(test)]
+    pub(crate) static ON_ACCOUNT_START: Mutex<Option<Box<dyn FnOnce() + std::marker::Send>>> = Mutex::new(None);
     /// Fired once with the new turn's ledger, after its record is made and before the messages it was shown are linked.
     #[cfg(test)]
     pub(super) static BEFORE_PEER_LINKS: Mutex<Option<Box<dyn FnOnce(&Path) + std::marker::Send>>> = Mutex::new(None);
@@ -197,6 +200,7 @@ pub mod hooks {
         #[cfg(test)]
         {
             *crate::invariants::lock(&AFTER_COMMAND) = None;
+            *crate::invariants::lock(&ON_ACCOUNT_START) = None;
         }
         crate::runtime::opencode_config::FAIL_V2_GUARD.with(|f| f.set(false));
         *crate::invariants::lock(&STATE) = (Some(store), command);
@@ -3419,6 +3423,11 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         return Err(why.into());
     }
     let launch_env = account_launch_env(&store, runtime_name, effective_account.as_deref())?;
+    #[cfg(test)]
+    {
+        let hook = crate::invariants::lock(&hooks::ON_ACCOUNT_START).take();
+        if let Some(hook) = hook { hook(); }
+    }
     if handoff.is_some() {
         preflight_handoff_command(runtime_name, origin.folder.as_deref(), mode, model.as_deref(), job.effort.as_deref())?;
     }

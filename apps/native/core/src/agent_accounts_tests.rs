@@ -610,26 +610,29 @@ mod new_conversation_sends {
     use super::*;
     use crate::native::{Origin, Send, carry_with, send, send_from};
 
-    struct Drive {
+    pub(super) struct Drive {
         _engine: crate::native::hooks::Guard,
         _policy: NoPolicy,
         _scratch: Scratch,
-        store: crate::store::Store,
-        accounts: Arc<Accounts>,
+        pub(super) store: crate::store::Store,
+        pub(super) accounts: Arc<Accounts>,
         sign: Arc<Sign>,
         work: PathBuf,
         log: PathBuf,
     }
 
     impl Drive {
-        fn new() -> Self {
+        fn new() -> Self { Self::with_engine_account_gate(false) }
+
+        pub(super) fn with_engine_account_gate(engine_gate: bool) -> Self {
             let scratch = scratch();
             let work = scratch.0.join("work");
             let log = scratch.0.join("account-launches.jsonl");
             std::fs::create_dir_all(&work).unwrap();
             std::fs::create_dir_all(scratch.0.join("electron/mission-ledger")).unwrap();
             let store = crate::store::Store::new(scratch.0.join("native"), scratch.0.join("electron")).unwrap();
-            let (accounts, sign) = accounts(store.root());
+            let (mut accounts, sign) = accounts(store.root());
+            if engine_gate { accounts.in_use = Box::new(crate::native::account_in_use); }
             let accounts = register(Arc::new(accounts));
             let codex = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py");
             let fake = scratch.0.join("agent.py");
@@ -658,7 +661,7 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
             Self { _engine: engine, _policy: policy, _scratch: scratch, store, accounts, sign, work, log }
         }
 
-        fn job(&self, runtime: &str, conversation: Option<&str>) -> Send {
+        pub(super) fn job(&self, runtime: &str, conversation: Option<&str>) -> Send {
             Send {
                 teammate: crate::engine::Teammate {
                     id: "tm_test_account".into(),
@@ -678,11 +681,11 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
             }
         }
 
-        fn sign_in(&self, id: &str, ok: bool) {
+        pub(super) fn sign_in(&self, id: &str, ok: bool) {
             finish_signin(&self.accounts, &self.sign, id, ok);
         }
 
-        fn observe(&self, runtime: &str, id: &str, account: Option<&str>, expected_launches: usize) -> Value {
+        pub(super) fn observe(&self, runtime: &str, id: &str, account: Option<&str>, expected_launches: usize) -> Value {
             let deadline = std::time::Instant::now() + crate::load_waits::UNDER_LOAD;
             while crate::native::owns(id) {
                 assert!(std::time::Instant::now() < deadline, "the fake agent did not settle");
@@ -869,3 +872,6 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
         assert_eq!(reply, first, "the fresh default does not turn a reply into a new conversation");
     }
 }
+
+#[path = "agent_accounts_engine_tests.rs"]
+mod engine_accounts;
