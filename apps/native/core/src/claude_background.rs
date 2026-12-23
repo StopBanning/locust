@@ -816,8 +816,13 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
     /// Picks up where the last launch left off: watches what is open, brings back what ended meanwhile.
     pub fn resume(&mut self) -> Vec<String> {
         let kept = journal::known_runs(&self.file).0;
-        let open: Vec<String> = self
-            .load()
+        let all = self.load();
+        for run in &kept {
+            if !all.iter().any(|old| old.id == run.id && old.account == run.account) {
+                all.push(run.clone());
+            }
+        }
+        let open: Vec<String> = all
             .iter()
             .filter(|run| (run.brought_in.is_none() && run.not_brought_in.is_none())
                 || kept.iter().any(|k| k.id == run.id && k.account == run.account))
