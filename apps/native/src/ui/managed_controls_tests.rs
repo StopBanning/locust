@@ -203,11 +203,22 @@ fn the_mode_menu_greys_a_mode_the_agent_cannot_run_and_says_why() {
     rt.frame(0.0);
     let words = texts(&rt).join(" | ");
     assert!(words.contains("Antigravity cannot stop and ask yet."), "got: {words}");
+    // Composer.tsx:2549–2550: an unavailable mode is an actual disabled
+    // button, with the same reason still available to assistive technology.
+    let tree = rt.accessibility_tree();
+    let (_, node) = tree.nodes.iter()
+        .find(|(_, n)| n.author_id() == Some("mode-approve-each"))
+        .expect("the unavailable menu row remains exposed");
+    assert!(node.is_disabled(), "the greyed mode must also be disabled");
+    let reason = locust_core::mode_facts::unavailable_reason("approve-each", "antigravity")
+        .expect("Antigravity cannot stop and ask");
+    assert_eq!(node.description(), Some(reason.as_str()), "the screen reader gets the refusal");
     let (x, y) = rt.find("mode-approve-each").expect("approve-each is listed");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
     assert_ne!(rt.state.composer_mode.as_deref(), Some("approve-each"), "a greyed mode is not taken");
+    assert!(rt.state.mode_menu, "a refused click leaves the menu open");
 }
 
 #[path = "managed_controls_electron_tests.rs"]

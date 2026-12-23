@@ -2317,7 +2317,10 @@ fn mode_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate, cu
         let tone = if unavailable.is_none() && fact.mode == "auto" { l.c("amber-text") } else { l.c("text-muted") };
         let mut item = menu_item(l, &format!("mode-{}", fact.mode), fact.name, Some((&said, tone)), fact.mode == current, unavailable.is_none())
             .role("menuitemradio");
-        if unavailable.is_none() {
+        if let Some(reason) = unavailable {
+            // Composer.tsx:2549–2550: disabled, with the refusal in the title.
+            item = item.disabled(true).help(reason.clone()).description(reason);
+        } else {
             let mode = fact.mode;
             item = item.on_press(move |s: &mut State| choose_mode(s, mode));
         }
