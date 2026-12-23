@@ -232,6 +232,10 @@ struct FaceLife {
     listen: ListenHold,
     /// Until when the app is awake for a face's own life (`useAwake`), as the stage was last told; None while it rests.
     awake_until: Option<f64>,
+    /// A face it wears in place of its everyday one, whatever its activity (`BotStage::wear`).
+    worn: Option<EverydayFace>,
+    /// Whether the worn face came with a flip, drawn head over heels.
+    tumbles: bool,
     face: EverydayFace,
 }
 
@@ -247,6 +251,8 @@ impl FaceLife {
             beats: MomentClock::default(),
             listen: ListenHold::default(),
             awake_until: None,
+            worn: None,
+            tumbles: false,
             face: everyday_face(worn_activity(activity), EverydayFaceLife::default()),
         }
     }
@@ -420,7 +426,7 @@ fn refresh_face(slot: &mut BotSlot, now_s: f64) -> bool {
         working_lead(motion),
         beat_pick,
     );
-    let face = everyday_face(worn, EverydayFaceLife { noticed, listening, moment, beat });
+    let face = life.worn.clone().unwrap_or_else(|| everyday_face(worn, EverydayFaceLife { noticed, listening, moment, beat }));
     let changed = face != life.face;
     life.face = face;
     changed
@@ -551,11 +557,11 @@ fn build_bot_frame(
     });
     let motion = bot_motion(worn, desired.motion);
     // A beat eases the body off the hop (TeammateBot.tsx 327-335: its state is the rig's default).
-    let beat = face.key.starts_with("working:");
+    let beat = face.key.starts_with("working:") || slot.life.worn.is_some();
     slot.bounces = motion.bounces && !beat && !still;
     let body_wants = BodyWants {
         mood,
-        hop: !still && !beat && (motion.hops || desired.motion == BotMotionLevel::Full),
+        hop: !still && (!beat || slot.life.worn.is_some()) && (motion.hops || desired.motion == BotMotionLevel::Full),
         resting: still && !hover_notice,
         glancing: held.is_some() || hover_notice,
     };
@@ -600,7 +606,11 @@ fn build_bot_frame(
     slot.settled =
         reduced_motion || (still && !hover_notice && held.is_none() && !follows && frame.settled && power_on.is_none());
 
-    let (pose, hop) = if slot.grounded { (grounded(frame.pose), false) } else { (frame.pose, frame.hop) };
+    let (mut pose, hop) = if slot.grounded { (grounded(frame.pose), false) } else { (frame.pose, frame.hop) };
+    // Only a flip asked for through `wear` tumbles: every other jump keeps the ghost upright (Colin, 2 Dec).
+    if slot.life.tumbles && !slot.grounded {
+        pose.roll += slot.sim.poked_tumble();
+    }
     BotSnapshot {
         pose,
         eyes: active_eyes,
@@ -1077,6 +1087,20 @@ impl BotStage {
         if inner.full_step_ms != step_ms {
             inner.beat_full = FrameBeat::new(per_second);
             inner.full_step_ms = step_ms;
+        }
+    }
+
+    /// Puts `face` on a bot in place of its everyday one until told otherwise (`None`), and flips it once as the face
+    /// goes on if `flip`: the buddy's answer to a pat. Said again on every step, only a new face changes anything.
+    pub fn wear(&self, slot_key: &str, face: Option<EverydayFace>, flip: bool) {
+        if let Some(slot) = self.inner.borrow_mut().bots.get_mut(slot_key)
+            && slot.life.worn != face
+        {
+            slot.life.worn = face;
+            slot.life.tumbles = flip;
+            if flip {
+                slot.sim.poke();
+            }
         }
     }
 

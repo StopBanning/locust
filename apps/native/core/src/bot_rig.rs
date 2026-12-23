@@ -628,6 +628,16 @@ impl BotAvatarSim {
         self.flip_at = next_flip_at(&self.jump, self.t, 1.1, &mut self.rng);
     }
 
+    /// How far over a poked flip has turned, in radians: one whole turn while it is in the air, else 0. For a body whose
+    /// own turn does not show (a screen faces you), drawn as a somersault (`BotStage::wear`).
+    pub fn poked_tumble(&self) -> f64 {
+        if !self.flip_poked || !self.flip.active() {
+            return 0.0;
+        }
+        let aloft = (self.flip.p * self.flip.duration - crouch_s(&self.jump, true)) / self.jump.time;
+        self.flip_side * TAU * smoothstep3(aloft.clamp(0.0, 1.0))
+    }
+
     /// How much the head swings when it looks about (`setTurn`'s value).
     pub fn turn(&self) -> f64 {
         self.turn_k
