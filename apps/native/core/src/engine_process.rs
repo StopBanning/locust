@@ -486,6 +486,18 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let (app, change) = crate::chat_host::wire::decode(request)?;
             engine.chat(app, change).map(crate::chat_host::wire::settings_json)
         }
+        "record-acp-capabilities" => {
+            let runtime = needed(request, "runtime")?;
+            let said = request["said"].as_array().filter(|said| said.len() == 6)
+                .and_then(|said| said.iter().map(Value::as_bool).collect::<Option<Vec<_>>>())
+                .and_then(|said| <[bool; 6]>::try_from(said).ok())
+                .ok_or("Unreadable ACP capabilities.")?;
+            if !crate::acp_capabilities::SAID_BY.contains(&runtime.as_str()) {
+                return Err("This runtime's ACP capabilities are not kept.".into());
+            }
+            engine.record_acp_capabilities(&runtime, said);
+            Ok(Value::Null)
+        }
         // Everything a window reads, in one answer (its client's reader asks this twice a second).
         "reads" => {
             if let Some(away) = request["chatAway"].as_bool() { engine.chat_away(away); }
@@ -501,6 +513,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             "room_notices": notices_json(&engine.room_notices()),
             "watch_conversation_starts": true,
             "chat_changes": engine.chat_changes(),
+            "acp_capabilities": engine.acp_capabilities(),
             });
             if request["memoryChanges"] == true {
                 reads["memory_changes"] = memory_changes_json(&engine.memory_changes());
@@ -746,6 +759,7 @@ struct Reads {
     checks: Vec<(String, String)>,
     waiting: Vec<Request>,
     chat_changes: u64,
+    acp_capabilities: serde_json::Map<String, Value>,
     fingerprint: u64,
     end_attention: Option<(Vec<String>, Vec<String>)>,
 }
@@ -763,6 +777,7 @@ impl Clone for Reads {
             running: self.running.clone(), mid_turn: self.mid_turn.clone(),
             checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, fingerprint: self.fingerprint,
             end_attention: self.end_attention.clone(),
+            acp_capabilities: self.acp_capabilities.clone(),
         }
     }
 }
@@ -839,6 +854,10 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     let chat_changes = v["chat_changes"].as_u64().unwrap_or_default();
     chat_changes.hash(&mut fingerprint);
     v["end_unsaid"].is_array().hash(&mut fingerprint);
+    let acp_capabilities = v["acp_capabilities"].as_object().cloned().unwrap_or_default();
+    let mut capability_key: Vec<_> = acp_capabilities.iter().map(|(runtime, said)| (runtime, said.to_string())).collect();
+    capability_key.sort();
+    capability_key.hash(&mut fingerprint);
     let fingerprint = fingerprint.finish();
     let reads = Reads {
         running: strings(&v["running"]),
@@ -851,7 +870,7 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
             crate::approval::receive_card_words(&card.approval_id, wire["toolUseId"].as_str(), wire["askedAgain"].as_str());
             Some(card)
         }).collect(),
-        chat_changes, fingerprint,
+        chat_changes, fingerprint, acp_capabilities,
         end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))
@@ -1233,6 +1252,18 @@ pub(crate) fn local_handoff_request(route: native::live_handoff::Request) -> Res
 }
 
 impl EngineApi for Client {
+    fn acp_capabilities(&self) -> serde_json::Map<String, Value> {
+        crate::invariants::lock(&self.inner.reads).as_ref()
+            .map(|r| r.acp_capabilities.clone()).unwrap_or_default()
+    }
+    fn acp_capability(&self, runtime: &str) -> Option<Value> {
+        crate::invariants::lock(&self.inner.reads).as_ref()?.acp_capabilities.get(runtime).cloned()
+    }
+    fn record_acp_capabilities(&self, runtime: &str, said: [bool; 6]) {
+        // A lost reply is not retried, and an older engine's refusal does not
+        // become a second local writer. The next existing read sees the fact.
+        let _ = self.call(json!({"op":"record-acp-capabilities","runtime":runtime,"said":said}));
+    }
     fn watch_conversation_starts(&self) {
         self.inner.observe_starts.store(true, Ordering::Relaxed);
     }

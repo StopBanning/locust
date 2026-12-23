@@ -264,6 +264,12 @@ fn an_open_window_hears_what_the_separate_engine_learned_from_initialize() {
         assert_eq!(wakes.load(Ordering::Relaxed), before + 1, "an otherwise idle window wakes on the changed capability");
         client.refresh_for_capabilities_test();
         assert_eq!(wakes.load(Ordering::Relaxed), before + 1, "the same answer does not wake again");
+        // A short ACP helper can still run locally in a window. Its initialize
+        // answer must join the same owner, not rewrite this stale local cache.
+        record_said("opencode", &json!({"loadSession":true}));
+        client.refresh_for_capabilities_test();
+        assert_eq!(said_by("opencode").unwrap()["continuesSessions"], true);
+        assert!(shared().unwrap().lock().unwrap().get("opencode").is_none(), "the window's old store did not change");
         let mut done = TcpStream::connect(address).unwrap();
         writeln!(done, "{}", json!({"op":"fixture-done"})).unwrap();
         return;

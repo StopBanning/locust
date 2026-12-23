@@ -55,6 +55,15 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn running_now(&self) -> Result<Vec<String>, String> {
         Ok(self.running())
     }
+    /// The owner's last ACP initialize answers, not a window's first-loaded disk cache.
+    fn acp_capabilities(&self) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::Map::new()
+    }
+    fn acp_capability(&self, runtime: &str) -> Option<serde_json::Value> {
+        self.acp_capabilities().get(runtime).cloned()
+    }
+    /// A local panel's ACP agent may also tell this owner what it can do.
+    fn record_acp_capabilities(&self, _runtime: &str, _said: [bool; 6]) {}
     /// Post-edit checks currently running: `(mission_id, command)`.
     fn running_checks(&self) -> Vec<(String, String)> {
         Vec::new()
@@ -165,6 +174,15 @@ pub enum DoorChange {
 pub struct InProcess;
 
 impl EngineApi for InProcess {
+    fn acp_capabilities(&self) -> serde_json::Map<String, serde_json::Value> {
+        crate::acp_capabilities::local_snapshot()
+    }
+    fn acp_capability(&self, runtime: &str) -> Option<serde_json::Value> {
+        crate::acp_capabilities::local_said_by(runtime)
+    }
+    fn record_acp_capabilities(&self, runtime: &str, said: [bool; 6]) {
+        crate::acp_capabilities::record_local(runtime, said);
+    }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         native::send_from(job, origin)
     }
