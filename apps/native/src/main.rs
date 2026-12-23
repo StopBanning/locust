@@ -2954,11 +2954,10 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                     open_recent(s, row, tx);
                 }
             }
+            // A failed read is not an empty history: what the last read brought stays, and the words say the list could
+            // not be read (App.tsx:1536–1541).
             Err(words) => {
-                s.ledger_available = false;
-                s.ledger_summaries.clear();
-                s.recent_route_keys.clear();
-                s.resolved_model_names.clear();
+                if s.recent.is_empty() { s.ledger_available = false; }
                 s.recent_error = Some(words);
             }
         }
