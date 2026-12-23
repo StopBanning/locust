@@ -527,3 +527,100 @@ fn a_focused_home_teammate_card_keeps_the_ring_and_chevron_without_the_hover_was
     assert!(same(card.border, Look::new(true).c("border-card")));
     assert!(info(&rt, "home-card-go-tm_a").opacity > 0.99, "focus still reveals the chevron");
 }
+
+// App.tsx:8966–8982,10091–10103 and HomeTeam.tsx:105,139–141 (3f8b2e0b2):
+// the held live step's action, not the Conversations row's register/label/detail.
+// The existing approval has priority and a red card keeps its role.
+fn home_live_pane(mate: &Teammate, id: &str, action_file: &str) -> LedgerPane {
+    let events = [serde_json::json!({"type":"tool.started","payload":{
+        "itemId":"read","name":"Read","toolKind":"tool_use","command":format!("src/{action_file}")
+    }})];
+    let live = locust_core::thread_view::live_line(&events, true, "2026-11-26T12:00:00Z", false).unwrap();
+    assert_eq!(live.action.as_deref(), Some(format!("Reading {action_file}").as_str()));
+    LedgerPane {
+        header: mate.clone(),
+        conversation: Conversation { conversation_id: Some(id.into()), turns: Vec::new() },
+        items: Vec::new(), dir: std::path::PathBuf::new(), worker: None,
+        snapshot: ledger::Snapshot { tip:id.into(),running:true,live:Some(live),..Default::default() },
+        cold_tip: None, due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+    }
+}
+
+fn home_with_two_held_actions() -> State {
+    let mut s = State::default();
+    // The same display name is deliberate; ownership comes from the recorded id.
+    mates(&mut s, &[("tm_a","Mate","Docs",true),("tm_b","Mate","QA",true)]);
+    s.mission_owners = HashMap::from([("m_tm_a".into(),"tm_a".into()),("m_tm_b".into(),"tm_b".into())]);
+    s.seen_live = vec!["m_tm_a".into(),"m_tm_b".into()];
+    s.parked_ledgers.push(home_live_pane(&s.teammates[0],"m_tm_a","cart.py"));
+    s.ledger = Some(home_live_pane(&s.teammates[1],"m_tm_b","tests.py"));
+    s
+}
+
+fn home_doing_description(rt: &Runtime<State>, key: &str) -> Option<String> {
+    fn find<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        if node["key"] == key { return Some(node); }
+        node["children"].as_array()?.iter().find_map(|child| find(child,key))
+    }
+    find(&rt.accessibility_json(),key).and_then(|n|n["description"].as_str().map(str::to_owned))
+}
+
+#[test]
+fn a_home_card_says_its_own_held_live_action_instead_of_the_role() {
+    let l = Look::new(true);
+    let s = home_with_two_held_actions();
+    let rt = window(s,1215.0);
+    for (id, action) in [("tm_a","Reading cart.py"),("tm_b","Reading tests.py")] {
+        let key = format!("home-card-role-{id}");
+        let line = info(&rt,&key);
+        assert_eq!(line.text.as_deref(), Some(action));
+        assert!(same(line.text_color.unwrap(),l.c(token(&decl(".lc-hometeam__role.is-doing","color")))));
+        assert_eq!(home_doing_description(&rt,&key).as_deref(),Some(action));
+    }
+}
+
+#[test]
+fn a_home_approval_line_wins_over_the_held_live_action() {
+    let mut s = home_with_two_held_actions();
+    s.home.waiting_for.insert("m_tm_a".into(),"Run checks".into());
+    s.home.asks.insert("m_tm_a".into(),BoardAsk {
+        approval_id:"approval_1".into(),kind:"command".into(),command:Some("pnpm test".into()),where_:None,
+        shown:std::time::Instant::now(),
+    });
+    let rt = window(s,1215.0);
+    assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Wants to run pnpm test"));
+    assert_eq!(home_doing_description(&rt,"home-card-role-tm_a").as_deref(),Some("Wants to run pnpm test"));
+    assert_eq!(info(&rt,"home-card-role-tm_b").text.as_deref(),Some("Reading tests.py"));
+}
+
+#[test]
+fn a_home_card_keeps_the_role_when_its_held_action_is_stale_absent_or_blocked() {
+    let l = Look::new(true);
+    // A stale held transcript remains running in memory, but its mission is
+    // no longer in the engine's cached active list.
+    let mut stale = home_with_two_held_actions();
+    stale.seen_live.retain(|id|id!="m_tm_a");
+    let rt = window(stale,1215.0);
+    let role = info(&rt,"home-card-role-tm_a");
+    assert_eq!(role.text.as_deref(),Some("Docs"));
+    assert!(same(role.text_color.unwrap(),l.c(token(&decl(".lc-hometeam__role","color")))));
+
+    let mut ended = home_with_two_held_actions();
+    ended.parked_ledgers[0].snapshot.running=false;
+    let rt = window(ended,1215.0);
+    assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Docs"));
+
+    let mut no_action = home_with_two_held_actions();
+    no_action.parked_ledgers[0].snapshot.live.as_mut().unwrap().action=None;
+    let rt = window(no_action,1215.0);
+    assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Docs"));
+
+    let mut blocked = home_with_two_held_actions();
+    blocked.settings_panel.agents=Some(vec![locust_core::agents::Found {
+        id:"codex".into(),display_name:"Codex".into(),installed:true,version:None,
+        auth:locust_core::agents::Auth::Unauthenticated,ready:false,status:locust_core::agents::Probe::AuthRequired,
+        unsupported_note:None,through_cli:false,checking:false,
+    }]);
+    let rt = window(blocked,1215.0);
+    assert_eq!(info(&rt,"home-card-role-tm_a").text.as_deref(),Some("Docs"));
+}
