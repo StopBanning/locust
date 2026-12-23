@@ -531,10 +531,17 @@ fn teammate_folder_row(s: &State, p: &Palette) -> Option<El> {
     s.engine.as_ref()?;
     let folder = panel.fields.get(7)?.text.trim();
     let l = crate::look::controls::Look::of(p);
-    // `.lc-folderrow` with its `__path` in mono (`.is-default` when it is the project folder) and `.lc-button`s.
-    let mut choices = row().w_full().gap(8.0).center_y()
-        .child(text(if folder.is_empty() { "The project folder" } else { folder }.to_owned()).key("team-folder-path").font(l.ty.mono)
-            .color(l.c(if folder.is_empty() { "text-muted" } else { "text-primary" })).grow(1.0).shrink().min_w(0.0).wrap())
+    // NewTeammateDialog.tsx:847–852 and shell.css:16204–16231.
+    let shown = if folder.is_empty() { "The project folder" } else { folder };
+    let face = type_::BODY.mono();
+    let face = if folder.is_empty() { face.italic() } else { face };
+    let path = text(shown.to_owned()).key("team-folder-path").font(face)
+        .color(l.c(if folder.is_empty() { "text-muted" } else { "text-primary" }))
+        .grow(1.0).flex_basis(12.0 * 16.0).min_w(0.0)
+        .wrap_anywhere().max_lines(2).help(shown.to_owned())
+        .px(l.t.px("space-4")).py(l.t.px("space-3")).radius(l.t.px("radius-control"))
+        .fill(l.c("bg-field")).border(1.0, l.c("border-control")).border_layout();
+    let mut choices = row().w_full().gap(l.t.px("space-3")).center_y().flex_wrap().child(path)
         .child(crate::look::controls::button(&l, if folder.is_empty() { "Choose folder" } else { "Change" }, crate::look::controls::Tone::Neutral, false)
             .key("team-folder-choose").on_press_tx({
                 let id = id.to_owned();

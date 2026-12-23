@@ -1085,3 +1085,27 @@ fn name_takes_focus_when_create_or_edit_opens() {
         }
     }
 }
+
+#[test]
+fn the_teammates_folder_clamps_the_path_and_shows_it_in_full_on_hover() {
+    assert!(DIALOG_TSX.contains("title={initial?.folder ?? 'The project folder'}"));
+    assert_eq!(decl(".lc-folderrow__path", "-webkit-line-clamp"), "2");
+    let path = format!("/fixture/{}/project", "subfolder/".repeat(30));
+    let mut entry = wren();
+    entry["folder"] = json!(path);
+    let mut s = state(Some(entry));
+    s.engine = Some(Kind::Native);
+    let mut rt = draw_screen(s, (1120.0, 2700.0));
+    let node = info(&rt, "team-folder-path");
+    let paint = look();
+    assert!(same(node.fill, colour(&paint, ".lc-folderrow__path", "background")));
+    assert!(same(node.border, edge(&paint, ".lc-folderrow__path", "border")));
+    assert_eq!(node.help.as_deref(), Some(path.as_str()));
+    let [top, _, bottom, _] = sides(&paint, ".lc-folderrow__path");
+    assert!(node.rect[3] <= 2.0 * type_::BODY.line_height + top + bottom + 2.5);
+    let (x, y) = rt.find("team-folder-path").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(1.0);
+    assert_eq!(rt.help_tooltip().map(|(words, _)| words), Some(path.as_str()));
+}
