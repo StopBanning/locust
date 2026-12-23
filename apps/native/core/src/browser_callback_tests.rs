@@ -172,8 +172,8 @@ fn the_engine_and_window_exchange_browser_tools_over_loopback() {
         assert_eq!(aa.join().unwrap().unwrap()["opened"], "https://example.invalid/");
         assert!(bb.join().unwrap().unwrap_err().contains("was not approved"));
     });
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::scope(|scope| {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let task = scope.spawn(|| {
             let result = call(&a,"m_one","tm_one",&one,&channel,"browser_open",json!({"tab_id":"tab_1","url":"127.0.0.1:3210/sample"}),&stop);
             let _ = tx.send(result);
@@ -203,8 +203,8 @@ fn a_window_that_leaves_during_an_ask_is_not_retried() {
     let target = Target::for_turn("m_one","tm_one",&folder).unwrap();
     let channel = Channel::new();
     let stop = AtomicBool::new(false);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::scope(|scope| {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
         let task = scope.spawn(|| {
             let result = call(&target,"m_one","tm_one",&folder,&channel,"browser_back",json!({"tab_id":"tab_1"}),&stop);
             let _ = tx.send(result);
