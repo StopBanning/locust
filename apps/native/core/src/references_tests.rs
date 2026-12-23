@@ -368,3 +368,75 @@ fn reference_clones_use_the_persons_gh_and_only_a_fixed_github_https_fallback() 
         assert!(doc.contains(words), "reference disclosure is missing: {words}");
     }
 }
+
+#[test]
+fn a_window_does_not_recycle_an_engines_live_reference_and_the_last_release_collects_it() {
+    let (_dir, store, _) = fixture();
+    let (copies, _) = copies(|program, args, _| write_copy(&clone_target(program, args), "README.md", "reference"), clock(0));
+    let item = github(&store, &copies, "owner/shared").unwrap();
+    bind(&store, "mission_first", None, std::slice::from_ref(&item.id), None).unwrap();
+    let mut child = reference_reader(&store, &item.id);
+    set(&store, "mission_first", &[]).unwrap();
+    assert!(std::path::Path::new(&item.path).join("README.md").is_file(), "the engine is still reading that copy");
+    assert!(select(&store, None, Some(std::slice::from_ref(&item.id))).is_ok(), "the held record stays");
+    finish_reference_reader(&mut child);
+    assert!(!std::path::Path::new(&item.path).exists());
+    assert_eq!(entries(store.root().join("reference-trash")), 1);
+}
+
+#[test]
+fn a_window_does_not_refresh_a_copy_an_engine_is_reading() {
+    let (_dir, store, _) = fixture();
+    let now = clock(0);
+    let (copies, calls) = copies(|program, args, n| write_copy(&clone_target(program, args), "README.md", &format!("copy {n}")), now.clone());
+    let item = github(&store, &copies, "owner/shared").unwrap();
+    bind(&store, "mission_first", None, std::slice::from_ref(&item.id), None).unwrap();
+    let mut child = reference_reader(&store, &item.id);
+    now.store(REFRESH_MS, std::sync::atomic::Ordering::SeqCst);
+    let same = list(&store, &copies, Some("mission_first")).unwrap();
+    assert_eq!(same[0].path, item.path);
+    assert_eq!(calls.lock().unwrap().len(), 1, "no refresh while the other process reads");
+    finish_reference_reader(&mut child);
+    let fresh = list(&store, &copies, Some("mission_first")).unwrap();
+    assert_ne!(fresh[0].path, item.path);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+fn reference_reader(store: &Store, id: &str) -> std::process::Child {
+    use std::io::BufRead;
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "references::references_tests::reference_reader_child", "--nocapture"])
+        .env("LOCUST_JOB199_REFERENCE_CHILD", id)
+        .env("LOCUST_NATIVE_DATA", store.root())
+        .env("LOCUST_ELECTRON_DATA", store.electron())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::inherit())
+        .spawn().unwrap();
+    let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0, "reference holder before ready");
+        if line.trim() == "REFERENCE-READER-READY" { break; }
+    }
+    child
+}
+fn finish_reference_reader(child: &mut std::process::Child) {
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(b"release\n").unwrap();
+    assert!(child.wait().unwrap().success(), "reference holder failed");
+}
+
+#[test]
+fn reference_reader_child() {
+    let Some(id) = std::env::var_os("LOCUST_JOB199_REFERENCE_CHILD") else { return; };
+    let id = id.into_string().unwrap();
+    let store = Store::local().unwrap();
+    let lease = lease(&store, "run_other_process", std::slice::from_ref(&id));
+    use std::io::Write;
+    println!("REFERENCE-READER-READY");
+    std::io::stdout().flush().unwrap();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    drop(lease);
+}
