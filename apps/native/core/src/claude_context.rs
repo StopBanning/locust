@@ -201,9 +201,21 @@ pub fn parse_claude_context(json: &str) -> Option<ClaudeContextBreakdown> {
     (!categories.is_empty()).then_some(ClaudeContextBreakdown { used, window, categories })
 }
 
+#[derive(Debug, Default)]
+struct StopState {
+    code: u8,
+    finished: bool,
+}
+
 /// Why a `/context` run should stop: a starting turn, or its own time running out.
 #[derive(Debug, Default)]
-pub struct Stop(AtomicU8);
+pub struct Stop {
+    code: AtomicU8,
+    state: Mutex<StopState>,
+    wake: Condvar,
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicUsize,
+}
 
 const RUNNING: u8 = 0;
 const STOPPED: u8 = 1;
@@ -211,17 +223,44 @@ const TIMED_OUT: u8 = 2;
 
 impl Stop {
     pub fn stop(&self) {
-        let _ = self.0.compare_exchange(RUNNING, STOPPED, Ordering::SeqCst, Ordering::SeqCst);
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.code == RUNNING {
+            guard.code = STOPPED;
+            self.code.store(STOPPED, Ordering::SeqCst);
+        }
+        self.wake.notify_all();
     }
-    fn time_out(&self) {
-        let _ = self.0.compare_exchange(RUNNING, TIMED_OUT, Ordering::SeqCst, Ordering::SeqCst);
+    fn finish(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.finished = true;
+        self.wake.notify_all();
+    }
+    fn wait_until_deadline(&self, deadline: Instant) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !guard.finished && guard.code == RUNNING {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if rem.is_zero() {
+                break;
+            }
+            #[cfg(test)]
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+            let (next, _) = self.wake.wait_timeout(guard, rem).unwrap_or_else(|e| e.into_inner());
+            guard = next;
+        }
+        if !guard.finished && guard.code == RUNNING {
+            guard.code = TIMED_OUT;
+            self.code.store(TIMED_OUT, Ordering::SeqCst);
+            self.wake.notify_all();
+        }
     }
     pub fn is_stopped(&self) -> bool {
-        self.0.load(Ordering::SeqCst) != RUNNING
+        self.code.load(Ordering::SeqCst) != RUNNING
     }
     /// Stopped by its own time running out, not by a starting turn.
     pub fn timed_out(&self) -> bool {
-        self.0.load(Ordering::SeqCst) == TIMED_OUT
+        self.code.load(Ordering::SeqCst) == TIMED_OUT
     }
 }
 
@@ -652,25 +691,16 @@ impl ClaudeContextReader {
             return None;
         }
         // The time limit, watched beside the run, so that a run that waits on its stop is ended by it too.
-        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let watch = {
-            let (stop, finished) = (stop.clone(), finished.clone());
-            std::thread::spawn(move || {
-                while Instant::now() < deadline {
-                    if finished.load(Ordering::SeqCst) || stop.is_stopped() {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                stop.time_out();
-            })
+            let stop = stop.clone();
+            std::thread::spawn(move || stop.wait_until_deadline(deadline))
         };
         let command = &prepared.as_ref().unwrap().command;
         let raw = match &self.options.run {
             Some(run) => run(command, stop),
             None => run_claude_context(command, stop),
         };
-        finished.store(true, Ordering::SeqCst);
+        stop.finish();
         let _ = watch.join();
         let ran_out = stop.timed_out();
         let Ok(raw) = raw else { return failed(self) };
