@@ -2535,6 +2535,10 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .map(|m| mention_choices(&room_members, &s.rooms.ask_to, &m.query))
         .unwrap_or_default();
 
+    // RoomScreen.tsx:1578–1652 inserts the @ menu and recipient strip
+    // into the form's layout without a position transition. While they
+    // are shown, the mounted input must not cover the new options as it
+    // moves. Leave ordinary draft growth and hover colour springs alone.
     let mut box_col = col()
         .key("room-composer-box")
         .w_full()
@@ -2543,6 +2547,9 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
         .gap(8.0)
         .fill(p.bg)
         .border_sides([1.0, 0.0, 0.0, 0.0], p.hairline);
+    if !choices.is_empty() || !s.rooms.ask_to.is_empty() {
+        box_col = box_col.instant_changes();
+    }
 
     if let Some(m) = &mention
         && !choices.is_empty()
@@ -2633,7 +2640,9 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
     let members_for_edit = room_members.clone();
     let members_for_keys = room_members;
     let can_post = !s.rooms.draft.text.trim().is_empty() && !s.rooms.action_job.is_pending();
-    let input_row = row()
+    // The mention popup and recipient strip can arrive above this row. The
+    // input's keyed identity includes its parent's path; keep the row too.
+    let input_row = row().key("room-composer-input-row")
         .w_full()
         .gap(8.0)
         .center_y()
@@ -3052,6 +3061,33 @@ mod tests {
         assert_eq!(rt.state.rooms.draft.text, "@");
         assert_eq!(rt.state.rooms.ask_to, ["tm_wren"]);
         assert!(job107_item(&rt, "room-composer").focused);
+    }
+
+    // RoomScreen.tsx:1578–1597,1651: the menu is a sibling of the existing input.
+    #[test]
+    fn room_mention_popup_keeps_the_mounted_mid_draft_input_identity() {
+        let mut rt = job107_room_window();
+        job107_press(&mut rt, "room-composer");
+        rt.paste("tail");
+        rt.frame(0.016);
+        for _ in 0..4 { rt.key(Key::Left.into()); rt.frame(0.016); }
+        assert_eq!(rt.state.rooms.draft.focus, 0);
+        let before = job107_item(&rt, "room-composer").path;
+        rt.paste("@Wr");
+        rt.frame(0.016);
+        // The look-ahead menu must not remount the actual input while typing.
+        assert!(rt.find("room-mention-popup").is_some());
+        let after = job107_item(&rt, "room-composer");
+        assert_eq!(after.path, before, "opening a menu must not replace the input's identity");
+        assert!(after.focused);
+        assert_eq!((rt.state.rooms.draft.text.as_str(), rt.state.rooms.draft.focus), ("@Wrtail", 3));
+        rt.key(Key::Escape.into());
+        rt.frame(0.016);
+        assert!(rt.find("room-mention-popup").is_none());
+        assert_eq!(job107_item(&rt, "room-composer").path, before);
+        rt.paste("!");
+        rt.frame(0.016);
+        assert_eq!((rt.state.rooms.draft.text.as_str(), rt.state.rooms.draft.focus), ("@Wr!tail", 4));
     }
 
     // case: RoomScreen.tsx:678–680,1651 — plain Enter still posts outside a mention; Shift+Enter adds a line instead.

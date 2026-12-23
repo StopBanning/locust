@@ -3903,11 +3903,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // App.tsx:10758 keeps the keychain diagnostic in the main pane regardless
     // of screen. Workroom's own column mounts it immediately before the composer.
-    if page != pages::Page::Conversation && !home_with_composer && !compare_with_composer && s.keychain_asking {
-        thread = col().grow(1.0).h_full().min_w(0.0)
-            .child(thread.grow(1.0).min_h(0.0))
-            .children(crate::keychain_note::view(true, p.dark).map(|note| note.shrink_weight(0.0)));
-    }
+    let pane_note = page != pages::Page::Conversation && !home_with_composer && !compare_with_composer && s.keychain_asking;
     if page == pages::Page::Conversation {
         // The same column with the bar open or closed: a new one would be a new scroller, and opening Find would throw a
         // reader who had scrolled up back to the bottom.
@@ -3939,8 +3935,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // together after Ctrl+I. The normal workroom flex child has min-width:0
     // (shell.css:563–567): both side panels keep their widths even there.
     let reserve_two_panes = terminal_shown && inspector.is_some() && !s.layout_compact.get();
+    // Keep the mounted screen at the same path when a keychain warning comes
+    // and goes. App.tsx:10758 adds a sibling, not a new parent of the screen.
     let mut thread = col().grow(1.0).h_full()
-        .min_w(if changes_shown || reserve_two_panes || file_viewer_shown { 0.0 } else { 380.0 }).child(thread);
+        .min_w(if changes_shown || reserve_two_panes || file_viewer_shown { 0.0 } else { 380.0 })
+        .child(if pane_note { thread.grow(1.0).min_h(0.0) } else { thread })
+        .children(crate::keychain_note::view(pane_note, p.dark).map(|note| note.shrink_weight(0.0)));
     if file_viewer_shown && s.layout_compact.get() {
         thread = thread.pr(reply_actions::viewer_width(window));
     } else if terminal_shown && s.layout_compact.get() {

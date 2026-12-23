@@ -1985,12 +1985,14 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
     let office = if body.is_ok() { office_document_view(s, &target.path, p) } else { None };
     // FileViewer.tsx:337,350–358: these readers all sit inside the
     // FileViewer's scroll inset (shell.css:21192–21198), not on its left rule.
-    let scroll_content = |content| col().w_full().grow(1.0).min_h(0.0)
+    // The refusal and history strip above this reader may come and go while
+    // the existing file remains open. Keep each reader's scroll identity.
+    let scroll_content = |key, content| col().key(key).w_full().grow(1.0).min_h(0.0)
         .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false }).children(content);
     match body {
-        Ok(_) if pdf_pages.is_some() => pane = pane.child(scroll_content(pdf_pages)),
-        Ok(_) if sheet.is_some() => pane = pane.child(scroll_content(sheet)),
-        Ok(_) if office.is_some() => pane = pane.child(scroll_content(office)),
+        Ok(_) if pdf_pages.is_some() => pane = pane.child(scroll_content("file-reader/pdf", pdf_pages)),
+        Ok(_) if sheet.is_some() => pane = pane.child(scroll_content("file-reader/sheet", sheet)),
+        Ok(_) if office.is_some() => pane = pane.child(scroll_content("file-reader/office", office)),
         Ok(_) if picture => {
             // ThreadImage's press: the picture at the pane's width, with zoom and pan controls (ZoomableImage.tsx).
             let image = if let Some(column) = &s.compare.file_column {
@@ -1999,7 +2001,7 @@ fn viewer_draw(s: &State, p: &Palette, window: Option<f32>, viewport_height: Opt
                 crate::step_pictures::thread_picture(s, &target.path).or_else(|| match crate::step_pictures::link_picture(s, &target.path) { crate::step_pictures::LinkPicture::Shown(image) => Some(image), _ => None })
             };
             pane = match image.and_then(|image| crate::step_pictures::viewer_picture(s, &image, &target.path, p)) {
-                Some(shown) => pane.child(col().w_full().grow(1.0).min_h(0.0)
+                Some(shown) => pane.child(col().key("file-reader/picture").w_full().grow(1.0).min_h(0.0)
                     .padding(l.t.px("space-5")).scroll(ScrollSpec { stick_bottom: false }).child(shown)),
                 None => pane.child(text("This picture cannot be shown here.").color(p.muted).wrap_anywhere()),
             };
