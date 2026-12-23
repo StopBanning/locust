@@ -865,6 +865,50 @@ mod tests {
         assert_eq!(s.background_runs.runs[0].state, BackgroundState::Done, "and its answer lands");
     }
 
+    // Electron claude-background-runs.ts:89–101 lets the run go on when its file cannot be written. The window says so
+    // once the look that met it is taken, and does not count the same words as a change again.
+    #[test]
+    fn a_look_whose_record_cannot_be_written_says_so_in_the_window() {
+        let (_dir, store) = crate::org::tests::temp_store();
+        let folder = store.root().join("unwritten-folder");
+        std::fs::create_dir(&folder).unwrap();
+        let file = store.root().join("claude-background.json");
+        let runs = [serde_json::json!({
+            "id": "0b52a1fe", "folder": folder, "prompt": "measure", "startedAt": "2026-12-16T05:00:00Z", "state": "working",
+        })];
+        std::fs::write(&file, serde_json::to_vec(&runs).unwrap()).unwrap();
+        let mut watcher = native::background_runs_for_with_program(
+            &store,
+            "python3",
+            vec![fixture_script().to_string_lossy().into_owned()],
+            vec![("CLAUDE_BG_AGENTS_JSON".into(), r#"[{"id":"0b52a1fe","kind":"background","state":"done"}]"#.into())],
+        );
+        assert_eq!(watcher.resume(), vec!["0b52a1fe"]);
+        // A folder with something in it stands where the file goes: no replacement can land on it.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("in-the-way"), "").unwrap();
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.background_runs.runs = watcher.list();
+        s.background_runs.watcher = Some(watcher);
+
+        poll(&mut s, 0.0, &mut Tx::default());
+        assert!(s.background_runs.note.is_none(), "nothing has failed yet");
+        let mut changed = false;
+        for _ in 0..1000 {
+            changed |= poll(&mut s, 0.5, &mut Tx::default());
+            if s.background_runs.agents_answer.is_none() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(changed);
+        assert_eq!(s.background_runs.runs[0].state, BackgroundState::Done, "the run itself is still followed");
+        let note = s.background_runs.note.as_ref().expect("the window says its record was not written");
+        assert!(note.text.contains("goes on") && note.text.contains("could not write"), "{}", note.text);
+        assert!(!note.set_up);
+        assert!(!poll(&mut s, 0.6, &mut Tx::default()), "the same words are not a new change");
+    }
+
     fn fixture_script() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("scripts")
