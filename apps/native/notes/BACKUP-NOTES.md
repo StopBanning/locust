@@ -39,14 +39,14 @@ Notes on porting PARITY row 115 ("Retention and manifest-verified local profile 
 
 - **Machine-local / runtime / IPC state**: `workspace.json`, `window.json`, `away.json`, `background.json`, `awake.json`, `seen-version.json`, `keychain-opened.json`, `update-lane.json`, `queued-messages.json`, `locust-errors.log`, `engine.lock`, `engine.sock`, `engine.log`, `guard`, `panel-runs`, `claude-skills`, `run-skills`, `claude-context-launches.json`, `claude-app.json`, `claude-background.json`, `runtime-commands.json`, `runtime-facts.json`, `runtime-updates.json`, `cursor-connector-holds.json`, `cursor-default-model.json`, `terminal-imports.json`, `usage-readings.json`, `brief-sessions.json`, `kilo-conversations`, `acp-agents.json`, `watched_pull_requests.json`, `skills.json`, `pending-restore.json`, `last-restore.json`.
 - **Machine-bound credentials, keys, and pairings**: `own-models.json`, `teammate-keys.json`, `voice-settings.json`, `locust-mcp-connection.json`, `locust-mcp.json`, `remote-mcp.json`, `routine-hooks.json`, `phone.json`, `phone-relay.json`, `voice-call-mcp`, `voice-call.json`, `discord.json`, `slack.json`, `telegram.json`, `agent-accounts`, `account-sync.json`, `profile-sync.json`, `account-copies`, `scout-away.json`, `claude-cloud.json`, `cloud-tasks.json`, `cloud-turns.json`.
-- **Machine-local references, caches, and attachments**: `conversation-references.json`, `reference-repositories`, `reference-trash`, `memory-recall-cache.json`, `pets-cache`, `voice`, `voice-previews`, `mac-updates`, `dictionaries`, `.locust`, `checkpoints` (both at root and `mission-ledger/checkpoints` via `NEVER_COPIED`).
+- **Machine-local references, caches, and attachments**: `conversation-references.json`, `reference-repositories`, `reference-trash`, `memory-recall-cache.json`, `pets-cache`, `voice`, `voice-previews`, `mac-updates`, `dictionaries`, `.locust`, `checkpoints` (at the root, and `mission-ledger/checkpoints` from an older native build via `OLD_UNDO_COPIES`). A folder named `checkpoints` anywhere else, such as inside a skill, is carried.
 
 ## Judgement calls
 
 1. **Relaunch gating for tests and `--snap`**:
    - `relaunch_for_restore` in `src/ui/backup_section.rs` is gated behind `#[cfg(not(test))]` and `!crate::HEADLESS.load(Ordering::Relaxed)`, so unit tests, headless window tests, and `--snap`/`--scene`/`--video`/`--script` invocations never spawn a new process or call `std::process::exit(0)`. Similarly, `apply_pending_restore` in `main.rs` runs only when `!headless`.
-2. **Skipping `mission-ledger/checkpoints` in `NEVER_COPIED`**:
-   - Native undo checkpoints live at `mission-ledger/checkpoints/` (whereas Electron places them at `<profile>/checkpoints/`). Adding `"checkpoints"` to `NEVER_COPIED` ensures backups never carry machine-local workspace snapshots (which can contain `.env` or secrets).
+2. **Skipping `mission-ledger/checkpoints` (`OLD_UNDO_COPIES`)**:
+   - Native undo checkpoints live at `mission-ledger/checkpoints/` (whereas Electron places them at `<profile>/checkpoints/`). Leaving out that one path ensures backups never carry machine-local workspace snapshots (which can contain `.env` or secrets).
 3. **Prune deletes by moving to `mission-ledger/.trash/`**:
    - Matching Electron's `packages/mission-store/src/index.ts` (`removeMissionFile`), `prune_missions` moves pruned `.jsonl` files into `mission-ledger/.trash/` rather than unlinking them permanently.
 4. **Native-only data files classified in `LEFT_OUT`**:
