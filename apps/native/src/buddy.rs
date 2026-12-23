@@ -10,7 +10,7 @@ use locust_core::bot_spec::PetSource;
 use locust_core::buddy::hook_setup::{self, Status};
 use locust_core::buddy::settings::{self, Corner, Look};
 use locust_core::buddy::moves::{self, Doing, Stance, Swing};
-use locust_core::buddy::play::{Around, Heart, Play, TRICK};
+use locust_core::buddy::play::{carried_face, Around, Heart, Play, TRICK};
 use locust_core::buddy::spot::{self, Area, PetBox, Spot};
 use locust_core::buddy::answer::{self, Buttons};
 use locust_core::buddy::{
@@ -264,7 +264,7 @@ pub struct State {
     drag: Option<PetDrag>,
     /// The pet was just dragged, so the press its release also makes opens nothing.
     dragged: bool,
-    /// How a carried pixel buddy hangs, when that was last worked out and where the pointer was; and when it was put down.
+    /// How a carried pet hangs, when that was last worked out and where the pointer was; and when it was put down.
     swing: Swing,
     swung_ms: u64,
     held_x: f32,
@@ -331,19 +331,38 @@ impl State {
         }
     }
 
+    /// Any pet while it is carried, or just put down, and for how long it has been.
+    pub(crate) fn in_hand(&self, now_ms: u64) -> Option<(Doing, u64)> {
+        if self.settings.look != Look::Pet {
+            return None;
+        }
+        if self.drag.is_some() && self.dragged {
+            return Some((Doing::Carried { tilt: self.swing.tilt }, 0));
+        }
+        self.landed_ms.map(|at| now_ms.saturating_sub(at)).filter(|t| *t < moves::LANDED_MS).map(|t| (Doing::Landed, t))
+    }
+
+    /// How far a pet in hand tilts about its head, in degrees: its swing, which dies out as it lands.
+    fn hand_tilt(&self, now_ms: u64) -> f64 {
+        match self.in_hand(now_ms) {
+            _ if self.still() => 0.0,
+            Some((Doing::Landed, t)) => self.swing.tilt * (1.0 - t as f64 / moves::LANDED_MS as f64),
+            Some(_) => self.swing.tilt,
+            None => 0.0,
+        }
+    }
+
+    pub(crate) fn hand_tilt_now(&self) -> f64 {
+        self.hand_tilt(self.now_ms)
+    }
+
     /// What a pixel buddy does at `now_ms` and for how long already; `None` when none is drawn. The hand that carries
     /// it comes first, then a pat or another act, then what the sessions are at.
     pub(crate) fn buddy_doing(&self, now_ms: u64) -> Option<(Doing, u64)> {
         if self.settings.look != Look::Pet || !matches!(self.sheet, PetSheet::Buddy(_)) {
             return None;
         }
-        if self.drag.is_some() && self.dragged {
-            return Some((Doing::Carried { tilt: self.swing.tilt }, 0));
-        }
-        if let Some(t) = self.landed_ms.map(|at| now_ms.saturating_sub(at)).filter(|t| *t < moves::LANDED_MS) {
-            return Some((Doing::Landed, t));
-        }
-        if let Some(doing) = self.play.doing(now_ms) {
+        if let Some(doing) = self.in_hand(now_ms).or_else(|| self.play.doing(now_ms)) {
             return Some(doing);
         }
         let top = self.board.top();
@@ -358,7 +377,9 @@ impl State {
     }
 
     pub(crate) fn buddy_stance(&self, now_ms: u64) -> Option<Stance> {
-        self.buddy_doing(now_ms).map(|(doing, t)| moves::stance(doing, t, self.still()))
+        let stance = self.buddy_doing(now_ms).map(|(doing, t)| moves::stance(doing, t, self.still()))?;
+        let tilt = self.hand_tilt(now_ms);
+        Some(if tilt == 0.0 { stance } else { Stance { tilt, hung: true, ..stance } })
     }
 
     /// The z's over a dozing pixel buddy at `now_ms`.
@@ -813,6 +834,28 @@ pub fn pet_dragged(s: &mut State, d: &mut rune::Drag, _tx: &mut Tx) {
     }
 }
 
+/// The pointer came over the pet, or left it: the ghost notices, and looks at it (`BotStage::set_hover`).
+pub fn pet_hovered(s: &mut State, over: bool, tx: &mut Tx) {
+    s.bot_stage.set_hover(GHOST_SLOT, over);
+    tx.wake_after(Duration::from_millis(GHOST_STEP_MS));
+}
+
+/// The pointer moved over the pet, to `at` in its own points: the ghost's eyes and head follow.
+pub fn pet_pointed_at(s: &mut State, at: rune::PointerEvent, tx: &mut Tx) {
+    look_at(s, (f64::from(at.x), f64::from(at.y)));
+    tx.wake_after(Duration::from_millis(GHOST_STEP_MS));
+}
+
+/// Turns the ghost to (`x`, `y`) in the pet's own points. He sees the pointer only while it is over him, so it counts for
+/// more than its distance: by his own edge he looks all the way to that side.
+fn look_at(s: &State, (x, y): (f64, f64)) {
+    const REACH: f64 = 2.4;
+    let size = f64::from(PET);
+    // His eyes sit a little below the middle of his box (`pointer_pull`).
+    let (middle, eyes) = (size / 2.0, size * 0.6);
+    s.bot_stage.point_at(GHOST_SLOT, middle + (x - middle) * REACH, eyes + (y - eyes) * REACH, size);
+}
+
 /// Open, in the session's own app: the app that owns the session's process is brought forward, and the session counts
 /// as opened ([`open_pressed`]). When there is no pid, no app, or the app would not come forward, the session stays as
 /// it was and a bubble on show for it gains a line saying which folder it is in; with no bubble, a press marks it seen. A second press on the same bubble does too.
@@ -1068,7 +1111,9 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
     let waving = (s.drawn_cell().is_some() && !s.still() && s.play.petted(now_ms).is_some()).then_some(now_ms + GHOST_STEP_MS);
     // A pixel buddy says itself how long it holds still.
     let buddy = s.buddy_stance(now_ms).and_then(|stance| stance.holds_ms).map(|ms| now_ms + ms.max(GHOST_STEP_MS));
-    [sweep, pet, ghost, done, play, waving, buddy].into_iter().flatten().min()
+    // Any pet swings while it is carried and gives as it lands.
+    let hand = s.in_hand(now_ms).filter(|_| !s.still()).map(|_| now_ms + GHOST_STEP_MS);
+    [sweep, pet, ghost, done, play, waving, buddy, hand].into_iter().flatten().min()
 }
 
 /// Where the overlay sits for a corner: the screen's top or bottom edge, at its start or end.
@@ -1116,6 +1161,16 @@ fn petted_scene(s: &mut State) {
     s.play.click(1_000);
     s.play.click(1_100);
     s.now_ms = 1_650;
+}
+
+/// Carried briskly to the right.
+fn carried_scene(s: &mut State) {
+    s.screens = || vec![[0.0, 0.0, 4_000.0, 4_000.0]];
+    pet_drag_began(s, (0.0, 0.0), (500.0, 500.0));
+    for step in 1..=12 {
+        pet_drag_moved(s, (500.0 + 14.0 * step as f32, 500.0));
+        s.swing.step(16);
+    }
 }
 
 fn asking_scene(s: &mut State) {
@@ -1172,6 +1227,7 @@ pub fn scenes() -> AppSpec<State> {
         scenes: &[
             ("buddy-idle", idle_scene),
             ("buddy-petted", petted_scene),
+            ("buddy-carried", carried_scene),
             ("buddy-asking", asking_scene),
             ("buddy-allow", allow_scene),
             ("buddy-question", question_scene),
@@ -1485,7 +1541,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         s.sweep_due_ms = None;
     }
     let before = (s.drawn_cell(), s.ghost_activity());
-    let (stance, zs) = (s.buddy_stance(s.now_ms), s.buddy_zs(s.now_ms));
+    let (stance, zs, tilt) = (s.buddy_stance(s.now_ms), s.buddy_zs(s.now_ms), s.hand_tilt(s.now_ms));
     changed |= step_play(s, now);
     if s.drag.is_some() {
         s.swing.step(now.saturating_sub(s.swung_ms));
@@ -1500,7 +1556,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= match (&stance, &s.buddy_stance(now)) {
         (Some(before), Some(after)) => !before.looks_like(after),
         (before, after) => before.is_some() != after.is_some(),
-    } || zs != s.buddy_zs(now);
+    } || zs != s.buddy_zs(now) || tilt != s.hand_tilt(now);
     // The ghost's rig steps on the window's clock. The overlay never takes key focus, so it counts as focused; the
     // stage asks for frames only while the ghost moves or settles, and none once it rests.
     if s.ghost_activity().is_some() {
@@ -1536,7 +1592,14 @@ pub(crate) fn step_ghost(s: &mut State, clock: f64, tx: &mut rune::Tx) -> bool {
     let act = s.play.act(s.now_ms);
     let leaps = act.is_some_and(|act| act.leaps);
     s.bot_stage.set_grounded(GHOST_SLOT, !leaps && s.ghost_activity() != Some(FaceActivity::Waiting));
-    s.bot_stage.wear(GHOST_SLOT, s.play.face(s.now_ms).filter(|_| !s.still()), act == Some(TRICK));
+    // Carried, he looks on wide-eyed; put down, his body gives.
+    let hand = s.in_hand(s.now_ms).filter(|_| !s.ghost_still());
+    let face = if matches!(hand, Some((Doing::Carried { .. }, _))) { Some(carried_face()) } else { s.play.face(s.now_ms) };
+    s.bot_stage.wear(GHOST_SLOT, face.filter(|_| !s.still()), act == Some(TRICK));
+    s.bot_stage.set_pressed(GHOST_SLOT, match hand {
+        Some((Doing::Landed, t)) => moves::stance(Doing::Landed, t, false).tall,
+        _ => 1.0,
+    });
     // The slow float: Core Animation's while the ghost is alone (`buddy_float`); else set on the rig's own step, so the
     // two land on the same frame (as a loop of its own at the same rate they took turns, a big step then a small one),
     // as a live offset that alone only redraws. Both on Core Animation's clock, so the hand-over never jumps.
@@ -1635,6 +1698,10 @@ mod buddy_tests;
 #[cfg(test)]
 #[path = "the_buddy_is_locusts_ghost_with_the_computer_face_tests.rs"]
 mod the_buddy_is_locusts_ghost_with_the_computer_face_tests;
+
+#[cfg(test)]
+#[path = "the_furry_ghost_reacts_to_the_hand_tests.rs"]
+mod the_furry_ghost_reacts_to_the_hand_tests;
 
 #[cfg(test)]
 #[path = "the_bubble_answers_an_everyday_ask_tests.rs"]

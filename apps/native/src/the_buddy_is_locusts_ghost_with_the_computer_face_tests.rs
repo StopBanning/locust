@@ -373,3 +373,42 @@ fn a_ghost_floating_alone_is_floated_by_core_animation_and_asks_for_no_frames() 
     assert_eq!(next_wake_ms(&s, T0 + 100), Some(T0 + 100 + GHOST_STEP_MS));
 }
 
+
+#[test]
+fn he_looks_at_a_pointer_over_him_and_lets_go_when_it_leaves() {
+    for state in [BuddyState::Idle, BuddyState::Working] {
+        let mut rt = runtime(in_state(state));
+        let mut t = step(&mut rt, 0.0, 1.0);
+        let mut look = |rt: &mut rune::Runtime<State>, x: f32| {
+            let mut tx = rune::Tx::default();
+            pet_hovered(&mut rt.state, true, &mut tx);
+            look_at(&rt.state, (f64::from(x), 56.0));
+            t = step(rt, t, 1.5);
+            rt.state.bot_stage.drawn_pose(GHOST_SLOT).expect("a ghost").yaw
+        };
+        let (left, right) = (look(&mut rt, 4.0), look(&mut rt, 92.0));
+        assert!((left - right).abs() > 0.08 && left.signum() != right.signum(), "{state:?}: he turns {left} then {right}");
+        pet_hovered(&mut rt.state, false, &mut rune::Tx::default());
+        step(&mut rt, t, 3.0);
+        assert_eq!(rt.state.bot_stage.pointer_target(GHOST_SLOT).map(|(_, _, strength)| strength), Some(0.0), "{state:?}");
+    }
+}
+
+#[test]
+fn put_down_his_body_gives_with_its_hem_in_place_and_springs_back() {
+    let mut rt = runtime(in_state(BuddyState::Idle));
+    let mut t = step(&mut rt, 0.0, 1.0);
+    let (standing, _) = body_drawn(&rt);
+    (rt.state.landed_ms, rt.state.now_ms) = (Some(T0), T0 + 90);
+    t = step(&mut rt, t, 0.1);
+    let (landed, _) = body_drawn(&rt);
+    assert!(landed[3] < standing[3] * 0.82 && landed[2] > standing[2] * 1.1, "{standing:?} then {landed:?}");
+    // The picture has a clear margin under his hem, which sits a third of its height below the middle.
+    let hem = |r: [f32; 4]| r[1] + r[3] * (0.5 + HEM);
+    const HEM: f32 = 0.33;
+    assert!((hem(landed) - hem(standing)).abs() < 2.5, "{} then {}", hem(standing), hem(landed));
+    rt.state.now_ms = T0 + moves::LANDED_MS + 1;
+    step(&mut rt, t, 0.5);
+    let (after, _) = body_drawn(&rt);
+    assert!((after[3] - standing[3]).abs() < 1.5, "{standing:?} then {after:?}");
+}

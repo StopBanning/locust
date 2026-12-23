@@ -287,6 +287,8 @@ struct BotSlot {
     drawn: Drawn,
     /// Hops flattened to a gentle bob (`set_grounded`).
     grounded: bool,
+    /// How tall it stands of its own height (`set_pressed`): 1 but for the give of a landing.
+    pressed: f64,
 }
 
 struct BuddySlot {
@@ -472,6 +474,13 @@ fn grounded(pose: BotAvatarPose) -> BotAvatarPose {
     }
 }
 
+/// `pose` pressed to `tall` of its height with its hem where it was, a little wider for it.
+fn pressed(pose: BotAvatarPose, tall: f64) -> BotAvatarPose {
+    /// From the body's middle to its hem, in the pose's own units.
+    const TO_HEM: f64 = 38.0;
+    BotAvatarPose { y: pose.y + (1.0 - tall) * TO_HEM, sx: pose.sx * (1.0 + (1.0 - tall) * 0.7), sy: pose.sy * tall, ..pose }
+}
+
 const GROUNDED_LIFT: f64 = 0.2;
 const GROUNDED_SQUASH: f64 = 0.33;
 
@@ -610,6 +619,9 @@ fn build_bot_frame(
     // Only a flip asked for through `wear` tumbles: every other jump keeps the ghost upright (Colin, 2 Dec).
     if slot.life.tumbles && !slot.grounded {
         pose.roll += slot.sim.poked_tumble();
+    }
+    if slot.pressed != 1.0 {
+        pose = pressed(pose, slot.pressed);
     }
     BotSnapshot {
         pose,
@@ -933,6 +945,7 @@ impl BotStage {
                 cached,
                 drawn: Drawn::default(),
                 grounded: false,
+                pressed: 1.0,
                 bounces: false,
             };
             if slot.glance.give(glance, now_s) {
@@ -1076,6 +1089,16 @@ impl BotStage {
     pub fn set_grounded(&self, slot_key: &str, grounded: bool) {
         if let Some(slot) = self.inner.borrow_mut().bots.get_mut(slot_key) {
             slot.grounded = grounded;
+        }
+    }
+
+    /// Presses the bot in `slot_key` to `tall` of its height, its hem where it was: the buddy put down after a carry.
+    pub fn set_pressed(&self, slot_key: &str, tall: f64) {
+        if let Some(slot) = self.inner.borrow_mut().bots.get_mut(slot_key)
+            && slot.pressed != tall
+        {
+            slot.pressed = tall;
+            slot.settled = false;
         }
     }
 
