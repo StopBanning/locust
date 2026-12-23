@@ -4139,6 +4139,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             // Back from a sign-in window: its row offers the button again and the agents are asked again.
             if focused {
                 agents_section::window_focused(s, std::time::Instant::now());
+                commit_panel::window_focused(s);
                 // A folder deleted or added while the window was away: the chip and the title look again.
                 thread_view::forget_run_folders();
             }

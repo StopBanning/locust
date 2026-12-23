@@ -82,6 +82,14 @@ fn read(s: &mut State, folder: PathBuf) {
     });
 }
 
+/// CommitChanges.tsx:71–78: a quiet window coming back re-reads the
+/// current folder even if the last read said it was clean.
+pub(super) fn window_focused(s: &mut State) {
+    if !turn_running(s) && let Some(folder) = root(s) {
+        read(s, folder);
+    }
+}
+
 /// Read when the conversation is shown and when a run ends: never on a timer.
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = false;
