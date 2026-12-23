@@ -625,6 +625,7 @@ fn job207_teammate_menu_window(layout: &str, busy: bool) -> (crate::org::tests::
     s.data = Some(store.clone());
     s.org = org::load_org(&store);
     s.mission_owners.insert("m_one".into(),"tm_wren".into());
+    for mate in &s.teammates { s.conversations.insert(mate.id.clone(),Default::default()); }
     let rt = window(s,layout);
     (dir,store,rt)
 }
