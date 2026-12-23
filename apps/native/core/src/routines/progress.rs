@@ -341,6 +341,9 @@ pub fn keep_schedule(store: &Store, id: &str, attempt: &str, kept_at: &str) -> R
         if held.is_null() || held["execution"]["attemptId"] != attempt || held["execution"]["status"] != "held" {
             return Err(changed());
         }
+        if held["execution"]["missionId"].as_str().is_some_and(|m| crate::engine_api::api().owns(m)) {
+            return Err("Stop the running turn before keeping this attempt.".into());
+        }
         let o = held.as_object_mut().ok_or(UNREADABLE)?;
         o.remove("execution");
         o.insert("lastRunAt".into(), json!(kept_at));
