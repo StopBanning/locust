@@ -1198,6 +1198,7 @@ impl Inner {
                     .and_then(|base| crate::routines::schedule::missed(schedule, base, opened, local))
                 {
                     self.routines.record_miss(&id, &iso(slot.with_timezone(&Utc)), &iso(now))?;
+                    self.changed();
                     continue;
                 }
             }

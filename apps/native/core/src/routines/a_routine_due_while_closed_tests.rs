@@ -106,3 +106,17 @@ fn keeps_the_miss_in_the_routine_file_and_a_later_read_still_has_it() {
     assert_eq!(read["history"], json!([{"kind": "missed", "dueAt": due, "recordedAt": recorded}]));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn recording_a_closed_miss_notifies_the_window_to_reload_the_card() {
+    let (root, store) = fixture();
+    saved(&store, json!({"kind": "daily", "at": "08:00"}), local(2, 8, 0, 0));
+    let (runner, closed) = harness(&store, local(3, 9, 0, 0));
+    assert_eq!(runner.tick(local(3, 9, 0, 15)).unwrap(), Vec::<String>::new());
+    assert!(
+        closed.updates.lock().unwrap().contains(&crate::routine_runner::Update::RecoveryChanged),
+        "recording a miss must notify the window so an open Routines screen reloads"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
