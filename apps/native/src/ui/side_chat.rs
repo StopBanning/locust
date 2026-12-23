@@ -807,7 +807,8 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
         }
         btn
     };
-    form = form.child(row().w_full().gap(6.0).items_end().child(input).child(send_or_stop));
+    // SideChat.tsx:133–170: the problem is a sibling of the same textarea.
+    form = form.child(row().key("side-chat-input-row").w_full().gap(6.0).items_end().child(input).child(send_or_stop));
 
     let close_mount = side.mount.clone();
     // SideChat.tsx:89–98; shell.css:20896–20930,21152–21190.
