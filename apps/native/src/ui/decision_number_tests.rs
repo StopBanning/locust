@@ -161,10 +161,11 @@ fn a_number_sends_the_decision_reply_to_the_same_conversation_once() {
             "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         return;
     }
-    struct Capture(mpsc::Sender<Send>);
+    struct Capture(mpsc::Sender<Send>, std::sync::Mutex<mpsc::Receiver<()>>);
     impl EngineApi for Capture {
         fn send(&self, job: Send, _: Origin) -> Result<Started, String> {
             self.0.send(job).unwrap();
+            self.1.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
             Ok(Started { conversation_id: ANCHOR.into(), mode: "ask".into(), turn: Some("decision_reply".into()) })
         }
         fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
@@ -180,7 +181,8 @@ fn a_number_sends_the_decision_reply_to_the_same_conversation_once() {
         fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
     }
     let (sent, received) = mpsc::channel();
-    locust_core::engine_api::install(Arc::new(Capture(sent))).unwrap();
+    let (release, held) = mpsc::channel();
+    locust_core::engine_api::install(Arc::new(Capture(sent, std::sync::Mutex::new(held)))).unwrap();
     let store = locust_core::store::Store::local().unwrap();
     let folder = store.root().join("fixture");
     std::fs::create_dir_all(&folder).unwrap();
@@ -210,5 +212,7 @@ fn a_number_sends_the_decision_reply_to_the_same_conversation_once() {
     assert!(rt.state.decision_press.is_some(), "the real send records the decision it answers");
     // Repeated key while the send is in flight cannot dispatch a second answer.
     rt.key(key("2")); rt.frame(0.016);
+    assert!(rt.state.sending.is_pending());
     assert!(received.try_recv().is_err(), "only one choice is dispatched");
+    release.send(()).unwrap();
 }
