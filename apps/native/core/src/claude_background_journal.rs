@@ -174,11 +174,16 @@ pub(super) fn strict_list(file: &Path) -> io::Result<Vec<BackgroundRun>> {
         Err(e) => return Err(e),
     };
     let rows = data.as_array().ok_or_else(|| io::Error::other("Unreadable background list"))?;
+    let mut seen = HashSet::new();
     rows.iter().map(|row| {
         if row.get("account").is_some_and(|a| !a.is_null() && a.as_str().is_none_or(str::is_empty)) {
             return Err(io::Error::other("Unreadable background account"));
         }
-        BackgroundRun::from_json(row).ok_or_else(|| io::Error::other("Unreadable background run"))
+        let run = BackgroundRun::from_json(row).ok_or_else(|| io::Error::other("Unreadable background run"))?;
+        if !seen.insert((run.id.clone(), run.account.clone())) {
+            return Err(io::Error::other("Ambiguous background receipt"));
+        }
+        Ok(run)
     }).collect()
 }
 
@@ -201,6 +206,7 @@ pub(super) fn account_protected(file: &Path, account: &str) -> bool {
         Err(_) => return true,
     }
     strict_list(file).map_or(true, |runs| runs.iter().any(|r| {
-        r.account.as_deref() == Some(account) && background_is_live(r.state)
+        r.account.as_deref() == Some(account)
+            && (background_is_live(r.state) || r.not_brought_in.as_deref() == Some(FOLDER_GONE))
     }))
 }

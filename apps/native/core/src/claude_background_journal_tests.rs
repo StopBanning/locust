@@ -140,3 +140,32 @@ fn only_a_complete_provider_list_for_the_same_account_can_release_a_known_detach
     assert!(named_account_in_use(&dir.0, ACCOUNT), "an unreadable list is not an empty one");
     assert!(named_account_in_use(&dir.0, other));
 }
+
+#[test]
+fn a_short_provider_id_shared_by_two_accounts_never_selects_one_for_stop_or_dismiss() {
+    let dir = Scratch::new();
+    let file = dir.0.join("claude-background.json");
+    let host = host(&dir.0, false, false, false);
+    let row = |account| json!({"id":"ad39859a","account":account,"folder":dir.0,"prompt":"Read it.",
+        "startedAt":"2026-10-06T22:00:00.000Z","state":"done"});
+    fs::write(&file, json!([row(ACCOUNT), row("account_00000000000000000000000000000002")]).to_string()).unwrap();
+    let mut runs = BackgroundRuns::new(file, &host);
+    assert!(!runs.stop("ad39859a"));
+    assert!(!runs.dismiss("ad39859a"));
+    assert_eq!(host.ran.get(), 0);
+    assert_eq!(runs.list().len(), 2);
+}
+
+#[test]
+fn an_old_named_run_whose_folder_is_gone_is_not_proof_of_a_released_account() {
+    let dir = Scratch::new();
+    let file = dir.0.join("claude-background.json");
+    let host = host(&dir.0, false, false, false);
+    fs::write(&file, json!([{"id":"ad39859a","account":ACCOUNT,"folder":dir.0.join("gone"),
+        "prompt":"Read it.","startedAt":"2026-10-06T22:00:00.000Z","state":"working"}]).to_string()).unwrap();
+    let mut runs = BackgroundRuns::new(file, &host);
+    assert_eq!(runs.resume(), ["ad39859a"]);
+    assert!(matches!(runs.begin_poll(), PollStart::Done(_)));
+    assert!(named_account_in_use(&dir.0, ACCOUNT), "a missing folder is not a definite Claude answer");
+    assert!(!runs.dismiss("ad39859a"), "do not erase the only account protection");
+}

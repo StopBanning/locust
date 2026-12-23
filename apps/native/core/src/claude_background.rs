@@ -1182,13 +1182,14 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         if !is_valid_session_id(id) {
             return false;
         }
-        let found = self
-            .load()
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| (entry.folder.clone(), entry.account.clone()));
-        let Some((folder, account)) = found else {
-            return false;
+        let (folder, account) = {
+            let all = self.load();
+            let mut matches = all.iter().filter(|entry| entry.id == id);
+            let Some(entry) = matches.next() else { return false };
+            // A short provider ID is relative to its account. The old
+            // ID-only action is not authority to choose among two matches.
+            if matches.next().is_some() { return false; }
+            (entry.folder.clone(), entry.account.clone())
         };
         let args = vec!["stop".to_string(), id.to_string()];
         let ran = self
@@ -1201,12 +1202,13 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
     pub fn dismiss(&mut self, id: &str) -> bool {
         let snapshot = {
             let all = self.load();
-            let Some(pos) = all
-                .iter()
-                .position(|run| run.id == id && !background_is_live(run.state))
-            else {
+            let mut matches = all.iter().enumerate().filter(|(_, run)| run.id == id);
+            let Some((pos, run)) = matches.next() else { return false };
+            if matches.next().is_some() || background_is_live(run.state)
+                || (run.account.is_some() && run.not_brought_in.as_deref() == Some(FOLDER_GONE))
+            {
                 return false;
-            };
+            }
             all.remove(pos);
             all.clone()
         };
