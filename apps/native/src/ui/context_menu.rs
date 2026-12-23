@@ -278,8 +278,7 @@ pub(super) fn open_teammate_menu(s: &mut State, id: &str, at: (f32, f32)) {
     } else {
         format!("Remove, with {count} routine{}?", if count == 1 { "" } else { "s" })
     };
-    s.rail_open = None;
-    s.rail_pinned = false;
+    rail::close(s);
     s.row_menu = Some(MenuState {
         x: at.0, y: at.1, title: name, target: id.to_owned(), anchor: None,
         items: vec![

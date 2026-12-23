@@ -439,10 +439,14 @@ fn a_faces_card_filters_the_list_to_that_teammate_and_clear_puts_everyone_back()
         vec![conv("m_w1", "Fix the parser", "Wren", 0), conv("m_s1", "Parser tests", "Sable", 1)],
     );
     let mut rt = window(s, "wide");
+    rt.poll = Some(crate::poll);
     let (x, y) = rt.find("teammate-tm_wren").expect("Wren's face in the strip");
     rt.pointer_move(x, y);
-    rt.frame(0.05);
-    rt.frame(0.05);
+    // Sidebar.tsx:424–429 opens only after 120ms of intent.
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.frame(0.121);
+    rt.frame(0.0);
     // The card opens beside the face (main.rs's wide-sidebar flyout line), with the list filter in it.
     let face = rect(&rt, "teammate-tm_wren");
     let filter = rect(&rt, "rail-filter");
@@ -776,4 +780,75 @@ fn a_rail_face_decides_what_happens_to_the_pinned_card() {
     press(&mut rt, "rail-tm_sage");
     for _ in 0..12 { rt.frame(0.05); }
     assert_eq!(pinned(&rt), None, "the same face shuts its card instead of opening it again");
+}
+
+// Sidebar.tsx:407–435, 1910–1911: a short pass over a face does not
+// open its card. 120ms of intent opens it; a 160ms leave allows the
+// pointer to cross from the face to the card without closing it.
+#[test]
+fn job209_flyout_hover_waits_on_the_window_clock_in_both_sidebar_layouts() {
+    for (layout, key) in [("compact", "rail-tm_wren"), ("wide", "teammate-tm_wren")] {
+        let mut rt = window(state(vec![mate("tm_wren", "Wren")], vec![]), layout);
+        rt.poll = Some(crate::poll);
+        let (x, y) = rt.find(key).expect("the real face");
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("rail-flyout").is_none(), "{layout}: pointer intent has not elapsed");
+        rt.frame(0.119);
+        assert!(rt.find("rail-flyout").is_none(), "{layout}: no early hover opening");
+        let deadline = rt.wake_deadline().expect("the quiet window asks for one wake");
+        assert!((deadline - (0.05 + 0.120)).abs() < 0.001, "{layout}: {deadline}");
+        rt.frame(0.002);
+        rt.frame(0.0);
+        assert!(rt.find("rail-flyout").is_some(), "{layout}: opens at 120ms");
+        rt.pointer_move(1380.0, 870.0);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt.frame(0.159);
+        assert!(rt.find("rail-flyout").is_some(), "{layout}: the crossing grace still holds");
+        let (cx, cy) = rt.find("rail-flyout").unwrap();
+        rt.pointer_move(cx, cy);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt.frame(0.002);
+        assert!(rt.find("rail-flyout").is_some(), "{layout}: entering the card cancels its old close");
+        rt.pointer_move(1380.0, 870.0);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt.frame(0.161);
+        rt.frame(0.0);
+        assert!(rt.find("rail-flyout").is_none(), "{layout}: closes at 160ms even with no other input");
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.080);
+        rt.pointer_move(1380.0, 870.0);
+        rt.frame(0.0);
+        rt.frame(0.250);
+        assert!(rt.find("rail-flyout").is_none(), "{layout}: leaving before intent cancels the old open");
+    }
+}
+
+// Sidebar.tsx:441–449: a click pins at once, not after the hover delay.
+#[test]
+fn job209_click_pins_without_waiting_and_cancels_the_delayed_hover_close() {
+    let mut rt = window(state(vec![mate("tm_wren", "Wren")], vec![]), "compact");
+    rt.poll = Some(crate::poll);
+    let (x, y) = rt.find("rail-tm_wren").expect("the real face");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.find("rail-flyout").is_some(), "the press opens at once");
+    rt.pointer_move(1380.0, 870.0);
+    rt.frame(0.0);
+    rt.frame(0.400);
+    assert!(rt.find("rail-flyout").is_some(), "a pin survives both timer deadlines");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.frame(0.400);
+    assert!(rt.find("rail-flyout").is_none(), "unpinning does not revive a delayed hover");
 }

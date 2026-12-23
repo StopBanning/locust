@@ -2476,8 +2476,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.rail_open.is_some() {
-            s.rail_open = None;
-            s.rail_pinned = false;
+            rail::close(s);
             return true;
         }
         if crate::pages::is(s, crate::pages::Page::Changes) {
@@ -3025,10 +3024,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     poll_find(s, now, tx);
     let mut changed = home_panel::poll_cover(s, tx);
+    changed |= rail::poll(s, now, tx);
     changed |= messages::poll_plan_peek(s, now, tx);
     changed |= activity_drawers::poll_shell_output_copies(s, now, tx);
     if data {
+        // Read the updated org (including Snooze and Bring back) before
+        // choosing the next expiry.
         changed |= poll_data(s, now, tx);
+        changed |= sidebar::poll_snoozes(s, now, tx);
     }
     changed |= home_panel::poll_startup_boot(s, tx);
     if s.demo {
@@ -3144,7 +3147,6 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= claude_cloud_panel::poll(s, now);
     changed |= tag_send::poll(s);
     changed |= next_steps::poll(s, tx);
-    changed |= rail::poll(s);
     changed |= open_pressed_notification(s, tx, notify::take_clicked());
     bench_opened(s);
     changed |= browser_panel::poll(s, tx);
