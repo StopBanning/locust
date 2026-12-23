@@ -374,7 +374,9 @@ fn an_unidentified_candidate_or_incomplete_listing_never_authorizes_a_second_sen
     // allows this candidate to be excluded from the new-unknown test.
     fs::write(&file, json!([row(ACCOUNT)]).to_string()).unwrap();
     *host.list.borrow_mut() = json!([{"id":"deadbeef","kind":"background","cwd":folder,
-        "startedAt":"2026-10-06T22:01:00.000Z","state":"done"}]).to_string();
+        "startedAt":"2026-10-06T22:01:00.000Z","state":"done"},
+        {"pid":4321,"kind":"interactive","cwd":folder,"startedAt":"2026-10-06T22:01:00.000Z",
+            "sessionId":"s-2","name":"mine","status":"idle"}]).to_string();
     let mut again = BackgroundRuns::new(file, &host);
     assert!(matches!(again.start(request(&folder)), StartBackgroundOutcome::Started(_)));
     assert_eq!(host.looks.get(), 5);

@@ -223,9 +223,9 @@ pub(super) fn complete_listing(text: &str) -> Option<Vec<BackgroundAgent>> {
                 let id = row["id"].as_str().filter(|id| is_valid_session_id(id))?;
                 if !ids.insert(id) { return None; }
             }
-            "interactive" => {
-                row["id"].as_str().filter(|id| !id.trim().is_empty())?;
-            }
+            // The measured interactive record has a PID/sessionId, not a
+            // background ID (claude-background-is-watched-not-run.test.ts:22).
+            "interactive" => {}
             _ => return None,
         }
     }
