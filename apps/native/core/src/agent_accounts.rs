@@ -14,6 +14,13 @@ const LIST: &str = "accounts.json";
 
 // Admission and a named account's credential changes share the engine's authority.
 pub(crate) static ADMISSION: Mutex<()> = Mutex::new(());
+
+/// Waits for `ADMISSION`. The gate holds no data, only a turn's place in line: a panic under it (an agent's sign-in)
+/// leaves nothing half changed, and refusing the gate for good would stop every later turn until a restart.
+pub(crate) fn admission() -> std::sync::MutexGuard<'static, ()> {
+    ADMISSION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 thread_local! {
     static BEFORE_REMOVE_SAVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -349,7 +356,7 @@ impl Accounts {
 
     /// Removal is allowed whatever the policy says: it only takes something away.
     pub fn remove(&self, id: &str) -> Result<(), String> {
-        let _admission = crate::invariants::lock(&ADMISSION);
+        let _admission = admission();
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         let account = self.get(id)?;
         self.live.lock().unwrap_or_else(|e| e.into_inner()).removing.insert(account.id.clone());
@@ -372,7 +379,7 @@ impl Accounts {
     }
 
     pub fn login(&self, id: &str) -> Result<(), String> {
-        let _admission = crate::invariants::lock(&ADMISSION);
+        let _admission = admission();
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         self.allowed()?;
         let account = self.get(id)?;
@@ -449,7 +456,7 @@ impl Accounts {
     }
 
     pub fn cancel(&self, id: &str) -> Result<(), String> {
-        let _admission = crate::invariants::lock(&ADMISSION);
+        let _admission = admission();
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         let account = self.get(id)?;
         let cancel = {
@@ -574,7 +581,7 @@ impl Accounts {
             Change::Remove(id) => self.remove(&id)?,
             Change::UseForNew { runtime, id } => self.use_for_new(&runtime, id.as_deref())?,
         }
-        let _one = crate::invariants::lock(&self.serial);
+        let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         let records = self.load_records()?;
         let for_new = records.iter().filter(|r| r.for_new && r.account.state == AccountState::Ready)
             .map(|r| r.account.id.clone()).collect();

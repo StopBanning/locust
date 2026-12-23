@@ -1632,7 +1632,7 @@ static STARTING_ACCOUNTS: std::sync::atomic::AtomicUsize = std::sync::atomic::At
 struct StartingAccount;
 impl StartingAccount {
     fn begin() -> Self {
-        let _gate = crate::invariants::lock(&crate::agent_accounts::ADMISSION);
+        let _gate = crate::agent_accounts::admission();
         STARTING_ACCOUNTS.fetch_add(1, Ordering::SeqCst);
         Self
     }

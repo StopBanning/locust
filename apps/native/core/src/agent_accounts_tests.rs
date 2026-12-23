@@ -784,6 +784,24 @@ print(json.dumps({{'type': 'result', 'subtype': 'success', 'is_error': False, 'r
         d.start("claude", None, None, Some(&max));
     }
 
+    // No Electron case: a rejected promise leaves its queue usable (agent-accounts.ts:80–119), and so must a panic here.
+    // Turns wait for the same gate as a sign-in, so a gate left poisoned would stop every later turn until a restart.
+    #[test]
+    fn a_sign_in_that_panics_does_not_stop_later_account_changes_or_turns() {
+        let d = Drive::new();
+        let broken = Accounts::new(&d._scratch.0.join("broken"), Arc::new(|_, _, _, _| panic!("this sign-in panics")),
+            Box::new(|| None), Box::new(|_, _| false));
+        let id = broken.add("codex", "Work").unwrap().id;
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| broken.request(Change::Login(id.clone())))).is_err());
+
+        assert_eq!(broken.request(Change::Read).unwrap().accounts.len(), 1, "the same list still reads");
+        broken.request(Change::Cancel(id.clone())).unwrap();
+        assert!(broken.request(Change::Remove(id)).unwrap().accounts.is_empty());
+        let work = d.accounts.add("claude", "Work").unwrap().id;
+        d.sign_in(&work, true);
+        d.start("claude", None, None, Some(&work));
+    }
+
     // case: leaves them where they are when the sign-in fails, or when another added account already has them
     // Electron: apps/desktop/src/main/new-conversations-use-the-account-you-signed-in.test.ts:50–59.
     #[test]
