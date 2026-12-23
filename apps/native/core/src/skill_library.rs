@@ -18,8 +18,9 @@
 
 use crate::chat_http::{HttpClient, HttpRequest, HttpResponse};
 use serde_json::{Value, json};
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
 
 const API: &str = "https://api.github.com";
 const RAW: &str = "https://raw.githubusercontent.com";
@@ -343,14 +344,61 @@ pub struct SkillLibrary {
     root: PathBuf,
     client: Box<dyn HttpClient>,
     now: Box<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
-    /// One change at a time: two keeps at once must not interleave their swaps.
-    changing: Mutex<()>,
+    changing: Arc<Mutex<()>>,
+    #[cfg(test)]
+    write_blocked: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// Resolve existing aliases, even when the library itself has not been created.
+fn library_path(path: &Path) -> PathBuf {
+    if let Ok(existing) = path.canonicalize() {
+        return existing;
+    }
+    let Some(parent) = path.parent() else { return path.to_path_buf() };
+    let mut resolved = library_path(parent);
+    match path.components().next_back() {
+        Some(Component::Normal(name)) => resolved.push(name),
+        Some(Component::ParentDir) => { resolved.pop(); }
+        _ => {}
+    }
+    resolved
+}
+
+fn library_lock(root: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+    let absolute = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    let key = library_path(&absolute);
+    let mut locks = crate::invariants::gate(&LOCKS);
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
 }
 
 impl SkillLibrary {
     pub fn new(root: PathBuf, client: Box<dyn HttpClient>) -> Self {
-        Self { root, client, now: Box::new(chrono::Utc::now), changing: Mutex::new(()) }
+        let changing = library_lock(&root);
+        Self { root, client, now: Box::new(chrono::Utc::now), changing,
+            #[cfg(test)]
+            write_blocked: None,
+        }
     }
+    fn write_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        #[cfg(test)]
+        if let Some(blocked) = &self.write_blocked {
+            match self.changing.try_lock() {
+                Ok(guard) => return guard,
+                Err(std::sync::TryLockError::Poisoned(guard)) => return guard.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => blocked(),
+            }
+        }
+        crate::invariants::gate(&self.changing)
+    }
+
     pub fn with_clock(mut self, now: impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + 'static) -> Self {
         self.now = Box::new(now);
         self
@@ -515,7 +563,7 @@ impl SkillLibrary {
     /// Keep: the picked skills at the commit that was looked at, every file checked against its blob id before
     /// anything kept changes. Keeping a repository again replaces what was kept from it.
     pub fn install(&self, asked: &InstallRequest) -> Result<Vec<KeptSource>, String> {
-        let _one = crate::invariants::gate(&self.changing);
+        let _one = self.write_guard();
         let (owner, repo) = split_source(&asked.source)?;
         let source = format!("{owner}/{repo}");
         let sha = asked.sha.clone();
@@ -600,7 +648,7 @@ impl SkillLibrary {
 
     /// Remove a repository's kept skills (their folders, never anything else) and its record.
     pub fn remove(&self, source: &str) -> Result<Vec<KeptSource>, String> {
-        let _one = crate::invariants::gate(&self.changing);
+        let _one = self.write_guard();
         let record = self.list();
         let Some(gone) = record.iter().find(|k| k.source.eq_ignore_ascii_case(source)) else { return Ok(record) };
         for s in gone.skills.iter().filter(|s| skill_name_ok(&s.name)) {
