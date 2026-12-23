@@ -294,8 +294,14 @@ pub const SCREEN_META: TextStyle = TextStyle::new(crate::look::type_::BOARD_SCRE
 /// `.lc-screen__header` with BoardScreen.tsx:305-308: "Board", then its meta right beside it (shell.css:11538, the title
 /// 20/650 at 26240, the meta 13 at 26062). Nothing pushes the meta to the middle.
 pub fn board_header(l: &Look, meta: &str) -> El {
+    screen_header(l, "board", BOARD_TITLE, meta)
+}
+
+/// `.lc-screen__header` (shell.css:11529-11538, the title from 26144, the meta from 25981): 60 high on the chrome over a
+/// hairline, the title, then its meta right beside it. A meta too long for the bar ends in an ellipsis.
+pub fn screen_header(l: &Look, key: &str, title: &str, meta: &str) -> El {
     row()
-        .key("board-header")
+        .key(format!("{key}-header"))
         .w_full()
         .h(60.0)
         .px(24.0)
@@ -303,8 +309,25 @@ pub fn board_header(l: &Look, meta: &str) -> El {
         .center_y()
         .fill(l.c("bg-chrome"))
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text(BOARD_TITLE).key("board-title").font(SCREEN_TITLE).color(l.c("text-primary")))
-        .child(text(meta.to_owned()).key("board-meta").font(SCREEN_META).color(l.c("text-muted")))
+        .child(text(title.to_owned()).key(format!("{key}-title")).font(SCREEN_TITLE).color(l.c("text-primary")))
+        .child(text(meta.to_owned()).key(format!("{key}-meta")).font(SCREEN_META).color(l.c("text-muted")).min_w(0.0).shrink().truncate())
+}
+
+/// `.lc-emptystate` (shell.css:11564-11601): a screen with nothing on it yet, its icon on a tile, a name and one line,
+/// centred 14% of the window's height down.
+pub fn empty_state(l: &Look, key: &str, icon: &'static rune::Icon, title: &str, words: &str, viewport_height: f32) -> El {
+    let muted = l.c("text-muted");
+    col().key(key.to_owned()).w_full().max_w(440.0).min_w(0.0)
+        .self_center().items_center().mt(viewport_height * 0.14)
+        .gap(l.t.px("space-3")).px(l.t.px("space-6"))
+        .child(el().key(format!("{key}-tile")).size(44.0, 44.0).center().mb(l.t.px("space-2"))
+            .radius(crate::look::shape::BOARD_EMPTY_TILE)
+            .fill(l.c("chip-bg")).border(1.0, l.c("border-hairline"))
+            .child(crate::look::controls::glyph(l, icon, 18.0, Some(muted)).key(format!("{key}-{}", icon.name))))
+        .child(text(title.to_owned()).key(format!("{key}-title")).font(crate::look::type_::BOARD_EMPTY_TITLE)
+            .align(rune::Align::Center).color(l.c("text-name")))
+        .child(text(words.to_owned()).key(format!("{key}-description")).w_full().font(crate::look::type_::BODY)
+            .pretty_lines().align(rune::Align::Center).color(muted))
 }
 
 /// `.lc-convcard` (shell.css:11983-12056): the face spanning two lines, the title on the first, the meta line on the

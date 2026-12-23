@@ -3882,10 +3882,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         pages::Page::Team => people_panel::view(s, &p),
         pages::Page::Benchmarks => benchmarks_panel::view(s, &p),
         pages::Page::Missions => {
-            let narrow = cx
-                .layout_with("missions-rows", |r| if r[2] < missions_screen::NARROW_BELOW { 1.0 } else { 0.0 })
-                .is_some_and(|n| n > 0.5);
-            missions_screen::view(s, &p, narrow)
+            let sidebar = if s.layout_compact.get() { window_glass::rail_width(s) } else { window_glass::sidebar_width(s) };
+            let narrow = missions_screen::narrow(
+                cx.layout_with("missions-rows", |r| r[2]),
+                cx.layout_with("app-window", |r| r[2]),
+                sidebar,
+                &look::controls::Look::of(&p),
+            );
+            missions_screen::view_with_viewport(s, &p, narrow, cx.layout_with("app-window", |r| r[3]).unwrap_or(0.0))
         }
         pages::Page::Compare if compare_with_composer =>
             thread_view_with_layout(s, &p, Some(cx)),

@@ -591,7 +591,7 @@ fn a_conversation_the_engine_runs_is_not_offered() {
     drop(dirs);
 }
 
-/// shell.css's container query: below 960 points of list a row takes two lines, the title keeping room to be read
+/// shell.css's container query: below `NARROW_BELOW` points of list a row takes two lines, the title keeping room to be read
 /// (at 1120 with the sidebar the one-line row measured the title 1 point wide).
 #[test]
 fn a_narrow_list_takes_two_lines_and_keeps_the_title() {

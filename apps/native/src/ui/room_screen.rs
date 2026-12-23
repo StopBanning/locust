@@ -1116,17 +1116,7 @@ pub const MAKE_A_TEAMMATE_FIRST: &str = "Make a teammate first; a room is a set 
 /// `.lc-screen__header` (shell.css:11538, the title at 20/650 from 26240, the meta at 13 from 26062): 60 high, the
 /// title, then its meta beside it, on the chrome ground over a hairline.
 fn screen_header(l: &Look, title: &str, meta: String) -> El {
-    row()
-        .key("rooms-header")
-        .w_full()
-        .h(60.0)
-        .px(24.0)
-        .gap(12.0)
-        .center_y()
-        .fill(l.c("bg-chrome"))
-        .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
-        .child(text(title.to_owned()).key("rooms-title").font(crate::conversation_board::SCREEN_TITLE).color(l.c("text-primary")))
-        .child(text(meta).key("rooms-meta").font(crate::conversation_board::SCREEN_META).color(l.c("text-muted")))
+    crate::conversation_board::screen_header(l, "rooms", title, &meta)
 }
 
 /// RoomScreen.tsx:684-851: the Rooms screen with no room open. The rooms there are, as cards, under "Your rooms";

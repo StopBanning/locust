@@ -2866,18 +2866,7 @@ pub(super) fn board_view_with_viewport(s: &State, p: &Palette, viewport_height: 
 
 // BoardScreen.tsx:311–316; shell.css:11564–11601, shared centered empty treatment.
 fn board_empty(l: &crate::look::controls::Look, viewport_height: f32) -> El {
-    let muted = l.c("text-muted");
-    col().key("board-empty").w_full().max_w(440.0).min_w(0.0)
-        .self_center().items_center().mt(viewport_height * 0.14)
-        .gap(l.t.px("space-3")).px(l.t.px("space-6"))
-        .child(el().key("board-empty-tile").size(44.0, 44.0).center().mb(l.t.px("space-2"))
-            .radius(crate::look::shape::BOARD_EMPTY_TILE)
-            .fill(l.c("chip-bg")).border(1.0, l.c("border-hairline"))
-            .child(crate::look::controls::glyph(l, &crate::look::icons::COLUMNS, 18.0, Some(muted)).key("board-empty-columns")))
-        .child(text(BOARD_CLEAR).key("board-empty-title").font(type_::BOARD_EMPTY_TITLE)
-            .align(rune::Align::Center).color(l.c("text-name")))
-        .child(text(BOARD_CLEAR_LINE).key("board-empty-description").w_full().font(type_::BODY)
-            .pretty_lines().align(rune::Align::Center).color(muted))
+    conversation_board::empty_state(l, "board-empty", &crate::look::icons::COLUMNS, BOARD_CLEAR, BOARD_CLEAR_LINE, viewport_height)
 }
 
 // BoardScreen.tsx:317–320 and shell.css:11605–11612; the anonymous text is the second item of the flex row.
