@@ -10,6 +10,7 @@ pub(super) enum Action {
     /// The pointer entered a `focus_highlight` row (`Some`) or left every such row.
     HoverFocus(Option<String>),
     Dismiss(String),
+    DismissOnScroll(NodeId, u64),
     OutsidePress(String, Option<String>),
     PointerMove(String, PointerEvent),
     Hover(String),
@@ -190,6 +191,7 @@ fn stall_path(action: &Action) -> Option<&str> {
 }
 
 pub(super) fn merge(tx: &mut Tx, one: Tx) {
+    if one.menu_scroll_source.is_some() { tx.menu_scroll_source = one.menu_scroll_source; }
     tx.pick_reads.extend(one.pick_reads);
     tx.paste |= one.paste;
     tx.clipboard_reads.extend(one.clipboard_reads);
@@ -278,7 +280,13 @@ impl<S: 'static> Runtime<S> {
         let (name, path, at) = (handler_name(&action), stall_path(&action).map(str::to_owned), self.handler_location(&action));
         let stall = crate::tooling::perf_warn::Stall::start();
         let timed = self.interaction_note(&action).map(|note| (note, crate::time::Instant::now()));
+        let source = match &action {
+            Action::Press(path, ..) | Action::SecondaryPress(path, _) | Action::LinkSecondary(path, ..)
+            | Action::Link(path, _) | Action::A11y(path, _) => self.live_index(path),
+            _ => None,
+        }.map(|i| self.menu_scroll_source(i));
         let ran = self.dispatch_action(action, tx);
+        if ran && let Some(source) = source { tx.menu_scroll_source = Some(source); }
         if ran && let Some((note, started)) = timed { self.interaction_ran(note, started); }
         #[cfg(debug_assertions)]
         if ran && name.starts_with("on_") { self.watch.meter.handler(name, path.as_deref(), at); }
@@ -345,6 +353,14 @@ impl<S: 'static> Runtime<S> {
                 }
                 None => std::mem::take(&mut self.hover_focus),
             },
+            Action::DismissOnScroll(id, generation) => {
+                if !self.menu_scroll_watch.as_ref().is_some_and(|w| w.0 == id && w.1 == generation) { return false; }
+                let Some(i) = self.active_modal().filter(|&i| self.nodes[i].id == id) else { return false };
+                let Some(f) = self.nodes[i].handlers.modal.as_ref().map(|m| m.dismiss.clone()) else { return false };
+                self.set_focus(None, self.keyboard_focus);
+                f(states!(self), &mut one);
+                true
+            }
             Action::Dismiss(path) => {
                 let Some(f) = self.node(&path).and_then(|n| n.handlers.modal.as_ref().map(|m| m.dismiss.clone())) else { return false };
                 self.set_focus(None, self.keyboard_focus);

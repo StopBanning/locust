@@ -93,6 +93,7 @@ impl<S: 'static> Runtime<S> {
             let n = &self.nodes[index];
             if !self.allowed(index) { return false; }
             if let Some(f) = n.handlers.on_secondary_press.clone() {
+                tx.menu_scroll_source = Some(self.menu_scroll_source(index));
                 let path = n.path.clone();
                 let point = self.pointer_event(index, x, y);
                 log_event!(self, "secondary press {path}");

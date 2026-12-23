@@ -755,7 +755,8 @@ pub(super) fn view(s: &State, p: &Palette, win: (f32, f32), measured: Option<(f3
             .child(list)
             .children(sub)
             .on_key(on_key)
-            .modal(false, close);
+            .modal(false, close)
+            .modal_scroll_anchor("row-menu-scrim");
     Some(if let Some(anchor) = &menu.anchor { layer.focus_return(anchor.clone()) } else { layer })
 }
 

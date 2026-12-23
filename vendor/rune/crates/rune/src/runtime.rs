@@ -616,6 +616,7 @@ pub struct Runtime<S: 'static> {
     /// remounting one with its old `focused = true` flag does not steal focus back.
     unmounted_focused: Vec<std::sync::Weak<crate::edit::History>>,
     modal_index: Option<usize>,
+    menu_scroll_watch: Option<(NodeId, u64, Option<NodeId>, Vec<(NodeId, [f64; 2])>)>,
     modal_members: Vec<bool>,
     loops: HashMap<NodeId, rune_motion::LoopTrack>,
     liquid_surfaces: HashMap<NodeId, crate::liquid::Surface>,
@@ -990,6 +991,7 @@ impl<S: 'static> Runtime<S> {
             last_focused: None,
             unmounted_focused: Vec::new(),
             modal_index: None,
+            menu_scroll_watch: None,
             modal_members: Vec::new(),
             loops: HashMap::default(),
             liquid_surfaces: HashMap::default(),

@@ -228,6 +228,7 @@ pub use crate::el::visual::{Visual, VisualCold};
 pub(crate) struct ModalSpec {
     pub dismiss: PressFn,
     pub outside: bool,
+    pub scroll_anchor_scrim: Option<String>,
 }
 
 /// A vertical scroll viewport.
@@ -1271,8 +1272,17 @@ impl El {
     }
     /// Trap focus and make the background inert while mounted. Escape requests dismissal.
     pub fn modal<S: 'static>(mut self, click_outside: bool, dismiss: impl Fn(&mut S) + 'static) -> Self {
-        self.handlers.modal = Some(ModalSpec { outside: click_outside,
+        self.handlers.modal = Some(ModalSpec { outside: click_outside, scroll_anchor_scrim: None,
             dismiss: Rc::new(move |s, _| dismiss(downcast::<S>(s))) });
+        self
+    }
+    /// A transient menu: wheel over this keyed direct-child scrim reaches the scroller
+    /// behind it. Scrolling an ancestor of the control which opened it dismisses it.
+    /// Other direct children (including submenu padding) remain opaque to wheel.
+    pub fn modal_scroll_anchor(mut self, scrim: impl Into<String>) -> Self {
+        if let Some(h) = self.handlers.get_mut_if_some() && let Some(m) = &mut h.modal {
+            m.scroll_anchor_scrim = Some(scrim.into());
+        }
         self
     }
     pub fn modal_click_outside(mut self, enabled: bool) -> Self {

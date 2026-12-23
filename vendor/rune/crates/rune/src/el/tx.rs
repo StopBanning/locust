@@ -19,6 +19,7 @@ pub(crate) enum FocusRequest {
 /// What a handler may say about the commit it causes.
 #[derive(Clone, Debug, Default)]
 pub struct Tx {
+    pub(crate) menu_scroll_source: Option<(rune_motion::NodeId, Vec<(rune_motion::NodeId, [f64; 2])>)>,
     pub(crate) shortcut_activation_token: Option<String>,
     pub(crate) key_repeat: bool,
     /// `Tx::drag_repeat`.

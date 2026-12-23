@@ -6,6 +6,7 @@ impl<S: 'static> Runtime<S> {
     /// input's handler, focus traversal and the focused editor, in that order.
     pub(super) fn route_key(&mut self, ev: &KeyEvent, repeat: bool, one: &mut Tx) -> bool {
         let physical_key = one.physical_key;
+        one.menu_scroll_source = self.focused_index().map(|i| self.menu_scroll_source(i));
         one.focused = self.focused_key();
         one.focused_path = self.focused.clone();
         one.focused_ancestors = self.focused_index().map_or_else(Vec::new, |i| {
