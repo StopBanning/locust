@@ -1201,6 +1201,56 @@ mod tests {
     }
 
     #[test]
+    fn job203_start_captured_during_a_look_waits_for_that_same_manager() {
+        let (_root,store,mut s) = job203_fixture();
+        s.engine = Some(Kind::Native);
+        s.teammates.push(Teammate {
+            id:"tm_wren".into(),name:"Wren".into(),role:"Code".into(),runtime:Some("claude".into()),
+            model:Some("haiku".into()),account:None,busy:false,runs_in:"ask".into(),
+            folder:Some(store.root().to_string_lossy().into_owned()),
+        });
+        s.home.folder_path = Some(store.root().to_string_lossy().into_owned());
+        s.conversations.insert("tm_wren".into(),Conversation::default());
+        s.background_runs.composer_on = true;
+        s.draft.replace_text("My captured background message");
+        let (started,launches) = std::sync::mpsc::channel();
+        s.background_runs.start_fixture = Some(Arc::new(move |request| {
+            started.send(request.prompt.clone()).unwrap();
+            StartBackgroundOutcome::Started(BackgroundRun {
+                account:None,id:"background-fixture".into(),session_id:None,folder:request.folder,
+                prompt:request.prompt,started_at:"2026-11-28T16:05:00Z".into(),conversation:None,
+                teammate_id:None,model:None,state:BackgroundState::Working,waiting_for:None,name:None,
+                brought_in:None,not_brought_in:None,
+            })
+        }));
+        let (entered,replacing) = std::sync::mpsc::channel();
+        let (release,wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            if count.fetch_add(1,std::sync::atomic::Ordering::SeqCst)==0 {
+                entered.send(()).unwrap();
+                wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+            std::fs::rename(from,to)
+        }));
+        let mut rt=job203_mount(s);
+        job203_until(&mut rt,0.0, |_| replacing.try_recv().is_ok());
+        rt.update(|s,tx| { assert!(send(s,tx,"My captured background message")); });
+        assert!(pending(&rt.state));
+        assert!(rt.state.background_runs.watcher.is_none(),"Start cannot reload a second manager while Look holds it");
+        assert!(launches.try_recv().is_err(),"it has not reached the host yet");
+        rt.state.draft.replace_text("Next untouched draft");
+        release.send(()).unwrap();
+        job203_until(&mut rt,0.1,|s|!pending(s));
+        assert_eq!(launches.recv_timeout(Duration::from_secs(30)).unwrap(),"My captured background message");
+        assert!(launches.try_recv().is_err(),"the captured start executes once");
+        assert_eq!(rt.state.draft.text,"Next untouched draft");
+        assert!(rt.state.background_runs.runs.iter().any(|run|run.id=="background-fixture"));
+        let _=flush_for_quit(&mut rt.state,std::time::Instant::now()+Duration::from_secs(6));
+    }
+
+    #[test]
     fn job203_stop_does_not_wait_on_the_cli_and_the_second_press_cannot_repeat_it() {
         let (_root,store,mut s) = job203_fixture();
         let entered = store.root().join("stop-entered");
