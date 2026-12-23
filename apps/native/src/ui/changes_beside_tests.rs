@@ -287,3 +287,51 @@ fn job207_tree_file_press_places_its_header_at_the_top_not_the_nearest_edge() {
         "the actual header lands at the viewport start, not its nearest edge: {:?} {:?}", header.rect, viewport);
     assert!(header.visible[3] > 0.0);
 }
+
+// ChangesPanel.tsx:51–58: when the asynchronous answer lands, the existing
+// scroller reads from its start, even if the reader had scrolled down.
+#[test]
+fn job207_a_walkthrough_answer_returns_the_actual_diff_to_its_start() {
+    let mut patch = String::from("diff --git a/long.txt b/long.txt\n--- a/long.txt\n+++ b/long.txt\n@@ -1,1 +1,120 @@\n-old\n");
+    for i in 0..120 { patch.push_str(&format!("+line {i}\n")); }
+    let mut rt = mount(Some(Ok(changes::Folder {files: changes::parse(&patch), ..Default::default()})), true);
+    rt.update(|s, _| {
+        s.changes.walk = Some(Walk::Asking);
+        // The read result pertains to the already-open folder; don't start
+        // an unrelated repository probe while driving this receipt.
+        s.changes_repo_root = root(s);
+    });
+    rt.settle_all();
+    rt.frame(0.016);
+    let [x,y,w,h] = element(&rt, "changes-diffs").rect;
+    let at_top = element(&rt, "changes-walkthrough").rect[1] - y;
+    rt.wheel(x + w/2.0, y + h/2.0, -350.0);
+    rt.settle_all();
+    rt.frame(0.016);
+    let scrolled = element(&rt, "changes-walkthrough").rect[1] - element(&rt, "changes-diffs").rect[1];
+    assert!(scrolled < at_top - 100.0, "the reader really scrolled down");
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        s.walk_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        let folder = s.changes.folder.clone();
+        s.walk_job.request((), move |()| (folder, Ok(locust_core::walkthrough::Walkthrough {
+            summary: "Read the total first.".into(), files: vec![],
+        })));
+    });
+    landed.recv_timeout(std::time::Duration::from_secs(30)).expect("fixture walkthrough answered");
+    rt.update(|s, tx| { assert!(poll(s, tx)); });
+    rt.settle_all();
+    rt.frame(0.016);
+    assert!(says(&rt, "Read the total first."));
+    let returned = element(&rt, "changes-walkthrough").rect[1] - element(&rt, "changes-diffs").rect[1];
+    assert!((returned-at_top).abs() < 2.0, "the actual summary returns to the scroll start: {returned} vs {at_top}");
+    // Someone choosing to scroll after the answer is not pulled back.
+    rt.wheel(x + w/2.0, y + h/2.0, -200.0);
+    rt.settle_all();
+    rt.frame(0.016);
+    let after = element(&rt, "changes-walkthrough").rect[1];
+    assert!(after < element(&rt, "changes-diffs").rect[1] - 80.0);
+    rt.update(|s, tx| { poll(s, tx); });
+    rt.frame(0.016);
+    assert!((element(&rt, "changes-walkthrough").rect[1]-after).abs() < 2.0);
+}

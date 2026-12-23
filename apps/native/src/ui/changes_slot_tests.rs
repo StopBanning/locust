@@ -243,7 +243,7 @@ fn capture_job163_changes() {
     let tree = std::path::Path::new(&out).with_extension("json");
     let dark = theme == "dark";
     let poll: Option<fn(&mut State, f64, &mut Tx) -> bool> =
-        if loading { None } else { Some(|s, _, _| changes_panel::poll(s)) };
+        if loading { None } else { Some(|s, _, tx| changes_panel::poll(s, tx)) };
     let spec = rune::tooling::AppSpec {
         fonts: crate::look::FONTS,
         families: crate::look::FAMILIES,

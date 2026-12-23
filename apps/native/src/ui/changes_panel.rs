@@ -315,7 +315,7 @@ pub(super) type ReadResult = (
     Result<changes::Folder, String>,
     Result<Vec<(String, serde_json::Value)>, String>,
 );
-pub(super) fn poll(s: &mut State) -> bool {
+pub(super) fn poll(s: &mut State, _tx: &mut Tx) -> bool {
     let mut changed = false;
     let folder = root(s);
     if folder != s.changes_repo_root {
