@@ -88,3 +88,27 @@ fn the_boards_keep_is_the_routines_screens_keep() {
     // Waiting for you's routine row opens the same place.
     assert!(include_str!("rail.rs").contains("crate::routines_panel::show_routine(s, routine_id, tx)"));
 }
+
+// AutomationsScreen.tsx:106–108 scrollIntoView({block: 'center'}): the actual
+// Board action brings the named routine to the middle, not just into sight.
+#[test]
+fn the_board_card_centres_its_named_routine_in_a_long_routines_shelf() {
+    let mut s = with_digest(false, Some(1));
+    crate::pages::show(&mut s, crate::pages::Page::Board);
+    s.demo = true;
+    s.reduced_motion.set(true);
+    let mut rows: Vec<_> = (0..40).map(|n| serde_json::json!({"routineId": format!("rt_{n:02}"), "name": format!("Routine {n:02}"), "teammateId":"tm_cedar", "steps":["Read"]})).collect();
+    rows.push(serde_json::json!({"routineId":"rt_inbox", "name":"Routine 20 target", "teammateId":"tm_cedar", "steps":["Read"]}));
+    s.routines.file = serde_json::json!({"schemaVersion":1,"routines":rows});
+    let mut rt = rune::Runtime::new(s, crate::view, (1219.0, 700.0), rune::Env::new(true, 1.0));
+    for _ in 0..4 { rt.frame(0.016); }
+    click_key(&mut rt, "board-routine-open-rt_inbox");
+    rt.settle_all(); rt.frame(0.016);
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Routines));
+    let part = |key: &str| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("missing {key}"));
+    let row = part("routine-rt_inbox");
+    let scroll = part("routines-scroll");
+    let middle = |r: [f32;4]| r[1] + r[3]/2.0;
+    assert!(row.visible[3] >= row.rect[3] - 0.75, "the named row is drawn in full");
+    assert!((middle(row.rect) - middle(scroll.rect)).abs() <= 1.0, "target row is centered, not merely revealed: {:?}, {:?}", row.rect, scroll.rect);
+}
