@@ -15,7 +15,8 @@ pub trait DotHost {
     fn set_menu(&mut self, items: &[DotItem]);
 }
 
-/// One line of the dot's menu. `id` is what a pick sends back: `row:<index>` for a session, else a switch's name.
+/// One line of the dot's menu. `id` is what a pick sends back: `row:<index>` for a session, else a switch's name. The
+/// `avatar:` lines sit in a menu of their own, under the `avatar` line before them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DotItem {
     pub id: String,
@@ -78,9 +79,9 @@ pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<boo
         Status::Outdated { .. } => "Update Claude Code…",
         _ => "Set up Claude Code…",
     };
+    menu.push(item("pet", "Show the pet", settings.look == Look::Pet));
+    menu.extend(avatar_items(settings, pets));
     menu.extend([
-        item("pet", "Show the pet", settings.look == Look::Pet),
-        item("avatar", &format!("Avatar: {}", avatar_label(settings, pets)), false),
         item("corner", "Move to the next corner", false),
         item("speak", "Speak alerts", settings.speak),
         item("volume", &format!("Voice volume: {}", volume_label(settings.volume)), false),
@@ -91,26 +92,26 @@ pub fn dot_menu_named(board: &Board, settings: &BuddySettings, login: Option<boo
     menu
 }
 
-/// The chosen pet's name in the menu: Locust's ghost when none is chosen, else the pet's own name (its id when it is
-/// no longer installed).
-fn avatar_label(settings: &BuddySettings, pets: &[PetChoice]) -> String {
-    match &settings.pet {
-        None => "Ghost".to_owned(),
-        Some((source, id)) => pets.iter().find(|pet| &pet.source == source && &pet.id == id).map_or_else(|| id.clone(), |pet| pet.name.clone()),
-    }
+/// The furry ghost's name in the menu, and what picking it sends back.
+const FURRY: &str = "Furry ghost";
+const FURRY_ID: &str = "avatar:furry";
+
+/// What picking this pet sends back.
+fn avatar_id(source: &str, id: &str) -> String {
+    format!("avatar:{source}:{id}")
 }
 
-/// The avatar after `current`: the ghost, then each installed pet in turn, then the ghost again. A pet that is no
-/// longer installed steps back to the ghost.
-pub fn next_avatar(current: &Option<(String, String)>, pets: &[PetChoice]) -> Option<(String, String)> {
-    let at = match current {
-        None => 0,
-        Some((source, id)) => match pets.iter().position(|pet| &pet.source == source && &pet.id == id) {
-            Some(i) => i + 1,
-            None => return None,
-        },
+/// The buddy item and, under it, everyone to pick from: Locust's furry ghost first, then each pet. Its own line names
+/// the one chosen (by its id when it is no longer installed).
+fn avatar_items(settings: &BuddySettings, pets: &[PetChoice]) -> Vec<DotItem> {
+    let chosen = |pet: &PetChoice| settings.pet.as_ref().is_some_and(|(source, id)| (source, id) == (&pet.source, &pet.id));
+    let name = match &settings.pet {
+        None => FURRY.to_owned(),
+        Some((_, id)) => pets.iter().find(|pet| chosen(pet)).map_or_else(|| id.clone(), |pet| pet.name.clone()),
     };
-    pets.get(at).map(|pet| (pet.source.clone(), pet.id.clone()))
+    let mut items = vec![item("avatar", &format!("Buddy: {name}"), false), item(FURRY_ID, FURRY, settings.pet.is_none())];
+    items.extend(pets.iter().map(|pet| item(&avatar_id(&pet.source, &pet.id), &pet.name, chosen(pet))));
+    items
 }
 
 /// What the helper must do beyond changing its state after a pick.
@@ -139,13 +140,20 @@ pub fn dot_picked(s: &mut State, id: &str, store: Option<&Store>) -> DotEffect {
         "pet" => s.settings.look = if s.settings.look == Look::Pet { Look::DotOnly } else { Look::Pet },
         "speak" => s.settings.speak = !s.settings.speak,
         "volume" => s.settings.volume = s.settings.volume.next(),
-        "avatar" => {
-            // Read again, so a pet installed since the helper started is offered too.
-            let library = store.map(crate::pet_picks::library_for);
-            if let Some(library) = &library {
-                s.pets = crate::buddy::installed_pets(library);
+        _ if id.starts_with("avatar:") => {
+            let pick = if id == FURRY_ID { None } else { s.pets.iter().find(|pet| avatar_id(&pet.source, &pet.id) == id).map(|pet| (pet.source.clone(), pet.id.clone())) };
+            // A pet the menu no longer offers changes nothing.
+            if pick.is_none() && id != FURRY_ID {
+                return DotEffect::Nothing;
             }
-            s.settings.pet = next_avatar(&s.settings.pet, &s.pets);
+            // Read again, so a pet installed since the helper started is offered from now on.
+            let library = store.map(crate::pet_picks::library_for);
+            if library.is_some() {
+                s.pets = crate::buddy::pet_choices(library.as_ref());
+            }
+            s.settings.pet = pick;
+            // Picked while hidden, it comes out.
+            s.settings.look = Look::Pet;
             crate::buddy::pet_changed(s, library);
         }
         "quiet" => s.settings.quiet = if s.settings.quiet.is_some() { None } else { Some(QUIET_DEFAULT) },
@@ -307,6 +315,7 @@ mod mac {
             unsafe {
                 let menu: Retained<AnyObject> = msg_send![class!(NSMenu), new];
                 let _: () = msg_send![&*menu, setAutoenablesItems: false];
+                let mut under: Option<Retained<AnyObject>> = None;
                 for (at, item) in items.iter().enumerate() {
                     let entry: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
                     let _: () = msg_send![&*entry, setTitle: &*NSString::from_str(&item.label)];
@@ -315,7 +324,14 @@ mod mac {
                     let _: () = msg_send![&*entry, setState: isize::from(item.checked)];
                     let _: () = msg_send![&*entry, setTarget: &*self.target];
                     let _: () = msg_send![&*entry, setAction: sel!(dotPick:)];
-                    let _: () = msg_send![&*menu, addItem: &*entry];
+                    if item.id == "avatar" {
+                        let more: Retained<AnyObject> = msg_send![class!(NSMenu), new];
+                        let _: () = msg_send![&*more, setAutoenablesItems: false];
+                        let _: () = msg_send![&*entry, setSubmenu: &*more];
+                        under = Some(more);
+                    }
+                    let into = under.as_ref().filter(|_| item.id.starts_with("avatar:")).unwrap_or(&menu);
+                    let _: () = msg_send![&**into, addItem: &*entry];
                     // Rows and switches are told apart by a rule above the first switch.
                     if item.id.starts_with("row:") && items.get(at + 1).is_some_and(|next| !next.id.starts_with("row:")) {
                         let rule: Retained<AnyObject> = msg_send![class!(NSMenuItem), separatorItem];
