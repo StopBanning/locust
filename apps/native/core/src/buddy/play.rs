@@ -1,6 +1,7 @@
 //! What the buddy does for its own sake: it answers being petted, startles when a tool fails, looks over at a tool that
 //! runs long, and dozes while the person is away. Pure logic: callers pass the time in, in milliseconds since the Unix
 //! epoch. What a session needs always comes first: only petting covers a waiting face, and only for a moment.
+use super::moves::Doing;
 use crate::bot_rig::{seeded, BotAvatarState, BotMood, EverydayFace, Glance};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -55,7 +56,8 @@ pub const PET_MOVES: [Act; 5] = [
 /// What every `PATS_A_TRICK`th pat in a row gets.
 pub const TRICK: Act = Act { leaps: true, ..act("flip", ["^", "^"], Some(BotMood::Glad), None, 1_600) };
 const STARTLE: Act = act("startle", ["o", "o"], Some(BotMood::Perked), None, 1_200);
-const PEEK: Act = act("peek", ["o", "o"], Some(BotMood::Curious), Some(Glance { x: 1.0, y: 0.2 }), 2_200);
+pub const PEEK_MS: u64 = 2_200;
+const PEEK: Act = act("peek", ["o", "o"], Some(BotMood::Curious), Some(Glance { x: 1.0, y: 0.2 }), PEEK_MS);
 const BACK: Act = act("back", ["^", "^"], Some(BotMood::Glad), None, 1_600);
 const DOZE: Act = Act { state: BotAvatarState::Sleeping, ..act("doze", ["c", "c"], None, None, 0) };
 
@@ -101,6 +103,7 @@ pub struct Play {
     /// The tools running now, by their use's id: their session, and when they next get a look.
     tools: HashMap<String, (String, u64)>,
     dozing: bool,
+    dozed_at: u64,
     /// When to look again at whether the person is there.
     look_at: Option<u64>,
 }
@@ -195,7 +198,7 @@ impl Play {
         };
         let away = idle >= DOZE_AFTER_MS;
         if away && !self.dozing && self.acting.is_none() {
-            self.dozing = true;
+            (self.dozing, self.dozed_at) = (true, now);
             self.acts = self.acts.wrapping_add(1);
         } else if !away && self.dozing {
             self.dozing = false;
@@ -245,6 +248,16 @@ impl Play {
             // A doze is held still, so a night of it draws nothing.
             lively: act != DOZE,
         })
+    }
+
+    /// What a pixel buddy plays now, and for how long already: the squeeze of a pat, an act, or its doze.
+    pub fn doing(&self, now: u64) -> Option<(Doing, u64)> {
+        match self.acting {
+            Some((_, begins, _)) if now < begins => Some((Doing::Squeezed, SQUEEZE_MS.saturating_sub(begins - now))),
+            Some((act, begins, until)) if now < until => Some((Doing::Act(act.name), now - begins)),
+            Some(_) => None,
+            None => self.dozing.then(|| (Doing::Act(DOZE.name), now.saturating_sub(self.dozed_at))),
+        }
     }
 
     /// Since when it has been petted, for a pet drawn from a sheet: it waves, or jumps for the trick.

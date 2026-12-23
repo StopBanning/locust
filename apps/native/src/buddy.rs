@@ -9,6 +9,7 @@ use locust_core::bot_rig::{FaceActivity, BOT_FRAMES_PER_SECOND};
 use locust_core::bot_spec::PetSource;
 use locust_core::buddy::hook_setup::{self, Status};
 use locust_core::buddy::settings::{self, Corner, Look};
+use locust_core::buddy::moves::{self, Doing, Stance, Swing};
 use locust_core::buddy::play::{Around, Heart, Play, TRICK};
 use locust_core::buddy::spot::{self, Area, PetBox, Spot};
 use locust_core::buddy::answer::{self, Buttons};
@@ -181,6 +182,8 @@ pub struct PetChoice {
 pub enum PetSheet {
     None,
     Ready { cells: HashMap<(u32, u32), rune::Image>, rows: u8, tweens: u8 },
+    /// A pixel buddy's poses (`buddy_pixel`), moved by `buddy::moves`.
+    Buddy(Vec<rune::Pixels>),
 }
 
 /// What the sweep needs to know from outside, gathered off the UI thread: which pids are still running, and when each
@@ -261,6 +264,11 @@ pub struct State {
     drag: Option<PetDrag>,
     /// The pet was just dragged, so the press its release also makes opens nothing.
     dragged: bool,
+    /// How a carried pixel buddy hangs, when that was last worked out and where the pointer was; and when it was put down.
+    swing: Swing,
+    swung_ms: u64,
+    held_x: f32,
+    landed_ms: Option<u64>,
 }
 
 /// A drag of the pet: where on the pet it was grabbed (from its middle), where the pointer was pressed, and where the
@@ -316,6 +324,66 @@ impl State {
             placed: None,
             drag: None,
             dragged: false,
+            swing: Swing::default(),
+            swung_ms: 0,
+            held_x: 0.0,
+            landed_ms: None,
+        }
+    }
+
+    /// What a pixel buddy does at `now_ms` and for how long already; `None` when none is drawn. The hand that carries
+    /// it comes first, then a pat or another act, then what the sessions are at.
+    pub(crate) fn buddy_doing(&self, now_ms: u64) -> Option<(Doing, u64)> {
+        if self.settings.look != Look::Pet || !matches!(self.sheet, PetSheet::Buddy(_)) {
+            return None;
+        }
+        if self.drag.is_some() && self.dragged {
+            return Some((Doing::Carried { tilt: self.swing.tilt }, 0));
+        }
+        if let Some(t) = self.landed_ms.map(|at| now_ms.saturating_sub(at)).filter(|t| *t < moves::LANDED_MS) {
+            return Some((Doing::Landed, t));
+        }
+        if let Some(doing) = self.play.doing(now_ms) {
+            return Some(doing);
+        }
+        let top = self.board.top();
+        let mood = match top {
+            BuddyState::NeedsYou => Doing::Asking,
+            BuddyState::Blocked => Doing::Stuck,
+            BuddyState::Ready => Doing::Finished,
+            BuddyState::Working => Doing::Working,
+            BuddyState::Idle => Doing::Resting,
+        };
+        Some((mood, if self.pet_since.0 == top { now_ms.saturating_sub(self.pet_since.1) } else { 0 }))
+    }
+
+    pub(crate) fn buddy_stance(&self, now_ms: u64) -> Option<Stance> {
+        self.buddy_doing(now_ms).map(|(doing, t)| moves::stance(doing, t, self.still()))
+    }
+
+    /// The z's over a dozing pixel buddy at `now_ms`.
+    pub(crate) fn buddy_zs(&self, now_ms: u64) -> Vec<Heart> {
+        match self.buddy_doing(now_ms) {
+            Some((Doing::Act("doze"), t)) if !self.still() => moves::zs(t - t % 100),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The pixel buddy as the view draws it now.
+    pub(crate) fn buddy_stance_now(&self) -> Option<Stance> {
+        self.buddy_stance(self.now_ms)
+    }
+
+    pub(crate) fn buddy_zs_now(&self) -> Vec<Heart> {
+        self.buddy_zs(self.now_ms)
+    }
+
+    /// Whether a pixel buddy has nothing to do, so it may doze off.
+    fn buddy_rests(&self, now_ms: u64) -> bool {
+        self.settings.look == Look::Pet && matches!(self.sheet, PetSheet::Buddy(_)) && match self.board.top() {
+            BuddyState::Idle => true,
+            top @ BuddyState::Ready => self.pet_since.0 == top && now_ms.saturating_sub(self.pet_since.1) >= DONE_SHOW_MS,
+            _ => false,
         }
     }
 
@@ -351,7 +419,7 @@ impl State {
     /// face does (faceState.ts), except that a finish shows Done's happy eyes for `DONE_SHOW_MS` and then rests. Colin,
     /// 2 Dec, on the eyes never moving: he nearly always has a session working or finished, and both held still.
     pub(crate) fn ghost_activity_at(&self, now_ms: u64) -> Option<FaceActivity> {
-        if self.settings.look != Look::Pet || self.drawn_cell().is_some() {
+        if self.settings.look != Look::Pet || self.drawn_cell().is_some() || matches!(self.sheet, PetSheet::Buddy(_)) {
             return None;
         }
         let top = self.board.top();
@@ -663,8 +731,9 @@ pub(crate) fn step_play(s: &mut State, now_ms: u64) -> bool {
         pet_pressed(s);
     }
     let flying = !s.hearts().is_empty();
-    // Only the ghost has a sleeping face; asked for less motion, or with a pet drawn, nobody looks whether you are there.
-    let resting = s.ghost_activity_at(now_ms) == Some(FaceActivity::Idle) && !s.still();
+    // Only the ghost and the pixel buddies have a sleeping face; asked for less motion, or with another pet drawn,
+    // nobody looks whether you are there.
+    let resting = (s.ghost_activity_at(now_ms) == Some(FaceActivity::Idle) || s.buddy_rests(now_ms)) && !s.still();
     let idle_ms = if resting { (s.idle_ms)() } else { None };
     s.play.step(now_ms, Around { working: s.board.top() == BuddyState::Working, resting, idle_ms });
     listed || flying || !s.play.hearts(now_ms, !s.still()).is_empty()
@@ -685,6 +754,7 @@ pub fn pet_pressed(s: &mut State) {
 pub fn pet_drag_began(s: &mut State, grab: (f32, f32), pointer: (f32, f32)) {
     s.drag = Some(PetDrag { grab, pressed: pointer, before: (s.settings.spot, s.settings.corner) });
     s.dragged = false;
+    (s.swing, s.held_x) = (Swing::default(), pointer.0);
 }
 
 /// The pointer moved with the pet held: once past the click distance the pet follows it, kept whole on the screen it is
@@ -699,6 +769,8 @@ pub fn pet_drag_moved(s: &mut State, pointer: (f32, f32)) {
     let Some(area) = spot::screen_of(held, &screens).or_else(|| spot::nearest(held, &screens)) else { return };
     let at = spot::kept_on(held, area, PET_BOX);
     s.dragged = true;
+    s.swing.pulled(f64::from(pointer.0 - s.held_x));
+    s.held_x = pointer.0;
     s.settings.spot = Some(at);
     s.settings.corner = spot::corner_on(at, area);
     apply_window(s);
@@ -710,6 +782,7 @@ pub fn pet_drag_ended(s: &mut State, cancelled: bool, store: Option<&locust_core
     if !s.dragged {
         return;
     }
+    s.landed_ms = Some(s.now_ms);
     if cancelled {
         (s.settings.spot, s.settings.corner) = drag.before;
         s.dragged = false;
@@ -993,7 +1066,9 @@ pub fn next_wake_ms(s: &State, now_ms: u64) -> Option<u64> {
     let play = s.play.next_wake(now_ms, !s.still(), GHOST_STEP_MS).filter(|_| s.settings.look == Look::Pet);
     // A petted sheet pet steps through its wave.
     let waving = (s.drawn_cell().is_some() && !s.still() && s.play.petted(now_ms).is_some()).then_some(now_ms + GHOST_STEP_MS);
-    [sweep, pet, ghost, done, play, waving].into_iter().flatten().min()
+    // A pixel buddy says itself how long it holds still.
+    let buddy = s.buddy_stance(now_ms).and_then(|stance| stance.holds_ms).map(|ms| now_ms + ms.max(GHOST_STEP_MS));
+    [sweep, pet, ghost, done, play, waving, buddy].into_iter().flatten().min()
 }
 
 /// Where the overlay sits for a corner: the screen's top or bottom edge, at its start or end.
@@ -1147,11 +1222,24 @@ pub(crate) fn installed_pets(library: &locust_core::pet_library::PetLibrary) -> 
     library.list().into_iter().map(|pet| PetChoice { source: source_name(pet.source).to_owned(), id: pet.id, name: pet.display_name }).collect()
 }
 
+/// What the menu offers beside the furry ghost: the pixel buddies, then every pet installed on this computer.
+pub(crate) fn pet_choices(library: Option<&locust_core::pet_library::PetLibrary>) -> Vec<PetChoice> {
+    let mut pets = crate::buddy_pixel::choices();
+    pets.extend(library.map(installed_pets).unwrap_or_default());
+    pets
+}
+
 /// The chosen pet changed: the ghost stands in until the new sheet is read, and the ghost itself drops any read
 /// still on its way.
 pub(crate) fn pet_changed(s: &mut State, library: Option<locust_core::pet_library::PetLibrary>) {
     s.sheet = PetSheet::None;
     s.sheet_job.cancel();
+    s.float_offset.set([0.0, 0.0]);
+    // A pixel buddy is in the app and small, so it is there at once.
+    if let Some((_, id)) = s.settings.pet.as_ref().filter(|(source, _)| source == crate::buddy_pixel::SOURCE) {
+        s.sheet = crate::buddy_pixel::poses(id).map_or(PetSheet::None, PetSheet::Buddy);
+        return;
+    }
     let chosen = s.settings.pet.as_ref().and_then(|(source, id)| Some((pet_source(source)?, id.clone())));
     if let (Some((source, id)), Some(library)) = (chosen, library) {
         s.sheet_job.request((), move |()| read_sheet(&library, source, &id));
@@ -1361,11 +1449,10 @@ fn setup(s: &mut State, waker: Waker) {
         Err(error) => eprintln!("Locust Buddy has no menu bar dot: {error}"),
     }
     refresh_dot(s);
-    if let Some(store) = locust_core::native::store() {
-        let library = crate::pet_picks::library_for(&store);
-        s.pets = installed_pets(&library);
-        pet_changed(s, Some(library));
-    }
+    // The pixel buddies are in the app, so they are offered even with no store to read the installed pets from.
+    let library = locust_core::native::store().as_ref().map(crate::pet_picks::library_for);
+    s.pets = pet_choices(library.as_ref());
+    pet_changed(s, library);
 }
 
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
@@ -1398,13 +1485,22 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         s.sweep_due_ms = None;
     }
     let before = (s.drawn_cell(), s.ghost_activity());
+    let (stance, zs) = (s.buddy_stance(s.now_ms), s.buddy_zs(s.now_ms));
     changed |= step_play(s, now);
+    if s.drag.is_some() {
+        s.swing.step(now.saturating_sub(s.swung_ms));
+    }
+    s.swung_ms = now;
     s.now_ms = now;
     let top = s.board.top();
     if s.pet_since.0 != top {
         s.pet_since = (top, now);
     }
     changed |= (s.drawn_cell(), s.ghost_activity()) != before;
+    changed |= match (&stance, &s.buddy_stance(now)) {
+        (Some(before), Some(after)) => !before.looks_like(after),
+        (before, after) => before.is_some() != after.is_some(),
+    } || zs != s.buddy_zs(now);
     // The ghost's rig steps on the window's clock. The overlay never takes key focus, so it counts as focused; the
     // stage asks for frames only while the ghost moves or settles, and none once it rests.
     if s.ghost_activity().is_some() {
