@@ -5667,7 +5667,6 @@ mod tests {
     use locust_core::compare::{CompareKept, CompareSlot};
     use locust_core::tune::TuneSkill;
 
-    // case: one clock for a run: a column adds up each run's own first event to last, never the wait between them
     #[test]
     fn admitted_compare_ask_keeps_the_draft_sent_and_shows_each_missing_receipt() {
         let root = std::env::temp_dir().join(format!("locust-compare-ask-missing-{}", locust_core::invariants::unique_nanos()));
@@ -5702,6 +5701,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    // case: one clock for a run: a column adds up each run's own first event to last, never the wait between them
     #[test]
     fn a_columns_time_adds_up_each_runs_own_span_and_never_the_wait_between_turns() {
         let turn = |first: &str, last: &str| locust_core::time_marker::TurnTiming {
