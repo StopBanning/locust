@@ -1409,7 +1409,7 @@ fn reported_file_badge(path: &str, tool: &str, p: &Palette) -> El {
     }
 }
 
-fn foot_icon(l: &crate::look::controls::Look, key: String, label: String, icon: &'static rune::Icon) -> El {
+pub(super) fn foot_icon(l: &crate::look::controls::Look, key: String, label: String, icon: &'static rune::Icon) -> El {
     // ActivityCard.tsx:620,644 — Open and Show use the 13px maximize and folder glyphs.
     foot_action(l, key, label.clone(), label, icon, 13.0)
 }
@@ -1577,7 +1577,7 @@ fn finished_file_row(
     opens_inside(&key, card)
 }
 
-fn reveal_finished_file(file: &Path) -> Result<(), String> {
+pub(super) fn reveal_finished_file(file: &Path) -> Result<(), String> {
     #[cfg(test)]
     return Err(file.to_string_lossy().into_owned());
     #[cfg(not(test))]

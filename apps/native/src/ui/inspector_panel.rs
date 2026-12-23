@@ -2,6 +2,7 @@
 //! (Electron `renderer/src/components/Inspector.tsx`, PARITY row 26).
 
 use super::*;
+use std::path::{Path, PathBuf};
 use crate::look::controls::Look;
 use locust_core::ran_on::{folder_name, ran_on_line};
 use locust_core::inspector::{
@@ -57,6 +58,7 @@ pub(super) fn control(s: &State, p: &Palette) -> Option<El> {
     .on_press(|s: &mut State| {
         s.inspector_open = !s.inspector_open;
         if s.inspector_open {
+            s.inspector_artifact_refusal = None;
             s.review = None;
             crate::changes_panel::close(s);
             s.terminal.open = false;
@@ -221,6 +223,48 @@ fn signal_rail(report: &RunReport, l: &Look) -> El {
     rail
 }
 
+const FILE_GONE: &str = "That file is not there. The teammate named it but did not write it.";
+const FILE_OUTSIDE: &str = "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.";
+const FILE_UNREACHABLE: &str = "That file could not be shown. It is still where it was written.";
+
+// Inspector.tsx:239–255; main/index.ts:6574–6621, reveals, never opens.
+// Unlike a display name, a mission's admitted cwd is authority. A copy
+// can be outside the current conversation's folder. Do not guess which
+// folder a historical or remote path meant, and do not follow links out.
+fn artifact_on_disk(s: &State, mission: &str, path: &str) -> Result<PathBuf, &'static str> {
+    if path.trim().is_empty() { return Err("There is no file to show."); }
+    if crate::messages::cloud_files_here(s, mission) == Some(false) { return Err(FILE_GONE); }
+    let cwd = s.ledger.as_ref().and_then(|pane| pane.worker.as_ref())
+        .and_then(|worker| worker.inspector_cwd(mission)).map(Path::new)
+        .filter(|path| path.is_absolute()).ok_or(FILE_UNREACHABLE)?;
+    let root = cwd.canonicalize().map_err(|_| FILE_GONE)?;
+    let requested = cwd.join(path);
+    if !crate::file_menu::contains(cwd, &requested) && !crate::file_menu::contains(&root, &requested) {
+        return Err(FILE_OUTSIDE);
+    }
+    let real = requested.canonicalize().map_err(|_| FILE_GONE)?;
+    if !crate::file_menu::contains(&root, &real) { return Err(FILE_OUTSIDE); }
+    if !real.is_file() { return Err(FILE_GONE); }
+    Ok(real)
+}
+
+fn show_artifact(s: &mut State, dir: &Path, mission: &str, path: &str) {
+    if !s.inspector_open || s.inspector_tab != Tab::Artifacts
+        || s.ledger.as_ref().is_none_or(|pane| pane.dir != dir)
+        || s.file_view.is_some() || crate::beside::beside_shown(s) || s.review.is_some()
+    { return; }
+    // The press target may be from the last paint: never act on a
+    // different report, or an artifact no longer in that report.
+    let reports = reports_for_state(s);
+    let index = s.inspector_turn.unwrap_or_else(|| reports.len().saturating_sub(1))
+        .min(reports.len().saturating_sub(1));
+    if reports.get(index).is_none_or(|report| report.mission_id != mission
+        || !report.artifacts.iter().any(|art| art.path == path)) { return; }
+    let answer = artifact_on_disk(s, mission, path).map_err(str::to_owned)
+        .and_then(|file| crate::activity_drawers::reveal_finished_file(&file));
+    s.inspector_artifact_refusal = answer.err().map(|why| (dir.to_owned(), mission.to_owned(), why));
+}
+
 pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
     if !s.inspector_open {
         return None;
@@ -360,29 +404,34 @@ pub(super) fn panel(s: &State, p: &Palette) -> Option<El> {
                             .wrap(),
                     );
                 } else {
-                    for art in &report.artifacts {
-                        body = body.child(
-                            row()
-                                .w_full()
-                                .gap(6.0)
-                                .padding(6.0)
-                                .fill(p.field)
-                                .radius(crate::look::shape::INSPECTOR_PANEL_CORNER)
-                                .child(
-                                    text(art.shown.clone())
-                                        .help(art.path.clone())
-                                        .font(type_::LABEL)
-                                        .color(p.text)
-                                        .grow(1.0)
-                                        .shrink()
-                                        .wrap_anywhere(),
-                                )
-                                .children(
-                                    art.status
-                                        .as_ref()
-                                        .map(|st| text(st.clone()).font(type_::LABEL).color(p.muted)),
-                                ),
-                        );
+                    for (i, art) in report.artifacts.iter().enumerate() {
+                        let name = format!("Show {} in the file manager", art.shown);
+                        let (dir, mission, path) = (s.ledger.as_ref().unwrap().dir.clone(),
+                            report.mission_id.clone(), art.path.clone());
+                        // Inspector.tsx:235–255; shell.css:18033–18060,
+                        // 2168–2199. Reuse the Activity card's own reveal control.
+                        let show = crate::activity_drawers::foot_icon(&l, format!("inspector-artifact-show-{i}"),
+                            name, &crate::look::icons::FOLDER).mr(l.t.px("space-4"))
+                            .cursor(rune::Cursor::Pointer)
+                            .on_press(move |s: &mut State| show_artifact(s, &dir, &mission, &path));
+                        let mut line = row().w_full().center_y().gap(l.t.px("space-4")).py(l.t.px("space-3"))
+                            .child(text(art.shown.clone()).help(art.path.clone())
+                                .font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-secondary"))
+                                .grow(1.0).shrink().min_w(0.0).truncate())
+                            .children(art.status.as_ref().map(|st| text(st.clone())
+                                .font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted"))))
+                            .child(show);
+                        if i + 1 != report.artifacts.len() {
+                            line = line.border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout();
+                        }
+                        body = body.child(line);
+                    }
+                    if let Some((dir, mission, why)) = &s.inspector_artifact_refusal
+                        && s.ledger.as_ref().is_some_and(|pane| &pane.dir == dir)
+                        && mission == &report.mission_id
+                    {
+                        body = body.child(text(why.clone()).font(type_::BODY)
+                            .color(l.c("amber-text")).wrap().role("status").key("inspector-artifact-refusal"));
                     }
                 }
             }
