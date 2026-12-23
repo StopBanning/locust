@@ -2974,9 +2974,9 @@ impl Session {
     /// The selected Inspector report's own admitted folder. Resolve against
     /// the record, not the newest turn (which may have another worktree).
     /// A stitched snapshot can omit metadata for older, carried-on missions.
-    pub fn inspector_cwd(&self, mission: &str) -> Option<&str> {
+    pub fn inspector_metadata(&self, mission: &str) -> Option<&Metadata> {
         self.readers.iter().filter_map(|reader| reader.transcript.metadata.as_ref())
-            .find(|meta| meta.mission_id == mission)?.cwd.as_deref()
+            .find(|meta| meta.mission_id == mission)
     }
 
     pub fn inspector_inputs(&self) -> Vec<crate::inspector::TurnInput> {

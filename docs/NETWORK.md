@@ -449,7 +449,9 @@ names the preview it came from (a random name, not your folder's).
   in your browser, open your mail app with the report addressed to Locust's
   makers, or save it as a file.
 - **Links** (the Locust website, an agent's install page) open in your
-  browser, when you click them. A link inside a previewed page asks you first,
+  browser, when you click them. The link in a successful Commit receipt opens
+  the pull request there too, using the same checked web-link path; Locust does
+  not fetch its address. A link inside a previewed page asks you first,
   since an address can carry what the page read.
 - **Open in the default app** on a FileViewer filename's right-click menu hands
   the selected local file to your operating system, through the same checked

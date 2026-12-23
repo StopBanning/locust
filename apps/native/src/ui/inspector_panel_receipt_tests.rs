@@ -129,6 +129,11 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
     std::fs::create_dir_all(&current).unwrap();
     std::fs::write(folder.join("made.txt"), "column's file").unwrap();
     std::fs::write(current.join("made.txt"), "not the column's file").unwrap();
+    let workspace = locust_core::people::workspace_id(&current);
+    locust_core::folders::save(&store, &[locust_core::folders::KnownFolder {
+        id: workspace.clone(), path: current.to_string_lossy().into_owned(), name: "current".into(),
+        previous_path: None, remote: None, last_used_at: None,
+    }]).unwrap();
     std::fs::write(compare_root.join("outside.txt"), "outside the recorded folder").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(compare_root.join("outside.txt"), folder.join("linked.txt")).unwrap();
@@ -154,6 +159,18 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
     }
     records.push(event(9, "run.completed", json!({})));
     temp.write(id, &records);
+    // A normal older-format receipt with a workspace id but no cwd is
+    // still resolvable from the stored folder. It is not a new selection.
+    let later = "m_inspector_ordinary";
+    temp.write(later, &[
+        json!({"schemaVersion":24, "recordType":"mission.created", "occurredAt":at,
+            "metadata":{"missionId":later,"runId":"r_ordinary","prompt":"Make another file",
+                "runtime":"codex","model":"synthetic","createdAt":at,"workspaceId":workspace,
+                "continuesFrom":{"missionId":id,"reason":"follow-up"}}}),
+        event(1, "tool.started", json!({"itemId":"ordinary","toolKind":"file_change","name":"edit","command":"made.txt"})),
+        event(2, "tool.completed", json!({"itemId":"ordinary","toolKind":"file_change","name":"edit","command":"made.txt"})),
+        event(3, "run.completed", json!({})),
+    ]);
     let mut worker = ledger::Session::new(root.clone(), id.into());
     let snapshot = worker.poll().unwrap();
     let mut state = State::default();
@@ -179,15 +196,26 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
     };
     // The existing fake file-manager result in activity_drawers returns
     // the exact reached path as a refusal. No actual file manager is started.
-    show(&mut rt, "made.txt");
     let said = |rt: &Runtime<State>, why: &str| {
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(why)), "{why}");
     };
+    click(&mut rt, "inspector-turn-1");
+    show(&mut rt, "made.txt");
+    said(&rt, &current.join("made.txt").to_string_lossy());
+    click(&mut rt, "inspector-turn-0");
+    show(&mut rt, "made.txt");
     said(&rt, &folder.join("made.txt").to_string_lossy());
     show(&mut rt, "missing.txt");
     said(&rt, "That file is not there. The teammate named it but did not write it.");
     show(&mut rt, "../outside.txt");
     said(&rt, "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.");
+    // The previously painted button must not reveal from a report that
+    // has since changed. Keep the original notice on returning to it.
+    rt.state.inspector_turn = Some(1);
+    show(&mut rt, "made.txt");
+    click(&mut rt, "inspector-turn-0");
+    said(&rt, "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.");
+
     #[cfg(unix)]
     {
         show(&mut rt, "linked.txt");

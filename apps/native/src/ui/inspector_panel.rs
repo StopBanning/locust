@@ -234,33 +234,61 @@ const FILE_UNREACHABLE: &str = "That file could not be shown. It is still where 
 fn artifact_on_disk(s: &State, mission: &str, path: &str) -> Result<PathBuf, &'static str> {
     if path.trim().is_empty() { return Err("There is no file to show."); }
     if crate::messages::cloud_files_here(s, mission) == Some(false) { return Err(FILE_GONE); }
-    let cwd = s.ledger.as_ref().and_then(|pane| pane.worker.as_ref())
-        .and_then(|worker| worker.inspector_cwd(mission)).map(Path::new)
-        .filter(|path| path.is_absolute()).ok_or(FILE_UNREACHABLE)?;
+    let meta = s.ledger.as_ref().and_then(|pane| pane.worker.as_ref())
+        .and_then(|worker| worker.inspector_metadata(mission)).ok_or(FILE_UNREACHABLE)?;
     // A ledger may be imported or damaged: its cwd alone cannot grant
-    // access. Require a folder the window knows (including the host's
-    // compare root). As on Electron's host, never accept a root from
-    // the artifact path itself. Check links against the known root, too.
+    // access. Require a folder the host knows (including the host's
+    // compare root). A retained old record without cwd can identify its
+    // folder by the stored workspace id, never by the current selection.
+    let known_folders = s.data.as_ref().and_then(|store| locust_core::folders::load(store).ok())
+        .unwrap_or_default();
     let mut allowed: Vec<PathBuf> = s.teammates.iter().filter_map(|t| t.folder.as_deref())
         .chain(s.home.folder_path.as_deref()).map(PathBuf::from).collect();
+    allowed.extend(known_folders.iter().map(|folder| PathBuf::from(&folder.path)));
+    let copy_root = s.data.as_ref().map(locust_core::compare_copies::compare_root);
     if let Some(store) = &s.data {
-        allowed.extend(locust_core::folders::load(store).unwrap_or_default()
-            .into_iter().map(|folder| PathBuf::from(folder.path)));
-        allowed.push(locust_core::compare_copies::compare_root(store));
         if let Ok(ledger) = store.ledger_dir() { allowed.push(ledger); }
+        allowed.push(store.electron().join("mission-ledger"));
     }
-    let lexical: Vec<_> = allowed.iter().filter(|known| known.is_absolute()
-        && crate::file_menu::contains(known, cwd)).collect();
-    if lexical.is_empty() { return Err(FILE_OUTSIDE); }
-    let root = cwd.canonicalize().map_err(|_| FILE_GONE)?;
-    if !lexical.into_iter().filter_map(|known| known.canonicalize().ok())
-        .any(|known| crate::file_menu::contains(&known, &root)) { return Err(FILE_OUTSIDE); }
-    let requested = cwd.join(path);
-    if !crate::file_menu::contains(cwd, &requested) && !crate::file_menu::contains(&root, &requested) {
-        return Err(FILE_OUTSIDE);
-    }
-    let real = requested.canonicalize().map_err(|_| FILE_GONE)?;
-    if !crate::file_menu::contains(&root, &real) { return Err(FILE_OUTSIDE); }
+    let cwd = meta.cwd.as_deref().filter(|path| !path.is_empty()).or_else(|| {
+        let id = meta.workspace_id.as_deref()?;
+        known_folders.iter().find(|folder| folder.id == id).map(|folder| folder.path.as_str())
+    }).map(Path::new).filter(|path| path.is_absolute());
+
+    let disk_root = |cwd: &Path, known: &[PathBuf]| -> Result<PathBuf, &'static str> {
+        let lexical: Vec<_> = known.iter().filter(|root| root.is_absolute()
+            && crate::file_menu::contains(root, cwd)).collect();
+        if lexical.is_empty() { return Err(FILE_OUTSIDE); }
+        let real = cwd.canonicalize().map_err(|_| FILE_GONE)?;
+        if !lexical.into_iter().filter_map(|root| root.canonicalize().ok())
+            .any(|root| crate::file_menu::contains(&root, &real)) { return Err(FILE_OUTSIDE); }
+        Ok(real)
+    };
+    let wanted = Path::new(path);
+    let real = if wanted.is_relative() {
+        let cwd = cwd.ok_or(FILE_UNREACHABLE)?;
+        let mut known = allowed.clone();
+        if let Some(root) = &copy_root { known.push(root.clone()); }
+        let root = disk_root(cwd, &known)?;
+        let requested = cwd.join(wanted);
+        if !crate::file_menu::contains(cwd, &requested) { return Err(FILE_OUTSIDE); }
+        let real = requested.canonicalize().map_err(|_| FILE_GONE)?;
+        if !crate::file_menu::contains(&root, &real) { return Err(FILE_OUTSIDE); }
+        real
+    } else if let Some(copy) = &copy_root
+        && crate::file_menu::contains(copy, wanted) {
+        // The copy's root alone is not authority for another column.
+        let cwd = cwd.ok_or(FILE_UNREACHABLE)?;
+        let root = disk_root(cwd, std::slice::from_ref(copy))?;
+        if !crate::file_menu::contains(cwd, wanted) { return Err(FILE_OUTSIDE); }
+        let real = wanted.canonicalize().map_err(|_| FILE_GONE)?;
+        if !crate::file_menu::contains(&root, &real) { return Err(FILE_OUTSIDE); }
+        real
+    } else {
+        // Electron's host also accepts an absolute named file in another
+        // known workspace. No current conversation folder is guessed.
+        disk_root(wanted, &allowed)?
+    };
     if !real.is_file() { return Err(FILE_GONE); }
     Ok(real)
 }
