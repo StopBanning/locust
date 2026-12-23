@@ -237,7 +237,24 @@ fn artifact_on_disk(s: &State, mission: &str, path: &str) -> Result<PathBuf, &'s
     let cwd = s.ledger.as_ref().and_then(|pane| pane.worker.as_ref())
         .and_then(|worker| worker.inspector_cwd(mission)).map(Path::new)
         .filter(|path| path.is_absolute()).ok_or(FILE_UNREACHABLE)?;
+    // A ledger may be imported or damaged: its cwd alone cannot grant
+    // access. Require a folder the window knows (including the host's
+    // compare root). As on Electron's host, never accept a root from
+    // the artifact path itself. Check links against the known root, too.
+    let mut allowed: Vec<PathBuf> = s.teammates.iter().filter_map(|t| t.folder.as_deref())
+        .chain(s.home.folder_path.as_deref()).map(PathBuf::from).collect();
+    if let Some(store) = &s.data {
+        allowed.extend(locust_core::folders::load(store).unwrap_or_default()
+            .into_iter().map(|folder| PathBuf::from(folder.path)));
+        allowed.push(locust_core::compare_copies::compare_root(store));
+        if let Ok(ledger) = store.ledger_dir() { allowed.push(ledger); }
+    }
+    let lexical: Vec<_> = allowed.iter().filter(|known| known.is_absolute()
+        && crate::file_menu::contains(known, cwd)).collect();
+    if lexical.is_empty() { return Err(FILE_OUTSIDE); }
     let root = cwd.canonicalize().map_err(|_| FILE_GONE)?;
+    if !lexical.into_iter().filter_map(|known| known.canonicalize().ok())
+        .any(|known| crate::file_menu::contains(&known, &root)) { return Err(FILE_OUTSIDE); }
     let requested = cwd.join(path);
     if !crate::file_menu::contains(cwd, &requested) && !crate::file_menu::contains(&root, &requested) {
         return Err(FILE_OUTSIDE);

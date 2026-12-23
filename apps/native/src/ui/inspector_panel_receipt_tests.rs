@@ -116,15 +116,22 @@ fn receipt_names_the_machine_and_the_selected_turns_recorded_folder() {
 fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files() {
     let temp = TempDir::new();
     let root = temp.0.canonicalize().unwrap();
-    let folder = root.join("copy");
+    let native = root.join("native");
+    let electron = root.join("electron");
+    std::fs::create_dir_all(&native).unwrap();
+    std::fs::create_dir_all(&electron).unwrap();
+    let store = crate::store::Store::new(native, electron).unwrap();
+    let compare_root = locust_core::compare_copies::compare_root(&store);
+    assert!(compare_root.starts_with(&root), "the test compare folder must be temporary");
+    let folder = compare_root.join("cmp_fixture-b");
     let current = root.join("current");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::create_dir_all(&current).unwrap();
     std::fs::write(folder.join("made.txt"), "column's file").unwrap();
     std::fs::write(current.join("made.txt"), "not the column's file").unwrap();
-    std::fs::write(root.join("outside.txt"), "outside the recorded folder").unwrap();
+    std::fs::write(compare_root.join("outside.txt"), "outside the recorded folder").unwrap();
     #[cfg(unix)]
-    std::os::unix::fs::symlink(root.join("outside.txt"), folder.join("linked.txt")).unwrap();
+    std::os::unix::fs::symlink(compare_root.join("outside.txt"), folder.join("linked.txt")).unwrap();
 
     let id = "m_inspector_show";
     let at = "2026-11-23T10:00:00.000Z";
@@ -153,6 +160,7 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
     team_scene(&mut state);
     let mut header = state.teammates[0].clone();
     header.folder = Some(current.to_string_lossy().into_owned());
+    state.data = Some(store);
     state.inspector_open = true;
     state.ledger = Some(LedgerPane {
         header, conversation: Conversation { conversation_id: Some(id.into()), turns: vec![] },
@@ -165,7 +173,7 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
     click(&mut rt, "inspector-tab-artifacts");
     let show = |rt: &mut Runtime<State>, path: &str| {
         let label = format!("Show {path} in the file manager");
-        let key = rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some(&label))
+        let key = rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some(label.as_str()))
             .and_then(|e| e.key).unwrap_or_else(|| panic!("missing {label}"));
         click(rt, &key);
     };
