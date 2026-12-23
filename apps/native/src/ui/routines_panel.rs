@@ -1920,13 +1920,18 @@ fn run_refusal(s: &State, r: &Value) -> Option<Option<&'static str>> {
 
 fn run_button(s: &State, r: &Value, label: &str, p: &Palette) -> El {
     let b = ghost(label, p).role("button");
-    match run_refusal(s, r) {
-        None => b,
-        Some(why) => {
-            let b = b.disabled(true).opacity(0.45);
-            match why { Some(w) => b.help(w), None => b }
-        }
+    // AutomationsScreen.tsx:351–358: the current step is the replaying
+    // teammate's, even for another routine they have been taught.
+    let blocked = run_refusal(s, r);
+    if let Some(Some(why)) = blocked {
+        return b.disabled(true).opacity(0.45).help(why);
     }
+    let replaying = r["teammateId"].as_str().and_then(|owner| crate::sidebar::routine_step_of(s, owner));
+    if let Some((name, step, of)) = replaying {
+        let progress = crate::routines::step_label(step as u64, of as u64);
+        return b.disabled(true).opacity(0.45).help(format!("{name} is running: {progress}"));
+    }
+    if blocked.is_some() { b.disabled(true).opacity(0.45) } else { b }
 }
 
 /// When a run started, as `toLocaleString` says it here.
