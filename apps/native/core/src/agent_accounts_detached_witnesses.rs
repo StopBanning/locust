@@ -165,3 +165,25 @@ fn a_cancelled_sign_in_protects_the_account_until_its_actual_process_end() {
     drop(held);
     owner.remove(&account.id).unwrap();
 }
+
+#[test]
+fn a_broken_account_list_never_falls_back_to_the_machines_sign_in() {
+    let scratch = scratch();
+    let store = Store::new(scratch.0.join("native"), scratch.0.join("electron")).unwrap();
+    let folder = scratch.0.join("native").join(FOLDER);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(LIST), "{not a list").unwrap();
+    // Should be refused before any provider: the stand-in is deliberately not a
+    // runnable program even if a broken implementation gets as far as launching.
+    let _engine = native::hooks::install(store, Some((scratch.0.join("never-start"), Vec::new())));
+    let _policy = NoPolicy::set();
+    let teammate = crate::engine::Teammate {
+        id: "tm_fixture".into(), name: "Fixture".into(), role: "Code".into(),
+        runtime: Some("codex".into()), model: None, account: None, busy: false,
+        runs_in: "ask".into(), folder: Some(scratch.0.to_string_lossy().into_owned()),
+    };
+    let result = native::send_from(native::Send {
+        teammate, conversation: None, prompt: "Read the fixture".into(), model: None, effort: None,
+    }, native::Origin::default());
+    assert!(result.is_err_and(|why| why == UNREADABLE));
+}
