@@ -41,7 +41,7 @@ use std::{
 
 #[path = "engine_conversation_starts.rs"]
 mod conversation_starts;
-pub(crate) use conversation_starts::{announce as announce_conversation_started, ended as announce_run_ended, refused as announce_provider_refused};
+pub(crate) use conversation_starts::{announce as announce_conversation_started, ended as announce_run_ended, refused as announce_provider_refused, commands_changed as announce_runtime_commands_changed};
 const WATCH_STARTS: &str = "watch-conversation-starts";
 
 pub const SOCKET: &str = "engine.sock";
@@ -545,7 +545,7 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(request) if request["op"] == WATCH_STARTS => {
-                conversation_starts::serve(root, id, stream, &mut reader, request["runEvents"] == true);
+                conversation_starts::serve(root, id, stream, &mut reader, request["runEvents"] == true, request["commandEvents"] == true);
                 return;
             }
             Ok(request) => answer(engine, &request),
@@ -1150,7 +1150,7 @@ impl Inner {
         let Ok(mut stream) = UnixStream::connect(&self.socket) else { return };
         let Ok(keep) = stream.try_clone() else { return };
         let _ = stream.set_write_timeout(Some(REPLY_WAIT));
-        if writeln!(stream, "{}", json!({"op": WATCH_STARTS, "runEvents":true})).is_err() {
+        if writeln!(stream, "{}", json!({"op": WATCH_STARTS, "runEvents":true, "commandEvents":true})).is_err() {
             return;
         }
         *held = Some(conversation_starts::Subscription(keep));
@@ -1205,6 +1205,7 @@ impl Inner {
 fn deliver_run_notice(root: &Path, notice: conversation_starts::RunNotice) {
     match notice {
         conversation_starts::RunNotice::Ready => crate::scout::host::reconcile_at(root),
+        conversation_starts::RunNotice::CommandsChanged => crate::runtime_commands::list_changed(),
         conversation_starts::RunNotice::Ended(mission) => crate::scout::host::ended_at(root, &mission),
         conversation_starts::RunNotice::Refused(mission, why) => crate::scout::host::refused_at(root, &mission, &why),
     }

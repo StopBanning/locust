@@ -11,10 +11,12 @@ use std::{
 const UNCHANGED: &str = "{\"started\":false}";
 const STARTED: &str = "{\"started\":true}";
 const READY: &str = "{\"runEvent\":\"ready\"}";
+const COMMANDS_CHANGED: &str = "{\"commandsChanged\":true}";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RunNotice {
     Ready,
+    CommandsChanged,
     Ended(String),
     Refused(String, String),
 }
@@ -22,6 +24,7 @@ pub(super) enum RunNotice {
 struct Subscriber {
     out: Box<dyn Write + Send>,
     run_events: bool,
+    command_events: bool,
 }
 
 #[derive(Default)]
@@ -31,7 +34,7 @@ struct Starts {
 }
 
 impl Starts {
-    fn attach(&mut self, id: u64, mut out: Box<dyn Write + Send>, run_events: bool) -> std::io::Result<()> {
+    fn attach(&mut self, id: u64, mut out: Box<dyn Write + Send>, run_events: bool, command_events: bool) -> std::io::Result<()> {
         // Register and answer under the same lock. A start between the initial list read and subscription is not lost.
         writeln!(out, "{}", if self.announced { STARTED } else { UNCHANGED })?;
         if run_events {
@@ -39,13 +42,19 @@ impl Starts {
             // reconciles its own pending receipts from the ledger; no unbounded event log in the engine.
             writeln!(out, "{READY}")?;
         }
-        self.subscribers.insert(id, Subscriber { out, run_events });
+        // The durable list may have changed before subscription or while the previous feed was down.
+        if command_events { writeln!(out, "{COMMANDS_CHANGED}")?; }
+        self.subscribers.insert(id, Subscriber { out, run_events, command_events });
         Ok(())
     }
 
     fn announce(&mut self) {
         self.announced = true;
         self.subscribers.retain(|_, sub| writeln!(sub.out, "{STARTED}").is_ok());
+    }
+
+    fn commands_changed(&mut self) {
+        self.subscribers.retain(|_, sub| !sub.command_events || writeln!(sub.out, "{COMMANDS_CHANGED}").is_ok());
     }
 
     fn run_notice(&mut self, notice: &serde_json::Value) {
@@ -57,6 +66,12 @@ static FEEDS: LazyLock<Mutex<HashMap<PathBuf, Starts>>> = LazyLock::new(Mutex::d
 
 pub(crate) fn announce(root: &Path) {
     crate::invariants::lock(&FEEDS).entry(root.to_owned()).or_default().announce();
+}
+
+pub(crate) fn commands_changed(root: &Path) {
+    if let Some(feed) = crate::invariants::lock(&FEEDS).get_mut(root) {
+        feed.commands_changed();
+    }
 }
 
 pub(crate) fn ended(root: &Path, mission: &str) {
@@ -87,11 +102,11 @@ impl Write for Subscription {
     fn flush(&mut self) -> std::io::Result<()> { self.0.flush() }
 }
 
-pub(super) fn serve(root: &Path, id: u64, stream: std::os::unix::net::UnixStream, reader: &mut impl BufRead, run_events: bool) {
+pub(super) fn serve(root: &Path, id: u64, stream: std::os::unix::net::UnixStream, reader: &mut impl BufRead, run_events: bool, command_events: bool) {
     // A resting subscriber sends no requests. Give a stalled writer a bounded time, then let it reconnect.
     let _ = stream.set_read_timeout(None);
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(10)));
-    if crate::invariants::lock(&FEEDS).entry(root.to_owned()).or_default().attach(id, Box::new(Subscription(stream)), run_events).is_err() {
+    if crate::invariants::lock(&FEEDS).entry(root.to_owned()).or_default().attach(id, Box::new(Subscription(stream)), run_events, command_events).is_err() {
         return;
     }
     // The socket's close (or any further request) removes this subscriber, without a timer or ping.
@@ -116,6 +131,7 @@ pub(super) fn read(mut input: impl BufRead, mut started: impl FnMut(), mut run_n
             STARTED => started(),
             UNCHANGED => {}
             READY => run_notice(RunNotice::Ready),
+            COMMANDS_CHANGED => run_notice(RunNotice::CommandsChanged),
             other => {
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(other) else { return };
                 let Some(mission) = value["mission"].as_str().filter(|m| crate::ledger::safe_id(m)) else { return };
@@ -143,7 +159,7 @@ pub(super) mod tests {
         window.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
         let (engine, _) = listener.accept().unwrap();
         crate::invariants::lock(&FEEDS).entry(root.to_owned()).or_default()
-            .attach(crate::invariants::unique_nanos() as u64, Box::new(engine), run_events).unwrap();
+            .attach(crate::invariants::unique_nanos() as u64, Box::new(engine), run_events, false).unwrap();
         std::io::BufReader::new(window)
     }
 
@@ -161,7 +177,7 @@ pub(super) mod tests {
     fn a_resting_subscriber_is_pushed_only_after_a_start() {
         let (engine, window) = stream();
         let mut feed = Starts::default();
-        feed.attach(7, Box::new(engine), false).unwrap();
+        feed.attach(7, Box::new(engine), false, false).unwrap();
         let mut window = BufReader::new(window);
         let mut ready = String::new();
         window.read_line(&mut ready).unwrap();
@@ -180,7 +196,7 @@ pub(super) mod tests {
         let (engine, window) = stream();
         let mut feed = Starts::default();
         feed.announce();
-        feed.attach(7, Box::new(engine), false).unwrap();
+        feed.attach(7, Box::new(engine), false, false).unwrap();
         drop(feed);
         let mut heard = 0;
         read(BufReader::new(window), || heard += 1, |_| panic!("legacy start feed got a run notice"));

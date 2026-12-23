@@ -31,7 +31,7 @@ fn take_window_notice(store: &Store, input: &mut impl BufRead) {
 
 fn attach_window(root: &Path, id: u64, stream: TcpStream) {
     crate::invariants::lock(&FEEDS).entry(root.to_owned()).or_default()
-        .attach(id, Box::new(stream), true).unwrap();
+        .attach(id, Box::new(stream), true, true).unwrap();
 }
 
 #[test]
