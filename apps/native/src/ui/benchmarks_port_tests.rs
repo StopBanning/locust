@@ -274,6 +274,71 @@ fn pressing_one_benchmark_opens_that_comparison_not_the_next_one() {
     assert!(!crate::pages::is(&rt.state, crate::pages::Page::Benchmarks));
 }
 
+// App.tsx:5458–5469, 9880–9883, 9904 and CompareBenchmark.tsx:61–66:
+// the real list press and back from a run land on the benchmark once.
+#[test]
+fn job205_benchmark_opens_and_returns_to_its_section_without_recapturing_scroll() {
+    use locust_core::{compare::{CompareJudge, CompareRoute, CompareSlot, CompareSlotId}, ledger};
+
+    let mut origin = comparison("origin");
+    origin.slots = [CompareSlotId::A, CompareSlotId::B].into_iter().enumerate().map(|(i, slot)| CompareSlot {
+        slot, route: CompareRoute::new("codex", "model"),
+        mission_ids: vec![format!("answer-{i}")], refused: None, retried: vec![], folder: None,
+    }).collect();
+    origin.judge = Some(CompareJudge {
+        route: CompareRoute::new("codex", "judge"), mission_ids: vec![], criteria: None,
+        panel: vec![], panel_mission_ids: vec![],
+    });
+    let mut run = origin.clone();
+    run.compare_id = "origin_rerun".into();
+    run.rerun_of = Some("origin".into());
+    run.reruns.clear();
+
+    let mut state = State { demo: true, ..State::default() };
+    state.compare.compares = vec![origin, run];
+    for i in 0..2 {
+        let id = format!("answer-{i}");
+        let words = (0..60).map(|n| format!("This is paragraph {n} of the long answer.")).collect::<Vec<_>>().join("\n\n");
+        state.compare.snapshots.insert(id.clone(), ledger::Snapshot {
+            tip: id, items: vec![ledger::Item::Assistant { item_id: "reply".into(), text: words, r#final: true }],
+            ..Default::default()
+        });
+    }
+    open(&mut state);
+    let mut rt = Runtime::new(state, crate::view, (1219.0, 650.0), Env::new(true, 1.0));
+    let settle = |rt: &mut Runtime<State>| { for _ in 0..60 { rt.frame(0.05); } };
+    let press = |rt: &mut Runtime<State>, key: &str| {
+        let (x,y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y); rt.pointer_down(x, y); rt.pointer_up(x, y);
+        for _ in 0..60 { rt.frame(0.05); }
+    };
+    let at_benchmark = |rt: &Runtime<State>| {
+        let elements = rt.elements();
+        let section = elements.iter().find(|e| e.key.as_deref() == Some("compare-benchmark") && !e.exiting).unwrap();
+        let pane = elements.iter().find(|e| e.key.as_deref() == Some("compare-scroll") && !e.exiting).unwrap();
+        section.rect[1] >= pane.rect[1] - 2.0 && section.rect[1] < pane.rect[1] + pane.rect[3] - 10.0
+            && section.visible[3] > 10.0
+    };
+    settle(&mut rt);
+    press(&mut rt, "benchmark-row-origin");
+    assert!(at_benchmark(&rt), "opening the list row shows the section");
+    rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 0.0, 0.0));
+    settle(&mut rt);
+    assert!(!at_benchmark(&rt), "reading the answers is not pulled back to the benchmark");
+    // Bring the run button into view as the person would by scrolling. This isn't the reveal under test.
+    rt.update(|_, tx| tx.scroll_into_view("benchmark-open-run-origin_rerun"));
+    settle(&mut rt);
+    press(&mut rt, "benchmark-open-run-origin_rerun");
+    assert_eq!(rt.state.compare.active_id.as_deref(), Some("origin_rerun"));
+    rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 0.0, 0.0));
+    settle(&mut rt);
+    press(&mut rt, "compare-back");
+    assert!(at_benchmark(&rt), "returning from the run shows the benchmark again");
+    rt.update(|_, tx| tx.scroll_to_instant("compare-scroll", 0.0, 0.0));
+    settle(&mut rt);
+    assert!(!at_benchmark(&rt), "return reveal is one-shot too");
+}
+
 // Electron App.tsx openBenchmark checks that the id still exists. An already-drawn button must not open a replacement.
 #[test]
 fn a_drawn_benchmark_that_is_gone_does_not_open_the_other_row() {
