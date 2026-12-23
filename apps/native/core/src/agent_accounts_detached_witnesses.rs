@@ -127,7 +127,13 @@ os.execv(sys.executable, [sys.executable, {appserver:?}, 'success'])
     }
     assert_eq!(answer.unwrap_err(), BUSY_REMOVE, "a named account must survive its window-owned run");
     assert_eq!(signed.unwrap_err(), BUSY_LOGIN);
-    assert_eq!(renamed.unwrap_err(), BUSY_CHANGE);
+    // agent-accounts.ts:76–79: changing a label does not change the credential home,
+    // even while the provider is using it. Removal and sign-in still refuse above.
+    let label = renamed.unwrap();
+    let saved = label.accounts.iter().find(|a| a.id == account.id).unwrap();
+    assert_eq!(saved.name, "Another");
+    assert_eq!(saved.agent, account.agent);
+    assert_eq!(saved.state, AccountState::Ready);
     assert!(exists, "the selected home must stay intact");
 }
 
@@ -153,6 +159,9 @@ fn a_cancelled_sign_in_protects_the_account_until_its_actual_process_end() {
     let account = owner.add("claude", "Fixture").unwrap();
     let (other, _) = accounts(&scratch.0);
     owner.login(&account.id).unwrap();
+    // agent-accounts.ts:76–79: a label can change while sign-in is waiting.
+    owner.rename(&account.id, "Another").unwrap();
+    assert_eq!(owner.list().unwrap()[0].name, "Another");
     other.cancel(&account.id).unwrap();
     assert_eq!(owner.list().unwrap()[0].state, AccountState::Waiting,
         "a process without this sign-in cannot cancel it or write a failed state");
@@ -169,26 +178,49 @@ fn a_cancelled_sign_in_protects_the_account_until_its_actual_process_end() {
     owner.remove(&account.id).unwrap();
 }
 
+// codex-mission.ts:1744–1747: only the new, unpicked account lookup catches
+// an unreadable list; a name selected explicitly cannot use the machine's login.
 #[test]
-fn a_broken_account_list_never_falls_back_to_the_machines_sign_in() {
+fn a_broken_account_list_falls_back_only_for_a_new_unpicked_conversation() {
     let scratch = scratch();
     let store = Store::new(scratch.0.join("native"), scratch.0.join("electron")).unwrap();
-    let folder = scratch.0.join("native").join(FOLDER);
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join(LIST), "{not a list").unwrap();
-    // Should be refused before any provider: the stand-in is deliberately not a
-    // runnable program even if a broken implementation gets as far as launching.
-    let _engine = native::hooks::install(store, Some((scratch.0.join("never-start"), Vec::new())));
+    let (owner, _) = accounts(store.root());
+    let owner = register(Arc::new(owner));
+    let chosen = owner.add("codex", "Fixture").unwrap();
+    let home = owner.home_for(&chosen.id);
+    fs::write(owner.root().join(LIST), "{not a list").unwrap();
+    // Actual turn admission and provider lifecycle, using the local synthetic app-server.
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/fixtures/m1-app-server.py");
+    let _engine = native::hooks::install(store.clone(), Some((PathBuf::from("python3"), vec![fake.into(), "success".into()])));
     let _policy = NoPolicy::set();
     let teammate = crate::engine::Teammate {
         id: "tm_fixture".into(), name: "Fixture".into(), role: "Code".into(),
-        runtime: Some("codex".into()), model: None, account: None, busy: false,
+        runtime: Some("codex".into()), model: Some("synthetic-model".into()), account: None, busy: false,
         runs_in: "ask".into(), folder: Some(scratch.0.to_string_lossy().into_owned()),
     };
-    let result = native::send_from(native::Send {
-        teammate, conversation: None, prompt: "Read the fixture".into(), model: None, effort: None,
-    }, native::Origin::default());
-    assert!(result.is_err_and(|why| why == UNREADABLE));
+    let job = native::Send {
+        teammate, conversation: None, prompt: "Synthetic prompt".into(), model: None, effort: None,
+    };
+    let named = native::send_from(job.clone(), native::Origin {
+        account: Some(Some(chosen.id.clone())), ..Default::default()
+    });
+    assert!(named.is_err_and(|why| why == UNREADABLE), "an explicitly named account never falls back");
+    assert_eq!(InProcess.accounts(Change::Remove(chosen.id.clone())), Err(UNREADABLE.into()));
+    assert!(home.is_dir(), "an unreadable list does not authorize credential removal");
+
+    let started = native::send_from(job, native::Origin::default()).expect("the new unpicked route falls back");
+    let turn = started.turn.unwrap_or_else(|| started.conversation_id.clone());
+    let until = Instant::now() + Duration::from_secs(30);
+    while native::owns(&started.conversation_id) {
+        assert!(Instant::now() < until, "the synthetic turn did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let body = fs::read_to_string(store.write_path(&turn).unwrap()).unwrap();
+    let header: Value = serde_json::from_str(body.lines().next().unwrap()).unwrap();
+    assert_eq!(header["metadata"]["resolvedRouteId"], "codex:synthetic-model-account:default");
+    assert!(header["metadata"]["account"].is_null());
+    assert!(body.contains("run.completed"), "the fallback actually runs on the machine route");
+    assert!(home.is_dir());
 }
 
 #[test]
