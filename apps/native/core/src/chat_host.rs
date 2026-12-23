@@ -122,7 +122,7 @@ fn read_team() -> Vec<ChatTeammate> {
         .unwrap_or_default()
 }
 
-fn start_turn(teammate_id: &str, text: &str, follow_up_of: Option<&str>) -> ChatStart {
+pub(crate) fn start_turn(teammate_id: &str, text: &str, follow_up_of: Option<&str>) -> ChatStart {
     let Some(store) = native::store() else {
         return ChatStart::Err { message: "Locust's data folder could not be found.".into() };
     };

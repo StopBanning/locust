@@ -4727,3 +4727,36 @@ fn a_side_question_ending_frees_a_slot_for_a_deferred_relay() {
 fn a_side_question_ending_frees_a_slot_for_a_queued_room_post() {
     side_slot_waiter(true);
 }
+
+/// A chat app's follow-up is a turn of its own in the same conversation: the link waits for that turn's end, so it is
+/// told which one was admitted, not only the conversation it joined.
+#[test]
+fn a_chat_apps_follow_up_names_the_turn_it_started_and_the_conversation_it_joined() {
+    use crate::chat_link::ChatStart;
+    let t = Temp::new();
+    let store = t.store();
+    let route = json!({"runtime":"codex","model":"synthetic-model","mode":"ask"});
+    store.save_json("teammates.json", &json!({
+        "schemaVersion":1,
+        "teammates":[teammate_json("tm_codec","Codec","Code & Migrations",route)],
+        "missionOwners":{}, "settings":{}
+    })).unwrap();
+    let _guard = hooks::install(store.clone(), fake("chat-follow-up"));
+    set_open_folder(&store, &t.0.join("work")).unwrap();
+    let first = match crate::chat_host::start_turn("tm_codec", "First question", None) {
+        ChatStart::Admitted { conversation_id, .. } => conversation_id,
+        ChatStart::Ok { mission_id } => mission_id,
+        ChatStart::Err { message } => panic!("{message}"),
+    };
+    finished(&first);
+    wait("the first turn's end", || TURN_THREADS.load(Ordering::SeqCst) == 0);
+    let ChatStart::Admitted { mission_id, conversation_id } = crate::chat_host::start_turn("tm_codec", "And then?", Some(&first)) else {
+        panic!("the follow-up's own turn is named");
+    };
+    assert_eq!(conversation_id, first);
+    assert_ne!(mission_id, first);
+    finished(&mission_id);
+    wait("the follow-up's end", || TURN_THREADS.load(Ordering::SeqCst) == 0);
+    let record = fs::read_to_string(path_of(&t, &mission_id)).unwrap();
+    assert!(record.contains("And then?"), "the named turn is the one that was asked");
+}
