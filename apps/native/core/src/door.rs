@@ -893,6 +893,53 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The window persists its open folder in workspace.json (native::set_open_folder).
+    /// Electron main/index.ts:10387–10399 lists the open project's workspaceId,
+    /// never an app-supplied folder. Read the receipt fresh for every list.
+    fn listing_folder(&self) -> Option<PathBuf> {
+        let native = self.store.root().join("workspace.json");
+        // On first launch, the Native window can still be using Electron's
+        // remembered choice. A *present* but unreadable Native choice is not
+        // evidence for that fallback: prefer no disclosure to the wrong project.
+        let file = match std::fs::symlink_metadata(&native) {
+            Ok(_) => native,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.store.electron().join("workspace.json"),
+            Err(_) => return None,
+        };
+        let folder = PathBuf::from(crate::workspace_launch::read_remembered_workspace(&file)?);
+        (folder.is_absolute() && folder.is_dir()).then_some(folder)
+    }
+
+    fn read_turn(&self, mission: &str, workspace: Option<&str>) -> Option<Turn> {
+        let path = crate::native::find_ledger(mission)?;
+        let records = crate::ledger::Tail::new(&path, 0).poll();
+        if let Some(id) = workspace {
+            // A summary is only a hint: check the record actually about to
+            // leave the door, even if an imported copy replaced its cached row.
+            let meta = records.iter().find(|r| r["recordType"] == "mission.created")?.get("metadata")?;
+            if meta["workspaceId"].as_str() != Some(id) || meta["missionId"].as_str() != Some(mission) {
+                return None;
+            }
+        }
+        Turn::from_records(&records)
+    }
+
+    fn conversations_in(&self, folder: &Path) -> Vec<Turn> {
+        let workspace = crate::workspace_settings::workspace_id_for(folder);
+        // Electron reads the window's history cap (mission-history.ts:54,
+        // 911–912) and then selects 20 newest tips in its open project,
+        // rather than exhausting the cap on other projects first.
+        let Some(listed) = crate::native::list_recent(crate::native::MAX_LISTED_MISSIONS, true) else {
+            return Vec::new();
+        };
+        listed.summaries.iter()
+            .filter(|s| s.workspace_id.as_deref() == Some(workspace.as_str()))
+            .filter(|s| self.newest(&s.mission_id).as_deref() == Some(s.mission_id.as_str()))
+            .filter_map(|s| self.read_turn(&s.mission_id, Some(&workspace)))
+            .take(20)
+            .collect()
+    }
+
     fn efforts(&self) -> std::collections::HashMap<String, String> {
         crate::people::team_read_only(&self.store).map_or_else(|_| Default::default(), |team| Self::efforts_in(&team))
     }
@@ -1033,9 +1080,7 @@ impl Locust for Engine {
     }
 
     fn read(&self, mission: &str) -> Option<Turn> {
-        let path = crate::native::find_ledger(mission)?;
-        let records = crate::ledger::Tail::new(&path, 0).poll();
-        Turn::from_records(&records)
+        self.read_turn(mission, None)
     }
 
     fn newest(&self, mission: &str) -> Option<String> {
@@ -1059,16 +1104,21 @@ impl Locust for Engine {
     }
 
     fn conversations(&self) -> Vec<Turn> {
-        let Some(listed) = crate::native::list_recent(60, true) else {
-            return Vec::new();
+        self.listing_folder().map(|folder| self.conversations_in(&folder)).unwrap_or_default()
+    }
+
+    fn listed_conversations(&self) -> (Vec<Turn>, Vec<crate::door_cloud::CloudChat>) {
+        let Some(folder) = self.listing_folder() else {
+            return (Vec::new(), Vec::new());
         };
-        listed
-            .summaries
-            .iter()
-            .filter(|s| self.newest(&s.mission_id).as_deref() == Some(s.mission_id.as_str()))
-            .filter_map(|s| self.read(&s.mission_id))
-            .take(20)
-            .collect()
+        let turns = self.conversations_in(&folder);
+        // Native also lists Claude's cloud sessions, unlike Electron's door.
+        // These carry a folder, not a ledger workspaceId. Scope the extension
+        // to the same exact folder as the local list (ClaudeCloud::list).
+        let cloud = self.cloud_chats().into_iter()
+            .filter(|chat| Path::new(&chat.session.folder) == folder.as_path())
+            .collect();
+        (turns, cloud)
     }
 
     fn conversation_titles(&self) -> serde_json::Map<String, Value> {
