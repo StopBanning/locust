@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SOCKET: &str = "br.sock";
+pub(super) const SOCKET: &str = "br.sock";
 const LOCK: &str = "br.lock";
 const VERSION: u32 = 1;
 const MAX_REQUEST: u64 = 512 * 1024;

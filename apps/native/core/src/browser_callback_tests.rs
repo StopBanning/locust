@@ -248,3 +248,20 @@ fn an_old_window_cannot_be_mistaken_for_a_browser_owner() {
     assert!(Remote::register(Wire::new(stream), "m_one", "tm_one", Path::new("/tmp")).is_none());
     worker.join().unwrap();
 }
+
+#[test]
+fn the_browser_callback_does_not_replace_a_file_or_follow_a_lock_symlink() {
+    let root = std::env::temp_dir().join(format!("browser-socket-{}", crate::native::uuid_v4().unwrap()));
+    fs::create_dir_all(root.join("native")).unwrap();
+    let store = store(&root);
+    let host: Shared = Arc::default();
+    let socket = store.root().join(SOCKET);
+    fs::write(&socket, b"not a socket").unwrap();
+    assert!(Server::start(store.clone(), host.clone()).err().unwrap().contains("must be its own file"));
+    assert_eq!(fs::read(&socket).unwrap(), b"not a socket");
+    fs::remove_file(store.root().join(LOCK)).unwrap();
+    std::os::unix::fs::symlink(&socket, store.root().join(LOCK)).unwrap();
+    assert!(Server::start(store.clone(), host).err().unwrap().contains("must be its own file"));
+    assert_eq!(fs::read(&socket).unwrap(), b"not a socket");
+    fs::remove_dir_all(root).unwrap();
+}

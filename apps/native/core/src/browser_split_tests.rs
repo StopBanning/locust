@@ -34,6 +34,12 @@ fn a_window_browser_answers_a_separately_started_turn() {
             return;
         }
         let _engine = crate::engine_process::Server::start(store.root()).unwrap();
+        fs::write(root.join("engine_ready"), b"").unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while !root.join("engine_go").exists() {
+            assert!(Instant::now() < until, "the peer identity witness did not finish");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut command = Process::new("unused");
         let _registration = Registration::prepare(
             &mut command, "claude", "m_browser_split", "tm_fixture", &root,
@@ -60,7 +66,26 @@ fn a_window_browser_answers_a_separately_started_turn() {
         assert!(Instant::now() < until, "window did not offer its browser");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let out = child("engine", &root).output().unwrap();
+    let mut engine = child("engine", &root)
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while !root.join("engine_ready").exists() {
+        assert!(engine.try_wait().unwrap().is_none(), "engine fixture exited before listening");
+        assert!(Instant::now() < until, "engine did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // A third process, even on this local account, is not the engine's per-turn registration.
+    let mut impostor = UnixStream::connect(root.join("native").join(callback::SOCKET)).unwrap();
+    impostor.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let _ = writeln!(impostor, "{}", json!({"op":"register","version":1,"mission":"m_fake","teammate":"tm_fixture","folder":root}));
+    let mut reply = String::new();
+    match BufReader::new(impostor).read_line(&mut reply) {
+        Ok(0) => {},
+        Err(e) if matches!(e.kind(), io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe) => {},
+        other => panic!("a third process was not refused: {other:?} {reply}"),
+    }
+    fs::write(root.join("engine_go"), b"").unwrap();
+    let out = engine.wait_with_output().unwrap();
     fs::write(root.join("done"), b"").unwrap();
     assert!(window.wait().unwrap().success());
     fs::remove_dir_all(root).unwrap();
