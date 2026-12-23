@@ -331,3 +331,32 @@ fn backup_has_the_box_and_wrapping_buttons_drawn_by_electron() {
         }
     }
 }
+
+#[test]
+fn retention_preview_draws_the_raised_plan_without_moving_the_review_row() {
+    let mut rt = fixture(true, FontSmoothing::Off, |s| {
+        s.settings_panel.privacy.retention = crate::backup_section::RetentionUiState::Preview {
+            days: 30, summary: "1 finished turn would be deleted.".into(), ids: vec!["fixture".into()],
+        };
+    });
+    let rule = CSS.split_once(".lc-retention__plan {\n  padding:").unwrap().1.split_once('}').unwrap().0;
+    assert!(rule.contains("border: 1px solid var(--lc-border-card);"));
+    assert!(rule.contains("background: var(--lc-bg-raised);"));
+    for width in [1215.0, 360.0] {
+        rt.set_viewport((width, 1350.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let l = crate::look::controls::Look::new(true);
+        let preview = element(&rt, "retention-plan");
+        let row = element(&rt, "privacy-retention");
+        let summary = element(&rt, "retention-preview-summary");
+        let confirm = element(&rt, "retention-confirm");
+        assert_eq!(preview.fill, l.c("bg-raised"));
+        assert_eq!(preview.border, l.c("border-card"));
+        near(preview.radius, l.t.px("radius-control"));
+        near(preview.rect[1] - row.rect[1] - row.rect[3], l.t.px("space-4"));
+        near(summary.rect[0] - preview.rect[0], l.t.px("space-4") + 1.0);
+        assert_eq!(confirm.fill, l.c("red-tint"));
+        near(confirm.rect[3], 30.0);
+        assert!(confirm.focusable);
+    }
+}
