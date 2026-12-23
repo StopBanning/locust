@@ -959,6 +959,39 @@ impl Lines {
     }
 }
 
+/// A ledger may be replaced or rewritten between polls. Appends preserve the
+/// identity; a same-size rewrite or shortening requires a fresh read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    made: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+impl FileStamp {
+    fn of(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            made: metadata.created().ok(),
+            #[cfg(unix)]
+            identity: (metadata.dev(), metadata.ino()),
+        }
+    }
+    fn same_file(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        if self.identity != other.identity { return false; }
+        self.made == other.made
+    }
+    fn preserves_prefix(&self, other: &Self) -> bool {
+        self.same_file(other) && (other.len > self.len
+            || (other.len == self.len && other.modified == self.modified))
+    }
+}
+
 /// Offset includes bytes in the retained incomplete last line.
 pub struct Tail {
     path: PathBuf,
@@ -969,6 +1002,7 @@ pub struct Tail {
     lines: Lines,
     marker: Vec<u8>,
     first: bool,
+    stamp: Option<FileStamp>,
 }
 
 impl Tail {
@@ -982,6 +1016,7 @@ impl Tail {
             lines: Lines::default(),
             marker: Vec::new(),
             first: true,
+            stamp: None,
         }
     }
 
@@ -1001,13 +1036,15 @@ impl Tail {
         // Production code never requests write, append, truncate, or create access.
         let mut file = OpenOptions::new().read(true).open(&self.path)?;
         let meta = file.metadata()?;
-        let modified = meta.modified().ok();
+        let stamp = FileStamp::of(&meta);
+        let modified = stamp.modified;
 
         // Fix 1: stage offset/lines/marker/reset locally and guard marker subtraction so polls commit atomically.
         let mut offset = self.offset;
         let mut lines = self.lines.clone();
         let mut marker = self.marker.clone();
-        let mut reset = meta.len() < offset;
+        let mut reset = meta.len() < offset
+            || self.stamp.as_ref().is_some_and(|old| !old.preserves_prefix(&stamp));
         if !reset && !marker.is_empty() {
             if offset < marker.len() as u64 {
                 reset = true;
@@ -1063,6 +1100,7 @@ impl Tail {
         }
 
         self.modified = modified;
+        self.stamp = Some(stamp);
         self.offset = offset;
         self.lines = lines;
         self.marker = marker;
@@ -2672,6 +2710,55 @@ fn decision_from_record(turn: &Transcript) -> Option<crate::protocol_tags::Decis
     crate::protocol_tags::parse_decision(last)
 }
 
+/// Boundary of the assembled *non-tip* turns. The tip may replace the last
+/// metadata row (a stitched handoff), so restore its old value as well as the
+/// lengths. The settled vectors themselves stay in Session::last; appending a
+/// record truncates just the old tip and reuses their allocation and contents.
+#[derive(Default)]
+struct ProjectionBoundary {
+    items: usize,
+    timings: usize,
+    metas: usize,
+    last_meta: Option<Metadata>,
+    links: usize,
+    context: Option<crate::context_usage::Reading>,
+    cost: Option<crate::benchmark::RunCost>,
+}
+impl ProjectionBoundary {
+    fn capture(snapshot: &Snapshot) -> Self {
+        Self {
+            items: snapshot.items.len(), timings: snapshot.timings.len(),
+            metas: snapshot.turn_metas.len(), last_meta: snapshot.turn_metas.last().cloned(),
+            links: snapshot.peer_links.len(), context: snapshot.context.clone(), cost: snapshot.cost.clone(),
+        }
+    }
+    fn restore(&self, snapshot: &mut Snapshot) {
+        snapshot.items.truncate(self.items);
+        snapshot.timings.truncate(self.timings);
+        snapshot.turn_metas.truncate(self.metas);
+        if let (Some(last), Some(old)) = (snapshot.turn_metas.last_mut(), &self.last_meta) {
+            *last = old.clone();
+        }
+        snapshot.peer_links.truncate(self.links);
+        if let Some(index) = &mut snapshot.peer_link_index {
+            index.remove(&snapshot.tip);
+        }
+        snapshot.turn_edits.remove(&snapshot.tip);
+        snapshot.context.clone_from(&self.context);
+        snapshot.cost.clone_from(&self.cost);
+    }
+}
+
+#[derive(Default)]
+struct ProjectionPrefix {
+    len: usize,
+    boundary: ProjectionBoundary,
+    // These are the inputs to the next turn, never the tip's own contributions.
+    by_id: HashMap<String, Metadata>,
+    carried: Vec<PlanStep>,
+    said: HashSet<String>,
+}
+
 /// A follow-up is a NEW mission file although MCP returns the original conversation ID.
 pub struct Session {
     dir: PathBuf,
@@ -2685,20 +2772,27 @@ pub struct Session {
     assume_live: bool,
     readers: Vec<Reader>,
     scanned: Option<Instant>,
-    headers: HashMap<PathBuf, (u64, Metadata)>,
+    headers: HashMap<PathBuf, (FileStamp, Metadata)>,
     rescan: Duration,
     listed: bool,
     /// What the last poll gave, given again by a poll that finds nothing new (`poll`).
     last: Option<Snapshot>,
+    prefix: Option<ProjectionPrefix>,
     /// Each folder as the last scan found it (when it was last changed; None when it could not be read), and when
     /// that scan began: a folder changes when a file is made in it, so an ended tip's follow-up shows as a change.
     folders_seen: Vec<Option<SystemTime>>,
     scan_began: Option<SystemTime>,
-    /// Folder scans made, and snapshots built, for tests.
+    /// Folder scans made, and snapshots assembled, for tests.
     #[cfg(test)]
     scans: usize,
     #[cfg(test)]
     builds: usize,
+    /// Individual turn projections made, independent of cheap tip status checks.
+    #[cfg(test)]
+    projected_turns: usize,
+    /// Tip file polls, including unchanged live observations.
+    #[cfg(test)]
+    tip_reads: usize,
     /// Ledger headers this reader opened a file to read, for tests.
     #[cfg(test)]
     heads: usize,
@@ -2709,16 +2803,13 @@ pub struct Session {
 /// opens only a file no reader has seen, or one made again or cut shorter since. Before round 34 each reader kept its
 /// own, so opening a conversation the window had not read yet opened every ledger in both folders to find its chain.
 mod read_headers {
-    use super::Metadata;
+    use super::{FileStamp, Metadata};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{LazyLock, Mutex};
-    use std::time::SystemTime;
-
-    /// A header as read: the file's length and when it was made, then.
+    /// A header as read: the identity, length and write time of its file.
     struct Kept {
-        len: u64,
-        made: Option<SystemTime>,
+        stamp: FileStamp,
         metadata: Metadata,
     }
 
@@ -2728,13 +2819,13 @@ mod read_headers {
     pub(super) fn kept(path: &Path, now: &std::fs::Metadata) -> Option<Metadata> {
         let kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         kept.get(path)
-            .filter(|kept| kept.len <= now.len() && kept.made == now.created().ok())
+            .filter(|kept| kept.stamp.preserves_prefix(&FileStamp::of(now)))
             .map(|kept| kept.metadata.clone())
     }
 
     pub(super) fn keep(path: &Path, now: &std::fs::Metadata, metadata: &Metadata) {
         let mut kept = KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        kept.insert(path.to_owned(), Kept { len: now.len(), made: now.created().ok(), metadata: metadata.clone() });
+        kept.insert(path.to_owned(), Kept { stamp: FileStamp::of(now), metadata: metadata.clone() });
     }
 }
 
@@ -2754,12 +2845,17 @@ impl Session {
             rescan: RESCAN,
             listed: false,
             last: None,
+            prefix: None,
             folders_seen: Vec::new(),
             scan_began: None,
             #[cfg(test)]
             scans: 0,
             #[cfg(test)]
             builds: 0,
+            #[cfg(test)]
+            projected_turns: 0,
+            #[cfg(test)]
+            tip_reads: 0,
             #[cfg(test)]
             heads: 0,
         }
@@ -2845,7 +2941,7 @@ impl Session {
     /// has read nothing yet has nothing to be behind.
     pub fn changed_on_disk(&self) -> bool {
         self.readers.iter().any(|r| match fs::metadata(&r.tail.path) {
-            Ok(meta) => meta.len() != r.tail.offset || meta.modified().ok() != r.tail.modified,
+            Ok(meta) => r.tail.stamp.as_ref().is_none_or(|old| *old != FileStamp::of(&meta)),
             Err(_) => true,
         }) || (self.scan_began.is_some() && !self.folders_unchanged())
     }
@@ -2934,16 +3030,34 @@ impl Session {
         // Whether this poll found anything the last snapshot does not hold: a file joined or left the chain, or a
         // reader read something new.
         let mut changed = self.last.is_none();
-        // An ended tip is re-scanned as soon as a folder changes (its follow-up is a new file), not on every poll: the
-        // scan lists and stats every ledger in the folders, which an open conversation's idle polls paid for each time.
-        if self.scanned.is_none_or(|at| at.elapsed() >= self.rescan) || (tip_finished && !self.folders_unchanged()) {
+        let prefix_len = self.prefix.as_ref().map_or(0, |prefix| prefix.len);
+        let mut invalidate_prefix = false;
+        // Stat each known reader once. Even while a running tip defers
+        // periodic folder enumeration, replacing or shortening a known file
+        // may change its continuation metadata and needs a new chain now.
+        let mut stamps: Vec<_> = self.readers.iter().map(|reader|
+            fs::metadata(&reader.tail.path).ok().map(|metadata| FileStamp::of(&metadata))
+        ).collect();
+        let known_file_changed_shape = self.readers.iter().zip(&stamps).any(|(reader, stamp)| {
+            match (&reader.tail.stamp, stamp) {
+                (Some(old), Some(now)) => !old.preserves_prefix(now),
+                (Some(_), None) => true,
+                _ => false,
+            }
+        });
+        // A changed branch or path invalidates anything that depended on it.
+        if known_file_changed_shape || self.scanned.is_none_or(|at| at.elapsed() >= self.rescan)
+            || (tip_finished && !self.folders_unchanged())
+        {
             let paths = self.chain()?;
             changed |= paths.len() != self.readers.len()
-                || paths.iter().zip(&self.readers).any(|((id, _), r)| *id != r.id);
+                || paths.iter().zip(&self.readers).any(|((id, path), r)| *id != r.id || *path != r.tail.path);
+            invalidate_prefix = paths.len() <= prefix_len
+                || paths.iter().zip(&self.readers).take(prefix_len).any(|((id, path), r)| *id != r.id || *path != r.tail.path);
             let mut old: HashMap<_, _> =
                 self.readers.drain(..).map(|r| (r.id.clone(), r)).collect();
             for (id, path) in paths {
-                self.readers.push(old.remove(&id).unwrap_or_else(|| Reader {
+                self.readers.push(old.remove(&id).filter(|r| r.tail.path == path).unwrap_or_else(|| Reader {
                     id,
                     tail: Tail::new(path, 0),
                     transcript: Transcript::default(),
@@ -2952,6 +3066,8 @@ impl Session {
                 }));
             }
             self.scanned = Some(Instant::now());
+            // The new chain may have a different order or path.
+            stamps.clear();
         }
 
         let count = self.readers.len();
@@ -2960,73 +3076,124 @@ impl Session {
             if is_tip {
                 reader.drained = false;
             }
-            // Fix 5: drain an ancestor once more after a child file appears so final parent lines are not missed.
-            if is_tip
-                || !reader.drained
-                || reader.tail.offset == 0
-                || !reader.tail.lines.pending.is_empty()
+            // An ancestor can receive a late diagnostic, checkpoint or receipt
+            // even after a child joined. Stat drained readers, but read their
+            // body again only when their stamp changed.
+            let changed_ancestor = !is_tip && reader.drained && match stamps.get(index) {
+                Some(stamp) => reader.tail.stamp != *stamp,
+                None => fs::metadata(&reader.tail.path).map_or(true, |m| {
+                    reader.tail.stamp.as_ref().is_none_or(|old| *old != FileStamp::of(&m))
+                }),
+            };
+            if is_tip || !reader.drained || changed_ancestor
+                || reader.tail.offset == 0 || !reader.tail.lines.pending.is_empty()
             {
+                #[cfg(test)]
+                if is_tip { self.tip_reads += 1; }
                 let records = reader.tail.poll();
                 if reader.tail.reset {
                     reader.transcript = Transcript::default();
                 }
                 reader.transcript.error = reader.tail.error;
                 if let Some(kind) = reader.transcript.error {
+                    // Some earlier readers may already have applied new records.
+                    // A failed poll must never retain a stale projection on retry.
+                    self.last = None;
+                    self.prefix = None;
                     return Err(kind.into());
                 }
                 let empty_poll = records.is_empty();
                 if reader.tail.reset || !empty_poll {
                     reader.edits = None;
                     changed = true;
+                    invalidate_prefix |= index < prefix_len;
                 }
                 reader.transcript.apply(records);
-                if !is_tip
-                    && reader.tail.offset > 0
-                    && reader.tail.lines.pending.is_empty()
+                if !is_tip && reader.tail.offset > 0 && reader.tail.lines.pending.is_empty()
                     && (!reader.transcript.running || empty_poll)
                 {
                     reader.drained = true;
                 }
             }
+            // A checkpoint is written outside the ledger after its ending.
+            // Do not freeze the 'no diff yet' placeholder into a reused prefix.
+            if index < prefix_len && reader.edits.is_none()
+                && self.checkpoints.as_ref().is_none_or(|(s, w)| crate::checkpoints::turn_recorded(s, w, &reader.id))
+            {
+                changed = true;
+                invalidate_prefix = true;
+            }
         }
         let now = self.replay_now.unwrap_or_else(chrono::Utc::now);
-        // Nothing new, and nothing the snapshot shows that changes with the clock alone (a tip still running goes quiet
-        // or loses its engine; a turn's diff waits for its checkpoint; the start's label is to the minute): the last
-        // snapshot stands. An open conversation is polled continuously, and rebuilding it from every turn's records
-        // made each idle poll cost the whole conversation (SOAK-NOTES row 5).
-        if !changed
-            && let Some(last) = &self.last
-            && last.started_label_minute == now.timestamp().div_euclid(60)
-            && self.readers.last().is_some_and(|r| !r.transcript.running)
-            && self.readers.iter().all(|r| r.edits.is_some())
+        let minute = now.timestamp().div_euclid(60);
+        // Even without records, quiet time / engine loss, start phase, a late
+        // checkpoint, and the start's minute can change the visible snapshot.
+        let mut running = false;
+        if let Some(reader) = self.readers.last_mut() {
+            running = reader.transcript.running
+                && (self.assume_live || (fresh(reader.tail.modified, SystemTime::now()) && !crate::native::orphaned(&reader.id)));
+            if running {
+                let label = if crate::start_timing::reading_folder(&reader.tail.path) {
+                    Some(crate::start_timing::start_phase_label(Some(crate::start_timing::Phase::ReadingFolder), ""))
+                } else if crate::start_timing::first_setup(&reader.tail.path) {
+                    reader.transcript.metadata.as_ref().and_then(|m| crate::start_timing::setting_up_label(&m.runtime))
+                } else {
+                    reader.transcript.metadata.as_ref().and_then(|m| crate::thread_view::launched_phase_label(&m.runtime))
+                };
+                if reader.transcript.starting_label != label {
+                    reader.transcript.set_starting_label(label);
+                    changed = true;
+                }
+            }
+            if !running && reader.edits.is_none()
+                && self.checkpoints.as_ref().is_none_or(|(s, w)| crate::checkpoints::turn_recorded(s, w, &reader.id))
+            {
+                changed = true;
+            }
+        }
+        // A live observation checks current status each time, but need not
+        // assemble a snapshot or project any turn again.
+        if !changed && !invalidate_prefix && let Some(last) = &self.last
+            && last.started_label_minute == minute && last.running == running
         {
             return Ok(last.clone());
         }
-
         #[cfg(test)]
-        {
-            self.builds += 1;
-        }
-        let mut snapshot = Snapshot::default();
-        let mut by_id = HashMap::new();
-        // The plan the turn before ended with: a turn's card shows its own steps (Thread.tsx carriedPlan).
-        let mut carried: Vec<PlanStep> = Vec::new();
-        // What an earlier turn already said, which a later one does not say again (Thread.tsx `saidBefore`).
-        let mut said: HashSet<String> = HashSet::new();
-        for index in 0..count {
+        { self.builds += 1; }
+
+        let (mut snapshot, mut prefix) = match (self.last.take(), self.prefix.take()) {
+            (Some(mut last), Some(prefix)) if !invalidate_prefix && prefix.len < count => {
+                prefix.boundary.restore(&mut last);
+                (last, prefix)
+            }
+            _ => (Snapshot::default(), ProjectionPrefix::default()),
+        };
+        // A new child converts yesterday's tip into a settled ancestor. Its
+        // CarryOn offer is no longer drawn, so project it once before the child.
+        for index in prefix.len..count {
+            #[cfg(test)]
+            { self.projected_turns += 1; }
             let (earlier, rest) = self.readers.split_at_mut(index);
             let reader = &mut rest[0];
             let is_tip = index + 1 == count;
+            if is_tip {
+                prefix.len = index;
+                prefix.boundary = ProjectionBoundary::capture(&snapshot);
+            }
+            let mut tip_id = None;
             if index == 0 {
                 snapshot.started_at = reader.transcript.metadata.as_ref().map(|m| m.created_at.clone()).unwrap_or_default();
                 snapshot.started_label_minute = now.timestamp().div_euclid(60);
             }
             let mut stitched = false;
             if let Some(m) = &reader.transcript.metadata {
-                by_id.insert(m.mission_id.clone(), m.clone());
+                let old = prefix.by_id.insert(m.mission_id.clone(), m.clone());
+                if is_tip {
+                    tip_id = Some((m.mission_id.clone(), old));
+                }
                 // `conversation_turns(m)` ends with m's own turn, so only the seam is asked. Walking the conversation
                 // back from every turn made each poll cost the square of its length (SOAK-NOTES row 5).
-                stitched = crate::conversation_turns::stitched_handoff(m, &by_id).is_some();
+                stitched = crate::conversation_turns::stitched_handoff(m, &prefix.by_id).is_some();
                 if stitched && let Some(from) = snapshot.turn_metas.last() {
                     let mut to = m.clone();
                     // Older native and Electron records leave the reason on the preceding turn.
@@ -3064,7 +3231,7 @@ impl Session {
                 first_at,
                 last_at,
             });
-            let before = std::mem::replace(&mut carried, last_plan_of(reader.transcript.events.values()));
+            let before = &prefix.carried;
             let worked = worked_steps(reader.transcript.events.values());
             let turn_items: Vec<Item> =
                 reader
@@ -3074,14 +3241,17 @@ impl Session {
                     .filter(|item| (is_tip || !matches!(item, Item::CarryOn { .. })) && (!stitched || !matches!(item, Item::User(_))))
                     .filter_map(|item| match item {
                         Item::Plan { id, steps, finished, stopped, proposed } => {
-                            let own = this_turns_steps(steps, &before, &worked);
+                            let own = this_turns_steps(steps, before, &worked);
                             (!own.is_empty()).then(|| Item::Plan { id: id.clone(), steps: own, finished: *finished, stopped: *stopped, proposed: *proposed })
                         }
                         other => Some(other.clone()),
                     })
-                    .filter_map(|item| not_said_before(item, &said))
+                    .filter_map(|item| not_said_before(item, &prefix.said))
                     .collect();
-            said.extend(said_keys(&turn_items));
+            if !is_tip {
+                prefix.said.extend(said_keys(&turn_items));
+                prefix.carried = last_plan_of(reader.transcript.events.values());
+            }
             snapshot.items.extend(turn_items);
             if reader
                 .transcript
@@ -3100,21 +3270,17 @@ impl Session {
                     *snapshot.turn_metas.last_mut().unwrap() = shown;
                 } else { snapshot.turn_metas.push(m.clone()); }
             }
+            let links_begin = snapshot.peer_links.len();
             for link in &reader.transcript.peer_links {
-                snapshot
-                    .peer_links
-                    .push((reader.id.clone(), link.clone()));
+                snapshot.peer_links.push((reader.id.clone(), link.clone()));
+            }
+            if links_begin < snapshot.peer_links.len() {
+                snapshot.peer_link_index.get_or_insert_with(HashMap::new)
+                    .insert(reader.id.clone(), (links_begin..snapshot.peer_links.len()).collect());
             }
             // What the conversation has cost so far: the turns before this one, and this one's receipt.
             snapshot.cost = crate::relay::conversation_cost([snapshot.cost.take()], reader.transcript.cost.clone());
-            snapshot.tip = reader.id.clone();
-            // Not running once its engine is gone (E5): a turn whose process died has no ending, and its ledger may
-            // have been written a moment ago, so the quiet window alone would show it running for fifteen minutes.
-            snapshot.running = reader.transcript.running
-                && ((is_tip && self.assume_live)
-                    || (fresh(reader.tail.modified, SystemTime::now()) && !crate::native::orphaned(&reader.id)));
-            snapshot.interrupted = !snapshot.running && reader.transcript.running;
-            let turn_edits = if is_tip && snapshot.running {
+            let turn_edits = if is_tip && running {
                 reader.edits = None;
                 None
             } else {
@@ -3137,19 +3303,16 @@ impl Session {
                 reader.edits.clone()
             };
             snapshot.turn_edits.insert(reader.id.clone(), turn_edits);
-            // Electron's start-phase update is live, and its label stops when the runtime starts doing work.
-            if is_tip && snapshot.running {
-                let label = if crate::start_timing::reading_folder(&reader.tail.path) {
-                    Some(crate::start_timing::start_phase_label(Some(crate::start_timing::Phase::ReadingFolder), ""))
-                } else if crate::start_timing::first_setup(&reader.tail.path) {
-                    reader.transcript.metadata.as_ref().and_then(|m| crate::start_timing::setting_up_label(&m.runtime))
-                } else {
-                    reader.transcript.metadata.as_ref().and_then(|m| crate::thread_view::launched_phase_label(&m.runtime))
-                };
-                if reader.transcript.starting_label != label {
-                    reader.transcript.set_starting_label(label);
-                }
+            if !is_tip {
+                continue;
             }
+            if let Some((id, old)) = tip_id {
+                if let Some(old) = old { prefix.by_id.insert(id, old); }
+                else { prefix.by_id.remove(&id); }
+            }
+            snapshot.tip = reader.id.clone();
+            snapshot.running = running;
+            snapshot.interrupted = !running && reader.transcript.running;
             snapshot.live = if snapshot.running { reader.transcript.live.clone() } else { None };
             snapshot.failed = reader.transcript.failed;
             if is_tip {
@@ -3191,12 +3354,16 @@ impl Session {
                 _ => None,
             };
         }
+        snapshot.started_label_minute = minute;
         snapshot.started_label = crate::time_marker::started_label(
             snapshot.started_marker_at(), now.with_timezone(&chrono::Local).naive_local(),
         );
-        snapshot.index_peer_links();
-        self.last = Some(snapshot.clone());
-        Ok(snapshot)
+        snapshot.peer_link_index.get_or_insert_with(HashMap::new);
+        // The public Snapshot is owned, so callers receive one final clone.
+        // No settled item was reassembled or copied within Session itself.
+        self.prefix = Some(prefix);
+        self.last = Some(snapshot);
+        Ok(self.last.as_ref().unwrap().clone())
     }
 
     /// The conversation's newest turn, read fresh from every folder this session lists (never a cached view).
@@ -3269,14 +3436,14 @@ impl Session {
             }
             let Ok(meta) = entry.metadata() else { continue };
             let path = entry.path();
-            let len = meta.len();
+            let stamp = FileStamp::of(&meta);
             let refresh = self
                 .headers
                 .get(&path)
-                .is_none_or(|(cached_len, _)| len < *cached_len);
+                .is_none_or(|(cached, _)| !cached.preserves_prefix(&stamp));
             // Another conversation's reader read this header already: a switch opens no file it has seen (round 34).
             if refresh && let Some(m) = read_headers::kept(&path, &meta) {
-                self.headers.insert(path.clone(), (len, m));
+                self.headers.insert(path.clone(), (stamp.clone(), m));
             } else if refresh && let Ok(records) = head(&path) {
                 #[cfg(test)]
                 {
@@ -3284,12 +3451,13 @@ impl Session {
                 }
                 if let Some(m) = records.iter().find_map(metadata) {
                     read_headers::keep(&path, &meta, &m);
-                    self.headers.insert(path.clone(), (len, m));
+                    self.headers.insert(path.clone(), (stamp.clone(), m));
                 } else {
                     self.headers.remove(&path);
                 }
             }
-            if self.headers.contains_key(&path) {
+            if let Some((kept_stamp, _)) = self.headers.get_mut(&path) {
+                *kept_stamp = stamp;
                 found.push((path, meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
             }
         }
@@ -3429,6 +3597,7 @@ mod tests {
     mod notice_once_tests { include!("notice_once_tests.rs"); }
     mod headless_replay_tests { include!("headless_replay_tests.rs"); }
     mod proposed_plan_ledger_tests { include!("proposed_plan_ledger_tests.rs"); }
+    mod reused_projection_tests { include!("ledger_reused_projection_tests.rs"); }
 
     fn synthetic_transcript(rows: Vec<Value>) -> Transcript {
         // Exercise the JSONL boundary, including raw-evidence removal.
@@ -4540,14 +4709,16 @@ mod tests {
 
     #[test]
     fn a_running_tip_is_read_again_on_every_poll() {
-        // A running tip goes quiet or loses its engine with the clock alone, so its snapshot is never given again.
+        // A running tip goes quiet or loses its engine with the clock alone:
+        // read its file every time, even if no visible field needs rebuilding.
         let temp = Temp::new();
         write(&temp.path("root"), &[created("root", "Root prompt")]);
         age_folder(&temp.0, Duration::from_secs(10));
         let mut session = Session::new(temp.0.clone(), "root".into());
         assert!(session.poll().unwrap().running);
         assert!(session.poll().unwrap().running);
-        assert_eq!(session.builds, 2);
+        assert_eq!(session.tip_reads, 2, "the active ledger was read on both observations");
+        assert_eq!(session.builds, 1, "unchanged content needs no assembly");
     }
 
     #[test]

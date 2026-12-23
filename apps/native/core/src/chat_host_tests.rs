@@ -955,3 +955,344 @@ fn chat_cards_watcher_keeps_running_after_a_panicking_look() {
         cards[0].text
     );
 }
+
+#[derive(Default)]
+struct GuardWire {
+    sent: Mutex<Vec<Sent>>,
+    edited: Mutex<Vec<(String, String)>>,
+    next: AtomicU64,
+    panic_send_once: AtomicBool,
+    panic_edit_once: AtomicBool,
+}
+
+impl ChatTransport for GuardWire {
+    fn stop(&self) {}
+    fn send(&self, _place: &str, text: &str, extra: &ChatSendExtra) -> Option<String> {
+        if self.panic_send_once.swap(false, Ordering::SeqCst) {
+            panic!("boom sending to chat");
+        }
+        self.sent.lock().unwrap().push(Sent { text: text.to_owned(), extra: extra.clone() });
+        Some(format!("gmsg_{}", self.next.fetch_add(1, Ordering::SeqCst)))
+    }
+    fn edit(&self, _place: &str, message: &str, text: &str) {
+        if self.panic_edit_once.swap(false, Ordering::SeqCst) {
+            panic!("boom editing chat card");
+        }
+        self.edited.lock().unwrap().push((message.to_owned(), text.to_owned()));
+    }
+    fn commands(&self, _list: &[ChatCommand]) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+struct GuardApp {
+    words: ChatWords,
+    wire: Arc<GuardWire>,
+    codes: AtomicU64,
+}
+
+impl ChatApp for GuardApp {
+    fn id(&self) -> ChatAppId { ChatAppId::Telegram }
+    fn file(&self) -> &'static str { "guard-chat.json" }
+    fn escape(&self, text: &str) -> String { text.to_owned() }
+    fn bold(&self, text: &str) -> String { format!("*{text}*") }
+    fn italic(&self, text: &str) -> String { format!("_{text}_") }
+    fn answer_parts(&self, name: &str, markdown: &str) -> Vec<String> { vec![format!("*{name}*\n\n{markdown}")] }
+    fn whole(&self, text: &str, room: usize) -> String {
+        crate::chat_apps::whole_within(text, room, |part| format!("`{part}`"), |more| format!("_+{more}_"))
+    }
+    fn card_max(&self) -> usize { 4_000 }
+    fn parse(&self, text: &str, _bot: &ChatBot) -> Option<ParsedCommand> {
+        let rest = text.trim().strip_prefix('/')?;
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        Some(ParsedCommand { command: parts.next()?.to_lowercase(), rest: parts.next().unwrap_or("").trim().to_owned() })
+    }
+    fn code_in(&self, text: &str, bot: &ChatBot) -> Option<String> {
+        self.parse(text, bot).filter(|p| p.command == "start" && !p.rest.is_empty()).map(|p| p.rest)
+    }
+    fn fresh_code(&self) -> String { format!("gcode_{}", self.codes.fetch_add(1, Ordering::SeqCst)) }
+    fn pairing(&self, bot: &ChatBot, code: &str, until: &str) -> (Option<ChatAppLink>, Option<ChatAppCode>) {
+        (Some(ChatAppLink { url: format!("https://t.me/{}?start={code}", bot.username), until: until.to_owned() }), None)
+    }
+    fn shown(&self, bot: &ChatBot) -> ChatAppBot {
+        ChatAppBot { username: bot.username.clone(), name: bot.name.clone(), invite: None, team: None, open: None }
+    }
+    fn shape(&self, given: &TokenInput) -> Result<String, String> {
+        match given {
+            TokenInput::Single(s) if s.starts_with("stand-in-") => Ok(s.clone()),
+            _ => Err("not a stand-in token".into()),
+        }
+    }
+    fn verify(&self, _secret: &str) -> Result<ChatBot, String> {
+        Ok(ChatBot { id: "7".into(), username: "tides_bot".into(), name: "Tides".into(), extra: BTreeMap::new() })
+    }
+    fn keeps(&self, secret: &str) -> bool { secret.starts_with("stand-in-") }
+    fn connect(&self, _secret: &str, _bot: &ChatBot, events: Arc<dyn ChatEvents>) -> Arc<dyn ChatTransport> {
+        events.connected();
+        self.wire.clone()
+    }
+    fn words(&self) -> &ChatWords { &self.words }
+}
+
+fn guard_temp_dir(label: &str) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let p = std::env::temp_dir().join(format!(
+        "locust-chat-host-guard-{label}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn guard_say(link: &Arc<ChatLink>, text: &str) {
+    static IDS: AtomicU64 = AtomicU64::new(1);
+    let id = IDS.fetch_add(1, Ordering::SeqCst).to_string();
+    link.handle_message(ChatIncoming {
+        from: "person".into(),
+        bot: false,
+        place: "chat_1".into(),
+        direct: true,
+        id: id.clone(),
+        text: Some(text.into()),
+        sent_at: chrono::Utc::now().timestamp_millis() as u64,
+        reply_to: None,
+        answer_to: Some(id),
+        name: Some("Sam".into()),
+        username: Some("sam_here".into()),
+        command: None,
+        respond: None,
+    });
+}
+
+fn paired_guard_link(dir: PathBuf, mission_id: &'static str) -> (Arc<ChatLink>, Arc<GuardWire>) {
+    let wire = Arc::new(GuardWire::default());
+    let app = Arc::new(GuardApp { words: words(), wire: wire.clone(), codes: AtomicU64::new(1) });
+    let link = create_chat_link(
+        app,
+        ChatLinkOptions {
+            directory: dir,
+            secrets: Arc::new(XorBox),
+            refusal: Arc::new(|| None),
+            computer: Arc::new(|| "DESK-PC".into()),
+            team: Arc::new(team),
+            start: Arc::new(move |_, _, _| ChatStart::Ok { mission_id: mission_id.into() }),
+            read: Arc::new(|_| None),
+            live: Arc::new(move |id| id == mission_id),
+            carried: Arc::new(|_| false),
+            waiting: Arc::new(Vec::new),
+            decide: Arc::new(|_| false),
+            changed: None,
+            note: None,
+            now: Some(Arc::new(|| chrono::Utc::now().timestamp_millis() as u64)),
+            typing_ms: Some(60_000),
+        },
+    );
+    let settings = link.set_token(TokenInput::Single("stand-in-token".into()));
+    let code = settings.link.expect("pairing link").url.split("start=").nth(1).unwrap().to_owned();
+    guard_say(&link, &format!("/start {code}"));
+    (link, wire)
+}
+
+fn sample_card(approval_id: &str, mission_id: &str, summary: &str, requested_at: &str) -> Request {
+    Request {
+        approval_id: approval_id.into(),
+        mission_id: mission_id.into(),
+        runtime: "claude".into(),
+        kind: Kind::Command,
+        summary: summary.into(),
+        detail: "Detail".into(),
+        cwd: None,
+        requested_at: requested_at.into(),
+        always_covers: None,
+        always_key: None,
+        data_sent_says: None,
+        reversible_says: None,
+        patch: None,
+        claude_input: None,
+        skippable: false,
+        answer_in: None,
+        questions: Vec::new(),
+    }
+}
+
+#[test]
+fn card_raised_continues_to_other_links_and_next_card_after_a_panicking_link() {
+    let root = guard_temp_dir("raised");
+    let (link_a, wire_a) = paired_guard_link(root.join("a"), "mission_1");
+    let (link_b, wire_b) = paired_guard_link(root.join("b"), "mission_1");
+    guard_say(&link_a, "/wren start work");
+    guard_say(&link_b, "/wren start work");
+
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let alerts = chat_alerts(
+        vec![link_a.clone(), link_b.clone()],
+        Arc::new(Vec::new),
+        Arc::new(|| false),
+        {
+            let c = clock.clone();
+            Arc::new(move || c.now_ms())
+        },
+        clock,
+    );
+    let mut hook = CardHook::new(vec![link_a.clone(), link_b.clone()], alerts);
+
+    wire_a.panic_send_once.store(true, Ordering::SeqCst);
+    let card1 = sample_card("ap_1", "mission_1", "First approval", "2026-01-01T00:00:01Z");
+    let card2 = sample_card("ap_2", "mission_1", "Second approval", "2026-01-01T00:00:02Z");
+    hook.tick(vec![card1.clone()], &|_| Some("Wren".into()), &|_| None, &|_| true);
+
+    assert!(
+        wire_b.sent.lock().unwrap().iter().any(|m| m.text.contains("First approval")),
+        "second link should still receive card after first link panics"
+    );
+
+    hook.tick(vec![card1, card2], &|_| Some("Wren".into()), &|_| None, &|_| true);
+    assert!(
+        wire_a.sent.lock().unwrap().iter().any(|m| m.text.contains("Second approval")),
+        "first link should receive the next card after recovering from a panic"
+    );
+
+    link_a.dispose();
+    link_b.dispose();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn card_hook_keeps_raising_next_card_when_phone_alerts_approval_panics() {
+    let root = guard_temp_dir("alerts-approval");
+    let (link, wire) = paired_guard_link(root.join("a"), "mission_1");
+    guard_say(&link, "/wren start work");
+    link.set_alerts(true);
+
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let panic_away = Arc::new(AtomicBool::new(true));
+    let card1 = sample_card("ap_1", "mission_1", "First card", "2026-01-01T00:00:01Z");
+    let card2 = sample_card("ap_2", "mission_1", "Second card", "2026-01-01T00:00:02Z");
+    let waiting_cards = Arc::new(Mutex::new(vec![card1.clone(), card2.clone()]));
+    let alerts = chat_alerts(
+        vec![link.clone()],
+        {
+            let w = waiting_cards.clone();
+            Arc::new(move || w.lock().unwrap().clone())
+        },
+        {
+            let p = panic_away.clone();
+            Arc::new(move || {
+                if p.swap(false, Ordering::SeqCst) {
+                    panic!("boom checking window away");
+                }
+                true
+            })
+        },
+        {
+            let c = clock.clone();
+            Arc::new(move || c.now_ms())
+        },
+        clock,
+    );
+    let mut hook = CardHook::new(vec![link.clone()], alerts);
+
+    hook.tick(vec![card1, card2], &|_| Some("Wren".into()), &|_| None, &|_| true);
+
+    assert!(!panic_away.load(Ordering::SeqCst), "first alerts.approval call should have panicked");
+    let sent = wire.sent.lock().unwrap();
+    assert!(
+        sent.iter().any(|m| m.text.contains("Second card")),
+        "second card in the same tick should still be raised after alerts.approval panics: {sent:?}"
+    );
+
+    link.dispose();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn card_settled_continues_to_other_links_and_next_settlement_after_a_panicking_link() {
+    let root = guard_temp_dir("settled");
+    let (link_a, wire_a) = paired_guard_link(root.join("a"), "mission_1");
+    let (link_b, wire_b) = paired_guard_link(root.join("b"), "mission_1");
+    guard_say(&link_a, "/wren start work");
+    guard_say(&link_b, "/wren start work");
+
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let alerts = chat_alerts(
+        vec![link_a.clone(), link_b.clone()],
+        Arc::new(Vec::new),
+        Arc::new(|| false),
+        {
+            let c = clock.clone();
+            Arc::new(move || c.now_ms())
+        },
+        clock,
+    );
+    let mut hook = CardHook::new(vec![link_a.clone(), link_b.clone()], alerts);
+
+    let card1 = sample_card("ap_1", "mission_1", "Settle first", "2026-01-01T00:00:01Z");
+    let card2 = sample_card("ap_2", "mission_1", "Settle second", "2026-01-01T00:00:02Z");
+    hook.tick(vec![card1.clone(), card2.clone()], &|_| Some("Wren".into()), &|_| None, &|_| true);
+
+    wire_a.panic_edit_once.store(true, Ordering::SeqCst);
+    hook.tick(vec![card2], &|_| Some("Wren".into()), &|r| (r.approval_id == "ap_1").then_some(SettledHow::Allowed), &|_| true);
+
+    assert!(
+        wire_b.edited.lock().unwrap().iter().any(|(_, text)| text.contains("Allowed in Locust.")),
+        "second link should still settle card 1 after first link panics"
+    );
+
+    hook.tick(Vec::new(), &|_| Some("Wren".into()), &|r| (r.approval_id == "ap_2").then_some(SettledHow::Denied), &|_| true);
+    assert!(
+        wire_a.edited.lock().unwrap().iter().any(|(_, text)| text.contains("Denied in Locust.")),
+        "first link should settle the next card after recovering from a panic"
+    );
+
+    link_a.dispose();
+    link_b.dispose();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn chat_alerts_delivers_to_other_links_and_next_alert_after_a_panicking_link() {
+    let root = guard_temp_dir("chat-alerts");
+    let (link_a, wire_a) = paired_guard_link(root.join("a"), "mission_1");
+    let (link_b, wire_b) = paired_guard_link(root.join("b"), "mission_1");
+    link_a.set_alerts(true);
+    link_b.set_alerts(true);
+
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let card1 = sample_card("ap_1", "mission_window", "Alert one", "2026-01-01T00:00:01Z");
+    let card2 = sample_card("ap_2", "mission_window", "Alert two", "2026-01-01T00:00:02Z");
+    let waiting_cards = Arc::new(Mutex::new(vec![card1.clone(), card2.clone()]));
+    let alerts = chat_alerts(
+        vec![link_a.clone(), link_b.clone()],
+        {
+            let w = waiting_cards.clone();
+            Arc::new(move || w.lock().unwrap().clone())
+        },
+        Arc::new(|| true),
+        {
+            let c = clock.clone();
+            Arc::new(move || c.now_ms())
+        },
+        clock.clone(),
+    );
+
+    wire_a.panic_send_once.store(true, Ordering::SeqCst);
+    alerts.approval(Some("Ada"), AskKind::Approval, Some("ap_1"));
+
+    assert!(
+        wire_b.sent.lock().unwrap().iter().any(|m| m.text.contains("Alert one")),
+        "second link should still receive the alert after first link panics"
+    );
+
+    alerts.approval(Some("Ada"), AskKind::Approval, Some("ap_2"));
+    clock.advance_ms(crate::phone_alerts::MERGE_MS as u64);
+    assert!(
+        wire_a.sent.lock().unwrap().iter().any(|m| m.text.contains("Alert two")),
+        "first link should receive the next alert after recovering from a panic"
+    );
+
+    link_a.dispose();
+    link_b.dispose();
+    let _ = std::fs::remove_dir_all(&root);
+}
+

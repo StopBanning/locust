@@ -92,7 +92,7 @@ fn voice_typing_only_records_after_accepting_the_local_cost_and_upload_notice() 
     )));
     let store = store::Store::new(profile.0.join("native"), profile.0.join("electron")).unwrap();
     std::fs::create_dir_all(store.root()).unwrap();
-    let settings = VoiceSettings::new(&store, &Secrets, "darwin");
+    let settings = voice_typing::VoiceSettings::new(&store, &Secrets, "darwin");
     settings
         .save(&serde_json::json!({"key": "made-up-test-only", "mode": "openai"}))
         .unwrap();
@@ -122,10 +122,13 @@ fn voice_typing_only_records_after_accepting_the_local_cost_and_upload_notice() 
     click(&mut rt, "voice-typing");
     wait(&mut rt, "voice-consent-allow");
     click(&mut rt, "voice-consent-allow");
-    assert!(
-        settings.settings().openai_consent,
-        "the actual Allow click must persist consent"
-    );
+    // Consent is written by the owner's worker (round 43 B), so it is read once the window has heard back.
+    let until = Instant::now() + Duration::from_secs(5);
+    while !settings.settings().openai_consent {
+        rt.frame(0.05);
+        assert!(Instant::now() < until, "the actual Allow click must persist consent");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let until = Instant::now() + Duration::from_secs(5);
     while !matches!(
         rt.state.voice.capture.as_ref().map(|c| &c.state),

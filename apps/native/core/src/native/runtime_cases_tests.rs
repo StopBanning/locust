@@ -106,7 +106,7 @@ fn no_cursor_turn_in_ask_starts_beside_an_edit_run_holding_connector_rules_in_it
 // The Windows-only Cursor start is later-platform (Windows and Linux stay on Electron until the Mac switch is done, as
 // the ledger's later-platform rows say); the Rust app runs on a Mac, where a read-only Cursor run keeps its sandbox
 // (codex_mission_tests.rs, `--mode ask --sandbox enabled`). Not ported:
-// case: runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run
+// later-platform: runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run
 
 /// One OpenCode 1 run through the engine: the config its command was given, the folder it ran in, and the prompt it
 /// was sent.

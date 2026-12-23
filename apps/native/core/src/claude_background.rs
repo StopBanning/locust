@@ -358,6 +358,15 @@ pub fn is_valid_session_id(id: &str) -> bool {
     (6..=64).contains(&len) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+#[path = "claude_background_journal.rs"]
+mod journal;
+
+/// The engine's account mutation holds the account's exclusive lease while
+/// asking this durable authority. Missing data is not the same as bad data.
+pub(crate) fn named_account_in_use(data: &Path, account: &str) -> bool {
+    journal::account_protected(&data.join("claude-background.json"), account)
+}
+
 /// One background turn, as it is kept across launches (`claude-background.json`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackgroundRun {
@@ -514,6 +523,13 @@ pub struct ClaudeCliOutput {
     pub stderr: String,
 }
 
+/// A normal exit status is evidence the child actually returned. No-status
+/// termination, a lost response, or an output-only host cannot provide it.
+pub struct BackgroundLaunchAnswer {
+    pub output: ClaudeCliOutput,
+    pub returned: bool,
+}
+
 /// Request to start a background turn via `claude --bg`.
 #[derive(Clone, Debug)]
 pub struct StartBackgroundRequest {
@@ -535,6 +551,17 @@ pub enum StartBackgroundOutcome {
     Refused { message: String, needs_trust: bool },
 }
 
+fn refused_start(said: &str) -> StartBackgroundOutcome {
+    let line = said.lines().map(str::trim).find(|part| !part.is_empty())
+        // The first 300 characters, as JavaScript's slice counts them: never mid-letter.
+        .map(|part| crate::groups::utf16_prefix(part, 300));
+    let message = match line {
+        Some(l) => format!("Claude Code did not start it in the background: {l}"),
+        None => "Claude Code did not start it in the background.".to_string(),
+    };
+    StartBackgroundOutcome::Refused { message, needs_trust: false }
+}
+
 /// Result of bringing a finished background run back into its conversation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BringInOutcome {
@@ -544,11 +571,20 @@ pub enum BringInOutcome {
 
 /// Host hooks for `BackgroundRuns` (CLI runner, session lookup, bring-in, clock, change notice).
 pub trait BackgroundHost {
+    fn account_use_lease(&self, _account: Option<&str>) -> Result<Option<std::fs::File>, String> { Ok(None) }
     fn replace_receipt(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         fs::rename(from, to)
     }
 
     fn run_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> ClaudeCliOutput;
+    /// Err is reserved for a known local refusal before a child was spawned.
+    /// The older output-only host contract cannot prove that, regardless of exit code.
+    fn start_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> Result<ClaudeCliOutput, String> {
+        Ok(self.run_claude(args, cwd, account))
+    }
+    fn start_observation(&self, args: &[String], cwd: &Path, account: Option<&str>) -> Result<BackgroundLaunchAnswer, String> {
+        self.start_claude(args, cwd, account).map(|output| BackgroundLaunchAnswer { output, returned: false })
+    }
     fn session_of(&self, conversation: &str, account: Option<&str>) -> Option<String>;
     fn auto_compact_flags(&self, _conversation: &str) -> Option<[String; 2]> { None }
     fn bring_in(&self, run: &BackgroundRun) -> BringInOutcome;
@@ -683,12 +719,19 @@ fn replacement_busy(error: &std::io::Error) -> bool {
 
 const SAVE_PROBLEM: &str = "A background run goes on outside Locust, but Locust could not write it down.";
 
+#[cfg(any(test, feature = "test-hooks"))]
+type ReceiptReplacer = std::sync::Arc<dyn Fn(&Path, &Path) -> std::io::Result<()> + Send + Sync>;
+
 pub struct BackgroundRuns<H: BackgroundHost> {
     file: PathBuf,
     host: H,
     runs: Option<Vec<BackgroundRun>>,
+    receipt_baseline: Vec<BackgroundRun>,
     watch: BackgroundWatch,
+    asked_accounts: Vec<Option<String>>,
     save_problem: Option<&'static str>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    receipt_replacer: Option<ReceiptReplacer>,
 }
 
 impl<H: BackgroundHost> BackgroundRuns<H> {
@@ -697,8 +740,12 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             file,
             host,
             runs: None,
+            receipt_baseline: Vec::new(),
             watch: BackgroundWatch::new(),
+            asked_accounts: Vec::new(),
             save_problem: None,
+            #[cfg(any(test, feature = "test-hooks"))]
+            receipt_replacer: None,
         }
     }
 
@@ -714,6 +761,15 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
                 .and_then(|v| v.as_array().cloned())
                 .map(|arr| arr.iter().filter_map(BackgroundRun::from_json).collect())
                 .unwrap_or_default();
+            let (kept, unclear) = journal::known_runs(&self.file);
+            let mut loaded: Vec<BackgroundRun> = loaded;
+            self.receipt_baseline = loaded.clone();
+            for run in kept {
+                if !loaded.iter().any(|old| old.id == run.id && old.account == run.account) {
+                    loaded.push(run);
+                }
+            }
+            if unclear { self.save_problem = Some(journal::UNCLEAR); }
             self.runs = Some(loaded);
         }
         self.runs.as_mut().expect("runs loaded")
@@ -723,18 +779,60 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         self.save_problem
     }
 
+    /// The actual receipt rename boundary, per manager, for a window test
+    /// to hold or refuse without touching another test's manager.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn set_receipt_replacer(&mut self, replace: ReceiptReplacer) {
+        self.receipt_replacer = Some(replace);
+    }
+
+    fn replace_receipt(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(replace) = &self.receipt_replacer {
+            return replace(from, to);
+        }
+        self.host.replace_receipt(from, to)
+    }
+
     /// The memory list remains authoritative during this window's lifetime:
     /// a failed save must not become a refused launch or a second CLI start.
     fn save(&mut self) {
         let result = self.write_receipt();
-        self.save_problem = result.is_err().then_some(SAVE_PROBLEM);
+        self.save_problem = result.is_err().then_some(SAVE_PROBLEM)
+            .or_else(|| journal::known_runs(&self.file).1.then_some(journal::UNCLEAR));
     }
 
-    fn write_receipt(&self) -> std::io::Result<()> {
+    fn write_receipt(&mut self) -> std::io::Result<()> {
         let Some(ref runs) = self.runs else {
             return Ok(());
         };
-        let arr: Vec<Value> = runs.iter().map(BackgroundRun::to_json).collect();
+        // Preserve other accounts' writes from another window. A stale copy
+        // changes only the entries it actually changed, while the index's
+        // mutation gate is held; a malformed list is never an empty fallback.
+        let _locked = journal::list_lock(&self.file)?;
+        let mut disk = journal::strict_list(&self.file)?;
+        let same = |a: &BackgroundRun, b: &BackgroundRun| a.id == b.id && a.account == b.account;
+        for before in &self.receipt_baseline {
+            if !runs.iter().any(|run| same(run, before)) {
+                if let Some(at) = disk.iter().position(|run| same(run, before)) {
+                    if disk[at] != *before { return Err(std::io::Error::other("Background receipt changed")); }
+                    disk.remove(at);
+                }
+            }
+        }
+        for run in runs {
+            let previous = self.receipt_baseline.iter().find(|old| same(old, run));
+            if previous == Some(run) { continue; }
+            if let Some(at) = disk.iter().position(|old| same(old, run)) {
+                if disk[at] != *run && previous.is_some_and(|old| *old != disk[at]) {
+                    return Err(std::io::Error::other("Background receipt changed"));
+                }
+                disk[at] = run.clone();
+            } else {
+                disk.push(run.clone());
+            }
+        }
+        let arr: Vec<Value> = disk.iter().map(BackgroundRun::to_json).collect();
         let body = serde_json::to_string_pretty(&arr).map_err(std::io::Error::other)?;
         let body = format!("{body}\n");
         if let Some(parent) = self.file.parent() {
@@ -746,8 +844,11 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         // Electron replace-file.ts:12–26, used by claude-background-runs.ts:89–101:
         // retry EPERM, EACCES, EBUSY 20 times, 100ms apart. Never rerun Claude.
         for attempt in 1..=20 {
-            match self.host.replace_receipt(&temp, &self.file) {
-                Ok(()) => return Ok(()),
+            match self.replace_receipt(&temp, &self.file) {
+                Ok(()) => {
+                    self.receipt_baseline = runs.clone();
+                    return Ok(());
+                },
                 Err(error) if attempt < 20 && replacement_busy(&error) => {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
@@ -762,10 +863,17 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
 
     /// Picks up where the last launch left off: watches what is open, brings back what ended meanwhile.
     pub fn resume(&mut self) -> Vec<String> {
-        let open: Vec<String> = self
-            .load()
+        let kept = journal::known_runs(&self.file).0;
+        let all = self.load();
+        for run in &kept {
+            if !all.iter().any(|old| old.id == run.id && old.account == run.account) {
+                all.push(run.clone());
+            }
+        }
+        let open: Vec<String> = all
             .iter()
-            .filter(|run| run.brought_in.is_none() && run.not_brought_in.is_none())
+            .filter(|run| (run.brought_in.is_none() && run.not_brought_in.is_none())
+                || kept.iter().any(|k| k.id == run.id && k.account == run.account))
             .map(|run| run.id.clone())
             .collect();
         if !open.is_empty() {
@@ -777,6 +885,16 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
 
     pub fn list(&mut self) -> Vec<BackgroundRun> {
         self.load().clone()
+    }
+
+    fn finish_definite_refusal(&mut self, admission: &journal::Admission) {
+        if admission.definitely_refused().is_err() {
+            self.save_problem = Some(journal::UNCLEAR);
+        } else if self.save_problem == Some(journal::UNCLEAR) && !journal::known_runs(&self.file).1 {
+            // Only the older unresolved-launch warning has been settled;
+            // never erase an independent ordinary-list save problem.
+            self.save_problem = None;
+        }
     }
 
     pub fn start(&mut self, mut request: StartBackgroundRequest) -> StartBackgroundOutcome {
@@ -846,56 +964,81 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             // Preserve the separator: a prompt beginning with a dash is still never a flag.
             args.splice(args.len() - 2..args.len() - 2, flags);
         }
-        let ran = self
-            .host
-            .run_claude(&args, Path::new(&request.folder), request.account.as_deref());
+        let _lease = match self.host.account_use_lease(request.account.as_deref()) {
+            Ok(lease) => lease,
+            Err(why) => return refuse(why),
+        };
+        let saved = match journal::strict_list(&self.file) {
+            Ok(saved) => saved,
+            Err(_) => return refuse("The saved background runs could not be read. Nothing was sent.".into()),
+        };
+        // A detached acknowledgement that did not reach the normal list is
+        // already an admission, never permission to send again. Recover/watch
+        // it first instead of dispatching a second copy of the user's draft.
+        if journal::known_runs(&self.file).0.iter().any(|kept| kept.account == request.account
+            && !saved.iter().any(|old| old.id == kept.id && old.account == kept.account))
+        {
+            self.resume();
+            return refuse(journal::UNCLEAR.into());
+        }
+        let mut run = BackgroundRun {
+            account: request.account.clone(), id: "000000".into(), session_id: resume_session_id,
+            folder: request.folder.clone(), prompt: request.prompt.trim().to_string(), started_at: self.host.now_iso(),
+            conversation: request.conversation, teammate_id: request.teammate_id, model: request.model,
+            state: BackgroundState::Working, waiting_for: None, name: None, brought_in: None, not_brought_in: None,
+        };
+        let admission = match journal::Admission::begin(&self.file, &run, |pending| {
+            // Only a press meeting an earlier unconfirmed reservation asks.
+            // Use its recorded folder and exact sign-in, never the new draft's.
+            let answer = self.host.run_claude(&agents_args(), Path::new(&pending.folder), pending.account.as_deref());
+            journal::proves_no_unidentified_launch(&self.file, pending, &run.started_at, &answer)
+        }) {
+            Ok(admission) => admission,
+            Err(why) => { self.save_problem = Some(journal::UNCLEAR); return refuse(why); }
+        };
+        let answer = match self.host.start_observation(&args, Path::new(&run.folder), run.account.as_deref()) {
+            Ok(answer) => answer,
+            Err(why) => {
+                self.finish_definite_refusal(&admission);
+                return refused_start(&why);
+            }
+        };
+        let ran = answer.output;
         let said = format!("{}\n{}", ran.stdout, ran.stderr);
-        if needs_trust(&said) {
+        let id = background_id_from(&said).filter(|id| is_valid_session_id(id));
+        if needs_trust(&said) && id.is_none() {
+            self.finish_definite_refusal(&admission);
             return StartBackgroundOutcome::Refused {
                 needs_trust: true,
                 message: "Claude Code has not been told to trust this folder, so it will not work here in the background yet. Open Claude Code in this folder once, answer its question, then send again.".to_string(),
             };
         }
-        let id = background_id_from(&said);
-        if ran.code != 0 || id.is_none() {
-            let line = said
-                .lines()
-                .map(str::trim)
-                .find(|part| !part.is_empty())
-                // The first 300 characters, as JavaScript's `slice` counts them: never mid-letter.
-                .map(|part| crate::groups::utf16_prefix(part, 300));
-            let message = match line {
-                Some(l) => format!("Claude Code did not start it in the background: {l}"),
-                None => "Claude Code did not start it in the background.".to_string(),
-            };
-            return StartBackgroundOutcome::Refused {
-                message,
-                needs_trust: false,
-            };
+        // An exact "backgrounded" receipt is an admission even when a
+        // later CLI action returned an error. Never invite sending it again.
+        if id.is_none() {
+            // Electron claude-background-runs.ts:187–198: a normally
+            // returned nonzero exit without acknowledgement is a refusal.
+            if answer.returned && ran.code != 0 {
+                self.finish_definite_refusal(&admission);
+                return refused_start(&said);
+            }
+            self.save_problem = Some(journal::UNCLEAR);
+            return refused_start(&said);
         }
         let id = id.unwrap();
-        let run = BackgroundRun {
-            account: request.account,
-            id: id.clone(),
-            session_id: resume_session_id,
-            folder: request.folder,
-            prompt: request.prompt.trim().to_string(),
-            started_at: self.host.now_iso(),
-            conversation: request.conversation,
-            teammate_id: request.teammate_id,
-            model: request.model,
-            state: BackgroundState::Working,
-            waiting_for: None,
-            name: None,
-            brought_in: None,
-            not_brought_in: None,
-        };
+        run.id = id.clone();
+        let journal_failed = admission.known(&run).is_err();
         let snapshot = {
             let all = self.load();
-            all.push(run.clone());
+            if let Some(old) = all.iter_mut().find(|old| old.id == run.id && old.account == run.account) {
+                if !background_is_live(old.state) { *old = run.clone(); }
+            } else {
+                all.push(run.clone());
+            }
             all.clone()
         };
         self.save();
+        if journal_failed { self.save_problem = Some(journal::UNCLEAR); }
         self.host.on_change(&snapshot);
         self.watch.watch(&[id.as_str()]);
         StartBackgroundOutcome::Started(run)
@@ -963,6 +1106,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
             self.host.on_change(&snapshot);
         }
         self.watch.begin_tick();
+        self.asked_accounts = accounts.clone();
         let Some(where_folder) = where_folder else {
             return PollStart::Done(self.watch.finish_tick(None));
         };
@@ -972,42 +1116,91 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
     /// The second half of a look: the answers [`ask_agents`] gave, in the asks' order. A missing or failed answer
     /// ends the look with no list, as a `claude` that gave none always did.
     pub fn finish_poll(&mut self, answers: &[ClaudeCliOutput]) -> Result<WatchTickOutcome, String> {
-        if answers.is_empty() {
+        let accounts = std::mem::take(&mut self.asked_accounts);
+        if answers.is_empty() || answers.len() != accounts.len() {
             // No answer is not "no runs": a look with nothing back must not mark every watched run stopped.
             self.watch.finish_tick(None);
             return Err("claude agents gave no answer".to_string());
         }
-        let mut combined = Vec::new();
-        for answer in answers {
-            let parsed = if answer.code == 0 {
-                parse_background_agents(&answer.stdout)
-            } else {
-                None
-            };
-            let Some(agents) = parsed else {
+        let mut by_account = Vec::new();
+        for (account, answer) in accounts.into_iter().zip(answers) {
+            // Electron claude-background.ts:79–82 skips malformed rows.
+            // An incomplete list can't prove absence, but cannot hide a
+            // valid exact provider row either.
+            let parsed = if answer.code == 0 { parse_background_agents(&answer.stdout) } else { None };
+            let Some(mut agents) = parsed else {
                 self.watch.finish_tick(None);
                 return Err("claude agents gave no answer".to_string());
             };
-            combined.extend(agents);
+            let complete = journal::complete_listing(&answer.stdout).is_some();
+            let mut seen = HashSet::new();
+            let mut duplicate = HashSet::new();
+            for agent in &agents {
+                if !seen.insert(agent.id.clone()) { duplicate.insert(agent.id.clone()); }
+            }
+            agents.retain(|a| is_valid_session_id(&a.id) && !duplicate.contains(&a.id));
+            by_account.push((account, agents, complete));
         }
 
-        let outcome = self.watch.finish_tick(Some(&combined));
-        if let Some(ref changed) = outcome.changed {
-            self.apply_seen(changed);
+        // A provider ID belongs to the sign-in used for this particular list.
+        // Do not let another account's answer end (and unlock) this run.
+        let watched: HashSet<_> = self.watch.watching().into_iter().collect();
+        let tracked: Vec<_> = self.load().iter().filter(|r| watched.contains(&r.id)).cloned().collect();
+        let mut observations = Vec::new();
+        let mut combined = Vec::new();
+        for run in tracked {
+            let observation = by_account.iter().find(|(account, _, _)| *account == run.account)
+                .and_then(|(_, agents, complete)| agents.iter().find(|a| a.id == run.id).cloned()
+                    .or_else(|| complete.then(|| BackgroundAgent {
+                        id: run.id.clone(), session_id: None, cwd: None, started_at: None, name: None,
+                        state: BackgroundState::Stopped, waiting_for: None,
+                    })));
+            // The watch's aggregate set must not synthesize a missing end
+            // for a partial listing. This placeholder is not applied to a row.
+            combined.push(observation.clone().unwrap_or_else(|| BackgroundAgent {
+                id: run.id.clone(), session_id: None, cwd: None, started_at: None, name: None,
+                state: BackgroundState::Unknown, waiting_for: None,
+            }));
+            observations.push((run, observation));
+        }
+        if !observations.iter().any(|(_, seen)| seen.is_some()) && by_account.iter().any(|(_, _, complete)| !complete) {
+            self.watch.finish_tick(None);
+            return Err("claude agents gave no answer".to_string());
+        }
+        let mut outcome = self.watch.finish_tick(Some(&combined));
+        for (run, observed) in observations {
+            if let Some(observed) = observed {
+                if outcome.changed.is_some() {
+                    self.apply_seen(run.account.as_deref(), &[observed.clone()]);
+                }
+                if !background_is_live(observed.state)
+                    && journal::strict_list(&self.file).is_ok_and(|saved| saved.iter().any(|r| {
+                        r.id == run.id && r.account == run.account && !background_is_live(r.state)
+                    }))
+                {
+                    journal::retire(&self.file, &run);
+                }
+                if !background_is_live(observed.state) { continue; }
+            }
+            if !self.watch.watching().contains(&run.id) {
+                self.watch.watch(&[run.id.as_str()]);
+                outcome.schedule_next = true;
+            }
         }
         Ok(outcome)
     }
 
     /// Ends a look whose answers never came (the asking thread is gone): as a `claude` that gave no answer.
     pub fn abandon_poll(&mut self) {
+        self.asked_accounts.clear();
         self.watch.finish_tick(None);
     }
 
-    fn apply_seen(&mut self, agents: &[BackgroundAgent]) {
+    fn apply_seen(&mut self, account: Option<&str>, agents: &[BackgroundAgent]) {
         for agent in agents {
             let updated = {
                 let all = self.load();
-                if let Some(run) = all.iter_mut().find(|r| r.id == agent.id) {
+                if let Some(run) = all.iter_mut().find(|r| r.id == agent.id && r.account.as_deref() == account) {
                     run.state = agent.state;
                     if let Some(ref sid) = agent.session_id {
                         run.session_id = Some(sid.clone());
@@ -1044,7 +1237,7 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         let brought = matches!(back, BringInOutcome::BroughtIn(_));
         let snapshot = {
             let all = self.load();
-            if let Some(entry) = all.iter_mut().find(|r| r.id == run.id) {
+            if let Some(entry) = all.iter_mut().find(|r| r.id == run.id && r.account == run.account) {
                 match back {
                     BringInOutcome::BroughtIn(mission_id) => {
                         entry.brought_in = Some(mission_id);
@@ -1073,13 +1266,14 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
         if !is_valid_session_id(id) {
             return false;
         }
-        let found = self
-            .load()
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| (entry.folder.clone(), entry.account.clone()));
-        let Some((folder, account)) = found else {
-            return false;
+        let (folder, account) = {
+            let all = self.load();
+            let mut matches = all.iter().filter(|entry| entry.id == id);
+            let Some(entry) = matches.next() else { return false };
+            // A short provider ID is relative to its account. The old
+            // ID-only action is not authority to choose among two matches.
+            if matches.next().is_some() { return false; }
+            (entry.folder.clone(), entry.account.clone())
         };
         let args = vec!["stop".to_string(), id.to_string()];
         let ran = self
@@ -1092,12 +1286,13 @@ impl<H: BackgroundHost> BackgroundRuns<H> {
     pub fn dismiss(&mut self, id: &str) -> bool {
         let snapshot = {
             let all = self.load();
-            let Some(pos) = all
-                .iter()
-                .position(|run| run.id == id && !background_is_live(run.state))
-            else {
+            let mut matches = all.iter().enumerate().filter(|(_, run)| run.id == id);
+            let Some((pos, run)) = matches.next() else { return false };
+            if matches.next().is_some() || background_is_live(run.state)
+                || (run.account.is_some() && run.not_brought_in.as_deref() == Some(FOLDER_GONE))
+            {
                 return false;
-            };
+            }
             all.remove(pos);
             all.clone()
         };
@@ -2033,3 +2228,7 @@ mod claude_background_policy_tests;
 #[cfg(test)]
 #[path = "claude_background_launch_guard_tests.rs"]
 mod launch_guard_tests;
+
+#[cfg(test)]
+#[path = "claude_background_journal_tests.rs"]
+mod journal_tests;

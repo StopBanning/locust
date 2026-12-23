@@ -1318,9 +1318,7 @@ fn dictionary_prose(word: &str) -> bool {
 }
 
 fn error_text(error: CloudComputerError) -> String {
-    match error {
-        CloudComputerError::Permission(s) | CloudComputerError::Other(s) => s,
-    }
+    error.words()
 }
 
 fn checked(answer: CommandAnswer, what: &str) -> Result<CommandAnswer, String> {

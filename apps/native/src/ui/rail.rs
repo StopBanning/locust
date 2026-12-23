@@ -758,8 +758,7 @@ pub(super) fn run_needs_you_action(s: &mut State, action: &str, tx: &mut Tx) -> 
         return true;
     }
     if let Some(card_id) = action.strip_prefix("needs-you:home:") {
-        s.scout.focus_card_id = Some(card_id.to_owned());
-        go_home(s);
+        crate::scout_cards::reveal_card(s, card_id, tx);
         return true;
     }
     if let Some(routine_id) = action.strip_prefix("needs-you:routines:") {

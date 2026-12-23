@@ -180,7 +180,14 @@ fn the_thumbnail_slot_stays_fixed_and_the_picture_covers_it() {
     assert!(!empty.iter().any(|e| e.text.as_deref() == Some("Picture")));
     assert!(!empty.iter().any(|e| e.key.as_deref() == Some("point-2/picture")));
     rt.update(|s, _| s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {})))));
+    // The picture is decoded on another thread (rune's image.rs), so it is drawn until it is ready.
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
     rt.frame(0.02);
+    while !rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_IMAGE) && std::time::Instant::now() < by {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rt.update(|_, _| {});
+        rt.frame(0.02);
+    }
     let shown = rt.elements();
     let slot = keyed(&shown, "point-1/picture");
     assert_eq!(css(".lc-pagepoint__shot .lc-thumb", "object-fit"), "cover");

@@ -91,5 +91,5 @@ fn shows_the_question_and_its_options_says_where_to_answer_and_has_no_buttons() 
     // Nor does a number key choose for it.
     let mut s = State::default();
     s.pending_approvals = vec![Request { answer_in: Some("Antigravity".into()), ..asked() }];
-    assert!(!question_card::handle_key(&mut s, &KeyEvent::from(Key::Text("1".into()))));
+    assert!(!question_card::handle_key(&mut s, &KeyEvent::from(Key::Text("1".into())), &mut Tx::default()));
 }

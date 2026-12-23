@@ -208,6 +208,10 @@ impl Accounts {
     }
 
     fn load_records_from(root: &Path, live: &Live) -> Result<Vec<Record>, String> {
+        Self::read_records_from(root, Some(live))
+    }
+
+    fn read_records_from(root: &Path, live: Option<&Live>) -> Result<Vec<Record>, String> {
         let text = match std::fs::read_to_string(root.join(LIST)) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -227,7 +231,7 @@ impl Accounts {
                     _ => return Err(UNREADABLE.into()),
                 };
                 // A sign-in this process is not running was interrupted.
-                if state == AccountState::Waiting && !live.pending.contains_key(id) {
+                if state == AccountState::Waiting && live.is_some_and(|live| !live.pending.contains_key(id)) {
                     state = AccountState::Failed;
                 }
                 Ok(Record {
@@ -303,6 +307,76 @@ impl Accounts {
         Ok(home)
     }
 
+    /// The stable lease file is beside the account home, not inside it: removing
+    /// the home must never remove the inode another Locust has locked. The OS
+    /// releases a lease even if a process dies. No lease is ever waited on.
+    fn lease_file(&self, id: &str) -> Result<std::fs::File, String> {
+        if !is_account_id(id) {
+            return Err(CHOOSE_ONE.into());
+        }
+        let name = format!(".use-{id}.lock");
+        if std::fs::symlink_metadata(&self.root).map(|m| !m.is_dir() || m.file_type().is_symlink()).unwrap_or(true) {
+            return Err(MOVED.into());
+        }
+        #[cfg(unix)]
+        let file = {
+            use std::{ffi::CString, os::fd::{AsRawFd, FromRawFd}, os::unix::fs::{OpenOptionsExt, MetadataExt}};
+            let folder = std::fs::OpenOptions::new().read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&self.root).map_err(|_| MOVED.to_owned())?;
+            let name = CString::new(name).map_err(|_| MOVED.to_owned())?;
+            // Anchored at the opened account directory; no following a replaced
+            // lock file or silently creating a new inode by truncating/removing it.
+            let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC, 0o600) };
+            if fd < 0 { return Err(MOVED.into()); }
+            let file = unsafe { std::fs::File::from_raw_fd(fd) };
+            let meta = file.metadata().map_err(|_| MOVED.to_owned())?;
+            if !meta.is_file() || meta.nlink() != 1 { return Err(MOVED.into()); }
+            let current = std::fs::metadata(&self.root).map_err(|_| MOVED.to_owned())?;
+            let opened = folder.metadata().map_err(|_| MOVED.to_owned())?;
+            if current.dev() != opened.dev() || current.ino() != opened.ino() { return Err(MOVED.into()); }
+            file
+        };
+        #[cfg(not(unix))]
+        let file = {
+            let path = self.root.join(name);
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink() || !m.is_file()) {
+                return Err(MOVED.into());
+            }
+            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+                .open(path).map_err(|_| MOVED.to_owned())?;
+            if !file.metadata().is_ok_and(|m| m.is_file()) { return Err(MOVED.into()); }
+            file
+        };
+        Ok(file)
+    }
+
+    /// Shared for a live provider process; exclusive for changes to its account.
+    /// The caller must choose the environment only after acquiring this lease.
+    pub(crate) fn lease_for_launch(&self, runtime: &str, account: Option<&str>) -> Result<Option<std::fs::File>, String> {
+        let Some(id) = account else { return Ok(None); };
+        self.allowed()?;
+        let found = self.get(id)?;
+        if found.agent.as_str() != runtime { return Err(OTHER_AGENT.into()); }
+        let file = self.lease_file(id)?;
+        file.try_lock_shared().map_err(|_| IN_PROGRESS.to_owned())?;
+        // The account could have been removed while this lease was being opened.
+        self.launch_env(runtime, Some(id))?;
+        Ok(Some(file))
+    }
+
+    fn detached_in_use(&self, account: &Account) -> bool {
+        account.agent == Agent::Claude
+            && self.root.parent().is_none_or(|data| crate::claude_background::named_account_in_use(data, &account.id))
+    }
+
+    fn change_lease(&self, id: &str, busy: &str) -> Result<std::fs::File, String> {
+        let file = self.lease_file(id)?;
+        file.try_lock().map_err(|_| busy.to_owned())?;
+        Ok(file)
+    }
+
     fn allowed(&self) -> Result<(), String> {
         (self.refusal)().map_or(Ok(()), Err)
     }
@@ -346,8 +420,13 @@ impl Accounts {
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         self.allowed()?;
         let account = self.get(id)?;
+        // agent-accounts.ts:76–79: changing a label is not a credential operation.
         let next = name_of(name)?;
-        let mut records = self.load_records()?;
+        // Serialize only the brief record write against the owner's login callback.
+        // Read the saved state as-is: a label change cannot normalize a waiting
+        // sign-in owned by another process into an interrupted/failed sign-in.
+        let _live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = Self::read_records_from(&self.root, None)?;
         for r in records.iter_mut().filter(|r| r.account.id == account.id) {
             r.account.name = next.clone();
         }
@@ -365,6 +444,8 @@ impl Accounts {
             if pending || (self.in_use)(account.agent, &account.id) {
                 return Err(BUSY_REMOVE.to_owned());
             }
+            let _lease = self.change_lease(&account.id, BUSY_REMOVE)?;
+            if self.detached_in_use(&account) { return Err(BUSY_REMOVE.into()); }
             let home = self.owned_home(&account.id)?;
             #[cfg(test)]
             BEFORE_REMOVE_SAVE.with(|hook| if let Some(hook) = hook.borrow_mut().take() { hook(); });
@@ -389,6 +470,8 @@ impl Accounts {
         if (self.in_use)(account.agent, &account.id) {
             return Err(BUSY_LOGIN.into());
         }
+        let lease = Arc::new(self.change_lease(&account.id, BUSY_LOGIN)?);
+        if self.detached_in_use(&account) { return Err(BUSY_LOGIN.into()); }
         let home = self.owned_home(&account.id)?;
         let job = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -402,7 +485,13 @@ impl Accounts {
             job
         };
         let (live, root, account_id, agent) = (self.live.clone(), self.root.clone(), account.id.clone(), account.agent);
+        // Keep the original through the synchronous launch result as well: a
+        // failed spawn may drop the callback before we write the refused state.
+        let callback_lease = lease.clone();
         let done: Box<dyn FnOnce(bool) + Send> = Box::new(move |ok| {
+            // The child has actually exited, not just received Stop. Even a
+            // cancelled or stale completion keeps the lease until this point.
+            let _lease = callback_lease;
             let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
             if live.pending.get(&account_id).map(|(j, _)| *j) != Some(job) {
                 return;
@@ -461,7 +550,9 @@ impl Accounts {
         let account = self.get(id)?;
         let cancel = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            let cancel = live.pending.remove(&account.id).and_then(|(_, c)| c);
+            // Only the owner of a login can cancel it. A different process's
+            // waiting record is not an interrupted login to write as Failed.
+            let Some((_, cancel)) = live.pending.remove(&account.id) else { return Ok(()); };
             Self::set_state(&self.root, &live, &account.id, AccountState::Failed, Some(AccountState::Waiting));
             cancel
         };

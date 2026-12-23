@@ -65,8 +65,15 @@ fn still_finds_an_ancestor_off_the_end_of_the_list() {
     let (_t, dir) = ledgers();
     turn(&dir, "mission_root", "the first question", "2026-08-01T09:00:00.000Z", None);
     turn(&dir, "mission_tip", "and a follow-up", "2026-09-20T12:00:01.000Z", Some("mission_root"));
+    // The capped list uses the file's touch time, not its header date. The
+    // fast writes above can have exactly the same mtime on one filesystem tick.
+    let root = std::fs::File::options().append(true).open(dir.join("mission_root.jsonl")).unwrap();
+    root.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    let tip = std::fs::File::options().append(true).open(dir.join("mission_tip.jsonl")).unwrap();
+    tip.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1)).unwrap();
     let listed = try_list_recent(&dir, 5).unwrap();
     assert!(listed.iter().any(|s| s.mission_id == "mission_tip"));
+    assert!(!listed.iter().any(|s| s.mission_id == "mission_root"));
     assert_eq!(read_metadata(&dir.join("mission_root.jsonl")).map(|m| m.mission_id), Some("mission_root".to_owned()));
 }
 

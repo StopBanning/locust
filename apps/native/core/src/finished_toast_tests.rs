@@ -1,7 +1,7 @@
 //! Electron's `finishedToast.test.ts` ("Wren finished": when a finish is worth hearing about), with its values and
 //! words. Rust's `attention::finished_toast` takes what Electron's `EndedRun` holds as plain values (the window,
 //! `src/ui/attention_watch.rs`, reads them off the turn's record), and Electron's `lastSaid` is
-//! `carry_on::latest_final` (the last final message) with its first line taken and bounded in `finished_toast`.
+//! `carry_on::latest_final` (the last final message) with its first line read as Home reads it, in `finished_toast`.
 use crate::attention::finished_toast;
 use crate::carry_on::latest_final;
 use serde_json::{Value, json};
@@ -19,6 +19,16 @@ fn toast(took: u64, last_said: Option<&str>) -> Option<(String, String)> {
 #[test]
 fn says_who_finished_the_first_line_of_what_they_said_and_how_long_it_took() {
     assert_eq!(toast(FOUR_MIN, Some(SAID)), Some(("Wren finished".into(), "Moved the port to 3001. · took 4 min".into())));
+}
+
+/// Home and the notification say one line about one finished run, as Electron's two do, without the reply's marks.
+#[test]
+fn says_the_same_words_home_does_without_the_replys_marks() {
+    for (reply, words) in [("**Fixed** the `test`.\nMore.", "Fixed the test."), ("Renamed `__init__.py`.", "Renamed __init__.py."), ("- Two faults:\n  - the cart", "Two faults:")] {
+        let home = crate::away::said_of(&[said(reply, true)]);
+        assert_eq!(home.as_deref(), Some(words));
+        assert_eq!(toast(FOUR_MIN, Some(reply)).unwrap().1, format!("{words} · took 4 min"));
+    }
 }
 
 #[test]

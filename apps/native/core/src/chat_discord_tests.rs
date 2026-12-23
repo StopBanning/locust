@@ -996,3 +996,200 @@ fn electron_discord_pairing_and_encrypted_token_carry_over_to_rust() {
     h.end("mission_1", "Yes, Discord carried over.", "completed");
     assert!(h.dc.read_channel(PERSON_CHANNEL).last().unwrap().contains("Yes, Discord carried over."));
 }
+
+struct DiscordGuardEvents {
+    connected_tx: Mutex<std::sync::mpsc::Sender<()>>,
+    msg_tx: Mutex<std::sync::mpsc::Sender<String>>,
+    panic_trouble_once: std::sync::atomic::AtomicBool,
+}
+
+impl ChatEvents for DiscordGuardEvents {
+    fn message(&self, incoming: crate::chat_link::ChatIncoming) {
+        let _ = self.msg_tx.lock().unwrap().send(incoming.text.unwrap_or_default());
+    }
+    fn press(&self, _press: crate::chat_link::ChatPress) {}
+    fn connected(&self) {
+        let _ = self.connected_tx.lock().unwrap().send(());
+    }
+    fn trouble(&self, _message: &str, _stop: bool) {
+        if self.panic_trouble_once.swap(false, Ordering::SeqCst) {
+            panic!("boom reporting discord trouble");
+        }
+    }
+    fn problem(&self, _message: &str) {}
+    fn note(&self, _detail: &str) {}
+    fn offset(&self) -> Option<i64> { None }
+    fn set_offset(&self, _offset: i64) {}
+}
+
+struct DiscordGuardHttp {
+    panic_open_once: std::sync::atomic::AtomicBool,
+}
+
+impl HttpClient for DiscordGuardHttp {
+    fn send(&self, req: HttpRequest) -> Result<HttpResponse, String> {
+        if req.url.ends_with("/gateway/bot") && self.panic_open_once.swap(false, Ordering::SeqCst) {
+            panic!("boom fetching discord gateway");
+        }
+        let body = json!({
+            "url": "ws://127.0.0.1:9999",
+            "session_start_limit": { "remaining": 100, "reset_after": 1000 }
+        })
+        .to_string();
+        Ok(HttpResponse { status: 200, headers: vec![], body: body.into_bytes() })
+    }
+}
+
+struct DiscordGuardWsConn;
+impl WsConnection for DiscordGuardWsConn {
+    fn send_text(&self, _text: &str) -> Result<(), String> { Ok(()) }
+    fn close(&self, _code: u16, _reason: &str) {}
+}
+
+struct DiscordGuardWsClient {
+    ws_tx: Mutex<std::sync::mpsc::Sender<Arc<dyn WsCallbacks>>>,
+    auto_ready: std::sync::atomic::AtomicBool,
+}
+
+impl WsClient for DiscordGuardWsClient {
+    fn connect(&self, _url: &str, callbacks: Arc<dyn WsCallbacks>) -> Result<Arc<dyn WsConnection>, String> {
+        let _ = self.ws_tx.lock().unwrap().send(callbacks.clone());
+        if self.auto_ready.load(Ordering::SeqCst) {
+            let cb = callbacks.clone();
+            std::thread::spawn(move || {
+                cb.on_message(json!({"op": 0, "s": 1, "t": "READY", "d": {"session_id": "s_guard", "resume_gateway_url": "ws://127.0.0.1:9999"}}).to_string());
+            });
+        }
+        Ok(Arc::new(DiscordGuardWsConn))
+    }
+}
+
+fn discord_guard_message(seq: i64, content: &str) -> String {
+    json!({
+        "op": 0,
+        "s": seq,
+        "t": "MESSAGE_CREATE",
+        "d": {
+            "id": format!("10000000000000000{seq}"),
+            "channel_id": PERSON_CHANNEL,
+            "author": { "id": PERSON_ID, "username": "sam" },
+            "content": content,
+            "type": 0
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn discord_guard_open_retries_and_delivers_messages_after_a_panicking_open() {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let (ws_tx, ws_rx) = std::sync::mpsc::channel();
+    let events = Arc::new(DiscordGuardEvents {
+        connected_tx: Mutex::new(conn_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_trouble_once: std::sync::atomic::AtomicBool::new(false),
+    });
+    let http = Arc::new(DiscordGuardHttp { panic_open_once: std::sync::atomic::AtomicBool::new(true) });
+    let ws = Arc::new(DiscordGuardWsClient {
+        ws_tx: Mutex::new(ws_tx),
+        auto_ready: std::sync::atomic::AtomicBool::new(true),
+    });
+    let opts = DiscordOptions {
+        http,
+        ws,
+        api: Some(Arc::new(|| "http://127.0.0.1:9999".into())),
+        version: None,
+    };
+    let transport = DiscordTransport::start("discord-guard-token".into(), opts, events);
+
+    let callbacks = ws_rx.recv_timeout(Duration::from_secs(4)).expect("discord should retry open after panic");
+    conn_rx.recv_timeout(Duration::from_secs(2)).expect("discord should connect after retry");
+    callbacks.on_message(discord_guard_message(2, "after open panic"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "after open panic");
+    transport.stop();
+}
+
+#[test]
+fn discord_guard_closed_still_reconnects_when_trouble_callback_panics() {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let (ws_tx, ws_rx) = std::sync::mpsc::channel();
+    let events = Arc::new(DiscordGuardEvents {
+        connected_tx: Mutex::new(conn_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_trouble_once: std::sync::atomic::AtomicBool::new(true),
+    });
+    let http = Arc::new(DiscordGuardHttp { panic_open_once: std::sync::atomic::AtomicBool::new(false) });
+    let ws = Arc::new(DiscordGuardWsClient {
+        ws_tx: Mutex::new(ws_tx),
+        auto_ready: std::sync::atomic::AtomicBool::new(false),
+    });
+    let opts = DiscordOptions {
+        http,
+        ws: ws.clone(),
+        api: Some(Arc::new(|| "http://127.0.0.1:9999".into())),
+        version: None,
+    };
+    let transport = DiscordTransport::start("discord-guard-token".into(), opts, events);
+
+    let first_ws = ws_rx.recv_timeout(Duration::from_secs(2)).expect("first ws connected");
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while transport.gw.lock().unwrap().socket.is_none() {
+        assert!(std::time::Instant::now() < deadline, "socket should be stored after connect returns");
+        std::thread::yield_now();
+    }
+    ws.auto_ready.store(true, Ordering::SeqCst);
+    first_ws.on_close(1006);
+
+    let second_ws = ws_rx.recv_timeout(Duration::from_secs(4)).expect("discord should reconnect after trouble panic");
+    conn_rx.recv_timeout(Duration::from_secs(2)).expect("reconnected discord should reach READY");
+    second_ws.on_message(discord_guard_message(2, "recovered"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "recovered");
+    transport.stop();
+}
+
+
+/// Its first connection is closed before `connect` returns, as a lost network does; the next ones stay open.
+struct DiscordClosesFirst {
+    inner: DiscordGuardWsClient,
+    closed_one: std::sync::atomic::AtomicBool,
+}
+
+impl WsClient for DiscordClosesFirst {
+    fn connect(&self, url: &str, callbacks: Arc<dyn WsCallbacks>) -> Result<Arc<dyn WsConnection>, String> {
+        if !self.closed_one.swap(true, Ordering::SeqCst) {
+            callbacks.on_close(1006);
+            return Ok(Arc::new(DiscordGuardWsConn));
+        }
+        self.inner.connect(url, callbacks)
+    }
+}
+
+#[test]
+fn discord_reconnects_when_a_connection_closes_before_it_is_handed_back() {
+    let (conn_tx, conn_rx) = std::sync::mpsc::channel();
+    let (msg_tx, msg_rx) = std::sync::mpsc::channel();
+    let (ws_tx, ws_rx) = std::sync::mpsc::channel();
+    let events = Arc::new(DiscordGuardEvents {
+        connected_tx: Mutex::new(conn_tx),
+        msg_tx: Mutex::new(msg_tx),
+        panic_trouble_once: std::sync::atomic::AtomicBool::new(false),
+    });
+    let ws = Arc::new(DiscordClosesFirst {
+        inner: DiscordGuardWsClient { ws_tx: Mutex::new(ws_tx), auto_ready: std::sync::atomic::AtomicBool::new(true) },
+        closed_one: std::sync::atomic::AtomicBool::new(false),
+    });
+    let opts = DiscordOptions {
+        http: Arc::new(DiscordGuardHttp { panic_open_once: std::sync::atomic::AtomicBool::new(false) }),
+        ws,
+        api: Some(Arc::new(|| "http://127.0.0.1:9999".into())),
+        version: None,
+    };
+    let transport = DiscordTransport::start("discord-guard-token".into(), opts, events);
+    let callbacks = ws_rx.recv_timeout(Duration::from_secs(5)).expect("discord opens a second connection");
+    conn_rx.recv_timeout(Duration::from_secs(2)).expect("discord is connected");
+    callbacks.on_message(discord_guard_message(2, "after the lost one"));
+    assert_eq!(msg_rx.recv_timeout(Duration::from_secs(2)).unwrap(), "after the lost one");
+    transport.stop();
+}

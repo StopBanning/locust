@@ -1679,6 +1679,20 @@ pub fn accounts_for(store: &Store) -> Arc<crate::agent_accounts::Accounts> {
     )
 }
 
+/// Keep this descriptor until the selected account's actual process is over.
+/// Shared by the engine, window panel runs, and detached-start preparation.
+pub(crate) fn account_use_lease(
+    store: &Store,
+    runtime: &str,
+    account: Option<&str>,
+) -> Result<Option<std::fs::File>, String> {
+    if account.is_none() { return Ok(None); }
+    if crate::agent_accounts::Agent::parse(runtime).is_none() {
+        return Err(crate::agent_accounts::NOT_SUPPORTED.into());
+    }
+    accounts_for(store).lease_for_launch(runtime, account)
+}
+
 pub fn account_launch_env(
     store: &Store,
     runtime: &str,
@@ -2607,7 +2621,8 @@ pub struct Origin {
     pub mode: Option<Mode>,
     pub folder: Option<PathBuf>,
     pub started_by: Option<Value>,
-    /// The window's own first-send marker, so an early list refresh can match it before the receipt.
+    /// The window's unique send marker, for its live start phase. The first
+    /// send also writes it in its ledger so an early list refresh can match it.
     pub window_send_id: Option<String>,
     pub issue: Option<crate::github_issues::StartedIssue>,
     /// A follow-up's runtime and model, kept from the conversation rather than the teammate's saved route.
@@ -3301,6 +3316,9 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     if !supported(&job.teammate) {
         return Err(format!("{} runs in Locust for now.", job.teammate.name));
     }
+    // codex-mission.ts:1746: only the unpicked, new conversation's default
+    // lookup may fall back to this computer's sign-in on a read failure.
+    // A specific named account still needs its lease and validated home below.
     let effective_account = account_at_start(&job, &origin, own_agent, |runtime| {
         accounts_for(&store).for_new(runtime).ok().flatten()
     });
@@ -3401,6 +3419,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     }
     // codex-mission.ts: whether the runtime is ready is asked before anything is recorded or started, and a start on
     // one that is not says which kind of not ready.
+    clock.track(origin.window_send_id.as_deref(), runtime_name);
     clock.mark(crate::start_timing::Phase::Looking);
     if let Some(why) = start_readiness_refusal(runtime_name, effective_account.as_deref()) {
         return Err(why);
@@ -3464,6 +3483,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     {
         return Err(why.into());
     }
+    let account_lease = account_use_lease(&store, runtime_name, effective_account.as_deref())?;
     let launch_env = account_launch_env(&store, runtime_name, effective_account.as_deref())?;
     #[cfg(test)]
     {
@@ -4324,9 +4344,13 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     let reads_folder = check_mode.sandbox() != "read-only";
     let reading_folder = reads_folder.then(|| crate::start_timing::ReadingFolder::begin(&memory_store, &memory_id)).flatten();
     // A runtime that sets itself up on this start says so once it is being started, for as long as it says nothing.
-    let first_setup = turn_sets_itself_up(runtime_name, &command)
+    let sets_itself_up = turn_sets_itself_up(runtime_name, &command);
+    let first_setup = sets_itself_up
         .then(|| crate::start_timing::FirstSetup::begin(&memory_store, &memory_id))
         .flatten();
+    clock.first_setup(sets_itself_up);
+    clock.admitted(&memory_id);
+    clock.show(if reads_folder { crate::start_timing::Phase::ReadingFolder } else { crate::start_timing::Phase::StartingRuntime });
     let issue_store = origin.as_runtime_command.then(|| store.clone());
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
     #[cfg(any(test, feature = "test-hooks"))]
@@ -4349,6 +4373,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             });
             // Keep ownership through the final memory write so shutdown/continuation cannot race it.
             let memory_completion = registered;
+            let account_user = account_lease;
             let _reference_lease = reference_lease;
             let _browser_registration = browser_registration;
             let panic_channel = channel.clone();
@@ -4408,6 +4433,9 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
                 slash_command,
                 plan_fallback,
             );
+            // The provider process has ended. The ordinary registration still
+            // guards the concluding ledger and relay work as before.
+            drop(account_user);
             drop(first_setup);
             cursor_guard.end();
             // The run's process has exited: leave ACTIVE before taking the after-snapshot or firing the relay,
@@ -4823,6 +4851,7 @@ pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<Stri
     let store = store().ok_or("Native data folder could not be determined.")?;
     let panel = Store::new(store.root().join("panel-runs"), store.electron().to_path_buf()).map_err(|e| e.to_string())?;
     let runtime_name = teammate.runtime.as_deref().unwrap_or("codex");
+    let _account_lease = account_use_lease(&store, runtime_name, teammate.account.as_deref())?;
     let launch_env = account_launch_env(&store, runtime_name, teammate.account.as_deref())?;
     let model = teammate.model.clone().filter(|m| !m.is_empty() && m != "account-default");
     let session = if runtime_name == "copilot" { Some(uuid_v4().map_err(|e| e.to_string())?) } else { None };
@@ -5660,13 +5689,10 @@ pub struct NativeBackgroundHost {
     extra_env: Vec<(String, String)>,
 }
 
-impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
-    fn run_claude(
-        &self,
-        args: &[String],
-        cwd: &Path,
-        account: Option<&str>,
-    ) -> crate::claude_background::ClaudeCliOutput {
+impl NativeBackgroundHost {
+    fn background_command(&self, cwd: &Path, account: Option<&str>)
+        -> Result<Command, crate::claude_background::ClaudeCliOutput>
+    {
         let mut cmd = if let Some(ref prog) = self.program {
             let mut c = Command::new(prog);
             c.args(&self.prefix_args);
@@ -5675,13 +5701,13 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
             match crate::runtime::claude::bare_command(cwd) {
                 Ok(c) => c,
                 Err(e) => {
-                    return crate::claude_background::ClaudeCliOutput {
+                    return Err(crate::claude_background::ClaudeCliOutput {
                         code: 127,
                         stdout: String::new(),
                         stderr: format!(
                             "Claude Code is not installed or not signed in on this computer: {e}"
                         ),
-                    };
+                    });
                 }
             }
         };
@@ -5690,16 +5716,62 @@ impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
             // when it is gone, do not launch on this computer's sign-in instead.
             let env_pairs = match account_launch_env(&self.store, "claude", Some(account_id)) {
                 Ok(pairs) => pairs,
-                Err(message) => return crate::claude_background::ClaudeCliOutput {
+                Err(message) => return Err(crate::claude_background::ClaudeCliOutput {
                     code: 1, stdout: String::new(), stderr: message,
-                },
+                }),
             };
             for (k, v) in env_pairs { cmd.env(k, v); }
         }
         for (k, v) in &self.extra_env {
             cmd.env(k, v);
         }
-        crate::runtime::claude::run_background_cli(cmd, cwd, args)
+        Ok(cmd)
+    }
+}
+
+impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
+    fn account_use_lease(&self, account: Option<&str>) -> Result<Option<std::fs::File>, String> {
+        account_use_lease(&self.store, "claude", account)
+    }
+
+    fn run_claude(&self, args: &[String], cwd: &Path, account: Option<&str>) -> crate::claude_background::ClaudeCliOutput {
+        match self.background_command(cwd, account) {
+            Ok(cmd) => crate::runtime::claude::run_background_cli(cmd, cwd, args),
+            Err(output) => output,
+        }
+    }
+
+    fn start_claude(&self, args: &[String], cwd: &Path, account: Option<&str>)
+        -> Result<crate::claude_background::ClaudeCliOutput, String>
+    {
+        self.start_observation(args, cwd, account).map(|answer| answer.output)
+    }
+
+    fn start_observation(&self, args: &[String], cwd: &Path, account: Option<&str>)
+        -> Result<crate::claude_background::BackgroundLaunchAnswer, String>
+    {
+        // Building the command or failing to spawn it means Claude never
+        // received the request. After spawn, only an actual normal exit status
+        // establishes the CLI's returned refusal; a signal or lost wait does not.
+        use crate::claude_background::{BackgroundLaunchAnswer, ClaudeCliOutput};
+        let mut cmd = self.background_command(cwd, account).map_err(|out| out.stderr)?;
+        crate::runtime::claude::prepare_background_command(&mut cmd, cwd, args);
+        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        let child = cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(match child.wait_with_output() {
+            Ok(out) => BackgroundLaunchAnswer {
+                returned: out.status.code().is_some(),
+                output: ClaudeCliOutput {
+                    code: out.status.code().unwrap_or(1),
+                    stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                },
+            },
+            Err(err) => BackgroundLaunchAnswer {
+                returned: false,
+                output: ClaudeCliOutput { code: 127, stdout: String::new(), stderr: err.to_string() },
+            },
+        })
     }
 
     fn auto_compact_flags(&self, conversation: &str) -> Option<[String; 2]> {

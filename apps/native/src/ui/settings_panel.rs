@@ -987,9 +987,7 @@ fn carry_policy_more(s: &State, l: &crate::look::controls::Look) -> El {
     const KEY: &str = "plan-runs-out";
     let open = s.settings_panel.folds.is_open(KEY);
     // The CSS ::before supplies a 10px-wide › and rotates it in place when shown (12454–12461).
-    let marker = text("›").font(type_::LABEL).w(10.0).color(l.c("text-muted"))
-        .group_color(l.c("text-secondary")).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
-        .a11y_hidden();
+    let marker = components::more_marker(l, KEY, open);
     let summary = row().key("how-it-works-plan-runs-out").role("button").label(crate::settings_pages::HOW_IT_WORKS)
         .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).center_y().gap(6.0).hover_group()
         .child(marker)
@@ -1967,8 +1965,7 @@ fn between_teammates(s: &State, p: &Palette) -> El {
         row().key("how-it-works-between-teammates").role("button").label(crate::settings_pages::HOW_IT_WORKS)
             .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
             .gap(6.0).center_y()
-            .child(text("›").font(type_::LABEL).color(ink).group_color(hover).w(10.0)
-                .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+            .child(components::more_marker(&l, FOLD, open))
             .child(text(crate::settings_pages::HOW_IT_WORKS).font(type_::LABEL).color(ink).group_color(hover))
             .on_press(move |s: &mut State| {
                 if crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::Relay)
@@ -2017,8 +2014,7 @@ fn connector_settings_header(
     let summary = row().key(format!("how-it-works-{key}")).role("button").label(settings_pages::HOW_IT_WORKS)
         .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
         .center_y().gap(6.0).hover_group()
-        .child(text("›").font(more_type).w(10.0).color(l.c("text-muted")).group_color(l.c("text-secondary"))
-            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }).a11y_hidden())
+        .child(components::more_marker(l, key, open))
         .child(text(settings_pages::HOW_IT_WORKS).font(more_type).color(l.c("text-muted")).group_color(l.c("text-secondary")))
         .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
     // The inline-flex summary still occupies one anonymous line of its
@@ -2229,6 +2225,12 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
         SettingsPageId::Memory => {
             looped = true;
             body = body.child(col().w_full().key(section_key("What your team remembers")).child(memory_settings::section(s, p)));
+        }
+        // Screens.tsx:2589-2618, while the cloud computer is on (cloud_window.rs); off, the page is as it was.
+        SettingsPageId::Cloud if crate::cloud_window::port(s).is_some() => {
+            if let Some(section) = crate::cloud_window::settings_section(s, p) {
+                body = body.child(section);
+            }
         }
         SettingsPageId::Workspace => return project_folder_settings::section(s, p),
         SettingsPageId::Relay => body = body.child(between_teammates(s, p)),

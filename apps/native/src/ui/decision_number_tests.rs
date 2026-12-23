@@ -77,3 +77,142 @@ fn each_number_is_a_key_and_the_card_is_raised_never_amber() {
     assert_ne!(card.fill, l.c("amber-tint"));
     assert!(!l.t.shadows("shadow-pending").is_empty(), "the pending shadow is read from tokens.css");
 }
+
+// DecisionCard.tsx:56–63,78–85: the card itself takes idle focus, not a choice.
+#[test]
+fn a_decision_arriving_over_an_empty_composer_takes_focus_and_answers_or_returns_typing() {
+    for text in ["2", "k"] {
+        let mut s = asked();
+        s.browser.initialized = true;
+        s.route_can_run = false; // Real send path, but this fixture cannot start an agent.
+        crate::pages::show(&mut s, crate::pages::Page::Conversation);
+        s.conversations.get_mut("tm").unwrap().turns.pop();
+        let mut rt = rune::Runtime::new(s, crate::view, (1200., 1200.), rune::Env::new(true, 1.));
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        let (x,y) = rt.find("composer").expect("the message box");
+        rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer")));
+        rt.update(|s, _| s.conversations.get_mut("tm").unwrap().turns.push(("Wren".into(), ASK.into())));
+        rt.frame(0.016);
+        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("decision-card")), "the actual card holds focus");
+        assert!(!rt.elements().iter().any(|e| e.focused && e.key.as_deref().is_some_and(|k| k.starts_with("decision-option-"))));
+        rt.key(key(text)); rt.frame(0.016);
+        if text == "2" {
+            assert_eq!(rt.state.draft.text, "Keep NOTES.txt. Continue with that.");
+            assert!(rt.state.composer_note.is_some(), "the real composer route guard was reached");
+        } else {
+            assert_eq!(rt.state.draft.text, "k");
+            assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer")));
+            rt.key(key("2")); rt.frame(0.016);
+            assert_eq!(rt.state.draft.text, "k2", "ordinary typing stays in the message box");
+        }
+    }
+}
+
+#[test]
+fn a_decision_does_not_take_the_message_box_when_a_reply_is_being_written() {
+    let mut s = asked();
+    s.browser.initialized = true;
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.conversations.get_mut("tm").unwrap().turns.pop();
+    let mut rt = rune::Runtime::new(s, crate::view, (1200., 1200.), rune::Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0);
+    let (x,y) = rt.find("composer").expect("the message box");
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+    rt.key(key("My reply")); rt.frame(0.016);
+    rt.update(|s, _| s.conversations.get_mut("tm").unwrap().turns.push(("Wren".into(), ASK.into())));
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("composer")));
+    rt.key(key("2")); rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "My reply2");
+}
+
+// DecisionCard.tsx:56–63,78–85 and App.tsx:10700–10704: the number
+// follows the same reply path as pressing the option, to its own mission.
+#[test]
+fn a_number_sends_the_decision_reply_to_the_same_conversation_once() {
+    use locust_core::{
+        approval::{Decision, Request}, approval_rules::RuleEffect, engine_api::EngineApi,
+        native::{Origin, Send}, engine::Started,
+    };
+    use std::{sync::{Arc, mpsc}, time::Duration};
+    const CHILD: &str = "LOCUST_TEST_DECISION_ANSWER_CHILD";
+    const ANCHOR: &str = "decision_anchor";
+    const ANSWER: &str = "Keep NOTES.txt. Continue with that.";
+    struct Temp(std::path::PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    if std::env::var_os(CHILD).is_none() {
+        // Installing the fake host is process-wide, and the decision's
+        // continuation must never read the person's history or credentials.
+        let temp = Temp(std::env::temp_dir().join(format!(
+            "locust-decision-answer-{}-{}", std::process::id(), locust_core::invariants::unique_nanos(),
+        )));
+        std::fs::create_dir_all(&temp.0).unwrap();
+        let name = concat!(module_path!(), "::a_number_sends_the_decision_reply_to_the_same_conversation_once");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
+            .env(CHILD, "1").env("LOCUST_NATIVE_DATA", &temp.0)
+            .env_remove("LOCUST_ELECTRON_DATA").output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    struct Capture(mpsc::Sender<Send>, std::sync::Mutex<mpsc::Receiver<()>>);
+    impl EngineApi for Capture {
+        fn send(&self, job: Send, _: Origin) -> Result<Started, String> {
+            self.0.send(job).unwrap();
+            self.1.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            Ok(Started { conversation_id: ANCHOR.into(), mode: "ask".into(), turn: Some("decision_reply".into()) })
+        }
+        fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
+        fn owns(&self, _: &str) -> bool { false }
+        fn running(&self) -> Vec<String> { vec![] }
+        fn waiting(&self) -> Vec<Request> { vec![] }
+        fn decide(&self, _: &str, _: Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+        fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+        fn save_rule_and_decide(&self, _: &Request, _: RuleEffect) -> Result<(), String> { unreachable!() }
+        fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+        fn shut_down(&self) {}
+        fn wait_for_shutdown(&self) {}
+        fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+    }
+    let (sent, received) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    locust_core::engine_api::install(Arc::new(Capture(sent, std::sync::Mutex::new(held)))).unwrap();
+    let store = locust_core::store::Store::local().unwrap();
+    let folder = store.root().join("fixture");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut s = asked();
+    s.engine = Some(Kind::Native);
+    s.browser.initialized = true;
+    s.demo = false;
+    s.data = Some(store.clone());
+    s.teammates[0].folder = Some(folder.canonicalize().unwrap().to_string_lossy().into_owned());
+    s.conversations.get_mut("tm").unwrap().conversation_id = Some(ANCHOR.into());
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.conversations.get_mut("tm").unwrap().turns.pop();
+    let mut rt = rune::Runtime::new(s, crate::view, (1200., 1200.), rune::Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    let (x,y) = rt.find("composer").expect("the reply box");
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+    rt.update(|s, _| s.conversations.get_mut("tm").unwrap().turns.push(("Wren".into(), ASK.into())));
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("decision-card")));
+    rt.key(key("2")); rt.frame(0.016);
+    let job = received.recv_timeout(Duration::from_secs(30)).expect("the numbered answer reached the real engine Send boundary");
+    assert_eq!(job.conversation.as_deref(), Some(ANCHOR));
+    assert_eq!(job.teammate.id, "tm");
+    assert_eq!(job.prompt, ANSWER);
+    assert!(rt.state.draft.text.is_empty());
+    assert!(rt.state.decision_press.is_some(), "the real send records the decision it answers");
+    // Repeated key while the send is in flight cannot dispatch a second answer.
+    rt.key(key("2")); rt.frame(0.016);
+    assert!(rt.state.sending.is_pending());
+    assert!(received.try_recv().is_err(), "only one choice is dispatched");
+    release.send(()).unwrap();
+}

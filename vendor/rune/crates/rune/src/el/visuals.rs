@@ -433,7 +433,8 @@ impl El {
         self.set_clip([fade; 4]);
         self
     }
-    /// Clip this element and its descendants to its presented rounded rectangle. Follows
+    /// Clip this element and its descendants to its presented rounded rectangle. Its own outer
+    /// shadows (`El::box_shadow`) stay whole, as under CSS `overflow: hidden`. Follows
     /// [`El::corners`] and [`El::continuous_corners`] when set on this element; otherwise rounds
     /// all four corners by `radius` points (capped at half the shorter edge). Filters run before
     /// this mask. Nested masks intersect without moving either rectangle's corners; complex

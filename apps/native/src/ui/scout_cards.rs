@@ -1394,6 +1394,27 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
     Some(sec.child(list))
 }
 
+/// ScoutCards.tsx:173–180 centres the chosen card on opening, not on every paint.
+pub(super) fn reveal_card(s: &mut State, id: &str, tx: &mut Tx) {
+    s.scout.focus_card_id = Some(id.to_owned());
+    crate::home_panel::open_home(s);
+    // Native also folds repeated notices. Scroll to the row that actually owns the id.
+    if let Some(state) = s.scout.state.as_ref() {
+        let now = chrono::DateTime::from_timestamp_millis(effective_now_ms(s)).unwrap_or_else(chrono::Utc::now);
+        let ordered = noticed_rows::ordered(&state.cards, now);
+        for entry in noticed_rows::entries(&ordered, now) {
+            if entry.holds(id) {
+                let key = match entry {
+                    noticed_rows::Entry::Card(card) => format!("scout-card-{}", card.card_id),
+                    noticed_rows::Entry::Row(notice) => format!("scout-card-{}", notice.newest().card_id),
+                };
+                tx.scroll_center_in_instant("home-pane", key);
+                break;
+            }
+        }
+    }
+}
+
 /// Urgent (`Urgency::Now`) Scout cards shown at the top of Board > "Needs you" (`BoardScreen.tsx`).
 pub(super) fn board_waiting_cards(s: &State) -> Vec<&ScoutCard> {
     let Some(st) = s.scout.state.as_ref() else {
@@ -1427,10 +1448,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
     let focus_id = card.card_id.clone();
     let open = crate::conversation_board::wait_open(l, &card.card_id, face, &card.fact.said, Some(mate.map_or("Scout", |m| m.name.as_str())), "Needs you")
         .key(format!("board-scout-{}", card.card_id))
-        .on_press(move |s: &mut State| {
-            s.scout.focus_card_id = Some(focus_id.clone());
-            crate::home_panel::open_home(s);
-        });
+        .on_press_tx(move |s: &mut State, tx| reveal_card(s, &focus_id, tx));
 
     let mut actions = Vec::new();
     if view::card_shows_draft(card)
@@ -2861,6 +2879,48 @@ pub(super) mod tests {
         let card = scout_element(&rt, "scout-card-card_now");
         assert!(card.visible[2] > 0.0 && card.visible[3] > 0.0);
         assert_eq!(card.border_width, 1.5, "Home marks the requested Scout card");
+    }
+
+    // ScoutCards.tsx:173-180: the actual Board and title-bar presses centre the requested card.
+    #[test]
+    fn job205_scout_card_is_centred_on_every_press_but_manual_scroll_wins() {
+        let mut cards = vec![
+            make_card("first", ScoutUrgency::Now, "Another urgent notice that comes before the target."),
+            board_wait_card_now(false),
+        ];
+        cards.extend((0..8).map(|i| make_card(&format!("other-{i}"), ScoutUrgency::Soon, &format!("Another notice {i}"))));
+        let mut s = board_test_state(cards, false);
+        s.scout.show_all = true;
+        crate::pages::show(&mut s, crate::pages::Page::Board);
+        let mut rt = Runtime::new(s, crate::view, (1219.0, 650.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let settle = |rt: &mut Runtime<State>| { for _ in 0..60 { rt.frame(0.05); } };
+        let centre_error = |rt: &Runtime<State>| {
+            let card = scout_element(rt, "scout-card-card_now");
+            let pane = scout_element(rt, "home-pane");
+            (card.rect[1] + card.rect[3] / 2.0 - pane.rect[1] - pane.rect[3] / 2.0).abs()
+        };
+        settle(&mut rt);
+        click_key(&mut rt, "board-scout-card_now");
+        settle(&mut rt);
+        assert!(centre_error(&rt) < 2.0, "Board press centres the card: {}; card {:?}, pane {:?}, column {:?}",
+            centre_error(&rt), scout_element(&rt, "scout-card-card_now").rect,
+            scout_element(&rt, "home-pane").rect, scout_element(&rt, "home-column").rect);
+        for _ in 0..2 {
+            let pane = scout_element(&rt, "home-pane").rect;
+            rt.wheel(pane[0] + pane[2] / 2.0, pane[1] + pane[3] / 2.0, 5000.0);
+            settle(&mut rt);
+            assert!(centre_error(&rt) > 20.0, "manual scroll is not pulled back");
+            click_key(&mut rt, "titlebar-needs-you");
+            settle(&mut rt);
+            let label = "Scout noticed: Atlas has waited 25 minutes for your OK.";
+            let key = rt.elements().into_iter().find(|e| e.role == "menuitem" && e.label.as_deref() == Some(label))
+                .expect("Scout menu item").key.unwrap();
+            click_key(&mut rt, &key);
+            settle(&mut rt);
+            assert!(centre_error(&rt) < 2.0, "title-bar press centres the same card again: {}; card {:?}, pane {:?}",
+                centre_error(&rt), scout_element(&rt, "scout-card-card_now").rect, scout_element(&rt, "home-pane").rect);
+        }
     }
 
     #[test]

@@ -119,8 +119,10 @@ fn a_selection_survives_its_message_and_the_next_streaming_in() {
     }
     // In the streaming message itself, once the growing first one has pushed it down.
     rt.frame(1.0);
-    let second = glyphs(&rt, "m1/b0");
-    drag(&mut rt, before(second[0]), before(second[6]));
+    let line = find(&rt, "m1/b0").rect;
+    let start = (line[0], line[1] + line[3] / 2.0);
+    let prefix = rune::text::advance("Second ", Kit::neutral(true).ty.body);
+    drag(&mut rt, start, (start.0 + prefix, start.1));
     assert_eq!(rt.selected_text().as_deref(), Some("Second "));
     rt.state.msgs[1].push_str(" more words");
     rt.invalidate();

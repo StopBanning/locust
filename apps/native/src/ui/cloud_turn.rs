@@ -99,6 +99,70 @@ pub(crate) trait Host: Send + Sync {
     fn wake(&self) {}
 }
 
+/// The card's host where the window has a cloud computer: each of the card's asks is one request to its owner
+/// (cloud_service.rs `Request::Patch`, `Apply`, `Discard`, `PullRequest`), read on the card's own worker, never on the
+/// window's thread. An answer that is not the one asked for is said, as a refusal, and never asked again.
+pub(crate) struct Owner {
+    pub(crate) port: Arc<dyn crate::cloud_window::Port>,
+    pub(crate) waker: Option<rune::Waker>,
+}
+
+impl Owner {
+    fn answer(&self, request: locust_core::cloud_service::Request) -> Result<locust_core::cloud_service::Reply, String> {
+        let answer = self.port.ask(request)?;
+        loop {
+            if let Some(answer) = answer.poll() {
+                return answer.map_err(locust_core::cloud_turns::CloudComputerError::words);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+}
+
+impl Host for Owner {
+    fn patch(&self, mission_id: &str) -> Option<String> {
+        match self.answer(locust_core::cloud_service::Request::Patch(mission_id.to_owned())) {
+            Ok(locust_core::cloud_service::Reply::Patch(patch)) => patch,
+            _ => None,
+        }
+    }
+    fn apply(&self, mission_id: &str) -> Option<String> {
+        acted(self.answer(locust_core::cloud_service::Request::Apply(mission_id.to_owned())))
+    }
+    fn discard(&self, mission_id: &str) -> Option<String> {
+        acted(self.answer(locust_core::cloud_service::Request::Discard(mission_id.to_owned())))
+    }
+    fn pull_request(&self, mission_id: &str, message: &str) -> Option<String> {
+        use locust_core::cloud_turns::CloudPullRequestAction;
+        let request = locust_core::cloud_service::Request::PullRequest { mission_id: mission_id.to_owned(), message: message.to_owned() };
+        match self.answer(request) {
+            Ok(locust_core::cloud_service::Reply::PullRequest(CloudPullRequestAction::Ok { .. })) => None,
+            Ok(locust_core::cloud_service::Reply::PullRequest(CloudPullRequestAction::Err { message })) => Some(message),
+            Ok(_) => Some(DID_NOT_ANSWER.to_owned()),
+            Err(message) => Some(message),
+        }
+    }
+    fn opens_pull_requests(&self) -> bool {
+        true
+    }
+    fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            waker();
+        }
+    }
+}
+
+/// Apply's and Discard's answer (App.tsx:9093-9108 at 3f8b2e0b2 `cloudTurnAct`): done, or what went wrong.
+fn acted(answer: Result<locust_core::cloud_service::Reply, String>) -> Option<String> {
+    use locust_core::cloud_turns::CloudTurnAction;
+    match answer {
+        Ok(locust_core::cloud_service::Reply::TurnAction(CloudTurnAction::Ok { .. })) => None,
+        Ok(locust_core::cloud_service::Reply::TurnAction(CloudTurnAction::Err { message })) => Some(message),
+        Ok(_) => Some(DID_NOT_ANSWER.to_owned()),
+        Err(message) => Some(message),
+    }
+}
+
 /// Which press is under way (:55 `busy`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Busy {
@@ -163,9 +227,8 @@ pub(crate) fn card_of(mission_id: &str) -> Card {
     CARDS.with(|c| c.borrow().by_mission.get(mission_id).cloned().unwrap_or_default())
 }
 
-/// Whether an answer has come back that no frame has drawn yet. The window's poll is to ask this and redraw (a
-/// hunk in main.rs, which this piece does not own); until then an answer lands at the next frame anything draws.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Whether an answer has come back that no frame has drawn yet: the cloud computer's poll (cloud_window.rs) asks
+/// this and redraws.
 pub(crate) fn answers_waiting() -> bool {
     CARDS.with(|c| !c.borrow().inbox.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
 }
@@ -893,11 +956,18 @@ pub(super) fn in_thread(s: &State, mission_id: &str, p: &Palette) -> Option<El> 
     let diff = |file: &locust_core::changes::File| {
         crate::diff_view::diff_view(s, crate::diff_view::Place::of("cloud-turn", file), file, false, None, (None, false), None, p)
     };
+    // The cloud computer's owner answers the card while the window has one (cloud_window.rs); with none, the card
+    // answers as Electron's does with no desktop bridge, and has no message to lend a pull request.
+    let host = crate::cloud_window::card_port(s).map(|(port, waker)| Arc::new(Owner { port, waker }) as Arc<dyn Host>);
+    let message: Option<(Message<State>, TextEdit)> = host.as_ref().map(|_| {
+        let lend: Message<State> = Rc::new(|s: &mut State, mission: &str| {
+            s.cloud_computer.pull_request_messages.entry(mission.to_owned()).or_default()
+        });
+        (lend, s.cloud_computer.pull_request_messages.get(mission_id).cloned().unwrap_or_default())
+    });
     let around: Around<'_, State> = Around {
-        // No cloud computer answers this window yet: its card answers as Electron's does with no desktop bridge, and
-        // has no message to lend a pull request.
-        host: None,
-        message: None,
+        host,
+        message,
         asks: if turn.state == CloudTurnState::There { asks_for(metas, turn, &turns) } else { Vec::new() },
         teammate: selected_conversation(s).map(|(t, _)| t.name.clone()),
         // The window's opener says why it opened nothing (`openLink`'s answer, index.ts:6437-6459 at 3f8b2e0b2): a
@@ -935,3 +1005,7 @@ fn recorded(files: &[std::path::PathBuf]) -> Rc<BTreeMap<String, PublicCloudTurn
 #[cfg(test)]
 #[path = "cloud_turn_port_tests.rs"]
 mod cloud_turn_port_tests;
+
+#[cfg(test)]
+#[path = "cloud_turn_owner_tests.rs"]
+mod cloud_turn_owner_tests;

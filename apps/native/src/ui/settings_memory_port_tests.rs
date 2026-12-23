@@ -198,3 +198,22 @@ fn settings_memory_open_button_lifts_border_on_hover() {
         assert!(near(fill, look.c("hover-surface-strong").premul(1.0)), "dark {dark}: hover-surface-strong on hover");
     }
 }
+
+
+#[test]
+fn settings_memory_marker_turns_over_electrons_disclosure_duration() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let marker = css.split_once(".lc-settings__more > summary::before {").unwrap().1;
+    let duration: f64 = marker.split_once("transition: transform ").unwrap().1
+        .split_once("ms ease;").unwrap().0.parse().unwrap();
+    assert!(css.contains(".lc-settings__more[open] > summary::before { transform: rotate(90deg); }"));
+    let mut rt = render(true, FontSmoothing::Off, |_| {});
+    let angle = |rt: &Runtime<State>| rt.presented_pose("settings-memory-more-marker").unwrap().rotation();
+    let open = std::f32::consts::FRAC_PI_2;
+    assert_eq!(angle(&rt), 0.0);
+    press(&mut rt, "how-it-works-memory");
+    rt.frame(duration / 2_000.0);
+    assert!((0.0..open).contains(&angle(&rt)) && angle(&rt) > 0.0, "marker is still turning");
+    for _ in 0..2 { rt.frame(duration / 2_000.0); }
+    assert!((angle(&rt) - open).abs() < 0.001, "marker ends at 90 degrees");
+}

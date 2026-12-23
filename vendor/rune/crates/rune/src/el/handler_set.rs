@@ -49,6 +49,13 @@ pub(crate) struct Handlers {
     pub on_scroll_offset: Option<ScrollOffsetFn>,
     pub selection_copy: Option<SelectionCopy>,
     pub on_selection_change: Option<SelectionChangeFn>,
+    /// `El::find_text`.
+    pub find: Option<std::rc::Rc<crate::FindText>>,
+    pub on_found: Option<crate::el::FoundFn>,
+    /// `El::find_skip`.
+    pub find_skip: bool,
+    /// `El::mark_text`: the fill, then the letters.
+    pub mark_text: Option<(crate::Color, crate::Color)>,
     pub cursor: Option<Cursor>,
     pub press_scale: Option<f32>,
     /// Debug builds: where the app set the handlers the commit warnings name.
@@ -132,6 +139,10 @@ impl Empty for Handlers {
         on_scroll_offset: None,
         selection_copy: None,
         on_selection_change: None,
+        find: None,
+        on_found: None,
+        find_skip: false,
+        mark_text: None,
         cursor: None,
         press_scale: None,
         #[cfg(debug_assertions)]

@@ -4,9 +4,11 @@
 //! prompts for them, and brings finished runs back into their conversation.
 
 use super::*;
+#[cfg(test)]
+use locust_core::claude_background::ClaudeCliOutput;
 use crate::look::{controls::{self, Look, Tone}, icons};
 use locust_core::claude_background::{
-    BACKGROUND_TRADE, BackgroundRun, BackgroundRuns, BackgroundState, ClaudeCliOutput, PollStart,
+    BACKGROUND_TRADE, BackgroundRun, BackgroundRuns, BackgroundState,
     StartBackgroundOutcome, StartBackgroundRequest, BackgroundSandbox,
     background_is_live, background_state_words,
 };
@@ -38,17 +40,26 @@ pub(crate) struct Panel {
     pub(super) open: bool,
     pub(super) composer_on: bool,
     start: Option<BackgroundStart>,
+    worker: Option<BackgroundWorker>,
+    waiting: std::collections::VecDeque<BackgroundWork>,
+    owner_lost: bool,
+    closing: bool,
+    close_result: Option<Result<(), String>>,
     #[cfg(test)]
     pub(super) start_fixture: Option<StartFixture>,
     pub(super) runs: Vec<BackgroundRun>,
     pub(super) note: Option<BackgroundNote>,
+    save_note: Option<String>,
     pub(super) last_opened_id: Option<String>,
     pub(super) last_stopped_id: Option<String>,
     pub(super) last_shown_mission_id: Option<String>,
     pub(super) setup_requested: bool,
-    /// The look's `claude agents` answers, on their way from the thread that asks (O52: the window never waits on it).
+    // Earlier O52 tests inject an obsolete split read to exercise cancellation.
+    // Real looks now carry the sole manager for the whole operation.
+    #[cfg(test)]
     pub(super) agents_answer: Option<std::sync::mpsc::Receiver<Vec<ClaudeCliOutput>>>,
     stopping: std::collections::HashSet<RunIdentity>,
+    removing: std::collections::HashSet<RunIdentity>,
     #[cfg(test)]
     terminal_fixture: Option<Vec<TerminalRequest>>,
 }
@@ -74,7 +85,11 @@ impl From<&BackgroundRun> for RunIdentity {
 
 impl RunIdentity {
     fn current<'a>(&self, panel: &'a Panel) -> Option<&'a BackgroundRun> {
-        panel.runs.iter().find(|run| {
+        self.in_list(&panel.runs)
+    }
+
+    fn in_list<'a>(&self, runs: &'a [BackgroundRun]) -> Option<&'a BackgroundRun> {
+        runs.iter().find(|run| {
             run.id == self.id && run.started_at == self.started_at
                 && run.folder == self.folder && run.account == self.account
         })
@@ -91,7 +106,27 @@ struct TerminalRequest {
 type NativeWatcher = BackgroundRuns<native::NativeBackgroundHost>;
 struct BackgroundStart {
     origin: crate::send_away::Origin,
-    answer: std::sync::mpsc::Receiver<(NativeWatcher, StartBackgroundOutcome)>,
+}
+
+enum BackgroundWork {
+    Look,
+    Start(StartBackgroundRequest),
+    Stop(RunIdentity),
+    Remove(RunIdentity),
+    #[cfg(test)]
+    FinishOldLook(Vec<ClaudeCliOutput>),
+}
+
+enum BackgroundOutcome {
+    Looked,
+    Started(StartBackgroundOutcome),
+    Stopped(RunIdentity, Option<bool>),
+    Removed(RunIdentity, Option<bool>),
+}
+
+struct BackgroundWorker {
+    start: bool,
+    answer: std::sync::mpsc::Receiver<(NativeWatcher, BackgroundOutcome)>,
 }
 
 #[cfg(test)]
@@ -180,154 +215,310 @@ pub(super) fn send(s: &mut State, tx: &mut Tx, typed: &str) -> bool {
     };
     let Some(draft_key) = conversation_draft_key(s) else { return true };
     setup(s);
-    let Some(mut watcher) = s.background_runs.watcher.take() else { return true };
-    // A scheduled list runs against a clone of the host and never writes.
-    // Ignore that old read while the sole manager starts the new session.
-    if s.background_runs.agents_answer.take().is_some() {
-        watcher.abandon_poll();
-    }
-    let (send, answer) = std::sync::mpsc::channel();
-    #[cfg(test)]
-    let fixture = s.background_runs.start_fixture.clone();
-    let started = std::thread::Builder::new().name("locust-claude-background-start".into()).spawn(move || {
-        #[cfg(test)]
-        let result = if let Some(fixture) = fixture { fixture(request) } else { watcher.start(request) };
-        #[cfg(not(test))]
-        let result = watcher.start(request);
-        let _ = send.send((watcher, result));
-    });
-    if started.is_err() {
-        s.background_runs.note = Some(BackgroundNote { text: NOT_REACHED.into(), set_up: false });
+    if s.background_runs.closing || s.background_runs.owner_lost
+        || (s.background_runs.watcher.is_none() && s.background_runs.worker.is_none())
+    {
         s.composer_note = Some(NOT_REACHED.into());
         return true;
     }
+    #[cfg(test)]
+    if s.background_runs.agents_answer.take().is_some()
+        && let Some(watcher) = s.background_runs.watcher.as_mut()
+    {
+        watcher.abandon_poll();
+    }
+
+    // A look or a card action may own the manager now. The request and its
+    // own draft are captured here, not read again from a different box.
     let origin = crate::send_away::Origin {
         draft_key, queue_key: None, words: typed.to_owned(), files: Some(std::mem::take(&mut s.attached)),
     };
-    s.background_runs.start = Some(BackgroundStart { origin, answer });
+    s.background_runs.start = Some(BackgroundStart { origin });
+    s.background_runs.waiting.push_back(BackgroundWork::Start(request));
     s.background_runs.open = true;
     s.draft.clear();
     s.composer_note = None;
     s.draft_return_note = None;
-    tx.wake_after(AGENTS_ANSWER_CHECK);
-    true
-}
-
-fn poll_start(s: &mut State, tx: &mut Tx) -> bool {
-    let Some(start) = &s.background_runs.start else { return false };
-    use std::sync::mpsc::TryRecvError;
-    let answer = match start.answer.try_recv() {
-        Ok(answer) => Some(answer),
-        Err(TryRecvError::Empty) => {
-            tx.wake_after(AGENTS_ANSWER_CHECK);
-            return false;
-        }
-        Err(TryRecvError::Disconnected) => None,
-    };
-    let Some(start) = s.background_runs.start.take() else { return false };
-    let result = match answer {
-        Some((watcher, result)) => {
-            s.background_runs.watcher = Some(watcher);
-            result
-        }
-        None => StartBackgroundOutcome::Refused { message: NOT_REACHED.into(), needs_trust: false },
-    };
-    match result {
-        StartBackgroundOutcome::Started(run) => {
-            s.background_runs.runs.retain(|old| old.id != run.id);
-            s.background_runs.runs.insert(0, run);
-            s.background_runs.note = s.background_runs.watcher.as_ref()
-                .and_then(|watcher| watcher.save_problem())
-                .map(|text| BackgroundNote { text: text.to_owned(), set_up: false });
-            s.background_runs.composer_on = false;
-            s.background_runs.next_poll_at = 0.0;
-        }
-        StartBackgroundOutcome::Refused { message, needs_trust } => {
-            s.background_runs.note = Some(BackgroundNote { text: message.clone(), set_up: needs_trust });
-            crate::send_away::return_draft(s, &start.origin, &message);
-        }
-    }
+    start_next(s, tx);
     true
 }
 
 /// Creates the watcher once at window startup and resumes any persisted open background runs.
 pub(super) fn setup(s: &mut State) {
-    if s.background_runs.watcher.is_some() || pending(s) {
+    let panel = &s.background_runs;
+    if panel.watcher.is_some() || panel.worker.is_some() || pending(s) || panel.owner_lost || panel.closing {
         return;
     }
-    let Some(store) = s.data.as_ref() else {
-        return;
-    };
+    let Some(store) = s.data.as_ref() else { return };
     let mut watcher = native::background_runs_for(store);
     watcher.resume();
     s.background_runs.runs = watcher.list();
+    s.background_runs.save_note = watcher.save_problem().map(str::to_owned);
     s.background_runs.watcher = Some(watcher);
 }
 
-/// Polls active background runs from the window's main poll (every 5s while any run is live; idle at rest).
-/// `claude agents` runs on a thread of its own and the poll takes its answer when it is there: waiting for it here
-/// froze the window for the CLI's whole run, ~100-170 ms every 5 s while a run was watched (O52).
-pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    if pending(s) { return poll_start(s, tx); }
-    if s.background_runs.watcher.is_none() {
-        setup(s);
-    }
+/// Give the one manager to the next operation, including disk replacement
+/// and catch-up/Stop, not just the CLI read. The worker cannot overwrite a
+/// newer list, and failure to spawn leaves the manager in the window.
+fn start_next(s: &mut State, tx: &mut Tx) {
     let panel = &mut s.background_runs;
-    let Some(watcher) = panel.watcher.as_mut() else {
-        return false;
-    };
-    if let Some(answer) = &panel.agents_answer {
-        match answer.try_recv() {
-            Ok(answers) => {
-                panel.agents_answer = None;
-                let _ = watcher.finish_poll(&answers);
+    if panel.worker.is_some() {
+        tx.wake_after(AGENTS_ANSWER_CHECK);
+        return;
+    }
+    if panel.closing || panel.owner_lost { return; }
+    loop {
+        let Some(work) = panel.waiting.pop_front() else { return; };
+        let Some(watcher) = panel.watcher.take() else {
+            panel.waiting.push_front(work);
+            return;
+        };
+        let is_start = matches!(&work, BackgroundWork::Start(_));
+        let (give, take) = std::sync::mpsc::channel::<(NativeWatcher, BackgroundWork)>();
+        let (send, answer) = std::sync::mpsc::channel();
+        #[cfg(test)]
+        let fixture = panel.start_fixture.clone();
+        let spawned = std::thread::Builder::new().name("locust-background-work".into()).spawn(move || {
+            let Ok((mut watcher, work)) = take.recv() else { return };
+            let outcome = match work {
+                BackgroundWork::Look => {
+                    let _ = watcher.poll_once();
+                    BackgroundOutcome::Looked
+                }
+                BackgroundWork::Start(request) => {
+                    #[cfg(test)]
+                    let outcome = if let Some(fixture) = fixture { fixture(request) } else { watcher.start(request) };
+                    #[cfg(not(test))]
+                    let outcome = watcher.start(request);
+                    BackgroundOutcome::Started(outcome)
+                }
+                BackgroundWork::Stop(run) => {
+                    let valid = run.in_list(&watcher.list()).is_some_and(|r| background_is_live(r.state));
+                    let answer = valid.then(|| watcher.stop(&run.id));
+                    BackgroundOutcome::Stopped(run, answer)
+                }
+                BackgroundWork::Remove(run) => {
+                    let valid = run.in_list(&watcher.list()).is_some_and(|r| !background_is_live(r.state));
+                    let answer = valid.then(|| watcher.dismiss(&run.id));
+                    BackgroundOutcome::Removed(run, answer)
+                }
+                #[cfg(test)]
+                BackgroundWork::FinishOldLook(answers) => {
+                    let _ = watcher.finish_poll(&answers);
+                    BackgroundOutcome::Looked
+                }
+            };
+            let _ = send.send((watcher, outcome));
+        });
+        let (watcher, work) = if spawned.is_err() {
+            (watcher, work)
+        } else {
+            match give.send((watcher, work)) {
+                Ok(()) => {
+                    panel.worker = Some(BackgroundWorker { start: is_start, answer });
+                    tx.wake_after(AGENTS_ANSWER_CHECK);
+                    return;
+                }
+                Err(error) => error.0,
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
+        };
+        // Nothing entered that worker. Do not silently lose the action or
+        // discard/reload its manager; report a definite, unstarted failure.
+        panel.watcher = Some(watcher);
+        match work {
+            BackgroundWork::Start(_) => {
+                let origin = panel.start.take().map(|start| start.origin);
+                panel.note = Some(BackgroundNote { text: NOT_REACHED.into(), set_up: false });
+                if let Some(origin) = origin {
+                    crate::send_away::return_draft(s, &origin, NOT_REACHED);
+                }
+                return;
+            }
+            BackgroundWork::Stop(run) => {
+                panel.stopping.remove(&run);
+                panel.note = Some(BackgroundNote { text: STOP_FAILED.into(), set_up: false });
+            }
+            BackgroundWork::Remove(run) => {
+                panel.removing.remove(&run);
+                panel.note = Some(BackgroundNote { text: REMOVE_FAILED.into(), set_up: false });
+            }
+            _ => {}
+        }
+    }
+}
+
+const STOP_FAILED: &str = "That background turn could not be stopped. It may still be working.";
+const REMOVE_FAILED: &str = "That background turn could not be removed from the list.";
+const LOST_WORKER: &str = "Locust could not confirm the background action. Check Claude Code before trying again.";
+
+fn apply_answer(s: &mut State, mut watcher: NativeWatcher, outcome: BackgroundOutcome) -> bool {
+    let panel = &mut s.background_runs;
+    let mut changed = false;
+    let start = match outcome {
+        BackgroundOutcome::Started(outcome) => Some(outcome),
+        BackgroundOutcome::Stopped(run, result) => {
+            if result == Some(true) {
+                panel.last_stopped_id = Some(run.id.clone());
+            } else {
+                panel.stopping.remove(&run);
+                if result == Some(false) {
+                    panel.note = Some(BackgroundNote { text: STOP_FAILED.into(), set_up: false });
+                }
+            }
+            changed = true;
+            None
+        }
+        BackgroundOutcome::Removed(run, result) => {
+            panel.removing.remove(&run);
+            if result == Some(false) {
+                panel.note = Some(BackgroundNote { text: REMOVE_FAILED.into(), set_up: false });
+            }
+            changed = true;
+            None
+        }
+        BackgroundOutcome::Looked => None,
+    };
+    let latest = watcher.list();
+    let save_note = watcher.save_problem().map(str::to_owned);
+    changed |= panel.runs != latest || panel.save_note != save_note;
+    panel.runs = latest;
+    panel.save_note = save_note;
+    panel.stopping.retain(|key| {
+        panel.runs.iter().any(|run| background_is_live(run.state) && RunIdentity::from(run) == *key)
+    });
+    panel.watcher = Some(watcher);
+    if let Some(outcome) = start {
+        let origin = panel.start.take().map(|start| start.origin);
+        match outcome {
+            StartBackgroundOutcome::Started(run) => {
+                // Keep the admitted run at the front of the displayed list,
+                // as before. The manager's durable list is unchanged.
+                panel.runs.retain(|row| row.id != run.id);
+                panel.runs.insert(0, run);
+                panel.note = None;
+                panel.composer_on = false;
+                panel.next_poll_at = 0.0;
+            }
+            StartBackgroundOutcome::Refused { message, needs_trust } => {
+                panel.note = Some(BackgroundNote { text: message.clone(), set_up: needs_trust });
+                if let Some(origin) = origin {
+                    crate::send_away::return_draft(s, &origin, &message);
+                }
+            }
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// The manager's outcome is unknown on a disconnected worker. Never reload
+/// a second copy or retry a captured launch whose result was lost.
+fn worker_lost(s: &mut State, started: bool) {
+    let panel = &mut s.background_runs;
+    panel.owner_lost = true;
+    panel.waiting.clear();
+    panel.stopping.clear();
+    panel.removing.clear();
+    panel.note = Some(BackgroundNote { text: LOST_WORKER.into(), set_up: false });
+    if let Some(start) = panel.start.take() {
+        let why = if started { LOST_WORKER } else { NOT_REACHED };
+        crate::send_away::return_draft(s, &start.origin, why);
+    }
+}
+
+/// Polls the worker's reply without waiting; it alone applied the entire
+/// look (begin/ask/finish), Start, Stop or Remove and all associated receipts.
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.background_runs.closing { return false; }
+    let mut changed = false;
+    if let Some(worker) = &s.background_runs.worker {
+        use std::sync::mpsc::TryRecvError;
+        match worker.answer.try_recv() {
+            Ok((watcher, outcome)) => {
+                s.background_runs.worker = None;
+                changed |= apply_answer(s, watcher, outcome);
+            }
+            Err(TryRecvError::Empty) => {
                 tx.wake_after(AGENTS_ANSWER_CHECK);
                 return false;
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                panel.agents_answer = None;
-                watcher.abandon_poll();
+            Err(TryRecvError::Disconnected) => {
+                let started = worker.start;
+                s.background_runs.worker = None;
+                worker_lost(s, started);
+                return true;
             }
         }
-    } else {
-        if watcher.watching().is_empty() {
-            return false;
-        }
-        if now < panel.next_poll_at {
-            return false;
-        }
-        panel.next_poll_at = now + POLL_INTERVAL_SECS;
-        if let PollStart::Ask(ask) = watcher.begin_poll() {
-            let host = watcher.host().clone();
-            let (send, answer) = std::sync::mpsc::channel();
-            let asked = std::thread::Builder::new().name("locust-claude-agents".into()).spawn(move || {
-                let _ = send.send(locust_core::claude_background::ask_agents(&host, &ask));
-            });
-            if asked.is_ok() {
-                panel.agents_answer = Some(answer);
+    }
+
+    setup(s);
+    #[cfg(test)]
+    if let Some(answer) = &s.background_runs.agents_answer {
+        match answer.try_recv() {
+            Ok(answers) => {
+                s.background_runs.agents_answer = None;
+                s.background_runs.waiting.push_back(BackgroundWork::FinishOldLook(answers));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
                 tx.wake_after(AGENTS_ANSWER_CHECK);
-            } else {
-                watcher.abandon_poll();
+                return changed;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                s.background_runs.agents_answer = None;
+                if let Some(watcher) = s.background_runs.watcher.as_mut() { watcher.abandon_poll(); }
             }
         }
     }
-    let watcher = s.background_runs.watcher.as_mut().expect("the watcher above");
-    let latest = watcher.list();
-    let save_note = watcher.save_problem().map(|text| BackgroundNote { text: text.to_owned(), set_up: false });
-    let note_changed = save_note.is_some() && s.background_runs.note != save_note;
-    if note_changed {
-        s.background_runs.note = save_note;
+    let panel = &mut s.background_runs;
+    if panel.waiting.is_empty() && panel.watcher.as_ref().is_some_and(|watcher| !watcher.watching().is_empty()) {
+        if now < panel.next_poll_at {
+            tx.wake_after(Duration::from_secs_f64(panel.next_poll_at - now));
+        } else {
+            panel.next_poll_at = now + POLL_INTERVAL_SECS;
+            panel.waiting.push_back(BackgroundWork::Look);
+        }
     }
-    s.background_runs.stopping.retain(|key| {
-        latest.iter().any(|run| background_is_live(run.state) && RunIdentity::from(run) == *key)
-    });
-    if latest != s.background_runs.runs {
-        s.background_runs.runs = latest;
-        return true;
+    start_next(s, tx);
+    changed
+}
+
+/// Wait for at most the remainder of the existing shutdown deadline, for
+/// the operation that was already handed to the manager. No queued launch
+/// or new look starts on quit. Claude's external sessions keep running.
+pub(super) fn flush_for_quit(s: &mut State, deadline: std::time::Instant) -> Result<(), String> {
+    if let Some(result) = &s.background_runs.close_result { return result.clone(); }
+    let panel = &mut s.background_runs;
+    panel.closing = true;
+    let waiting = !panel.waiting.is_empty();
+    let queued_start = panel.waiting.iter().any(|work| matches!(work, BackgroundWork::Start(_)));
+    panel.waiting.clear();
+    let unstarted = if queued_start { panel.start.take() } else { None };
+    let worker = panel.worker.take();
+    let owner_lost = panel.owner_lost;
+    if let Some(start) = unstarted {
+        crate::send_away::return_draft(s, &start.origin, "That background message did not start before Locust closed.");
     }
-    note_changed
+    let result = if let Some(worker) = worker {
+        match worker.answer.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
+            Ok((watcher, outcome)) => {
+                apply_answer(s, watcher, outcome);
+                Ok(())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(
+                "Shutdown did not finish saving the background run receipt; the turn may still be working.".into()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(LOST_WORKER.into()),
+        }
+    } else if owner_lost {
+        Err(LOST_WORKER.into())
+    } else { Ok(()) };
+    let panel = &mut s.background_runs;
+    if let Some(watcher) = panel.watcher.as_mut() { watcher.dispose(); }
+    let result = result.and_then(|()| panel.save_note.clone().map_or(Ok(()), Err))
+        .and_then(|()| if waiting {
+            Err("A queued background action did not start before Locust closed.".into())
+        } else { Ok(()) });
+    panel.close_result = Some(result.clone());
+    result
 }
 
 /// Number of currently live background runs (for the header badge).
@@ -343,22 +534,20 @@ pub(super) fn sorted_newest_first(runs: &[BackgroundRun]) -> Vec<BackgroundRun> 
 }
 
 /// A drawn Stop can outlive its run; do not send it to a replacement or send it twice.
-fn stop_run(s: &mut State, run: &RunIdentity) {
-    if pending(s) || !s.background_runs.open
+fn stop_run(s: &mut State, run: &RunIdentity, tx: &mut Tx) {
+    if pending(s) || s.background_runs.closing || !s.background_runs.open
         || !run.current(&s.background_runs).is_some_and(|r| background_is_live(r.state))
         || s.background_runs.stopping.contains(run)
+    { return; }
+    if s.background_runs.owner_lost
+        || (s.background_runs.watcher.is_none() && s.background_runs.worker.is_none())
     {
-        return;
-    }
-    if !s.background_runs.watcher.as_mut().is_some_and(|watcher| watcher.stop(&run.id)) {
-        s.background_runs.note = Some(BackgroundNote {
-            text: "That background turn could not be stopped. It may still be working.".into(),
-            set_up: false,
-        });
+        s.background_runs.note = Some(BackgroundNote { text: STOP_FAILED.into(), set_up: false });
         return;
     }
     s.background_runs.stopping.insert(run.clone());
-    s.background_runs.last_stopped_id = Some(run.id.clone());
+    s.background_runs.waiting.push_back(BackgroundWork::Stop(run.clone()));
+    start_next(s, tx);
 }
 
 fn launch_terminal(s: &mut State, request: TerminalRequest) -> Result<(), String> {
@@ -444,17 +633,15 @@ fn show_run(s: &mut State, run: &RunIdentity, mission: &str, tx: &mut Tx) {
 }
 
 /// Dismisses an ended run from the watcher and panel state (live runs stay in the list).
-pub(super) fn dismiss_run(s: &mut State, id: &str) -> bool {
-    if pending(s) { return false; }
-    if let Some(watcher) = s.background_runs.watcher.as_mut() {
-        if watcher.dismiss(id) {
-            if let Some(text) = watcher.save_problem() {
-                s.background_runs.note = Some(BackgroundNote { text: text.to_owned(), set_up: false });
-            }
-            s.background_runs.runs = watcher.list();
-            return true;
-        }
-        return false;
+pub(super) fn dismiss_run(s: &mut State, id: &str, tx: &mut Tx) -> bool {
+    if pending(s) || s.background_runs.closing || s.background_runs.owner_lost { return false; }
+    if s.background_runs.watcher.is_some() || s.background_runs.worker.is_some() {
+        let Some(run) = s.background_runs.runs.iter().find(|run| run.id == id && !background_is_live(run.state)) else { return false; };
+        let key = RunIdentity::from(run);
+        if !s.background_runs.removing.insert(key.clone()) { return false; }
+        s.background_runs.waiting.push_back(BackgroundWork::Remove(key));
+        start_next(s, tx);
+        return true;
     }
     dismiss_local(&mut s.background_runs, id)
 }
@@ -576,10 +763,16 @@ fn view_at(s: &State, p: &Palette, width: f32, now: chrono::DateTime<chrono::Utc
         list = list.child(note_box);
     }
 
+    if let Some(ref note) = panel.save_note {
+        list = list.child(
+            text(note.clone()).key("background-runs-save-problem").role("alert")
+                .font(l.ty.body.lh(l.ty.body.size * type_::LEADING)).color(l.c("amber-text")).wrap(),
+        );
+    }
     list = list.child(
         descriptive_note(&l, BACKGROUND_TRADE).key("background-runs-trade"),
     );
-    if newest_first.is_empty() && panel.note.is_none() {
+    if newest_first.is_empty() && panel.note.is_none() && panel.save_note.is_none() {
         list = list.child(
             descriptive_note(&l, EMPTY_NOTE).key("background-runs-empty"),
         );
@@ -628,7 +821,7 @@ fn run_row(s: &State, l: &Look, run: &BackgroundRun, now: chrono::DateTime<chron
         let stop_key = key.clone();
         actions = actions.child(
             controls::button(l, STOP_LABEL, Tone::Neutral, waiting || pending(s)).key(format!("bg-stop-{}", run.id))
-                .on_press(move |s: &mut State| stop_run(s, &stop_key)),
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| stop_run(s, &stop_key, tx)),
         );
     } else {
         if let Some(ref mission_id) = run.brought_in {
@@ -641,10 +834,10 @@ fn run_row(s: &State, l: &Look, run: &BackgroundRun, now: chrono::DateTime<chron
             );
         }
         actions = actions.child(
-            controls::button(l, REMOVE_LABEL, Tone::Neutral, pending(s)).key(format!("bg-dismiss-{}", run.id))
-                .on_press(move |s: &mut State| {
+            controls::button(l, REMOVE_LABEL, Tone::Neutral, pending(s) || s.background_runs.removing.contains(&key)).key(format!("bg-dismiss-{}", run.id))
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     if s.background_runs.open && key.current(&s.background_runs).is_some_and(|r| !background_is_live(r.state)) {
-                        dismiss_run(s, &key.id);
+                        dismiss_run(s, &key.id, tx);
                     }
                 }),
         );
@@ -724,14 +917,15 @@ mod tests {
     /// has been taken. Says whether any poll changed what is shown.
     fn take_agents_answer(s: &mut State) -> bool {
         let mut changed = false;
-        for _ in 0..1000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             changed |= crate::poll(s, 0.0, &mut Tx::default());
-            if s.background_runs.agents_answer.is_none() {
+            if s.background_runs.worker.is_none() && s.background_runs.agents_answer.is_none() {
                 return changed;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        panic!("no claude agents answer in 10 s");
+        panic!("no claude agents answer in 30 s");
     }
 
     // case (O52): the window's poll never waits on `claude agents`: it asks on a thread of its own and takes the
@@ -770,16 +964,18 @@ mod tests {
         let mut tx = Tx::default();
         poll(&mut s, 0.0, &mut tx);
         assert!(!gate.exists(), "the poll came back before claude could answer");
-        assert!(s.background_runs.agents_answer.is_some(), "the look is asked on its own thread");
+        assert!(s.background_runs.worker.is_some(), "the look is asked on its own thread");
+        assert!(s.background_runs.watcher.is_none(), "the entire manager is on that thread");
         assert!(!poll(&mut s, 0.5, &mut Tx::default()), "nothing answered yet, nothing changed");
         assert!(!gate.exists(), "a poll while the answer is due does not wait for it either");
         assert_eq!(s.background_runs.runs[0].state, BackgroundState::Working);
 
         std::fs::write(&gate, "").unwrap();
         let mut changed = false;
-        for _ in 0..1000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             changed |= poll(&mut s, 0.5, &mut Tx::default());
-            if s.background_runs.agents_answer.is_none() { break; }
+            if s.background_runs.worker.is_none() && s.background_runs.agents_answer.is_none() { break; }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(changed, "the answer, once there, changes what is shown");
@@ -853,16 +1049,398 @@ mod tests {
         poll(&mut s, 0.2, &mut Tx::default());
         assert!(s.background_runs.agents_answer.is_none(), "no new look before its time");
         poll(&mut s, 5.0, &mut Tx::default());
-        assert!(s.background_runs.agents_answer.is_some(), "the next look is asked at its time");
-        assert!(s.background_runs.watcher.as_ref().unwrap().looking());
+        assert!(s.background_runs.worker.is_some(), "the next look is asked at its time");
+        assert!(s.background_runs.watcher.is_none(), "the worker owns the look's manager until completion");
 
         std::fs::write(&gate, "").unwrap();
-        for _ in 0..1000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             poll(&mut s, 5.1, &mut Tx::default());
-            if s.background_runs.agents_answer.is_none() { break; }
+            if s.background_runs.worker.is_none() && s.background_runs.agents_answer.is_none() { break; }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(s.background_runs.runs[0].state, BackgroundState::Done, "and its answer lands");
+    }
+
+    // claude-background-runs.ts:89–124,137–148,227–233: finish a receipt
+    // asynchronously before acting on the next snapshot.
+    fn job203_fixture() -> (crate::org::tests::Temp, store::Store, State) {
+        let (root, store) = crate::org::tests::temp_store();
+        let rows = serde_json::json!([
+            {"id":"ad39859a","folder":store.root(),"prompt":"First live","startedAt":"2026-11-28T16:00:00Z","state":"working"},
+            {"id":"bc123456","folder":store.root(),"prompt":"Old finished","startedAt":"2026-11-28T15:59:00Z","state":"done","broughtIn":"mission_old"}
+        ]);
+        std::fs::write(store.root().join("claude-background.json"),rows.to_string()).unwrap();
+        let mut watcher = native::background_runs_for_with_program(
+            &store, "python3", vec![fixture_script().to_string_lossy().into_owned()],
+            vec![
+                ("CLAUDE_BG_AGENTS_FILE".into(),store.root().join("agents.json").to_string_lossy().into_owned()),
+                ("CLAUDE_BG_CALLS_FILE".into(),store.root().join("calls.jsonl").to_string_lossy().into_owned()),
+            ],
+        );
+        std::fs::write(store.root().join("agents.json"),
+            r#"[{"id":"ad39859a","kind":"background","state":"blocked","waitingFor":"fixture"}]"#).unwrap();
+        assert_eq!(watcher.resume(),vec!["ad39859a"]);
+        let mut s = State::default();
+        s.data = Some(store.clone());
+        s.background_runs.open = true;
+        s.background_runs.runs = watcher.list();
+        s.background_runs.watcher = Some(watcher);
+        (root,store,s)
+    }
+
+    fn job203_mount(s: State) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::new(s, |s,_| {
+            view_at(s,&Palette::new(true),420.0,"2026-11-28T16:02:00Z".parse().unwrap()).unwrap()
+        }, (800.0,720.0),rune::Env::new(true,1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn job203_press(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x,y) = rt.find(key).expect("the background row control");
+        rt.pointer_down(x,y);
+        rt.pointer_up(x,y);
+        rt.frame(0.016);
+    }
+
+    fn job203_until(rt: &mut rune::Runtime<State>, now: f64, mut done: impl FnMut(&State) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,tx| poll(s,now,tx));
+            rt.frame(0.016);
+            if done(&rt.state) { return; }
+            assert!(std::time::Instant::now() < deadline, "background receipt did not arrive");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn job203_held_look_receipt_keeps_the_list_and_serializes_stop_then_remove() {
+        let (_root,store,mut s) = job203_fixture();
+        let ui = std::thread::current().id();
+        let (entered, replacing) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            let call = calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            let thread = std::thread::current().id();
+            entered.send((call,thread)).unwrap();
+            // A red implementation invokes the real replacement on the UI;
+            // let it return so the witness fails without a deadlock.
+            if thread != ui { wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap(); }
+            std::fs::rename(from,to)
+        }));
+        let before = std::fs::read(store.root().join("claude-background.json")).unwrap();
+        let mut rt = job203_mount(s);
+        let mut observed = None;
+        job203_until(&mut rt,0.0, |_| { observed = replacing.try_recv().ok(); observed.is_some() });
+        let (call,thread) = observed.unwrap();
+        assert_eq!(call,0);
+        assert_ne!(thread,ui,"look receipt must not run on the window");
+        assert_eq!(rt.state.background_runs.runs[0].state,BackgroundState::Working);
+        assert_eq!(std::fs::read(store.root().join("claude-background.json")).unwrap(),before);
+        job203_press(&mut rt,"bg-stop-ad39859a");
+        job203_press(&mut rt,"bg-dismiss-bc123456");
+        assert!(rt.find("bg-card-bc123456").is_some(),"last saved list remains drawn");
+        let log = std::fs::read_to_string(store.root().join("calls.jsonl")).unwrap();
+        assert_eq!(log.lines().count(),1,"Stop waits for the same manager, not a second owner");
+
+        release.send(()).unwrap();
+        let mut second = None;
+        job203_until(&mut rt,0.1, |_| { second = replacing.try_recv().ok(); second.is_some() });
+        let (call,thread) = second.unwrap();
+        assert_eq!(call,1,"Remove is next receipt after the look");
+        assert_ne!(thread,ui,"Remove receipt must not run on the window");
+        assert!(rt.find("bg-card-bc123456").is_some());
+        let calls = std::fs::read_to_string(store.root().join("calls.jsonl")).unwrap();
+        let args = calls.lines().map(|line|serde_json::from_str::<Vec<String>>(line).unwrap()).collect::<Vec<_>>();
+        assert_eq!(args,vec![vec!["agents".to_owned(),"--json".into(),"--all".into()],vec!["stop".into(),"ad39859a".into()]]);
+
+        release.send(()).unwrap();
+        job203_until(&mut rt,0.2,|s|s.background_runs.runs.len()==1);
+        assert_eq!(rt.state.background_runs.runs[0].state,BackgroundState::Blocked);
+        let rows: serde_json::Value = serde_json::from_slice(&std::fs::read(store.root().join("claude-background.json")).unwrap()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(),1);
+        assert_eq!(rows[0]["id"],"ad39859a");
+        assert_eq!(rows[0]["state"],"blocked");
+    }
+
+    #[test]
+    fn job203_transient_receipt_retry_stays_on_the_same_worker() {
+        let (_root,store,mut s)=job203_fixture();
+        let ui=std::thread::current().id();
+        let (entered,replacing)=std::sync::mpsc::channel();
+        let (release,wait)=std::sync::mpsc::channel();
+        let wait=std::sync::Mutex::new(wait);
+        let attempts=std::sync::atomic::AtomicUsize::new(0);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            let call=attempts.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            let thread=std::thread::current().id();
+            entered.send((call,thread)).unwrap();
+            if call==0 { return Err(std::io::ErrorKind::PermissionDenied.into()); }
+            if thread!=ui { wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap(); }
+            std::fs::rename(from,to)
+        }));
+        let mut rt=job203_mount(s);
+        let mut first=None;
+        job203_until(&mut rt,0.0, |_| { first=replacing.try_recv().ok(); first.is_some() });
+        let (call,thread)=first.unwrap();
+        assert_eq!(call,0);
+        assert_ne!(thread,ui);
+        let mut second=None;
+        job203_until(&mut rt,0.0, |_| { second=replacing.try_recv().ok(); second.is_some() });
+        assert_eq!(second.unwrap(),(1,thread),"the transient retry uses the same worker");
+        assert_eq!(rt.state.background_runs.runs[0].state,BackgroundState::Working);
+        release.send(()).unwrap();
+        job203_until(&mut rt,0.1,|s|s.background_runs.runs[0].state==BackgroundState::Blocked);
+        let calls=std::fs::read_to_string(store.root().join("calls.jsonl")).unwrap();
+        assert_eq!(calls.lines().count(),1,"retrying a receipt never reruns Claude");
+    }
+
+    #[test]
+    fn job203_failed_receipt_note_is_separate_and_clears_only_on_later_success() {
+        let (_root,store,mut s) = job203_fixture();
+        let failures = std::sync::atomic::AtomicUsize::new(0);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            if failures.fetch_add(1,std::sync::atomic::Ordering::SeqCst)==0 {
+                return Err(std::io::Error::other("fixture receipt refusal"));
+            }
+            std::fs::rename(from,to)
+        }));
+        s.background_runs.note = Some(BackgroundNote{text:"Other notice".into(),set_up:false});
+        let mut rt = job203_mount(s);
+        const WARNING: &str = "A background run goes on outside Locust, but Locust could not write it down.";
+        job203_until(&mut rt,0.0,|s|s.background_runs.runs[0].state==BackgroundState::Blocked);
+        assert_eq!(rt.state.background_runs.note.as_ref().unwrap().text,"Other notice");
+        assert!(words(&rt).contains(WARNING));
+        assert!(words(&rt).contains("Other notice"));
+        // An unchanged look does not write anything and cannot clear the warning.
+        std::fs::write(store.root().join("agents.json"),
+            r#"[{"id":"ad39859a","kind":"background","state":"blocked","waitingFor":"fixture"}]"#).unwrap();
+        job203_until(&mut rt,5.0,|s|s.background_runs.worker.is_none());
+        assert!(words(&rt).contains(WARNING),"a read without a receipt does not clear a save warning");
+        // Take a different, later saved list: the Remove persists the actual blocked run too.
+        job203_press(&mut rt,"bg-dismiss-bc123456");
+        job203_until(&mut rt,5.1,|s|s.background_runs.runs.len()==1);
+        // What goes is still drawn while it fades.
+        for _ in 0..40 { rt.frame(0.016); }
+        assert!(!words(&rt).contains(WARNING));
+        assert_eq!(rt.state.background_runs.note.as_ref().unwrap().text,"Other notice");
+        assert!(words(&rt).contains("Other notice"));
+        let rows: serde_json::Value = serde_json::from_slice(&std::fs::read(store.root().join("claude-background.json")).unwrap()).unwrap();
+        assert_eq!(rows[0]["state"],"blocked");
+    }
+
+    #[test]
+    fn job203_start_captured_during_a_look_waits_for_that_same_manager() {
+        let (_root,store,mut s) = job203_fixture();
+        s.engine = Some(Kind::Native);
+        s.teammates.push(Teammate {
+            id:"tm_wren".into(),name:"Wren".into(),role:"Code".into(),runtime:Some("claude".into()),
+            model:Some("haiku".into()),account:None,busy:false,runs_in:"ask".into(),
+            folder:Some(store.root().to_string_lossy().into_owned()),
+        });
+        s.home.folder_path = Some(store.root().to_string_lossy().into_owned());
+        s.conversations.insert("tm_wren".into(),Conversation::default());
+        s.background_runs.composer_on = true;
+        s.draft.replace_text("My captured background message");
+        let (started,launches) = std::sync::mpsc::channel();
+        s.background_runs.start_fixture = Some(Arc::new(move |request| {
+            started.send(request.prompt.clone()).unwrap();
+            StartBackgroundOutcome::Started(BackgroundRun {
+                account:None,id:"background-fixture".into(),session_id:None,folder:request.folder,
+                prompt:request.prompt,started_at:"2026-11-28T16:05:00Z".into(),conversation:None,
+                teammate_id:None,model:None,state:BackgroundState::Working,waiting_for:None,name:None,
+                brought_in:None,not_brought_in:None,
+            })
+        }));
+        let (entered,replacing) = std::sync::mpsc::channel();
+        let (release,wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            if count.fetch_add(1,std::sync::atomic::Ordering::SeqCst)==0 {
+                entered.send(()).unwrap();
+                wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+            std::fs::rename(from,to)
+        }));
+        let mut rt=job203_mount(s);
+        job203_until(&mut rt,0.0, |_| replacing.try_recv().is_ok());
+        rt.update(|s,tx| { assert!(send(s,tx,"My captured background message")); });
+        assert!(pending(&rt.state));
+        assert!(rt.state.background_runs.watcher.is_none(),"Start cannot reload a second manager while Look holds it");
+        assert!(launches.try_recv().is_err(),"it has not reached the host yet");
+        rt.state.draft.replace_text("Next untouched draft");
+        release.send(()).unwrap();
+        job203_until(&mut rt,0.1,|s|!pending(s));
+        assert_eq!(launches.recv_timeout(Duration::from_secs(30)).unwrap(),"My captured background message");
+        assert!(launches.try_recv().is_err(),"the captured start executes once");
+        assert_eq!(rt.state.draft.text,"Next untouched draft");
+        assert!(rt.state.background_runs.runs.iter().any(|run|run.id=="background-fixture"));
+        let _=flush_for_quit(&mut rt.state,std::time::Instant::now()+Duration::from_secs(6));
+    }
+
+    #[test]
+    fn job203_stop_does_not_wait_on_the_cli_and_the_second_press_cannot_repeat_it() {
+        let (_root,store,mut s) = job203_fixture();
+        let entered = store.root().join("stop-entered");
+        let release = store.root().join("stop-release");
+        let finished = store.root().join("stop-finished");
+        // A local fake process, held by a file rather than a scheduler delay.
+        let script = r#"import os,sys,time
+from pathlib import Path
+assert sys.argv[1:] == ['stop','ad39859a']
+with Path(os.environ['ENTERED']).open('a') as f: f.write('stop\n')
+until=time.monotonic()+30
+while not Path(os.environ['RELEASE']).exists() and time.monotonic()<until:
+    time.sleep(.01)
+Path(os.environ['FINISHED']).touch()
+sys.exit(0 if Path(os.environ['RELEASE']).exists() else 1)
+"#;
+        let mut watcher = native::background_runs_for_with_program(&store,"python3",
+            vec!["-c".into(),script.into()],vec![
+                ("ENTERED".into(),entered.to_string_lossy().into_owned()),
+                ("RELEASE".into(),release.to_string_lossy().into_owned()),
+                ("FINISHED".into(),finished.to_string_lossy().into_owned()),
+            ]);
+        s.background_runs.runs = watcher.list();
+        // No watch registered in this fixture; only the Stop is outstanding.
+        s.background_runs.watcher = Some(watcher);
+        let mut rt = job203_mount(s);
+        job203_press(&mut rt,"bg-stop-ad39859a");
+        assert!(!finished.exists(),"the Stop control returns before Claude answers");
+        job203_until(&mut rt,0.0, |_|entered.exists());
+        assert!(!finished.exists());
+        assert!(rt.state.background_runs.last_stopped_id.is_none(),"no success before the genuine answer");
+        job203_press(&mut rt,"bg-stop-ad39859a");
+        std::fs::write(&release,"").unwrap();
+        job203_until(&mut rt,0.1,|s|s.background_runs.last_stopped_id.as_deref()==Some("ad39859a"));
+        assert_eq!(std::fs::read_to_string(&entered).unwrap().lines().count(),1);
+        assert!(rt.state.background_runs.runs.iter().any(|r|r.id=="ad39859a"));
+        assert!(rt.state.background_runs.worker.is_none());
+    }
+
+    #[test]
+    fn job203_orphaned_folder_receipt_also_waits_off_the_window() {
+        let (_root,store,mut s) = job203_fixture();
+        let gone = store.root().join("vanished-worktree");
+        std::fs::create_dir_all(&gone).unwrap();
+        let path = store.root().join("claude-background.json");
+        let mut rows: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        rows[0]["folder"] = serde_json::json!(gone);
+        std::fs::write(&path,rows.to_string()).unwrap();
+        let mut watcher = native::background_runs_for_with_program(&store,"python3",
+            vec![fixture_script().to_string_lossy().into_owned()],vec![]);
+        assert_eq!(watcher.resume(),vec!["ad39859a"]);
+        s.background_runs.runs = watcher.list();
+        std::fs::remove_dir(&gone).unwrap();
+        let ui = std::thread::current().id();
+        let (entered,replacing) = std::sync::mpsc::channel();
+        let (release,wait) = std::sync::mpsc::channel();
+        let wait = std::sync::Mutex::new(wait);
+        watcher.set_receipt_replacer(Arc::new(move |from,to| {
+            let thread = std::thread::current().id();
+            entered.send(thread).unwrap();
+            if thread != ui { wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap(); }
+            std::fs::rename(from,to)
+        }));
+        s.background_runs.watcher = Some(watcher);
+        let mut rt = job203_mount(s);
+        let mut observed = None;
+        job203_until(&mut rt,0.0, |_| { observed = replacing.try_recv().ok(); observed.is_some() });
+        assert_ne!(observed.unwrap(),ui,"beginning the look writes the orphaned receipt off-thread too");
+        assert_eq!(rt.state.background_runs.runs[0].state,BackgroundState::Working);
+        release.send(()).unwrap();
+        job203_until(&mut rt,0.1,|s|s.background_runs.runs[0].state==BackgroundState::Failed);
+        assert!(rt.state.background_runs.watcher.as_ref().unwrap().watching().is_empty());
+        assert!(!poll(&mut rt.state,99.0,&mut Tx::default()),"there is nothing left to watch");
+        assert!(rt.state.background_runs.worker.is_none());
+    }
+
+    #[test]
+    fn job203_quit_takes_the_outstanding_receipt_without_starting_a_queued_action() {
+        // on_quit disposes global hosts; keep this witness isolated.
+        const CHILD: &str = "LOCUST_JOB203_BACKGROUND_QUIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let (_root,store) = crate::org::tests::temp_store();
+            let name = format!("{}::job203_quit_takes_the_outstanding_receipt_without_starting_a_queued_action",
+                module_path!().split_once("::").unwrap().1);
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact",&name,"--test-threads=1","--nocapture"])
+                .env(CHILD,"1")
+                .env("LOCUST_NATIVE_DATA",store.root())
+                .env("HOME",store.root().join("home"))
+                .env("XDG_CONFIG_HOME",store.root().join("config"))
+                .env("APPDATA",store.root().join("appdata"))
+                .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+                .spawn().unwrap();
+            let deadline = std::time::Instant::now()+Duration::from_secs(30);
+            loop {
+                if child.try_wait().unwrap().is_some() { break; }
+                if std::time::Instant::now()>=deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("the isolated background quit witness did not finish");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let output=child.wait_with_output().unwrap();
+            let stdout=String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"),"{stdout}\n{}",String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let (_root,store,mut s) = job203_fixture();
+        let (entered,replacing) = std::sync::mpsc::channel();
+        let (release,wait) = std::sync::mpsc::channel();
+        let wait=std::sync::Mutex::new(wait);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            std::fs::rename(from,to)
+        }));
+        let mut rt=job203_mount(s);
+        job203_until(&mut rt,0.0, |_| replacing.try_recv().is_ok());
+        job203_press(&mut rt,"bg-dismiss-bc123456");
+        // The only already-admitted worker may finish, including its save.
+        // The queued removal must not be admitted as another during shutdown.
+        release.send(()).unwrap();
+        crate::on_quit(&mut rt.state,&mut Tx::default());
+        assert!(rt.state.background_runs.worker.is_none(),"the actual quit took the receipt");
+        assert!(rt.state.background_runs.watcher.is_some(),"the sole manager returned");
+        let rows: serde_json::Value=serde_json::from_slice(&std::fs::read(store.root().join("claude-background.json")).unwrap()).unwrap();
+        assert_eq!(rows[0]["state"],"blocked");
+        assert_eq!(rows.as_array().unwrap().len(),2,"another action cannot start on quit");
+        assert!(rt.state.background_runs.close_result.as_ref().unwrap().is_err(),"the unsent action is reported");
+    }
+
+    #[test]
+    fn job203_quit_deadline_never_waits_again_or_starts_an_unsent_operation() {
+        let (_root,store,mut s)=job203_fixture();
+        let (entered,replacing)=std::sync::mpsc::channel();
+        let (release,wait)=std::sync::mpsc::channel();
+        let (saved,finished)=std::sync::mpsc::channel();
+        let wait=std::sync::Mutex::new(wait);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            entered.send(()).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            let result=std::fs::rename(from,to);
+            saved.send(()).unwrap();
+            result
+        }));
+        let mut rt=job203_mount(s);
+        job203_until(&mut rt,0.0, |_|replacing.try_recv().is_ok());
+        let first=flush_for_quit(&mut rt.state,std::time::Instant::now()).unwrap_err();
+        assert!(first.contains("Shutdown did not finish"));
+        assert_eq!(flush_for_quit(&mut rt.state,std::time::Instant::now()+Duration::from_secs(30)).unwrap_err(),first);
+        assert!(!poll(&mut rt.state,99.0,&mut Tx::default()));
+        assert!(rt.state.background_runs.worker.is_none());
+        assert_eq!(rt.state.background_runs.runs[0].state,BackgroundState::Working);
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(std::fs::read_to_string(store.root().join("claude-background.json")).unwrap().contains("blocked"));
     }
 
     // Electron claude-background-runs.ts:89–101 lets the run go on when its file cannot be written. The window says so
@@ -894,18 +1472,17 @@ mod tests {
         s.background_runs.watcher = Some(watcher);
 
         poll(&mut s, 0.0, &mut Tx::default());
-        assert!(s.background_runs.note.is_none(), "nothing has failed yet");
+        assert!(s.background_runs.save_note.is_none(), "nothing has failed yet");
         let mut changed = false;
         for _ in 0..1000 {
             changed |= poll(&mut s, 0.5, &mut Tx::default());
-            if s.background_runs.agents_answer.is_none() { break; }
+            if s.background_runs.worker.is_none() { break; }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(changed);
         assert_eq!(s.background_runs.runs[0].state, BackgroundState::Done, "the run itself is still followed");
-        let note = s.background_runs.note.as_ref().expect("the window says its record was not written");
-        assert!(note.text.contains("goes on") && note.text.contains("could not write"), "{}", note.text);
-        assert!(!note.set_up);
+        let note = s.background_runs.save_note.as_deref().expect("the window says its record was not written");
+        assert!(note.contains("goes on") && note.contains("could not write"), "{note}");
         assert!(!poll(&mut s, 0.6, &mut Tx::default()), "the same words are not a new change");
     }
 
@@ -995,8 +1572,9 @@ mod tests {
         rt.frame(0.0);
         rt.update_if(|s, tx| crate::poll(s, 0.0, tx));
         // `claude agents` answers on its own thread (O52): the look ends at the poll that takes its answer.
-        for _ in 0..1000 {
-            if rt.state.background_runs.agents_answer.is_none() { break; }
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
+            if rt.state.background_runs.worker.is_none() && rt.state.background_runs.agents_answer.is_none() { break; }
             std::thread::sleep(std::time::Duration::from_millis(10));
             rt.update_if(|s, tx| crate::poll(s, 0.0, tx));
         }

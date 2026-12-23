@@ -177,3 +177,73 @@ fn scroll_center_mounts_virtual_rows_and_centres_elements_and_text_highlights() 
     let mark = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("active-hit")).unwrap();
     assert!((mark.rect[1] - 24.0).abs() < 2.0, "scroll_key_to placed TextHighlight at 24pt: {mark:?}");
 }
+
+
+// A keyed smooth scroll resolves a mounted row against the nearest vertical scroller.
+// Its horizontal offset and outer viewport are untouched; it is a one-shot motion.
+#[test]
+fn smooth_keyed_scroll_glides_then_lands_and_reduced_motion_jumps() {
+    let mut rt = app(S::default());
+    rt.update(|_, tx| tx.scroll_to_instant("board", 120.0, 0.0));
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.scroll_key_to_smooth("cell3-3", 20.0));
+    rt.frame(1.0 / 60.0);
+    let (x, y) = at(&rt, "cell3-3");
+    assert_eq!(x, 180.0, "horizontal position is held");
+    assert!(y < 300.0 && y > 20.0, "the destination is travelling: {y}");
+    assert!(settle(&mut rt) > 5);
+    assert_eq!(at(&rt, "cell3-3"), (180.0, 20.0));
+    rt.wheel(150.0, 100.0, 50.0);
+    rt.frame(0.0);
+    settle(&mut rt);
+    assert_eq!(at(&rt, "cell3-3"), (180.0, 70.0), "manual movement stays put");
+
+    rt.set_system_reduced_motion(true);
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.scroll_key_to_smooth("cell2-3", 40.0));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(at(&rt, "cell2-3"), (180.0, 40.0), "reduced motion lands on the first frame");
+}
+
+
+#[test]
+fn instant_centre_holds_through_first_layout_feedback_but_not_the_wheel() {
+    #[derive(Default)]
+    struct Measured { open: bool, measured: bool }
+    fn view(s: &Measured, _: &mut Cx<Measured>) -> El {
+        if !s.open { return el(); }
+        // Inside a page: the window's root always takes the whole window, whatever height it asks for.
+        col().size(300.0, 300.0).child(col().key("pane").w_full().h(200.0).scroll(ScrollSpec { stick_bottom: false })
+            .child(col().w_full()
+                .child(el().key("lead").w_full().h(if s.measured { 300.0 } else { 450.0 })
+                    .on_layout_tx(|s: &mut Measured, _, tx| {
+                        if s.measured { tx.live_only(); return; }
+                        s.measured = true;
+                        tx.instant();
+                    }))
+                .child(el().key("target").w_full().h(40.0))
+                .child(el().w_full().h(400.0))))
+    }
+    let open = || {
+        let mut rt = Runtime::new(Measured::default(), view, (300.0, 300.0), Env::default());
+        rt.frame(0.0);
+        rt.update(|s, tx| { s.open = true; tx.scroll_center_in_instant("pane", "target"); });
+        rt.frame(1.0 / 60.0);
+        rt
+    };
+    let target_y = |rt: &Runtime<Measured>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("target")).unwrap().rect[1];
+    let mut rt = open();
+    assert!((target_y(&rt) - 80.0).abs() < 1.0);
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.measured);
+    assert!((target_y(&rt) - 80.0).abs() < 1.0, "first layout feedback was not allowed to uncentre the card");
+    rt.wheel(100.0, 100.0, 50.0);
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    assert!((target_y(&rt) - 130.0).abs() < 1.0, "manual scroll wins after measurements settle");
+
+    let mut rt = open();
+    rt.wheel(100.0, 100.0, 50.0);
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.measured);
+    assert!((target_y(&rt) - 80.0).abs() > 20.0, "wheel arriving before layout feedback cancels the pending reveal too");
+}

@@ -28,18 +28,42 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     crate::settings_panel::view(s, &Palette::new(true))
 }
 
-/// Settings opened as the app opens it (`settings_panel::open`, which reads voice typing), on `platform`.
+/// Settings opened as the app opens it (`settings_panel::open`, which asks voice typing's owner to read), on
+/// `platform`, with the owner's read answered.
 fn window(root: &std::path::Path, platform: &'static str) -> (Runtime<State>, Arc<Keychain>) {
     let keychain = Arc::new(Keychain(Mutex::new(vec![])));
+    let rt = window_with(root, platform, keychain.clone());
+    (rt, keychain)
+}
+
+fn window_with(root: &std::path::Path, platform: &'static str, keychain: Arc<dyn locust_core::own_models::SecretBox>) -> Runtime<State> {
     let mut s = State::default();
-    s.settings_panel.voice.test_box = Some(keychain.clone());
+    crate::voice_panel::use_for_test(&mut s, keychain, platform);
     s.data = Some(crate::store::Store::new(root.join("native"), root.join("electron")).unwrap());
     s.settings_panel.voice.platform = Some(platform);
     crate::settings_panel::open(&mut s);
     s.settings_panel.page = Some(SettingsPageId::App);
     let mut rt = Runtime::new(s, view, (1200.0, 9000.0), Env::new(true, 1.0));
+    rt.poll = Some(|s: &mut State, _: f64, _: &mut rune::Tx| poll(s));
     rt.frame(0.0);
-    (rt, keychain)
+    answered(&mut rt);
+    rt
+}
+
+/// Until the owner has answered every read and save the line asked (they run on workers now).
+fn answered(rt: &mut Runtime<State>) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut time = 0.0;
+    loop {
+        time += 0.016;
+        rt.frame(time);
+        if !waiting(&rt.state) {
+            rt.frame(time + 0.016);
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "the owner never answered");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 fn dir(name: &str) -> std::path::PathBuf {
@@ -79,6 +103,7 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.016);
+    answered(rt);
 }
 
 /// What voice typing reads (the microphone's own reader), on `platform`.
@@ -220,10 +245,11 @@ fn a_saved_voice_key_names_the_machines_secret_store() {
     ] {
         let (mut rt, keychain) = window(&root, platform);
         let store = rt.state.data.as_ref().unwrap();
-        VoiceSettings::new(store, keychain.as_ref(), platform)
+        locust_core::voice_typing::VoiceSettings::new(store, keychain.as_ref(), platform)
             .save(&serde_json::json!({"key": MADE_UP, "mode": "openai"})).unwrap();
         rt.update(|s, _| read(s));
-        rt.frame(0.05);
+        // The owner reads on a worker (round 43 B): the note is drawn once its answer is in.
+        answered(&mut rt);
         assert_eq!(keyed(&rt, "settings-voice-key-note").unwrap().text.as_deref(), Some(expected));
         assert!(!said(&rt).iter().any(|t| t.contains(MADE_UP)));
     }
@@ -352,4 +378,44 @@ fn job185_sits_beside_talks_voice_in_settings() {
     rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
     rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
     assert_eq!(trace.stopped.load(SeqCst), 1);
+}
+
+/// A keychain whose sealing waits until the test opens it.
+struct HeldKeychain(Mutex<bool>, std::sync::Condvar);
+impl locust_core::own_models::SecretBox for HeldKeychain {
+    fn available(&self) -> bool {
+        true
+    }
+    fn seal(&self, _: &str) -> Result<String, String> {
+        let open = self.0.lock().unwrap();
+        let _ = self.1.wait_timeout_while(open, std::time::Duration::from_secs(20), |open| !*open).unwrap();
+        Ok("keychain:stand-in-held".into())
+    }
+    fn open(&self, _: &str) -> Result<String, String> {
+        Ok("synthetic-only".into())
+    }
+}
+
+// Round 43 B: two saves are answered in the order they were made, from the window's poll, and the press on each waits
+// on nothing while the keychain is held.
+#[test]
+fn saves_are_answered_in_the_order_they_were_made_and_no_press_waits_on_the_keychain() {
+    let root = dir("order");
+    let held = Arc::new(HeldKeychain(Mutex::new(false), std::sync::Condvar::new()));
+    let mut rt = window_with(&root, "darwin", held.clone());
+    let started = std::time::Instant::now();
+    rt.update(|s, _| {
+        save(s, serde_json::json!({"key": "synthetic-only"}));
+        save(s, serde_json::json!({"key": ""}));
+    });
+    rt.frame(0.1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "a save waited on the keychain");
+    assert!(waiting(&rt.state));
+    *held.0.lock().unwrap() = true;
+    held.1.notify_all();
+    answered(&mut rt);
+    let all = said(&rt);
+    assert!(all.iter().any(|t| t == "API key removed."), "the last save's answer is the one that stands: {all:?}");
+    assert!(rt.state.settings_panel.voice.settings.as_ref().is_some_and(|v| !v.has_key));
+    let _ = std::fs::remove_dir_all(&root);
 }

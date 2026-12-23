@@ -397,7 +397,18 @@ fn job180_own_models_title_lede_and_more_lead_the_empty_form() {
         let more = first_section_more(&rt, "how-it-works-own-models", &heading);
         assert!(lede.target[1] + lede.target[3] <= more.target[1]);
         assert!(more.target[1] + more.target[3] <= element(&rt, "own-model-form").target[1]);
+        let marker = "settings-own-models-more-marker";
+        let angle = |rt: &Runtime<State>| rt.presented_pose(marker).unwrap().rotation();
+        assert_eq!(angle(&rt), 0.0);
+        let transition = rule(".lc-settings__more > summary::before", "transition");
+        let milliseconds: f64 = transition.strip_prefix("transform ").unwrap()
+            .strip_suffix("ms ease").unwrap().parse().unwrap();
         press(&mut rt, "how-it-works-own-models");
+        rt.frame(milliseconds / 2000.0);
+        let quarter = std::f32::consts::FRAC_PI_2;
+        assert!(angle(&rt) > 0.0 && angle(&rt) < quarter);
+        for _ in 0..2 { rt.frame(milliseconds / 2000.0); }
+        near(angle(&rt), quarter);
         let detail = element(&rt, "how-it-works-own-models-text");
         assert!(detail.target[1] + detail.target[3] <= element(&rt, "own-model-form").target[1]);
     }

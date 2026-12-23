@@ -238,6 +238,16 @@ pub(super) fn own_paints(n: &Node) -> usize {
     ].into_iter().filter(|&b| b).count()
 }
 
+/// Whether `cut`, a rectangle within `mask` (edges), is empty or lies wholly in a central strip that misses all four
+/// corner squares, so its hard edges already exclude all that corners of `radii` would remove.
+pub(super) fn misses_corners(cut: [f32; 4], mask: [f32; 4], radii: [f32; 4]) -> bool {
+    let e = radii.map(crate::render::corner_extent);
+    let (left, right, top, bottom) = (e[0].max(e[3]), e[1].max(e[2]), e[0].max(e[1]), e[2].max(e[3]));
+    cut[2] <= cut[0] || cut[3] <= cut[1]
+        || (cut[0] >= mask[0] + left && cut[2] <= mask[2] - right)
+        || (cut[1] >= mask[1] + top && cut[3] <= mask[3] - bottom)
+}
+
 /// Whether `rect` (edges) lies a pixel or more inside the rounded rectangle `mask` (edges) with
 /// corner `radii` `[tl, tr, br, bl]`, so that rounding the mask's corners can't touch it. The
 /// mask is convex, so it's enough that `rect`'s corners are inside; a continuous corner counts

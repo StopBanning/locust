@@ -7,6 +7,20 @@ pub(super) fn conversation_history_key(s: &State) -> String {
         .unwrap_or_else(|| "preview".into())
 }
 
+/// The key of the open conversation's item `at`, as its column draws it.
+pub(super) fn item_key(s: &State, at: usize) -> String {
+    format!("{}/ledger-item-{at}", s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()).unwrap_or("preview"))
+}
+
+/// The first of `items` on the page, and how many earlier turns are not (a long conversation opens on its newest).
+pub(super) fn held_back(s: &State, items: &[ledger::Item]) -> (usize, usize) {
+    locust_core::thread_view::newest_turn_window(items, turn_budget(s))
+}
+
+fn turn_budget(s: &State) -> usize {
+    s.earlier_turn_budgets.get(&conversation_history_key(s)).copied().unwrap_or(locust_core::thread_view::EARLIER_ROWS_SHOWN)
+}
+
 /// The face of a conversation no teammate owns (ThreadItems.tsx `PLAIN_CHAT_FACE`): the ghost with eyes, in pearl. Its
 /// replies wear it, and so does its header (App.tsx `<AgentAvatar size={32} />`).
 pub(super) fn plain_chat_look() -> locust_core::native::FaceLook {
@@ -188,6 +202,11 @@ fn cloud_places(s: &State) -> CloudPlaces {
 
 #[path = "cloud_turn.rs"]
 mod cloud_turn;
+
+/// A cloud change card's answer came back and waits to be drawn (cloud_turn.rs `answers_waiting`).
+pub(super) fn cloud_answers_waiting() -> bool {
+    cloud_turn::answers_waiting()
+}
 
 pub(super) fn cloud_files_here(s: &State, mission: &str) -> Option<bool> {
     cloud_turn::files_here(s, mission)
@@ -380,11 +399,11 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         .unwrap_or_default();
     let (group_joins, group_leavings, active_group_id) = thread_group_lines(s);
     let conversation_key = conversation_history_key(s);
-    let budget = s.earlier_turn_budgets.get(&conversation_key).copied().unwrap_or(locust_core::thread_view::EARLIER_ROWS_SHOWN);
-    let (first_item, hidden_turns) = locust_core::thread_view::newest_turn_window(items, budget);
+    let budget = turn_budget(s);
+    let (first_item, hidden_turns) = held_back(s, items);
     if hidden_turns > 0 {
         let press_key = conversation_key.clone();
-        let anchor = format!("{}/ledger-item-{first_item}", s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()).unwrap_or("preview"));
+        let anchor = item_key(s, first_item);
         column_opened = true;
         messages = messages.child(text(format!("Show {hidden_turns} earlier turn{}", if hidden_turns == 1 { "" } else { "s" }))
             .key("show-earlier-turns").font(type_::LABEL).color(p.secondary)
@@ -747,15 +766,23 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     .px(16.0)
                     .radius(crate::look::shape::MESSAGES_MESSAGE_COLUMN_CORNER)
                     .fill(p.your_bubble);
+                    // `.lc-bubble.is-railhit` and `::highlight(lc-promptrail)` (shell.css:7082-7083): the message jumped to
+                    // from the rail has its words marked, and its left edge lit by a shadow that keeps to its corners.
+                    let mut edge = None;
                     if hit {
-                        bubble = bubble.border(1.5, p.amber);
+                        let l = crate::look::controls::Look::of(p);
+                        let corner = crate::look::shape::MESSAGES_MESSAGE_COLUMN_CORNER;
+                        bubble = bubble.fill(Color::TRANSPARENT).mark_text(l.c("find-now"), l.c("find-now-text"));
+                        edge = Some(el().key(format!("{key}-rail-hit")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .clip_rounded(corner).fill(l.c("find-now"))
+                            .child(el().pin(Some(3.0), Some(0.0), Some(-3.0), Some(0.0)).radius(corner).fill(p.your_bubble)));
                     }
                     Some(
                         row()
                             .w_full()
                             .justify_end()
                             .on_layout_tx(layout_track)
-                            .child(row().w_frac(BUBBLE_MAX).justify_end().child(bubble)),
+                            .child(row().w_frac(BUBBLE_MAX).justify_end().child(row().shrink().children(edge).child(bubble))),
                     )
                 };
                 let bubble_row = if sent_notes.is_empty() {
@@ -1543,9 +1570,12 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 /// "Starting…" line beside the breathing orb. The paint clock reads the recorded
 /// projection without copying the words or plan on each poll.
 fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
-    let provisional = || locust_core::thread_view::live_line(
-        &[], true, &chrono::Utc::now().to_rfc3339(), false,
-    ).map(Cow::Owned);
+    let provisional = || {
+        let label = send_away::phase_id(s).and_then(|id| locust_core::engine_api::api().start_label(id));
+        locust_core::thread_view::live_line_starting(
+            &[], true, &chrono::Utc::now().to_rfc3339(), false, label.as_deref(),
+        ).map(Cow::Owned)
+    };
     // App.tsx:5827–5843 (3f8b2e0b2): a follow-up gets a provisional line
     // while nothing from the new run is known. An already-live ledger is
     // better evidence than the pending send acknowledgement; keep its
@@ -1561,7 +1591,16 @@ fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLi
         // A follow-up sent and not read back yet is `starting` too (App.tsx:5871, the same run for any send).
         Some(pane) if crate::thread_view::follow_up_on_screen(s, &pane.header.id).is_some() => provisional(),
         Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => {
-            pane.snapshot.live.as_ref().map(Cow::Borrowed)
+            let live = pane.snapshot.live.as_ref()?;
+            if live.register == "starting"
+                && let Some(label) = locust_core::engine_api::api().start_label(&pane.snapshot.tip)
+                && label != live.label
+            {
+                let mut shown = live.clone();
+                shown.label = label;
+                return Some(Cow::Owned(shown));
+            }
+            Some(Cow::Borrowed(live))
         }
         _ => s.flight.as_ref().and_then(|_| provisional()),
     }

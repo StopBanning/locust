@@ -321,6 +321,7 @@ fn is_refused_in_words_for_a_folder_that_is_not_on_github() {
     let mut opts = FakeOptions::default_github();
     opts.on_github = false;
     with_world(opts, |folder, turns, _computers, _told, _applied| {
+        assert!(matches!(turns.for_folder(folder), Err(CloudComputerError::NotOnGitHub(said)) if said.contains("is not on GitHub")));
         let ready = turns.prepare(
             PrepareInput {
                 mission_id: "mission_1",

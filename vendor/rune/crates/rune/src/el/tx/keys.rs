@@ -52,4 +52,23 @@ impl Tx {
     pub fn focused(&self) -> Option<&str> {
         self.focused.as_deref()
     }
+
+    /// Whether the focused path is inside a keyed element; unlike focused(), this
+    /// distinguishes otherwise identical control keys in two different groups.
+    pub fn focus_within(&self, key: &str) -> bool {
+        self.focused_ancestors.iter().any(|part| part == key)
+    }
+
+    /// Focus the first reachable element with this exact key after the next commit,
+    /// without requesting scrolling. The target must be a focusable control or field.
+    /// If requested more than once, the last request wins.
+    pub fn focus_key(&mut self, key: impl Into<String>) {
+        self.focus_request = Some((key.into(), None));
+    }
+
+    /// Focus a keyed control within a particular keyed ancestor. Identical
+    /// control keys in another card or pane cannot intercept this request.
+    pub fn focus_key_within(&mut self, scope: impl Into<String>, key: impl Into<String>) {
+        self.focus_request = Some((key.into(), Some(scope.into())));
+    }
 }

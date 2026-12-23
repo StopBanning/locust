@@ -3521,11 +3521,15 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         bar = bar.child(
             crate::look::controls::button(&l, words, crate::look::controls::Tone::Neutral, false)
                 .key("compare-back")
-                .on_press(move |s: &mut State| {
+                .on_press_tx(move |s: &mut State, tx| {
                     if origin.is_none() {
                         crate::pages::show(s, crate::pages::Page::Conversation);
                     }
                     s.compare.active_id = origin.clone();
+                    if origin.is_some() {
+                        // App.tsx:9880–9883, CompareBenchmark.tsx:61–66: land on the origin's section, once.
+                        tx.scroll_key_to("compare-benchmark", 0.0);
+                    }
                 }),
         );
     }
@@ -5667,7 +5671,6 @@ mod tests {
     use locust_core::compare::{CompareKept, CompareSlot};
     use locust_core::tune::TuneSkill;
 
-    // case: one clock for a run: a column adds up each run's own first event to last, never the wait between them
     #[test]
     fn admitted_compare_ask_keeps_the_draft_sent_and_shows_each_missing_receipt() {
         let root = std::env::temp_dir().join(format!("locust-compare-ask-missing-{}", locust_core::invariants::unique_nanos()));
@@ -5702,6 +5705,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    // case: one clock for a run: a column adds up each run's own first event to last, never the wait between them
     #[test]
     fn a_columns_time_adds_up_each_runs_own_span_and_never_the_wait_between_turns() {
         let turn = |first: &str, last: &str| locust_core::time_marker::TurnTiming {
@@ -5773,13 +5777,12 @@ mod tests {
         }
     }
 
-    // Review 13 Dec (W2): the compare poll runs on every window poll while a comparison is open, and read each column's
-    // ledger with a fresh reader every time (listing and stat'ing every ledger in the folders, then reading the column
-    // from its first byte). A kept reader reads only what is appended. Proof: earlier text in a column's ledger is
-    // rewritten at the same length (the reader checks only the 64 bytes before where it stopped); a kept reader does not
-    // read it again, a fresh one would.
+    // Review 13 Dec (W2): keep a reader per column, not a new reader on every poll.
+    // Job 204 B deliberately makes a changed file agree with a cold reader, as Electron's
+    // packages/mission-store/src/index.ts:2492–2497 reads the actual ledger file in getMission.
+    // A same-size rewrite must change the visible prompt, while the retained Session stays the same.
     #[test]
-    fn the_compare_poll_keeps_each_columns_reader_and_reads_only_what_is_appended() {
+    fn the_compare_poll_keeps_each_columns_reader_but_rechecks_changed_ledger_bytes() {
         let root = std::env::temp_dir().join(format!("locust-compare-kept-{}", std::process::id()));
         let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
         let dir = store.ledger_dir().unwrap();
@@ -5809,9 +5812,14 @@ mod tests {
         };
         poll(&mut s);
         assert_eq!(asked(&s).as_deref(), Some("Check alpha."), "the column's ledger was read");
+        let retained_interval = std::time::Duration::from_secs(1234);
+        s.compare.sessions.get_mut("m_a").unwrap().set_rescan(retained_interval);
         std::fs::write(&path, line("Check bravo.")).unwrap();
+        std::fs::File::options().append(true).open(&path).unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1)).unwrap();
         poll(&mut s);
-        assert_eq!(asked(&s).as_deref(), Some("Check alpha."), "a kept reader does not read the column again from its start");
+        assert_eq!(asked(&s).as_deref(), Some("Check bravo."), "a changed file agrees with a cold reader");
+        assert_eq!(s.compare.sessions["m_a"].rescan(), retained_interval, "poll retained the same reader");
         s.compare.active_id = None;
         poll(&mut s);
         assert!(s.compare.sessions.is_empty(), "a comparison closed keeps no readers");

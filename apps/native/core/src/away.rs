@@ -277,8 +277,9 @@ fn first_line_bounded(text: &str) -> Option<String> {
     })
 }
 
-/// The first rendered line of a reply, preserving punctuation that Markdown treats as text.
-fn first_reply_line(text: &str) -> Option<String> {
+/// The first rendered line of a reply, preserving punctuation that Markdown treats as text. Home and the finished
+/// notification both say it.
+pub(crate) fn first_reply_line(text: &str) -> Option<String> {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
     let mut line = String::new();

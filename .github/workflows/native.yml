@@ -128,7 +128,14 @@ jobs:
       # Rune's headless render ends the whole test process with exit status 2 (tooling/headless.rs), which kept this job
       # red from 27 Nov, when the picture tests came, with no test named.
       - name: Linux system libraries
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libxkbcommon-dev sqlite3 mesa-vulkan-drivers libvulkan1
+        # A stuck mirror held this step for the job's whole hour on 23 Dec: four minutes a try, three tries.
+        run: |
+          for try in 1 2 3; do
+            sudo timeout -k 10 240 sh -c 'dpkg --configure -a; apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 update &&
+              apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 install -y libasound2-dev libxkbcommon-dev sqlite3 mesa-vulkan-drivers libvulkan1' && exit 0
+            echo "::warning::system libraries: try $try did not finish"
+          done
+          exit 1
       - name: Tests, except the listed ones
         run: bash scripts/linux-tests.sh
       # A picture test that fails on Linux writes its render and a magenta diff beside the locked picture; keep them, so
@@ -160,7 +167,14 @@ jobs:
       # The microphone crate (cpal) builds alsa-sys on Linux, which needs ALSA's headers (red since 24 Nov without them).
       - name: Linux system libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        # A stuck mirror held this step for the job's whole hour on 23 Dec: four minutes a try, three tries.
+        run: |
+          for try in 1 2 3; do
+            sudo timeout -k 10 240 sh -c 'dpkg --configure -a; apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 update &&
+              apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 install -y libasound2-dev' && exit 0
+            echo "::warning::system libraries: try $try did not finish"
+          done
+          exit 1
       - name: Compile check
         shell: bash
         run: |

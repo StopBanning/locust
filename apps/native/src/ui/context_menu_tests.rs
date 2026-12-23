@@ -280,3 +280,88 @@ fn the_list_beside_a_row_is_looked_for_by_the_key_it_is_drawn_with() {
         assert_eq!(drawn.key.as_deref(), Some(key.as_str()), "{open}");
     }
 }
+
+fn job205_focused(rt: &Runtime<State>, key: &str) {
+    let focused = rt.elements().into_iter().find(|e| e.focused);
+    assert_eq!(focused.and_then(|e| e.key).as_deref(), Some(key));
+}
+
+fn job205_key(rt: &mut Runtime<State>, key: Key) {
+    rt.key(key.into());
+    for _ in 0..3 { rt.frame(0.016); }
+}
+
+// ContextMenu.tsx:264–302 at 3f8b2e0b2: the keyboard traverses eligible rows,
+// enters a submenu and returns one level at a time, then returns to its opener.
+#[test]
+fn job205_menu_keys_wrap_skip_refusals_and_return_focus_to_the_origin() {
+    let mut rt = Runtime::new(State::default(), |s, cx| {
+        let measured = cx.layout("row-menu").map(|r| (r[2], r[3]));
+        col().w_full().h_full().child(row().key("job205-origin").size(150., 30.)
+            .focusable(true).role("button").label("Actions").on_press(|s: &mut State| {
+                s.row_menu = Some(MenuState {
+                    x: 10., y: 45., anchor: Some("job205-origin".into()),
+                    items: electron_items(), ..Default::default()
+                });
+            }))
+            .children(view(s, &Palette::new(true), VIEW, measured))
+    }, VIEW, Env::new(true, 1.0));
+    rt.frame(0.016);
+    press(&mut rt, "job205-origin");
+    job205_key(&mut rt, Key::End);
+    job205_focused(&rt, "row-menu-item-delete");
+    job205_key(&mut rt, Key::Down);
+    job205_focused(&rt, "row-menu-item-open");
+    job205_key(&mut rt, Key::Up);
+    job205_focused(&rt, "row-menu-item-delete");
+    job205_key(&mut rt, Key::Home);
+    job205_focused(&rt, "row-menu-item-open");
+    job205_key(&mut rt, Key::Down);
+    job205_focused(&rt, "row-menu-item-rename");
+    job205_key(&mut rt, Key::Down);
+    job205_focused(&rt, "row-menu-item-move-to-group");
+    job205_key(&mut rt, Key::Down);
+    job205_focused(&rt, "row-menu-item-delete");
+    job205_key(&mut rt, Key::Up);
+    job205_key(&mut rt, Key::Right);
+    job205_focused(&rt, "row-menu-sub-item-work");
+    job205_key(&mut rt, Key::Escape);
+    assert!(!has(&rt, "row-menu-sub-item-work"));
+    job205_focused(&rt, "row-menu-item-move-to-group");
+    job205_key(&mut rt, Key::Right);
+    job205_focused(&rt, "row-menu-sub-item-work");
+    job205_key(&mut rt, Key::Left);
+    job205_focused(&rt, "row-menu-item-move-to-group");
+    assert!(!has(&rt, "row-menu-sub-item-work"));
+    job205_key(&mut rt, Key::Escape);
+    assert!(!has(&rt, "row-menu"));
+    job205_focused(&rt, "job205-origin");
+}
+
+// ContextMenu.tsx:145–147,159–168,264–302: choose an enabled submenu entry,
+// not a disabled entry or the parent, with real keyboard activation.
+#[test]
+fn job205_submenu_keyboard_choice_performs_only_the_enabled_entry() {
+    let mut rt = drawn();
+    rt.update(|s, _| {
+        s.row_menu.as_mut().unwrap().items[2].submenu = Some(vec![
+            Item::new("Unavailable", "").refused(Some("Not now")),
+            Item::new("Copy id", "copy-id"),
+            Item::new("Other", ""),
+        ]);
+    });
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    job205_key(&mut rt, Key::Home);
+    job205_key(&mut rt, Key::Down);
+    job205_key(&mut rt, Key::Down);
+    job205_key(&mut rt, Key::Right);
+    job205_focused(&rt, "row-menu-sub-item-copy-id");
+    job205_key(&mut rt, Key::Up);
+    job205_focused(&rt, "row-menu-sub-item-other");
+    job205_key(&mut rt, Key::Down);
+    job205_focused(&rt, "row-menu-sub-item-copy-id");
+    job205_key(&mut rt, Key::Enter);
+    assert!(!has(&rt, "row-menu"));
+    assert_eq!(board.text().as_deref().map(String::as_str), Some("m_kevin"));
+}

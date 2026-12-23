@@ -792,7 +792,7 @@ impl Inner {
                 &mut |phase| progress(Progress::Prepare(phase)),
                 |name| {
                     let guard = self.scopes.hold_interactive(Scope::Computer(name.to_ascii_lowercase()), &cancelled, COMPUTER_BUSY)
-                        .map_err(|error| match error { CloudComputerError::Other(message) | CloudComputerError::Permission(message) => message })?;
+                        .map_err(CloudComputerError::words)?;
                     host.reload_receipts()?;
                     Ok(guard)
                 },
@@ -962,8 +962,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
         let repo = repository_scope(Path::new(&req.folder), self.git);
         let _repo = match repo.map(|key| self.scopes.hold(key, self.cancelled)).transpose() {
             Ok(guard) => guard,
-            Err(CloudComputerError::Other(message) | CloudComputerError::Permission(message)) =>
-                return CloudPrepared::Err { message, setup: None, sign_in: None },
+            Err(error) => return CloudPrepared::Err { message: error.words(), setup: None, sign_in: None },
         };
         if (self.cancelled)() {
             return CloudPrepared::Err { message: CLOSED.into(), setup: None, sign_in: None };
@@ -977,7 +976,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
         }
         prepare_without_purchase(self.turns, req, say, |name| {
             let guard = self.scopes.hold_interactive(Scope::Computer(name.to_ascii_lowercase()), self.cancelled, COMPUTER_BUSY)
-                .map_err(|error| match error { CloudComputerError::Other(message) | CloudComputerError::Permission(message) => message })?;
+                .map_err(CloudComputerError::words)?;
             self.host.reload_receipts()?;
             Ok(guard)
         }, |task| {

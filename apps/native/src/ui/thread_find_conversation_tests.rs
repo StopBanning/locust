@@ -6,10 +6,9 @@ const QUERY: &str = "needle";
 
 fn window() -> Runtime<State> {
     let mut s = State::default();
-    s.find_show_earlier = true;
     s.find_pieces = vec!["Needle in the first turn. Needle in the second.".into()];
     open_find(&mut s);
-    let mut rt = Runtime::new(s, |s, _| thread_find_bar(s, &Palette::new(true)).unwrap_or_else(el),
+    let mut rt = Runtime::new(s, |s, _| col().children(thread_find_bar(s, &Palette::new(true))).child(drawn_pieces(s)),
         (900.0, 600.0), Env::new(true, 1.0));
     rt.frame(0.0);
     rt

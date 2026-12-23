@@ -17,7 +17,7 @@ pub(super) struct Caster {
     pub fade: [f32; 4],
     /// The radius of a hole the shadows leave over the box (negative for continuous corners).
     pub hole: Option<f32>,
-    /// The box paints itself solid, hiding the middle of its shadows (bands.rs).
+    /// The box paints itself solid, hiding the middle of its shadows (bands.rs); `push_outer_shadows` works it out.
     pub opaque: bool,
 }
 
@@ -69,5 +69,40 @@ pub(super) fn push_shadow(out: &mut Vec<Instance>, sh: &crate::el::Shadow, c: Co
         bands::push_shadow(out, inst, cast.rect, cast.shape);
     } else {
         out.push(inst);
+    }
+}
+
+/// A stuck header's own shadows (`El::stuck_shadow`), `k` of the way in.
+pub(super) fn stuck_shadows(n: &Node, k: f32) -> (f32, &[crate::el::Shadow]) {
+    match &n.sticky {
+        Some(s) if k > 0.0 => (k, &s.shadows),
+        _ => (0.0, &[]),
+    }
+}
+
+impl<S: 'static> Runtime<S> {
+    /// Every outer shadow of element `i` under `cast`, whose `opaque` and dimmed hole it works out from the element.
+    pub(super) fn push_outer_shadows(&self, out: &mut Vec<Instance>, i: usize, mut cast: Caster) {
+        let n = &self.nodes[i];
+        let stuck = stuck_shadows(n, if self.has_sticky { (self.stuck[i].abs() / sticky::SHADOW_RAMP).min(1.0) } else { 0.0 });
+        if (n.vis.shadows.is_empty() && stuck.1.is_empty()) || n.vis.liquid.is_some() { return; }
+        let own = if n.focus.flat_within && self.focus_within(i) { 0 } else { n.vis.shadows.len() };
+        let solid = !n.vis.shadows.is_empty() && cast.hole.is_none() && n.material.is_none()
+            && self.color(n.id, P_FILL, n.vis.fill).a >= 1.0;
+        // A box that paints itself solid hides the middle of its shadows (bands.rs). Dimmed (`El::dim`), it leaves that
+        // middle clear, as CSS clips box-shadow to outside the box.
+        cast.opaque = solid && cast.opacity >= 1.0 && n.vis.gradient.is_none() && n.vis.radial.is_none() && n.vis.surface.is_none();
+        if solid && cast.opacity < 1.0 {
+            let [_, _, w, h] = cast.rect;
+            cast.hole = Some(crate::system_material::clamp_radius(cast.radii, w, h) * if n.vis.continuous_corners { -1.0 } else { 1.0 });
+        }
+        for (k, sh) in n.vis.shadows.iter().enumerate().take(own) {
+            let c = if k < P_SHADOWS.len() { self.color(n.id, P_SHADOWS[k], sh.color) } else { sh.color };
+            if c.a > 0.0 && !sh.inset { push_shadow(out, &self.shadow_at(n.id, k, sh), c, &cast); }
+        }
+        for sh in stuck.1 {
+            let c = sh.color.alpha(sh.color.a * stuck.0);
+            if c.a > 0.0 && !sh.inset { push_shadow(out, sh, c, &cast); }
+        }
     }
 }

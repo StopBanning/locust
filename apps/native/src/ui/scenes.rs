@@ -1063,10 +1063,14 @@ pub(super) fn org_search_light_scene(s: &mut State) {
 pub(super) fn org_find_scene(s: &mut State) {
     team_scene(s);
     s.appearance = Some(true);
+    if let Some(conversation) = s.conversations.get_mut("codec") {
+        conversation.turns = vec![
+            ("You".into(), "Why did the deploy stop last night?".into()),
+            ("Codec".into(), "The deploy failed at its last step. Deploy again once the disk has room.".into()),
+        ];
+    }
     s.find_open = true;
-    s.find_pieces = vec!["The deploy failed. ".into(), "Deploy again?".into()];
     s.find_query.replace_text("deploy");
-    refresh_find_hits(s);
 }
 
 #[cfg(any(test, feature = "tooling"))]

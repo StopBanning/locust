@@ -207,8 +207,8 @@ fn refuses_a_hand_off_to_apples_model_in_a_mode_with_tools_before_the_running_mi
 // The Windows-only handoffs to Cursor are later-platform (Windows and Linux stay on Electron until the Mac switch is
 // done, as the ledger's later-platform rows say); the Rust app runs on a Mac, where Cursor's sandbox is real and the
 // ordinary Cursor handoffs hold. Not ported:
-// case: hands off to Cursor read-only on Windows too, in %s (0.485: its ask mode holds)
-// case: still hands off to Cursor on Windows when the run may edit
+// later-platform: hands off to Cursor read-only on Windows too, in %s (0.485: its ask mode holds)
+// later-platform: still hands off to Cursor on Windows when the run may edit
 
 // codex-mission.test.ts:1854-1881; codex-mission.ts:3793-3809: the continuation is a separate mission that points back
 // at the one it continues, started on the brief (the original ask and what was done), not the bare original.

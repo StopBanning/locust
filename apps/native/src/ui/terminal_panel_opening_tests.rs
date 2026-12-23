@@ -198,3 +198,117 @@ fn refused_selection_copy_announces_the_error_and_leaves_the_shell_alone() {
     rt.frame(0.016);
     assert_eq!(board.text().map(|s| s.to_string()), Some("abc".into()));
 }
+
+// Electron TerminalPanel.tsx:161–165 focuses the tab's terminal after
+// it becomes visible. Exercise the actual shell input, not a focus flag.
+#[cfg(unix)]
+mod keyboard_handoff {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    struct Scratch(PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("locust-terminal-focus-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for Scratch { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+    fn shell(dir: &Path) -> terminal::Terminal {
+        std::fs::create_dir_all(dir).unwrap();
+        terminal::Terminal::open(dir, Path::new("/bin/sh"), &["-c",
+            "stty raw -echo; printf ready; head -c 1 > typed; while [ ! -f release ]; do sleep 0.02; done; printf late-output; cat >/dev/null"])
+            .expect("a real scratch terminal")
+    }
+
+    fn window(s: State) -> rune::Runtime<State> {
+        let mut rt = rune::Runtime::new(s, crate::view, (1500.0, 900.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+    fn until(mut ready: impl FnMut() -> bool, reason: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !ready() {
+            assert!(std::time::Instant::now() < deadline, "{reason}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn focus(rt: &rune::Runtime<State>, key: &str) -> bool {
+        rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key) && e.focused)
+    }
+    fn key(rt: &mut rune::Runtime<State>, value: &str) {
+        rt.key(KeyEvent { key: Key::Text(value.into()), mods: rune::Mods::default() });
+        rt.frame(0.016);
+    }
+    fn settle(rt: &mut rune::Runtime<State>) {
+        for _ in 0..6 { rt.frame(0.05); }
+    }
+
+    #[test]
+    fn opening_the_terminal_gives_its_real_first_shell_the_keyboard_without_an_extra_click() {
+        let root = Scratch::new();
+        let mut s = State::default();
+        crate::composer_base_scene(&mut s, false);
+        s.terminal.shells = fake_shells();
+        let folder = root.0.clone();
+        s.terminal.test_open = Some(Arc::new(move |_, _| Ok(shell(&folder))));
+        let mut rt = window(s);
+        press(&mut rt, "composer");
+        assert!(focus(&rt, "composer"));
+        press(&mut rt, "terminal-toggle");
+        until(|| {
+            rt.update(|s, _| { poll(s); });
+            rt.frame(0.016);
+            rt.state.terminal.tabs.len() == 1
+                && crate::invariants::lock(&rt.state.terminal.tabs[0].screen).screen().contents().contains("ready")
+        }, "the created shell never became ready");
+        settle(&mut rt);
+        assert!(focus(&rt, "terminal-screen"), "opening must transfer actual keyboard focus from the composer");
+        key(&mut rt, "a");
+        until(|| std::fs::read(root.0.join("typed")).ok().as_deref() == Some(b"a"), "the first key never reached the shell");
+        assert!(rt.state.draft.text.is_empty());
+    }
+
+    #[test]
+    fn changing_terminal_tabs_transfers_keyboard_and_output_never_takes_it_back() {
+        let root = Scratch::new();
+        let first = root.0.join("first");
+        let second = root.0.join("second");
+        let mut s = State::default();
+        crate::composer_base_scene(&mut s, false);
+        s.terminal.open = true;
+        s.terminal.tabs = vec![shell(&first), shell(&second)];
+        let mut rt = window(s);
+        until(|| rt.state.terminal.tabs.iter().all(|t| crate::invariants::lock(&t.screen).screen().contents().contains("ready")),
+            "both shell inputs are ready");
+        settle(&mut rt);
+        press(&mut rt, "composer");
+        assert!(focus(&rt, "composer"));
+        press(&mut rt, "terminal-tab-1");
+        settle(&mut rt);
+        assert!(focus(&rt, "terminal-screen"), "changing tab gives the new tab keyboard focus");
+        key(&mut rt, "b");
+        until(|| std::fs::read(second.join("typed")).ok().as_deref() == Some(b"b"), "new active shell never received its key");
+        assert!(std::fs::read(first.join("typed")).unwrap_or_default().is_empty(), "the inactive shell did not get the key");
+        press(&mut rt, "composer");
+        assert!(focus(&rt, "composer"));
+        std::fs::write(second.join("release"), "").unwrap();
+        until(|| {
+            rt.update(|s, _| { poll(s); });
+            rt.frame(0.016);
+            crate::invariants::lock(&rt.state.terminal.tabs[1].screen).screen().contents().contains("late-output")
+        }, "shell output was never delivered");
+        // The PTY reader can publish between the view's commit and our direct
+        // screen observation. Commit once *after* observing those new bytes,
+        // just as the window does on its next terminal poll.
+        rt.update(|s, _| { assert!(poll(s)); });
+        rt.frame(0.016);
+        settle(&mut rt);
+        assert!(focus(&rt, "composer"), "terminal output is not a focus request");
+        key(&mut rt, "c");
+        assert_eq!(rt.state.draft.text, "c");
+        assert_eq!(std::fs::read(second.join("typed")).unwrap(), b"b");
+    }
+}

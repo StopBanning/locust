@@ -343,6 +343,8 @@ pub(crate) const USAGE_METER_TRACK: f32 = 2.0;
 // shell.css:24234–24240 (Usage heat cell, including today's outside ring).
 pub(crate) const USAGE_PANEL_HEATMAP_MONTHS: f32 = 3.0;
 pub(crate) const USAGE_PANEL_PLAN_METER_CORNER: f32 = 3.0; // shell.css:24126
+/// The rounded Models share track and its fill (shell.css:24389–24401).
+pub(crate) const USAGE_MODEL_SHARE_RADIUS: f32 = 3.0;
 // The usage dialog's interior clip: its 14px corner (shell.css:10713) inside the 1px dialog edge.
 pub(crate) const USAGE_PANEL_DIALOG_CLIP: f32 = CONTROLS_DIALOG_SURFACE - 1.0;
 pub(crate) const VOICE_PANEL_CONNECTOR_CARDS_VOICE_QUESTION: f32 = 8.0;

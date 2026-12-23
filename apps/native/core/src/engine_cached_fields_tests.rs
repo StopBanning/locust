@@ -134,3 +134,69 @@ fn checkpoint_changes_are_never_retried_after_an_unknown_reply() {
         assert!(!only_reads(&json!({"op": op})));
     }
 }
+
+// Electron startPhase.ts:13–45 routes the phase to a run before it has a
+// mission id, and carries it when that id arrives. The existing read bundle
+// carries the owner's phases, and a changed phase alone wakes the window.
+#[test]
+fn a_start_phase_is_kept_in_the_cached_read_bundle_by_its_exact_send() {
+    use crate::start_timing::{Clock, Phase};
+
+    // The real bundled answer also drains room notices; isolate it from
+    // other native tests in this process, rather than draining their mail.
+    const CHILD: &str = "LOCUST_TEST_START_PHASE_READS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "engine_process::cached_fields_tests::a_start_phase_is_kept_in_the_cached_read_bundle_by_its_exact_send", "--nocapture"])
+            .env(CHILD, "1").output().unwrap();
+        let output = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && output.contains("1 passed"), "{output}\n{}", String::from_utf8_lossy(&child.stderr));
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("locust-start-phase-{}", crate::invariants::unique_nanos()));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let folder = Cleanup(root.clone());
+    let store = crate::store::Store::new(folder.0.join("native"), folder.0.join("electron")).unwrap();
+    let _hooks = native::hooks::install(store, None);
+
+    let key = |kind| format!("phase_{kind}_{}", crate::invariants::unique_nanos());
+    let (one, two, mission) = (key("one"), key("two"), key("mission"));
+    let first = Clock::sent();
+    first.track(Some(&one), "codex");
+    first.mark(Phase::Looking);
+    let second = Clock::sent();
+    second.track(Some(&two), "claude");
+    second.mark(Phase::Briefing);
+    let client = Client::new(PathBuf::new());
+    let snapshot = || answer_chat_loopback(&json!({"op":"reads"}))["ok"].clone();
+    let first_response = snapshot();
+    client.inner.accept_reads(0, &first_response);
+    assert_eq!(client.start_label(&one).as_deref(), Some("Looking for Codex"));
+    assert_eq!(client.start_label(&two).as_deref(), Some("Briefing"));
+
+    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = wakes.clone();
+    *crate::invariants::lock(&client.inner.wake) = Some(Arc::new(move || {
+        seen.fetch_add(1, Ordering::Relaxed);
+    }));
+    second.mark(Phase::ReadingFolder);
+    first.admitted(&mission);
+    client.inner.accept_reads(0, &snapshot());
+    assert_eq!(client.start_label(&two).as_deref(), Some("Reading the folder"));
+    assert_eq!(client.start_label(&mission).as_deref(), Some("Looking for Codex"));
+    assert_eq!(client.start_label(&one).as_deref(), Some("Looking for Codex"));
+    assert_eq!(wakes.load(Ordering::Relaxed), 1, "phase-only changes are enough to wake the window");
+
+    first.mark(Phase::StartingRuntime);
+    first.began();
+    client.inner.accept_reads(0, &snapshot());
+    assert_eq!(client.start_label(&one), None);
+    assert_eq!(client.start_label(&mission), None);
+    assert_eq!(client.start_label(&two).as_deref(), Some("Reading the folder"));
+    drop(second);
+    client.inner.accept_reads(0, &snapshot());
+    assert_eq!(client.start_label(&two), None, "a refused or abandoned start leaves no phase behind");
+    client.inner.accept_reads(0, &json!({}));
+    assert_eq!(client.start_label(&one), None, "an older engine leaves the renderer's generic fallback");
+}

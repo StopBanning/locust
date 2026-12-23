@@ -352,10 +352,17 @@ pub struct AgentInstalled {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloudComputerError {
     Permission(String),
+    /// The folder has no GitHub repository to copy (cloud-turns.ts:274-277): said, with nothing to try again.
+    NotOnGitHub(String),
     Other(String),
 }
 
 impl CloudComputerError {
+    /// Its words for the person, whichever it is.
+    pub fn words(self) -> String {
+        match self { Self::Permission(words) | Self::NotOnGitHub(words) | Self::Other(words) => words }
+    }
+
     fn into_prepare(self, repo: &str, branch: Option<&str>) -> CloudPrepared {
         let (message, setup) = match self {
             Self::Permission(message) => (
@@ -366,7 +373,7 @@ impl CloudComputerError {
                     permission: true,
                 }),
             ),
-            Self::Other(message) => (message, None),
+            Self::NotOnGitHub(message) | Self::Other(message) => (message, None),
         };
         CloudPrepared::Err { message, setup, sign_in: None }
     }
@@ -1486,7 +1493,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
     fn github_folder(&self, folder: &Path) -> Result<(String, Option<String>), CloudComputerError> {
         let where_gh = folder_on_github(folder, self.git);
         let name = folder.file_name().and_then(|s| s.to_str()).unwrap_or("This folder");
-        let repo = where_gh.repo.ok_or_else(|| CloudComputerError::Other(format!(
+        let repo = where_gh.repo.ok_or_else(|| CloudComputerError::NotOnGitHub(format!(
             "{name} is not on GitHub. Your cloud computer works on a copy of a GitHub repository: push this folder to GitHub first, or open one that is."
         )))?;
         Ok((repo, where_gh.branch))

@@ -290,7 +290,7 @@ impl<S: 'static> Runtime<S> {
         }
         changed
     }
-    pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>) -> bool {
+    pub(super) fn sync_requested_focus(&mut self, nodes: &mut Vec<Node>, explicit: Option<&(String, Option<String>)>) -> bool {
         for old in &self.nodes {
             if let Some(input) = &old.input
                 && input.edit.focused
@@ -355,9 +355,38 @@ impl<S: 'static> Runtime<S> {
         let newly_requested = |p: &str, edit: &crate::edit::TextEdit| {
             self.focused.as_deref() != Some(p) && !was_focused(edit, p)
         };
-        let next = requested.clone().find(|&(p, edit)| newly_requested(p, edit))
+        let new_input = requested.clone().find(|&(p, edit)| newly_requested(p, edit))
             .or_else(|| virtual_req().filter(|&(p, edit)| newly_requested(p, edit)).min_by_key(|&(p, _)| p))
-            .map(|(p, _)| p.to_owned())
+            .map(|(p, _)| p.to_owned());
+        let modal = (0..nodes.len()).rev().find(|&j| shown(j)
+            && nodes[j].handlers.get().is_some_and(|h| h.modal.is_some()));
+        let reachable = |j: usize| shown(j) && modal.is_none_or(|m| j >= m)
+            && (nodes[j].focus.enabled || nodes[j].input.as_ref().is_some_and(|i| i.access.is_some()));
+        let direct = explicit.and_then(|(key, scope)| (0..nodes.len())
+            .find(|&j| reachable(j) && nodes[j].key.as_deref() == Some(key.as_str())
+                && scope.as_ref().is_none_or(|scope| {
+                    std::iter::successors(nodes[j].parent, |&p| nodes[p].parent)
+                        .any(|p| nodes[p].key.as_ref() == Some(scope))
+                }))
+            .map(|j| nodes[j].path.clone()));
+        let held = new_input.as_deref().or(self.focused.as_deref());
+        let mount = (0..nodes.len()).find_map(|j| {
+            let node = &nodes[j];
+            let token = node.focus.request_token.as_ref()?;
+            if !reachable(j) || self.focus_mounts.get(&node.path) == Some(token) { return None; }
+            if let Some(key) = node.focus.request_from_empty.as_deref() {
+                let active = held.and_then(|p| nodes.iter().find(|n| n.path == p));
+                let idle = active.map_or_else(
+                    || held.is_none_or(|p| !self.virtual_inputs.contains_key(p)),
+                    |n| n.key.as_deref() == Some(key) && n.input.as_ref().is_some_and(|i| i.edit.text.trim().is_empty()),
+                );
+                if !idle { return None; }
+            }
+            Some(node.path.clone())
+        });
+        self.focus_mounts = nodes.iter().filter_map(|n| n.focus.request_token.as_ref()
+            .map(|token| (n.path.clone(), token.clone()))).collect();
+        let next = direct.or(mount).or(new_input)
             .or(restore)
             .or_else(|| self.focused.clone().filter(|p| (0..nodes.len()).any(|j| &nodes[j].path == p && shown(j)
                 && (nodes[j].focus.enabled || nodes[j].input.as_ref().is_some_and(|i| i.edit.focused)))
@@ -633,6 +662,74 @@ mod tests {
     fn focused<S: 'static>(rt: &Runtime<S>) -> String {
         rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key).unwrap()
     }
+    #[test]
+    fn keyed_focus_is_scoped_and_one_shot_and_cannot_leave_a_modal() {
+        use crate::{TextEdit, TextStyle, text_input};
+        struct Form { edit: TextEdit, modal: bool }
+        fn view(s: &Form, _: &mut Cx<Form>) -> El {
+            col().size(300., 300.)
+                .child(text_input(&s.edit, TextStyle::new(14., 400.)).key("edit").size(200., 30.)
+                    .on_edit(|s: &mut Form| &mut s.edit))
+                .child(col().key("first").child(button("option")))
+                .child(col().key("second").child(button("option")))
+                .children(s.modal.then(|| col().key("dialog").size(100., 80.)
+                    .modal(true, |s: &mut Form| s.modal = false).child(button("inside"))))
+        }
+        let mut rt = Runtime::new(Form { edit: TextEdit::new(""), modal: false }, view, (300., 300.), Env::new(true, 1.));
+        rt.frame(0.);
+        // No model change: a focus request alone must still commit, and the
+        // duplicate key in the first group must not intercept it.
+        assert!(rt.update_if(|_, tx| { tx.focus_key_within("second", "option"); false }));
+        rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.focused && e.path.contains("/second/option")));
+        rt.update(|_, tx| tx.focus_key("edit"));
+        rt.key(KeyEvent::from(Key::Text("x".into())));
+        rt.frame(0.);
+        assert_eq!(rt.state.edit.text, "x", "a queued key after the focus request reaches the new field");
+        let first = rt.elements().into_iter().find(|e| e.path.contains("/first/option")).unwrap();
+        rt.pointer_down(first.rect[0] + 5., first.rect[1] + 5.);
+        rt.pointer_up(first.rect[0] + 5., first.rect[1] + 5.);
+        rt.frame(0.);
+        rt.invalidate(); rt.frame(0.);
+        assert!(rt.elements().iter().any(|e| e.focused && e.path.contains("/first/option")), "old request is not replayed");
+        rt.update(|s, tx| { s.modal = true; tx.focus_key("edit"); });
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "inside");
+    }
+
+    #[test]
+    fn a_mount_request_takes_only_idle_focus_and_token_changes_are_not_repeated() {
+        use crate::{TextEdit, TextStyle, text_input};
+        struct Form { edit: TextEdit, open: bool, token: u32 }
+        fn view(s: &Form, _: &mut Cx<Form>) -> El {
+            col().size(200., 200.)
+                .child(text_input(&s.edit, TextStyle::new(14., 400.)).key("edit").size(200., 30.)
+                    .on_edit(|s: &mut Form| &mut s.edit))
+                .children(s.open.then(|| button("card").focus_on_change_if_idle(s.token.to_string(), "edit")))
+        }
+        let mut edit = TextEdit::new(""); edit.focused = true;
+        let mut rt = Runtime::new(Form { edit, open: false, token: 0 }, view, (200., 200.), Env::new(true, 1.));
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "edit");
+        rt.update(|s, _| s.open = true);
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "card");
+        rt.update(|_, tx| tx.focus_key("edit"));
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "edit");
+        rt.invalidate(); rt.frame(0.);
+        assert_eq!(focused(&rt), "edit", "same token does not take focus again");
+        rt.key(KeyEvent::from(Key::Text("draft".into()))); rt.frame(0.);
+        rt.update(|s, _| s.token += 1);
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "edit", "changed token cannot interrupt typing");
+        rt.update(|s, _| { s.edit.clear(); s.open = false; });
+        rt.frame(0.);
+        rt.update(|s, _| s.open = true);
+        rt.frame(0.);
+        assert_eq!(focused(&rt), "card", "unmounting forgets the token");
+    }
+
     #[test]
     fn state_focus_routes_the_first_same_frame_key_to_a_new_field() {
         use crate::{text_input, TextEdit, TextStyle};

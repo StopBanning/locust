@@ -1846,9 +1846,15 @@ fn view_post(
             MemberPostState::Queued => format!("{}, waiting for a slot", st.name),
             MemberPostState::Absent => format!("{}, not asked", st.name),
         };
+        let target = format!("room-answer-{}-{}", post.post_id, st.teammate_id);
+        // RoomScreen.tsx:504–525, 1077–1089: the button reveals its own answer.
+        // Our room header is outside the scroller, so the viewport's top already clears it.
+        // When there is no answer (not asked, queued, or an exchange), the keyed request is a no-op.
         let mut pip = row()
             .key(format!("room-posthead-face-{}-{}", post.post_id, st.teammate_id))
-            .label(a11y)
+            .role("button").focusable(true).cursor(rune::Cursor::Pointer)
+            .help(a11y.clone()).label(a11y)
+            .on_press_tx(move |_: &mut State, tx| tx.scroll_key_to_smooth(target.clone(), 0.0))
             .child(worn_face(
                 s,
                 &format!("room-posthead-{}-{}", post.post_id, st.teammate_id),
@@ -3196,6 +3202,50 @@ mod tests {
             .filter(|t| t.starts_with("Complete paragraph number ")).collect::<Vec<_>>();
         let expected = paragraphs.iter().map(String::as_str).collect::<Vec<_>>();
         assert_eq!(shown, expected, "every Markdown paragraph appears in order without a line-count cutoff");
+    }
+
+    // RoomScreen.tsx:504–525, 1077–1089: pressing the face reaches its own answer,
+    // clear of the fixed room header, rather than opening another conversation.
+    #[test]
+    fn job205_room_face_press_lands_its_answer_below_the_header() {
+        let room = PublicRoom {
+            room_id: "room_jump".into(), name: "Room".into(),
+            teammate_ids: vec!["tm_wren".into(), "tm_pip".into()],
+            created_at: "2026-09-27T05:00:00.000Z".into(),
+            posts: vec![RoomPost {
+                post_id: "jump".into(), text: "Two arguments".into(),
+                at: "2026-09-27T05:01:00.000Z".into(),
+                missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
+                queued: vec![], refused: BTreeMap::new(), to: vec![],
+            }], tasks: vec![],
+        };
+        let long = (0..40).map(|i| format!("A paragraph of the answer, point {i}.")).collect::<Vec<_>>().join("\n\n");
+        let mut rt = render_room_texts(room, vec![tm("tm_wren", "Wren"), tm("tm_pip", "Pip")],
+            HashMap::from([("m1".into(), tr(&long, "completed")), ("m2".into(), tr(&long, "completed"))]), false);
+        rt.update(|_, tx| tx.scroll_to_instant("room-thread-scroll", 0.0, 0.0));
+        rt.frame(0.0);
+        let elem = |rt: &Runtime<State>, key: &str| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap();
+        let face = "room-posthead-face-jump-tm_pip";
+        let answer = "room-answer-jump-tm_pip";
+        let header = elem(&rt, "room-header");
+        let pane = elem(&rt, "room-thread-scroll");
+        let before = elem(&rt, answer).rect[1];
+        assert!(before > pane.rect[1] + pane.rect[3], "answer begins below the viewport");
+        let (x, y) = rt.find(face).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let moving = elem(&rt, answer).rect[1];
+        assert!(moving < before && moving > pane.rect[1] + 2.0, "smooth travel, not a jump: {moving}");
+        for _ in 0..60 { rt.frame(0.05); }
+        let landed = elem(&rt, answer);
+        assert!(landed.rect[1] >= header.rect[1] + header.rect[3] - 1.0, "header cannot cover the answer");
+        assert!((landed.rect[1] - pane.rect[1]).abs() < 2.0, "own answer reaches the start of the room's viewport");
+        assert!(landed.visible[3] > 0.0);
+        let face_node = elem(&rt, face);
+        assert!(face_node.focusable && face_node.focused, "face keeps its real button focus");
     }
 
     // --- room-answers-side-by-side.test.ts (4) ---

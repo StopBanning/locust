@@ -14,6 +14,8 @@ pub(super) struct Origin {
 #[derive(Default)]
 pub(super) struct Start {
     attempt: u64,
+    phase_id: Option<String>,
+    shown_phase: Option<String>,
     mode: Option<String>,
     /// The conversation and the turn the host named for it, once it is accepted on screen.
     named: Option<(String, String)>,
@@ -42,6 +44,9 @@ impl Detached {
     }
 
     pub(super) fn attempt(&self) -> u64 { self.start.attempt }
+
+    #[cfg(test)]
+    pub(super) fn phase_id_for_test(&self) -> Option<&str> { self.start.phase_id.as_deref() }
 
     /// The mark its record carries, while the record and the starting row would be the same conversation twice.
     pub(super) fn awaiting_send_id(&self) -> Option<&str> {
@@ -92,7 +97,36 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
     }
     s.send_origin = Some(origin);
     s.send_starts += 1;
-    s.send_start = Start { attempt: s.send_starts, mode: s.composer_mode.clone(), named: None };
+    s.send_start = Start {
+        attempt: s.send_starts,
+        phase_id: Some(format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())),
+        shown_phase: None,
+        mode: s.composer_mode.clone(),
+        named: None,
+    };
+}
+
+/// The identity moves with the exact start when its row leaves the screen.
+pub(super) fn phase_id(s: &State) -> Option<&str> {
+    if s.send_origin.is_some() {
+        return s.send_start.phase_id.as_deref();
+    }
+    // The acknowledged turn owns the same phase until the runtime speaks.
+    // A pane reopened from Recent uses the mission name directly instead.
+    let (conversation, mission) = s.send_start.named.as_ref()?;
+    let flight = s.flight.as_ref()?;
+    (flight.conversation_id.as_ref() == Some(conversation)).then_some(mission.as_str())
+}
+
+/// A cache-only read for the open starting thread (including a named turn
+/// reopened from Recent). A data wake that changes just this word must still
+/// invalidate the mounted view, not merely animate its previous glyphs.
+pub(super) fn visible_phase(s: &State) -> Option<String> {
+    let engine = locust_core::engine_api::api();
+    if let Some(id) = phase_id(s) { return engine.start_label(id); }
+    let pane = s.ledger.as_ref()?;
+    if pane.snapshot.live.as_ref()?.register != "starting" { return None; }
+    engine.start_label(&pane.snapshot.tip)
 }
 
 pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
@@ -283,7 +317,10 @@ pub(super) fn unconfirmed_note(error: &str) -> String {
 pub(super) fn poll(s: &mut State) -> bool {
     let before_admitted = s.send_admitted_rows.len();
     s.send_admitted_rows.retain(|row| !row.listed_in(&s.recent));
-    let mut changed = before_admitted != s.send_admitted_rows.len();
+    let phase = visible_phase(s);
+    let phase_changed = s.send_start.shown_phase != phase;
+    s.send_start.shown_phase = phase;
+    let mut changed = before_admitted != s.send_admitted_rows.len() || phase_changed;
     let mut old = std::mem::take(&mut s.detached_sends);
     let before = old.len();
     old.retain_mut(|send| {

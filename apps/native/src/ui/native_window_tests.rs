@@ -713,3 +713,63 @@ fn main_sends_from_board_team_and_missions_start_new_turns() {
         assert_ne!(composer_target(&s).unwrap().conversation_id(), Some(old.as_str()));
     }
 }
+
+// Electron main/codex-mission.ts:1699, shared/start-phase.ts:12–25,
+// renderer/startPhase.ts:13–45 and ThreadItems.tsx:1100–1105: a held
+// readiness check is a real "Looking for" headline, not a generic start.
+#[test]
+fn the_live_thread_says_looking_for_the_agent_while_readiness_is_held() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (_dirs, store, mut s) = setup();
+    s.data = Some(store.clone());
+    // Same saved Home route as the real fake-app-server Home send tests.
+    save_home_fixture_route(&mut s, &store);
+    s.browser.initialized = true;
+    s.selected_ready = true;
+    s.route_can_run = true;
+    seed_picture_agents(&mut s);
+    pages::show(&mut s, pages::Page::Home);
+    let _engine = native::hooks::install(store, fake("success"));
+    let (arriving, arrived) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(Some(held));
+    let found = locust_core::agents::Found {
+        id: "codex".into(), display_name: "Codex".into(), installed: true, version: None,
+        auth: locust_core::agents::Auth::Authenticated, ready: true,
+        status: locust_core::agents::Probe::Ready, unsupported_note: None, through_cli: false, checking: false,
+    };
+    *locust_core::invariants::lock(&native::hooks::READINESS) = Some(Arc::new(locust_core::agents::StartReadiness::new(
+        locust_core::agents::StartReadinessOptions {
+            ttl_ms: 60_000, now: Box::new(|| 1),
+            held: Box::new(move || {
+                if let Some(hold) = held.lock().unwrap().take() {
+                    arriving.send(()).unwrap();
+                    let _ = hold.recv_timeout(Duration::from_secs(30));
+                }
+                Some(locust_core::agents::HeldAnswer { at: 0, value: vec![found.clone()] })
+            }),
+            store: Box::new(|_| {}), sweep: Box::new(Vec::new), ask_one: Box::new(|_| Ok(None)),
+            sweep_only: Default::default(),
+        }
+    )));
+    // The fake app-server's existing success witness accepts this prompt.
+    s.draft.replace_text("Synthetic prompt");
+    let mut rt = rune::Runtime::new(s, view, (1215.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..8 { rt.frame(0.05); }
+    assert!(can_send(&rt.state), "the mounted Home composer can send");
+    let (x, y) = rt.find("send").expect("the Home Send button");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    // Rune dispatches pointer handlers on the next frame, not at pointer_up.
+    rt.frame(0.05);
+    assert!(rt.state.flight.is_some(), "the actual press created a flight: {}", rt.state.status);
+    arrived.recv_timeout(Duration::from_secs(30)).expect("the actual send reached its readiness check");
+    let woke = rt.update_if(|s, _| send_away::poll(s));
+    rt.frame(0.05);
+    let label = rt.elements().into_iter().find(|el| !el.exiting && el.key.as_deref() == Some("live-step-label"))
+        .expect("the waiting thread has a live headline");
+    assert!(label.text.as_deref() == Some("Looking for Codex…") || label.label.as_deref() == Some("Looking for Codex…"), "drawn label {:?}, text {:?}", label.label, label.text);
+    assert!(woke, "a phase-only data wake invalidates the mounted line");
+    release.send(()).unwrap();
+    pump(&mut rt.state, "the fake turn ended", idle);
+}

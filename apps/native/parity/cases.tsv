@@ -2049,7 +2049,7 @@ apps/desktop/src/main/codex-mission.test.ts	starts none of the MCP servers in th
 apps/desktop/src/main/codex-mission.test.ts	starts no Cursor turn in Ask beside a live Edit run that holds connector rules in the same folder (0.825)	yes
 apps/desktop/src/main/codex-mission.test.ts	lets a Cursor mission edit when asked, and never forces its commands	yes
 apps/desktop/src/main/codex-mission.test.ts	records nothing when the chosen options cannot be turned into a command	yes
-apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run	yes
+apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission on Windows in its ask mode, without the sandbox Windows cannot run	no
 apps/desktop/src/main/codex-mission.test.ts	runs a read-only Cursor mission where the sandbox is real, and asks for it	yes
 apps/desktop/src/main/codex-mission.test.ts	names the runtime the user actually chose when it is unavailable	yes
 apps/desktop/src/main/codex-mission.test.ts	collapses a burst of records into one durable append	yes
@@ -2063,8 +2063,8 @@ apps/desktop/src/main/codex-mission.test.ts	refuses a handoff to the runtime alr
 apps/desktop/src/main/codex-mission.test.ts	refuses when the ledger cannot be reconciled, and says the run is stopped	yes
 apps/desktop/src/main/codex-mission.test.ts	says both things when the stop worked and the new run did not start	yes
 apps/desktop/src/main/codex-mission.test.ts	refuses a handoff to %s before stopping anything	yes
-apps/desktop/src/main/codex-mission.test.ts	hands off to Cursor read-only on Windows too, in %s (0.485: its ask mode holds)	yes
-apps/desktop/src/main/codex-mission.test.ts	still hands off to Cursor on Windows when the run may edit	yes
+apps/desktop/src/main/codex-mission.test.ts	hands off to Cursor read-only on Windows too, in %s (0.485: its ask mode holds)	no
+apps/desktop/src/main/codex-mission.test.ts	still hands off to Cursor on Windows when the run may edit	no
 apps/desktop/src/main/codex-mission.test.ts	refuses when there is no active run to hand off	yes
 apps/desktop/src/main/codex-mission.test.ts	quotes a waiting message into the prompt as a claim, records it, and marks it delivered only once the runtime starts	yes
 apps/desktop/src/main/codex-mission.test.ts	plans in the plan MODE, and only where the sandbox already refuses writes	yes

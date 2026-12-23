@@ -491,8 +491,8 @@ impl<S: 'static> Runtime<S> {
             let routed = matches!(&action, Action::Key { .. } | Action::KeyUp(_) | Action::Physical(..) | Action::Ime(_) | Action::Paste(..) | Action::Files(_));
             // So is a playground an earlier handler opened or moved.
             if routed { self.latch_playground(&mut tx); }
-            if (ran || self.dirty || !tx.scroll_to.is_empty()) && routed {
-                if ran || self.dirty {
+            if (ran || self.dirty || !tx.scroll_to.is_empty() || tx.focus_request.is_some()) && routed {
+                if ran || self.dirty || tx.focus_request.is_some() {
                     self.capture_flights(&mut tx);
                     if self.settle { tx.settle(); }
                     self.settled |= tx.settle;
@@ -500,6 +500,7 @@ impl<S: 'static> Runtime<S> {
                     if ran_other || self.dirty || ran_layout { self.live_check = None; }
                     self.capture_keeps(&mut tx);
                     self.commit_for(&tx, std::mem::take(&mut why) | CommitWhy::ROUTE | if self.dirty { CommitWhy::DIRTY } else { 0 });
+                    tx.focus_request = None;
                     #[cfg(debug_assertions)]
                     { let check = self.live_check.take(); self.compare_live_check(check); ran_other = false; }
                     self.apply_keeps();
@@ -577,7 +578,7 @@ impl<S: 'static> Runtime<S> {
         let besides = self.dirty || self.relayout || self.settle || shifted;
         let other = ran || besides;
         self.count_layout_echo(ran_layout || read_moved, other);
-        if other || ran_layout || read_moved {
+        if other || ran_layout || read_moved || tx.focus_request.is_some() {
             if self.relayout && !ran && !self.dirty {
                 if self.viewport_stepped { tx.window_step = true } else { tx.relayout = true }
             }
@@ -593,12 +594,19 @@ impl<S: 'static> Runtime<S> {
             let flag = |on: bool, bit: u16| if on { bit } else { 0 };
             self.commit_for(&tx, why | flag(self.dirty, CommitWhy::DIRTY) | flag(self.relayout, CommitWhy::RELAYOUT) | flag(self.settle, CommitWhy::SETTLE)
                 | flag(shifted, CommitWhy::VIRTUAL) | flag(ran_layout, CommitWhy::LAYOUT) | flag(read_moved, CommitWhy::READ));
+            tx.focus_request = None;
             #[cfg(debug_assertions)]
             { let check = self.live_check.take(); self.compare_live_check(check); }
             self.apply_keeps();
         }
         #[cfg(debug_assertions)]
         { self.live_check = None; }
+        // What the commit found is heard now, so the count and the marks are never a frame behind the words typed.
+        if self.hear_find(&mut tx) {
+            self.latch_requests(&mut tx);
+            self.schedule_wakes(tx.wakes.drain(..));
+            self.commit_for(&tx, CommitWhy::INPUT);
+        }
         tx.keep_on_screen.clear();
         let mut scroll_to = std::mem::take(&mut tx.scroll_to);
         for (path, v) in &mut self.virtuals {
@@ -613,6 +621,7 @@ impl<S: 'static> Runtime<S> {
         let mut scroll_bottom = std::mem::take(&mut tx.scroll_bottom);
         let scroll_pages = std::mem::take(&mut tx.scroll_pages);
         let mut scroll_offsets = std::mem::take(&mut tx.scroll_offsets);
+        if std::mem::take(&mut tx.reveal_found) { scroll_offsets.extend(self.find_scroll()); }
         if tx.instant {
             for (_, animated) in &mut scroll_bottom { *animated = false; }
             for r in &mut scroll_offsets { r.glide = None; }
@@ -764,11 +773,11 @@ impl<S: 'static> Runtime<S> {
             if !self.follow_keeps() { break; }
             animating |= self.build();
         }
-        self.finish_keeps();
         animating |= self.write_drawn_rects();
         self.report_at_bottom();
         animating |= self.report_visible_rows();
         self.report_layout();
+        self.finish_keeps();
         // A report waits for the next frame: draw one to deliver it.
         animating |= self.report_drawn() | self.report_visible();
         self.end_exit_mask();

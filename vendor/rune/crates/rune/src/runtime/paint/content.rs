@@ -412,6 +412,21 @@ impl<S: 'static> Runtime<S> {
                     self.instances.push(inst);
                 }
             }
+            let found = self.find_marks(i);
+            if let Some((marks, look)) = &found {
+                for &(hit, r) in marks.boxes(n, layout) {
+                    let fill = premul(look.fill(hit), o, srgb);
+                    let at = [origin[0] + r[0] * tk, origin[1] + r[1] * tk, (r[2] - r[0]) * tk, (r[3] - r[1]) * tk];
+                    if at[1] > clip[3] || at[1] + at[3] < clip[1] { continue; }
+                    self.instances.push(rect_inst(at, fill, 0.0, clip, fade));
+                }
+            }
+            // The letters of the match the reader is on.
+            let found_ink = found.as_ref().and_then(|(marks, look)| {
+                let on: Vec<(usize, usize)> = marks.marks.iter().filter(|m| look.is_now(m.hit))
+                    .map(|m| n.elided.map_or((m.from, m.to), |e| e.range(m.from, m.to))).collect();
+                (!on.is_empty()).then_some((on, look.now_text))
+            });
             if spec.selectable && let Some((a, b)) = selectable::range_in(sel_ranges, i) {
                 let (a, b) = n.elided.map_or((a, b), |e| e.range(a, b));
                 selectable::push_selection(&mut self.instances, layout, a, b, origin, tk, premul(spec.selection, o, srgb), s, clip, fade);
@@ -438,7 +453,7 @@ impl<S: 'static> Runtime<S> {
                 } else {
                     f32::NEG_INFINITY..f32::INFINITY
                 };
-                let bytes = reveal.is_some() || !link_fx.is_empty() || has_hl_fg;
+                let bytes = reveal.is_some() || !link_fx.is_empty() || has_hl_fg || found_ink.is_some();
                 // A secret's glyphs aren't kept past the frame that draws them.
                 if spec.redacted || n.input.as_ref().is_some_and(|i| i.edit.is_secure()) {
                     self.text.glyphs_in_band(layout, r_origin, raster, bytes, band, &mut self.glyph_scratch);
@@ -476,6 +491,9 @@ impl<S: 'static> Runtime<S> {
                 }
                 if !link_fx.is_empty() && let Some(c) = link_fx.glyph_color(q.byte) {
                     f = premul(c, o, srgb);
+                }
+                if let Some((on, c)) = &found_ink && on.iter().any(|&(a, b)| (q.byte as usize) >= a && (q.byte as usize) < b) {
+                    f = premul(*c, o, srgb);
                 }
                 if let Some(st) = reveal {
                     let a = Self::reveal_alpha(st, q.byte, self.scene.store().node_time(n.id));

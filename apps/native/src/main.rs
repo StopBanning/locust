@@ -95,12 +95,12 @@ mod restored_folders_card;
 mod claude_cloud_panel;
 #[path = "ui/cloud_tasks.rs"]
 mod cloud_tasks;
-#[cfg(test)]
 #[path = "ui/cloud_hours.rs"]
 mod cloud_hours;
-#[cfg(test)]
 #[path = "ui/cloud_setup.rs"]
 mod cloud_setup;
+#[path = "ui/cloud_window.rs"]
+mod cloud_window;
 #[path = "ui/own_copies.rs"]
 mod own_copies;
 #[path = "ui/import_dialog.rs"]
@@ -1132,6 +1132,8 @@ fn setup(s: &mut State, waker: Waker) {
     locust_core::engine_api::on_change(waker.clone());
     #[cfg(any(test, target_os = "macos"))]
     let tray_waker = waker.clone();
+    // The cloud computer: the switch read and the waker kept; nothing built before the first frame.
+    cloud_window::setup(s, waker.clone());
     setup_presentation(s, waker, true);
     #[cfg(any(test, target_os = "macos"))]
     menu_bar::window::setup(s, tray_waker);
@@ -1600,10 +1602,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         message: Some(message.clone()),
     });
 
-    let window_send_id = (conversation_id.is_none() && s.engine == Some(Kind::Native)).then(|| {
-        format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())
-    });
-    s.window_send_id = window_send_id.clone();
+    let window_send_id = send_away::phase_id(s).map(str::to_owned);
+    s.window_send_id = if conversation_id.is_none() && s.engine == Some(Kind::Native) { window_send_id.clone() } else { None };
 
     // An idle ledger result must not clear a new send. Reopen after acceptance.
     if s.ledger.is_some() {
@@ -2085,8 +2085,6 @@ fn detach(s: &mut State) {
     s.selection_ask = None;
     s.left_out_by_you.clear();
     s.exchange_stopping = false;
-    s.find_show_earlier = false;
-    s.find_pieces.clear();
     send_away::park_stop(s);
     let awaiting_host = send_away::detach(s);
     if !awaiting_host { s.sending.cancel(); }
@@ -2591,16 +2589,15 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             _ => {}
         }
     }
-    if s.find_open && event.key == Key::Enter {
-        s.find_pieces = find_pieces_now(s);
-        refresh_find_hits(s);
-        s.find_index = thread_find::step_hit(s.find_index, s.find_hits.len(), event.mods.shift);
+    // ThreadFind.tsx:165-168: Enter in the bar's own field; anywhere else it is that place's Enter.
+    if s.find_open && s.find_query.focused && event.key == Key::Enter {
+        step_find(s, event.mods.shift, tx);
         return true;
     }
     if prompt_rail::handle_key(s, event, tx) {
         return true;
     }
-    if question_card::handle_key(s, event) {
+    if question_card::handle_key(s, event, tx) {
         return true;
     }
     if decision_card::handle_key(s, event, tx) {
@@ -2662,8 +2659,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if event.is_command('f') {
-        // Seed find pieces from the open conversation's visible text.
-        s.find_pieces = find_pieces_now(s);
         open_find(s);
         return true;
     }
@@ -2740,28 +2735,6 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     false
-}
-
-fn find_pieces_now(s: &State) -> Vec<String> {
-    if !s.find_pieces.is_empty() && (s.find_show_earlier || s.demo) {
-        return s.find_pieces.clone();
-    }
-    let mut pieces = Vec::new();
-    if let Some((_, conversation)) = selected_conversation(s) {
-        for (who, body) in &conversation.turns {
-            pieces.push(format!("{who}: {body}"));
-        }
-    }
-    if let Some(pane) = &s.ledger {
-        for item in &pane.items {
-            match item {
-                ledger::Item::User(text) => pieces.push(text.clone()),
-                ledger::Item::Assistant { text, .. } => pieces.push(text.clone()),
-                _ => {}
-            }
-        }
-    }
-    pieces
 }
 
 // Locust supplies UTC ISO timestamps. Fractional seconds are irrelevant here.
@@ -3015,6 +2988,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if let Some(wake) = look::orb::tick(s, now) { tx.paint_after(wake); }
         if let Some(wake) = look::send_metal::tick(s, now) { tx.paint_after(wake); }
     }
+    poll_find(s, now, tx);
     let mut changed = home_panel::poll_cover(s, tx);
     if data {
         changed |= poll_data(s, now, tx);
@@ -3023,6 +2997,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.demo {
         return changed;
     }
+    changed |= cloud_window::poll(s, cloud_window::FRAME_DRAWN.load(std::sync::atomic::Ordering::Acquire));
     changed |= s.handoff_glances.expire(now);
     changed |= teammate_faces::tick(s, now);
     cover_watch::observe(s, now, rune::last_input());
@@ -3655,8 +3630,21 @@ fn flush_queue_before_exit(s: &mut State, tx: &mut Tx) {
     }
 }
 
-fn on_quit(s: &mut State, tx: &mut Tx) {
+// The queue and a background receipt share Electron's existing six-second
+// local checkpoint budget (index.ts:11519–11536), not six seconds each.
+fn flush_local_receipts_before_exit(s: &mut State, tx: &mut Tx) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     flush_queue_before_exit(s, tx);
+    if let Err(why) = background_runs::flush_for_quit(s, deadline) {
+        eprintln!("{why}");
+        if !cfg!(test) {
+            QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);
+        }
+    }
+}
+
+fn on_quit(s: &mut State, tx: &mut Tx) {
+    flush_local_receipts_before_exit(s, tx);
     #[cfg(any(test, target_os = "macos"))]
     if s.quit_guard.tray.is_some() {
         // A close handled by the tray never calls on_close. Do that teardown once on
@@ -3664,6 +3652,10 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
         let was_visible = menu_bar::window::dispose(s);
         clear_closing_window(s, was_visible);
     }
+    // The cloud computer's owner stops taking requests; nothing here waits on a remote call.
+    cloud_window::close(s);
+    // Voice typing's owner refuses new work and drops a late answer; nothing waits on the network.
+    voice_panel::dispose(s);
     // An explicit app quit can skip the window's on_close. Stop its terminal
     // host (including late creates) at this real before-quit hook as well.
     terminal_panel::dispose(s);
@@ -3733,7 +3725,7 @@ fn on_close(s: &mut State, tx: &mut Tx) {
     if s.quit_guard.tray.is_some() && rune::quitting() {
         return; // on_quit already did the real teardown for this window.
     }
-    flush_queue_before_exit(s, tx);
+    flush_local_receipts_before_exit(s, tx);
     clear_closing_window(s, true);
     phone_section::dispose(s);
     save_window_bounds();
@@ -3910,13 +3902,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(thread.grow(1.0).min_h(0.0))
             .children(crate::keychain_note::view(true, p.dark).map(|note| note.shrink_weight(0.0)));
     }
-    if let Some(find) = thread_find_bar(s, &p) {
+    if page == pages::Page::Conversation {
+        // The same column with the bar open or closed: a new one would be a new scroller, and opening Find would throw a
+        // reader who had scrolled up back to the bottom.
         thread = col()
             .grow(1.0)
             .h_full()
             .min_w(0.0)
-            .child(find)
-            .child(thread);
+            .children(thread_find_bar(s, &p))
+            .child(thread.key("thread-column"));
     }
     // The conversation keeps room for its message box; side panels (terminal, beside, viewer) shrink first.
     // The terminal shows on the workroom only, at its share of the window (App.tsx:11144, shell.css:7885-7887); in the
@@ -4075,6 +4069,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             ),
         );
     }
+    app = app.children(cloud_window::setup_layer(s, &p));
     if s.feedback_dialog.open {
         app = app.child(
             dialog_scrim("feedback", s, &p).child(
@@ -4580,6 +4575,10 @@ pub(crate) const SCENES: &[(&str, fn(&mut State))] = &[
     ("kit-light", kit_light_scene),
     ("icons", icons_scene),
     ("icons-light", icons_light_scene),
+    ("cloud-computers", cloud_window::computers_scene),
+    ("cloud-computers-light", cloud_window::computers_light_scene),
+    ("cloud-setup", cloud_window::setup_scene),
+    ("cloud-setup-light", cloud_window::setup_light_scene),
     ("browser", browser_panel::scene),
     ("browser-light", browser_panel::light_scene),
     ("terminal", terminal_panel::scene),
@@ -4834,6 +4833,7 @@ fn startup_times_watch(app: App<State>) -> App<State> {
     });
     let mut said = false;
     app.on_frame_drawn(move |_| {
+        cloud_window::frame_drawn();
         if first_frame_completes(&mut said) {
             handle.quit();
         }
@@ -5164,6 +5164,7 @@ fn main_window_app(placement: &locust_core::window_bounds::OpeningPlacement, cod
     .on_close(on_close)
     .on_open_url_at(link_open::opened)
     .on_quit(on_quit)
+    .on_frame_drawn(|_| cloud_window::frame_drawn())
 }
 
 /// The main window's glass options, glyph smoothing and frame: main() and the picture tests' render both take them here.

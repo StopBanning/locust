@@ -1016,6 +1016,11 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
         panel = panel.child(message(error.clone(), true));
     }
     if let Some(t) = s.terminal.tabs.get(s.terminal.active) {
+        // TerminalPanel.tsx:161–165: visibility of this tab requests
+        // terminal.focus(), not a new request on each output or resize.
+        // The screen Arc is the tab's stable identity even when an earlier
+        // tab is removed and its list index changes.
+        body = body.focus_on_change(format!("terminal:{:p}", std::sync::Arc::as_ptr(&t.screen)));
         body = body.child(grid(&crate::invariants::lock(&t.screen), &l, s.terminal.selection));
         panel = panel.child(body);
     } else if let Some(parser) = &s.terminal.preview {

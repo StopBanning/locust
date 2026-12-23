@@ -32,9 +32,12 @@ fn main() {
         let root = default_macos::ensure(&app);
         let menu = root.itemAtIndex(0).unwrap().submenu().unwrap();
         let name = NSProcessInfo::processInfo().processName().to_string();
-        let titles: Vec<_> = (0..menu.numberOfItems()).map(|i| menu.itemAtIndex(i).unwrap().title().to_string()).collect();
-        assert_eq!(titles, [format!("About {name}"), "".into(), "Services".into(), format!("Hide {name}"),
-            "Hide Others".into(), "Show All".into(), "".into(), format!("Quit {name}")]);
+        let titles: Vec<_> = (0..menu.numberOfItems()).map(|i| {
+            let item = menu.itemAtIndex(i).unwrap();
+            (!item.isSeparatorItem()).then(|| item.title().to_string())
+        }).collect();
+        assert_eq!(titles, [Some(format!("About {name}")), None, Some("Services".into()), Some(format!("Hide {name}")),
+            Some("Hide Others".into()), Some("Show All".into()), None, Some(format!("Quit {name}"))]);
         let command = Flags::NSEventModifierFlagCommand;
         for (index, selector, key, modifiers) in [
             (0, sel!(orderFrontStandardAboutPanel:), "", command),
@@ -80,7 +83,7 @@ fn main() {
         app.setMainMenu(None);
         let root = default_macos::ensure(&app);
         assert!(default_macos::is_winit_default(&app));
-        default_macos::add_standard(&app);
+        default_macos::add_standard(&app, false);
         let s = |t: &str| t.to_owned();
         let tops = |root: &NSMenu| (0..root.numberOfItems()).map(|i| root.itemAtIndex(i).unwrap().title().to_string()).collect::<Vec<_>>();
         let plan = |menu: &NSMenu| (0..menu.numberOfItems()).map(|i| {
@@ -105,7 +108,7 @@ fn main() {
             (s("Close"), Some(s("performClose:")), s("w"), command, true),
         ]);
         assert_eq!(root.itemAtIndex(0).unwrap().submenu().unwrap().numberOfItems(), 8, "the app menu is untouched");
-        default_macos::add_standard(&app);
+        default_macos::add_standard(&app, false);
         assert_eq!(tops(&root).len(), 3, "adding twice changes nothing");
         assert_eq!(root.itemAtIndex(2).unwrap().submenu().unwrap().numberOfItems(), 2);
 
@@ -144,7 +147,7 @@ fn main() {
         let close_all = NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &NSString::from_str("Close All"),
             Some(sel!(runeMenuAction:)), &NSString::from_str("w"));
         default_macos::adding(&app, || window.addItem(&close_all));
-        default_macos::add_standard(&app);
+        default_macos::add_standard(&app, false);
         assert_eq!(&tops(&root)[1..], ["Edit", "Window"]);
         assert_eq!(close_all.keyEquivalent().to_string(), "w");
         assert_eq!(key_of(&root, "Window", "Close"), "");
@@ -165,14 +168,14 @@ fn main() {
         edit_top.setSubmenu(Some(&edit));
         supplied.addItem(&edit_top);
         app.setMainMenu(Some(&supplied));
-        default_macos::add_standard(&app);
+        default_macos::add_standard(&app, false);
         assert_eq!(tops(&supplied), ["Edit", "Window"]);
         let edit_titles: Vec<_> = plan(&edit).into_iter().map(|e| e.0).collect();
         assert_eq!(edit_titles, ["Copy Link", "Undo", "Redo", "-", "Cut", "Paste", "Select All"]);
 
         // An accessory app's standard items wait without Quit until its Dock icon shows.
         app.setMainMenu(None);
-        default_macos::add_standard(&app);
+        default_macos::add_standard(&app, false);
         let root = app.mainMenu().unwrap();
         let app_menu = root.itemAtIndex(0).unwrap().submenu().unwrap();
         assert_eq!(app_menu.numberOfItems(), 0, "no Quit or terminate: for an accessory app");

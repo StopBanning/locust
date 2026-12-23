@@ -496,6 +496,8 @@ impl std::fmt::Debug for PickRead {
 pub(crate) type SelectionCopy = Rc<dyn Fn(&crate::TextSelection) -> Option<String>>;
 /// `El::on_selection_change`.
 pub(crate) type SelectionChangeFn = Rc<dyn Fn(crate::states::States<'_>, &crate::SelectionChange, &mut Tx)>;
+/// `El::on_found`.
+pub(crate) type FoundFn = Rc<dyn Fn(crate::states::States<'_>, &crate::Found, &mut Tx)>;
 
 /// A scroll viewport's content-aware edges: `El::scroll_edge_fade`, `El::scroll_margin` and
 /// `El::scroll_anchor`.
@@ -1194,6 +1196,20 @@ impl El {
     /// Return focus to this keyed trigger (or its first focusable child) when removed.
     pub fn focus_return(mut self, trigger: impl Into<String>) -> Self {
         self.focus.return_to = Some(trigger.into());
+        self
+    }
+    /// Focus this reachable control when it is mounted or its token changes. Ordinary
+    /// redraws with the same token leave the person's focus alone. No scroll is requested.
+    pub fn focus_on_change(mut self, token: impl Into<String>) -> Self {
+        self.focus.request_token = Some(token.into());
+        self.focus.request_from_empty = None;
+        self
+    }
+    /// Like focus_on_change, but only when nothing has focus or the named text field
+    /// has focus and is empty (whitespace is empty). Never interrupts a typed reply.
+    pub fn focus_on_change_if_idle(mut self, token: impl Into<String>, empty_input: impl Into<String>) -> Self {
+        self.focus.request_token = Some(token.into());
+        self.focus.request_from_empty = Some(empty_input.into());
         self
     }
     /// Keyboard-only ring, on this element or a visual child of the focused control. A

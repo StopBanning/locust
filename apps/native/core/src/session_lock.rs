@@ -342,7 +342,9 @@ impl Inner {
         }
         let now = (self.seams.now)();
         let text = Body { beat_at: Some(iso(now)), ..self.mine.clone() }.to_text();
-        let scratch = PathBuf::from(format!("{}.{}.{}.beat.tmp", self.path.display(), self.mine.pid, self.mine.mission_id));
+        // A name of its own for each beat: two beats at once sharing one would let the second empty the file the first is
+        // about to put in place, and a lock read blank is taken for an abandoned one.
+        let scratch = PathBuf::from(format!("{}.{}.{}.{}.beat.tmp", self.path.display(), self.mine.pid, self.mine.mission_id, crate::invariants::unique_nanos()));
         std::fs::write(&scratch, text)?;
         // Looked at again with the new body ready, so the write follows the look at once: a takeover since the first
         // look (only possible once this lock went ten minutes unbeaten) is seen here, and this lock is lost, never

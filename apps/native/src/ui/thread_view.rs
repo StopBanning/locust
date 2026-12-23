@@ -272,20 +272,23 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .on_layout_tx(note_reply_box)
                     .child(
                         row().w_full().justify_center().child(
-                            col()
+                            searched(s, p, col()
                                 .w_full()
                                 .items_center()
                                 .child(message_column(items, &teammate.name, p, s).max_w(width + 48.0))
                                 .children(crate::free_offer::view(s, p))
                                 .children(crate::busy_continue::view(s, p))
-                                .children(crate::failure_offers::view(s, p, width)),
+                                .children(crate::failure_offers::view(s, p, width))),
                         ),
                     ),
                 // shell.css:18185–18211 at 3f8b2e0b2 ("The scroller, everywhere"): 4px thumb in --lc-scroll-thumb.
                 crate::look::content_scrollbar(p.dark),
             )
         };
+        // Keyed: a row that comes or goes above it (an exchange strip, a kept comparison) would otherwise
+        // make this a new scroller, and a reader scrolled up would land back at the bottom.
         let mut transcript_box = col()
+            .key("thread-transcript")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -664,7 +667,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 let detail = command.detail.clone();
                 let cmd = command.clone();
                 menu = menu.child(
-                    el().w_full()
+                    el().key(crate::composer_wiring::slash_row_key(index)).w_full()
                         .padding(6.0)
                         .radius(crate::look::shape::THREAD_VIEW_COMPLETION_ITEM)
                         .fill(if active { p.selected } else { completion_ground })
@@ -1685,7 +1688,7 @@ pub(super) fn model_picker_for(
                 digit_rows.borrow_mut().push(press.clone());
                 drawn = drawn.on_press(move |s: &mut State| press(s));
             }
-            list = list.child(crate::hover::tip(s, l, &format!("{row_key}-tip"), refused.as_deref().unwrap_or(&label), drawn));
+            list = list.child(crate::hover::row_tip(s, l, &format!("{row_key}-tip"), refused.as_deref().unwrap_or(&label), drawn));
             continue;
         }
         // status.ts:1230: a shortcut is its row copied whole, so a signed-out agent's is not a button either.
@@ -1899,7 +1902,7 @@ pub(super) fn model_picker_for(
                 digit_rows.borrow_mut().push(press.clone());
                 drawn = drawn.on_press(move |s: &mut State| press(s));
             }
-            crate::hover::tip(s, l, &tip_key, refused.as_deref().unwrap_or(&title), drawn)
+            crate::hover::row_tip(s, l, &tip_key, refused.as_deref().unwrap_or(&title), drawn)
         };
         for m in shown.into_iter().map(|i| matched[i]) {
             list = list.child(draw_row(m));

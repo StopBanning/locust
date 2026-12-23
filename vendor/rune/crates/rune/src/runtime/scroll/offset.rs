@@ -29,22 +29,26 @@ impl<S: 'static> Runtime<S> {
         // Anchored jumps, placed again from the new layout once virtual rows land.
         let mut anchors = Vec::new();
         for r in requests {
-            if r.anchor {
+            let glide = r.glide.filter(|_| animate);
+            let target = if r.anchor {
                 let Some((i, to)) = self.anchor_offset(&r.key, r.y.unwrap_or(0.0)) else { continue };
-                jumps.push((self.nodes[i].id, false, to));
-                anchors.push((jumps.len() - 1, r.key, r.y.unwrap_or(0.0)));
-                if let Some(st) = self.scrolls.get_mut(&self.nodes[i].id) {
-                    st.v = 0.0;
-                    st.glide = None;
-                    st.glide_to = None;
+                if glide.is_none() {
+                    jumps.push((self.nodes[i].id, false, to));
+                    anchors.push((jumps.len() - 1, r.key, r.y.unwrap_or(0.0)));
+                    if let Some(st) = self.scrolls.get_mut(&self.nodes[i].id) {
+                        st.v = 0.0;
+                        st.glide = None;
+                        st.glide_to = None;
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let Some(i) = self.scroll_viewport_on(&r.key, r.x.is_some(), r.y.is_some()) else { continue };
+                Some((i, to))
+            } else { None };
+            let Some(i) = target.map(|(i, _)| i)
+                .or_else(|| self.scroll_viewport_on(&r.key, r.x.is_some(), r.y.is_some())) else { continue };
             let (id, axes) = (self.nodes[i].id, self.nodes[i].scroll_axes);
             let (view_w, view_h) = (f64::from(self.nodes[i].local.w), f64::from(self.nodes[i].local.h));
             let Some(st) = self.scrolls.get_mut(&id) else { continue };
-            let glide = r.glide.filter(|_| animate);
             if glide.is_some() { st.spring = glide; }
             if let Some(x) = r.x.filter(|_| axes.x()) {
                 let to = f64::from(x).max(0.0);
@@ -61,8 +65,8 @@ impl<S: 'static> Runtime<S> {
                     jumps.push((id, true, to));
                 }
             }
-            if let Some(y) = r.y.filter(|_| axes.y()) {
-                let to = f64::from(y).max(0.0);
+            if let Some(y) = target.map(|(_, to)| to).or_else(|| r.y.map(f64::from)).filter(|_| axes.y()) {
+                let to = y.max(0.0);
                 st.v = 0.0;
                 if let Some(spring) = glide && (to.min(st.max) - st.offset).abs() > 0.5 {
                     let reach = scroll_bottom::GLIDE_REACH * view_h;
