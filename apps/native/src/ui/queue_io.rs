@@ -328,3 +328,71 @@ fn dispatch(s: &mut State, tx: &mut Tx) {
 #[cfg(test)]
 #[path = "queue_io_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod job201_recovery_tests {
+    use super::*;
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    struct Disk(std::path::PathBuf, store::Store);
+    impl Disk {
+        fn new(rows: serde_json::Value) -> Self {
+            let root = std::env::temp_dir().join(format!("locust-job201-{}", native::uuid_v4().unwrap()));
+            std::fs::create_dir_all(root.join("electron")).unwrap();
+            let store = store::Store::new(root.join("native"), root.join("electron")).unwrap();
+            let path = composer::queue_store::queue_path(&store).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, serde_json::json!({"schemaVersion":1,"rows":rows}).to_string()).unwrap();
+            Self(root,store)
+        }
+        fn state(&self) -> State {
+            let mut s = State::default();
+            s.data = Some(self.1.clone());
+            s.engine = Some(Kind::Native);
+            s.teammates.push(Teammate {
+                id:"tm_wren".into(), name:"Wren".into(), role:"Code".into(), runtime:Some("codex".into()),
+                model:Some("gpt-5.6-luna".into()), account:None, busy:false, runs_in:"ask".into(),
+                folder:Some(self.0.to_string_lossy().into_owned()),
+            });
+            s.conversations.insert("tm_wren".into(), Conversation {conversation_id:Some("run_one".into()), ..Default::default()});
+            crate::pages::show(&mut s, crate::pages::Page::Conversation);
+            s
+        }
+        fn rows(&self) -> Rows { composer::read_queue(&self.1).unwrap() }
+    }
+    impl Drop for Disk { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    fn boot(disk: &Disk) -> (State, mpsc::Receiver<()>) {
+        let mut s = disk.state();
+        let (wake, ready) = mpsc::channel();
+        s.queue_io.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        begin(&mut s, disk.1.clone());
+        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(poll_queue_io(&mut s, &mut Tx::default()));
+        (s,ready)
+    }
+
+    #[test]
+    fn job201_quit_flushes_the_last_deferred_queue_write_before_returning() {
+        // Electron index.ts:11581 flushes before missionService.dispose().
+        // Isolate on_quit's process-wide teardown from unrelated tests.
+        if std::env::var_os("LOCUST_JOB201_QUEUE_QUIT_CHILD").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","composer_wiring::queue_io::job201_recovery_tests::job201_quit_flushes_the_last_deferred_queue_write_before_returning","--nocapture"])
+                .env("LOCUST_JOB201_QUEUE_QUIT_CHILD","1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}",String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let disk = Disk::new(serde_json::json!([]));
+        let (mut s, ready) = boot(&disk);
+        assert!(add(&mut s,"First words.".into(),vec![]));
+        assert!(add(&mut s,"Second words.".into(),vec![]));
+        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        // Only the first has been committed; not a UI poll to issue the second.
+        assert_eq!(disk.rows().len(),1);
+        assert_eq!(s.queue_io.deferred.len(),1);
+        crate::on_quit(&mut s, &mut Tx::default());
+        assert_eq!(disk.rows().iter().map(|r|r.text.as_str()).collect::<Vec<_>>(),["First words.","Second words."]);
+    }
+}
