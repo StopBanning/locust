@@ -65,3 +65,39 @@ fn the_menu_offers_the_agents_modes_in_its_own_words_with_the_read_only_lock() {
     assert!(crate::mode_facts::own_modes_from(&[]).is_empty());
     assert_eq!(crate::mode_facts::modes_for("acp", None), ["approve-each"]);
 }
+
+#[test]
+fn the_windows_pick_reaches_an_engine_that_loaded_the_menu_before_the_pick() {
+    let t = temp();
+    let offered = [mode("code", "Code"), mode("architect", "Plan first")];
+    let mut engine = AcpModesStore::new(&t.0);
+    engine.remember("acp", &offered);
+    let mut window = AcpModesStore::new(&t.0);
+    window.load();
+    assert!(window.choose("acp", Some("architect")));
+    assert_eq!(engine.chosen("acp").as_deref(), Some("architect"));
+    // The engine can learn modes from a session started before the choice was made.
+    engine.remember("acp", &offered);
+    assert_eq!(window.chosen("acp").as_deref(), Some("architect"));
+    let mut reopened = AcpModesStore::new(&t.0);
+    reopened.load();
+    assert_eq!(reopened.chosen("acp").as_deref(), Some("architect"));
+}
+
+#[test]
+fn the_windows_loaded_menu_keeps_modes_the_engine_learned_later() {
+    let t = temp();
+    let old = [mode("code", "Code"), mode("architect", "Plan first")];
+    let new = [mode("code", "Code"), mode("architect", "Plan first"), mode("ask", "Ask")];
+    let mut engine = AcpModesStore::new(&t.0);
+    engine.remember("acp", &old);
+    let mut window = AcpModesStore::new(&t.0);
+    window.load();
+    engine.remember("acp", &new);
+    assert_eq!(window.offered_by("acp"), new);
+    assert!(window.choose("acp", Some("ask")));
+    let mut reopened = AcpModesStore::new(&t.0);
+    reopened.load();
+    assert_eq!(reopened.offered_by("acp"), new);
+    assert_eq!(reopened.chosen("acp").as_deref(), Some("ask"));
+}
