@@ -2903,7 +2903,9 @@ pub(super) mod tests {
         settle(&mut rt);
         click_key(&mut rt, "board-scout-card_now");
         settle(&mut rt);
-        assert!(centre_error(&rt) < 2.0, "Board press centres the card: {}", centre_error(&rt));
+        assert!(centre_error(&rt) < 2.0, "Board press centres the card: {}; card {:?}, pane {:?}, column {:?}",
+            centre_error(&rt), scout_element(&rt, "scout-card-card_now").rect,
+            scout_element(&rt, "home-pane").rect, scout_element(&rt, "home-column").rect);
         for _ in 0..2 {
             let pane = scout_element(&rt, "home-pane").rect;
             rt.wheel(pane[0] + pane[2] / 2.0, pane[1] + pane[3] / 2.0, 5000.0);
@@ -2916,7 +2918,8 @@ pub(super) mod tests {
                 .expect("Scout menu item").key.unwrap();
             click_key(&mut rt, &key);
             settle(&mut rt);
-            assert!(centre_error(&rt) < 2.0, "title-bar press centres the same card again");
+            assert!(centre_error(&rt) < 2.0, "title-bar press centres the same card again: {}; card {:?}, pane {:?}",
+                centre_error(&rt), scout_element(&rt, "scout-card-card_now").rect, scout_element(&rt, "home-pane").rect);
         }
     }
 
