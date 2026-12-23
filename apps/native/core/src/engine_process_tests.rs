@@ -131,6 +131,8 @@ fn the_wire_carries_a_send_an_origin_and_a_card_whole() {
     assert!(decision_from("yes").is_err(), "an answer the engine does not know is refused, never guessed");
 }
 
+// The separate engine server listens on a private 0600 Unix socket.
+#[cfg(unix)]
 #[test]
 fn a_second_engine_refuses_to_start_while_one_runs() {
     let t = Temp::new();

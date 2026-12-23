@@ -111,6 +111,8 @@ fn a_different_add_on_the_person_named_locust_is_never_changed_or_removed() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
 }
 
+// POSIX file mode bits are Unix-only.
+#[cfg(unix)]
 #[test]
 fn the_file_keeps_its_permissions() {
     use std::os::unix::fs::PermissionsExt;

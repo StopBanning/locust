@@ -121,6 +121,7 @@ pub fn read_commands(mut command: Command, v2: bool, timeout: Duration) -> Resul
     listed
 }
 
-#[cfg(test)]
+// Spawns executable #!/usr/bin/env python3 stand-in scripts and checks /proc.
+#[cfg(all(test, unix))]
 #[path = "opencode_commands_case_tests.rs"]
 mod tests;
