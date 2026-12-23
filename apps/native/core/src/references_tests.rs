@@ -419,7 +419,8 @@ fn reference_reader(store: &Store, id: &str) -> std::process::Child {
     loop {
         let mut line = String::new();
         assert_ne!(output.read_line(&mut line).unwrap(), 0, "reference holder before ready");
-        if line.trim() == "REFERENCE-READER-READY" { break; }
+        // With one test thread the harness prints "test <name> ... " first, on this same line.
+        if line.trim_end().ends_with("REFERENCE-READER-READY") { break; }
     }
     child.stdout = Some(output.into_inner());
     child
