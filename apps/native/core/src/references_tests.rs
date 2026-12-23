@@ -207,10 +207,10 @@ fn uses_gh_first_shallow_clones_into_its_cache_refreshes_after_an_hour_and_keeps
     list(&store, &copies, Some("mission_first")).unwrap();
     assert_eq!(calls.lock().unwrap().len(), 1, "fresh: not downloaded again");
     time.fetch_add(REFRESH_MS + 1, std::sync::atomic::Ordering::SeqCst);
-    hold("run_live_refresh", std::slice::from_ref(&item.id));
+    let live = lease(&store, "run_live_refresh", std::slice::from_ref(&item.id)).unwrap();
     list(&store, &copies, Some("mission_first")).unwrap();
     assert_eq!(calls.lock().unwrap().len(), 1, "a live run's copy is not swapped under it");
-    release(&store, "run_live_refresh").unwrap();
+    drop(live);
     let refreshed = list(&store, &copies, Some("mission_first")).unwrap().remove(0);
     assert_ne!(refreshed.path, item.path);
     assert_eq!(std::fs::read_to_string(std::path::Path::new(&refreshed.path).join("source.txt")).unwrap(), "copy 2");
@@ -259,10 +259,10 @@ fn only_recycles_a_clone_when_its_last_conversation_and_live_run_release_it() {
     bind(&store, "mission_other", None, std::slice::from_ref(&item.id), None).unwrap();
     set(&store, "mission_first", &[]).unwrap();
     assert!(std::path::Path::new(&item.path).is_dir());
-    hold("run_live_shared", std::slice::from_ref(&item.id));
+    let live = lease(&store, "run_live_shared", std::slice::from_ref(&item.id)).unwrap();
     set(&store, "mission_other", &[]).unwrap();
     assert!(std::path::Path::new(&item.path).is_dir(), "the live run still reads it");
-    release(&store, "run_live_shared").unwrap();
+    drop(live);
     assert!(!std::path::Path::new(&item.path).exists());
     assert_eq!(entries(store.root().join("reference-trash")), 1);
 }
@@ -273,7 +273,7 @@ fn keeps_an_unsent_reference_after_a_failed_start_releases_its_lease() {
     let (_dir, store, _) = fixture();
     let (copies, _) = copies(|program, args, _| write_copy(&clone_target(program, args), "README.md", "reference"), clock(0));
     let item = github(&store, &copies, "owner/draft").unwrap();
-    drop(lease(&store, "run_failed_before_binding", std::slice::from_ref(&item.id)));
+    drop(lease(&store, "run_failed_before_binding", std::slice::from_ref(&item.id)).unwrap());
     assert_eq!(select(&store, None, Some(std::slice::from_ref(&item.id))).unwrap(), vec![item.clone()]);
     assert!(std::path::Path::new(&item.path).is_dir());
     discard(&store, &item.id).unwrap();
@@ -419,6 +419,7 @@ fn reference_reader(store: &Store, id: &str) -> std::process::Child {
         assert_ne!(output.read_line(&mut line).unwrap(), 0, "reference holder before ready");
         if line.trim() == "REFERENCE-READER-READY" { break; }
     }
+    child.stdout = Some(output.into_inner());
     child
 }
 fn finish_reference_reader(child: &mut std::process::Child) {
@@ -432,11 +433,58 @@ fn reference_reader_child() {
     let Some(id) = std::env::var_os("LOCUST_JOB199_REFERENCE_CHILD") else { return; };
     let id = id.into_string().unwrap();
     let store = Store::local().unwrap();
-    let lease = lease(&store, "run_other_process", std::slice::from_ref(&id));
+    let lease = lease(&store, "run_other_process", std::slice::from_ref(&id)).unwrap();
     use std::io::Write;
     println!("REFERENCE-READER-READY");
     std::io::stdout().flush().unwrap();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();
     drop(lease);
+}
+
+#[test]
+fn a_refresh_that_started_before_a_turn_cannot_replace_the_copy_it_selected() {
+    use std::sync::Arc;
+    let (_dir, store, _) = fixture();
+    let now = clock(0);
+    let hold: Arc<Mutex<Option<Lease>>> = Default::default();
+    let held = hold.clone();
+    let during = store.clone();
+    let id: Arc<Mutex<Option<String>>> = Default::default();
+    let chosen = id.clone();
+    let (copies, calls) = copies(move |program, args, n| {
+        if n == 2 {
+            let chosen = chosen.lock().unwrap().clone().unwrap();
+            // The engine starts after the window begins the download, before
+            // the window saves its fresh path. No sleeps or real provider.
+            let (_, lease) = select_and_lease(&during, None, Some(&[chosen]))?;
+            *held.lock().unwrap() = Some(lease);
+        }
+        write_copy(&clone_target(program, args), "README.md", &format!("copy {n}"))
+    }, now.clone());
+    let item = github(&store, &copies, "owner/shared").unwrap();
+    *id.lock().unwrap() = Some(item.id.clone());
+    bind(&store, "mission_first", None, std::slice::from_ref(&item.id), None).unwrap();
+    now.store(REFRESH_MS, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(list(&store, &copies, Some("mission_first")).unwrap()[0].path, item.path);
+    assert_eq!(calls.lock().unwrap().len(), 2, "clone ran but could not replace the held copy");
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&item.path).join("README.md")).unwrap(), "copy 1");
+    drop(hold.lock().unwrap().take());
+    let fresh = list(&store, &copies, Some("mission_first")).unwrap();
+    assert_ne!(fresh[0].path, item.path);
+}
+
+#[test]
+fn two_reference_readers_hold_the_copy_until_both_have_ended() {
+    let (_dir, store, _) = fixture();
+    let (copies, _) = copies(|program, args, _| write_copy(&clone_target(program, args), "README.md", "reference"), clock(0));
+    let item = github(&store, &copies, "owner/shared").unwrap();
+    bind(&store, "mission_first", None, std::slice::from_ref(&item.id), None).unwrap();
+    let first = lease(&store, "first", std::slice::from_ref(&item.id)).unwrap();
+    let mut second = reference_reader(&store, &item.id);
+    set(&store, "mission_first", &[]).unwrap();
+    drop(first);
+    assert!(std::path::Path::new(&item.path).exists());
+    finish_reference_reader(&mut second);
+    assert!(!std::path::Path::new(&item.path).exists());
 }

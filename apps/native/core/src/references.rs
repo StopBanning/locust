@@ -77,14 +77,27 @@ mod tests {
 
 use crate::store::Store;
 use serde_json::{Value, json};
-use std::sync::Mutex;
+use std::fs::{File, TryLockError};
 
 /// The file, beside Electron's of the same name (seeded from it once, as the other native settings are).
 pub const FILE: &str = "conversation-references.json";
 /// MAX_REFERENCES.
 pub const MAX: usize = 5;
 
-static WRITES: Mutex<()> = Mutex::new(());
+/// Serialize selection/lease, index mutations, and copy disposal across both
+/// processes. Reads do not wait here.
+fn writes(store: &Store) -> Result<File, String> { crate::shared_write::lock(store, FILE) }
+
+fn lease_name(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("reference-hold-{:x}", Sha256::digest(id.as_bytes()))
+}
+
+/// An exclusive descriptor is needed before replacing or recycling a copy.
+/// Failure to prove it unused always leaves that copy alone.
+fn unused_copy(store: &Store, id: &str) -> Option<File> {
+    crate::shared_write::try_lock(store, &lease_name(id)).ok()
+}
 
 /// One reference: a folder on this computer, or a GitHub repository's copy.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -155,17 +168,20 @@ fn checked(s: &Value, ids: &[String]) -> Result<Vec<Item>, String> {
 fn collect(store: &Store, s: &mut Value, candidates: &[String]) {
     let used: std::collections::HashSet<String> =
         s["conversations"].as_object().into_iter().flat_map(|m| m.values()).flat_map(|v| v.as_array().cloned().unwrap_or_default()).filter_map(|v| v.as_str().map(str::to_owned)).collect();
-    let held: std::collections::HashSet<String> = crate::invariants::lock(&ACTIVE).values().flatten().cloned().collect();
-    let mut pending = crate::invariants::lock(&PENDING);
-    for id in candidates {
+    // Remember postponed removals on disk, in the same transaction as the
+    // conversation's changed list. The process whose last shared lock goes
+    // away can then collect them, even if it never saw the window's removal.
+    let mut pending = s["pendingCollection"].as_object().cloned().unwrap_or_default();
+    let candidates: std::collections::BTreeSet<String> = candidates.iter().cloned().chain(pending.keys().cloned()).collect();
+    for id in &candidates {
         if s["items"].get(id).is_none() || used.contains(id) {
             pending.remove(id);
             continue;
         }
-        if held.contains(id) {
-            pending.insert(id.clone());
+        let Some(_unused) = unused_copy(store, id) else {
+            pending.insert(id.clone(), json!(true));
             continue;
-        }
+        };
         if s["items"][id]["repository"].is_string() {
             let path = std::path::PathBuf::from(s["items"][id]["path"].as_str().unwrap_or_default());
             let there = std::fs::symlink_metadata(&path).is_ok();
@@ -178,11 +194,12 @@ fn collect(store: &Store, s: &mut Value, candidates: &[String]) {
         }
         pending.remove(id);
     }
+    s["pendingCollection"] = Value::Object(pending);
 }
 
 /// folder: a folder the person picked, kept as a reference (its real path, named by its last part).
 pub fn add_folder(store: &Store, picked: &std::path::Path) -> Result<Item, String> {
-    let _w = crate::invariants::lock(&WRITES);
+    let _w = writes(store)?;
     let path = picked.canonicalize().map_err(|_| "That folder could not be read. Nothing was added.".to_string())?;
     if !path.is_dir() {
         return Err("Choose a folder. Nothing was added.".into());
@@ -198,7 +215,6 @@ pub fn add_folder(store: &Store, picked: &std::path::Path) -> Result<Item, Strin
 
 /// list / select: the references a conversation has (or the ids named, checked).
 pub fn select(store: &Store, mission: Option<&str>, ids: Option<&[String]>) -> Result<Vec<Item>, String> {
-    let _w = crate::invariants::lock(&WRITES);
     let s = load(store)?;
     let ids = match ids {
         Some(ids) => ids.to_vec(),
@@ -209,7 +225,7 @@ pub fn select(store: &Store, mission: Option<&str>, ids: Option<&[String]>) -> R
 
 /// bind: after a turn starts, its conversation keeps these references, and the turn's folder is noted.
 pub fn bind(store: &Store, mission: &str, previous: Option<&str>, ids: &[String], cwd: Option<&str>) -> Result<(), String> {
-    let _w = crate::invariants::lock(&WRITES);
+    let _w = writes(store)?;
     let mut s = load(store)?;
     checked(&s, ids)?;
     let root = match previous {
@@ -237,7 +253,7 @@ pub fn set(store: &Store, mission: &str, ids: &[String]) -> Result<(), String> {
 
 /// The separate write seam also lets tests refuse the first save before any cache cleanup.
 fn set_saving(store: &Store, mission: &str, ids: &[String], mut save: impl FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
-    let _w = crate::invariants::lock(&WRITES);
+    let _w = writes(store)?;
     let mut s = load(store)?;
     checked(&s, ids)?;
     let root = root_of(&s, mission)?;
@@ -256,7 +272,7 @@ pub fn forget(store: &Store, missions: &[String]) -> Result<(), String> {
     if missions.is_empty() {
         return Ok(());
     }
-    let _w = crate::invariants::lock(&WRITES);
+    let _w = writes(store)?;
     let mut s = load(store)?;
     let before: Vec<String> = s["conversations"]
         .as_object()
@@ -288,7 +304,7 @@ pub fn forget(store: &Store, missions: &[String]) -> Result<(), String> {
 
 /// discard: a reference added but not kept on any conversation.
 pub fn discard(store: &Store, id: &str) -> Result<(), String> {
-    let _w = crate::invariants::lock(&WRITES);
+    let _w = writes(store)?;
     let mut s = load(store)?;
     collect(store, &mut s, &[id.to_owned()]);
     store.save_json(FILE, &s)
@@ -497,11 +513,12 @@ pub fn github(store: &Store, copies: &Copies, value: &str) -> Result<Item, Strin
     let source = repository(value).ok_or("Enter a GitHub repository as owner/repo or its github.com URL. Nothing was downloaded.")?;
     let path = download(store, copies, &source)?;
     let item = Item { id: crate::native::uuid_v4().map_err(|e| e.to_string())?, name: source.clone(), path, repository: Some(source), refreshed_at: Some((copies.now)()), problem: None };
-    let _w = crate::invariants::lock(&WRITES);
-    let saved = load(store).and_then(|mut s| {
+    let saved = (|| {
+        let _w = writes(store)?;
+        let mut s = load(store)?;
         s["items"][&item.id] = item_json(&item);
         store.save_json(FILE, &s)
-    });
+    })();
     if let Err(why) = saved {
         let _ = recycle(store, std::path::Path::new(&item.path));
         return Err(why);
@@ -513,10 +530,12 @@ pub fn github(store: &Store, copies: &Copies, value: &str) -> Result<Item, Strin
 /// The new path is saved before the old copy moves to the trash; a failed download keeps the old copy and says so.
 pub fn list(store: &Store, copies: &Copies, mission: Option<&str>) -> Result<Vec<Item>, String> {
     let items = select(store, mission, None)?;
-    let held: std::collections::HashSet<String> = crate::invariants::lock(&ACTIVE).values().flatten().cloned().collect();
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let stale = needs_refresh(&item, (copies.now)()) && !held.contains(&item.id);
+        let stale = if needs_refresh(&item, (copies.now)()) {
+            let _gate = writes(store)?;
+            unused_copy(store, &item.id).is_some()
+        } else { false };
         let Some(source) = item.repository.clone().filter(|_| stale) else {
             out.push(item);
             continue;
@@ -525,13 +544,31 @@ pub fn list(store: &Store, copies: &Copies, mission: Option<&str>) -> Result<Vec
             Ok(path) => Item { path, refreshed_at: Some((copies.now)()), problem: None, ..item.clone() },
             Err(_) => Item { problem: Some(REFRESH_PROBLEM.into()), ..item.clone() },
         };
-        let _w = crate::invariants::lock(&WRITES);
-        let mut s = load(store)?;
+        let state = (|| {
+            let gate = writes(store)?;
+            Ok::<_, String>((gate, load(store)?))
+        })();
+        let (_w, mut s) = match state {
+            Ok(state) => state,
+            Err(why) => {
+                if fresh.path != item.path { let _ = recycle(store, std::path::Path::new(&fresh.path)); }
+                return Err(why);
+            }
+        };
         if s["items"].get(&item.id).is_none() {
             // Removed while it downloaded: the new copy goes to the trash with it.
             if fresh.path != item.path {
                 let _ = recycle(store, std::path::Path::new(&fresh.path));
             }
+            continue;
+        }
+        // A turn can acquire a shared lease, or another refresh can win,
+        // while the clone runs. Never replace the copy it selected.
+        let current = item_of(&s["items"][&item.id]).ok_or("A saved reference could not be read.")?;
+        let unused = unused_copy(store, &item.id);
+        if unused.is_none() || current != item {
+            if fresh.path != item.path { let _ = recycle(store, std::path::Path::new(&fresh.path)); }
+            out.push(current);
             continue;
         }
         s["items"][&item.id] = item_json(&fresh);
@@ -550,35 +587,8 @@ pub fn list(store: &Store, copies: &Copies, mission: Option<&str>) -> Result<Vec
     Ok(out)
 }
 
-/// Runs holding references (`hold`), and the unused ones whose removal waits for a run to end.
-static ACTIVE: Mutex<std::collections::BTreeMap<String, Vec<String>>> = Mutex::new(std::collections::BTreeMap::new());
-static PENDING: Mutex<std::collections::BTreeSet<String>> = Mutex::new(std::collections::BTreeSet::new());
-
-/// hold: a run that started with these references keeps their copies until it ends.
-pub fn hold(run: &str, ids: &[String]) {
-    crate::invariants::lock(&ACTIVE).insert(run.to_owned(), ids.to_vec());
-}
-
-/// release: the run ended. Only the removals its lease put off are collected now, never a draft's references (a start
-/// that failed before binding leaves them for the person to send or remove).
-pub fn release(store: &Store, run: &str) -> Result<(), String> {
-    let Some(ids) = crate::invariants::lock(&ACTIVE).remove(run) else { return Ok(()) };
-    let waiting: Vec<String> = {
-        let pending = crate::invariants::lock(&PENDING);
-        ids.into_iter().filter(|id| pending.contains(id)).collect()
-    };
-    if waiting.is_empty() {
-        return Ok(());
-    }
-    let _w = crate::invariants::lock(&WRITES);
-    let mut s = load(store)?;
-    collect(store, &mut s, &waiting);
-    store.save_json(FILE, &s)
-}
-
 /// cwd: the folder a turn ran in, as its start saved it (the chips' notes read it, as Electron's do).
 pub fn cwd(store: &Store, mission: &str) -> Option<String> {
-    let _w = crate::invariants::lock(&WRITES);
     load(store).ok()?["folders"][mission].as_str().map(str::to_owned)
 }
 
@@ -587,21 +597,51 @@ pub fn needs_refresh(item: &Item, now: u64) -> bool {
     item.repository.is_some() && now.saturating_sub(item.refreshed_at.unwrap_or(0)) >= REFRESH_MS
 }
 
-/// A run's hold on its references, released when the run ends (or its start fails), however it ends.
+/// A run holds the exact copies selected for its prompt, in this process or
+/// another. Shared OS file locks disappear even if the engine is killed.
 pub struct Lease {
     store: Store,
-    run: String,
+    ids: Vec<String>,
+    files: Vec<File>,
 }
 
-/// lease: hold these references for this run until the lease is dropped.
-pub fn lease(store: &Store, run: &str, ids: &[String]) -> Lease {
-    hold(run, ids);
-    Lease { store: store.clone(), run: run.to_owned() }
+/// Select and lease in one index transaction, before the paths are handed to
+/// the agent. An intervening window removal or refresh cannot swap the copies.
+pub fn select_and_lease(store: &Store, mission: Option<&str>, ids: Option<&[String]>) -> Result<(Vec<Item>, Lease), String> {
+    let _gate = writes(store)?;
+    let items = select(store, mission, ids)?;
+    let mut files = Vec::new();
+    for item in &items {
+        let file = crate::shared_write::open(store, &lease_name(&item.id))?;
+        match file.try_lock_shared() {
+            Ok(()) => files.push(file),
+            Err(TryLockError::WouldBlock) => return Err("A reference copy is being changed. Nothing was sent; please try again.".into()),
+            Err(TryLockError::Error(_)) => return Err("A reference copy could not be held. Nothing was sent.".into()),
+        }
+    }
+    Ok((items.clone(), Lease { store: store.clone(), ids: items.into_iter().map(|i| i.id).collect(), files }))
+}
+
+#[cfg(test)]
+fn lease(store: &Store, _run: &str, ids: &[String]) -> Result<Lease, String> {
+    select_and_lease(store, None, Some(ids)).map(|(_, lease)| lease)
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if let Err(why) = release(&self.store, &self.run) {
+        // Release OS locks before waiting for the index gate. Another live
+        // reader's shared descriptor can still block collection.
+        self.files.clear();
+        if self.ids.is_empty() { return; }
+        let result = (|| {
+            let _gate = writes(&self.store)?;
+            let mut state = load(&self.store)?;
+            let waiting: Vec<_> = self.ids.iter().filter(|id| state["pendingCollection"].get(id.as_str()).is_some()).cloned().collect();
+            if waiting.is_empty() { return Ok::<(), String>(()); }
+            collect(&self.store, &mut state, &waiting);
+            self.store.save_json(FILE, &state)
+        })();
+        if let Err(why) = result {
             eprintln!("A reference copy was not collected after its run: {why}");
         }
     }

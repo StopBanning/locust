@@ -3561,7 +3561,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         }
         kilo_home = Some(home);
     }
-    let attached = crate::references::select(&store, previous.as_deref(), origin.reference_ids.as_deref())?;
+    let (attached, reference_lease) = crate::references::select_and_lease(&store, previous.as_deref(), origin.reference_ids.as_deref())?;
     let shared: Vec<String> = attached
         .iter()
         .filter(|item| crate::references::access(runtime_name, mode.as_str(), &item.path, Some(&folder_text), false).0)
@@ -4176,8 +4176,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     if let Err(error) = crate::references::bind(&store, &id, previous.as_deref(), &attached_ids, Some(&folder_text)) {
         eprintln!("The conversation's references were not kept: {error}");
     }
-    // Its GitHub copies are not refreshed or collected under it until the run ends (or its start fails).
-    let reference_lease = crate::references::lease(&store, &id, &attached_ids);
+    // The references have been held since their prompt paths were selected, above.
     let turn = Turn {
         prompt: runtime_prompt,
         folder,

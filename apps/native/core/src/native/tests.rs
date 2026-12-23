@@ -4760,3 +4760,23 @@ fn a_chat_apps_follow_up_names_the_turn_it_started_and_the_conversation_it_joine
     let record = fs::read_to_string(path_of(&t, &mission_id)).unwrap();
     assert!(record.contains("And then?"), "the named turn is the one that was asked");
 }
+
+#[test]
+fn a_run_holds_its_selected_reference_before_binding_the_conversation() {
+    let t = Temp::new();
+    let store = t.store();
+    let _g = hooks::install(store.clone(), fake("success"));
+    let docs = crate::references::add_folder(&store, &t.0.join("work")).unwrap();
+    let id = docs.id.clone();
+    let in_window = store.clone();
+    *crate::invariants::lock(&hooks::BEFORE_PEER_LINKS) = Some(Box::new(move |_| {
+        // The window removes a draft's reference after its path has entered
+        // the prompt but before the conversation is bound. The lease already
+        // holds its record; the person's own folder is never removed either.
+        crate::references::discard(&in_window, &id).unwrap();
+        assert!(crate::references::select(&in_window, None, Some(std::slice::from_ref(&id))).is_ok());
+    }));
+    let start = send_from(job(&t, None, "Read the reference."), Origin { reference_ids: Some(vec![docs.id.clone()]), ..Default::default() }).unwrap();
+    finished(&start.conversation_id);
+    assert_eq!(crate::references::select(&store, Some(&start.conversation_id), None).unwrap(), vec![docs]);
+}
