@@ -647,6 +647,28 @@ mod job201_recovery_tests {
         assert_eq!(reopened.queue_rows[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
     }
 
+    #[test]
+    fn job202_admission_must_name_the_original_attempt_and_whole_fold() {
+        let disk = Disk::new(serde_json::json!([
+            {"id":"one","key":"run_one","text":"First words."},
+            {"id":"two","key":"run_one","text":"Second words."},
+            {"id":"other","key":"run_one","text":"Unconfirmed else."}
+        ]));
+        let (mut s, _) = boot(&disk);
+        let rows = s.queue_rows.clone();
+        composer::queue_store::write_dispatch(&disk.1, &[], &rows).unwrap();
+        s.queue_rows.clear();
+        s.queue_io.returning.push(TrackedStart {attempt:7,ids:vec!["one".into(),"two".into()]});
+        s.queue_io.admitted(6,&rows[..2]); // another attempt
+        s.queue_io.admitted(7,&rows[..1]); // not the fold we sent
+        s.queue_io.admitted(7,&rows[2..]); // another send in the same conversation
+        finish_proven_receipts(&mut s);
+        assert!(!s.queue_io.writing());
+        let (reopened, _) = boot(&disk);
+        assert_eq!(reopened.queue_rows.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["one","two","other"]);
+        assert!(reopened.queue_rows.iter().all(|r| r.held.as_deref() == Some(composer::queue::QUEUE_UNCERTAIN_NOTE)));
+    }
+
     // conversationQueue.ts:44–63: success consumes exactly the rows removed
     // for that send, irrespective of whether the conversation is still shown.
     #[test]
