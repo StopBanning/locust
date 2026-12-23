@@ -2849,17 +2849,18 @@ pub(super) fn board_view_with_viewport(s: &State, p: &Palette, viewport_height: 
             } else {
                 section.members.len()
             };
-            let mut cards: Vec<El> = Vec::new();
+            let mut cards: Vec<(String, El)> = Vec::new();
             if section.key == ConversationBoardKey::NeedsYou {
                 for card in &scout_waits {
-                    cards.push(crate::scout_cards::board_wait_card(s, card, &l));
+                    cards.push((format!("scout:{}", card.card_id), crate::scout_cards::board_wait_card(s, card, &l)));
                 }
                 for (id, name) in &routine_waits {
-                    cards.push(crate::routines_panel::board_wait_card(s, id, name, &l));
+                    cards.push((format!("routine:{id}"), crate::routines_panel::board_wait_card(s, id, name, &l)));
                 }
             }
             for card in section.members {
-                cards.push(board_card(s, &l, &missions, section.key, card, now));
+                let id = card.row.mission_id.clone();
+                cards.push((id, board_card(s, &l, &missions, section.key, card, now)));
             }
             columns.push(conversation_board::board_column(&l, section.key, count, cards));
         }

@@ -41,7 +41,7 @@ fn words(all: &[ElementInfo], key: &str) -> Option<String> {
 
 fn three_columns(_: &(), _: &mut rune::Cx<()>) -> El {
     let l = &Look::new(true);
-    let card = |column, id: &str, meta: &str| conv_card(l, column, id, None, &format!("Title of {id}"), (Some(if id == "old2" { "Argon" } else { "Codec" }), None, meta));
+    let card = |column, id: &str, meta: &str| (id.to_owned(), conv_card(l, column, id, None, &format!("Title of {id}"), (Some(if id == "old2" { "Argon" } else { "Codec" }), None, meta)));
     col().w_full().child(board_header(l, "1 waiting on you · 1 working")).child(board_columns(vec![
         board_column(l, ConversationBoardKey::NeedsYou, 1, vec![card(ConversationBoardKey::NeedsYou, "ask", "waiting on you")]),
         board_column(l, ConversationBoardKey::Working, 1, vec![card(ConversationBoardKey::Working, "busy", "working")]),
