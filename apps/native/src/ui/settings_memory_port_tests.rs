@@ -133,3 +133,68 @@ fn job180_a40_memory_collapses_the_lede_margin_and_keeps_the_summarys_anonymous_
         assert!(node(&rt, "settings-memory-policy").target[1] > prose[1] + prose[3]);
     }
 }
+
+#[test]
+fn settings_memory_rows_use_settingrow_gap_and_minimum_height() {
+    // Screens.tsx:3031–3063; shell.css:12584–12594, 25795–25803; tokens.css:578 (`--lc-space-6: 16px`).
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let row_rule = css.split_once("\n.lc-settingrow {").unwrap().1.split_once('}').unwrap().0;
+    assert!(row_rule.contains("gap: var(--lc-space-6);"));
+    let expected_gap = css_number(tokens, "--lc-space-6:", "px");
+    let expected_min_h = css_number(row_rule, "min-height:", "px");
+    for dark in [false, true] {
+        let rt = render(dark, FontSmoothing::Off, |_| {});
+        let policy = node(&rt, "settings-memory-policy");
+        let label = node(&rt, "settings-memory-label");
+        let modes = node(&rt, "settings-memory-modes");
+        let history = node(&rt, "settings-memory-history");
+        let receipt = node(&rt, "settings-memory-receipt");
+        let browse = node(&rt, "open-memory-from-settings");
+        assert!(policy.rect[3] >= expected_min_h - 0.1, "policy height {} < {}", policy.rect[3], expected_min_h);
+        assert!(history.rect[3] >= expected_min_h - 0.1, "history height {} < {}", history.rect[3], expected_min_h);
+        assert!(
+            (modes.rect[0] - (label.rect[0] + label.rect[2]) - expected_gap).abs() < 0.25,
+            "policy row gap: {} != {}",
+            modes.rect[0] - (label.rect[0] + label.rect[2]),
+            expected_gap
+        );
+        assert!(
+            (browse.rect[0] - (receipt.rect[0] + receipt.rect[2]) - expected_gap).abs() < 0.25,
+            "history row gap: {} != {}",
+            browse.rect[0] - (receipt.rect[0] + receipt.rect[2]),
+            expected_gap
+        );
+    }
+}
+
+#[test]
+fn settings_memory_open_button_lifts_border_on_hover() {
+    // Screens.tsx:3060; shell.css:11272–11288: `.lc-ghostbutton:hover` lifts both fill and border-color.
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let hover_rule = css.split_once("\n.lc-ghostbutton:hover {").unwrap().1.split_once('}').unwrap().0;
+    assert!(hover_rule.contains("background: var(--lc-hover-surface-strong);"));
+    assert!(hover_rule.contains("border-color: var(--lc-hover-border);"));
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3);
+    for dark in [false, true] {
+        let look = Look::new(dark);
+        let mut rt = render(dark, FontSmoothing::Off, |_| {});
+        let rect = node(&rt, "open-memory-from-settings").rect;
+        let border_of = |rt: &Runtime<State>| {
+            rt.instances
+                .iter()
+                .find(|i| (0..4).all(|k| (i.rect[k] - rect[k]).abs() < 0.75) && i.border[3] > 0.0)
+                .expect("open-memory-from-settings border instance")
+                .border
+        };
+        assert!(near(border_of(&rt), look.c("border-strong").premul(1.0)), "dark {dark}: border-strong at rest");
+        let (x, y) = rt.find("open-memory-from-settings").unwrap();
+        rt.pointer_move(x, y);
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(near(border_of(&rt), look.c("hover-border").premul(1.0)), "dark {dark}: hover-border on hover");
+        let fill = rt.painted_fill("open-memory-from-settings").unwrap().premul(1.0);
+        assert!(near(fill, look.c("hover-surface-strong").premul(1.0)), "dark {dark}: hover-surface-strong on hover");
+    }
+}

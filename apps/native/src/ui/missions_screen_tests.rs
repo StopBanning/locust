@@ -606,3 +606,287 @@ fn a_narrow_list_takes_two_lines_and_keeps_the_title() {
     assert!(route[1] > title[1] + title[3] - 1.0 && stats[1] > title[1] + title[3] - 1.0, "route and counts on the second line");
     assert!((route[0] - title[0]).abs() < 1.0, "the route sits under the title");
 }
+
+// ---- running conversation doing line (App.tsx:9030-9060, 9594; ThreadItems.tsx:1309-1318) ----
+
+fn held_pane(id: &str, events: &[serde_json::Value], starting_label: Option<&str>) -> LedgerPane {
+    let mut t = ledger::Transcript::default();
+    let mut records = vec![serde_json::json!({
+        "schemaVersion": 1,
+        "recordType": "mission.created",
+        "occurredAt": "2026-12-20T10:00:00.000Z",
+        "metadata": {
+            "missionId": id,
+            "runId": format!("run_{id}"),
+            "prompt": "Fix the login redirect",
+            "runtime": "codex",
+            "model": "account-default",
+            "createdAt": "2026-12-20T10:00:00.000Z"
+        }
+    })];
+    for (i, event) in events.iter().enumerate() {
+        let mut e = event.clone();
+        e["sequence"] = serde_json::json!(i as u64 + 1);
+        e["occurredAt"] = serde_json::json!("2026-12-20T10:00:01.000Z");
+        records.push(serde_json::json!({
+            "schemaVersion": 1,
+            "recordType": "mission.event",
+            "event": e,
+        }));
+    }
+    t.apply(records);
+    if let Some(label) = starting_label {
+        t.set_starting_label(Some(label.into()));
+    }
+    LedgerPane {
+        header: wren(),
+        conversation: Conversation { conversation_id: Some(id.into()), turns: Vec::new() },
+        items: t.items,
+        dir: PathBuf::new(),
+        worker: None,
+        snapshot: ledger::Snapshot {
+            tip: id.into(),
+            running: t.running,
+            live: t.live,
+            ..Default::default()
+        },
+        cold_tip: None,
+        due: 0.0,
+        loading: false,
+        after_tip: None,
+        after_tip_deadline: None,
+        backoff: 0.0,
+    }
+}
+
+fn approval_request(mission_id: &str, summary: &str) -> approval::Request {
+    approval::Request {
+        approval_id: format!("ap_{mission_id}"),
+        mission_id: mission_id.into(),
+        runtime: "codex".into(),
+        kind: approval::Kind::Command,
+        summary: summary.into(),
+        detail: "npm test".into(),
+        cwd: None,
+        requested_at: "2026-12-20T10:01:00.000Z".into(),
+        always_covers: None,
+        always_key: None,
+        data_sent_says: None,
+        reversible_says: None,
+        patch: None,
+        skippable: false,
+        answer_in: None,
+        claude_input: None,
+        questions: Vec::new(),
+    }
+}
+
+/// App.tsx:9049-9060 `missionDoing` + ThreadItems.tsx:1309-1318 `REGISTER_WORD`: a running conversation held in the
+/// open pane or parked panes shows `word · label · detail`.
+#[test]
+fn running_conversation_with_a_tool_says_register_label_and_detail() {
+    let mut s = State::default();
+    turn(&mut s, "m_tool", None, "Check the tests", 5, 1);
+    turn(&mut s, "m_conn", None, "Look up the issue", 6, 2);
+    s.missions.running.insert("m_tool".into());
+    s.missions.running.insert("m_conn".into());
+    s.ledger = Some(held_pane(
+        "m_tool",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "tool.started", "payload": {"itemId": "t1", "name": "Read", "toolKind": "tool_use"}}),
+        ],
+        None,
+    ));
+    s.parked_ledgers.push(held_pane(
+        "m_conn",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "tool.started", "payload": {"itemId": "c1", "name": "mcp__github__search", "toolKind": "tool_use"}}),
+        ],
+        None,
+    ));
+    let rt = drawn(s);
+    assert_eq!(said(&rt, "missions-doing-m_tool"), "using a tool · Read");
+    assert_eq!(said(&rt, "missions-doing-m_conn"), "using a connector · search · github");
+}
+
+/// App.tsx:9057-9059: a label that is only thinking, working, or starting is omitted so the line reads `thinking`
+/// rather than `thinking · Thinking`, while a specific starting label is kept.
+#[test]
+fn running_conversation_while_only_thinking_omits_generic_label() {
+    let mut s = State::default();
+    turn(&mut s, "m_think", None, "Think through the plan", 5, 1);
+    turn(&mut s, "m_work", None, "Carry on", 6, 2);
+    turn(&mut s, "m_start", None, "Boot up", 7, 3);
+    turn(&mut s, "m_start_named", None, "Boot Codex", 8, 4);
+    for id in ["m_think", "m_work", "m_start", "m_start_named"] {
+        s.missions.running.insert(id.into());
+    }
+    s.ledger = Some(held_pane(
+        "m_think",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "step.started", "payload": {"stepKind": "reasoning", "itemType": "reasoning", "message": "Thinking"}}),
+        ],
+        None,
+    ));
+    s.parked_ledgers.push(held_pane(
+        "m_work",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "step.started", "payload": {"stepKind": "turn", "itemType": "turn", "message": "Working"}}),
+        ],
+        None,
+    ));
+    s.parked_ledgers.push(held_pane(
+        "m_start",
+        &[serde_json::json!({"type": "run.started", "payload": {}})],
+        None,
+    ));
+    s.parked_ledgers.push(held_pane(
+        "m_start_named",
+        &[serde_json::json!({"type": "run.started", "payload": {}})],
+        Some("Starting Codex"),
+    ));
+    let rt = drawn(s);
+    assert_eq!(said(&rt, "missions-doing-m_think"), "thinking");
+    assert_eq!(said(&rt, "missions-doing-m_work"), "working");
+    assert_eq!(said(&rt, "missions-doing-m_start"), "starting");
+    assert_eq!(said(&rt, "missions-doing-m_start_named"), "starting · Starting Codex");
+}
+
+/// App.tsx:9050-9053: a waiting approval beats what the live turn is doing.
+#[test]
+fn pending_request_beats_running_doing_line() {
+    let mut s = State::default();
+    turn(&mut s, "m_ask", None, "Run the suite", 5, 1);
+    s.missions.running.insert("m_ask".into());
+    s.ledger = Some(held_pane(
+        "m_ask",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "tool.started", "payload": {"itemId": "t1", "name": "Read", "toolKind": "tool_use"}}),
+        ],
+        None,
+    ));
+    s.pending_approvals.push(approval_request("m_ask", "Run npm test"));
+    let rt = drawn(s);
+    assert_eq!(said(&rt, "missions-doing-m_ask"), "Pending: Run npm test");
+}
+
+/// App.tsx:9032 `liveRunIsActive`: a finished conversation says nothing, even if its pane is still held.
+#[test]
+fn finished_conversation_says_nothing_even_when_held() {
+    let mut s = State::default();
+    turn(&mut s, "m_done", None, "Settled run", 5, 1);
+    turn(&mut s, "m_stale", None, "Settled parked run", 6, 2);
+    // Neither is in s.missions.running.
+    s.ledger = Some(held_pane(
+        "m_done",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "tool.started", "payload": {"itemId": "t1", "name": "Read", "toolKind": "tool_use"}}),
+            serde_json::json!({"type": "run.completed", "payload": {}}),
+        ],
+        None,
+    ));
+    // Parked pane still carrying a live snapshot after the engine no longer reports the turn running.
+    s.parked_ledgers.push(held_pane(
+        "m_stale",
+        &[
+            serde_json::json!({"type": "run.started", "payload": {}}),
+            serde_json::json!({"type": "tool.started", "payload": {"itemId": "t2", "name": "Read", "toolKind": "tool_use"}}),
+        ],
+        None,
+    ));
+    let rt = drawn(s);
+    assert!(!has(&rt, "missions-doing-m_done"));
+    assert!(!has(&rt, "missions-doing-m_stale"));
+}
+
+/// App.tsx:9030-9032: a running conversation whose transcript is not held in memory says nothing and never loads its
+/// ledger file from disk.
+#[test]
+fn running_conversation_not_held_says_nothing() {
+    let (_dirs, _store, ledger, _hook, mut rt) = with_records(|s| {
+        turn(s, "m_disk", None, "Running elsewhere", 5, 1);
+        s.missions.running.insert("m_disk".into());
+    });
+    // Write a live tool event into the ledger on disk; the screen must not read it.
+    let event = serde_json::json!({
+        "schemaVersion": 1,
+        "recordType": "mission.event",
+        "event": {
+            "sequence": 1,
+            "type": "tool.started",
+            "occurredAt": "2026-12-20T10:00:01.000Z",
+            "payload": {"itemId": "t1", "name": "Read", "toolKind": "tool_use"}
+        }
+    });
+    let path = ledger.join("m_disk.jsonl");
+    let mut contents = std::fs::read_to_string(&path).unwrap();
+    contents.push_str(&format!("{event}\n"));
+    std::fs::write(&path, contents).unwrap();
+    settle(&mut rt);
+    assert_eq!(said(&rt, "missions-tag-m_disk"), "Running");
+    assert!(!has(&rt, "missions-doing-m_disk"));
+}
+
+// ---- hover titles on "when" and cost (Screens.tsx:574, Screens.tsx:596) ----
+
+/// Screens.tsx:574: `title={new Date(mission.lastUpdatedAt).toLocaleString()}` on the "when" column.
+#[test]
+fn when_cell_carries_local_timestamp_hover_title() {
+    let mut s = State::default();
+    let updated = "2026-12-20T15:30:45.000Z";
+    s.recent.push(ConversationRow {
+        id: "m_ts".into(),
+        teammate: "Wren".into(),
+        title: "Check timestamps".into(),
+        started_by: "native".into(),
+        state: "completed".into(),
+        updated: updated.into(),
+    });
+    s.recent.push(ConversationRow {
+        id: "m_bad_ts".into(),
+        teammate: "Wren".into(),
+        title: "Missing timestamp".into(),
+        started_by: "native".into(),
+        state: "completed".into(),
+        updated: String::new(),
+    });
+    let rt = drawn(s);
+    let expected = chrono::DateTime::parse_from_rfc3339(updated)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%-m/%-d/%Y, %-I:%M:%S %p")
+        .to_string();
+    assert_eq!(element(&rt, "missions-when-m_ts").help.as_deref(), Some(expected.as_str()));
+    assert_eq!(element(&rt, "missions-when-m_bad_ts").help, None);
+}
+
+/// Screens.tsx:596: `title="What the runtime reported this run cost"` on the cost column in wide and narrow layouts.
+#[test]
+fn cost_cell_carries_electron_hover_title_in_wide_and_narrow_rows() {
+    let mut s = State::default();
+    turn(&mut s, "m_cost", None, "Measure spend", 5, 1);
+    let wide = drawn(s);
+    assert_eq!(
+        element(&wide, "missions-cost-m_cost").help.as_deref(),
+        Some("What the runtime reported this run cost")
+    );
+    let mut s_narrow = State::default();
+    turn(&mut s_narrow, "m_cost", None, "Measure spend", 5, 1);
+    let mut narrow = Runtime::new(
+        s_narrow,
+        |s, _| missions_screen::view(s, &Palette::new(true), true),
+        (900.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    settle(&mut narrow);
+    assert_eq!(
+        element(&narrow, "missions-cost-m_cost").help.as_deref(),
+        Some("What the runtime reported this run cost")
+    );
+}

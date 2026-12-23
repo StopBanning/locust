@@ -58,8 +58,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     let modes = components::segmented(&l, "settings-memory-modes", MEMORY_WHEN, [
         choice("auto", MEMORY_KEEP), choice("ask", MEMORY_ASK), choice("off", MEMORY_OFF),
     ]);
+    // shell.css:12584–12594, 25795–25803, tokens.css:578: `.lc-settingrow` keeps its 16px (`--lc-space-6`) gap and
+    // 44px minimum height (not `.lc-settingline`'s 24px gap / 24px minimum).
+    let row_gap = l.t.px("space-6");
     let policy = components::setting_row("settings-memory-policy", note("settings-memory-label", MEMORY_WHEN.to_owned()), modes)
-        .py(11.0);
+        .min_h(44.0).gap(row_gap).py(11.0);
     let browse = ghost_button(&l, "Open memory").key("open-memory-from-settings")
         .help(crate::keyboard_shortcuts::keys_on("Ctrl 5", if cfg!(target_os = "macos") { "darwin" } else { "" }, false))
         .on_press(|s: &mut State| {
@@ -69,7 +72,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         "settings-memory-history",
         note("settings-memory-receipt", receipt(&s.people_panel.memories)),
         browse,
-    ).py(11.0).border_sides([1.0, 0.0, 0.0, 0.0], l.c("text-primary").alpha(0.08)).border_layout();
+    ).min_h(44.0).gap(row_gap).py(11.0).border_sides([1.0, 0.0, 0.0, 0.0], l.c("text-primary").alpha(0.08)).border_layout();
     let open = s.settings_panel.folds.is_open("memory");
     // Screens.tsx:1395–1400, 3021–3030; shell.css:12435–12469, 13125–13131,
     // 25738–25739 and 25757–25764. The inline summary occupies an anonymous line

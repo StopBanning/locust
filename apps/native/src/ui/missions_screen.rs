@@ -14,6 +14,8 @@ use std::collections::{BTreeSet, HashSet};
 pub(crate) const FILTERS: [&str; 4] = ["All", "Running", "Interrupted", "Completed"];
 /// Said on a running conversation's box (Screens.tsx), which is drawn but cannot be ticked.
 pub(crate) const STILL_RUNNING: &str = "Still running — stop it first";
+/// Hover title on the cost column (`Screens.tsx:596`).
+pub(crate) const COST_TITLE: &str = "What the runtime reported this run cost";
 
 #[derive(Default)]
 pub(crate) struct Screen {
@@ -342,6 +344,12 @@ fn last_at<'a>(s: &'a State, entry: &Entry) -> Option<&'a str> {
     s.recent.iter().find(|r| r.id == entry.leaf).map(|r| r.updated.as_str())
 }
 
+/// Hover title on the "when" column (`Screens.tsx:574` `new Date(mission.lastUpdatedAt).toLocaleString()`).
+fn when_title(iso: Option<&str>) -> Option<String> {
+    iso.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|at| at.with_timezone(&chrono::Local).format("%-m/%-d/%Y, %-I:%M:%S %p").to_string())
+}
+
 fn open_row(s: &mut State, leaf: &str, tx: &mut Tx) {
     if crate::send_away::open_row(s, leaf, tx) { return; }
     if let Some(row) = s.recent.iter().find(|r| r.id == leaf).cloned() {
@@ -541,9 +549,83 @@ fn filter_chip(l: &crate::look::controls::Look, label: &str, on: bool) -> El {
     if on { chip } else { chip.hover(l.c("bg-raised-2")) }
 }
 
-/// What a row's conversation waits on (App.tsx `missionDoing`), under its title: "Pending: Run npm test".
+/// What a row's conversation waits on (App.tsx:9049-9053 `missionDoing`), under its title: "Pending: Run npm test".
 fn pending(s: &State, entry: &Entry) -> Option<String> {
     s.pending_approvals.iter().find(|r| r.mission_id == entry.leaf).map(|r| format!("Pending: {}", r.summary))
+}
+
+/// Electron's `missionDoing` (App.tsx:9056-9060) with `REGISTER_WORD` (ThreadItems.tsx:1309-1318):
+/// `word · label · detail`, omitting a label that is only thinking/working/starting and any empty part.
+fn format_live_doing(register: &str, label: Option<&str>, detail: Option<&str>) -> Option<String> {
+    let word = locust_core::thread_view::register_word(register);
+    let said = label.map(str::trim).filter(|l| {
+        !l.is_empty()
+            && !l.eq_ignore_ascii_case("thinking")
+            && !l.eq_ignore_ascii_case("working")
+            && !l.eq_ignore_ascii_case("starting")
+    });
+    let detail = detail.filter(|d| !d.is_empty());
+    let parts: Vec<&str> = [(!word.is_empty()).then_some(word), said, detail]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Whether `pane` already holds the snapshot for `mission_id` (without touching disk).
+fn pane_matches(pane: &LedgerPane, mission_id: &str) -> bool {
+    if !pane.snapshot.tip.is_empty() {
+        pane.snapshot.tip == mission_id
+    } else {
+        pane.conversation.conversation_id.as_deref() == Some(mission_id)
+    }
+}
+
+/// What a running conversation is doing from held transcripts already in memory (App.tsx:9030-9047 `liveTurnOf`,
+/// App.tsx:9049-9060 `missionDoing`, passed as `secondaryOf` at App.tsx:9594). Never loads a ledger from disk.
+fn live_doing(s: &State, mission_id: &str) -> Option<String> {
+    if let Some(live) = s
+        .ledger
+        .iter()
+        .chain(s.parked_ledgers.iter().rev())
+        .find(|pane| pane_matches(pane, mission_id))
+        .filter(|pane| pane.snapshot.running)
+        .and_then(|pane| pane.snapshot.live.as_ref())
+    {
+        return format_live_doing(&live.register, Some(&live.label), live.detail.as_deref());
+    }
+    if let Some(live) = s
+        .compare
+        .snapshots
+        .get(mission_id)
+        .filter(|snap| snap.running)
+        .and_then(|snap| snap.live.as_ref())
+    {
+        return format_live_doing(&live.register, Some(&live.label), live.detail.as_deref());
+    }
+    if let Some(live) = s
+        .rooms
+        .transcripts
+        .get(mission_id)
+        .filter(|tr| tr.phase == "running")
+        .and_then(|tr| tr.live.as_ref())
+    {
+        return format_live_doing(&live.register, live.label.as_deref(), live.detail.as_deref());
+    }
+    None
+}
+
+/// The line under a conversation's title (`secondaryOf={missionDoing}`, App.tsx:9049-9060, App.tsx:9594):
+/// a waiting approval beats what the run is doing; otherwise a running conversation whose transcript the
+/// window already holds says its live line, and a finished or unheld conversation says nothing.
+fn doing(s: &State, entry: &Entry, running: &HashSet<String>) -> Option<String> {
+    if let Some(words) = pending(s, entry) {
+        return Some(words);
+    }
+    if !running.contains(&entry.leaf) {
+        return None;
+    }
+    live_doing(s, &entry.leaf)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -625,15 +707,19 @@ fn mission_row(
             .color(l.c("text-primary"))
             .w_full()
             .truncate());
-    if let Some(words) = pending(s, entry) {
+    if let Some(words) = doing(s, entry, running) {
         title = title.child(text(words).key(format!("missions-doing-{key}")).font(caption(l)).color(l.c("text-muted")).w_full().truncate());
     }
-    let when = text(crate::rail::short_ago(last_at(s, entry), now_ms).unwrap_or_default())
+    let when_at = last_at(s, entry);
+    let mut when = text(crate::rail::short_ago(when_at, now_ms).unwrap_or_default())
         .key(format!("missions-when-{key}"))
         .font(type_::MISSIONS_WHEN)
         .color(l.c("text-muted"))
         .w(56.0)
         .align(rune::Align::End);
+    if let Some(title) = when_title(when_at) {
+        when = when.help(title);
+    }
     // The narrow form's third and fourth columns are wider (170/128): the counts and the cost sit under them.
     let (who_w, tag_w) = if narrow { (170.0, 128.0) } else { (130.0, 104.0) };
     let who = text(owner.unwrap_or_else(|| "—".into()))
@@ -687,7 +773,7 @@ fn mission_row(
             .child(on.grow(1.0))
             .child(row().w(56.0))
             .child(cell(stats(s, entry), "stats", 170.0))
-            .child(cell(cost(s, entry), "cost", 128.0).align(rune::Align::End));
+            .child(cell(cost(s, entry), "cost", 128.0).align(rune::Align::End).help(COST_TITLE));
         button.child(col().w_full().min_w(0.0).gap(4.0).child(first).child(second))
     } else {
         button
@@ -699,7 +785,7 @@ fn mission_row(
             .child(who)
             .child(on.w(190.0))
             .child(cell(stats(s, entry), "stats", 124.0))
-            .child(cell(cost(s, entry), "cost", 118.0))
+            .child(cell(cost(s, entry), "cost", 118.0).help(COST_TITLE))
             .child(state)
     };
     wrap.child(button)
