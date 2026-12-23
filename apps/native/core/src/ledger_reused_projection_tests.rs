@@ -67,7 +67,7 @@ fn reused_projection_rechecks_carry_on_handoff_and_plan_dependencies() {
     equivalent(&temp,&mut kept);
     let mut handoff = row("switch",Some(("root","route-switch")),"Carry on");
     handoff["metadata"]["runtime"] = json!("claude");
-    handoff["metadata"]["startedBy"] = json!({"kind":"carry-on"});
+    handoff["metadata"]["startedBy"] = json!({"kind":"carry-on","from":"codex"});
     write(&temp.path("switch"), &[handoff,event(1,"plan.updated",plan("completed")),delta(2,"Second answer","replace",true),event(3,"run.completed",json!({})),peer("wm_switch")]);
     let stitched = equivalent(&temp,&mut kept);
     assert!(stitched.items.iter().any(|i|matches!(i,Item::Handoff{..})));
@@ -83,7 +83,7 @@ fn reused_projection_rechecks_carry_on_handoff_and_plan_dependencies() {
     append(&temp,"root",event(4,"plan.updated",plan("completed")));
     append(&temp,"root",event(5,"run.completed",json!({})));
     let revised = equivalent(&temp,&mut kept);
-    assert_ne!(stitched,revised);
+    assert_ne!(next,revised, "the late ancestor receipt changes the stitched projection");
 }
 
 #[test]
