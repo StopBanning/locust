@@ -81,3 +81,72 @@ fn a_markdown_reply_can_be_selected_and_copied_including_its_code() {
         }
     }
 }
+
+fn job206_ask_window() -> rune::Runtime<State> {
+    let mut s = State::default();
+    crate::scenes::reply_code_scene(&mut s);
+    s.browser.initialized = true;
+    s.draft.replace_text("Keep these drafted words");
+    // Extend this real reply so a wheel or scroll request moves the selected
+    // line. Keep the first line intact for the same drag as the existing test.
+    if let ledger::Item::Assistant { text, .. } = &mut s.ledger.as_mut().unwrap().items[1] {
+        for i in 0..36 { text.push_str(&format!("\n\nAnother line of the answer, paragraph {i}.")); }
+    }
+    let mut rt = rune::Runtime::new(s, crate::view, (1215., 800.), rune::Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    for _ in 0..20 { frame(&mut rt); }
+    rt.update(|_, tx| tx.scroll_to_instant("messages", 0., 0.));
+    for _ in 0..10 { frame(&mut rt); }
+    rt
+}
+
+fn job206_show_selection(rt: &mut rune::Runtime<State>) {
+    let [x,y,w,h] = reply_text(rt, PROSE).rect;
+    let mid = y + h/2.;
+    drag_held(rt, (x+1., mid), (x+w-1., mid));
+    release(rt, (x+w-1.,mid));
+    for _ in 0..6 { frame(rt); }
+    assert_eq!(reply_text(rt, PROSE).selected.as_deref(), Some(PROSE));
+    assert!(rt.find("selection-ask").is_some(), "the actual selection offers Ask");
+}
+
+// SelectionAsk.tsx:66–74 (3f8b2e0b2): scrolling dismisses the offer.
+// A tap or click on a stale offer must not insert old words after the scroll.
+#[test]
+fn job206_a_scroll_hides_ask_without_changing_the_draft() {
+    let mut rt = job206_ask_window();
+    job206_show_selection(&mut rt);
+    let before = reply_text(&rt, PROSE).rect[1];
+    let [x, y, w, h] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("messages")).unwrap().rect;
+    rt.wheel(x + w / 2.0, y + h / 2.0, -160.0);
+    for _ in 0..20 { frame(&mut rt); }
+    let after = reply_text(&rt, PROSE).rect[1];
+    assert!(before - after > 80., "the selected reply really scrolled ({before} to {after})");
+    assert!(rt.find("selection-ask").is_none(), "scroll dismisses Ask");
+    assert_eq!(rt.state.draft.text, "Keep these drafted words");
+}
+
+// SelectionAsk.tsx:74: a resize also dismisses, even without scrolling.
+#[test]
+fn job206_a_resize_hides_ask_in_the_real_thread() {
+    let mut rt = job206_ask_window();
+    job206_show_selection(&mut rt);
+    let before = rt.elements().into_iter().find(|e| e.key.as_deref()==Some("messages")).unwrap().rect;
+    rt.set_viewport((1215., 860.), 1.);
+    for _ in 0..20 { frame(&mut rt); }
+    let after = rt.elements().into_iter().find(|e| e.key.as_deref()==Some("messages")).unwrap().rect;
+    assert!(after[3]-before[3] > 40., "the thread viewport resized");
+    assert!(rt.find("selection-ask").is_none(), "resize dismisses Ask");
+    assert_eq!(rt.state.draft.text, "Keep these drafted words");
+}
+
+// SelectionAsk.tsx:67–70: Escape puts the Ask away, not the draft.
+#[test]
+fn job206_escape_hides_ask_without_erasing_the_composer() {
+    let mut rt = job206_ask_window();
+    job206_show_selection(&mut rt);
+    rt.key(Key::Escape.into());
+    for _ in 0..20 { frame(&mut rt); }
+    assert!(rt.find("selection-ask").is_none(), "Escape dismisses Ask");
+    assert_eq!(rt.state.draft.text, "Keep these drafted words");
+}

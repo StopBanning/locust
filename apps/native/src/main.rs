@@ -2454,6 +2454,12 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if event.key == Key::Escape {
         if voice_panel::cancel(s) { return true; }
+        // SelectionAsk.tsx:67–70: Escape puts away an offer, not the
+        // person's drafted words or the conversation behind it.
+        if s.selection_ask.take().is_some() {
+            s.selection_ask_rect = None;
+            return true;
+        }
         // The box's pickers float above everything else, so Escape puts them away first (Big Brother's side-by-side
         // drive, 29 Nov: the model picker stayed open over Home after Escape; Electron's closes).
         if s.model_menu.is_some() || s.mode_menu || s.plus_menu || s.reference_menu || compare_view::compare_menu_open(s) {

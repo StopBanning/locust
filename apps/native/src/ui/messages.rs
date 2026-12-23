@@ -893,6 +893,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                                 }
                             } else if let Some(sel) = change.selection() {
                                 if !sel.text().trim().is_empty() {
+                                    s.selection_ask_rect = None;
                                     s.selection_ask = Some(crate::side_chat::SelectionAskState {
                                         scope: ask_scope.clone(),
                                         text: sel.text().to_owned(),
@@ -901,6 +902,30 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                             }
                         })
                         .child(reply);
+                    // SelectionAsk.tsx:73 dismisses the offer as soon as its
+                    // reply moves with scroll. Watch only the chosen reply while
+                    // the offer exists; ordinary thread scrolling still has no
+                    // extra layout handlers on all the other replies.
+                    let reply_box = if s.selection_ask.as_ref().is_some_and(|a| a.scope == scope) {
+                        let scope = scope.clone();
+                        reply_box.on_layout_tx(move |s: &mut State, r, tx| {
+                            if s.selection_ask.as_ref().is_none_or(|a| a.scope != scope) {
+                                tx.live_only();
+                                return;
+                            }
+                            if let Some(was) = s.selection_ask_rect
+                                && (0..4).any(|i| (was[i] - r[i]).abs() > 0.5)
+                            {
+                                s.selection_ask = None;
+                                s.selection_ask_rect = None;
+                            } else {
+                                s.selection_ask_rect = Some(r);
+                                tx.live_only();
+                            }
+                        })
+                    } else {
+                        reply_box
+                    };
                     msg = msg.child(reply_box);
                     if let Some(chips) = pull_request_chip::link_chips_for_text(s, &shown, p) {
                         msg = msg.child(chips);

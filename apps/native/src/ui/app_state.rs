@@ -370,6 +370,8 @@ pub(super) struct State {
     pub(super) claude_app_job: Latest<crate::claude_app_card::Answer>,
     pub(super) review_job: Latest<crate::review_changes::Answer>,
     pub(super) selection_ask: Option<crate::side_chat::SelectionAskState>,
+    /// Window rect of the selected reply when its Ask offer is first drawn.
+    pub(super) selection_ask_rect: Option<[f32; 4]>,
     pub(super) people_panel: crate::people_panel::Panel,
     /// The Conversations screen (Ctrl 1).
     pub(super) missions: crate::missions_screen::Screen,
@@ -858,6 +860,7 @@ impl Default for State {
             claude_app_job: Latest::default(),
             review_job: Latest::default(),
             selection_ask: None,
+            selection_ask_rect: None,
             teammates: Vec::new(),
             selected: 0,
             conversations: HashMap::new(),
