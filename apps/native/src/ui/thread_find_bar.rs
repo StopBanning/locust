@@ -55,8 +55,8 @@ pub(super) fn thread_find_bar(s: &State, p: &Palette) -> Option<El> {
             e.on_press_tx(|s: &mut State, tx| step_find(s, false, tx))
         }))
         .child(step(&l, "find-close", &crate::look::icons::CLOSE, false, "Close find", "Close (Esc)", false).map_press(|e| {
-            e.on_press(|s: &mut State| {
-                hide_find(s);
+            e.on_press_tx(|s: &mut State, tx| {
+                hide_find_with_focus(s, tx);
             })
         }));
     // `.lc-threadfind__box` (shell.css:7064): the bar, and under it at its right edge the button for earlier turns.
@@ -135,10 +135,18 @@ fn step(l: &crate::look::controls::Look, key: &str, icon: &'static rune::Icon, u
 
 fn find_input_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
-        hide_find(s);
+        hide_find_with_focus(s, tx);
         return true;
     }
     on_key(s, event, tx)
+}
+
+pub(super) fn hide_find_with_focus(s: &mut State, tx: &mut Tx) {
+    let back = s.find_return_path.take();
+    hide_find(s);
+    if let Some(path) = back {
+        tx.focus_path(path);
+    }
 }
 
 fn hide_find(s: &mut State) {
@@ -258,6 +266,7 @@ pub(super) fn open_find(s: &mut State) {
 
 pub(super) fn close_find(s: &mut State) {
     s.find_return_to_draft = false;
+    s.find_return_path = None;
     hide_find(s);
     s.find_query.clear();
 }

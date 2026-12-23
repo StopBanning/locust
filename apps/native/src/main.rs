@@ -2538,7 +2538,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.find_open {
-            close_find(s);
+            hide_find_with_focus(s, tx);
             return true;
         }
         if s.org_menu_id.is_some() {
@@ -2679,6 +2679,9 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if event.is_command('f') {
+        if !s.find_open {
+            s.find_return_path = tx.focused_path().map(str::to_owned);
+        }
         open_find(s);
         return true;
     }

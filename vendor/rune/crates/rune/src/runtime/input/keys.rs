@@ -7,6 +7,7 @@ impl<S: 'static> Runtime<S> {
     pub(super) fn route_key(&mut self, ev: &KeyEvent, repeat: bool, one: &mut Tx) -> bool {
         let physical_key = one.physical_key;
         one.focused = self.focused_key();
+        one.focused_path = self.focused.clone();
         one.focused_ancestors = self.focused_index().map_or_else(Vec::new, |i| {
             std::iter::successors(Some(i), |&j| self.nodes[j].parent)
                 .filter_map(|j| self.nodes[j].key.clone()).collect()

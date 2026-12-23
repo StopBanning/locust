@@ -631,6 +631,8 @@ pub(super) struct State {
     pub(super) find_show: Option<thread_find_bar::FindShow>,
     /// The message box had the cursor when the bar opened, and gets it back.
     pub(super) find_return_to_draft: bool,
+    /// Full path of the control focused when Cmd+F opened Find.
+    pub(super) find_return_path: Option<String>,
     /// The conversation a bar drawn alone looks in.
     #[cfg(test)]
     pub(super) find_pieces: Vec<String>,
@@ -1030,6 +1032,7 @@ impl Default for State {
             find_index: 0,
             find_show: None,
             find_return_to_draft: false,
+            find_return_path: None,
             #[cfg(test)]
             find_pieces: Vec::new(),
             #[cfg(test)]

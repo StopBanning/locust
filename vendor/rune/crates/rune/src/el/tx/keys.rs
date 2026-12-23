@@ -64,17 +64,26 @@ impl Tx {
     /// focus test: a menu may be open without taking focus. Other keys do not
     /// scan the tree and return false.
     pub fn navigation_menu_visible(&self) -> bool { self.navigation_menu_visible }
+    /// The full path of the element focused when this key arrived, even when
+    /// two controls have the same key.
+    pub fn focused_path(&self) -> Option<&str> { self.focused_path.as_deref() }
+
+    /// Restore the exact live element at this path, if still reachable.
+    pub fn focus_path(&mut self, path: impl Into<String>) {
+        self.focus_request = Some(super::FocusRequest::Path(path.into()));
+    }
+
 
     /// Focus the first reachable element with this exact key after the next commit,
     /// without requesting scrolling. The target must be a focusable control or field.
     /// If requested more than once, the last request wins.
     pub fn focus_key(&mut self, key: impl Into<String>) {
-        self.focus_request = Some((key.into(), None));
+        self.focus_request = Some(super::FocusRequest::Key(key.into(), None));
     }
 
     /// Focus a keyed control within a particular keyed ancestor. Identical
     /// control keys in another card or pane cannot intercept this request.
     pub fn focus_key_within(&mut self, scope: impl Into<String>, key: impl Into<String>) {
-        self.focus_request = Some((key.into(), Some(scope.into())));
+        self.focus_request = Some(super::FocusRequest::Key(key.into(), Some(scope.into())));
     }
 }

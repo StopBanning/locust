@@ -100,6 +100,7 @@ pub fn text(content: impl Into<String>) -> El {
 }
 mod text_spec;
 mod tx;
+pub(crate) use tx::FocusRequest;
 pub(crate) mod virtual_list;
 pub(crate) mod virtual_rows;
 mod visual;
