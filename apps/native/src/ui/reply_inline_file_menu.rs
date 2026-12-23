@@ -235,6 +235,9 @@ pub(crate) fn run(s: &mut State, packed: &str, action: &str, tx: &mut Tx) -> boo
         "attach" => {
             if request.owner.draft.is_empty() { return true; }
             crate::composer_wiring::attach_files(s, &[real.to_string_lossy().into_owned()]);
+            // App.tsx:2833–2835 and Composer.tsx:1378–1382: attachIn
+            // returns the keyboard to the message field of this same draft.
+            tx.focus_key("composer");
             return true;
         }
         "reveal" => file_menu::reveal_path(&real),
