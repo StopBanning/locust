@@ -2386,8 +2386,10 @@ fn view_answer_card(
         button(l, "Reply", Tone::Neutral, false)
             .key(format!("room-answer-reply-{}-{}", post.post_id, ans.teammate_id))
             .label(format!("Reply to {}", ans.name))
-            .on_press(move |s: &mut State| {
+            .on_press_tx(move |s: &mut State, tx| {
                 s.rooms.ask_to = vec![tid_reply.clone()];
+                // RoomScreen.tsx:579–582 — Reply returns the keyboard to the post.
+                tx.focus_key("room-composer");
             }),
     );
     if ans.phase == "completed" {
@@ -2397,10 +2399,12 @@ fn view_answer_card(
                     "room-answer-build-{}-{}",
                     post.post_id, ans.teammate_id
                 ))
-                .on_press(move |s: &mut State| {
+                .on_press_tx(move |s: &mut State, tx| {
                     let (to, next) = build_on_draft(&name_build);
                     s.rooms.ask_to = to;
                     s.rooms.draft.replace_text(&next);
+                    // RoomScreen.tsx:592–595.
+                    tx.focus_key("room-composer");
                 }),
         );
         if completed_count >= 2 {
@@ -2410,10 +2414,12 @@ fn view_answer_card(
                         "room-answer-merge-{}-{}",
                         post.post_id, ans.teammate_id
                     ))
-                    .on_press(move |s: &mut State| {
+                    .on_press_tx(move |s: &mut State, tx| {
                         let (to, next) = merge_by_draft(&tid_merge);
                         s.rooms.ask_to = to;
                         s.rooms.draft.replace_text(&next);
+                        // RoomScreen.tsx:597–600.
+                        tx.focus_key("room-composer");
                     }),
             );
         }
@@ -2602,8 +2608,10 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     .help(if ask_names.len() == 1 {
                         format!("Only {tname} is asked. Remove to ask everyone in {}.", room.name)
                     } else { format!("Remove {tname}") })
-                    .on_press(move |s: &mut State| {
+                    .on_press_tx(move |s: &mut State, tx| {
                         s.rooms.ask_to.retain(|id| id != &rm_id);
+                        // RoomScreen.tsx:1620–1622.
+                        tx.focus_key("room-composer");
                     }),
             );
         }
@@ -3102,6 +3110,67 @@ mod tests {
             .filter(|line| !line.trim_start().starts_with("//"))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    // RoomScreen.tsx:579–600: all three answer actions return the keyboard to
+    // the room's draft, so the next key becomes part of that post, not a button.
+    #[test]
+    fn job206_room_answer_actions_put_the_keyboard_in_the_actual_draft() {
+        const BUILD: &str = "Build on Wren’s answer above: ";
+        const MERGE: &str = "Merge the answers to my last post into one: keep what they agree on, say plainly where they differ, and name whose each part was.";
+        for (verb, expected, recipient) in [
+            ("reply", "A further thought", Some("tm_wren")),
+            ("build", BUILD, None),
+            ("merge", MERGE, Some("tm_wren")),
+        ] {
+            let room = PublicRoom {
+                room_id: "room_answer_keys".into(), name: "Room".into(),
+                teammate_ids: vec!["tm_wren".into(), "tm_pip".into()],
+                created_at: "2026-09-27T05:00:00.000Z".into(),
+                posts: vec![RoomPost {
+                    post_id: "post".into(), text: "Two approaches".into(),
+                    at: "2026-09-27T05:01:00.000Z".into(),
+                    missions: BTreeMap::from([("tm_wren".into(), "first".into()), ("tm_pip".into(), "second".into())]),
+                    queued: vec![], refused: BTreeMap::new(), to: vec![],
+                }], tasks: vec![],
+            };
+            let mut rt = render_room_texts(room, vec![tm("tm_wren", "Wren"), tm("tm_pip", "Pip")],
+                HashMap::from([("first".into(), tr("First answer", "completed")),
+                               ("second".into(), tr("Second answer", "completed"))]), false);
+            rt.set_viewport((1100.0, 1200.0), 1.0);
+            rt.frame(0.016);
+            rt.update(|s, _| s.rooms.draft.replace_text("A further thought"));
+            rt.frame(0.016);
+            let button = format!("room-answer-{verb}-post-tm_wren");
+            job107_press(&mut rt, &button);
+            assert!(job107_item(&rt, "room-composer").focused, "{verb} puts the keys in the mounted room draft");
+            assert_eq!(rt.state.rooms.draft.text, expected, "{verb} prepares the words, not a send");
+            assert_eq!(rt.state.rooms.ask_to.first().map(String::as_str), recipient);
+            rt.key(Key::End.into());
+            rt.key(Key::Text("!".into()).into());
+            rt.frame(0.016);
+            assert_eq!(rt.state.rooms.draft.text, format!("{expected}!"));
+            assert!(!rt.state.rooms.action_job.is_pending());
+        }
+    }
+
+    // RoomScreen.tsx:1620–1622: removing the recipient returns focus to the
+    // same draft, retaining the current selection instead of taking the keys.
+    #[test]
+    fn job206_room_remove_recipient_returns_the_keys_to_the_draft() {
+        let mut rt = job107_room_window();
+        rt.update(|s, _| {
+            s.rooms.draft.replace_text("word");
+            s.rooms.ask_to = vec!["tm_wren".into()];
+        });
+        rt.frame(0.016);
+        job107_press(&mut rt, "room-ask-chip-tm_wren");
+        assert!(job107_item(&rt, "room-composer").focused, "removing the tile restores the keyboard");
+        assert!(rt.find("room-ask-chip-tm_wren").is_none());
+        rt.key(Key::End.into());
+        rt.key(Key::Text("!".into()).into());
+        rt.frame(0.016);
+        assert_eq!(rt.state.rooms.draft.text, "word!");
     }
 
     // --- room-answer-is-whole.test.ts (3) ---
