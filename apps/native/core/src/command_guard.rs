@@ -263,59 +263,53 @@ fn name_alternation() -> String {
         .join("|")
 }
 
-static BY_NAME: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+/// Every way below names a program that ends others, and a protected name. Read first, so that the patterns, which can
+/// step back over a long command, are only tried on one that could match.
+static COULD_END_BY_NAME: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    [
+        Regex::new("(?i)kill|stop-process|spps|delete|terminate|remove-ciminstance|quit").expect("guard first look"),
+        Regex::new(&format!("(?i){}", name_alternation())).expect("guard names"),
+    ]
+});
+
+/// locust-command-guard.mjs BY_NAME, as written there. `regex` has no look-around, and a name whose neighbours were
+/// taken into the match read `tskill chrome` and `Get-Process chrome|kill` as harmless, and `killall helper;code .` as
+/// ending VS Code.
+static BY_NAME: LazyLock<Vec<fancy_regex::Regex>> = LazyLock::new(|| {
     let tick = '\u{60}'; // backtick, kept out of raw strings
-    let name = name_alternation();
     // A protected name as a word of its own, with or without `.exe` / `.app`.
-    let name_group = format!("(?:^|[^\\w-])({name})(?:\\.exe|\\.app)?(?:$|[^\\w-])");
-    let same = "[^\\n;&|]*?";
-    let pipe = "[^\\n;&]*?";
-    let line = "[^\\n]*?";
-    let kills = "(?:taskkill|tskill|stop-process|spps|pkill|killall|\\bkill\\b|\\.kill\\s*\\()";
+    let name = format!(r"(?<![\w-])({})(?:\.exe|\.app)?(?![\w-])", name_alternation());
+    let same = r"[^\n;&|]*?";
+    let pipe = r"[^\n;&]*?";
+    let line = r"[^\n]*?";
+    let kills = r"(?:taskkill|tskill|stop-process|spps|pkill|killall|\bkill\b|\.kill\s*\()";
     let patterns = [
-        // taskkill / tskill with /IM or /FI
-        format!(
-            "\\b(?:taskkill|tskill)(?:\\.exe)?\\b{same}(?:[\\/-]{{1,2}}(?:im|fi)\\b){same}{name_group}"
-        ),
-        format!("\\btskill(?:\\.exe)?\\s+['\"]?{name_group}"),
+        // taskkill / tskill with an image-name selector: /IM, -IM, //IM (Git Bash), /FI "IMAGENAME eq ..."
+        format!(r"\b(?:taskkill|tskill)(?:\.exe)?\b(?={same}(?:[\/-]{{1,2}}(?:im|fi)\b)){same}{name}"),
+        format!(r#"\btskill(?:\.exe)?\s+['"]?{name}"#),
         // Stop-Process -Name
-        format!(
-            "\\b(?:stop-process|spps|kill)\\b{same}-(?:processname|name|n)\\b{same}{name_group}"
-        ),
-        // Get-Process <name> | Stop-Process
-        format!(
-            "\\b(?:get-process|gps|ps)\\b{same}{name_group}{pipe}(?:\\|\\s*(?:stop-process|spps|kill)\\b|\\.kill\\s*\\(|foreach-object\\s+kill\\b)"
-        ),
+        format!(r"\b(?:stop-process|spps|kill)\b{same}-(?:processname|name|n)\b{same}{name}"),
+        // Get-Process <name> | Stop-Process, or .Kill() on what it found
+        format!(r"\b(?:get-process|gps|ps)\b{same}{name}{pipe}(?:\|\s*(?:stop-process|spps|kill)\b|\.kill\s*\(|foreach-object\s+kill\b)"),
         // pkill / killall
-        format!("\\b(?:pkill|killall)\\b{same}{name_group}"),
+        format!(r"\b(?:pkill|killall)\b{same}{name}"),
         // pgrep | xargs kill
-        format!(
-            "\\b(?:pgrep|pidof|grep)\\b{same}{name_group}{pipe}\\|\\s*(?:xargs\\s+(?:-\\S+\\s+)*)?(?:kill|taskkill)\\b"
-        ),
+        format!(r"\b(?:pgrep|pidof|grep)\b{same}{name}{pipe}\|\s*(?:xargs\s+(?:-\S+\s+)*)?(?:kill|taskkill)\b"),
         // kill $(pgrep <name>) / kill `pidof <name>`
-        format!("\\bkill\\b{same}(?:\\$\\(|{tick})\\s*(?:pgrep|pidof)\\b[^){tick}]*?{name_group}"),
+        format!(r"\bkill\b{same}(?:\$\(|{tick})\s*(?:pgrep|pidof)\b[^){tick}]*?{name}"),
         // wmic … delete / terminate
-        format!("\\bwmic\\b{same}{name_group}{same}\\b(?:delete|terminate)\\b"),
+        format!(r"\bwmic\b{same}{name}{same}\b(?:delete|terminate)\b"),
         // Win32_Process … Terminate
-        format!(
-            "\\bwin32_process\\b{pipe}{name_group}{pipe}\\b(?:terminate|remove-ciminstance)\\b"
-        ),
+        format!(r"\bwin32_process\b{pipe}{name}{pipe}\b(?:terminate|remove-ciminstance)\b"),
         // osascript quit
+        format!(r#"\bosascript\b{same}(?:quit\s+app(?:lication)?\s+['"\\]*{name}|tell\s+app(?:lication)?\s+['"\\]*{name}['"\\]*\s+to\s+quit)"#),
+        // Found by name, then ended through a variable or the pipeline in the same line.
         format!(
-            "\\bosascript\\b{same}(?:quit\\s+app(?:lication)?\\s+['\"\\\\]*{name_group}|tell\\s+app(?:lication)?\\s+['\"\\\\]*{name_group}['\"\\\\]*\\s+to\\s+quit)"
+            r#"\b(?:tasklist|get-process|gps|pgrep|pidof|wmic|win32_process|get-ciminstance)\b{line}{name}{line}(?:\b(?:taskkill|tskill)\b{same}[\/-]{{1,2}}pid\s+["']?[$%]|\b(?:stop-process|spps)\b|(?<![\w.-])kill\s+(?:-\S+\s+)*["']?[$%]|\.kill\s*\(|\bxargs\s+(?:-\S+\s+)*(?:kill|taskkill)\b)"#
         ),
-        // find by name then kill by variable pid in the same line
-        format!(
-            "\\b(?:tasklist|get-process|gps|pgrep|pidof|wmic|win32_process|get-ciminstance)\\b{line}{name_group}{line}(?:\\b(?:taskkill|tskill)\\b{same}[\\/-]{{1,2}}pid\\s+[\"']?[$%]|\\b(?:stop-process|spps)\\b|(?:^|[^\\w.-])kill\\s+(?:-\\S+\\s+)*[\"']?[$%]|\\.kill\\s*\\(|\\bxargs\\s+(?:-\\S+\\s+)*(?:kill|taskkill)\\b)"
-        ),
-        format!(
-            "{kills}{line}(?:\\$\\(|{tick})[^){tick}]*\\b(?:tasklist|get-process|gps|pgrep|pidof|wmic)\\b[^){tick}]*?{name_group}"
-        ),
+        format!(r"{kills}{line}(?:\$\(|{tick})[^){tick}]*\b(?:tasklist|get-process|gps|pgrep|pidof|wmic)\b[^){tick}]*?{name}"),
     ];
-    patterns
-        .into_iter()
-        .map(|p| Regex::new(&format!("(?i){p}")).expect("guard by-name pattern"))
-        .collect()
+    patterns.into_iter().map(|p| fancy_regex::Regex::new(&format!("(?i){p}")).expect("guard by-name pattern")).collect()
 });
 
 static GH_COMMAND: LazyLock<Regex> = LazyLock::new(|| {
@@ -796,8 +790,10 @@ pub fn stopped_because_with(
     }
     let mut seen: Option<Option<ProcessLook>> = None;
 
-    for pattern in BY_NAME.iter() {
-        for found in pattern.captures_iter(command) {
+    let could_match = COULD_END_BY_NAME.iter().all(|first| first.is_match(command));
+    for pattern in BY_NAME.iter().filter(|_| could_match) {
+        // A command too long to read this way is let through, as the hook lets one through when it fails.
+        for found in pattern.captures_iter(command).map_while(Result::ok) {
             let named = found
                 .iter()
                 .skip(1)
@@ -990,6 +986,13 @@ pub fn hook_command(executable: &std::path::Path) -> String {
 /// `hook_command`, with a drive's `LOCUST_GUARD_LOG` named in the command line itself: a runtime started by the
 /// process runner inherits only its allowlist (command-guard.ts guardCommand).
 pub fn hook_command_logged(executable: &std::path::Path, log: Option<&str>, windows: bool) -> String {
+    hook_command_for(executable, None, log, windows)
+}
+
+/// `hook_command_logged` naming Locust's own process (`LOCUST_GUARD_PARENT`), as every line Electron's guardCommand
+/// writes does (command-guard.ts:83-84): without it the hook takes the agent itself for Locust, and a program another
+/// teammate started reads as no teammate's.
+pub fn hook_command_for(executable: &std::path::Path, parent: Option<u32>, log: Option<&str>, windows: bool) -> String {
     let path = executable.to_string_lossy().replace('\\', "/");
     let posix = |text: &str| {
         let mut quoted = String::from("\"");
@@ -1005,10 +1008,12 @@ pub fn hook_command_logged(executable: &std::path::Path, log: Option<&str>, wind
     let log = log.filter(|l| !l.is_empty()).map(|l| l.replace('\\', "/"));
     if windows {
         let named = log.map(|l| format!("$env:LOCUST_GUARD_LOG='{}'; ", l.replace('\'', "''"))).unwrap_or_default();
-        format!("{named}& '{}' '--command-guard'", path.replace('\'', "''"))
+        let owner = parent.map(|p| format!("$env:LOCUST_GUARD_PARENT='{p}'; ")).unwrap_or_default();
+        format!("{owner}{named}& '{}' '--command-guard'", path.replace('\'', "''"))
     } else {
         let named = log.map(|l| format!("LOCUST_GUARD_LOG={} ", posix(&l))).unwrap_or_default();
-        format!("{named}{} --command-guard", posix(&path))
+        let owner = parent.map(|p| format!("LOCUST_GUARD_PARENT={p} ")).unwrap_or_default();
+        format!("{owner}{named}{} --command-guard", posix(&path))
     }
 }
 
@@ -1016,9 +1021,13 @@ pub fn hook_command_logged(executable: &std::path::Path, log: Option<&str>, wind
 /// hooks the person has reviewed, and `bypass_hook_trust` skips that review for every hook the thread loads, so this
 /// is sent only when `other_codex_hooks` finds none.
 pub fn codex_config(executable: &std::path::Path) -> serde_json::Value {
+    codex_config_running(hook_command(executable))
+}
+
+fn codex_config_running(command: String) -> serde_json::Value {
     serde_json::json!({
         "bypass_hook_trust": true,
-        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": hook_command(executable), "timeout": 15}]}]}
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": command, "timeout": 15}]}]}
     })
 }
 
@@ -1124,7 +1133,9 @@ pub fn codex_config_for_home(folder: &std::path::Path, codex_home: Option<&std::
     if !other_codex_hooks(&home, folder).is_empty() {
         return None;
     }
-    crate::runtime::permission_bridge::bridge_executable().ok().map(|exe| codex_config(&exe))
+    crate::runtime::permission_bridge::bridge_executable().ok().map(|exe| {
+        codex_config_running(hook_command_for(&exe, Some(std::process::id()), guard_log().as_deref(), cfg!(windows)))
+    })
 }
 
 /// The guard for a Codex turn in `folder`, or `None` when Codex would load another hook too (the run then goes
@@ -1136,13 +1147,16 @@ pub fn codex_config_for(folder: &std::path::Path) -> Option<serde_json::Value> {
 /// command-guard.ts copilotCommandGuardHooks. Unlike Claude Code and Codex, Copilot refuses the command when a hook
 /// fails (measured on 1.0.95), so a guard that could not start would stop every command: the line cannot fail.
 pub fn copilot_hooks(executable: &std::path::Path) -> String {
-    copilot_hooks_for(executable, guard_log().as_deref(), cfg!(windows))
+    copilot_hooks_running(hook_command_for(executable, Some(std::process::id()), guard_log().as_deref(), cfg!(windows)), cfg!(windows))
 }
 
 /// `copilot_hooks` for a platform: Codex's line, inside a try that always ends 0 on Windows, `|| true` elsewhere, so
 /// a guard that fails never blocks Copilot's command.
 pub fn copilot_hooks_for(executable: &std::path::Path, log: Option<&str>, windows: bool) -> String {
-    let command = hook_command_logged(executable, log, windows);
+    copilot_hooks_running(hook_command_logged(executable, log, windows), windows)
+}
+
+fn copilot_hooks_running(command: String, windows: bool) -> String {
     let line = if windows { format!("try {{ {command} }} catch {{}}; exit 0") } else { format!("{command} || true") };
     serde_json::to_string_pretty(&serde_json::json!({
         "hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [{"type": "command", "command": line, "timeout": 15}]}]}
@@ -1314,7 +1328,7 @@ mod tests {
         assert_eq!(manifest["name"], "locust-command-guard");
         let hooks: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{plugin}/hooks/hooks.json")).unwrap()).unwrap();
         assert_eq!(hooks["hooks"]["PreToolUse"][0]["matcher"], "Bash|PowerShell");
-        assert_eq!(hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "\"/Apps/locust-native\" --command-guard || true");
+        assert_eq!(hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"], format!("LOCUST_GUARD_PARENT={} \"/Apps/locust-native\" --command-guard || true", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
     }
 
