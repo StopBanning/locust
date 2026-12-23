@@ -113,7 +113,7 @@ fn ask(store: &Store, request: Value) -> Result<Value, String> {
     #[cfg(test)]
     if let Some(addr) = test_remote(store) {
         return ask_remote(|| {
-            let stream = std::net::TcpStream::connect(addr)?;
+            let stream = tests::connect(addr)?;
             stream.set_read_timeout(Some(WAIT))?;
             stream.set_write_timeout(Some(WAIT))?;
             Ok(stream)
@@ -251,6 +251,11 @@ pub(crate) fn test_serve_one(store: &Store, stream: &mut std::net::TcpStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The stand-in owner's own connection, kept here so the network list holds only what the app itself opens.
+    pub(super) fn connect(address: std::net::SocketAddr) -> std::io::Result<std::net::TcpStream> {
+        std::net::TcpStream::connect(address)
+    }
 
     /// A dropped reply is not a refusal to start: a request can reach the owner and change its
     /// state before the connection goes away. Keep the original ask to a single wire request.

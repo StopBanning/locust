@@ -1034,7 +1034,7 @@ impl Inner {
         #[cfg(test)]
         if let Some(address) = self.test_address {
             use std::io::{BufRead, Write};
-            let mut socket = std::net::TcpStream::connect(address).map_err(|e| e.to_string())?;
+            let mut socket = chat_owner_tests::connect(address).map_err(|e| e.to_string())?;
             writeln!(socket, "{}", request).map_err(|e| e.to_string())?;
             let mut line = String::new();
             std::io::BufReader::new(socket).read_line(&mut line).map_err(|e| e.to_string())?;
@@ -1444,6 +1444,11 @@ mod auto_compact_tests;
 #[cfg(test)]
 mod chat_owner_tests {
     use super::*;
+
+    /// The stand-in owner's own connection, kept here so the network list holds only what the app itself opens.
+    pub(super) fn connect(address: std::net::SocketAddr) -> std::io::Result<std::net::TcpStream> {
+        std::net::TcpStream::connect(address)
+    }
 
     #[test]
     fn the_chat_revision_changes_the_existing_read_fingerprint() {
