@@ -1077,4 +1077,88 @@ mod tests {
         assert!(reruns.progress().is_empty());
         assert_eq!(begins.load(Ordering::SeqCst), 2, "a later explicit rerun must still be allowed");
     }
+
+    #[test]
+    fn batch_guard_drop_catches_panicking_tell_and_allows_a_later_start() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct PanickingTellTwice {
+            inner: Arc<FakeHost>,
+            tells: Arc<AtomicUsize>,
+            begins: Arc<AtomicUsize>,
+            done_tx: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        }
+
+        impl CompareRerunsHost for PanickingTellTwice {
+            fn begin(&self, compare: &Compare) {
+                self.begins.fetch_add(1, Ordering::SeqCst);
+                self.inner.begin(compare);
+            }
+            fn judge(
+                &self,
+                compare: &Compare,
+                route: &CompareRoute,
+                criteria: Option<&str>,
+                panel: &[CompareRoute],
+            ) -> Option<String> {
+                self.inner.judge(compare, route, criteria, panel)
+            }
+            fn live(&self, mission_id: &str) -> bool {
+                self.inner.live(mission_id)
+            }
+            fn phase_of(&self, mission_id: &str) -> Option<String> {
+                self.inner.phase_of(mission_id)
+            }
+            fn retry(&self, compare: &Compare, slot: CompareSlotId) -> Option<String> {
+                self.inner.retry(compare, slot)
+            }
+            fn stop_mission(&self, mission_id: &str) {
+                self.inner.stop_mission(mission_id);
+            }
+            fn tidy(&self, compare: &Compare) {
+                self.inner.tidy(compare);
+            }
+            fn tell(&self, compares: Vec<Compare>, progress: Vec<RerunProgress>) {
+                let n = self.tells.fetch_add(1, Ordering::SeqCst);
+                // First call panics inside start() while batch_guard is live; second call panics inside BatchGuard::drop.
+                if n < 2 {
+                    panic!("boom telling rerun progress #{n}");
+                }
+                let empty = progress.is_empty();
+                self.inner.tell(compares, progress);
+                if empty && self.begins.load(Ordering::SeqCst) > 0 {
+                    if let Some(tx) = self.done_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+            fn poll_ms(&self) -> u64 {
+                self.inner.poll_ms()
+            }
+        }
+
+        let s = Setup::new(false, None, false, false, Vec::new(), false);
+        let tells = Arc::new(AtomicUsize::new(0));
+        let begins = Arc::new(AtomicUsize::new(0));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let host = Arc::new(PanickingTellTwice {
+            inner: Arc::clone(&s.host),
+            tells: Arc::clone(&tells),
+            begins: Arc::clone(&begins),
+            done_tx: Mutex::new(Some(done_tx)),
+        });
+        let reruns = CompareReruns::new(s.store.clone(), host);
+
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            reruns.start(&s.origin.compare_id, 1, false)
+        }));
+        assert!(first.is_err(), "initial tell panic should unwind start cleanly without aborting in Drop");
+        assert_eq!(tells.load(Ordering::SeqCst), 2, "BatchGuard::drop should have attempted tell");
+        assert!(reruns.progress().is_empty(), "batch should be cleared by BatchGuard::drop");
+
+        reruns.start(&s.origin.compare_id, 1, false).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(3)).expect("later rerun should finish cleanly");
+        assert_eq!(begins.load(Ordering::SeqCst), 1, "later rerun should have run after Drop recovered");
+    }
 }
+
