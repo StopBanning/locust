@@ -563,22 +563,22 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
     }
     use crate::look::orb::{Surface, view as orb};
     let underway = underway && !finished;
-    // shell.css:9869–9877: keep the 24px drawing but subtract six on each side
-    // from its contribution to the flex line, so showing it cannot grow the head.
+    // Keep the working orb's place beside PLAN when the turn ends.
     let head_orb = underway.then(|| orb(format!("{id}/plan-head-orb"), "solving", Surface::PlanHead, s, p.dark))
-        .flatten().map(|orb| orb.my(-l.t.px("space-3")));
-    // `.lc-plancard__head { justify-content: space-between; gap: var(--lc-space-4) }`: its children spread across the
-    // card, so with the orb (three children) "PLAN" stands in the middle, and without it "PLAN" is left, the count right.
+        .flatten();
+    let title = row().center_y().gap(l.t.px("space-4"))
+        .child(row().size(24.0, 12.0).shrink_weight(0.0).center().children(head_orb.map(|orb| orb.shrink_weight(0.0))))
+        .child(text("PLAN").font(head_mono(crate::look::type_::PLAN_CARD_TITLE_PX)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")));
     let head = row()
+        .key(format!("{id}/plan-head"))
         .w_full()
         .center_y()
         .justify_between()
         .py(8.0)
         .px(12.0)
         .gap(8.0)
-        .children(head_orb)
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
-        .child(text("PLAN").font(head_mono(crate::look::type_::PLAN_CARD_TITLE_PX)).color(l.c("text-muted")).key(format!("{id}/plan-head-word")))
+        .child(title)
         .child(counts.key(format!("{id}/plan-head-counts")));
     let mut list = col().w_full().gap(8.0).pt(12.0).px(12.0).pb(12.0);
     for (index, step) in steps.iter().enumerate() {
@@ -611,11 +611,11 @@ fn plan_card(s: &State, id: &str, steps: &[ledger::PlanStep], finished: bool, st
             }
             dot
         });
-        // shell.css:10012–10020,21718–21723: the 16px ring starts 2px below the
-        // words' box; only the running step takes the 20px box with no top inset.
-        let side = if is_running { 20.0 } else { 16.0 };
-        let mut marker = row().key(format!("{id}/plan-marker/{index}")).size(side, side)
-            .shrink_weight(0.0).center().child(mark);
+        // Keep one column for the words. The 20px running orb overhangs its
+        // 16px slot by two points on either side.
+        let height = if is_running { 20.0 } else { 16.0 };
+        let mut marker = row().key(format!("{id}/plan-marker/{index}")).size(16.0, height)
+            .shrink_weight(0.0).center().child(mark.shrink_weight(0.0));
         if !is_running {
             marker = marker.mt(2.0)
                 .radius(crate::look::shape::ACTIVITY_DRAWERS_PLAN_CARD_MARKER).border(1.0, edge);

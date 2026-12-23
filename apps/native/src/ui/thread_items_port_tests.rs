@@ -269,7 +269,7 @@ fn a_plan_answers_steps_are_mono_at_the_bodys_size_in_primary_and_its_numbers_th
 // marker is the orb's 20 box with its ring made transparent, whether the orb is in it or not; its dot keeps the
 // running step's `--lc-lime-text` (:10036-10039 at 3f8b2e0b2). Done and pending steps keep the 16 ring (:10012-10022).
 #[test]
-fn a_running_step_without_its_orb_keeps_the_20_box_and_no_ring() {
+fn a_running_step_without_its_orb_keeps_the_common_column_and_no_ring() {
     let big = length(&css(".lc-plan__step.is-running .lc-plan__marker", "width"));
     assert_eq!(length(&css(".lc-plan__step.is-running .lc-plan__marker", "height")), big);
     assert_eq!(css(".lc-plan__step.is-running .lc-plan__marker", "border-color"), "transparent");
@@ -286,7 +286,7 @@ fn a_running_step_without_its_orb_keeps_the_20_box_and_no_ring() {
     let within = |outer: [f32; 4], e: &ElementInfo| e.rect[0] >= outer[0] - 0.01 && e.rect[1] >= outer[1] - 0.01 && e.rect[0] + e.rect[2] <= outer[0] + outer[2] + 0.01 && e.rect[1] + e.rect[3] <= outer[1] + outer[3] + 0.01;
     let rings_in = |outer: [f32; 4]| rt.elements().into_iter().filter(|e| within(outer, e) && (e.rect[2] - ring).abs() < 0.01 && e.border_width > 0.0 && e.border.a > 0.0).count();
     let running = marker(1);
-    assert_eq!((running.rect[2], running.rect[3]), (big, big), "the running step's 20 box");
+    assert_eq!((running.rect[2], running.rect[3]), (ring, big), "the running step uses the same column");
     assert_eq!(rings_in(running.rect), 0, "no ring around the running step's dot");
     let dot = rt.elements().into_iter().find(|e| within(running.rect, e) && e.rect[2] < 8.0 && e.fill.a > 0.0).expect("the running step's dot");
     assert_eq!(dot.fill, lime, "the dot in the running step's lime");
