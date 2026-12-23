@@ -165,9 +165,21 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
         InProcess.chat_startup();
         assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 4,
             "repeating startup is not another wake or admission");
+        // Recreate the still-queued row a failed startup receipt write would
+        // leave. The owner's remembered evidence repairs it on the next wake
+        // without consulting history again, even if history is now unreadable.
+        let mut old: Value = serde_json::from_slice(&std::fs::read(store.root().join("rooms.json")).unwrap()).unwrap();
+        let old_post = &mut old["rooms"][0]["posts"][0];
+        old_post["missions"].as_object_mut().unwrap().remove("tm_booty");
+        old_post["queued"] = json!(["tm_booty"]);
+        store.save_json("rooms.json", &old).unwrap();
+        std::fs::write(store.ledger_dir().unwrap().join("m_unrelated.jsonl"), b"unreadable").unwrap();
+        on_slot_released(&store);
+        let repaired = room_store::get(&store, &rooms[0].room_id).unwrap().unwrap();
+        assert_eq!(repaired.posts[0].missions.get("tm_booty").map(String::as_str), Some("m_admitted"));
+        assert!(repaired.posts[0].queued.is_empty());
         // An ordinary subsequent wake has no reason to examine historical
         // ledger headers. An unreadable unrelated header must not prevent it.
-        std::fs::write(store.ledger_dir().unwrap().join("m_unrelated.jsonl"), b"unreadable").unwrap();
         let later = room_store::add_post(&store, &rooms[0].room_id, NewPostInput {
             text: "Check one more fixture.".into(), missions: BTreeMap::new(),
             queued: ids(&["tm_wren"]), refused: BTreeMap::new(), to: ids(&["tm_wren"])
