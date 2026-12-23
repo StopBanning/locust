@@ -191,6 +191,21 @@ fn the_owner_is_built_once_after_the_first_frame_in_this_copys_own_folder() {
 }
 
 #[test]
+// the window's own poll (main.rs) builds it, and only once a frame was drawn
+fn the_windows_poll_builds_it_once_a_frame_has_been_drawn() {
+    let mut w = window(Some("1"), None);
+    w.rt.update(|s, tx| {
+        crate::poll(s, 0.0, tx);
+    });
+    assert_eq!(w.cloud.built.load(Ordering::SeqCst), 0, "no frame drawn yet");
+    frame_drawn();
+    w.rt.update(|s, tx| {
+        crate::poll(s, 0.1, tx);
+    });
+    assert_eq!(w.cloud.built.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 // quit closes the owner and waits on nothing, an answer still held
 fn quit_closes_the_owner_without_waiting_on_an_answer() {
     let mut w = on(Some(SettingsPageId::Cloud));
