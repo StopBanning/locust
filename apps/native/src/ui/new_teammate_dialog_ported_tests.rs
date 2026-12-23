@@ -1128,3 +1128,25 @@ fn an_unselected_role_eases_its_hover_border_over_electrons_motion_token() {
     for _ in 0..4 { rt.frame(0.045); }
     assert!(near(info(&rt, key).hover, 1.0));
 }
+
+#[test]
+fn at_947_the_teammate_model_wraps_inside_the_inline_editor() {
+    let mut entry = wren();
+    entry["route"] = json!({"runtime":"codex","model":"very-long-model".repeat(18),"mode":"ask"});
+    let mut s = state(Some(entry));
+    s.engine = Some(Kind::Native);
+    s.demo = true;
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Runtime::with_text(s, crate::view, (947.0, 780.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let route = info(&rt, "team-model-name");
+    let change = info(&rt, "team-model-change");
+    // NewTeammateDialog.tsx:576–590 and shell.css:11184–11198 keep the route
+    // in a shrinkable column with Change on its right.
+    assert!(route.rect[0] + route.rect[2] + 6.0 <= change.rect[0] + 0.25);
+    assert!(route.rect[3] > 13.5 * 1.55);
+    assert!(info(&rt, "person-field-0").focused);
+}
