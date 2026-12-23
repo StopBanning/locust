@@ -35,7 +35,10 @@ fn the_retained_live_conversation_does_not_reproject_settled_turns() {
     let first = equivalent(&temp, &mut kept);
     assert!(first.running);
     let before = kept.projected_turns;
+    let (builds, reads) = (kept.builds, kept.tip_reads);
     assert_eq!(equivalent(&temp, &mut kept), first);
+    assert_eq!(kept.builds,builds,"no assembly");
+    assert_eq!(kept.tip_reads,reads+1,"tip still checked");
     assert_eq!(kept.projected_turns, before, "unchanged live look must not project a turn again");
     append(&temp,"tip",delta(2," onward","append",false));
     let next = equivalent(&temp,&mut kept);

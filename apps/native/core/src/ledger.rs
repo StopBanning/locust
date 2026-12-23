@@ -2779,7 +2779,7 @@ pub struct Session {
     /// that scan began: a folder changes when a file is made in it, so an ended tip's follow-up shows as a change.
     folders_seen: Vec<Option<SystemTime>>,
     scan_began: Option<SystemTime>,
-    /// Folder scans made, and snapshots refreshed (including live status), for tests.
+    /// Folder scans made, and snapshots assembled, for tests.
     #[cfg(test)]
     scans: usize,
     #[cfg(test)]
@@ -2787,6 +2787,9 @@ pub struct Session {
     /// Individual turn projections made, independent of cheap tip status checks.
     #[cfg(test)]
     projected_turns: usize,
+    /// Tip file polls, including unchanged live observations.
+    #[cfg(test)]
+    tip_reads: usize,
     /// Ledger headers this reader opened a file to read, for tests.
     #[cfg(test)]
     heads: usize,
@@ -2848,6 +2851,8 @@ impl Session {
             builds: 0,
             #[cfg(test)]
             projected_turns: 0,
+            #[cfg(test)]
+            tip_reads: 0,
             #[cfg(test)]
             heads: 0,
         }
@@ -3080,6 +3085,8 @@ impl Session {
             if is_tip || !reader.drained || changed_ancestor
                 || reader.tail.offset == 0 || !reader.tail.lines.pending.is_empty()
             {
+                #[cfg(test)]
+                if is_tip { self.tip_reads += 1; }
                 let records = reader.tail.poll();
                 if reader.tail.reset {
                     reader.transcript = Transcript::default();
@@ -3142,16 +3149,14 @@ impl Session {
             }
         }
         // A live observation checks current status each time, but need not
-        // project a turn again. projected_turns counts those expensive folds.
-        #[cfg(test)]
-        if self.readers.last().is_some_and(|r| r.transcript.running) { self.builds += 1; }
+        // assemble a snapshot or project any turn again.
         if !changed && !invalidate_prefix && let Some(last) = &self.last
             && last.started_label_minute == minute && last.running == running
         {
             return Ok(last.clone());
         }
         #[cfg(test)]
-        if self.readers.last().is_none_or(|r| !r.transcript.running) { self.builds += 1; }
+        { self.builds += 1; }
 
         let (mut snapshot, mut prefix) = match (self.last.take(), self.prefix.take()) {
             (Some(mut last), Some(prefix)) if !invalidate_prefix && prefix.len < count => {
@@ -4698,14 +4703,16 @@ mod tests {
 
     #[test]
     fn a_running_tip_is_read_again_on_every_poll() {
-        // A running tip goes quiet or loses its engine with the clock alone, so its snapshot is never given again.
+        // A running tip goes quiet or loses its engine with the clock alone:
+        // read its file every time, even if no visible field needs rebuilding.
         let temp = Temp::new();
         write(&temp.path("root"), &[created("root", "Root prompt")]);
         age_folder(&temp.0, Duration::from_secs(10));
         let mut session = Session::new(temp.0.clone(), "root".into());
         assert!(session.poll().unwrap().running);
         assert!(session.poll().unwrap().running);
-        assert_eq!(session.builds, 2);
+        assert_eq!(session.tip_reads, 2, "the active ledger was read on both observations");
+        assert_eq!(session.builds, 1, "unchanged content needs no assembly");
     }
 
     #[test]
