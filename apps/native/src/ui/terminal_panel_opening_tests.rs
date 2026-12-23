@@ -291,7 +291,7 @@ mod keyboard_handoff {
         assert!(focus(&rt, "terminal-screen"), "changing tab gives the new tab keyboard focus");
         key(&mut rt, "b");
         until(|| std::fs::read(second.join("typed")).ok().as_deref() == Some(b"b"), "new active shell never received its key");
-        assert!(!first.join("typed").exists());
+        assert!(std::fs::read(first.join("typed")).unwrap_or_default().is_empty(), "the inactive shell did not get the key");
         press(&mut rt, "composer");
         assert!(focus(&rt, "composer"));
         std::fs::write(second.join("release"), "").unwrap();
