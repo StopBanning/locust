@@ -177,3 +177,26 @@ fn an_ask_button_drawn_for_other_words_quotes_nothing() {
         assert_eq!(rt.state.draft.text == "Keep these drafted words", stale, "{}", rt.state.draft.text);
     }
 }
+
+// SelectionAsk.tsx:62–74: a Shift key selection, just like a released drag,
+// offers the actual selected words. Pressing Ask quotes them once.
+#[test]
+fn job207_shift_arrows_offer_the_keyboard_selected_words_once() {
+    let mut rt = job206_ask_window();
+    let [x, y, _, h] = reply_text(&rt, PROSE).rect;
+    let at = (x + 1., y + h / 2.);
+    rt.pointer_down(at.0, at.1);
+    release(&mut rt, at);
+    for _ in 0..3 {
+        rt.key(rune::KeyEvent { key: rune::Key::Right, mods: rune::Mods { shift: true, ..Default::default() } });
+        frame(&mut rt);
+    }
+    assert_eq!(reply_text(&rt, PROSE).selected.as_deref(), Some("The"));
+    let (x, y) = rt.find("selection-ask").expect("the keyboard selection offers Ask");
+    rt.pointer_down(x, y);
+    frame(&mut rt);
+    rt.pointer_up(x, y);
+    for _ in 0..10 { frame(&mut rt); }
+    assert_eq!(rt.state.draft.text, "> The\n\nKeep these drafted words");
+    assert!(rt.find("selection-ask").is_none());
+}
