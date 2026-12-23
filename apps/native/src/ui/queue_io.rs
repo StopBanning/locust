@@ -13,6 +13,7 @@ type DispatchHook = std::sync::Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
 enum Answer {
     Read(Result<Rows, String>),
     Written(Rows, Result<(), String>),
+    Finished(Result<(), String>),
 }
 
 #[derive(Default)]
@@ -23,6 +24,7 @@ pub(crate) struct QueueIo {
     writing: Option<Intent>,
     closing: bool,
     flush_result: Option<Result<(), String>>,
+    returning: Vec<TrackedStart>,
     deferred: std::collections::VecDeque<Intent>,
     #[cfg(test)]
     read_hook: Option<ReadHook>,
@@ -81,6 +83,12 @@ impl DraftAtPress {
     fn matches(&self, s: &State) -> bool { *self == Self::capture(s) }
 }
 
+struct TrackedStart {
+    attempt: u64,
+    page_visit: u64,
+    ids: Vec<String>,
+}
+
 enum Intent {
     Rekey { from: String, to: String, hold: bool },
     Add {
@@ -93,6 +101,7 @@ enum Intent {
         draft: DraftAtPress,
     },
     ClosingRestore,
+    FinishReceipt,
     Send {
         row: composer::QueuedRow,
         originals: Rows,
@@ -108,7 +117,7 @@ pub(super) fn begin(s: &mut State, store: store::Store) {
     s.queue_io.answer.request(store, move |store| {
         #[cfg(test)]
         if let Some(read) = hook { return Answer::Read(read(&store)); }
-        Answer::Read(composer::read_queue(&store))
+        Answer::Read(composer::queue_store::recover_queue(&store))
     });
 }
 
@@ -184,6 +193,7 @@ fn start_edit(s: &mut State) {
                 row.attachments = own.iter().flat_map(|r| r.attachments.iter().cloned()).collect();
                 composer::without_queue_of(&s.queue_rows, Some(&row.key))
             }
+            Intent::FinishReceipt => unreachable!("Receipt cleanup writes immediately"),
             Intent::ClosingRestore => unreachable!("Closing restore writes immediately"),
             Intent::Send { .. } => unreachable!("Send never queues behind a pending acknowledgment"),
         };
@@ -194,13 +204,28 @@ fn start_edit(s: &mut State) {
 
 fn write(s: &mut State, rows: Rows, intent: Intent) {
     let Some(store) = s.data.clone() else { return; };
+    let originals = match &intent {
+        Intent::Send { originals, .. } => Some(originals.clone()),
+        _ => None,
+    };
     s.queue_io.writing = Some(intent);
     #[cfg(test)]
     let hook = s.queue_io.write_hook.clone();
-    s.queue_io.answer.request((store, rows), move |(store, rows)| {
+    s.queue_io.answer.request((store, rows, originals), move |(store, rows, originals)| {
         #[cfg(test)]
-        if let Some(write) = hook { let reply = write(&store, &rows); return Answer::Written(rows, reply); }
-        let reply = composer::write_queue(&store, &rows).map(|_| ());
+        if let Some(write) = hook {
+            // The seam holds the removal itself, not the original-word receipt.
+            let reply = if let Some(originals) = &originals {
+                composer::read_queue(&store).and_then(|before| composer::queue_store::write_dispatch(&store, &before, originals))
+            } else { Ok(()) };
+            let reply = reply.and_then(|()| write(&store, &rows));
+            return Answer::Written(rows, reply);
+        }
+        let reply = if let Some(originals) = originals {
+            composer::queue_store::write_dispatch(&store, &rows, &originals)
+        } else {
+            composer::write_queue(&store, &rows).map(|_| ())
+        };
         Answer::Written(rows, reply)
     });
 }
@@ -263,10 +288,45 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
             }
             true
         }
+        Some(Answer::Finished(result)) => {
+            s.queue_io.writing = None;
+            if let Err(message) = result {
+                s.queue_error = Some(format!("The sent queue receipt could not be saved. Its words may be offered back held. ({message})"));
+            }
+            true
+        }
         None => false,
     };
+    finish_proven_receipts(s);
     start_edit(s);
     changed
+}
+
+/// Only a matching positively named start is proof of admission. A missing
+/// flight, a Stop, cancellation, or another start never clears this receipt.
+/// Detached first starts supply their matching admitted-row attempt too.
+fn finish_proven_receipts(s: &mut State) {
+    if s.queue_io.blocked() || s.queue_io.returning.is_empty() { return; }
+    let Some(store) = s.data.clone() else { return; };
+    let on_screen = s.flight.as_ref().and_then(|f| f.conversation_id.as_deref())
+        .is_some_and(|conversation| crate::send_away::turn_on_screen(s, conversation).is_some());
+    let attempt = s.send_starts;
+    let page_visit = s.page_visit;
+    let admitted = &s.send_admitted_rows;
+    let mut ids = Vec::new();
+    s.queue_io.returning.retain(|entry| {
+        // No navigation means the same Start remains on screen. Opening an
+        // older detached Start always increments page_visit (send_away.rs).
+        let proven = (on_screen && entry.attempt == attempt && entry.page_visit == page_visit)
+            || admitted.iter().any(|row| row.attempt == entry.attempt);
+        if proven { ids.extend(entry.ids.iter().cloned()); }
+        !proven
+    });
+    if ids.is_empty() { return; }
+    s.queue_io.writing = Some(Intent::FinishReceipt);
+    s.queue_io.answer.request((store, ids), move |(store, ids)| {
+        Answer::Finished(composer::queue_store::finish_dispatch(&store, &ids))
+    });
 }
 
 fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
@@ -304,6 +364,7 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
             s.off_the_queue = edit;
         }
         Intent::Send { row, originals, draft } => {
+            let ids = originals.iter().map(|original| original.id.clone()).collect();
             s.queue_originals = originals;
             if !draft.matches(s) || queue_key_now(s).as_deref() != Some(row.key.as_str()) || turn_running(s) {
                 keep_unacknowledged_queue_row(s, row);
@@ -312,7 +373,11 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
             let draft = s.draft.text.clone();
             s.draft.replace_text(&composer::with_attachments(&row.text, &row.attachments));
             s.queue_in_flight = Some(row);
+            let before = s.send_starts;
             dispatch(s, tx);
+            if s.send_starts != before {
+                s.queue_io.returning.push(TrackedStart { attempt: s.send_starts, page_visit: s.page_visit, ids });
+            }
             if s.flight.is_none() && let Some(row) = s.queue_in_flight.take() {
                 keep_unacknowledged_queue_row(s, row);
             }
@@ -330,11 +395,12 @@ pub(crate) fn flush_queue_for_quit(s: &mut State, tx: &mut Tx) -> Result<(), Str
     if let Some(answer) = &s.queue_io.flush_result { return answer.clone(); }
     s.queue_io.closing = true;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
+    let mut failure = None;
     let answer = loop {
         let changed = poll_queue_io(s, tx);
-        if changed && let Some(error) = s.queue_error.clone() { break Err(error); }
-        if !s.queue_io.reading() && !s.queue_io.writing() && s.queue_io.deferred.is_empty() {
-            break Ok(());
+        if changed && let Some(error) = s.queue_error.clone() { failure = Some(error); }
+        if !s.queue_io.writing() && s.queue_io.deferred.is_empty() {
+            break failure.map_or(Ok(()), Err);
         }
         if std::time::Instant::now() >= deadline {
             break Err("Shutdown did not finish saving queued messages within 6000ms; leaving anyway.".into());

@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const SCHEMA_VERSION: u64 = 1;
 
+// The managed queue's writer and synchronously restored draft path can both
+// mutate a receipt. Keep their short read/replace transaction together.
+static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 static ID_TICK: AtomicU64 = AtomicU64::new(1);
 
 pub fn new_queue_id() -> String {
@@ -124,7 +128,8 @@ pub fn saved_queued_messages(value: &serde_json::Value) -> Result<Vec<QueuedRow>
                 attachments,
                 issue: saved_issue(row.get("issue")),
                 restored: true,
-                held: None,
+                held: (row.get("uncertainStart") == Some(&serde_json::Value::Bool(true)))
+                    .then(|| crate::composer::queue::QUEUE_UNCERTAIN_NOTE.to_owned()),
                 retry_at: None,
                 wait_for: row.get("waitFor").and_then(|v| v.as_str()).filter(|s| {
                     !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'))
@@ -145,6 +150,9 @@ pub fn serialize_queued(rows: &[QueuedRow]) -> Result<String, String> {
                 "key": r.key,
                 "text": r.text,
             });
+            if r.held.as_deref() == Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE) {
+                obj["uncertainStart"] = serde_json::json!(true);
+            }
             if let Some(wait_for) = &r.wait_for {
                 obj["waitFor"] = serde_json::json!(wait_for);
             }
@@ -169,27 +177,89 @@ pub fn serialize_queued(rows: &[QueuedRow]) -> Result<String, String> {
     Ok(text)
 }
 
-/// Read the queue. Missing file → empty. Damaged file → error (never overwrite).
-pub fn read_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
+/// Read the ordinary visible queue. Dispatch receipts share the same atomic
+/// file, but only opening a window recovers them into held visible rows.
+fn read_file(store: &Store) -> Result<(Vec<QueuedRow>, Vec<QueuedRow>), String> {
     let path = queue_path(store).map_err(|e| e.to_string())?;
     match std::fs::read_to_string(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Vec::new(), Vec::new())),
         Err(e) => Err(e.to_string()),
         Ok(text) => {
-            if text.len() > MAX_BYTES {
-                return Err("Queue too large".into());
-            }
-            parse_queued_file(&text)
+            if text.len() > MAX_BYTES { return Err("Queue too large".into()); }
+            let rows = parse_queued_file(&text)?;
+            let value: serde_json::Value = serde_json::from_str(&text).map_err(|_| "Invalid queue file")?;
+            let dispatches = value.get("dispatching").map(saved_queued_messages).transpose()?.unwrap_or_default();
+            Ok((rows, dispatches))
         }
     }
 }
 
-/// Atomic replace. Refuses to overwrite when the existing file is unreadable.
+pub fn read_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
+    Ok(read_file(store)?.0)
+}
+
+/// Opening after a lost answer preserves the exact removed rows, always held.
+/// Deduplicate the original IDs if removal had not committed yet (or a refusal
+/// had already copied them back). Clear the journal in the same atomic write.
+pub(crate) fn recover_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
+    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut rows, mut dispatches) = read_file(store)?;
+    if dispatches.is_empty() { return Ok(rows); }
+    rows.retain(|row| !dispatches.iter().any(|entry| entry.id == row.id));
+    for row in &mut dispatches {
+        row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+    }
+    dispatches.append(&mut rows);
+    write_file(store, &dispatches, &[])?;
+    Ok(dispatches)
+}
+
+/// Write the rows which remain and their removed originals together, before
+/// dispatch. No intermediate durable file can lose the original words.
+pub(crate) fn write_dispatch(store: &Store, rows: &[QueuedRow], originals: &[QueuedRow]) -> Result<(), String> {
+    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, mut pending) = read_file(store)?;
+    for original in originals {
+        if !pending.iter().any(|row| row.id == original.id) { pending.push(original.clone()); }
+    }
+    write_file(store, rows, &pending).map(|_| ())
+}
+
+/// A verified admission clears only its own original IDs, not unrelated sends.
+pub(crate) fn finish_dispatch(store: &Store, ids: &[String]) -> Result<(), String> {
+    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let (rows, mut pending) = read_file(store)?;
+    pending.retain(|row| !ids.contains(&row.id));
+    write_file(store, &rows, &pending).map(|_| ())
+}
+
+/// A normal edit preserves pending receipts. If a receipt has already put
+/// its words back in the ordinary queue, keep the uncertainty in that row and
+/// settle the journal in the same write (subsequent Edit/Send acts on that row).
 pub fn write_queue(store: &Store, rows: &[QueuedRow]) -> Result<Vec<QueuedRow>, String> {
+    let _write = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, mut pending) = read_file(store)?;
+    let mut saved = rows.to_vec();
+    for row in &mut saved {
+        if pending.iter().any(|entry| entry.id == row.id) {
+            row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+            pending.retain(|entry| entry.id != row.id);
+        }
+    }
+    write_file(store, &saved, &pending)?;
+    Ok(rows.iter().filter(|r| r.origin == Origin::Person).cloned().collect())
+}
+
+fn write_file(store: &Store, rows: &[QueuedRow], pending: &[QueuedRow]) -> Result<Vec<QueuedRow>, String> {
     let path = queue_path(store).map_err(|e| e.to_string())?;
-    // Refuse to overwrite a damaged file (Electron).
-    let _ = read_queue(store)?;
-    let text = serialize_queued(rows)?;
+    let mut text = serialize_queued(rows)?;
+    if !pending.is_empty() {
+        let mut value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let journal: serde_json::Value = serde_json::from_str(&serialize_queued(pending)?).map_err(|e| e.to_string())?;
+        value["dispatching"] = journal["rows"].clone();
+        text = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+        if text.len() > MAX_BYTES { return Err("Queue too large".into()); }
+    }
     let parent = path
         .parent()
         .ok_or_else(|| "Invalid queue path".to_string())?;
