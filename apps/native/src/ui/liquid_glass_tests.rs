@@ -738,7 +738,7 @@ fn drawn_as(selector: &str) -> Option<Drawn> {
         })]),
         ".lc-zoomimage__tools" => Tested(include_str!("zoomable_image_liquid_tests.rs"),
             "the_tools_frost_the_picture_only_in_liquid_with_each_themes_tint_rim_and_hover"),
-        ".lc-selectionask" => Here(vec![alone("selection-ask", raised_2, |s| {
+        ".lc-selectionask" => Here(vec![alone("selection-ask", raised, |s| {
             s.selection_ask = Some(crate::side_chat::SelectionAskState { scope: "m1/ledger-item-1".into(), text: "A line".into() });
         }, |s, _| over_page(s, |p| crate::side_chat::selection_ask_chip(s, p)))]),
         ".lc-viewer__pointhint" => Tested(include_str!("file_view_page_tests.rs"),
@@ -1275,10 +1275,10 @@ fn compares_column_names_are_never_over_bare_answers() {
 }
 
 // shell.css:25494-25501 outweighs `.lc-selectionask:hover`: the frost holds under the pointer. In Standard the chip
-// takes the chosen ground.
+// takes the stronger hover wash (shell.css:22517–22519).
 #[test]
 fn the_ask_chip_keeps_its_frost_under_the_pointer() {
-    let chip = alone("selection-ask", raised_2, |s| {
+    let chip = alone("selection-ask", raised, |s| {
         s.selection_ask = Some(crate::side_chat::SelectionAskState { scope: "m1/ledger-item-1".into(), text: "A line".into() });
     }, |s, _| over_page(s, |p| crate::side_chat::selection_ask_chip(s, p)));
     for dark in [true, false] {
