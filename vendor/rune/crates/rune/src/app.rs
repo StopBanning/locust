@@ -51,6 +51,7 @@ pub struct App<S: 'static> {
     pub(crate) accessory: bool,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) standard_menus: bool,
+    pub(crate) standard_close_in_file: bool,
     pub(crate) keep_running: bool,
     pub(crate) on_close: Option<fn(&mut S, &mut Tx)>,
     pub(crate) on_close_request: Option<fn(&mut S, &mut Tx) -> bool>,
@@ -106,6 +107,7 @@ impl<S: 'static> App<S> {
             release_gpu: false,
             accessory: false,
             standard_menus: false,
+            standard_close_in_file: false,
             keep_running: false,
             on_close: None,
             on_close_request: None,
@@ -384,6 +386,13 @@ impl<S: 'static> App<S> {
     /// asking. No effect on other platforms.
     pub fn standard_menus(mut self) -> Self {
         self.standard_menus = true;
+        self
+    }
+
+    /// macOS: install the standard menus with Close Window in File, as Electron does.
+    pub fn standard_menus_with_file_close(mut self) -> Self {
+        self.standard_menus = true;
+        self.standard_close_in_file = true;
         self
     }
 

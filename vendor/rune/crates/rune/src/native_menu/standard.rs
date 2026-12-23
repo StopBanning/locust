@@ -39,6 +39,16 @@ pub(crate) const ITEMS: [Standard; 8] = [
     item(Role::Close, "Window", "Close", "performClose:", 'w', 0x0d),
 ];
 
+pub(crate) fn items(file_close: bool) -> impl Iterator<Item = Standard> {
+    ITEMS.into_iter().map(move |item| {
+        if file_close && item.role == Role::Close {
+            Standard { menu: "File", title: "Close Window", ..item }
+        } else {
+            item
+        }
+    })
+}
+
 pub(crate) fn by_action(action: &str) -> Option<&'static Standard> {
     ITEMS.iter().find(|i| i.action == action)
 }
@@ -152,6 +162,15 @@ mod tests {
         assert_eq!(ITEMS.iter().filter(|i| i.separator_before).map(|i| i.title).collect::<Vec<_>>(), ["Cut"]);
         assert_eq!(by_action("copy:").map(|i| i.role), Some(Role::Copy));
         assert_eq!(by_action("terminate:"), None);
+    }
+
+    #[test]
+    fn file_close_moves_the_existing_command_w_action() {
+        let assigned: Vec<_> = items(true).filter(|item| item.equivalent() == by_action("performClose:").unwrap().equivalent()).collect();
+        assert_eq!(assigned.len(), 1);
+        let close = &assigned[0];
+        assert_eq!((close.menu, close.title, close.action), ("File", "Close Window", "performClose:"));
+        assert_eq!(route(close, true, Some(&key("w", false))), Route { current: true, then_button: true });
     }
 
     #[test]
