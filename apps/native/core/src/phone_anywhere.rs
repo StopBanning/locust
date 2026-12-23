@@ -2744,6 +2744,21 @@ impl PhoneAnywhereInner {
         if self.options.notes.is_none() {
             return;
         }
+        struct CollectGuard {
+            inner: Arc<PhoneAnywhereInner>,
+            active: bool,
+        }
+        impl Drop for CollectGuard {
+            fn drop(&mut self) {
+                // Only clear when state is not poisoned; never blindly recover poisoned InnerState
+                // or double-panic while unwinding.
+                if self.active
+                    && let Ok(mut st) = self.inner.state.lock()
+                {
+                    st.collecting_notes = false;
+                }
+            }
+        }
         {
             let mut st = self.state.lock().unwrap();
             if st.collecting_notes {
@@ -2753,8 +2768,14 @@ impl PhoneAnywhereInner {
             st.collecting_notes = true;
             st.collect_notes_again = false;
         }
-        self.spawn_tracked(|this| loop {
-            this.collect_notes_once();
+        let mut guard = CollectGuard {
+            inner: Arc::clone(self),
+            active: true,
+        };
+        self.spawn_tracked(move |this| loop {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                this.collect_notes_once();
+            }));
             let again = {
                 let mut st = this.state.lock().unwrap();
                 if st.collect_notes_again && st.connected && !st.disposed {
@@ -2762,6 +2783,7 @@ impl PhoneAnywhereInner {
                     true
                 } else {
                     st.collecting_notes = false;
+                    guard.active = false;
                     false
                 }
             };
@@ -2852,7 +2874,17 @@ impl PhoneAnywhereInner {
                 }
                 continue;
             }
-            let outcome = notes_cb.deliver(&written.mission_id, written.text.trim());
+            let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                notes_cb.deliver(&written.mission_id, written.text.trim())
+            })) {
+                Ok(outcome) => outcome,
+                Err(_) => {
+                    // A panic is an uncertain delivery result: keep `written.nid` recorded in
+                    // `notes_taken` so this note is never delivered twice.
+                    held_out.push(json!({ "note": item.id, "why": "failed" }));
+                    continue;
+                }
+            };
             if outcome == NoteDelivery::Sent {
                 collected.push(item.id);
                 continue;
