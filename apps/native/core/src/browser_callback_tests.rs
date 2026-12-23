@@ -45,6 +45,13 @@ fn run_both(test: &str) {
     fs::remove_dir_all(root).unwrap();
     assert!(out.status.success() && window.success(), "engine: {}\n{}\nwindow: {window}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
+/// A failed assertion in a scoped test must not make scope join an unanswered Ask.
+struct CancelOnPanic<'a>(&'a AtomicBool);
+impl Drop for CancelOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() { self.0.store(true, Ordering::Release); }
+    }
+}
 struct KillOnDrop<'a>(&'a mut Child);
 impl Drop for KillOnDrop<'_> {
     fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
@@ -159,6 +166,7 @@ fn the_engine_and_window_exchange_browser_tools_over_loopback() {
         .unwrap_err().contains("outside this conversation folder"));
     assert!(channel.waiting().is_empty());
     std::thread::scope(|scope| {
+        let _cancel_on_panic = CancelOnPanic(&stop);
         let aa = scope.spawn(|| call(&a,"m_one","tm_one",&one,&channel,"browser_open",json!({"tab_id":"tab_1","url":"https://example.invalid/"}),&stop));
         let bb = scope.spawn(|| call(&b,"m_two","tm_two",&two,&channel,"browser_open",json!({"tab_id":"tab_2","url":"https://another.invalid/"}),&stop));
         let cards = eventually(|| { let cards = channel.waiting(); (cards.len() == 2).then_some(cards) });
@@ -174,6 +182,7 @@ fn the_engine_and_window_exchange_browser_tools_over_loopback() {
     });
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::scope(|scope| {
+        let _cancel_on_panic = CancelOnPanic(&stop);
         let task = scope.spawn(|| {
             let result = call(&a,"m_one","tm_one",&one,&channel,"browser_open",json!({"tab_id":"tab_1","url":"127.0.0.1:3210/sample"}),&stop);
             let _ = tx.send(result);
@@ -185,6 +194,7 @@ fn the_engine_and_window_exchange_browser_tools_over_loopback() {
         assert!(channel.waiting().is_empty());
     });
     std::thread::scope(|scope| {
+        let _cancel_on_panic = CancelOnPanic(&stop);
         let task = scope.spawn(|| call(&b,"m_two","tm_two",&two,&channel,"browser_back",json!({"tab_id":"tab_2"}),&stop));
         let card = eventually(|| channel.waiting_for_mission("m_two").into_iter().next());
         stop.store(true, Ordering::Release);
@@ -205,6 +215,7 @@ fn a_window_that_leaves_during_an_ask_is_not_retried() {
     let stop = AtomicBool::new(false);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     std::thread::scope(|scope| {
+        let _cancel_on_panic = CancelOnPanic(&stop);
         let task = scope.spawn(|| {
             let result = call(&target,"m_one","tm_one",&folder,&channel,"browser_back",json!({"tab_id":"tab_1"}),&stop);
             let _ = tx.send(result);
