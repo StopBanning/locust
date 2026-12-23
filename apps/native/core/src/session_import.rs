@@ -1482,7 +1482,7 @@ fn still_offered_ids(store: &Store, mut remaining: HashSet<String>) -> HashSet<S
                 continue;
             }
             for value in [&record["event"]["runtimeThreadId"], &record["event"]["payload"]["runtimeThreadId"]] {
-                if let Some(id) = value.as_str() {
+                if let Some(id) = value.as_str().filter(|id| !id.is_empty()) {
                     remaining.remove(id);
                 }
             }
