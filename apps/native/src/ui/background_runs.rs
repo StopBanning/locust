@@ -1169,6 +1169,38 @@ mod tests {
     }
 
     #[test]
+    fn job203_transient_receipt_retry_stays_on_the_same_worker() {
+        let (_root,store,mut s)=job203_fixture();
+        let ui=std::thread::current().id();
+        let (entered,replacing)=std::sync::mpsc::channel();
+        let (release,wait)=std::sync::mpsc::channel();
+        let wait=std::sync::Mutex::new(wait);
+        let attempts=std::sync::atomic::AtomicUsize::new(0);
+        s.background_runs.watcher.as_mut().unwrap().set_receipt_replacer(Arc::new(move |from,to| {
+            let call=attempts.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            let thread=std::thread::current().id();
+            entered.send((call,thread)).unwrap();
+            if call==0 { return Err(std::io::ErrorKind::PermissionDenied.into()); }
+            if thread!=ui { wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap(); }
+            std::fs::rename(from,to)
+        }));
+        let mut rt=job203_mount(s);
+        let mut first=None;
+        job203_until(&mut rt,0.0, |_| { first=replacing.try_recv().ok(); first.is_some() });
+        let (call,thread)=first.unwrap();
+        assert_eq!(call,0);
+        assert_ne!(thread,ui);
+        let mut second=None;
+        job203_until(&mut rt,0.0, |_| { second=replacing.try_recv().ok(); second.is_some() });
+        assert_eq!(second.unwrap(),(1,thread),"the transient retry uses the same worker");
+        assert_eq!(rt.state.background_runs.runs[0].state,BackgroundState::Working);
+        release.send(()).unwrap();
+        job203_until(&mut rt,0.1,|s|s.background_runs.runs[0].state==BackgroundState::Blocked);
+        let calls=std::fs::read_to_string(store.root().join("calls.jsonl")).unwrap();
+        assert_eq!(calls.lines().count(),1,"retrying a receipt never reruns Claude");
+    }
+
+    #[test]
     fn job203_failed_receipt_note_is_separate_and_clears_only_on_later_success() {
         let (_root,store,mut s) = job203_fixture();
         let failures = std::sync::atomic::AtomicUsize::new(0);
