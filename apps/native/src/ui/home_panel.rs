@@ -57,6 +57,10 @@ pub(super) struct Panel {
     pub cover_clock: locust_core::cover_script::CoverClock,
     /// What Home last measured of itself, and what that decided (FirstLaunch.tsx's measure step).
     pub fit: HomeMeasure,
+    /// The reader's last scroll on this Home visit (FirstLaunch.tsx:329–348).
+    /// A layout alone is never a choice to follow the end. Scroll offset
+    /// observers only write the cell; actual size changes use a layout Tx.
+    follow_end: std::rc::Rc<std::cell::Cell<(u64, bool)>>,
     /// Show all, pressed on the folded accounts line: the whole list stays open (FirstLaunch.tsx `agentsOpen`).
     pub agents_open: bool,
     /// StarterList shows the brief only in its single-column window mode (shell.css:6554–6561).
@@ -2561,6 +2565,7 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         }
         s.home.fit.column = measured;
         s.home.fit.decide();
+        follow_home_end(s, tx);
     });
     // `.lc-empty__inner { max-width: var(--lc-thread-max-width) }`: the window's, not the pane's, 68% (tokens.css:679).
     let width = rune::memo::layout_with("app-body", |r| home_column_width(r[2])).unwrap_or(HOME_COLUMN_FLOOR);
@@ -2568,6 +2573,8 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
     // A centred column, as Home's `max-width` holds it in Electron. It fills the window's column and scrolls inside
     // it: without `grow` and `min_h(0)` the pane grew to its content, nothing scrolled, and what fell below the
     // window could not be pressed (Scout's Send, when the accounts came above the team).
+    let follow_end = s.home.follow_end.clone();
+    let visit = s.page_visit;
     col()
         .w_full()
         .grow(1.0)
@@ -2581,6 +2588,14 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
         .child(col().key("home-room-below").grow(1.0).min_h(0.0))
         .scroll(ScrollSpec { stick_bottom: false })
         .key("home-pane")
+        .on_scroll_offset(move |at| {
+            if follow_end.get().0 != visit { follow_end.set((visit, false)); }
+            // FirstLaunch.tsx:335–339 sets atEnd on a real scroll,
+            // not when a measuring observer discovers that content fits.
+            if rune::scroll_watch_state().0 {
+                follow_end.set((visit, at.max[1] - at.offset[1] < 4.0));
+            }
+        })
         .on_pointer_move_local(|s: &mut State, at, tx| cover_pointer(s, Some(at), tx))
         .on_hover_change(|s: &mut State, over, tx| {
             if !over {
@@ -2596,7 +2611,16 @@ pub(super) fn home_view(s: &State, p: &Palette) -> El {
             }
             s.home.fit.pane_height = Some(h);
             s.home.fit.decide();
+            follow_home_end(s, tx);
         })
+}
+
+/// FirstLaunch.tsx:340–348 observes the pane and its content. On their
+/// size changes only, follow the reader's own choice of the end.
+fn follow_home_end(s: &State, tx: &mut Tx) {
+    if s.home.follow_end.get() == (s.page_visit, true) {
+        tx.scroll_to_bottom_instant("home-pane");
+    }
 }
 
 /// StarterList.tsx:121–132 / shell.css:6643–6668: unfilled links, not composer chips.
