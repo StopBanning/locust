@@ -89,3 +89,70 @@ fn the_message_jumped_to_is_marked_for_a_moment_and_does_not_move() {
     for _ in 0..30 { rt.frame(0.016); }
     assert!(drawn(&rt, rune::render::KIND_RECT, "find-now").is_empty(), "and then no more");
 }
+
+// PromptRail.tsx:68–82 and promptRail.ts:98–100: actual mark press lands the
+// bubble itself at the top, gliding except under reduced motion.
+#[test]
+fn job207_a_prompt_rail_press_glides_the_bubble_to_the_top_or_jumps_under_reduced_motion() {
+    for reduced in [false, true] {
+        let mut s = State::default();
+        crate::scenes::thread_busy_164_scene::dark(&mut s);
+        let mut rt = Box::new(rune::Runtime::with_text(
+            s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0),
+            rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
+        ));
+        rt.set_system_reduced_motion(reduced);
+        for _ in 0..20 { rt.frame(0.016); }
+        let port = part(&rt, "messages");
+        rt.wheel(port[0] + port[2] / 2.0, port[1] + port[3] / 2.0, 100.0);
+        for _ in 0..10 { rt.frame(0.016); }
+        let target = "mission_j164_1/ledger-item-0-person-bubble";
+        let before = part(&rt, target)[1];
+        assert!(before < port[1] - 100.0, "the bubble starts far above the scrolled reader");
+        let (x, y) = rt.find("prompt-rail-mark-0").expect("the real first rail mark");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let first = part(&rt, target)[1];
+        if reduced {
+            assert!((first - port[1]).abs() < 1.5, "reduced motion lands on the first frame: {first}");
+        } else {
+            assert!(first > before && first < port[1] - 2.0, "the first drawn frame is travelling: {before} -> {first}");
+        }
+        for _ in 0..80 { rt.frame(0.016); }
+        assert!((part(&rt, target)[1] - port[1]).abs() < 1.5, "the bubble, not the taller enclosing row, reaches the viewport top");
+    }
+}
+
+// PromptRail.tsx:42–46,185–187: a real open menu keeps Ctrl+Alt arrows,
+// even when it is not one of the composer's handful of menu flags.
+#[test]
+fn job207_a_visible_conversation_menu_keeps_the_prompt_rails_key() {
+    let mut s = State::default();
+    crate::scenes::thread_busy_164_scene::dark(&mut s);
+    let mut rt = Box::new(rune::Runtime::with_text(
+        s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
+    ));
+    for _ in 0..30 { rt.frame(0.016); }
+    let port = part(&rt, "messages");
+    rt.wheel(port[0] + port[2] / 2.0, port[1] + port[3] / 2.0, 100.0);
+    for _ in 0..15 { rt.frame(0.016); }
+    let (x, y) = rt.find("recent-mission_j164_1").expect("conversation row");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    for _ in 0..12 { rt.frame(0.016); }
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.role == "menu" && e.visible[2] > 0.0 && e.visible[3] > 0.0));
+    let bubble = "mission_j164_1/ledger-item-0-person-bubble";
+    let before = part(&rt, bubble)[1];
+    let event = KeyEvent { key: Key::Up, mods: rune::Mods { ctrl: true, alt: true, ..Default::default() } };
+    rt.key(event.clone());
+    for _ in 0..80 { rt.frame(0.016); }
+    assert!((part(&rt, bubble)[1] - before).abs() < 1.5, "a menu never lets the rail move the reading position");
+    rt.key(Key::Escape.into());
+    for _ in 0..12 { rt.frame(0.016); }
+    rt.key(event);
+    for _ in 0..80 { rt.frame(0.016); }
+    assert!((part(&rt, bubble)[1] - before).abs() > 10.0, "the same real key moves the thread after closing the menu");
+}
