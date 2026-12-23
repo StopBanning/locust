@@ -12,7 +12,7 @@ use std::{
     cell::RefCell,
     io::{self, BufRead, BufReader, Read, Write},
     net::Shutdown,
-    os::{fd::{AsRawFd, RawFd}, unix::{fs::{OpenOptionsExt, PermissionsExt}, net::{UnixListener, UnixStream}}},
+    os::{fd::{AsRawFd, RawFd}, unix::{fs::{FileTypeExt, OpenOptionsExt, PermissionsExt}, net::{UnixListener, UnixStream}}},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
@@ -124,11 +124,25 @@ impl Server {
     pub(super) fn start(store: Store, host: Shared) -> Result<Self, String> {
         let root = store.root().to_path_buf();
         let socket = root.join(SOCKET);
-        let lock_path = store.check(&root.join(LOCK)).map_err(|e| e.to_string())?;
+        let lock_path = root.join(LOCK);
+        if store.check(&lock_path).map_err(|e| e.to_string())? != lock_path {
+            return Err("The browser window's lock must be its own file.".into());
+        }
         let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600)
-            .open(lock_path).map_err(|_| "The browser window's lock could not be opened.".to_owned())?;
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&lock_path).map_err(|_| "The browser window's lock could not be opened.".to_owned())?;
+        if !lock.metadata().is_ok_and(|m| m.is_file()) {
+            return Err("The browser window's lock must be its own file.".into());
+        }
         lock.try_lock().map_err(|_| "Another Locust window already offers this browser.".to_owned())?;
-        let _ = std::fs::remove_file(&socket);
+        lock.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|_| "The browser window's lock could not be made private.".to_owned())?;
+        match std::fs::symlink_metadata(&socket) {
+            Ok(m) if m.file_type().is_socket() => std::fs::remove_file(&socket)
+                .map_err(|_| "The stale browser socket could not be removed.".to_owned())?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err("The browser window's socket must be its own file.".into()),
+        }
         let listener = UnixListener::bind(&socket).map_err(|_| "The browser window could not listen on its private socket.".to_owned())?;
         if std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).is_err() {
             let _ = std::fs::remove_file(&socket);
