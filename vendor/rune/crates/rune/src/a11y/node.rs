@@ -84,11 +84,16 @@ impl<S: 'static> Runtime<S> {
             st.drawn.map(f32::to_bits).hash(&mut h);
         }
         // Its box in its viewport's content space, which scrolling leaves alone.
-        let r = rect(self.drawn[i], w.shift);
+        let r = w.clipped(rect(self.drawn[i], w.shift), w.shift);
         [r.x0, r.y0, r.x1, r.y1].map(f64::to_bits).hash(&mut h);
         w.scrolled.hash(&mut h);
         w.clip_bounds.hash(&mut h);
-        w.clip.map(|clip| clip.map(f32::to_bits)).hash(&mut h);
+        // A link can cross a clip edge before the box of its enclosing text changes.
+        if n.text.as_deref().is_some_and(|t| !t.links.is_empty()) {
+            w.clip.map(|[x0, y0, x1, y1]| {
+                [x0 + w.shift[0], y0 + w.shift[1], x1 + w.shift[0], y1 + w.shift[1]].map(f32::to_bits)
+            }).hash(&mut h);
+        }
         self.env.scale.to_bits().hash(&mut h);
         self.drawn_scale.get(i).map(|v| v.to_bits()).hash(&mut h);
         (n.vis.pixels.is_some(), n.vis.surface.is_some()).hash(&mut h);
