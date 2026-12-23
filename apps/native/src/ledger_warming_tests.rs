@@ -496,9 +496,12 @@ fn job207_the_prepared_thread_draws_the_exact_cold_rows() {
     rt.frame(0.016);
     assert!(rt.state.ledger_history.is_some());
     let actual = |rt: &rune::Runtime<State>| rt.elements().into_iter()
-        .filter(|e| !e.exiting && e.opacity > 0.0 && (e.key.is_some() || e.text.is_some()))
+        .filter(|e| !e.exiting)
         .map(|e| (e.key,e.role,e.text,e.rect)).collect::<Vec<_>>();
+    let all_paths = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+        .filter(|e| !e.exiting).map(|e| (e.path, e.parent, e.visible, e.label, e.help)).collect::<Vec<_>>();
     let prepared = actual(&rt);
+    let prepared_paths = all_paths(&rt);
     assert!(prepared.iter().any(|(_,_,words,_)| words.as_ref().is_some_and(|w| w.contains(ANSWER))));
     let items = &rt.state.ledger.as_ref().unwrap().items;
     assert!(items.iter().any(|item| matches!(item,ledger::Item::Tool { .. })));
@@ -513,5 +516,6 @@ fn job207_the_prepared_thread_draws_the_exact_cold_rows() {
     rt.frame(0.016);
     rt.settle_all();
     rt.frame(0.016);
-    assert_eq!(actual(&rt), prepared, "exact drawn row keys, text, order and rectangles agree");
+    assert_eq!(actual(&rt), prepared, "all mounted element keys, roles, text, order and rectangles agree");
+    assert_eq!(all_paths(&rt), prepared_paths, "all mounted paths, parents, visible rectangles and accessible words agree");
 }
