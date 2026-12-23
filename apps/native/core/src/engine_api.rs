@@ -104,6 +104,11 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn shut_down(&self);
     /// Wait until the endings asked for by [`EngineApi::shut_down`] are written.
     fn wait_for_shutdown(&self);
+    /// An explicit final answer from the owner, not this process's error map.
+    /// Unsupported/old implementations cannot confirm that a quit is safe.
+    fn shutdown_receipt(&self) -> Result<(), String> {
+        Err(crate::quit_receipt::MISSING.into())
+    }
     /// Whether an added account currently has a live turn running in this engine.
     fn account_in_use(&self, agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
         let _ = (agent, account_id);
@@ -223,7 +228,9 @@ impl EngineApi for InProcess {
     }
     fn wait_for_shutdown(&self) {
         native::wait_for_shutdown();
-        self.chat_shutdown();
+    }
+    fn shutdown_receipt(&self) -> Result<(), String> {
+        native::shutdown_receipt()
     }
     fn account_in_use(&self, agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
         native::account_in_use(agent, account_id)

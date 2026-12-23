@@ -174,6 +174,7 @@ pub mod door_routines;
 pub mod edit_check;
 pub mod engine;
 pub mod engine_api;
+mod quit_receipt;
 pub mod engine_process;
 pub mod folder_commit;
 pub mod diff_notes;

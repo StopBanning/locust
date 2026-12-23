@@ -3653,10 +3653,10 @@ fn on_quit(s: &mut State, _: &mut Tx) {
         stop_this_windows_turns(s);
     } else {
         locust_core::agents::dispose_probes();
-        locust_core::engine_api::api().shut_down();
-        locust_core::engine_api::api().wait_for_shutdown();
+        let engine = locust_core::engine_api::api();
+        engine.shut_down();
         // index.ts:11606-11609 on main: a quit that could not write its checkpoint exits 1.
-        if let Some(why) = locust_core::native::shutdown_failed() {
+        if let Err(why) = engine.shutdown_receipt() {
             eprintln!("{why}");
             std::process::exit(1);
         }
@@ -5099,8 +5099,16 @@ fn main() {
     // The window is gone: let cancelled records land (bounded; an unresponsive server is killed by its watchdog).
     // Then whatever the quit was asked for: an update's install (index.ts:11590-11598). A quit that could not write its
     // checkpoint exits 1 and installs nothing (index.ts:11610-11613).
-    let waited = || locust_core::engine_api::api().wait_for_shutdown();
-    if let Err(why) = quit_to_install::LAST_STEP.end(waited, locust_core::native::shutdown_failed) {
+    let engine = locust_core::engine_api::api();
+    let failed = if headless {
+        // Tooling never joins the sidecar or requests an install.
+        engine.wait_for_shutdown();
+        locust_core::native::shutdown_failed()
+    } else {
+        engine.shut_down(); // idempotent if on_close or on_quit already asked
+        engine.shutdown_receipt().err()
+    };
+    if let Err(why) = quit_to_install::LAST_STEP.end(|| {}, || failed) {
         eprintln!("{why}");
         std::process::exit(1);
     }

@@ -1,9 +1,9 @@
 //! A private loopback wire between two real process owners. The engine cuts
 //! short a synthetic ledger; the window may install only with an explicit
 //! final receipt, and a second request must not perform another write.
-//! Electron main/index.ts:11561–11613 and bounded-shutdown.ts.
+//! Electron main/index.ts:11512–11559 and bounded-shutdown.ts.
 use super::*;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 
 const FIXTURE: &str = "LOCUST_TEST_QUIT_RECEIPT_FIXTURE";
@@ -98,4 +98,54 @@ fn the_engine_keeps_its_final_quit_receipt_for_the_window() {
             assert_eq!(first, json!({"ok":{"shutdown":"complete"}}), "only the explicitly confirmed receipt permits install");
         }
     }
+}
+
+#[test]
+fn a_single_window_never_reasks_or_accepts_an_unconfirmed_quit() {
+    use crate::engine_api::EngineApi;
+    for (wire, success) in [
+        (Some(json!({"ok":{"shutdown":"complete"}})), true),
+        (Some(json!({"ok":null})), false),
+        (Some(json!({"error":"Synthetic ledger write failed"})), false),
+        (None, false),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = crate::engine_process::Client::chat_loopback(listener.local_addr().unwrap());
+        let first = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["op"], "shut-down");
+            if let Some(wire) = wire { writeln!(socket, "{wire}").unwrap(); }
+            drop(socket);
+            listener
+        });
+        client.shut_down();
+        let result = client.shutdown_receipt();
+        assert_eq!(result.is_ok(), success, "{result:?}");
+        let listener = first.join().unwrap();
+        client.shut_down();
+        assert_eq!(result, client.shutdown_receipt());
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock,
+            "the second request never reaches the engine");
+    }
+}
+
+#[test]
+fn a_late_receipt_cannot_turn_an_unknown_quit_into_success() {
+    use crate::quit_receipt::{QuitReceipt, MISSING};
+    let receipt = Arc::new(QuitReceipt::new());
+    let (release, held) = std::sync::mpsc::channel();
+    let (finished, answer) = std::sync::mpsc::channel();
+    receipt.ask("test-quit", || move || {
+        held.recv().unwrap();
+        finished.send(()).unwrap();
+        Ok(())
+    });
+    assert_eq!(receipt.wait(Duration::from_millis(1)), Err(MISSING.into()));
+    release.send(()).unwrap();
+    answer.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(receipt.wait(Duration::from_secs(30)), Err(MISSING.into()));
+    receipt.ask("test-quit", || -> fn() -> Result<(), String> { panic!("quit asked twice") });
 }

@@ -190,6 +190,7 @@ pub mod hooks {
         settle_turn_threads();
         clear_poison();
         super::reset_relay_state();
+        super::reset_shutdown_receipt();
         super::CLOSING.store(false, std::sync::atomic::Ordering::SeqCst);
         #[cfg(test)]
         OPENCODE_ONE.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1749,7 +1750,9 @@ pub fn stop(conversation: &str) -> Result<String, String> {
         .ok_or_else(|| "This window did not start that turn, so it will not stop it.".to_string())
 }
 
-static SHUTDOWN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+static SHUTDOWN: std::sync::LazyLock<Mutex<Arc<crate::quit_receipt::QuitReceipt>>> =
+    std::sync::LazyLock::new(|| Mutex::new(Arc::new(crate::quit_receipt::QuitReceipt::new())));
+const SHUTDOWN_RECEIPT_WAIT: Duration = Duration::from_secs(25);
 
 /// Set once the window closes (codex-mission.ts:4031 `disposed`): no start after it, whatever asks for one.
 static CLOSING: AtomicBool = AtomicBool::new(false);
@@ -1771,43 +1774,70 @@ pub fn shutdown_failed() -> Option<String> {
 /// write its terminal record (the runtime's own watchdog kills an unresponsive server after five seconds). The UI
 /// thread never waits here; `wait_for_shutdown` runs after the window is gone.
 pub fn shutdown_in_background() {
-    // The sidecar owns probes begun during its own route admission. The window quit also disposes
-    // its separate discovery service. Like the window, don't dispose the other in-process tests.
-    #[cfg(not(test))]
-    crate::agents::dispose_probes();
-    shutdown_in_background_for(Duration::from_secs(8));
+    start_shutdown(Duration::from_secs(8), true);
 }
 
+/// Synthetic successive quits use new receipts; the process's production
+/// shutdown entry above remains single-shot.
 pub fn shutdown_in_background_for(limit: Duration) {
-    // codex-mission.ts `dispose`: the turns the quit cuts short are named before they are told to stop, since each
-    // leaves the running list as it settles.
-    crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
-    CLOSING.store(true, Ordering::SeqCst);
-    let cut_short = with_running(|m| {
-        m.values().for_each(|f| f.store(true, Ordering::Relaxed));
-        running_turn_ids(m)
-    });
-    let handle = std::thread::Builder::new()
-        .name("native-shutdown".into())
-        .spawn(move || {
+    #[cfg(test)]
+    reset_shutdown_receipt();
+    start_shutdown(limit, false);
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn reset_shutdown_receipt() {
+    let mut held = crate::invariants::lock(&SHUTDOWN);
+    if held.asked() {
+        let _ = held.wait(SHUTDOWN_RECEIPT_WAIT);
+    }
+    *held = Arc::new(crate::quit_receipt::QuitReceipt::new());
+}
+
+fn start_shutdown(limit: Duration, stop_chat: bool) {
+    let receipt = crate::invariants::lock(&SHUTDOWN).clone();
+    receipt.ask("native-shutdown", || {
+        // Dispose probes only in the process that owns them; admission closes
+        // before the worker waits on any turn or transport.
+        CLOSING.store(true, Ordering::SeqCst);
+        crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
+        // codex-mission.ts dispose names the turns before asking them to stop,
+        // since each leaves the running list as it settles.
+        let cut_short = with_running(|m| {
+            m.values().for_each(|f| f.store(true, Ordering::Relaxed));
+            running_turn_ids(m)
+        });
+        move || {
+            #[cfg(not(test))]
+            crate::agents::dispose_probes();
             let deadline = Instant::now() + limit;
             while with_running(|m| !m.is_empty()) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(25));
             }
+            let still_running = with_running(|m| !m.is_empty());
             checkpoint_cut_short(&cut_short);
-        });
-    if let Ok(handle) = handle {
-        *SHUTDOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+            if stop_chat { crate::chat_host::stop_local(); }
+            if let Some(why) = shutdown_failed() { return Err(why); }
+            if still_running {
+                return Err("Locust stopped waiting before every turn could write its ending. The update was not installed.".into());
+            }
+            Ok(())
+        }
+    });
+}
+
+/// Legacy callers can wait without making a receipt disappear for the real quit.
+pub fn wait_for_shutdown() {
+    let receipt = crate::invariants::lock(&SHUTDOWN).clone();
+    if receipt.asked() {
+        let _ = receipt.wait(SHUTDOWN_RECEIPT_WAIT);
     }
 }
 
-/// After the window has closed (nothing is drawing any more): let the cancelled records land, bounded by the same
-/// limit the background thread uses. Returns at once when no turn was running.
-pub fn wait_for_shutdown() {
-    let handle = SHUTDOWN.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(handle) = handle {
-        let _ = handle.join();
-    }
+/// The final, cached disposition of this process's only actual quit.
+pub(crate) fn shutdown_receipt() -> Result<(), String> {
+    let receipt = crate::invariants::lock(&SHUTDOWN).clone();
+    receipt.wait(SHUTDOWN_RECEIPT_WAIT)
 }
 
 /// Each running turn's own id, oldest first: of the keys that share one stop flag (its conversation's anchor, a slot,

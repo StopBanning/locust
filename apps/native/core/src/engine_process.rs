@@ -463,11 +463,11 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
         }
         "shut-down" => {
             engine.shut_down();
-            engine.wait_for_shutdown();
+            let receipt = engine.shutdown_receipt();
             // The door closes with the engine: its connection file goes, so no app reaches a Locust that is not there.
             let doors: Vec<&'static crate::door::Door> = crate::invariants::lock(&DOORS).clone();
             doors.iter().for_each(|door| door.dispose());
-            Ok(Value::Null)
+            receipt.map(|()| json!({"shutdown": "complete"}))
         }
         "door" => change_door(door_change_from(&request["door"])?).map(|state| door_state_json(&state)),
         "room-notices" => {
@@ -534,16 +534,15 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
             Ok(request) => answer(engine, &request),
             Err(_) => json!({"error": "The engine could not read that request."}),
         };
+        if request_was(&line, "shut-down") { let _ = stream.set_write_timeout(Some(REPLY_WAIT)); }
         let mut out = &stream;
-        if out.write_all(format!("{reply}\n").as_bytes()).is_err() {
-            return;
-        }
-        // Decision 3's default: quitting the window stops its turns. Once their endings are written and the window
-        // told, `locust-native --engine` has nothing left to run, so it ends; the next window, Quick Ask or `--ask`
-        // starts one.
+        let written = out.write_all(format!("{reply}\n").as_bytes());
+        // A lost reply is not permission to keep a closing engine resident.
+        // A failed/unknown receipt is likewise never a clean process exit.
         if EXIT_ON_SHUTDOWN.load(Ordering::Relaxed) && request_was(&line, "shut-down") {
-            std::process::exit(0);
+            std::process::exit(if written.is_ok() && reply["ok"]["shutdown"] == "complete" { 0 } else { 1 });
         }
+        if written.is_err() { return; }
     }
 }
 
@@ -851,7 +850,7 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
 /// The connection side of a [`Client`], shared with its reader thread.
 struct Inner {
     socket: PathBuf,
-    shutting: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+    shutting: Arc<crate::quit_receipt::QuitReceipt>,
     restart: Option<Restart>,
     last_restart: std::sync::Mutex<Option<std::time::Instant>>,
     restarted: AtomicBool,
@@ -903,7 +902,7 @@ impl Client {
         Client {
             inner: Arc::new(Inner {
                 socket,
-                shutting: std::sync::Mutex::new(None),
+                shutting: Arc::new(crate::quit_receipt::QuitReceipt::new()),
                 restart,
                 last_restart: std::sync::Mutex::new(None),
                 restarted: AtomicBool::new(false),
@@ -1333,24 +1332,26 @@ impl EngineApi for Client {
         self.inner.chat_away.store(if away { 2 } else { 1 }, Ordering::Relaxed);
     }
     fn shut_down(&self) {
-        // Asked from the UI thread as the window closes, which must not wait: the request goes on its own thread, and
-        // its reply (once every ending is written) is what `wait_for_shutdown` waits for.
-        self.inner.shut.store(true, Ordering::Relaxed);
-        crate::invariants::lock(&self.inner.conversation_starts).take();
-        let socket = self.inner.socket.clone();
-        let handle = std::thread::Builder::new()
-            .name("locust-engine-shut-down".into())
-            .spawn(move || {
-                let _ = Client::new(socket).call(json!({"op": "shut-down"}));
-            })
-            .ok();
-        *crate::invariants::lock(&self.inner.shutting) = handle;
-        self.changing(());
+        // on_close and on_quit can both ask. They share the same one-shot
+        // request and result, without restarting an engine that's gone away.
+        self.inner.shutting.ask("locust-engine-shut-down", || {
+            self.inner.shut.store(true, Ordering::Relaxed);
+            crate::invariants::lock(&self.inner.conversation_starts).take();
+            self.changing(());
+            let inner = self.inner.clone();
+            move || {
+                let answer = inner.call(json!({"op": "shut-down"})).map_err(|why|
+                    format!("{} {why}", crate::quit_receipt::MISSING))?;
+                if answer["shutdown"] == "complete" { Ok(()) }
+                else { Err(crate::quit_receipt::MISSING.into()) }
+            }
+        });
     }
     fn wait_for_shutdown(&self) {
-        if let Some(handle) = crate::invariants::lock(&self.inner.shutting).take() {
-            let _ = handle.join();
-        }
+        if self.inner.shutting.asked() { let _ = self.shutdown_receipt(); }
+    }
+    fn shutdown_receipt(&self) -> Result<(), String> {
+        self.inner.shutting.wait(REPLY_WAIT)
     }
     fn door(&self, change: DoorChange) -> Result<crate::door::State, String> {
         self.call(json!({"op": "door", "door": door_change_json(change)})).map(|v| door_state_from(&v))
