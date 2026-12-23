@@ -655,6 +655,32 @@ mod tests {
     }
 
     #[test]
+    fn full_screen_menu_equivalent_runs_the_window_key_once() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        let mut rt = fields_runtime(false);
+        rt.on_key = Some(|s, ev, tx| {
+            if ev.mods.ctrl && ev.is_command('f') {
+                s.app_keys += 1;
+                tx.toggle_full_screen();
+                true
+            } else {
+                false
+            }
+        });
+        let menu_runs = Arc::new(AtomicUsize::new(0));
+        let counter = menu_runs.clone();
+        let fallback = Unhandled::Menu(Arc::new(move || { counter.fetch_add(1, Ordering::Relaxed); }));
+        let mods = Mods { cmd: true, ctrl: true, logo: true, ..Mods::default() };
+        rt.physical_then(PhysicalInput::Key { key: PhysicalKeyCode::KeyF, mods, pressed: true, repeat: false },
+            Some(KeyEvent { key: Key::Command('f'), mods }), None, Some(fallback));
+        rt.frame(0.0);
+        assert_eq!(rt.state.app_keys, 1);
+        assert!(rt.take_toggle_full_screen());
+        assert_eq!(menu_runs.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn physical_paste_uses_app_handler_without_a_focused_editor() {
         fn view(_: &String, _: &mut Cx<String>) -> El {
             el().size(100.0, 100.0).on_paste(|s: &mut String, text, _| *s = text.into())

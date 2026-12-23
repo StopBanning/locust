@@ -26,14 +26,14 @@ unsafe extern "C" {
 /// At a window's start: the standard items, when the app asked (`App::standard_menus`) or the
 /// menu bar is still winit's default for a regular app as the first window starts. Once per
 /// process.
-pub(crate) fn install(opt_in: bool) {
+pub(crate) fn install(opt_in: bool, file_close: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     if INSTALLED.with(Cell::get) { return; }
     let app = NSApplication::sharedApplication(mtm);
     let default = !CHECKED.with(|c| c.replace(true)) && default_macos::is_winit_default(&app);
     if !opt_in && !default { return; }
     INSTALLED.with(|i| i.set(true));
-    default_macos::add_standard(&app);
+    default_macos::add_standard(&app, file_close);
     hook_view_class();
 }
 

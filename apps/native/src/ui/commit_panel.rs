@@ -290,8 +290,11 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let gap = l.t.px("space-3"); // shell.css:23488,23501,23535,23573,23619
     let mut card = col().w_full().max_w(380.0).gap(gap).padding(l.t.px("space-4"))
         .fill(l.c("bg-raised-2")).radius(crate::look::shape::COMMIT_PANEL_CARD).border(1.0, l.c("border-strong")).border_layout()
-        .box_shadow(l.t.shadows("shadow-menu").first().copied().unwrap_or_default())
         .key("commit-form").role("dialog").label("Commit");
+    // shell.css:23507, tokens.css:589,912.
+    for shadow in l.t.shadows("shadow-menu") {
+        card = card.box_shadow(shadow);
+    }
     let said = |words: &str, tone: Color| {
         text(words.to_owned()).font(type_::BODY.lh(type_::BODY.size * 1.5)).color(tone).w_full().wrap_anywhere()
     };
@@ -537,6 +540,18 @@ mod tests {
         };
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn light_commit_panel_paints_electrons_outer_shadow_ring() {
+        let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+        let light = tokens.split_once(":root[data-theme='light'] {").unwrap().1;
+        let shadow = light.split_once("--lc-shadow-menu: ").unwrap().1.split(';').next().unwrap();
+        let ring = shadow.rsplit_once("rgba(").unwrap().1;
+        let expected = crate::look::parse_color(&format!("rgba({ring}")).unwrap().premul(1.0);
+        let rt = panel(false);
+        let (rect, _) = rt.presented("commit-form").unwrap();
+        assert!(rt.instances.iter().any(|i| i.border == expected && i.rect[2] > rect[2]));
     }
 
     fn press(rt: &mut Runtime<State>, key: &str) {

@@ -106,9 +106,22 @@ impl TrayDoor for RefCell<&mut WindowTray> {
 
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn application(app: rune::App<State>, background: bool) -> rune::App<State> {
+    #[cfg(target_os = "macos")]
+    let app = app.standard_menus_with_file_close()
+        // Electron v44.7.0 lib/browser/api/menu-item-roles.ts:89–92,101–103,211–217,229–231.
+        .menu_item(rune::MenuItem::new("Delete", |_, tx| {
+            tx.send_key(rune::KeyEvent { key: rune::Key::Delete, mods: rune::Mods::default() });
+        }).menu("Edit"))
+        .menu_item(rune::MenuItem::new("Toggle Full Screen", |_, tx| tx.toggle_full_screen())
+            .menu("View").key_equivalent("ctrl+cmd+f".parse().expect("full screen equivalent")).keys_first())
+        .menu_item(rune::MenuItem::new("Zoom", |_, tx| tx.toggle_maximized()).menu("Window"))
+        .menu_item(rune::MenuItem::separator().menu("Window"))
+        .menu_item(rune::MenuItem::new("Bring All to Front", |_, _| crate::os_hosts::bring_all_to_front()).menu("Window"));
     let handle = app.handle();
     let app = app.init(move || {
         let mut s = State::default();
+        #[cfg(target_os = "macos")]
+        { s.native_appearance = Some(crate::os_hosts::set_app_appearance); }
         let tray = WindowTray::new(handle, |pick| crate::os_hosts::menu_bar(pick), background);
         #[cfg(target_os = "macos")]
         let tray = WindowTray { set_badge: Box::new(crate::os_hosts::set_dock_badge), ..tray };

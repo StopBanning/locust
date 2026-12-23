@@ -493,6 +493,7 @@ pub(super) struct State {
     pub(super) demo: bool,
     // None follows the system; snapshot scenes explicitly choose an appearance.
     pub(super) appearance: Option<bool>,
+    pub(super) native_appearance: Option<fn(locust_core::workspace_settings::ThemeChoice)>,
     /// The window is on a Mac's glass (window_glass.rs): set once by the real window, never in a headless run.
     pub(super) mac_glass: bool,
     /// macOS would not make the glass view when Liquid was last asked for (window_glass.rs `attach_glass`).
@@ -917,6 +918,7 @@ impl Default for State {
             window_send_id: None,
             demo: false,
             appearance: None,
+            native_appearance: None,
             mac_glass: false,
             glass_refused: false,
             gallery: false,

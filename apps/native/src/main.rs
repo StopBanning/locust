@@ -2605,6 +2605,11 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if decision_card::handle_key(s, event, tx) {
         return true;
     }
+    #[cfg(target_os = "macos")]
+    if event.mods.ctrl && !event.mods.shift && !event.mods.alt && event.is_command('f') {
+        tx.toggle_full_screen();
+        return true;
+    }
     if !event.mods.shift && !event.mods.alt && event.is_command('w') {
         quit_guard_dialog::request_window_close(s, tx);
         return true;

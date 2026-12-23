@@ -283,12 +283,9 @@ fn reload(s: &mut State) {
                 .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
             s.settings_panel.carry_choices = locust_core::carry_on::installed_runtimes();
             let prefs = workspace_settings::load_appearance(store);
-            s.settings_panel.theme = prefs.theme;
+            apply_theme(s, prefs.theme);
             s.settings_panel.look = prefs.look;
             s.settings_panel.glass_ground = prefs.glass_ground;
-            s.appearance = prefs.theme.to_appearance();
-            // Round-trip keeps State.appearance and the stored theme aligned.
-            s.settings_panel.theme = ThemeChoice::from_appearance(s.appearance);
             s.settings_panel.keep_running = locust_core::keep_awake::read_keep_running(
                 &store.root().join(locust_core::keep_awake::BACKGROUND_FILE),
             );
@@ -398,9 +395,16 @@ fn set_code_font(s: &mut State, font: &str, tx: &mut Tx) {
 
 
 
-fn set_theme(s: &mut State, theme: ThemeChoice) {
+pub(super) fn apply_theme(s: &mut State, theme: ThemeChoice) {
     s.settings_panel.theme = theme;
     s.appearance = theme.to_appearance();
+    if let Some(set_native) = s.native_appearance {
+        set_native(theme);
+    }
+}
+
+pub(super) fn set_theme(s: &mut State, theme: ThemeChoice) {
+    apply_theme(s, theme);
     save_appearance_panel(s);
 }
 

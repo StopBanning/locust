@@ -20,6 +20,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 type Cells = (Vec<((u32, u32), u32, u32, Vec<u8>)>, u8, u8, Option<PuppetCut>, bool);
 type PuppetCut = (&'static PetPuppet, u32, u32, Vec<u8>);
 
+#[derive(Clone)]
 pub(crate) enum Sheet {
     Asked,
     Ready {
@@ -55,7 +56,35 @@ pub(crate) struct PetFaces {
     pub(crate) waker: RefCell<Option<rune::Waker>>,
 }
 
+/// Ready sprite assets shared with the team-card export worker.
+#[derive(Clone, Default)]
+pub(crate) struct PetSheets {
+    ready: HashMap<String, Sheet>,
+    other_buddies: HashSet<String>,
+}
+
 impl PetFaces {
+    pub(crate) fn snapshot<'a>(&self, pets: impl Iterator<Item = &'a PetRef>) -> PetSheets {
+        let sheets = self.sheets.borrow();
+        let other_buddies = self.other_buddies.borrow();
+        let mut snapshot = PetSheets::default();
+        for pet in pets {
+            let key = key_of(pet);
+            if let Some(sheet @ Sheet::Ready { .. }) = sheets.get(&key) {
+                if other_buddies.contains(&key) {
+                    snapshot.other_buddies.insert(key.clone());
+                }
+                snapshot.ready.insert(key, sheet.clone());
+            }
+        }
+        snapshot
+    }
+
+    pub(crate) fn restore_snapshot(&mut self, snapshot: PetSheets) {
+        *self.sheets.get_mut() = snapshot.ready;
+        *self.other_buddies.get_mut() = snapshot.other_buddies;
+    }
+
     /// The state the pet face in `slot_key` was last drawn in, for the window's own tests.
     #[cfg(test)]
     pub(crate) fn drawn_state(&self, slot_key: &str) -> Option<PetState> {

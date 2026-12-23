@@ -453,9 +453,12 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
         .fill(l.c("bg-raised-2"))
         .border(1.0, l.c("border-strong"))
         .radius(crate::look::shape::RAIL_FLYOUT_RAIL_FLYOUT)
-        .shadow(if p.dark { 24.0 } else { 18.0 }, if p.dark { 60.0 } else { 48.0 }, Color::BLACK.alpha(if p.dark { 0.6 } else { 0.16 }))
         .child(head)
         .child(rule());
+    // shell.css:18539, tokens.css:589,912 include Light's outer hairline.
+    for shadow in l.t.shadows("shadow-menu") {
+        card = card.box_shadow(shadow);
+    }
     if owned.is_empty() {
         card = card.child(text(empty_line(&teammate.name)).font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_EMPTY_PX, 400.0)).color(l.c("text-muted")).w_full().px(12.0).py(10.0).wrap());
     } else {

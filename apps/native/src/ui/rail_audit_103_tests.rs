@@ -293,3 +293,21 @@ fn title_bar_falls_back_to_build_version_only_without_a_folder() {
     assert_eq!(title(Some(""), "1.2.3"), "Locust 1.2.3");
     assert_eq!(title(None, ""), "Locust");
 }
+
+#[test]
+fn light_rail_flyout_paints_both_electron_menu_shadow_layers() {
+    let rt = capture(state(), |s, _| el().w_full().h_full().children(flyout(s, &Palette::new(false), 80.0)));
+    let tokens = include_str!("../../../desktop/src/renderer/src/tokens.css");
+    let light = tokens.split_once(":root[data-theme='light'] {").unwrap().1;
+    let shadow = light.split_once("--lc-shadow-menu: ").unwrap().1.split(';').next().unwrap();
+    let (drop, ring) = shadow.split_once("), ").unwrap();
+    let colour = |layer: &str| {
+        let rgba = &layer[layer.find("rgba(").unwrap()..];
+        crate::look::parse_color(&format!("{})", rgba.trim_end_matches(')'))).unwrap().premul(1.0)
+    };
+    let [x, y, w, h] = element(&rt, "rail-flyout").rect;
+    let near = |a: f32, b: f32| (a - b).abs() < 0.06;
+    assert!(rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_SHADOW && i.fill == colour(drop)));
+    assert!(rt.instances.iter().any(|i| i.border == colour(ring)
+        && i.rect.into_iter().zip([x - 1.0, y - 1.0, w + 2.0, h + 2.0]).all(|(a, b)| near(a, b))));
+}
