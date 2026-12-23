@@ -773,11 +773,11 @@ impl<S: 'static> Runtime<S> {
             if !self.follow_keeps() { break; }
             animating |= self.build();
         }
-        self.finish_keeps();
         animating |= self.write_drawn_rects();
         self.report_at_bottom();
         animating |= self.report_visible_rows();
         self.report_layout();
+        self.finish_keeps();
         // A report waits for the next frame: draw one to deliver it.
         animating |= self.report_drawn() | self.report_visible();
         self.end_exit_mask();

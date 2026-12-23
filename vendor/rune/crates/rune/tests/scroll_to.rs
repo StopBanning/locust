@@ -204,3 +204,45 @@ fn smooth_keyed_scroll_glides_then_lands_and_reduced_motion_jumps() {
     rt.frame(1.0 / 60.0);
     assert_eq!(at(&rt, "cell2-3"), (180.0, 40.0), "reduced motion lands on the first frame");
 }
+
+
+#[test]
+fn instant_centre_holds_through_first_layout_feedback_but_not_the_wheel() {
+    #[derive(Default)]
+    struct Measured { open: bool, measured: bool }
+    fn view(s: &Measured, _: &mut Cx<Measured>) -> El {
+        if !s.open { return el(); }
+        col().key("pane").w_full().h(200.0).scroll(ScrollSpec { stick_bottom: false })
+            .child(col().w_full()
+                .child(el().key("lead").w_full().h(if s.measured { 300.0 } else { 450.0 })
+                    .on_layout_tx(|s: &mut Measured, _, tx| {
+                        if s.measured { tx.live_only(); return; }
+                        s.measured = true;
+                        tx.instant();
+                    }))
+                .child(el().key("target").w_full().h(40.0))
+                .child(el().w_full().h(400.0)))
+    }
+    let open = || {
+        let mut rt = Runtime::new(Measured::default(), view, (300.0, 300.0), Env::default());
+        rt.frame(0.0);
+        rt.update(|s, tx| { s.open = true; tx.scroll_center_in_instant("pane", "target"); });
+        rt.frame(1.0 / 60.0);
+        rt
+    };
+    let target_y = |rt: &Runtime<Measured>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("target")).unwrap().rect[1];
+    let mut rt = open();
+    assert!((target_y(&rt) - 80.0).abs() < 1.0);
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.measured);
+    assert!((target_y(&rt) - 80.0).abs() < 1.0, "first layout feedback was not allowed to uncentre the card");
+    rt.wheel(100.0, 100.0, 50.0);
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    assert!((target_y(&rt) - 130.0).abs() < 1.0, "manual scroll wins after measurements settle");
+
+    let mut rt = open();
+    rt.wheel(100.0, 100.0, 50.0);
+    for _ in 0..30 { rt.frame(1.0 / 60.0); }
+    assert!(rt.state.measured);
+    assert!((target_y(&rt) - 80.0).abs() > 20.0, "wheel arriving before layout feedback cancels the pending reveal too");
+}
