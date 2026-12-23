@@ -194,3 +194,43 @@ fn the_phone_link_over_it_signs_in_as_this_pc_once_the_line_opens_and_connects_a
     pc.dispose();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_panicking_callback_costs_only_that_frame_and_keeps_delivering_later_frames_and_close() {
+    #[derive(Default)]
+    struct PanicOnBad(Mutex<Vec<String>>);
+
+    impl RelaySocketCallbacks for PanicOnBad {
+        fn on_open(&self) {
+            self.0.lock().unwrap().push("open".into());
+        }
+        fn on_message(&self, text: String) {
+            let bad = text == "bad";
+            self.0.lock().unwrap().push(text);
+            if bad {
+                panic!("boom on bad relay frame");
+            }
+        }
+        fn on_close(&self) {
+            self.0.lock().unwrap().push("close".into());
+        }
+    }
+
+    let client = Arc::new(FakeClient::default());
+    let socket = relay_connector(client.clone())("wss://relay.test/v1/room/r").unwrap();
+    let line = client.line(0);
+    line.on_message("bad".into());
+    line.on_message("after".into());
+    let told = Arc::new(PanicOnBad::default());
+    socket.set_callbacks(told.clone());
+    until("the frame after the panic", || told.0.lock().unwrap().len() == 3);
+    line.on_message("later".into());
+    line.on_close(1006);
+    until("the close after later frame", || {
+        told.0.lock().unwrap().last().is_some_and(|last| last == "close")
+    });
+    assert_eq!(
+        *told.0.lock().unwrap(),
+        vec!["open", "bad", "after", "later", "close"]
+    );
+}
