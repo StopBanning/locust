@@ -143,11 +143,15 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
         }
         let rule = all.iter().find(|e| e.key.as_deref() == Some(&format!("{key}-hairline")));
         if first {
-            assert!(rule.is_none(), "{name}: the first line on a page drops its hairline (:first-child)");
-            assert!(row.rect[1] - line.rect[1] < 1.0, "{name}: first-child drops top padding too");
+            assert!(rule.is_none(), "{name}: no divider before the first joined section");
+            // shell.css:25632,25705–25707 keeps the 14px top inset on the first line.
+            assert_eq!(row.rect[1] - line.rect[1], 14.0);
         } else {
             let rule = rule.unwrap_or_else(|| panic!("no {key}-hairline"));
-            assert_eq!(rule.fill, hairline, "{name}: the hairline");
+            let ink = if *page == SettingsPageId::Teammates {
+                crate::look::tokens(true).color("text-primary").alpha(0.08)
+            } else { hairline };
+            assert_eq!(rule.fill, ink, "{name}: the hairline");
             assert_eq!(rule.rect[3], 1.0, "{name}: one point");
             assert_eq!(rule.rect[2], line.rect[2], "{name}: across the line");
             assert!(rule.rect[1] <= row.rect[1], "{name}: the hairline is above its row");
@@ -192,7 +196,8 @@ fn puts_no_card_around_a_setting_rows_sit_on_the_pane_with_a_hairline_between() 
             // Screens.tsx:3480–3489,3521–3542,3562–3632,3782–3788 with shell.css:25620–25637 enclose these
             // entire groups, never their individual settings. Screens.tsx:3635–3689 gives Updates its own box.
             SettingsPageId::App => &["door-local-box", "your-account-settings-box", "phone-settings-box", "chat-apps-box", "settings-line-voice-typing", "scout-setting", "settings-startup-box", "settings-updates-box", "settings-problem-report-box", "settings-help"],
-            SettingsPageId::Teammates => &["saved-approvals"],
+            // Screens.tsx:2859–2984 joins the three lines into one box (shell.css:25642–25659).
+            SettingsPageId::Teammates => &["settings-teammates-switches", "saved-approvals"],
             // Screens.tsx:2088–2108,2135–2210,3018–3065 and shell.css:25628–25636,25890–25906:
             // only these complete sections are grouped; the setting rows inside still sit on the section.
             SettingsPageId::Chat => &["settings-section-your-commands", "settings-section-how-to-write-one"],
@@ -452,5 +457,48 @@ fn teammates_how_it_works_turns_the_electron_marker_at_both_widths() {
             for _ in 0..3 { rt.frame(ms / 2000.0); }
             assert!((angle(&rt) - quarter).abs() < 0.001);
         }
+    }
+}
+
+#[test]
+fn teammates_joins_three_sections_with_inset_dividers_and_the_line_summary_margin() {
+    let css = include_str!("../../../desktop/src/renderer/src/shell.css");
+    let specific = ".lc-settings__pane .lc-settings__section--line .lc-settings__more {";
+    let rule = css.split_once(specific).unwrap().1.split_once('}').unwrap().0;
+    let summary_margin: f32 = rule.split_once("margin-top: ").unwrap().1
+        .split_once("px;").unwrap().0.parse().unwrap();
+    let inset: f32 = css.split_once("--lc-settings-box-pad: ").unwrap().1
+        .split_once("px;").unwrap().0.parse().unwrap();
+    assert!(css.contains("margin-bottom: 0;\n  border-bottom-left-radius: 0;"));
+    for width in [1200.0, 620.0] {
+        let mut rt = window(SettingsPageId::Teammates);
+        // At 620px the 208px navigation, 72px shell spacing, 16px pane padding,
+        // and 32px box inset leave 292px before any scrollbar lane. The switch
+        // and 24px row gap leave room for the lede to wrap.
+        rt.set_viewport((width, 4000.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let all = shown(&rt);
+        let card = keyed(&all, "settings-teammates-switches");
+        let near = |a: f32, b: f32| assert!((a-b).abs() < 0.25, "{a} vs {b}");
+        near(card.radius, 12.0);
+        let mut bottom = card.rect[1];
+        for (i, (key, fold)) in [("auto-mode", "auto-mode"), ("plans", "plans"), ("own-skills", "own-skills")].into_iter().enumerate() {
+            let line = keyed(&all, &format!("settings-line-{key}"));
+            let row = keyed(&all, &format!("settings-line-{key}-row"));
+            let more = keyed(&all, &format!("how-it-works-{fold}"));
+            let slot = rt.elements()[more.parent.expect("summary line")].rect;
+            near(line.rect[1], bottom);
+            near(row.rect[0] - card.rect[0], inset);
+            near(card.rect[0] + card.rect[2] - row.rect[0] - row.rect[2], inset);
+            near(slot[1] - row.rect[1] - row.rect[3], summary_margin);
+            if i > 0 {
+                let divider = keyed(&all, &format!("settings-line-{key}-hairline"));
+                near(divider.rect[0], row.rect[0]);
+                near(divider.rect[1], bottom);
+                near(divider.rect[2], row.rect[2]);
+            }
+            bottom = line.rect[1] + line.rect[3];
+        }
+        near(bottom, card.rect[1] + card.rect[3]);
     }
 }
