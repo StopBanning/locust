@@ -308,3 +308,23 @@ fn job209_commit_receipt_pull_request_link_opens_and_reports_refusal() {
         assert!(matches!(rt.state.commit.result, Some(CommitResult::Done { .. })));
     }
 }
+
+#[test]
+fn job209_commit_receipt_returned_open_failure_stays_beside_the_receipt_until_success() {
+    let mut s = fixture();
+    s.commit.result = Some(CommitResult::Done {
+        sha: "1234567".into(), branch: "example".into(), files: 1, left_out: vec![],
+        new_branch: None, pushed: Some(true),
+        pull_request_url: Some("https://github.com/example/project/pull/7".into()), after: None,
+    });
+    // An opener refusing a validated address, never the real browser.
+    s.commit.test_link_open = Some(|_, _| Err("That link could not be opened. Nothing on this machine changed.".into()));
+    let mut rt = rendered(s);
+    press(&mut rt, "commit-pr-link");
+    let refusal = "That link could not be opened. Nothing on this machine changed.";
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(refusal)));
+    assert!(rt.find("commit-done").is_some());
+    rt.state.commit.test_link_open = Some(|_, _| Ok(()));
+    press(&mut rt, "commit-pr-link");
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some(refusal)));
+}
