@@ -1095,3 +1095,44 @@ fn reads_every_time_when_the_file_cannot_be_stated_as_before() {
     wait_until(|| crate::invariants::lock(&h.reads).len() > 3);
     h.service.dispose();
 }
+
+#[test]
+fn a_panicking_poll_keeps_watching_the_run_and_never_resends_it() {
+    let stat_calls = Arc::new(AtomicUsize::new(0));
+    let stat_calls_in = Arc::clone(&stat_calls);
+    let h = harness(HarnessOpts {
+        stat_transcript: Some(Arc::new(move |_| {
+            if stat_calls_in.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("boom while stating transcript");
+            }
+            None
+        })),
+        ..Default::default()
+    });
+    h.service
+        .start("make hello.txt", None, MissionRoute::default())
+        .expect("start");
+    *crate::invariants::lock(&h.transcript) = write_lines();
+
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while !crate::invariants::lock(&h.emitted)
+        .iter()
+        .any(|ev| ev["type"] == "run.completed")
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        crate::invariants::lock(&h.emitted)
+            .iter()
+            .any(|ev| ev["type"] == "run.completed"),
+        "poll loop should survive a panicking poll and finish reading the transcript"
+    );
+    assert!(stat_calls.load(Ordering::SeqCst) >= 2);
+    let sends = crate::invariants::lock(&h.api_calls)
+        .iter()
+        .filter(|c| matches!(c, ApiCall::Send(_)))
+        .count();
+    assert_eq!(sends, 1, "an uncertain run must never be re-sent");
+    h.service.dispose();
+}
