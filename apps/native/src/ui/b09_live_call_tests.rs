@@ -368,7 +368,11 @@ fn job205_call_show_scrolls_the_first_waiting_card_into_the_thread() {
     assert!(rt.find("voice-call-show").is_none(), "without a question, there is no Show");
     events.send(ask_question(Vec::new())).unwrap();
     events.send(CallEvent::Asks { id: "ask_2".into(), question: locust_core::runtime::codex_voice::ConnectorQuestion {
-        what: "Another action".into(), detail: "second".into(), fields: vec![],
+        what: "Another action".into(),
+        // Space beneath the first card must permit centring it, rather than
+        // clamping to the bottom of the scroll content.
+        detail: "Second action
+".repeat(12), fields: vec![],
     }}).unwrap();
     poll(&mut rt);
     rt.update(|_, tx| tx.scroll_to_instant("messages", 0., 0.));
