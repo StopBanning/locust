@@ -14,6 +14,12 @@ fn row(id: &str, parent: Option<(&str, &str)>, words: &str) -> Value {
 fn append(temp: &Temp, id: &str, event: Value) {
     writeln!(OpenOptions::new().append(true).open(temp.path(id)).unwrap(), "{event}").unwrap();
 }
+fn peer(message: &str) -> Value {
+    json!({"schemaVersion":27,"recordType":"mission.peer","ledgerSequence":9,
+        "occurredAt":"2026-01-01T00:00:01Z","link":{
+        "direction":"received","messageId":message,"peerTeammateId":"tm_peer","occurredAt":"2026-01-01T00:00:01Z"
+    }})
+}
 fn read(temp: &Temp) -> Session {
     Session::new(temp.0.clone(), "root".into())
         .with_headless_replay(Some("2026-01-01T00:03:00Z".parse().unwrap()), true)
@@ -55,13 +61,14 @@ fn reused_projection_rechecks_carry_on_handoff_and_plan_dependencies() {
         event(1,"plan.updated",plan("in_progress")),
         delta(2,"First answer","replace",true),
         event(3,"run.failed",json!({"kind":"authentication-failed","message":"Provider needs sign-in"})),
+        peer("wm_root"),
     ]);
     let mut kept = read(&temp);
     equivalent(&temp,&mut kept);
     let mut handoff = row("switch",Some(("root","route-switch")),"Carry on");
     handoff["metadata"]["runtime"] = json!("claude");
     handoff["metadata"]["startedBy"] = json!({"kind":"carry-on"});
-    write(&temp.path("switch"), &[handoff,event(1,"plan.updated",plan("completed")),delta(2,"Second answer","replace",true),event(3,"run.completed",json!({}))]);
+    write(&temp.path("switch"), &[handoff,event(1,"plan.updated",plan("completed")),delta(2,"Second answer","replace",true),event(3,"run.completed",json!({})),peer("wm_switch")]);
     let stitched = equivalent(&temp,&mut kept);
     assert!(stitched.items.iter().any(|i|matches!(i,Item::Handoff{..})));
     assert_eq!(stitched.turn_metas.last().unwrap().mission_id,"switch");
@@ -69,6 +76,8 @@ fn reused_projection_rechecks_carry_on_handoff_and_plan_dependencies() {
     append(&temp,"switch",delta(4,"A further reply","replace",true));
     let next = equivalent(&temp,&mut kept);
     assert!(next.items.iter().any(|i| matches!(i,Item::Handoff{from,..} if from.mission_id=="root")));
+    assert_eq!(next.peer_link_index.as_ref().unwrap()["root"],[0]);
+    assert_eq!(next.peer_link_index.as_ref().unwrap()["switch"],[1]);
     // A new receipt on the already drained ancestor changes the carried plan
     // for the handoff. The prefix and its dependent handoff must both refresh.
     append(&temp,"root",event(4,"plan.updated",plan("completed")));
