@@ -1422,48 +1422,24 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
         .as_ref()
         .and_then(|st| st.settings.teammate_id.as_deref());
     let mate = tid.and_then(|id| s.teammates.iter().find(|t| t.id == id));
-    let (face_id, face_name, face_look) = match mate {
-        Some(m) => (m.id.as_str(), m.name.as_str(), s.looks.get(&m.id)),
-        None => ("scout", "Scout", None),
-    };
-    let face = crate::look::faces::worn_face(s, &format!("scout-card-{}", card.card_id), face_id, face_name, face_look, 26.0, l);
-
-    // BoardScreen.tsx:210–217: the card's open button contains the fact, face and status.
+    // BoardScreen.tsx:129-134, 210-217: the card's open button holds the face, the fact and its status.
+    let face = mate.map(|m| crate::look::faces::worn_face(s, &format!("scout-card-{}", card.card_id), &m.id, &m.name, s.looks.get(&m.id), 20.0, l));
     let focus_id = card.card_id.clone();
-    let open = row()
-        .w_full()
-        .gap(l.t.px("space-7"))
-        .center_y()
+    let open = crate::conversation_board::wait_open(l, &card.card_id, face, &card.fact.said, Some(mate.map_or("Scout", |m| m.name.as_str())), "Needs you")
         .key(format!("board-scout-{}", card.card_id))
-        .role("button")
-        .label(format!("{} {face_name} Needs you", card.fact.said))
-        .focusable(true)
-        .child(face)
-        .child(
-            col().grow(1.0).min_w(0.0).gap(l.t.px("space-2")).child(
-                text(card.fact.said.clone())
-                    .font(type_::BODY)
-                    .color(l.c("text-primary"))
-                    .wrap(),
-            ).child(
-                row().gap(l.t.px("space-2")).flex_wrap()
-                    .child(text(face_name.to_owned()).font(type_::LABEL.mono()).color(l.c("text-muted")))
-                    .child(text("Needs you").font(type_::LABEL.mono()).color(l.c("amber-text"))),
-            ),
-        )
         .on_press(move |s: &mut State| {
             s.scout.focus_card_id = Some(focus_id.clone());
             crate::home_panel::open_home(s);
         });
 
-    let mut actions = row().w_full().min_w(0.0).gap(l.t.px("space-3")).flex_wrap();
+    let mut actions = Vec::new();
     if view::card_shows_draft(card)
         && let Some(draft) = &card.fact.draft
     {
         let send_label = format!("Send to {}", draft.name);
         let d_send = draft.clone();
         let id_send = card.card_id.clone();
-        actions = actions.child(
+        actions.push(
             controls::primary_button(l, &send_label, false)
                 .role("button")
                 .label(send_label)
@@ -1478,10 +1454,8 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
 
         let d_edit = draft.clone();
         let id_edit = card.card_id.clone();
-        actions = actions.child(
-            controls::button(l, "Change it first", Tone::Neutral, false)
-                .role("button")
-                .label("Change it first")
+        actions.push(
+            crate::conversation_board::wait_boxed(l, "Change it first")
                 .key(format!("board-scout-change-{}", card.card_id))
                 .on_press_tx(move |s: &mut State, tx| {
                     if crate::pages::is(s, crate::pages::Page::Board) {
@@ -1493,7 +1467,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
     }
 
     let id_dismiss = card.card_id.clone();
-    actions = actions.child(
+    actions.push(
         controls::ghost_button(l, "Dismiss")
             .role("button")
             .label("Dismiss")
@@ -1503,19 +1477,7 @@ pub(super) fn board_wait_card(s: &State, card: &ScoutCard, l: &Look) -> El {
             }),
     );
 
-    // .lc-boardwait (shell.css:12055–12067) is raised with an amber-tint edge in both themes.
-    col()
-        .w_full()
-        .min_w(0.0)
-        .gap(l.t.px("space-4"))
-        .px(l.t.px("space-6"))
-        .py(l.t.px("space-5"))
-        .radius(l.t.px("radius-card"))
-        .fill(l.c("bg-raised"))
-        .border(1.0, l.c("amber-tint"))
-        .key(format!("board-scout-panel-{}", card.card_id))
-        .child(open)
-        .child(actions)
+    crate::conversation_board::wait_card(l, format!("board-scout-panel-{}", card.card_id), open, Vec::new(), actions)
 }
 
 /// Home team grid invite tile ("Meet Scout") with separate Not now button (`HomeTeam.tsx`).

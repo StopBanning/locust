@@ -130,11 +130,30 @@ fn runs_electron_never_lists_are_not_on_the_board() {
 }
 
 #[test]
-fn a_request_keeps_its_words_and_buttons_under_its_card() {
+fn a_request_and_its_buttons_are_one_card_with_its_conversation() {
+    // BoardScreen.tsx:153-182 `.lc-boardwait`; shell.css:12055-12130.
     let all = elements(&runtime(busy_board(), 1400.0));
-    let (card, allow) = (rect(&all, "board-card-asks"), rect(&all, "board-allow-asks"));
-    assert!(allow[1] >= card[1] + card[3] - 1.0, "the buttons are under the card: {card:?} {allow:?}");
-    assert_eq!(words(&all, "board-request-ap_asks").as_deref(), Some("wants to run"));
+    let l = crate::look::controls::Look::new(true);
+    let find = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"));
+    let card = find("board-request-ap_asks");
+    assert_eq!((card.fill, card.border, card.border_width), (l.c("bg-raised"), l.c("amber-tint"), 1.0));
+    let open = find("board-card-asks");
+    assert_eq!(open.border_width, 0.0, "the conversation has no box of its own inside the card");
+    let inside = |r: [f32; 4]| r[0] >= card.rect[0] + 17.0 - 0.5 && r[0] + r[2] <= card.rect[0] + card.rect[2] - 17.0 + 0.5
+        && r[1] >= card.rect[1] + 13.0 - 0.5 && r[1] + r[3] <= card.rect[1] + card.rect[3] - 13.0 + 0.5;
+    let command = find("board-command-box-ap_asks");
+    let (allow, deny) = (find("board-allow-asks"), find("board-deny-asks"));
+    for part in [open, command, allow, deny] {
+        assert!(inside(part.rect), "{:?} sits inside {:?}", part.key, card.rect);
+    }
+    assert!((command.rect[1] - open.rect[1] - open.rect[3] - l.t.px("space-4")).abs() < 0.6);
+    assert_eq!(command.fill, l.c("bg-terminal"));
+    assert_eq!((allow.rect[3], deny.rect[3]), (32.0, 32.0));
+    assert!(allow.rect[1] >= command.rect[1] + command.rect[3], "the answers come after what it asks");
+    assert_eq!(allow.fill, l.c("primary-bg"), "Allow once is the filled button");
+    assert_eq!(allow.label.as_deref(), Some("Allow Wren to run this once"));
+    assert_eq!(deny.label.as_deref(), Some("Deny Wren this command"));
+    assert_eq!(words(&all, "board-card-meta-state-asks").as_deref(), Some("wants to run"));
     // That Allow once answers the request is `request_answered_on_board_tests`, on this same view.
 }
 

@@ -285,6 +285,8 @@ pub const BOARD_SCREEN_META_PX: f32 = 13.0;
 pub const BOARD_SCREEN_TITLE_PX: f32 = 20.0;
 /// When a conversation was last written, on its row (shell.css:11776 `.lc-missionrow__when`).
 pub const MISSIONS_WHEN_PX: f32 = 11.0;
+/// `.lc-boardwait__command` (shell.css:12121): `--lc-text-mono-caption` / 1.5 in the code face.
+pub const BOARD_COMMAND: TextStyle = SIDEBAR_MONO_CAPTION.lh(11.5 * 1.5);
 /// A conversation's model on its row, in the interface's face (shell.css:26081 `.lc-missionrow__route`).
 pub const MISSIONS_ROUTE_PX: f32 = 12.5;
 /// Changes commit meta.

@@ -335,28 +335,35 @@ pub fn empty_state(l: &Look, key: &str, icon: &'static rune::Icon, title: &str, 
 pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face: Option<El>, title: &str, meta: (Option<&str>, Option<&str>, &str)) -> El {
     let needs = column == ConversationBoardKey::NeedsYou;
     let border = l.c(if needs { "amber-tint" } else { "border-hairline" });
+    card_lines(l, needs, mission_id, face, title, meta)
+        .key(format!("board-card-{mission_id}"))
+        .px(16.0)
+        .py(12.0)
+        .radius(l.t.px("radius-card"))
+        .border(1.0, border)
+        .border_layout()
+        .fill(l.c("bg-raised"))
+        // shell.css:11992–11995 only lifts the edge; the equally specific Needs you rule comes later (:12040–12042).
+        .hover_border(if needs { border } else { l.c("border-strong") })
+        .hover_group_focus()
+        .label(title.to_owned())
+}
+
+/// The two lines a Board card and a waiting card's open button share (`.lc-convcard`, `.lc-boardwait__open`): the face
+/// beside the title and its meta, pressed as one button.
+fn card_lines(l: &Look, needs: bool, id: &str, face: Option<El>, title: &str, meta: (Option<&str>, Option<&str>, &str)) -> El {
     let mark = face.unwrap_or_else(|| {
         // `.lc-conv__nobody`: an empty ring where a face would be.
         el().size(20.0, 20.0).radius(crate::look::shape::CONVERSATION_BOARD_CONV_CARD_TILE).border(1.0, l.c("border-control")).a11y_hidden()
     });
     row()
-        .key(format!("board-card-{mission_id}"))
         .w_full()
         .min_w(0.0)
-        .px(16.0)
-        .py(12.0)
-        .gap(24.0)
+        .gap(l.t.px("space-7"))
         .center_y()
-        .radius(l.t.px("radius-card"))
-        .border(1.0, border)
-        .fill(l.c("bg-raised"))
-        // shell.css:11992–11995 only lifts the edge; the equally specific Needs you rule comes later (:12040–12042).
-        .hover_border(if needs { border } else { l.c("border-strong") })
-        .hover_group_focus()
         .focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring")) // tokens.css:1007–1015
         .role("button")
-        .label(title.to_owned())
         .child(mark)
         .child(
             col()
@@ -364,9 +371,62 @@ pub fn conv_card(l: &Look, column: ConversationBoardKey, mission_id: &str, face:
                 .shrink()
                 .min_w(0.0)
                 .gap(4.0)
-                .child(text(title.to_owned()).key(format!("board-card-title-{mission_id}")).font(TextStyle::new(crate::look::type_::BOARD_CONVERSATION_TITLE_PX, 400.0)).color(l.c("text-primary")).truncate())
-                .child(card_meta(l, needs, mission_id, meta)),
+                .child(text(title.to_owned()).key(format!("board-card-title-{id}")).font(TextStyle::new(crate::look::type_::BOARD_CONVERSATION_TITLE_PX, 400.0)).color(l.c("text-primary")).truncate())
+                .child(card_meta(l, needs, id, meta)),
         )
+}
+
+/// `.lc-boardwait__open` (BoardScreen.tsx:155-162, 210-217, 236-243; shell.css:12069-12092): the face, the title and
+/// who waits for what, without a box of its own; the caller names it and gives it its press.
+pub fn wait_open(l: &Look, id: &str, face: Option<El>, title: &str, who: Option<&str>, state: &str) -> El {
+    let name = [Some(title), who, Some(state)].into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    card_lines(l, true, id, face, title, (who, None, state)).label(name)
+}
+
+/// `.lc-boardwait` (shell.css:12055-12067): ONE card in Needs you, amber-edged on the raised ground. Its open button,
+/// what it asks, then its buttons (`.lc-boardwait__acts`, 12094-12110) all sit inside it.
+pub fn wait_card(l: &Look, key: String, open: El, said: Vec<El>, acts: Vec<El>) -> El {
+    let acts = acts.into_iter().fold(row().w_full().min_w(0.0).gap(l.t.px("space-3")).center_y().flex_wrap(), |acts, act| {
+        acts.child(act.h(BOARD_WAIT_ACT_HEIGHT))
+    });
+    said.into_iter()
+        .fold(
+            col().key(key).w_full().min_w(0.0).gap(l.t.px("space-4")).px(l.t.px("space-6")).py(l.t.px("space-5"))
+                .radius(l.t.px("radius-card")).fill(l.c("bg-raised")).border(1.0, l.c("amber-tint")).border_layout()
+                .child(open),
+            |card, line| card.child(line),
+        )
+        .child(acts)
+}
+
+/// `.lc-boardwait__acts > button { min-height: 32px }` (shell.css:12103-12110).
+const BOARD_WAIT_ACT_HEIGHT: f32 = 32.0;
+
+/// `.lc-boardwait__command` (shell.css:12113-12124): the command whole on the terminal's ground, at most 9.5 lines of
+/// its own size before it scrolls.
+pub fn wait_command(l: &Look, id: &str, command: El) -> El {
+    let face = crate::look::type_::BOARD_COMMAND;
+    col().key(format!("board-command-box-{id}")).w_full().min_w(0.0)
+        .max_h(9.5 * face.size)
+        .px(l.t.px("space-4")).py(l.t.px("space-3"))
+        .radius(l.t.px("radius-control")).fill(l.c("bg-terminal"))
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .child(command.key(format!("board-command-{id}")).w_full().font(face).color(l.c("text-primary")).wrap_anywhere())
+}
+
+/// `.lc-boardwait__where` (shell.css:12126-12130, the face and size from 26126-26130).
+pub fn wait_where(l: &Look, id: &str, where_: &str) -> El {
+    text(in_where(where_)).key(format!("board-where-{id}")).w_full().font(crate::look::type_::LABEL).color(l.c("text-muted")).wrap_anywhere()
+}
+
+/// `.lc-control.lc-control--boxed` (shell.css:9095-9131) among a waiting card's buttons: Review, Answer, Change it first.
+pub fn wait_boxed(l: &Look, label: &str) -> El {
+    row().px(l.t.px("space-3")).center_y().radius(l.t.px("radius-control"))
+        .fill(l.c("bg-control")).border(1.0, l.c("border-control")).border_layout()
+        .hover(l.c("hover-surface")).hover_border(l.c("border-hover"))
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
+        .role("button").label(label.to_owned())
+        .child(text(label.to_owned()).font(l.ty.control).color(l.c("text-secondary")))
 }
 
 /// BoardScreen.tsx:198–202 and shell.css:12011–12045, 26110–26116: separate ellipses,
