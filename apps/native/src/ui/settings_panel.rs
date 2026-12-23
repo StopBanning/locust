@@ -1961,30 +1961,7 @@ fn connector_settings_header(
         .self_start().pretty_lines().mb(10.0);
     // Screens.tsx:1395–1400; shell.css:12435–12469,13125–13131,25757–25764.
     // The lede's 10px block margin and the details' 6px top margin collapse.
-    let open = s.settings_panel.folds.is_open(key);
-    let more_type = type_::LABEL;
-    let summary = row().key(format!("how-it-works-{key}")).role("button").label(settings_pages::HOW_IT_WORKS)
-        .expanded(open).focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .center_y().gap(6.0).hover_group()
-        .child(components::more_marker(l, key, open))
-        .child(text(settings_pages::HOW_IT_WORKS).font(more_type).color(l.c("text-muted")).group_color(l.c("text-secondary")))
-        .on_press(move |s: &mut State| s.settings_panel.folds.toggle(key));
-    // The inline-flex summary still occupies one anonymous line of its
-    // block details parent. That line inherits the 13px description and
-    // prose leading, not the summary's 12px override (shell.css:12435–12452,
-    // 25761–25764). Its baseline strut is part of the flow above the account.
-    let line = row().w_full().min_h(type_::BODY.line_height).center_y().child(summary);
-    let mut header = col().w_full().child(heading).child(lede).child(line);
-    if open {
-        let gap = l.t.px("space-3");
-        let mut words = col().key(format!("how-it-works-{key}-text")).w_full().pt(gap).gap(gap);
-        for paragraph in crate::how_it_works::words(key) {
-            words = words.child(text(*paragraph).font(type_::BODY)
-                .color(l.c("text-muted")).wrap().pretty_lines());
-        }
-        header = header.child(words);
-    }
-    header
+    col().w_full().child(heading).child(lede).child(components::section_more(s, l, key))
 }
 
 fn github_settings_box(s: &State, p: &Palette) -> El {
@@ -2131,7 +2108,8 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 }
                 let mut section = col().w_full().gap(8.0);
                 if heading == "Connectors" {
-                    section = section.child(crate::connectors_section::settings_section(s, p));
+                    // Like the GitHub section, leave 20px before the next box.
+                    section = section.child(crate::connectors_section::settings_section(s, p)).mb(12.0);
                 } else if heading == "Add a connector" {
                     body = body.child(add_connector_settings_box(s, p));
                     continue;

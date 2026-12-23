@@ -413,3 +413,20 @@ fn job180_own_models_title_lede_and_more_lead_the_empty_form() {
         assert!(detail.target[1] + detail.target[3] <= element(&rt, "own-model-form").target[1]);
     }
 }
+
+#[test]
+fn connector_boxes_keep_the_late_css_section_margin_at_both_widths() {
+    let selector = ".lc-settings__pane .lc-settings__section,\n.lc-settings__pane .lc-settings__section--line";
+    let margin: f32 = rule(selector, "margin").strip_prefix("0 0 ").unwrap()
+        .strip_suffix("px").unwrap().parse().unwrap();
+    for width in [976.0, 640.0] {
+        let mut rt = window(SettingsPageId::Connectors, true, FontSmoothing::Off);
+        rt.set_viewport((width, 1500.0), 1.0);
+        for _ in 0..12 { rt.frame(0.05); }
+        let boxes = ["settings-section-github", "settings-connectors-box", "settings-section-add-a-connector"]
+            .map(|key| element(&rt, key).rect);
+        for pair in boxes.windows(2) {
+            near(pair[1][1] - pair[0][1] - pair[0][3], margin);
+        }
+    }
+}
