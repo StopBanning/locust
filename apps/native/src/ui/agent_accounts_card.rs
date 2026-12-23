@@ -32,6 +32,7 @@ pub(super) struct Card {
     pub read_at: Option<Instant>,
     /// The added accounts new conversations run on, one per agent at most (`Accounts::for_new`, Electron `forNew`).
     pub for_new: Vec<String>,
+    waker: Option<rune::Waker>,
     jobs: std::collections::HashMap<Agent, Pending>,
     reading: Option<mpsc::Receiver<Result<Snapshot, String>>>,
     #[cfg(test)]
@@ -41,6 +42,10 @@ pub(super) struct Card {
 }
 
 impl Card {
+    pub(super) fn set_waker(&mut self, waker: rune::Waker) {
+        self.waker = Some(waker);
+    }
+
     pub(super) fn form(&self, agent: Agent) -> &Form {
         match agent { Agent::Claude => &self.claude, Agent::Codex => &self.codex }
     }
@@ -237,9 +242,7 @@ fn land_read(s: &mut State, answer: Result<Snapshot, String>) {
 /// Called from the Settings tick already reached by the window. A worker never needs an
 /// input event to land. After that, Electron refreshes waiting sign-ins once per second.
 pub(super) fn schedule(s: &State, tx: &mut Tx) {
-    if !s.agent_accounts.jobs.is_empty() {
-        tx.wake_after(Duration::from_millis(16));
-    } else if waiting_here(s) {
+    if s.agent_accounts.jobs.is_empty() && waiting_here(s) {
         let age = s.agent_accounts.read_at.map(|at| at.elapsed()).unwrap_or_default();
         tx.wake_after(Duration::from_secs(1).saturating_sub(age));
     }
@@ -302,6 +305,16 @@ enum ChangesForm {
     Remove(u64),
 }
 
+pub(super) struct CompletionWake(pub(super) Option<rune::Waker>);
+
+impl Drop for CompletionWake {
+    fn drop(&mut self) {
+        if let Some(wake) = &self.0 {
+            wake();
+        }
+    }
+}
+
 struct Pending {
     answer: mpsc::Receiver<Answer>,
     changed_form: ChangesForm,
@@ -330,7 +343,10 @@ fn act(s: &mut State, tx: &mut Tx, agent: Agent, changed_form: ChangesForm, f: i
     #[cfg(test)]
     { s.agent_accounts.jobs_started += 1; }
     schedule(s, tx);
+    let wake = s.agent_accounts.waker.clone();
     let _ = std::thread::Builder::new().name("locust-account-change".into()).spawn(move || {
+        let _wake = CompletionWake(wake);
+        let send = send;
         let result = f(&accounts);
         let (list, for_new) = match accounts.request(Change::Read) {
             Ok(snapshot) => {

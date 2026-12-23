@@ -277,3 +277,31 @@ fn settings_chat_reflows_command_descriptions_beside_a_fixed_folder_button() {
     assert!((narrow_button.rect[2] - button.rect[2]).abs() < 0.25);
     assert!(narrow_button.focusable);
 }
+
+#[test]
+fn settings_chat_uses_worker_wakes_and_drops_a_refusal_from_the_previous_page() {
+    let (_dir, mut s) = command_fixtures::state();
+    s.own_commands.settings.open_for_test = Some(opener);
+    let (wake, woke) = std::sync::mpsc::channel();
+    s.own_commands.set_settings_commands_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = window(s);
+    let timeout = Duration::from_secs(5);
+    rt.update(|s, tx| { poll(s, tx); });
+    woke.recv_timeout(timeout).unwrap();
+    rt.update(|s, tx| { assert!(poll(s, tx)); });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.wake_deadline().is_none());
+    press(&mut rt, "chat-commands-open-global");
+    woke.recv_timeout(timeout).unwrap();
+    rt.update(|s, tx| { assert!(poll(s, tx)); });
+    rt.frame(0.0);
+    assert!(words(&rt).iter().any(|s| s.starts_with("Refused by the opener:")));
+
+    press(&mut rt, "chat-commands-open-project");
+    rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::App));
+    woke.recv_timeout(timeout).unwrap();
+    rt.update(|s, tx| { poll(s, tx); });
+    assert!(rt.state.own_commands.settings.opening.is_empty());
+    assert!(rt.state.own_commands.settings.refusal.is_none());
+}

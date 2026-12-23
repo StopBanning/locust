@@ -642,3 +642,35 @@ fn a_runtime_that_leaves_discovery_forgets_its_draft_and_the_other_runtime_keeps
     clear_accounts();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn an_account_change_wakes_the_window_after_leaving_the_agents_page() {
+    let _reset = test_guard();
+    let root = scratch("account-completion-wake");
+    let fixture = Accounts::new(&root, quiet_login(), Box::new(|| None), Box::new(|_, _| false));
+    let mut rt = agents_page(&root, fixture);
+    let (wake, woke) = mpsc::channel();
+    rt.state.agent_accounts.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    let (release, hold) = mpsc::channel();
+    rt.update(|s, tx| {
+        act(s, tx, Agent::Codex, ChangesForm::None, move |accounts| {
+            hold.recv().unwrap();
+            accounts.add("codex", "Work from the worker")
+        });
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.wake_deadline().is_none());
+    rt.update(|s, _| s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Chat));
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.update(|s, _| { assert!(poll(s)); });
+    let account = rt.state.agent_accounts.accounts.iter().find(|a| a.name == "Work from the worker").unwrap();
+    let key = format!("account-{}", &account.id[8..16]);
+    rt.update(|s, _| s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(text_in(&rt, &key).contains("Work from the worker"));
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}

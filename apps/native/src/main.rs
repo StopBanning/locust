@@ -1196,6 +1196,9 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.runtime_commands_job.set_waker(waker.clone());
     s.setup_card_job.set_waker(waker.clone());
     s.own_commands_job.set_waker(waker.clone());
+    s.own_commands.set_settings_commands_waker(waker.clone());
+    s.settings_panel.set_update_waker(waker.clone());
+    s.agent_accounts.set_waker(waker.clone());
     s.own_commands_expand_job.set_waker(waker.clone());
     s.runtime_commands.breakdown_job.set_waker(waker.clone());
     s.runtime_commands.compact_choice_job.set_waker(waker.clone());
