@@ -27,8 +27,10 @@ pub fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
 /// The store-aware variant used by every core teammate writer, including workspace settings.
 /// Keep the local guard until the final old raw writer in the window can pass its store too.
 pub fn hold_writes_for(store: &Store) -> Result<(std::sync::MutexGuard<'static, ()>, std::fs::File), String> {
-    let local = hold_writes()?;
+    // An unrelated store must not wait for this store's cross-process contention.
+    // The old compatibility guard is only needed once our own file is available.
     let shared = crate::shared_write::lock(store, "teammates.json")?;
+    let local = hold_writes()?;
     Ok((local, shared))
 }
 
