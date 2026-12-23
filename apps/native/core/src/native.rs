@@ -4894,20 +4894,12 @@ pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<Stri
         run_id: format!("run_{id}"),
     };
     let flag = Arc::new(AtomicBool::new(false));
-    let done = Arc::new(AtomicBool::new(false));
-    {
+    let done = TurnDeadline::new();
+    let watcher = {
         // Three minutes, as Electron waits, then the run is stopped (never retried).
         let (flag, done) = (flag.clone(), done.clone());
-        std::thread::spawn(move || {
-            let start = std::time::Instant::now();
-            while !done.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(180) {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            if !done.load(Ordering::Relaxed) {
-                flag.store(true, Ordering::Relaxed);
-            }
-        });
-    }
+        std::thread::spawn(move || done.wait_and_flag(Duration::from_secs(180), &flag))
+    };
     run_turn(
         writer,
         command,
@@ -4924,7 +4916,8 @@ pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<Stri
         None,
         None,
     );
-    done.store(true, Ordering::Relaxed);
+    done.finish();
+    let _ = watcher.join();
     if flag.load(Ordering::Relaxed) {
         return Err("It took too long to write.".into());
     }
@@ -4939,6 +4932,46 @@ pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<Stri
         .next_back()
         .filter(|t| !t.trim().is_empty())
         .ok_or_else(|| "It did not answer.".to_owned())
+}
+
+/// Wakes a `run_once` timeout watcher as soon as the turn finishes instead of polling every 200 ms.
+#[derive(Default)]
+struct TurnDeadline {
+    done: Mutex<bool>,
+    wake: std::sync::Condvar,
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicUsize,
+}
+
+impl TurnDeadline {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn finish(&self) {
+        *crate::invariants::lock(&self.done) = true;
+        self.wake.notify_all();
+    }
+
+    fn wait_and_flag(&self, timeout: Duration, flag: &AtomicBool) {
+        let deadline = Instant::now() + timeout;
+        let mut done = crate::invariants::lock(&self.done);
+        while !*done {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if rem.is_zero() {
+                break;
+            }
+            #[cfg(test)]
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+            let (guard, _) = self.wake.wait_timeout(done, rem).unwrap_or_else(|e| e.into_inner());
+            done = guard;
+        }
+        if !*done {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 fn terminal(kind: &str) -> bool {
