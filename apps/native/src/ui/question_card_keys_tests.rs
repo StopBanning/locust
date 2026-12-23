@@ -156,3 +156,27 @@ fn a_question_takes_an_empty_composer_but_does_not_interrupt_a_draft() {
         }
     }
 }
+
+// ApprovalCard.tsx:72,80: a focused control in a second card is outside the
+// first active question form. Identical question IDs cannot intercept focus.
+#[test]
+fn repeated_question_ids_do_not_move_focus_or_answers_into_the_other_card() {
+    let mut rt = window();
+    let mut other = card();
+    other.approval_id = "ap_other".into();
+    rt.update(move |s, _| s.pending_approvals.push(other));
+    rt.frame(0.016);
+    let other_option = rt.elements().into_iter().find(|e| !e.exiting
+        && e.path.contains("/approval-ap_other/")
+        && e.key.as_deref() == Some("question-q1-option-1")).unwrap();
+    let [x,y,w,h] = other_option.rect;
+    rt.pointer_down(x + w/2., y + h/2.); rt.pointer_up(x + w/2., y + h/2.);
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| e.focused && e.path.contains("/approval-ap_other/")));
+    assert_eq!(rt.state.approval_forms["ap_other"].answers.chosen["q1"], "SQLite");
+    rt.key(KeyEvent::from(Key::Text("1".into()))); rt.frame(0.016);
+    assert_eq!(chosen(&rt, "q1").as_deref(), Some("Postgres"));
+    assert_eq!(rt.state.approval_forms["ap_other"].answers.chosen["q1"], "SQLite");
+    assert!(rt.elements().iter().any(|e| e.focused && e.path.contains("/approval-ap_q/")
+        && e.key.as_deref() == Some("question-q2-option-0")));
+}
