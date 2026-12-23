@@ -75,3 +75,47 @@ fn opening_another_conversation_does_not_carry_the_way_back_down() {
     open_recent(&mut s, second, &mut Tx::default());
     assert!(!s.thread_away, "the jump-to-bottom button followed the person into a conversation they never scrolled");
 }
+
+// Thread.tsx:1630–1638 and useFollowBottom.ts:92: a changed conversation
+// jumps to the new conversation's last words, without keeping the scroll
+// position of the old conversation or animating its way down.
+#[test]
+fn job207_switching_a_scrolled_conversation_shows_the_newest_words_on_the_first_frame() {
+    let mut s = State::default();
+    crate::scenes::thread_busy_164_scene::dark(&mut s);
+    let row = listed(&mut s, "mission-job207-second", "Another history");
+    let header = recent_header(&s, &s.ledger_summaries[&row.id], None);
+    let items = (0..30).flat_map(|n| [
+        ledger::Item::User(format!("New history question {n}.")),
+        ledger::Item::Assistant { item_id: format!("new-history-{n}"), text: (0..5).map(|k| format!("New answer {n}, paragraph {k}.")).collect::<Vec<_>>().join("\n\n"), r#final: true },
+    ]).chain(std::iter::once(ledger::Item::User("Newest words in the other history.".into()))).collect::<Vec<_>>();
+    s.parked_ledgers.push(LedgerPane {
+        cold_tip: None, header,
+        conversation: Conversation { conversation_id: Some(row.id.clone()), turns: Vec::new() },
+        items, dir: std::path::PathBuf::new(), worker: None,
+        snapshot: ledger::Snapshot::default(),
+        due: f64::INFINITY, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+    });
+    s.recent.insert(0, row);
+    let mut rt = Box::new(rune::Runtime::with_text(
+        s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
+    ));
+    let element = |rt: &rune::Runtime<State>, key: &str| {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).expect(key)
+    };
+    for _ in 0..20 { rt.frame(0.016); }
+    let view = element(&rt, "messages").rect;
+    rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, 100000.0);
+    for _ in 0..8 { rt.frame(0.016); }
+    let first = element(&rt, "mission_j164_1/ledger-item-0-person-bubble");
+    assert!(first.visible[3] > 0.0, "the reader really is at the top before switching: {:?}", first.rect);
+    let (x, y) = rt.find("recent-mission-job207-second").expect("the other conversation's sidebar row");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    let view = element(&rt, "messages").rect;
+    let newest = element(&rt, "mission-job207-second/ledger-item-60-person-bubble");
+    assert!(newest.rect[1] >= view[1] && newest.rect[1] + newest.rect[3] <= view[1] + view[3] + 1.0
+        && newest.visible[3] >= newest.rect[3] - 1.0, "the new history's last words must be wholly visible on the first frame: {:?} {view:?}", newest.rect);
+}
