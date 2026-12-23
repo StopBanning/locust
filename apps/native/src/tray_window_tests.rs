@@ -313,6 +313,15 @@ fn dock_badge_tracks_needs_you_changes_and_clears_on_quit() {
     assert_eq!(*rig.seen.badges.borrow(), ["1", "", "1", ""]);
 }
 
+// The window's own beat paints it, not only a call of `sync_badge` (App.tsx:8684–8687 runs on every change).
+#[test]
+fn the_windows_beat_paints_the_dock_badge() {
+    let mut rig = Rig::new(false, false, false);
+    rig.rt.state.people_panel.memories = serde_json::json!({"memories": [{"status": "proposed"}]});
+    rig.pulse(1.0);
+    assert_eq!(rig.seen.badges.borrow().last().map(String::as_str), Some("1"));
+}
+
 // Electron App.tsx:8684–8687 chooses the first conversation wait, and main/index.ts:11508–11516
 // opens it whether or not the window needs restoring.
 #[test]

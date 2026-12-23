@@ -3654,6 +3654,8 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
     }
     // The cloud computer's owner stops taking requests; nothing here waits on a remote call.
     cloud_window::close(s);
+    // Voice typing's owner refuses new work and drops a late answer; nothing waits on the network.
+    voice_panel::dispose(s);
     // An explicit app quit can skip the window's on_close. Stop its terminal
     // host (including late creates) at this real before-quit hook as well.
     terminal_panel::dispose(s);
