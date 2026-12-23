@@ -1394,8 +1394,6 @@ fn nested_order<'a>(list: &'a [SidebarMission], all: &'a [SidebarMission]) -> Ve
 
 fn drawn_missions(s: &State) -> Vec<SidebarMission> {
     drawn_list_built();
-    // An error replaces the rows on screen too.
-    if s.recent_error.is_some() { return Vec::new(); }
     let missions = sidebar_missions_now(s);
     let (waiting, pinned, recent) = needs_you_pinned_and_recent(&missions, &s.org.pins);
     let mut out: Vec<_> = nested_order(&waiting, &missions).into_iter().cloned().collect();
@@ -1769,8 +1767,12 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 .color(p.muted)
                 .w_full()
                 .px(12.0)
-                .wrap_anywhere(),
+                .wrap_anywhere()
+                .key("sidebar-list-unread"),
         );
+    }
+    if s.recent_error.is_some() && missions.is_empty() {
+        // The words above are all there is to say.
     } else if missions.is_empty() && s.recent.is_empty() && !groups_shown {
         recent = recent.child(
             text(if s.recents.is_pending() {
@@ -2982,6 +2984,10 @@ mod renderer_step_wiring_tests {
 #[cfg(test)]
 #[path = "sidebar_needs_you_tests.rs"]
 mod sidebar_needs_you_tests;
+
+#[cfg(test)]
+#[path = "sidebar_unread_list_tests.rs"]
+mod sidebar_unread_list_tests;
 
 #[cfg(test)]
 #[path = "sidebar_app_started_tests.rs"]
