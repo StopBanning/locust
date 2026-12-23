@@ -1857,3 +1857,132 @@ fn compare_background_refusal_preserves_newer_words_and_the_original_owner() {
 
 #[path = "compare_start_controls_tests.rs"]
 mod compare_start_controls_tests;
+
+// App.tsx:5183–5202 at 3f8b2e0b2: Keep awaits each active, named
+// mission in the OTHER columns before it asks the host to keep the answer.
+struct KeepStopSeen {
+    id: String,
+    worker: std::thread::ThreadId,
+    original_words: String,
+    copies_exist: bool,
+    kept_receipt: bool,
+}
+
+struct KeepStopEngine {
+    seen: std::sync::mpsc::Sender<KeepStopSeen>,
+    released: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    refuse: bool,
+    folder: PathBuf,
+    copies: Vec<PathBuf>,
+    store: Store,
+    compare_id: String,
+}
+
+impl locust_core::engine_api::EngineApi for KeepStopEngine {
+    fn send(&self, _: native::Send, _: native::Origin) -> Result<locust_core::engine::Started, String> {
+        panic!("Keep never starts a run")
+    }
+    fn running(&self) -> Vec<String> {
+        ["other-conversation", "kept-a", "losing-older", "pending:losing", "kept-b"]
+            .into_iter().map(str::to_owned).collect()
+    }
+    fn owns(&self, id: &str) -> bool { self.running().iter().any(|run| run == id) }
+    fn stop(&self, id: &str) -> Result<String, String> {
+        let saved = locust_core::compare::CompareStore::from_store(&self.store).unwrap()
+            .get(&self.compare_id).unwrap().unwrap();
+        self.seen.send(KeepStopSeen {
+            id: id.to_owned(),
+            worker: std::thread::current().id(),
+            original_words: std::fs::read_to_string(self.folder.join("notes.txt")).unwrap(),
+            copies_exist: self.copies.iter().all(|copy| copy.is_dir()),
+            kept_receipt: saved.kept.is_some(),
+        }).unwrap();
+        self.released.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        if self.refuse && id == "losing-older" { Err("Stop refused.".into()) } else { Ok("Stop requested".into()) }
+    }
+    fn waiting(&self) -> Vec<locust_core::approval::Request> { vec![] }
+    fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+}
+
+fn keep_stop_witness(test: &str, refuse: bool) {
+    const CHILD: &str = "LOCUST_KEEP_STOP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // The engine is installed once per process; never replace other tests' engines.
+        let name = format!("{}::{test}", module_path!());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+
+    use locust_core::compare::{CompareSlotId, CompareStore};
+    let (dirs, store, mut rt, id) = compare_two_changed_copies();
+    let workspace = dirs.0.join("work");
+    let cmp_store = CompareStore::from_store(&store).unwrap();
+    // More than just the newest mission of the other column is still active.
+    for mission in ["losing-older", "losing-done", "pending:losing", "losing-current"] {
+        cmp_store.add_turn(&id, CompareSlotId::B, mission).unwrap();
+    }
+    rt.update(|s, _| {
+        crate::compare_view::reload_compares(s);
+    });
+    let copy_root = locust_core::compare_copies::compare_root(&store);
+    let copies = [CompareSlotId::A, CompareSlotId::B].into_iter()
+        .map(|slot| locust_core::compare_copies::make_compare_copy(&workspace, &id, slot, &copy_root, None).unwrap())
+        .collect::<Vec<_>>();
+    // make_compare_copy returns the already prepared copies, with the edits intact.
+    assert_eq!(std::fs::read_to_string(copies[0].join("notes.txt")).unwrap(), "from A\n");
+    let (seen, observe) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let engine = std::sync::Arc::new(KeepStopEngine {
+        seen, released: std::sync::Mutex::new(released), refuse,
+        folder: workspace.clone(), copies: copies.clone(), store: store.clone(), compare_id: id.clone(),
+    });
+    locust_core::engine_api::install(engine).unwrap();
+    let window_thread = std::thread::current().id();
+
+    click(&mut rt, "compare-keep-a");
+    let next_stop = |expected: &str| {
+        let got = observe.recv_timeout(Duration::from_secs(30))
+            .expect("Keep must request Stop before bringing any files in");
+        assert_eq!(got.id, expected, "only active, named missions in losing columns stop");
+        assert_ne!(got.worker, window_thread, "Stop waits on Keep's worker, not the window");
+        assert_eq!(got.original_words, "before\n", "the stop precedes bring-in");
+        assert!(got.copies_exist, "the stop precedes copy removal");
+        assert!(!got.kept_receipt, "the stop precedes the Keep receipt");
+        assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(), "before\n");
+        assert!(copies.iter().all(|copy| copy.is_dir()));
+        assert!(cmp_store.get(&id).unwrap().unwrap().kept.is_none());
+    };
+    next_stop("losing-older");
+    // A real second pointer press while the first Stop answer is held.
+    click(&mut rt, "compare-keep-a");
+    assert!(observe.try_recv().is_err(), "no second Stop is asked until the first answers");
+    release.send(()).unwrap();
+    next_stop("kept-b");
+    release.send(()).unwrap();
+    wait_for_compare_file_work(&mut rt);
+
+    assert!(observe.try_recv().is_err(), "no kept, pending, finished or unrelated mission was stopped, nor any duplicate");
+    assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(), "from A\n");
+    assert!(copies.iter().all(|copy| !copy.exists()), "copies disappear after the receipts");
+    assert_eq!(cmp_store.get(&id).unwrap().unwrap().kept.unwrap().slot, CompareSlotId::A);
+}
+
+#[test]
+fn job209_keep_awaits_only_the_other_columns_active_named_stops_and_holds_a_second_press() {
+    keep_stop_witness("job209_keep_awaits_only_the_other_columns_active_named_stops_and_holds_a_second_press", false);
+}
+
+#[test]
+fn job209_keep_still_brings_in_and_keeps_when_one_stop_is_refused() {
+    keep_stop_witness("job209_keep_still_brings_in_and_keeps_when_one_stop_is_refused", true);
+}
