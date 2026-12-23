@@ -600,9 +600,51 @@ pub fn app_updater<M: UpdaterLike + 'static>(feed: Option<&str>, mac: impl FnOnc
     mac(feed).map(|updater| Box::new(updater) as Box<dyn UpdaterLike>)
 }
 
-/// The feed this copy may update itself from, read from its environment: None in every copy until one is set.
+/// The window's live feed is available only to a packaged Mac launch on its normal profile.
 pub fn this_copys_feed() -> Option<String> {
-    self_update_feed(|name| std::env::var(name).ok())
+    if !cfg!(target_os = "macos") || cfg!(test) {
+        return None;
+    }
+    let exec = std::env::current_exe().ok()?;
+    live_mac_feed(&exec, &std::env::args().collect::<Vec<_>>(), |name| std::env::var(name).ok())
+}
+
+fn live_mac_feed(
+    exec: &std::path::Path,
+    argv: &[String],
+    get: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let macos = exec.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    if macos.file_name()? != "MacOS" || contents.file_name()? != "Contents"
+        || bundle.extension()? != "app"
+        || get("LOCUST_NATIVE_DATA").is_some_and(|folder| !folder.is_empty())
+        || get("LOCUST_MAC_UPDATE_TEST_DMG").is_some()
+        || get("LOCUST_LINUX_UPDATE_TEST_FEED").is_some()
+        || argv.iter().any(|arg| arg.starts_with("--remote-debugging-port") || arg == "--update-check-only")
+    {
+        return None;
+    }
+    self_update_feed(get)
+}
+
+#[test]
+fn the_live_window_feed_is_for_packaged_macs_on_the_normal_profile() {
+    use std::path::Path;
+    let packaged = Path::new("/Applications/Locust.app/Contents/MacOS/locust-native");
+    let configured = |name: &str| match name {
+        SELF_UPDATE_SWITCH | "LOCUST_UPDATE_ITSELF" => Some("1".into()),
+        SELF_UPDATE_FEED => Some("https://feed.test/releases.json".into()),
+        _ => None,
+    };
+    assert_eq!(live_mac_feed(packaged, &[], configured).as_deref(), Some("https://feed.test/releases.json"));
+    assert_eq!(live_mac_feed(Path::new("target/debug/locust-native"), &[], configured), None);
+    assert_eq!(live_mac_feed(packaged, &["--remote-debugging-port=0".into()], configured), None);
+    assert_eq!(live_mac_feed(packaged, &["--update-check-only".into()], configured), None);
+    assert_eq!(live_mac_feed(packaged, &[], |name| {
+        if name == "LOCUST_NATIVE_DATA" { Some("test-profile".into()) } else { configured(name) }
+    }), None);
 }
 
 /// The app's update service: switched off (the default) it is `NoFeedUpdater`, held back as `NoFeed`, and never asks
