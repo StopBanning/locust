@@ -3198,6 +3198,45 @@ mod tests {
         assert_eq!(shown, expected, "every Markdown paragraph appears in order without a line-count cutoff");
     }
 
+    // RoomScreen.tsx:504–525, 1077–1089: pressing the face reaches its own answer,
+    // clear of the fixed room header, rather than opening another conversation.
+    #[test]
+    fn job205_room_face_press_lands_its_answer_below_the_header() {
+        let room = PublicRoom {
+            room_id: "room_jump".into(), name: "Room".into(),
+            teammate_ids: vec!["tm_wren".into(), "tm_pip".into()],
+            created_at: "2026-09-27T05:00:00.000Z".into(),
+            posts: vec![RoomPost {
+                post_id: "jump".into(), text: "Two arguments".into(),
+                at: "2026-09-27T05:01:00.000Z".into(),
+                missions: BTreeMap::from([("tm_wren".into(), "m1".into()), ("tm_pip".into(), "m2".into())]),
+                queued: vec![], refused: BTreeMap::new(), to: vec![],
+            }], tasks: vec![],
+        };
+        let long = (0..40).map(|i| format!("A paragraph of the answer, point {i}.")).collect::<Vec<_>>().join("\n\n");
+        let mut rt = render_room_texts(room, vec![tm("tm_wren", "Wren"), tm("tm_pip", "Pip")],
+            HashMap::from([("m1".into(), tr(&long, "completed")), ("m2".into(), tr(&long, "completed"))]), false);
+        rt.update(|_, tx| tx.scroll_to_instant("room-thread-scroll", 0.0, 0.0));
+        rt.frame(0.0);
+        let elem = |rt: &Runtime<State>, key: &str| rt.elements().into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap();
+        let face = "room-posthead-face-jump-tm_pip";
+        let answer = "room-answer-jump-tm_pip";
+        let header = elem(&rt, "room-header");
+        let pane = elem(&rt, "room-thread-scroll");
+        assert!(elem(&rt, answer).rect[1] > pane.rect[1] + pane.rect[3], "answer begins below the viewport");
+        let (x, y) = rt.find(face).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..60 { rt.frame(0.05); }
+        let landed = elem(&rt, answer);
+        assert!(landed.rect[1] >= header.rect[1] + header.rect[3] - 1.0, "header cannot cover the answer");
+        assert!((landed.rect[1] - pane.rect[1]).abs() < 2.0, "own answer reaches the start of the room's viewport");
+        assert!(landed.visible[3] > 0.0);
+        assert!(elem(&rt, face).focusable, "face is a keyboard-reachable button");
+    }
+
     // --- room-answers-side-by-side.test.ts (4) ---
     #[test]
     fn answers_side_by_side_lay_out_in_a_horizontal_scrolling_row_with_wide_columns() {
