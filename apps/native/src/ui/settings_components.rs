@@ -340,7 +340,10 @@ pub(crate) fn select_menu(l: &Look, s: &State, spec: Select<'_>) -> Option<El> {
         if checked { e = e.child(rune::icon(&crate::look::icons::CHECK, 13.0).color(l.c("text-secondary")).a11y_hidden()); }
         if active { e = e.fill(l.c("hover-surface-strong")); }
         if !disabled {
-            e = e.hover(l.c("hover-surface-strong")).on_hover(move |s: &mut State| s.settings_panel.select.active = i as i64)
+            // Select.tsx:244–249 ends the choice on the trigger. Options do
+            // not take keyboard focus, so keep it there during the mouse press.
+            e = e.hover(l.c("hover-surface-strong")).preserve_focus_on_press(true)
+                .on_hover(move |s: &mut State| s.settings_panel.select.active = i as i64)
                 .on_press(move |s: &mut State| {
                     s.settings_panel.select.open = None;
                     if !checked { choose(s, i); }

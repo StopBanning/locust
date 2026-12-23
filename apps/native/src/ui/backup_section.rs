@@ -114,16 +114,6 @@ fn action_button(label: &str, p: &Palette) -> El {
         .radius(crate::look::shape::BACKUP_SECTION_ACTION_BUTTON_CORNER)
 }
 
-fn danger_button(label: &str, p: &Palette) -> El {
-    text(label.to_owned())
-        .font(type_::LABEL)
-        .color(p.red)
-        .px(10.0)
-        .py(6.0)
-        .fill(p.field)
-        .radius(crate::look::shape::BACKUP_SECTION_DANGER_BUTTON_CORNER)
-}
-
 fn request_retention(
     store: Option<&Store>,
     days: Option<f64>,
@@ -472,7 +462,7 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
         let selected = priv_state.retention_days == choice;
         row_el = row_el.child(
             crate::look::controls::chip(&l, &label, selected)
-                .key(format!("retention-days-{choice}")).px(11.0).h(11.0 * type_::LEADING + 8.0).checked(selected)
+                .key(format!("retention-days-{choice}")).checked(selected)
                 .on_press(move |s: &mut State| {
                     s.settings_panel.privacy.retention_days = choice;
                     s.settings_panel.privacy.retention = RetentionUiState::Idle;
@@ -573,40 +563,33 @@ pub(super) fn backup_section(s: &State, p: &Palette) -> El {
                 "{} by Locust {}",
                 made_at(&reading.manifest.created_at), reading.manifest.app_version
             );
+            // Screens.tsx:1238–1265: the same flush receipt as Help, in a raised plan.
+            let facts = [("Backup", folder_label), ("Made", made_line), ("Holds", holds_line), ("Replaces", replaces_line)];
+            let term_face = rune::TextStyle { weight: 600.0, ..type_::BODY };
+            let label_width = facts.iter().map(|(term, _)| rune::text::advance(term, term_face)).fold(0.0, f32::max);
+            let value_width = 60.0 * rune::text::advance("0", type_::BODY);
+            let secondary = l.c("text-secondary");
+            let receipt = col().key("backup-preview-receipt").w_full().gap(l.t.px("space-3"))
+                .mt(type_::BODY.size).mb(type_::BODY.size)
+                .children(facts.into_iter().map(|(term, value)| {
+                    let face = if term == "Backup" { type_::BODY.mono() } else { type_::BODY };
+                    row().w_full().gap(l.t.px("space-6"))
+                        .child(text(term).font(term_face).color(secondary).w(label_width))
+                        .child(text(value).key(format!("backup-preview-{term}")).font(face).color(secondary)
+                            .grow(1.0).shrink().min_w(0.0).max_w(value_width).wrap_anywhere())
+                }));
             section = section.child(
-                col()
-                    .key("backup-preview")
-                    .w_full()
-                    .gap(6.0)
-                    .padding(10.0)
-                    .fill(p.field)
-                    .radius(crate::look::shape::BACKUP_SECTION_BACKUP_PREVIEW)
-                    .child(text(format!("Backup: {folder_label}")).font(type_::LABEL).color(p.text))
-                    .child(text(format!("Made: {made_line}")).font(type_::LABEL).color(p.secondary))
-                    .child(text(format!("Holds: {holds_line}")).font(type_::LABEL).color(p.secondary))
-                    .child(text(format!("Replaces: {replaces_line}")).font(type_::LABEL).color(p.secondary))
-                    .child(
-                        text("Locust restarts to restore it. What is here now is moved aside in its profile folder, not deleted, so this can be undone. Your own model keys are never in a backup, and stay as they are.")
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .wrap(),
-                    )
-                    .child(
-                        row()
-                            .gap(8.0)
-                            .child(
-                                danger_button("Restore and restart", p)
-                                    .key("backup-restore-confirm")
-                                    .on_press(|s: &mut State| confirm_restore(s)),
-                            )
-                            .child(
-                                action_button("Cancel", p)
-                                    .key("backup-restore-cancel")
-                                    .on_press(|s: &mut State| {
-                                        s.settings_panel.privacy.backup = BackupUiState::Idle;
-                                    }),
-                            ),
-                    ),
+                col().key("backup-preview").w_full().gap(l.t.px("space-3"))
+                    .padding(l.t.px("space-4")).fill(l.c("bg-raised")).radius(l.t.px("radius-control"))
+                    .border(1.0, l.c("border-card")).border_layout()
+                    .child(receipt)
+                    .child(setting_lede(&l, "backup-preview-note",
+                        "Locust restarts to restore it. What is here now is moved aside in its profile folder, not deleted, so this can be undone. Your own model keys are never in a backup, and stay as they are."))
+                    .child(row().key("backup-preview-actions").w_full().center_y().flex_wrap().gap(l.t.px("space-3"))
+                        .child(button(&l, "Restore and restart", Tone::Danger, false).key("backup-restore-confirm")
+                            .on_press(|s: &mut State| confirm_restore(s)))
+                        .child(button(&l, "Cancel", Tone::Neutral, false).key("backup-restore-cancel")
+                            .on_press(|s: &mut State| s.settings_panel.privacy.backup = BackupUiState::Idle))),
             );
         }
         BackupUiState::Restarting => {

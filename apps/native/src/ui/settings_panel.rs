@@ -484,7 +484,7 @@ pub(super) const PLANS_ON: &str =
     "Asking for a plan. Teammates that can keep a todo list are asked to, and the board fills in as they work.";
 pub(super) const PLANS_OFF: &str = "Not asking. A teammate keeps a list only if it decides to on its own.";
 
-fn plans_line(s: &State, p: &Palette, first: bool) -> El {
+fn plans_line(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let on = s.settings_panel.settings.keep_a_todo_list;
     let said = if on { "Stop asking teammates to keep a todo list" } else { "Ask teammates to keep a todo list" };
@@ -492,7 +492,7 @@ fn plans_line(s: &State, p: &Palette, first: bool) -> El {
         s.settings_panel.settings.keep_a_todo_list = !s.settings_panel.settings.keep_a_todo_list;
         persist(s);
     });
-    line(&l, "settings-line-plans", 10.0, first, components::line_words(&l, "Plans", if on { PLANS_ON } else { PLANS_OFF }), knob)
+    teammates_line(s, &l, "settings-line-plans", "plans", true, components::line_words(&l, "Plans", if on { PLANS_ON } else { PLANS_OFF }), knob)
 }
 
 /// Screens.tsx "Your skills" (Teammates): whether Claude Code teammates may use the person's own skills. Read when a
@@ -500,7 +500,7 @@ fn plans_line(s: &State, p: &Palette, first: bool) -> El {
 pub(super) const OWN_SKILLS_ON: &str = "Lent. Claude Code teammates can use your own skills as well as the folder's.";
 pub(super) const OWN_SKILLS_OFF: &str = "Not lent. Claude Code teammates use the folder's skills, not yours.";
 
-fn own_skills_line(s: &State, p: &Palette, first: bool) -> El {
+fn own_skills_line(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let on = s.settings_panel.settings.claude_own_skills;
     let said = if on { "Stop lending your skills to Claude Code teammates" } else { "Lend your skills to Claude Code teammates" };
@@ -509,7 +509,7 @@ fn own_skills_line(s: &State, p: &Palette, first: bool) -> El {
         persist(s);
     });
     let lede = if on { OWN_SKILLS_ON } else { OWN_SKILLS_OFF };
-    line(&l, "settings-line-own-skills", 10.0, first, components::line_words(&l, "Your skills", lede), knob)
+    teammates_line(s, &l, "settings-line-own-skills", "own-skills", true, components::line_words(&l, "Your skills", lede), knob)
 }
 
 /// Screens.tsx "Boot screen" (Appearance): how much of the boot screen to draw. Home's glass reads it
@@ -536,29 +536,17 @@ fn boot_screen_line(s: &State, p: &Palette) -> El {
         components::segmented(&l, "settings-boot-screen", "How much of the boot screen to draw", choices))
 }
 
-/// A setting that is one control, drawn as one line (`.lc-settings__section--line` > `.lc-settingline`): a hairline
-/// above it (dropped when `first`, matching Electron's `:first-child`), no card and no fill, the name and description
-/// on the left (`words`) and the control on the right. The line is `key`; its hairline (when drawn) is `<key>-hairline`
-/// and the row under it `<key>-row`.
-pub(crate) fn line(l: &crate::look::controls::Look, key: &str, indent: f32, first: bool, words: El, control: El) -> El {
-    let mut wrap = col().key(key.to_owned()).w_full().pb(14.0);
-    if !first {
-        wrap = wrap.child(el().key(format!("{key}-hairline")).w_full().h(1.0).fill(l.c("border-hairline")));
+/// A line inside the Teammates box (Screens.tsx:2859–2984).
+fn teammates_line(s: &State, l: &crate::look::controls::Look, key: &str, fold: &'static str, divided: bool, words: El, control: El) -> El {
+    let mut line = col().key(key.to_owned()).w_full().py(14.0);
+    if divided {
+        // The inset gradient is paint and adds no height (shell.css:25649–25655).
+        line = line.child(el().key(format!("{key}-hairline")).pin(Some(0.0), Some(0.0), Some(0.0), None)
+            .h(1.0).fill(l.c("text-primary").alpha(0.08)));
     }
-    let row_el = row()
-        .key(format!("{key}-row"))
-        .w_full()
-        .gap(24.0)
-        .px(10.0)
-        .pl(indent)
-        .center_y()
-        .child(words.grow(1.0).shrink().min_w(0.0))
-        .child(control);
-    if first {
-        wrap.child(row_el)
-    } else {
-        wrap.child(col().w_full().pt(14.0).child(row_el))
-    }
+    line.child(components::setting_row(&format!("{key}-row"), words.grow(1.0).shrink().min_w(0.0), control))
+        // The more specific --line rule at shell.css:13155–13158 wins.
+        .child(components::section_more(s, l, fold).mt(2.0))
 }
 
 /// In the pane, Electron's former subrow inset is reset to 0 with an inset
@@ -688,7 +676,7 @@ fn toggle_conversations(s: &mut State) {
 pub(super) const AUTO_ON: &str = "On. A run started in Auto goes ahead without asking and is not kept to the project folder.";
 pub(super) const AUTO_OFF: &str = "Off. Teammates may change files inside the project folder and nowhere else.";
 
-fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
+fn auto_mode_section(s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let managed = !locust_core::org_policy::mode_allowed(Some(&locust_core::org_policy::current()), "auto");
     let on = s.settings_panel.settings.auto_mode;
@@ -707,18 +695,8 @@ fn auto_mode_section(s: &State, p: &Palette, first: bool) -> El {
             persist(s);
         });
     }
-    col()
-        .w_full()
-        .child(line(&l, "settings-line-auto-mode", 10.0, first, words, knob))
-        .child(more(s, p, "auto-mode"))
+    teammates_line(s, &l, "settings-line-auto-mode", "auto-mode", false, words, knob)
 }
-
-/// The section's "How it works" (`how_it_works::FOLDS` under `key`), kept open or closed in `settings_panel.folds`.
-fn more(s: &State, p: &Palette, key: &'static str) -> El {
-    let l = crate::look::controls::Look::of(p);
-    components::section_more(s, &l, key).px(10.0)
-}
-
 
 /// What the fold under a switch says (review change 6): the switch shows on or off, so its line says only what it does,
 /// and the rules and exceptions its paragraph used to give wait behind this.
@@ -1870,7 +1848,8 @@ fn between_teammates(s: &State, p: &Palette) -> El {
         [2u32, 4, 8, 12, 16, 24].into_iter().map(|opt| {
             // shell.css:3624–3649, 3679–3683; tokens.css:565. Only this control's numerals are mono.
             let chosen = cap == opt;
-            let style = rune::TextStyle { weight: 500.0, ..type_::SIDEBAR_MONO_CAPTION.lh(11.5 * 1.55) };
+            let style = rune::TextStyle { weight: 500.0, ..type_::SIDEBAR_MONO_CAPTION
+                .lh(type_::SIDEBAR_MONO_CAPTION.size * type_::LEADING).features("'tnum' 1") };
             let words = opt.to_string();
             let mut button = row().key(format!("settings-relay-cap-{opt}")).role("radio").label(words.clone())
                 .checked(chosen).focusable(relay).disabled(!relay).focus_ring(1.0, 0.0, l.c("focus-ring"))
@@ -1887,7 +1866,11 @@ fn between_teammates(s: &State, p: &Palette) -> El {
             }
             if relay {
                 let cap_root = store_root.clone();
-                button.on_press(move |s: &mut State| change_relay(s, RelayChange::Limit(opt), cap_root.as_deref()))
+                let hover = rune::Curve::tween(crate::look::motion::CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+                button.hover_motion(hover, hover)
+                    .press_scale(crate::look::motion::SEGMENT_PRESS_SCALE)
+                    .press_motion(rune::Anim::INSTANT)
+                    .on_press(move |s: &mut State| change_relay(s, RelayChange::Limit(opt), cap_root.as_deref()))
             } else {
                 // shell.css:710–713.
                 button.opacity(0.5).help(RELAY_FIRST)
@@ -2141,21 +2124,22 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
             }
         }
         SettingsPageId::Teammates => {
-            let mut first_section = true;
+            let l = crate::look::controls::Look::of(p);
+            let joined = col().w_full()
+                .child(col().key(section_key("Auto mode")).w_full().child(auto_mode_section(s, p)))
+                .child(col().key(section_key("Plans")).w_full().child(plans_line(s, p)))
+                .child(col().key(section_key("Your skills")).w_full().child(own_skills_line(s, p)));
+            // OnTheComputer renders a fragment in the desktop view. The first three
+            // sections therefore join, with one outer edge and no intervening margins.
+            let joined = components::settings_box(&l, "settings-teammates-switches", joined).py(0.0);
+            let skills = crate::skills_from_github::HEADING;
             looped = true;
-            for heading in headings {
-                let mut section = col().w_full().gap(8.0);
-                let first = std::mem::replace(&mut first_section, false);
-                match heading {
-                    "Saved approvals" => section = section.child(crate::people_panel::saved_approvals(s, p)),
-                    "Auto mode" => section = section.child(auto_mode_section(s, p, first)),
-                    "Plans" => section = section.child(plans_line(s, p, first)).child(more(s, p, "plans")),
-                    "Your skills" => section = section.child(own_skills_line(s, p, first)).child(more(s, p, "own-skills")),
-                    crate::skills_from_github::HEADING => section = section.child(crate::skills_from_github::section(s, p)).child(more(s, p, "skills-from-github")),
-                    _ => section = section.child(deferred(heading, p)),
-                }
-                body = body.child(section.key(section_key(heading)));
-            }
+            body = body.gap(20.0)
+                .child(joined)
+                .child(col().key(section_key(skills)).w_full()
+                    .child(crate::skills_from_github::section(s, p))
+                    .child(components::section_more(s, &l, "skills-from-github").px(10.0).mt(6.0)))
+                .child(col().key(section_key("Saved approvals")).w_full().child(crate::people_panel::saved_approvals(s, p)));
         }
         SettingsPageId::Chat => {
             looped = true;
@@ -2183,7 +2167,8 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
         SettingsPageId::Models => {
             // Screens.tsx:2563–2585; shell.css:25696–25711,25730–25740.
             let l = crate::look::controls::Look::of(p);
-            body = body.gap(0.0)
+            // The first-section exception clears its box paint and padding, not its 680px cap.
+            body = body.gap(0.0).max_w(680.0)
                 .child(first_section_heading("Your own models", p))
                 .child(components::setting_lede(&l, "own-models-lede",
                     "A model your company runs, or one on this machine, in every teammate’s model list under its own name.")

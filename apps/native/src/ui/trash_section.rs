@@ -166,11 +166,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             format!("{count} deleted conversation{suffix}, kept until you empty this.")
         }
     };
-    let mut body = col().gap(8.0).child(note(&l, explanation).my(12.0));
+    let mut body = col().w_full().min_w(0.0).items_start().gap(8.0).child(note(&l, explanation).my(12.0));
 
     if let Some(Ok(list)) = &state.held && !list.is_empty() {
         // shell.css:6116–6153: unboxed rows on a shared first baseline, ellipsis and quiet mono date.
-        let mut rows = col().key("trash-list").gap(8.0).mt(12.0).mb(12.0);
+        let mut rows = col().key("trash-list").w_full().min_w(0.0).gap(8.0).mt(12.0).mb(12.0);
         for entry in list {
             let id = entry.mission_id.clone();
             let what = mission_label(entry);
@@ -180,8 +180,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             let pointer_root = drawn_root.clone();
             let keyboard_root = drawn_root.clone();
             rows = rows.child(
-                row().key(format!("trash-row-{id}")).items_baseline().min_w(0.0).gap(12.0)
-                    .child(text(what).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(p.text).shrink().min_w(0.0).truncate())
+                row().key(format!("trash-row-{id}")).w_full().items_baseline().min_w(0.0).gap(12.0)
+                    .child(text(what).key(format!("trash-title-{id}")).font(type_::BODY_INHERITED.lh(type_::BODY_INHERITED.size * type_::LEADING)).color(p.text).shrink().min_w(0.0).truncate())
                     .child(text(when).key(format!("trash-date-{id}")).font(type_::BODY.mono()).color(p.muted))
                     .child(button(&l, "Put back", Tone::Neutral, false)
                         .key(format!("trash-restore-{id}")).px(13.0)

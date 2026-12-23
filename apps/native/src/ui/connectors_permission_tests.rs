@@ -211,3 +211,22 @@ fn a_stale_connector_permission_press_never_writes_the_next_pane_or_store_or_val
         assert_eq!(rt.state.settings_panel.settings.ask_connectors, stale == 2);
     }
 }
+
+#[test]
+fn the_middle_connector_disclosure_keeps_its_muted_ink_when_hovered() {
+    let rule = CSS.rsplit_once(".lc-settings__pane .lc-settings__more > summary {").unwrap().1
+        .split_once('}').unwrap().0;
+    assert!(rule.contains("color: var(--lc-text-muted);"));
+    let mut rt = fixture(true, FontSmoothing::Off, 1120.0, false);
+    let (x, y) = rt.find(FOLD).unwrap();
+    rt.pointer_move(x, y);
+    for _ in 0..12 { rt.frame(0.05); }
+    let [x, y, w, h] = element(&rt, "settings-connectors-more-label").rect;
+    let muted = Look::new(true).c("text-muted");
+    assert!(rt.instances.iter().any(|i| {
+        let (cx, cy) = (i.rect[0] + i.rect[2] * 0.5, i.rect[1] + i.rect[3] * 0.5);
+        i.params[1] == rune::render::KIND_GLYPH && (x..x+w).contains(&cx)
+            && (y..y+h).contains(&cy)
+            && [muted.premul(1.0), muted.premul_srgb(1.0)].contains(&i.fill)
+    }));
+}

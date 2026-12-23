@@ -342,6 +342,8 @@ pub(super) fn edit(s: &mut State, id: Option<&str>) {
     .into_iter()
     .map(field)
     .collect();
+    // NewTeammateDialog.tsx:407–409 focuses Name each time the form mounts.
+    s.people_panel.fields[0].focused = true;
     s.people_panel.account = entry["route"]["account"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -529,10 +531,17 @@ fn teammate_folder_row(s: &State, p: &Palette) -> Option<El> {
     s.engine.as_ref()?;
     let folder = panel.fields.get(7)?.text.trim();
     let l = crate::look::controls::Look::of(p);
-    // `.lc-folderrow` with its `__path` in mono (`.is-default` when it is the project folder) and `.lc-button`s.
-    let mut choices = row().w_full().gap(8.0).center_y()
-        .child(text(if folder.is_empty() { "The project folder" } else { folder }.to_owned()).key("team-folder-path").font(l.ty.mono)
-            .color(l.c(if folder.is_empty() { "text-muted" } else { "text-primary" })).grow(1.0).shrink().min_w(0.0).wrap())
+    // NewTeammateDialog.tsx:847–852 and shell.css:16204–16231.
+    let shown = if folder.is_empty() { "The project folder" } else { folder };
+    let face = type_::BODY.mono();
+    let face = if folder.is_empty() { face.italic() } else { face };
+    let path = text(shown.to_owned()).key("team-folder-path").font(face)
+        .color(l.c(if folder.is_empty() { "text-muted" } else { "text-primary" }))
+        .grow(1.0).flex_basis(12.0 * 16.0).min_w(0.0)
+        .wrap_anywhere().max_lines(2).help(shown.to_owned())
+        .px(l.t.px("space-4")).py(l.t.px("space-3")).radius(l.t.px("radius-control"))
+        .fill(l.c("bg-field")).border(1.0, l.c("border-control")).border_layout();
+    let mut choices = row().w_full().gap(l.t.px("space-3")).center_y().flex_wrap().child(path)
         .child(crate::look::controls::button(&l, if folder.is_empty() { "Choose folder" } else { "Change" }, crate::look::controls::Tone::Neutral, false)
             .key("team-folder-choose").on_press_tx({
                 let id = id.to_owned();
@@ -1075,12 +1084,12 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             .font(type_::BODY).color(l.c("text-muted")))
         .child(rune::spacer());
     let mut header_actions = row().gap(l.t.px("space-3")).center_y()
-        .child(team_ghost(&l, "Add team from image").help("Add the teammates on a Locust team card").key("team-import-image").on_press_tx(|s: &mut State, tx: &mut Tx| {
+        .child(crate::look::controls::ghost_button(&l, "Add team from image").border_layout().help("Add the teammates on a Locust team card").key("team-import-image").on_press_tx(|s: &mut State, tx: &mut Tx| {
             // App.tsx:8028: a new try clears what the last one said.
             if team_is_shown(s) { s.people_panel.team_notice = None; import_team_from_image(tx); }
         }));
     if count > 0 {
-        header_actions = header_actions.child(team_ghost(&l, "Share team").help("Save your team as an image anyone with Locust can add").key("team-share").on_press(|s: &mut State| {
+        header_actions = header_actions.child(crate::look::controls::ghost_button(&l, "Share team").border_layout().help("Save your team as an image anyone with Locust can add").key("team-share").on_press(|s: &mut State| {
             if !team_is_shown(s) || s.people_panel.share_card_open
                 || s.people_panel.team["teammates"].as_array().is_none_or(Vec::is_empty) { return; }
             open_share_card(s);
@@ -1106,15 +1115,6 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
 fn team_is_shown(s: &State) -> bool {
     crate::pages::is(s, crate::pages::Page::Team) && !s.people_panel.memory_tab && s.people_panel.tab != 2
         && !s.people_panel.form_open && !s.people_panel.share_card_open
-}
-
-/// The ghost button used by Team (shell.css:11272–11290).
-fn team_ghost(l: &crate::look::controls::Look, label: impl Into<String>) -> El {
-    let label = label.into();
-    row().role("button").label(label.clone()).focusable(true).h(32.0).px(15.0).center_y()
-        .radius(l.t.px("radius-control")).border(1.0, l.c("border-strong")).border_layout()
-        .hover(l.c("hover-surface-strong")).hover_border(l.c("hover-border"))
-        .child(text(label).font(type_::SIDEBAR_HEAD).color(l.c("text-secondary")))
 }
 
 /// Electron's agoLabel: "just now", "5 minutes ago", "1 week ago".

@@ -365,3 +365,27 @@ fn connector_name_and_address_center_the_editable_line_in_the_input() {
         }
     }
 }
+
+#[test]
+fn connector_kind_uses_the_segment_track_and_draws_the_pressed_scale() {
+    let track = CSS.split_once("\n.lc-segmented {").unwrap().1.split_once('}').unwrap().0;
+    assert!(track.contains("border: 0;") && track.contains("box-shadow: inset 0 0 0 1px"));
+    assert!(CSS.contains(".lc-addconnector__field > .lc-segmented > .lc-button {\n  height: 32px;"));
+    let active = CSS.split_once(".lc-button:active:not(:disabled) {").unwrap().1;
+    let scale: f32 = active.split_once("scale(").unwrap().1.split_once(')').unwrap().0.parse().unwrap();
+    let (_, mut rt, _) = mounted(true, None);
+    let nodes = rt.elements();
+    let track = keyed(&nodes, "add-connector-track");
+    let choice = keyed(&nodes, "add-connector-command");
+    close(track.rect[3], 36.0);
+    close(choice.rect[3], 32.0);
+    assert_eq!(track.border_width, 0.0);
+    assert!(rt.presented_pose("add-connector-track").unwrap().shadows().iter()
+        .any(|shadow| shadow.inset && shadow.spread == 1.0));
+    let (x, y) = rt.find("add-connector-url").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    assert!((keyed(&nodes, "add-connector-url").scale - scale).abs() < 0.001);
+    assert_eq!(rt.state.connectors.add.kind, Kind::Command);
+}
