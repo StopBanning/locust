@@ -116,10 +116,12 @@ fn list_row(l: &Look, row_id: &'static str, where_: &str, entries: &[StoredComma
         words = words.child(components::note(l, empty).pretty_lines());
     }
     for command in commands {
-        let mut line = row().items_baseline().flex_wrap().gaps(l.t.px("space-2"), l.t.px("space-4"))
-            .child(text(format!("/{}", command.name)).font(inherited.family(l.ty.mono.family)).color(l.c("text-primary")));
+        let mut line = row().key(format!("chat-command-{}", command.name)).w_full().min_w(0.0)
+            .items_baseline().flex_wrap().gaps(l.t.px("space-2"), l.t.px("space-4"))
+            .child(text(format!("/{}", command.name)).font(inherited.family(l.ty.mono.family))
+                .color(l.c("text-primary")).shrink().wrap());
         if let Some(description) = &command.description {
-            line = line.child(components::note(l, description.clone()).pretty_lines());
+            line = line.child(components::note(l, description.clone()).shrink().pretty_lines());
         }
         words = words.child(line);
     }

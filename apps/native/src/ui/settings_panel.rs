@@ -1206,20 +1206,12 @@ fn updates_section(s: &State, p: &Palette) -> El {
     }
     check_btn = check_btn.on_press_tx(settings_updates_job::check);
 
-    let mut row_el = row()
-        .w_full()
-        .gap(10.0)
-        .center_y()
-        .flex_wrap()
-        .child(
-            text(line_text)
-                .key("settings-update-line")
-                .font(type_::LABEL)
-                .color(if phase == AppUpdatePhase::Failed { p.red } else { p.secondary })
-                .grow(1.0)
-                .wrap(),
-        )
-        .child(check_btn);
+    // Screens.tsx:1322–1329, shell.css:15985–15998 and 25744–25750.
+    let status = components::setting_lede(&l, "settings-update-line", line_text)
+        .shrink().min_w(0.0);
+    let status = if phase == AppUpdatePhase::Failed { status.color(l.c("red-text")) } else { status };
+    let mut row_el = row().key("settings-update-control-row").w_full().gap(l.t.px("space-3"))
+        .center_y().flex_wrap().child(status).child(check_btn);
 
     if phase == AppUpdatePhase::Available
         && let Some(url) = update.download_url.clone()
@@ -1243,44 +1235,31 @@ fn updates_section(s: &State, p: &Palette) -> El {
         );
     }
 
-    let mut section = col()
-        .w_full()
-        .gap(8.0)
-        .padding(10.0)
-        .child(text("Updates".to_owned()).role("heading").level(2).font(type_::TITLE).color(p.text))
-        .child(
-            text("Locust checks for a new version on its own and downloads it quietly.".to_owned())
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .wrap(),
-        )
-        .child(more(s, p, "updates"))
-        .child(row_el);
-
+    let stack_space = l.t.px("space-4");
+    let mut controls = col().w_full().gap(stack_space).mt(stack_space).child(row_el);
     if let Some(refusal) = &s.settings_panel.update_refusal {
-        section = section.child(
-            text(refusal.clone())
-                .key("settings-update-refusal")
-                .font(type_::LABEL)
-                .color(p.red)
-                .wrap(),
-        );
+        controls = controls.child(components::setting_lede(&l, "settings-update-refusal", refusal.clone())
+            .color(l.c("red-text")));
     }
+
+    let mut section = col().w_full()
+        .child(text("Updates").key("settings-update-heading").role("heading").level(2)
+            .font(type_::TITLE.lh(type_::BODY.line_height)).color(p.text).wrap().mb(4.0))
+        .child(components::setting_lede(&l, "settings-update-lede",
+            "Locust checks for a new version on its own and downloads it quietly.").mb(10.0))
+        .child(components::section_more(s, &l, "updates"))
+        .child(controls);
 
     if phase != AppUpdatePhase::Unsupported {
         let every_build = update.every_build;
-        section = section.child(
-            row()
-                .w_full()
-                .gap(16.0)
-                .center_y()
-                .child(text("Beta builds".to_owned()).font(type_::LABEL).color(p.secondary).grow(1.0))
-                .child(
-                    controls::switch(&l, every_build, "Beta builds", false)
-                        .key("settings-update-beta-builds")
-                        .on_press_tx(settings_updates_job::choose_lane),
-                ),
-        );
+        section = section.child(components::setting_row(
+            "settings-update-beta-row",
+            text("Beta builds").font(type_::BODY.lh(type_::BODY.size * 1.42)).color(p.text)
+                .grow(1.0).shrink().min_w(0.0).wrap(),
+            controls::switch(&l, every_build, "Beta builds", false)
+                .key("settings-update-beta-builds")
+                .on_press_tx(settings_updates_job::choose_lane),
+        ).gap(l.t.px("space-6")).min_h(44.0).py(11.0).mt(4.0));
     }
 
     let version = if !s.home.current_version.is_empty() {
@@ -1290,29 +1269,26 @@ fn updates_section(s: &State, p: &Palette) -> El {
     } else {
         "this version"
     };
-    section.child(
-        row()
-            .w_full()
-            .gap(4.0)
-            .center_y()
-            .flex_wrap()
-            .child(
-                text(format!("This is {version}. Every version, and what it changed, is in"))
-                    .font(type_::LABEL)
-                    .color(p.secondary),
-            )
-            .child(
-                text("What\u{2019}s new".to_owned())
-                    .key("settings-update-whats-new")
-                    .role("button")
-                    .label("What\u{2019}s new")
-                    .font(type_::LABEL)
-                    .color(p.text)
-                    .on_press(|s: &mut State| {
-                        s.settings_panel.page = Some(SettingsPageId::WhatsNew);
-                    }),
-            ),
-    )
+    // The final note is a paragraph whose inline button inherits the note's face.
+    let note_face = type_::LABEL.lh(type_::LABEL.size * 1.42);
+    let space = rune::text::advance(" ", note_face);
+    let secondary = l.c("text-secondary");
+    let primary = l.c("text-primary");
+    let link = row().key("settings-update-whats-new").items_baseline()
+        .role("button").label("What’s new")
+        .focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring")).hover_group()
+        .child(text("What’s new").key("settings-update-whats-new-ink")
+            .font(note_face).color(secondary).group_color(primary))
+        .child(el().key("settings-update-whats-new-underline").pin(Some(0.0), None, Some(0.0), Some(1.0))
+            .h(1.0).fill(primary).group_opacity(0.0, 1.0))
+        .on_press(|s: &mut State| s.settings_panel.page = Some(SettingsPageId::WhatsNew));
+    let receipt = row().key("settings-update-receipt").w_full()
+        .max_w(58.0 * rune::text::advance("0", note_face))
+        .items_baseline().gap(space).flex_wrap().mt(note_face.line_height)
+        .child(text(format!("This is {version}. Every version, and what it changed, is in"))
+            .font(note_face).color(secondary).shrink().min_w(0.0).wrap())
+        .child(row().items_baseline().child(link).child(text(".").font(note_face).color(secondary)));
+    components::settings_box(&l, "settings-updates-box", section.child(receipt))
 }
 
 fn deferred(heading: &str, p: &Palette) -> El {
@@ -1642,10 +1618,10 @@ fn look_line(s: &State, l: &crate::look::controls::Look) -> El {
 }
 
 fn appearance_more(s: &State, l: &crate::look::controls::Look, key: &'static str, heading: &'static str) -> El {
-    crate::how_it_works::fold(l, &s.settings_panel.folds, key, crate::how_it_works::words(key), move |s: &mut State| {
+    // shell.css:25771–25778: the disclosure starts at the section's left inset.
+    components::section_more_with(s, l, key, crate::how_it_works::words(key), move |s| {
         if appearance_row_active(s, heading) { s.settings_panel.folds.toggle(key); }
-    // shell.css:25618,25757: attach More after a 6px gap inside the section padding.
-    }).mt(6.0).px(16.0).pb(14.0)
+    }).mt(6.0).pb(14.0)
 }
 
 // Screens.tsx:3301–3424, App.tsx:1714–1740. Four controls, one shared workspace setting write.
@@ -1725,9 +1701,9 @@ fn send_metal_card(s: &State, l: &crate::look::controls::Look) -> El {
     } else {
         format!("On hover. {name}, still until you point at it.")
     };
-    let more = crate::how_it_works::fold(l, &s.settings_panel.folds, "send-button", SEND_METAL_MORE, |s: &mut State| {
+    let more = components::section_more_with(s, l, "send-button", SEND_METAL_MORE, |s| {
         if appearance_row_active(s, "Send button") { s.settings_panel.folds.toggle("send-button"); }
-    }).px(0.0).pb(0.0);
+    });
     use SendMetalField::*;
     let fields: [(SendMetalField, &str, &str, &str, &[(&str, &str)]); 4] = [
         (Preset, "metal", "Which metal", "Which metal", SEND_METALS),
@@ -1815,7 +1791,7 @@ fn appearance_body(s: &State, p: &Palette) -> El {
     }
     if boot {
         page = page.child(col().key(section_key("Boot screen")).w_full().max_w(680.0).mt(20.0)
-            .child(boot_screen_line(s, p, false).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen"))));
+            .child(boot_screen_line(s, p, false).pb(0.0).child(appearance_more(s, &l, "boot-screen", "Boot screen").px(16.0))));
     }
     page
 }
@@ -2138,10 +2114,18 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                 } else {
                     section = section.child(deferred(heading, p));
                 }
+                // Screens.tsx:3562–3689,3782–3807 and shell.css:25628–25636:
+                // the standalone tail has 20px between sections, including after Scout.
+                if matches!(heading, "Startup" | "Updates" | "Report a problem" | help_section::HEADING) {
+                    section = section.mt(12.0); // The General stack already contributes 8px.
+                }
                 body = body.child(section.key(section_key(heading)));
             }
         }
         SettingsPageId::Privacy => {
+            // Screens.tsx:3692–3779 uses three standalone sections. Their winning
+            // margin is 20px (shell.css:25628–25636), including the first section.
+            body = body.gap(20.0);
             looped = true;
             for heading in headings {
                 let mut section = col().w_full().gap(8.0);
