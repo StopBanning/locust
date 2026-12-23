@@ -93,6 +93,8 @@ pub(super) struct RoomsState {
     pub create_picks: Vec<String>,
     pub create_error: Option<String>,
     pub draft: TextEdit,
+    /// The words a post took from the box, until its answer: a post that never landed puts them back.
+    sending: Option<String>,
     pub ask_to: Vec<String>,
     pub at_dismissed: Option<usize>,
     mention_index: usize,
@@ -774,10 +776,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
             }
             Ok(RoomActionOutcome::Posted { outcome, snapshot }) => {
                 apply_snapshot(s, snapshot);
-                // Only the words that were sent leave the box: anything typed while the post went out is the person's.
-                if s.rooms.draft.text == outcome.post.text {
-                    s.rooms.draft.replace_text("");
-                }
+                s.rooms.sending = None;
                 s.rooms.ask_to.clear();
                 s.rooms.at_dismissed = None;
                 s.rooms.error = None;
@@ -792,6 +791,10 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 s.rooms.error = None;
             }
             Err(e) => {
+                // Theirs to try again with, unless they have written something else since (RoomScreen.tsx:573).
+                if let Some(words) = s.rooms.sending.take() && s.rooms.draft.text.is_empty() {
+                    s.rooms.draft.replace_text(words);
+                }
                 if matches!(s.rooms.active, RoomView::New | RoomView::List) {
                     s.rooms.create_error = Some(e);
                 } else {
@@ -942,6 +945,10 @@ pub(super) fn submit_post(s: &mut State) {
     let peer_links = peer_links_from_state(s);
     s.rooms.notice = None;
     s.rooms.error = None;
+    // The box empties now, not when every member has been asked: that can be seconds away, and until then the words read
+    // as a message that had not gone (RoomScreen.tsx:555-564).
+    s.rooms.draft.replace_text("");
+    s.rooms.sending = Some(text.clone());
     s.rooms.action_job.request((), move |()| {
         let outcome = rooms::post_to_room(&store, &room_id, &text, to.as_deref())?;
         let snapshot = load_snapshot_for(&store, &live_ids, &peer_links)?;
@@ -2634,7 +2641,12 @@ fn view_composer(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                 .on_press(|s: &mut State| submit_post(s)),
         );
 
-    box_col.child(input_row)
+    box_col = box_col.child(input_row);
+    // RoomScreen.tsx:1673-1677: the box is empty by now, so a line under it says the post is on its way.
+    if s.rooms.sending.is_some() {
+        box_col = box_col.child(text("Posting…").key("room-posting").font(l.ty.label).color(p.secondary));
+    }
+    box_col
 }
 
 #[cfg(test)]

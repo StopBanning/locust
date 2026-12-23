@@ -17,9 +17,9 @@ fn wait(done: &Receiver<()>) {
     done.recv_timeout(Duration::from_secs(8)).expect("the room job answered");
 }
 
-/// Words typed while a post is still going out are kept: Electron empties the box when the post is sent, so
-/// whatever the person writes next is theirs (RoomScreen.tsx:564). The box used to be emptied when the post's
-/// answer came back, taking those words with it.
+/// The box empties as the post is sent, so whatever the person writes next is theirs (RoomScreen.tsx:564). It used to
+/// be emptied when the post's answer came back, taking those words with it. A post that never landed gives its words
+/// back, unless something else is in the box by then (RoomScreen.tsx:573).
 #[test]
 fn words_typed_while_a_post_goes_out_are_kept() {
     let (_temp, store) = crate::org::tests::temp_store();
@@ -32,7 +32,10 @@ fn words_typed_while_a_post_goes_out_are_kept() {
         }));
         s.rooms.draft.replace_text("First thought.");
         submit_post(s);
+        assert_eq!(s.rooms.draft.text, "", "the box empties at the press");
     });
+    rt.frame(0.016);
+    assert!(rt.find("room-posting").is_some(), "and says the post is on its way");
     wait(&done);
     rt.update(|s, _| s.rooms.draft.replace_text("Second thought."));
     rt.update(|s, tx| {
@@ -40,6 +43,8 @@ fn words_typed_while_a_post_goes_out_are_kept() {
     });
     assert_eq!(room_store::get(&store, &room.room_id).unwrap().unwrap().posts[0].text, "First thought.");
     assert_eq!(rt.state.rooms.draft.text, "Second thought.");
+    rt.frame(0.016);
+    assert!(rt.find("room-posting").is_none(), "the post is in");
 
     // Nothing typed meanwhile: the sent words leave the box.
     rt.update(|s, _| submit_post(s));
@@ -48,6 +53,22 @@ fn words_typed_while_a_post_goes_out_are_kept() {
         poll_at(s, tx, 0);
     });
     assert_eq!(rt.state.rooms.draft.text, "");
+
+    // A post that never landed: the room was deleted elsewhere.
+    room_store::remove(&store, &room.room_id).unwrap();
+    for (typed_since, left) in [("", "Third thought."), ("Something else.", "Something else.")] {
+        rt.update(|s, _| {
+            s.rooms.draft.replace_text("Third thought.");
+            submit_post(s);
+        });
+        wait(&done);
+        rt.update(|s, tx| {
+            s.rooms.draft.replace_text(typed_since);
+            poll_at(s, tx, 0);
+        });
+        assert!(rt.state.rooms.error.is_some());
+        assert_eq!(rt.state.rooms.draft.text, left);
+    }
 }
 
 /// A teammate named for another room is not asked here, and with nobody left named the post asks everyone
