@@ -92,8 +92,11 @@ fn list_from(store: &Store, locked: bool) -> Result<Value, String> {
     Ok(value)
 }
 pub fn awaits_review(r: &Value) -> bool {
+    // A raw malformed execution is the same uncertain attempt that the
+    // parsed shelf renders as held. Only a confirmed abandoned receipt is
+    // safe to remove; a completed staged copy alone is not an attempt.
     r.get("execution")
-        .is_some_and(|e| e["status"].as_str().is_some_and(|status| status != "abandoned"))
+        .is_some_and(|e| e["status"] != "abandoned")
 }
 pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
     let _guard = crate::shared_write::lock(store, "routines.json")?;
