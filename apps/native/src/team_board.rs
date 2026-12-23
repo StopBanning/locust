@@ -272,7 +272,7 @@ mod team_is_a_board_tests {
         let over = rt.instances.iter().find(|quad| quad.params[1] == rune::render::KIND_GRADIENT
             && quad.rect.iter().zip(at).all(|(a, b)| (a - b).abs() < 0.75))?;
         Some(["amber-tint", "green-tint"].into_iter()
-            .find(|token| l.c(token).premul_srgb(1.0).iter().zip(over.fill).all(|(a, b)| (a - b).abs() < 0.01))
+            .find(|token| { let c = l.c(token); [c.r * c.a, c.g * c.a, c.b * c.a, c.a].iter().zip(over.fill).all(|(a, b)| (a - b).abs() < 0.002) })
             .unwrap_or("another tint"))
     }
 
