@@ -688,7 +688,14 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                     }),
                                 ),
                         )
-                        .on_press(move |s: &mut State| run_slash_command(s, &cmd)),
+                        // Composer.tsx:1006–1011: a runtime's command leaves the actual
+                        // text field focused, so the next words become its arguments.
+                        .on_press_tx(move |s: &mut State, tx| {
+                            run_slash_command(s, &cmd);
+                            if matches!(cmd.action, composer::SlashAction::Runtime) {
+                                tx.focus_key("composer");
+                            }
+                        }),
                 );
             }
             composer_stack = composer_stack.child(crate::window_glass::frosted_surface(s, p.dark, menu));
@@ -757,7 +764,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                 )
                                 .key(format!("tag-choice-{id}"))
                                 .help(tag_title)
-                                .on_press(move |s: &mut State| pick_at_choice(s, picked.clone())),
+                                // Composer.tsx:949–954,963–980: the clicked completion closes
+                                // and the next typing belongs to the message field.
+                                .on_press_tx(move |s: &mut State, tx| {
+                                    pick_at_choice(s, picked.clone());
+                                    tx.focus_key("composer");
+                                }),
                         );
                     }
                     AtChoice::File { path } => {
@@ -799,7 +811,12 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                         .child(text(base).font(type_::LABEL).color(p.text))
                                         .child(text(detail).font(type_::LABEL).color(p.muted)),
                                 )
-                                .on_press(move |s: &mut State| pick_at_choice(s, picked.clone())),
+                                // Composer.tsx:949–954,963–980: the clicked completion closes
+                                // and the next typing belongs to the message field.
+                                .on_press_tx(move |s: &mut State, tx| {
+                                    pick_at_choice(s, picked.clone());
+                                    tx.focus_key("composer");
+                                }),
                         );
                     }
                 }

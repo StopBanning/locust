@@ -256,3 +256,82 @@ fn the_slash_rows_the_arrows_reach_are_fully_visible_in_both_wrap_directions() {
     assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref()==Some("composer") && e.focused),
         "the slash menu's scrolling never takes focus from the textarea");
 }
+
+// Composer.tsx:949–954,963–980,1006–1011: clicking a completion returns
+// the real keyboard to the message field. The next typed words belong there.
+fn completion_window() -> Runtime<State> {
+    let mut s = State::default();
+    crate::scenes::composer_base_scene(&mut s, false);
+    s.browser.initialized = true;
+    let mut rt = Runtime::new(s, crate::view, (1200., 1200.), Env::new(true, 1.));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.);
+    rt
+}
+
+fn completion_press(rt: &mut Runtime<State>, rect: [f32; 4]) {
+    let [x, y, w, h] = rect;
+    rt.pointer_down(x + w/2., y + h/2.);
+    rt.pointer_up(x + w/2., y + h/2.);
+    rt.frame(0.016);
+}
+
+fn completion_type(rt: &mut Runtime<State>, query: &str) {
+    let field = find(&rt.elements(), "composer").rect;
+    completion_press(rt, field);
+    rt.paste(query);
+    for _ in 0..20 { rt.frame(0.05); }
+    assert_eq!(rt.state.draft.text, query);
+    assert!(find(&rt.elements(), "composer").focused);
+}
+
+fn still_typing_after_completion(rt: &mut Runtime<State>, before: &str) {
+    assert_eq!(rt.state.draft.text, before, "the selected row ran its actual action");
+    assert!(find(&rt.elements(), "composer").focused, "the actual composer must keep the keys");
+    rt.key(rune::KeyEvent::from(rune::Key::Text("next".into())));
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, format!("{before}next"));
+}
+
+#[test]
+fn a_pointer_picked_teammate_completion_returns_the_message_keyboard() {
+    let mut rt = completion_window();
+    completion_type(&mut rt, "Ask @Arg");
+    let row = find(&rt.elements(), "tag-choice-argon").rect;
+    completion_press(&mut rt, row);
+    assert_eq!(rt.state.tagged, ["argon"]);
+    still_typing_after_completion(&mut rt, "Ask ");
+}
+
+#[test]
+fn a_pointer_picked_file_completion_returns_the_message_keyboard() {
+    let mut rt = completion_window();
+    completion_type(&mut rt, "Read @README");
+    // The file completion has no key on base: use the actual drawn name
+    // and its centre, just as a pointer in the window can.
+    let all = rt.elements();
+    let label = words(&all, "README.md");
+    let row = label.rect;
+    completion_press(&mut rt, row);
+    assert_eq!(rt.state.attached, ["README.md"]);
+    still_typing_after_completion(&mut rt, "Read ");
+}
+
+#[test]
+fn a_pointer_picked_runtime_command_returns_the_keyboard_for_arguments() {
+    let mut rt = completion_window();
+    rt.update(|s, _| {
+        s.runtime_commands.by_runtime.insert("codex".into(), vec![
+            locust_core::runtime_commands::CommandInfo {
+                name: "review".into(), description: "Review a change".into(), argument_hint: "what to review".into(),
+            },
+        ]);
+    });
+    completion_type(&mut rt, "/rev");
+    let index = crate::composer_wiring::slash_choices_now(&rt.state).iter()
+        .position(|c| c.name == "review" && matches!(c.action, composer::SlashAction::Runtime)).unwrap();
+    let row = find(&rt.elements(), &crate::composer_wiring::slash_row_key(index)).rect;
+    completion_press(&mut rt, row);
+    assert!(crate::composer_wiring::slash_choices_now(&rt.state).is_empty(), "the command takes arguments now");
+    still_typing_after_completion(&mut rt, "/review ");
+}
