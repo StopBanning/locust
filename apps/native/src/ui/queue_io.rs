@@ -392,8 +392,9 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
             s.queue_in_flight = Some(row);
             let before = s.send_starts;
             dispatch(s, tx);
-            if s.send_starts != before {
-                s.queue_io.returning.push(TrackedStart { attempt: s.send_starts, page_visit: s.page_visit, ids });
+            let attempt = crate::send_away::attempt_on_screen(s);
+            if s.send_starts != before && attempt != u64::MAX {
+                s.queue_io.returning.push(TrackedStart { attempt, page_visit: s.page_visit, ids });
             }
             if s.flight.is_none() && let Some(row) = s.queue_in_flight.take() {
                 keep_unacknowledged_queue_row(s, row);
@@ -408,10 +409,13 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
 /// Only close/quit waits. An idle window has no new wake. On timeout the old durable
 /// file is left alone, and no acknowledged removal can dispatch while closing.
 pub(crate) fn flush_queue_for_quit(s: &mut State, tx: &mut Tx) -> Result<(), String> {
+    flush_until(s, tx, std::time::Instant::now() + std::time::Duration::from_secs(6))
+}
+
+fn flush_until(s: &mut State, tx: &mut Tx, deadline: std::time::Instant) -> Result<(), String> {
     if !s.queue_io.managed { return Ok(()); }
     if let Some(answer) = &s.queue_io.flush_result { return answer.clone(); }
     s.queue_io.closing = true;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     let mut failure = None;
     let answer = loop {
         let changed = poll_queue_io(s, tx);
@@ -523,6 +527,32 @@ mod job201_recovery_tests {
     }
 
     #[test]
+    fn job201_quit_deadline_reports_the_unfinished_write_without_dispatching() {
+        let disk = Disk::new(serde_json::json!([{"id":"one","key":"run_one","text":"First words."}]));
+        let (mut s, ready) = boot(&disk);
+        let (entered, writing) = mpsc::channel();
+        let (release, waiting) = mpsc::channel();
+        let waiting = std::sync::Mutex::new(waiting);
+        s.queue_io.write_hook = Some(Arc::new(move |store, rows| {
+            entered.send(()).unwrap();
+            waiting.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            composer::write_queue(store,rows).map(|_| ())
+        }));
+        press_queue_send(&mut s,&mut Tx::default(),"run_one","one",false);
+        writing.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(flush_until(&mut s,&mut Tx::default(),std::time::Instant::now()).unwrap_err().contains("Shutdown did not finish"));
+        assert!(s.flight.is_none());
+        assert_eq!(disk.rows()[0].text, "First words.");
+        // The worker is allowed to finish, but its result is never sent after
+        // the quit deadline; the durable receipt is reopened held.
+        release.send(()).unwrap();
+        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        drop(s);
+        let (reopened, _) = boot(&disk);
+        assert_eq!(reopened.queue_rows[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
+    }
+
+    #[test]
     fn job201_quit_does_not_dispatch_a_removal_that_lands_during_shutdown() {
         let disk = Disk::new(serde_json::json!([{"id":"one","key":"run_one","text":"First words."}]));
         let (mut s, ready) = boot(&disk);
@@ -583,11 +613,12 @@ mod job201_recovery_tests {
         // A second, unrelated receipt is left on the shelf (no live host).
         let other = s.queue_rows.pop().unwrap();
         composer::queue_store::write_dispatch(&disk.1, &s.queue_rows, &[other]).unwrap();
+        s.queue_io.returning.push(TrackedStart {attempt:17,page_visit:s.page_visit,ids:vec!["other".into()]});
         press_queue_send(&mut s,&mut Tx::default(),"run_one","one",false);
         ready.recv_timeout(Duration::from_secs(30)).unwrap();
         poll_queue_io(&mut s,&mut Tx::default());
         sent.recv_timeout(Duration::from_secs(30)).expect("the real host answer landed");
-        assert_eq!(s.queue_io.returning.len(),1);
+        assert_eq!(s.queue_io.returning.len(),2);
         crate::poll_data(&mut s,0.0,&mut Tx::default());
         ready.recv_timeout(Duration::from_secs(30)).expect("the exact admission's receipt was saved");
         poll_queue_io(&mut s,&mut Tx::default());
