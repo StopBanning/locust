@@ -58,6 +58,10 @@ pub(super) struct Panel {
     pub state_seq: u64,
     /// Optional fixed timestamp for deterministic rendering in unit tests.
     pub now_ms: Option<i64>,
+    // ScoutWatching/ScoutLooked own a minute clock only while mounted on Home.
+    pub(super) watch_drawn: std::cell::Cell<bool>,
+    watch_ms: Option<i64>,
+    watch_due: Option<f64>,
     pub looking: bool,
     pub show_all: bool,
     pub focus_card_id: Option<String>,
@@ -104,6 +108,9 @@ impl Default for Panel {
             state: None,
             state_seq: 0,
             now_ms: None,
+            watch_drawn: std::cell::Cell::new(false),
+            watch_ms: None,
+            watch_due: None,
             looking: false,
             show_all: false,
             focus_card_id: None,
@@ -154,6 +161,53 @@ pub(super) fn effective_now_ms(s: &State) -> i64 {
     s.scout
         .now_ms
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis())
+}
+
+fn watch_now_ms(s: &State) -> i64 {
+    s.scout.now_ms.or(s.scout.watch_ms).unwrap_or_else(|| effective_now_ms(s))
+}
+
+/// ScoutCards.tsx:210–218,239–246: only the two last-look receipts
+/// own this interval. The main view clears the drawn mark before rebuilding
+/// and the actual timed text sets it, not a guessed team/status condition.
+pub(super) fn timed_watch(s: &State, words: El) -> El {
+    let has_time = s.scout.state.as_ref().and_then(|state| state.last_look_at.as_deref())
+        .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok());
+    if s.scout.now_ms.is_some() || !has_time {
+        return words;
+    }
+    s.scout.watch_drawn.set(true);
+    words.on_layout_tx(|s: &mut State, _, tx| {
+        // The first draw has no clock yet. Ask a single data frame to
+        // anchor it, even when there is no cover motion.
+        if s.scout.watch_due.is_none() && tx.shown() {
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+        tx.live_only();
+    })
+}
+
+/// The mounted receipt reads the wall clock once per minute. A left or
+/// hidden Home, or a receipt replaced by a live step, never rearms it.
+pub(super) fn poll_watch(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    const WATCH_EVERY: f64 = 60.0;
+    if !crate::pages::is(s, crate::pages::Page::Home) || !tx.shown()
+        || !s.scout.watch_drawn.get() || s.scout.now_ms.is_some()
+    {
+        s.scout.watch_due = None;
+        s.scout.watch_ms = None;
+        return false;
+    }
+    let next = match s.scout.watch_due {
+        Some(due) if now < due - 1e-6 => return false,
+        Some(due) => due + (1.0 + ((now - due) / WATCH_EVERY).max(0.0).floor()) * WATCH_EVERY,
+        None => now + WATCH_EVERY,
+    };
+    let sampled = (crate::label_wall_seconds(now) * 1000.0).round() as i64;
+    let changed = s.scout.watch_ms.replace(sampled) != Some(sampled);
+    s.scout.watch_due = Some(next);
+    tx.wake_after(std::time::Duration::from_secs_f64((next - now).max(0.0)));
+    changed
 }
 
 fn workspace_folder(s: &State) -> Option<PathBuf> {
@@ -767,7 +821,7 @@ pub(super) fn looked_line_for_teammate(s: &State, mate_id: &str) -> Option<(Stri
     let line = view::looked_team_line(
         st.last_look_at.as_deref(),
         s.scout.looking,
-        effective_now_ms(s),
+        watch_now_ms(s),
     );
     Some((line, s.scout.looking))
 }
@@ -1323,7 +1377,7 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
         if on_team(s, st) {
             return None;
         }
-        let line = view::watching_line(st.last_look_at.as_deref(), now_ms);
+        let line = view::watching_line(st.last_look_at.as_deref(), watch_now_ms(s));
         let look_label = if s.scout.looking {
             "Looking…"
         } else {
@@ -1354,10 +1408,10 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
                         .grow(1.0),
                 )
                 .child(
-                    text(line).key("scout-watching-receipt")
+                    timed_watch(s, text(line).key("scout-watching-receipt")
                         .font(rune::TextStyle::new(crate::look::type_::SCOUT_WATCH_STATUS_PX, 400.0).mono())
                         .color(l.c("text-secondary"))
-                        .wrap(),
+                        .wrap()),
                 )
                 .child(look_btn),
         );

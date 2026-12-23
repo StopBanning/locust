@@ -2227,6 +2227,9 @@ fn home_team_card(
     } else if watch_line {
         // Scout's watch takes its role's place on its own card; the role is still the line's hover.
         role = role.help(mate.role.clone()).key("home-card-watch");
+        if !s.scout.looking {
+            role = crate::scout_cards::timed_watch(s, role);
+        }
     }
     let hovered = s.home.hovered_card.as_deref() == Some(mate.id.as_str());
     let reduced = s.reduced_motion.get();

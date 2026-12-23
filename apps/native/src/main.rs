@@ -3032,6 +3032,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         // choosing the next expiry.
         changed |= poll_data(s, now, tx);
         changed |= sidebar::poll_snoozes(s, now, tx);
+        changed |= scout_cards::poll_watch(s, now, tx);
     }
     changed |= home_panel::poll_startup_boot(s, tx);
     if s.demo {
@@ -3852,6 +3853,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let _memo = s.view_memo.open();
     // The sidebar says so as it draws a shimmering title (`ViewMemo::drew_shimmer`); none drawn, none shimmers.
     s.view_memo.set_shimmer(false);
+    s.scout.watch_drawn.set(false);
     // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
     cx.focus_on_activation_keys();
     #[cfg(test)]
