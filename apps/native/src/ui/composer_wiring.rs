@@ -21,9 +21,10 @@ pub(super) fn keep_unacknowledged(s: &mut State, row: composer::QueuedRow, origi
 fn restore_held_queue_rows(s: &mut State, row: composer::QueuedRow, mut originals: Vec<composer::QueuedRow>, note: &str) {
     if originals.is_empty() { originals.push(row); }
     for original in &mut originals { original.held = Some(note.into()); }
+    let ids = originals.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
     originals.append(&mut s.queue_rows);
     s.queue_rows = originals;
-    persist_queue(s);
+    if persist_queue(s) { queue_io::forget_receipt_tracking(s, &ids); }
 }
 
 pub(super) fn restore_failed_draft(s: &mut State, message: String) {
@@ -89,6 +90,8 @@ pub(super) fn requeue_detached(s: &mut State, row: composer::QueuedRow, mut orig
         return false;
     }
     let back = composer::queue::retried_after_busy(&row, &row.key, epoch_ms());
+    let ids = if originals.is_empty() { vec![row.id.clone()] }
+        else { originals.iter().map(|original| original.id.clone()).collect::<Vec<_>>() };
     if originals.is_empty() {
         s.queue_rows.insert(0, back);
     } else {
@@ -96,7 +99,7 @@ pub(super) fn requeue_detached(s: &mut State, row: composer::QueuedRow, mut orig
         originals.append(&mut s.queue_rows);
         s.queue_rows = originals;
     }
-    persist_queue(s);
+    if persist_queue(s) { queue_io::forget_receipt_tracking(s, &ids); }
     true
 }
 

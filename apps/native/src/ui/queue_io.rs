@@ -340,8 +340,12 @@ pub(super) fn carry_uncertainty(rows: &mut Rows, saved: &[composer::QueuedRow]) 
     }
 }
 
-pub(super) fn finish_known_refusal(s: &mut State, ids: Vec<String>) {
+pub(super) fn forget_receipt_tracking(s: &mut State, ids: &[String]) {
     s.queue_io.returning.retain(|entry| !entry.ids.iter().any(|id| ids.contains(id)));
+}
+
+pub(super) fn finish_known_refusal(s: &mut State, ids: Vec<String>) {
+    forget_receipt_tracking(s, &ids);
     s.queue_io.known_refusals.extend(ids);
     finish_proven_receipts(s);
 }
@@ -405,7 +409,7 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
     }
 }
 
-/// index.ts:11581,11565: flush the serial queue before disposing the mission service.
+/// index.ts:11535,11519: flush the serial queue before disposing the mission service.
 /// Only close/quit waits. An idle window has no new wake. On timeout the old durable
 /// file is left alone, and no acknowledged removal can dispatch while closing.
 pub(crate) fn flush_queue_for_quit(s: &mut State, tx: &mut Tx) -> Result<(), String> {
@@ -594,6 +598,26 @@ mod job201_recovery_tests {
     }
 
     #[test]
+    fn job201_live_unanswered_transport_puts_uncertain_words_back_held() {
+        let disk = Disk::new(serde_json::json!([{"id":"one","key":"run_one","text":"First words."}]));
+        let (mut s, ready) = boot(&disk);
+        s.browser.initialized = true;
+        let _host = native::hooks::install(disk.1.clone(),None);
+        s.test_send = Some(Arc::new(|_, _| Err("Locust's engine did not answer: fixture lost receipt".into())));
+        let (wake, sent) = mpsc::channel();
+        s.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        press_queue_send(&mut s,&mut Tx::default(),"run_one","one",false);
+        ready.recv_timeout(Duration::from_secs(30)).unwrap();
+        poll_queue_io(&mut s,&mut Tx::default());
+        sent.recv_timeout(Duration::from_secs(30)).unwrap();
+        crate::poll_data(&mut s,0.0,&mut Tx::default());
+        assert_eq!(s.queue_rows[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
+        assert_eq!(disk.rows()[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
+        drain_queue_after_turn(&mut s,&mut Tx::default());
+        assert!(s.flight.is_none() && !s.queue_io.writing());
+    }
+
+    #[test]
     fn job201_matching_start_answer_removes_its_receipt_but_not_an_unrelated_one() {
         let disk = Disk::new(serde_json::json!([
             {"id":"one","key":"run_one","text":"First words."},
@@ -630,7 +654,7 @@ mod job201_recovery_tests {
 
     #[test]
     fn job201_quit_flushes_the_last_deferred_queue_write_before_returning() {
-        // Electron index.ts:11581 flushes before missionService.dispose().
+        // Electron index.ts:11535 flushes before missionService.dispose().
         // Isolate on_quit's process-wide teardown from unrelated tests.
         if std::env::var_os("LOCUST_JOB201_QUEUE_QUIT_CHILD").is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
