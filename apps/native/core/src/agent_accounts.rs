@@ -36,6 +36,7 @@ pub const MOVED: &str = "The account folder has moved. Nothing was removed or st
 pub const MOVED_ADD: &str = "The account folder has moved. Nothing was added.";
 pub const BUSY_REMOVE: &str = "This agent is busy. Stop its runs and sign-in before removing the account.";
 pub const BUSY_LOGIN: &str = "This agent is busy. Finish its runs before signing in again.";
+const BUSY_CHANGE: &str = "This agent is busy. Finish its runs before changing the account.";
 const CLOSING: &str = "Locust is closing. No sign-in was started.";
 pub const NO_SIGN_IN: &str = "The agent could not open its sign-in. Your other accounts are unchanged.";
 pub const OTHER_AGENT: &str = "That account belongs to another agent. Nothing was started.";
@@ -303,6 +304,71 @@ impl Accounts {
         Ok(home)
     }
 
+    /// The stable lease file is beside the account home, not inside it: removing
+    /// the home must never remove the inode another Locust has locked. The OS
+    /// releases a lease even if a process dies. No lease is ever waited on.
+    fn lease_file(&self, id: &str) -> Result<std::fs::File, String> {
+        if !is_account_id(id) {
+            return Err(CHOOSE_ONE.into());
+        }
+        let name = format!(".use-{id}.lock");
+        if std::fs::symlink_metadata(&self.root).map(|m| !m.is_dir() || m.file_type().is_symlink()).unwrap_or(true) {
+            return Err(MOVED.into());
+        }
+        #[cfg(unix)]
+        let file = {
+            use std::{ffi::CString, os::fd::{AsRawFd, FromRawFd}, os::unix::fs::{OpenOptionsExt, MetadataExt}};
+            let folder = std::fs::OpenOptions::new().read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&self.root).map_err(|_| MOVED.to_owned())?;
+            let name = CString::new(name).map_err(|_| MOVED.to_owned())?;
+            // Anchored at the opened account directory; no following a replaced
+            // lock file or silently creating a new inode by truncating/removing it.
+            let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC, 0o600) };
+            if fd < 0 { return Err(MOVED.into()); }
+            let file = unsafe { std::fs::File::from_raw_fd(fd) };
+            let meta = file.metadata().map_err(|_| MOVED.to_owned())?;
+            if !meta.is_file() || meta.nlink() != 1 { return Err(MOVED.into()); }
+            let current = std::fs::metadata(&self.root).map_err(|_| MOVED.to_owned())?;
+            let opened = folder.metadata().map_err(|_| MOVED.to_owned())?;
+            if current.dev() != opened.dev() || current.ino() != opened.ino() { return Err(MOVED.into()); }
+            file
+        };
+        #[cfg(not(unix))]
+        let file = {
+            let path = self.root.join(name);
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink() || !m.is_file()) {
+                return Err(MOVED.into());
+            }
+            let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+                .open(path).map_err(|_| MOVED.to_owned())?;
+            if !file.metadata().is_ok_and(|m| m.is_file()) { return Err(MOVED.into()); }
+            file
+        };
+        Ok(file)
+    }
+
+    /// Shared for a live provider process; exclusive for changes to its account.
+    /// The caller must choose the environment only after acquiring this lease.
+    pub(crate) fn lease_for_launch(&self, runtime: &str, account: Option<&str>) -> Result<Option<std::fs::File>, String> {
+        let Some(id) = account else { return Ok(None); };
+        self.allowed()?;
+        let found = self.get(id)?;
+        if found.agent.as_str() != runtime { return Err(OTHER_AGENT.into()); }
+        let file = self.lease_file(id)?;
+        file.try_lock_shared().map_err(|_| IN_PROGRESS.to_owned())?;
+        // The account could have been removed while this lease was being opened.
+        self.launch_env(runtime, Some(id))?;
+        Ok(Some(file))
+    }
+
+    fn change_lease(&self, id: &str, busy: &str) -> Result<std::fs::File, String> {
+        let file = self.lease_file(id)?;
+        file.try_lock().map_err(|_| busy.to_owned())?;
+        Ok(file)
+    }
+
     fn allowed(&self) -> Result<(), String> {
         (self.refusal)().map_or(Ok(()), Err)
     }
@@ -346,6 +412,10 @@ impl Accounts {
         let _one = self.serial.lock().unwrap_or_else(|e| e.into_inner());
         self.allowed()?;
         let account = self.get(id)?;
+        let _lease = self.change_lease(&account.id, BUSY_CHANGE)?;
+        if (self.in_use)(account.agent, &account.id) {
+            return Err(BUSY_CHANGE.into());
+        }
         let next = name_of(name)?;
         let mut records = self.load_records()?;
         for r in records.iter_mut().filter(|r| r.account.id == account.id) {
@@ -365,6 +435,7 @@ impl Accounts {
             if pending || (self.in_use)(account.agent, &account.id) {
                 return Err(BUSY_REMOVE.to_owned());
             }
+            let _lease = self.change_lease(&account.id, BUSY_REMOVE)?;
             let home = self.owned_home(&account.id)?;
             #[cfg(test)]
             BEFORE_REMOVE_SAVE.with(|hook| if let Some(hook) = hook.borrow_mut().take() { hook(); });
@@ -389,6 +460,7 @@ impl Accounts {
         if (self.in_use)(account.agent, &account.id) {
             return Err(BUSY_LOGIN.into());
         }
+        let lease = self.change_lease(&account.id, BUSY_LOGIN)?;
         let home = self.owned_home(&account.id)?;
         let job = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -403,6 +475,9 @@ impl Accounts {
         };
         let (live, root, account_id, agent) = (self.live.clone(), self.root.clone(), account.id.clone(), account.agent);
         let done: Box<dyn FnOnce(bool) + Send> = Box::new(move |ok| {
+            // The child has actually exited, not just received Stop. Even a
+            // cancelled or stale completion keeps the lease until this point.
+            let _lease = lease;
             let mut live = live.lock().unwrap_or_else(|e| e.into_inner());
             if live.pending.get(&account_id).map(|(j, _)| *j) != Some(job) {
                 return;

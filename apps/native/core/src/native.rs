@@ -1679,6 +1679,19 @@ pub fn accounts_for(store: &Store) -> Arc<crate::agent_accounts::Accounts> {
     )
 }
 
+/// Keep this descriptor until the selected account's actual process is over.
+/// Shared by the engine, window panel runs, and detached-start preparation.
+pub(crate) fn account_use_lease(
+    store: &Store,
+    runtime: &str,
+    account: Option<&str>,
+) -> Result<Option<std::fs::File>, String> {
+    if account.is_some() && crate::agent_accounts::Agent::parse(runtime).is_none() {
+        return Err(crate::agent_accounts::NOT_SUPPORTED.into());
+    }
+    accounts_for(store).lease_for_launch(runtime, account)
+}
+
 pub fn account_launch_env(
     store: &Store,
     runtime: &str,
@@ -3464,6 +3477,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     {
         return Err(why.into());
     }
+    let account_lease = account_use_lease(&store, runtime_name, effective_account.as_deref())?;
     let launch_env = account_launch_env(&store, runtime_name, effective_account.as_deref())?;
     #[cfg(test)]
     {
@@ -4349,6 +4363,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             });
             // Keep ownership through the final memory write so shutdown/continuation cannot race it.
             let memory_completion = registered;
+            let _account_lease = account_lease;
             let _reference_lease = reference_lease;
             let _browser_registration = browser_registration;
             let panic_channel = channel.clone();
@@ -4823,6 +4838,7 @@ pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<Stri
     let store = store().ok_or("Native data folder could not be determined.")?;
     let panel = Store::new(store.root().join("panel-runs"), store.electron().to_path_buf()).map_err(|e| e.to_string())?;
     let runtime_name = teammate.runtime.as_deref().unwrap_or("codex");
+    let _account_lease = account_use_lease(&store, runtime_name, teammate.account.as_deref())?;
     let launch_env = account_launch_env(&store, runtime_name, teammate.account.as_deref())?;
     let model = teammate.model.clone().filter(|m| !m.is_empty() && m != "account-default");
     let session = if runtime_name == "copilot" { Some(uuid_v4().map_err(|e| e.to_string())?) } else { None };
