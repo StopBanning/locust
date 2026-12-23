@@ -262,3 +262,19 @@ fn job207_plus_outside_press_closes_before_the_other_control_acts() {
     rt.frame(0.016);
     assert!(rt.state.mode_menu, "the pointer intended for Mode still activates Mode");
 }
+
+// PlusMenu.tsx:143–145 treats satellites as inside the trigger's seat.
+// A pointer-down on one must not close before its eventual click.
+#[test]
+fn job207_plus_satellite_press_is_not_an_outside_press() {
+    let mut rt = drawn(true, false);
+    let (x, y) = rt.find("plus-attach").unwrap();
+    rt.pointer_down(x, y);
+    rt.frame(0.016);
+    assert!(rt.state.plus_menu, "an anchored satellite belongs to Plus");
+    let (other_x, other_y) = rt.find("send").unwrap();
+    rt.pointer_move(other_x, other_y);
+    rt.pointer_up(other_x, other_y);
+    rt.frame(0.016);
+    assert!(rt.state.plus_menu, "a cancelled satellite click did not choose anything");
+}
