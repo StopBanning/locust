@@ -832,3 +832,61 @@ fn running_conversation_not_held_says_nothing() {
     assert_eq!(said(&rt, "missions-tag-m_disk"), "Running");
     assert!(!has(&rt, "missions-doing-m_disk"));
 }
+
+// ---- hover titles on "when" and cost (Screens.tsx:574, Screens.tsx:596) ----
+
+/// Screens.tsx:574: `title={new Date(mission.lastUpdatedAt).toLocaleString()}` on the "when" column.
+#[test]
+fn when_cell_carries_local_timestamp_hover_title() {
+    let mut s = State::default();
+    let updated = "2026-12-20T15:30:45.000Z";
+    s.recent.push(ConversationRow {
+        id: "m_ts".into(),
+        teammate: "Wren".into(),
+        title: "Check timestamps".into(),
+        started_by: "native".into(),
+        state: "completed".into(),
+        updated: updated.into(),
+    });
+    s.recent.push(ConversationRow {
+        id: "m_bad_ts".into(),
+        teammate: "Wren".into(),
+        title: "Missing timestamp".into(),
+        started_by: "native".into(),
+        state: "completed".into(),
+        updated: String::new(),
+    });
+    let rt = drawn(s);
+    let expected = chrono::DateTime::parse_from_rfc3339(updated)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%-m/%-d/%Y, %-I:%M:%S %p")
+        .to_string();
+    assert_eq!(element(&rt, "missions-when-m_ts").help.as_deref(), Some(expected.as_str()));
+    assert_eq!(element(&rt, "missions-when-m_bad_ts").help, None);
+}
+
+/// Screens.tsx:596: `title="What the runtime reported this run cost"` on the cost column in wide and narrow layouts.
+#[test]
+fn cost_cell_carries_electron_hover_title_in_wide_and_narrow_rows() {
+    let mut s = State::default();
+    turn(&mut s, "m_cost", None, "Measure spend", 5, 1);
+    let wide = drawn(s);
+    assert_eq!(
+        element(&wide, "missions-cost-m_cost").help.as_deref(),
+        Some("What the runtime reported this run cost")
+    );
+    let mut s_narrow = State::default();
+    turn(&mut s_narrow, "m_cost", None, "Measure spend", 5, 1);
+    let mut narrow = Runtime::new(
+        s_narrow,
+        |s, _| missions_screen::view(s, &Palette::new(true), true),
+        (900.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    settle(&mut narrow);
+    assert_eq!(
+        element(&narrow, "missions-cost-m_cost").help.as_deref(),
+        Some("What the runtime reported this run cost")
+    );
+}

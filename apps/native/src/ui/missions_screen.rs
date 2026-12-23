@@ -14,6 +14,8 @@ use std::collections::{BTreeSet, HashSet};
 pub(crate) const FILTERS: [&str; 4] = ["All", "Running", "Interrupted", "Completed"];
 /// Said on a running conversation's box (Screens.tsx), which is drawn but cannot be ticked.
 pub(crate) const STILL_RUNNING: &str = "Still running — stop it first";
+/// Hover title on the cost column (`Screens.tsx:596`).
+pub(crate) const COST_TITLE: &str = "What the runtime reported this run cost";
 
 #[derive(Default)]
 pub(crate) struct Screen {
@@ -340,6 +342,12 @@ fn route(s: &State, entry: &Entry) -> String {
 /// The leaf's newest write, for its "when" (`shortAgo`).
 fn last_at<'a>(s: &'a State, entry: &Entry) -> Option<&'a str> {
     s.recent.iter().find(|r| r.id == entry.leaf).map(|r| r.updated.as_str())
+}
+
+/// Hover title on the "when" column (`Screens.tsx:574` `new Date(mission.lastUpdatedAt).toLocaleString()`).
+fn when_title(iso: Option<&str>) -> Option<String> {
+    iso.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|at| at.with_timezone(&chrono::Local).format("%-m/%-d/%Y, %-I:%M:%S %p").to_string())
 }
 
 fn open_row(s: &mut State, leaf: &str, tx: &mut Tx) {
@@ -704,12 +712,16 @@ fn mission_row(
     if let Some(words) = doing(s, entry, running) {
         title = title.child(text(words).key(format!("missions-doing-{key}")).font(caption(l)).color(l.c("text-muted")).w_full().truncate());
     }
-    let when = text(crate::rail::short_ago(last_at(s, entry), now_ms).unwrap_or_default())
+    let when_at = last_at(s, entry);
+    let mut when = text(crate::rail::short_ago(when_at, now_ms).unwrap_or_default())
         .key(format!("missions-when-{key}"))
         .font(rune::TextStyle::new(type_::MISSIONS_WHEN_PX, 400.0).mono())
         .color(l.c("text-muted"))
         .w(56.0)
         .align(rune::Align::End);
+    if let Some(title) = when_title(when_at) {
+        when = when.help(title);
+    }
     // The narrow form's third and fourth columns are wider (170/128): the counts and the cost sit under them.
     let (who_w, tag_w) = if narrow { (170.0, 128.0) } else { (130.0, 104.0) };
     let who = text(owner.unwrap_or_else(|| "—".into()))
@@ -763,7 +775,7 @@ fn mission_row(
             .child(on.grow(1.0))
             .child(row().w(56.0))
             .child(cell(stats(s, entry), "stats", 170.0))
-            .child(cell(cost(s, entry), "cost", 128.0).align(rune::Align::End));
+            .child(cell(cost(s, entry), "cost", 128.0).align(rune::Align::End).help(COST_TITLE));
         button.child(col().w_full().min_w(0.0).gap(4.0).child(first).child(second))
     } else {
         button
@@ -775,7 +787,7 @@ fn mission_row(
             .child(who)
             .child(on.w(190.0))
             .child(cell(stats(s, entry), "stats", 124.0))
-            .child(cell(cost(s, entry), "cost", 118.0))
+            .child(cell(cost(s, entry), "cost", 118.0).help(COST_TITLE))
             .child(state)
     };
     wrap.child(button)
