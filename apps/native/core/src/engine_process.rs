@@ -273,7 +273,9 @@ fn card_json(c: &Request) -> Value {
         "summary": c.summary, "detail": c.detail, "cwd": c.cwd, "requestedAt": c.requested_at,
         "alwaysCovers": c.always_covers, "alwaysKey": c.always_key, "dataSentSays": c.data_sent_says,
         "reversibleSays": c.reversible_says, "patch": c.patch.as_ref().map(crate::approval_patch::ToolPatch::to_json),
-        "claudeInput": c.claude_input,
+        "claudeInput": c.claude_input, "skippable": c.skippable, "answerIn": c.answer_in,
+        "toolUseId": crate::approval::tool_use_of(&c.approval_id),
+        "askedAgain": crate::approval::asked_again_of(&c.approval_id),
         "questions": crate::approval::questions_json(&c.questions)})
 }
 
@@ -292,7 +294,7 @@ fn card_from(v: &Value) -> Result<Request, String> {
         data_sent_says: text(v, "dataSentSays"),
         reversible_says: text(v, "reversibleSays"),
         patch: v.get("patch").and_then(crate::approval_patch::ToolPatch::from_json),
-        skippable: false, answer_in: None, claude_input: Some(v["claudeInput"].clone()).filter(|i| !i.is_null()),
+        skippable: v["skippable"] == true, answer_in: text(v, "answerIn"), claude_input: Some(v["claudeInput"].clone()).filter(|i| !i.is_null()),
         questions: crate::approval::questions_of(&json!({"questions": v["questions"]})),
     })
 }
@@ -842,7 +844,13 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         running: strings(&v["running"]),
         mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
-        waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|c| card_from(c).ok()).collect(),
+        waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {
+            let card = card_from(wire).ok()?;
+            // Display words belong to the engine's card. Do not accept them when
+            // card_from is used for a window's save-rule-and-decide request.
+            crate::approval::receive_card_words(&card.approval_id, wire["toolUseId"].as_str(), wire["askedAgain"].as_str());
+            Some(card)
+        }).collect(),
         chat_changes, fingerprint,
         end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };

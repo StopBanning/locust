@@ -237,6 +237,7 @@ static TOOL_USES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::ne
 
 fn remember_tool_use(approval_id: &str, tool_use_id: &str) {
     let mut kept = crate::invariants::lock(&TOOL_USES);
+    kept.retain(|(id, _)| id != approval_id);
     kept.push((approval_id.to_owned(), tool_use_id.to_owned()));
     // Bounded: only cards still being answered need it.
     let extra = kept.len().saturating_sub(64);
@@ -258,6 +259,7 @@ pub fn asked_again_why(card: &Request, remembered: bool) -> Option<String> {
 
 fn remember_asked_again(approval_id: &str, why: String) {
     let mut kept = crate::invariants::lock(&ASKED_AGAIN);
+    kept.retain(|(id, _)| id != approval_id);
     kept.push((approval_id.to_owned(), why));
     // Bounded: only cards still being answered need it.
     let extra = kept.len().saturating_sub(64);
@@ -272,6 +274,23 @@ pub fn asked_again_of(approval_id: &str) -> Option<String> {
 /// The tool call a card was raised for, when the runtime said (Claude Code's `tool_use_id`).
 pub fn tool_use_of(approval_id: &str) -> Option<String> {
     crate::invariants::lock(&TOOL_USES).iter().rev().find(|(a, _)| a == approval_id).map(|(_, t)| t.clone())
+}
+
+/// The window's display cache for the two optional words attached to a waiting engine card.
+/// Its existing card consumers also work in-process, without the engine wire. Only a
+/// trusted engine reply restores these values; a request from a window cannot set them.
+/// Re-reading one card replaces its entry, so the read loop does not crowd out other cards.
+pub(crate) fn receive_card_words(approval_id: &str, tool_use_id: Option<&str>, asked_again: Option<&str>) {
+    if let Some(tool) = tool_use_id.filter(|id| crate::trash::is_safe_id(id)) {
+        remember_tool_use(approval_id, tool);
+    } else {
+        crate::invariants::lock(&TOOL_USES).retain(|(id, _)| id != approval_id);
+    }
+    if let Some(why) = asked_again {
+        remember_asked_again(approval_id, why.to_owned());
+    } else {
+        crate::invariants::lock(&ASKED_AGAIN).retain(|(id, _)| id != approval_id);
+    }
 }
 
 /// Who asked, when a helper raised the card (`helperAskedBy`): "the Explore helper of Wren", "a helper of this
