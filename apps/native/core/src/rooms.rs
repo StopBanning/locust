@@ -538,6 +538,15 @@ fn room_receipts(store: &Store, rooms: &[PublicRoom]) -> Result<RoomReceipts, St
         .collect();
     let mut receipts = RoomReceipts::new();
     if wanted.is_empty() { return Ok(receipts); }
+    // A conversation last written before the oldest waiting post cannot be one that post started. Leaving it unread
+    // keeps one damaged old file from refusing every member still waiting. A second's room for coarse file times.
+    let oldest = rooms.iter().flat_map(|room| &room.posts).filter(|post| !post.queued.is_empty())
+        .map(|post| chrono::DateTime::parse_from_rfc3339(&post.at).ok())
+        .try_fold(None::<std::time::SystemTime>, |oldest, at| {
+            let at = std::time::SystemTime::from(at?);
+            Some(Some(oldest.map_or(at, |was| was.min(at))))
+        }).flatten()
+        .and_then(|at| at.checked_sub(std::time::Duration::from_secs(1)));
     let owners = crate::people::mission_owners(store).unwrap_or_default();
     for folder in [store.ledger_dir().map_err(|e| e.to_string())?, store.electron().join("mission-ledger")] {
         let entries = match std::fs::read_dir(folder) {
@@ -548,6 +557,7 @@ fn room_receipts(store: &Store, rooms: &[PublicRoom]) -> Result<RoomReceipts, St
         for entry in entries {
             let entry = entry.map_err(|e| e.to_string())?;
             if entry.path().extension().and_then(|ext| ext.to_str()) != Some("jsonl") { continue; }
+            if oldest.is_some_and(|oldest| entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|at| at < oldest)) { continue; }
             if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
                 return Err(UNKNOWN_START.into());
             }

@@ -177,7 +177,7 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
         assert_eq!(posts[0].missions.get("tm_saved").map(String::as_str), Some("m_saved"), "do not touch recorded members");
         assert!(posts[1].queued.is_empty() && posts[1].refused.contains_key("tm_unclear"), "an ambiguous admitted start is not put back into the queue");
         assert!(posts[1].missions.is_empty());
-        assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 4,
+        assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 5,
             "exactly one new conversation was admitted");
         let first_record = std::fs::read_to_string(store.ledger_dir().unwrap().join(format!("{new}.jsonl"))).unwrap();
         let header: Value = serde_json::from_str(first_record.lines().next().unwrap()).unwrap();
@@ -188,7 +188,7 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
             std::thread::sleep(Duration::from_millis(5));
         }
         InProcess.chat_startup();
-        assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 4,
+        assert_eq!(std::fs::read_dir(store.ledger_dir().unwrap()).unwrap().filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")).count(), 5,
             "repeating startup is not another wake or admission");
         // Recreate the still-queued row a failed startup receipt write would
         // leave. The owner's remembered evidence repairs it on the next wake
@@ -247,6 +247,10 @@ fn the_restarted_owner_wakes_only_members_that_did_not_already_start() {
     }
     crate::people::record_owner(&t.1, "m_admitted", "tm_booty").unwrap();
     crate::people::record_owner(&t.1, "m_saved", "tm_saved").unwrap();
+    // A damaged conversation from long before these posts says nothing about them, and refuses nobody.
+    let damaged = std::fs::File::create(t.1.ledger_dir().unwrap().join("m_damaged.jsonl")).unwrap();
+    damaged.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    drop(damaged);
     // m_unclear ended between recording its ledger and keeping its owner;
     // a new owner has no evidence that it would be safe to start it again.
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
