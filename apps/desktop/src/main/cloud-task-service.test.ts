@@ -55,7 +55,7 @@ describe('a cloud task', () => {
 
   it('refuses a folder with no GitHub repository, and starts nothing', async () => {
     const { service, calls } = await setup({ remote: ran('', 2, 'fatal: No such remote') })
-    expect(await service.start({ folder: '/w', prompt: 'x' })).toMatchObject({ ok: false, message: /GitHub repository, and this folder has none/ })
+    expect(await service.start({ folder: '/w', prompt: 'x' })).toMatchObject({ ok: false, message: expect.stringMatching(/GitHub repository, and this folder has none/) as unknown })
     expect(calls).toEqual([])
   })
 
@@ -143,7 +143,7 @@ describe('Codex exec Cloud', () => {
     expect(await service.list()).toHaveLength(1)
     expect(await service.environment('acme/widgets', dir)).toBe('unknown')
     expect(await service.diff(threadId)).toBeUndefined()
-    expect(await service.apply(threadId)).toMatchObject({ ok: false, message: /Open the Cloud thread in Codex/ })
+    expect(await service.apply(threadId)).toMatchObject({ ok: false, message: expect.stringMatching(/Open the Cloud thread in Codex/) as unknown })
     expect(await calls()).toEqual([['--version'], ['exec', '--cloud', '--json', '--', input.prompt]])
   })
 
@@ -151,7 +151,7 @@ describe('Codex exec Cloud', () => {
     const { service, input, calls } = await modern('die')
     expect(await service.start(input)).toMatchObject({ ok: true, task: { taskId: threadId } })
     await expect.poll(async () => (await service.refresh(threadId))?.status.state).toBe('unknown')
-    expect(await service.list()).toMatchObject([{ taskId: threadId, message: /may still be running/ }])
+    expect(await service.list()).toMatchObject([{ taskId: threadId, message: expect.stringMatching(/may still be running/) as unknown }])
     expect(await calls()).toHaveLength(2)
   })
 
@@ -164,7 +164,7 @@ describe('Codex exec Cloud', () => {
 
   it('keeps no invalid thread ID and reports the uncertain start without relaunching', async () => {
     const { service, input, calls } = await modern('invalid')
-    expect(await service.start(input)).toMatchObject({ ok: false, message: /may have started.*may still be running/ })
+    expect(await service.start(input)).toMatchObject({ ok: false, message: expect.stringMatching(/may have started.*may still be running/) as unknown })
     expect(await service.list()).toEqual([])
     expect(await calls()).toHaveLength(2)
   })
