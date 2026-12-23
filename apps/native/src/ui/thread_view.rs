@@ -360,6 +360,10 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             .on_submit(|s: &mut State, tx: &mut Tx| submit_composer(s, tx, false))
             .on_input_key(composer_input_key)
             .on_input_paste(|s: &mut State, content, _| {
+                // Composer.tsx:1431–1437 leaves a paste alone while this
+                // turn runs. Return false so the field still receives text
+                // in the clipboard (without copying or attaching a file).
+                if composer_running(s) { return false; }
                 let files = content.files();
                 if !files.is_empty() {
                     crate::composer_wiring::attach_pasted_paths(s, files);
