@@ -16,7 +16,6 @@ use locust_core::room_exchange::{
 use locust_core::room_store::{
     self, MAX_ROOM_TEAMMATES, PublicRoom, RoomPost, RoomTask, RoomTaskRequest,
 };
-use locust_core::room_task::strip_task_blocks;
 use locust_core::rooms::{self, RoomPostOutcome};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -622,18 +621,7 @@ pub(super) fn load_snapshot_for(
             "completed"
         }
         .to_owned();
-        let answer_text = tr
-            .items
-            .iter()
-            .rev()
-            .find_map(|item| {
-                let Item::Assistant { text, .. } = item else {
-                    return None;
-                };
-                let stripped = strip_task_blocks(text);
-                (!stripped.trim().is_empty()).then_some(stripped)
-            })
-            .unwrap_or_default();
+        let answer_text = locust_core::thread_view::said_in_a_room(&tr.items);
         let note_error = if phase == "failed" && answer_text.is_empty() {
             tr.items.iter().rev().find_map(|item| {
                 let Item::Note { level, text } = item else {

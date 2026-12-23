@@ -634,6 +634,17 @@ pub fn turn_text_of(items: &[Item]) -> String {
 #[path = "thread_view_tests.rs"]
 mod tests;
 
+/// A turn as a room draws it (App.tsx:4552-4566 and 4602-4612): everything the teammate said, without the blocks the
+/// room shows elsewhere (what it shared, asked, moved on the board, remembered, handed over or proposed next).
+pub fn said_in_a_room(items: &[Item]) -> String {
+    let s = crate::peer_share::strip_share_blocks(&turn_text_of(items));
+    let s = crate::protocol_tags::strip_decision_blocks(&s);
+    let s = crate::room_task::strip_task_blocks(&s);
+    let s = crate::memory_tidy::strip_memory_blocks(&s);
+    let s = crate::protocol_tags::strip_file_blocks(&s);
+    crate::protocol_tags::strip_next_blocks(&s).trim().to_owned()
+}
+
 /// Only the newest ended turn offers the last provider-final question to answer.
 pub fn ended_question(items: &[Item], running: bool, latest_turn: bool) -> Option<crate::protocol_tags::DecisionRequest> {
     if running || !latest_turn { return None; }

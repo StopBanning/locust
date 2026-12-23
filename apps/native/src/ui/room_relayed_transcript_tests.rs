@@ -159,3 +159,42 @@ fn room_snapshot_loads_relayed_reply_transcripts_across_peer_links() {
         "relayed replies with loaded transcripts must not render as silent turns: {words:?}"
     );
 }
+
+/// Electron App.tsx:4559 and 4608 (`turnText`): "a turn is everything it said". Its first message had been replaced by
+/// its last the moment the turn finished (0.89.0).
+#[test]
+fn a_room_shows_everything_a_teammate_said_in_a_turn_without_the_blocks_shown_elsewhere() {
+    let (_tmp, store) = temp_store();
+    let room = room_store::create(&store, "Style", &["tm_wren".to_owned()]).unwrap();
+    room_store::add_post(&store, &room.room_id, NewPostInput {
+        text: "Tabs or spaces?".into(), missions: BTreeMap::from([("tm_wren".into(), "m_wren1".into())]),
+        queued: Vec::new(), refused: BTreeMap::new(), to: Vec::new(),
+    }).unwrap();
+    let mut writer = LedgerWriter::create(&store, "m_wren1", "Tabs or spaces?", "composer-2.5", "cursor").unwrap();
+    writer.append("run.started", json!({"runtimeThreadId": "m_wren1"}), Some("m_wren1")).unwrap();
+    for (id, text) in [
+        ("msg_1", "I read the style guide first."),
+        ("msg_2", "Tabs.\n\n<locust-memory>\nThe repo uses tabs.\n</locust-memory>"),
+        ("msg_3", "<locust-share to=\"Gem\">\nTabs it is.\n</locust-share>"),
+    ] {
+        writer.append("message.delta", json!({"itemId": id, "text": text, "operation": "replace", "final": true}), Some("m_wren1")).unwrap();
+    }
+    writer.append("run.completed", json!({}), Some("m_wren1")).unwrap();
+
+    let mut s = State::default();
+    s.teammates = vec![teammate("tm_wren", "Wren")];
+    s.mission_owners.insert("m_wren1".into(), "tm_wren".into());
+    let snap = load_snapshot_for(&store, &[], &[]).unwrap();
+    assert_eq!(snap.transcripts["m_wren1"].answer_text, "I read the style guide first.\n\nTabs.");
+    s.rooms.rooms = snap.rooms;
+    s.rooms.transcripts = snap.transcripts;
+    crate::pages::show(&mut s, crate::pages::Page::Rooms);
+    s.rooms.active = RoomView::Room(room.room_id);
+    let mut rt = Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1100.0, 900.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let words: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.text).collect();
+    for said in ["I read the style guide first.", "Tabs."] {
+        assert!(words.iter().any(|w| w.contains(said)), "{said}: {words:?}");
+    }
+    assert!(!words.iter().any(|w| w.contains("locust-") || w.contains("Tabs it is.")), "{words:?}");
+}
