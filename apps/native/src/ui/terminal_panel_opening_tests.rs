@@ -300,6 +300,11 @@ mod keyboard_handoff {
             rt.frame(0.016);
             crate::invariants::lock(&rt.state.terminal.tabs[1].screen).screen().contents().contains("late-output")
         }, "shell output was never delivered");
+        // The PTY reader can publish between the view's commit and our direct
+        // screen observation. Commit once *after* observing those new bytes,
+        // just as the window does on its next terminal poll.
+        rt.update(|s, _| { assert!(poll(s)); });
+        rt.frame(0.016);
         settle(&mut rt);
         assert!(focus(&rt, "composer"), "terminal output is not a focus request");
         key(&mut rt, "c");
