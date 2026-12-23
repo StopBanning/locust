@@ -1404,10 +1404,12 @@ fn view_room(s: &State, room: &PublicRoom, p: &Palette, l: &Look) -> El {
                     open_list(s);
                 }))
             .child(crate::thread_view::menu_item(l, "room-rename-open", "Rename this room", None, false, true).role("menuitem").focusable(true)
-                .on_press(move |s: &mut State| {
+                .on_press_tx(move |s: &mut State, tx| {
                     s.rooms.menu_open = false;
                     s.rooms.renaming = true;
                     s.rooms.rename_draft.replace_text(&room_name);
+                    // RoomScreen.tsx:885 autofocuses the new input.
+                    tx.focus_key("room-rename-input");
                 }));
         if s.rooms.confirming_remove {
             menu = menu.child(
