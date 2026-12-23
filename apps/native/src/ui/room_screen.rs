@@ -754,6 +754,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
                 s.rooms.active = RoomView::Room(room.room_id);
                 apply_snapshot(s, snapshot);
                 s.rooms.create_error = None;
+                s.rooms.error = None;
                 s.rooms.create_name.replace_text("");
                 s.rooms.create_picks.clear();
             }
@@ -775,8 +776,9 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
             Ok(RoomActionOutcome::Posted { outcome, snapshot }) => {
                 apply_snapshot(s, snapshot);
                 // Only the words that were sent leave the box: anything typed while the post went out is the person's.
-                if s.rooms.draft.text == outcome.post.text {
-                    s.rooms.draft.replace_text("");
+                if let Some(rest) = s.rooms.draft.text.strip_prefix(outcome.post.text.as_str()) {
+                    let rest = rest.trim_start().to_owned();
+                    s.rooms.draft.replace_text(rest);
                 }
                 s.rooms.ask_to.clear();
                 s.rooms.at_dismissed = None;

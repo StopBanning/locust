@@ -105,3 +105,66 @@ fn a_rooms_error_outlasts_the_next_read_of_the_rooms() {
     assert!(rt.find("room-error").is_some(), "the error line is still drawn");
     assert_eq!(rt.state.rooms.error.as_deref(), Some("Give the room a name."));
 }
+
+/// Words typed on after the sent ones, in the same box, are kept and the sent words go: the next post must not say
+/// the first thought again (Electron empties the box at once, RoomScreen.tsx:564).
+#[test]
+fn words_typed_on_after_a_post_are_kept_without_the_sent_ones() {
+    let (_temp, store) = crate::org::tests::temp_store();
+    let room = room_store::create(&store, "The Library", &["tm_gone".into()]).unwrap();
+    let mut rt = room_window(store.clone(), &room.room_id);
+    let (send, done) = channel();
+    rt.update(|s, _| {
+        s.rooms.rooms = room_store::list(&store).unwrap();
+        s.rooms.action_job.set_waker(Arc::new(move || {
+            let _ = send.send(());
+        }));
+        s.rooms.draft.replace_text("First thought.");
+        submit_post(s);
+    });
+    wait(&done);
+    rt.frame(0.016);
+    let (x, y) = rt.find("room-composer").expect("the composer is drawn");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    rt.key(Key::End.into());
+    rt.paste(" Second thought.");
+    rt.frame(0.016);
+    assert_eq!(rt.state.rooms.draft.text, "First thought. Second thought.");
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+    });
+    assert_eq!(rt.state.rooms.draft.text, "Second thought.");
+}
+
+/// A room made from the form opens without the last room's error line (open_room clears it the same way).
+#[test]
+fn a_new_room_opens_without_the_last_rooms_error() {
+    let (_temp, store) = crate::org::tests::temp_store();
+    let first = room_store::create(&store, "The Library", &["tm_gone".into()]).unwrap();
+    let mut rt = room_window(store, &first.room_id);
+    rt.update(|s, _| {
+        s.rooms.rename_draft.replace_text("   ");
+        submit_rename(s, first.room_id.clone());
+    });
+    assert_eq!(rt.state.rooms.error.as_deref(), Some("Give the room a name."));
+    let (send, done) = channel();
+    rt.update(|s, _| {
+        open_new(s);
+        s.rooms.create_name.replace_text("The Annex");
+        s.rooms.create_picks = vec!["tm_gone".into()];
+        s.rooms.action_job.set_waker(Arc::new(move || {
+            let _ = send.send(());
+        }));
+        submit_create(s);
+    });
+    wait(&done);
+    rt.update(|s, tx| {
+        poll_at(s, tx, 0);
+    });
+    rt.frame(0.016);
+    assert!(matches!(&rt.state.rooms.active, RoomView::Room(id) if *id != first.room_id));
+    assert_eq!(rt.state.rooms.error, None);
+    assert!(rt.find("room-error").is_none());
+}
