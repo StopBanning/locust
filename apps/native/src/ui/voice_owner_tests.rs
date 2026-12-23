@@ -369,3 +369,23 @@ fn settings_read_and_save_through_the_owner_in_order() {
     pump(&mut f.rt, "the read after the save", |s| !crate::voice_settings::waiting(s));
     assert!(f.rt.state.settings_panel.voice.settings.as_ref().is_some_and(|v| v.has_key));
 }
+
+#[test]
+// Stop is the owner's cancel_now: a capture taken before the press is never admitted after it, even one whose own
+// latch was not shared with the press (voice_host.rs `cancel_now`, voice-host.ts:139-151)
+fn stop_tells_the_owner_so_a_capture_from_before_it_is_never_sent() {
+    let mut f = fixture(true);
+    click(&mut f.rt, "voice-typing");
+    pump(&mut f.rt, "recording", recording);
+    let host = host(&mut f.rt.state).unwrap();
+    let before = host.capture_generation();
+    let started = Instant::now();
+    f.rt.key(rune::KeyEvent::from(rune::Key::Escape));
+    f.rt.frame(0.05);
+    assert!(started.elapsed() < QUICK);
+    assert!(f.rt.state.voice.capture.is_none());
+    let wav = voice_typing::wav(&[1, 2, -3]).unwrap();
+    let answer = host.transcribe_at_generation(&wav, Some(Mode::OpenAi), Arc::new(AtomicBool::new(false)), before);
+    assert!(answer.is_err(), "a capture from before Stop was admitted: {answer:?}");
+    assert_eq!(f.service.called.load(Ordering::SeqCst), 0, "nothing was sent");
+}
