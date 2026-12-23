@@ -207,7 +207,12 @@ pub(super) fn reload(s: &mut State) {
             let (send, receive) = mpsc::channel();
             s.agent_accounts.reading = Some(receive);
             let _ = std::thread::Builder::new().name("locust-account-read".into()).spawn(move || {
-                let _ = send.send(accounts.request(Change::Read));
+                if send.send(accounts.request(Change::Read)).is_ok() {
+                    // A picker or usage page may have requested this read
+                    // while Settings is closed. Wake on completion, not a new
+                    // idle poll.
+                    locust_core::engine_api::changed();
+                }
             });
         }
     } else {
@@ -230,7 +235,7 @@ fn land_read(s: &mut State, answer: Result<Snapshot, String>) {
 /// Called from the Settings tick already reached by the window. A worker never needs an
 /// input event to land. After that, Electron refreshes waiting sign-ins once per second.
 pub(super) fn schedule(s: &State, tx: &mut Tx) {
-    if !s.agent_accounts.jobs.is_empty() || s.agent_accounts.reading.is_some() {
+    if !s.agent_accounts.jobs.is_empty() {
         tx.wake_after(Duration::from_millis(16));
     } else if waiting_here(s) {
         let age = s.agent_accounts.read_at.map(|at| at.elapsed()).unwrap_or_default();

@@ -1646,6 +1646,21 @@ pub fn account_in_use(agent: crate::agent_accounts::Agent, account_id: &str) -> 
         || with_running_accounts(|m| m.values().any(|(a, id)| *a == agent && id == account_id))
 }
 
+/// Account commands share the engine lifetime. A request that races the owner's
+/// creation with quit cannot start a sign-in after the owner was disposed.
+pub(crate) fn account_command(change: crate::agent_accounts::Change) -> Result<crate::agent_accounts::Snapshot, String> {
+    let store = store().ok_or("Locust's store is not available.")?;
+    if CLOSING.load(Ordering::SeqCst) {
+        return Err("Locust is closing. No account was changed.".into());
+    }
+    let accounts = accounts_for(&store);
+    if CLOSING.load(Ordering::SeqCst) {
+        accounts.dispose();
+        return Err("Locust is closing. No account was changed.".into());
+    }
+    accounts.request(change)
+}
+
 pub fn accounts_for(store: &Store) -> Arc<crate::agent_accounts::Accounts> {
     let login = Arc::new(
         |agent: crate::agent_accounts::Agent,
@@ -1829,6 +1844,11 @@ fn start_shutdown(limit: Duration, stop_chat: bool) {
             running_turn_ids(m)
         });
         move || {
+            // No login is owned by the window in split mode. Cancel the
+            // already-registered owner only; do not create one just to quit.
+            if let Some(accounts) = store().and_then(|store| crate::agent_accounts::registered(store.root())) {
+                accounts.dispose();
+            }
             #[cfg(not(test))]
             crate::agents::dispose_probes();
             let deadline = Instant::now() + limit;

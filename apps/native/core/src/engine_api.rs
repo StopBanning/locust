@@ -237,8 +237,7 @@ impl EngineApi for InProcess {
         native::shutdown_receipt()
     }
     fn accounts(&self, change: crate::agent_accounts::Change) -> Result<crate::agent_accounts::Snapshot, String> {
-        let store = native::store().ok_or("Locust's store is not available.")?;
-        native::accounts_for(&store).request(change)
+        native::account_command(change)
     }
     fn account_in_use(&self, agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
         native::account_in_use(agent, account_id)
