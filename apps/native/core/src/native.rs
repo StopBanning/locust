@@ -3232,7 +3232,25 @@ pub fn send_from(job: Send, origin: Origin) -> Result<Started, String> {
     send_inner(job, origin, None)
 }
 
-fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
+fn send_inner(job: Send, origin: Origin, handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
+    send_inner_with_place(job, origin, handoff, false)
+}
+
+/// An explicitly addressed cloud send never falls through to the local
+/// engine. This entry crosses exactly the normal route, policy, spend and
+/// live-turn gates. Until the remote admission/driver is attached, it refuses
+/// before preparation, local discovery, worktree creation or ledger creation.
+/// The enabled switch is checked before anything is read.
+pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+    use crate::cloud_turn_dispatch::CloudDispatchError;
+    if !cfg!(unix) || !std::env::var_os("LOCUST_NATIVE_CLOUD").is_some_and(|value| value == "1") {
+        return Err(CloudDispatchError::RuntimeStartFailed { message: crate::cloud_service::OFF_REASON.into() });
+    }
+    send_inner_with_place(job, origin, None, true)
+        .map_err(|message| CloudDispatchError::RuntimeStartFailed { message })
+}
+
+fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud: bool) -> Result<Started, String> {
     if CLOSING.load(Ordering::SeqCst) {
         return Err(SHUTTING_DOWN.into());
     }
@@ -3240,7 +3258,9 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
     if !valid_prompt(&job.prompt) {
         return Err(INVALID_PROMPT.into());
     }
-    let account_starting = StartingAccount::begin();
+    // A cloud-computer turn uses the account signed in there, not this
+    // computer's account admission or profile folder.
+    let account_starting = (!cloud).then(StartingAccount::begin);
     // Where the seconds before "started" go (start_timing): the send reached the host now.
     let clock = crate::start_timing::Clock::sent();
     let own_agent = origin.runtime.is_none() || origin.runtime == job.teammate.runtime;
@@ -3313,14 +3333,16 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         job.effort.as_deref(),
     );
 
-    if !supported(&job.teammate) {
+    if !cloud && !supported(&job.teammate) {
         return Err(format!("{} runs in Locust for now.", job.teammate.name));
     }
     // codex-mission.ts:1746: only the unpicked, new conversation's default
     // lookup may fall back to this computer's sign-in on a read failure.
     // A specific named account still needs its lease and validated home below.
     let effective_account = account_at_start(&job, &origin, own_agent, |runtime| {
-        accounts_for(&store).for_new(runtime).ok().flatten()
+        // Do not choose a local default account for a cloud send. An explicit
+        // route account still crosses the organization's account policy.
+        if cloud { None } else { accounts_for(&store).for_new(runtime).ok().flatten() }
     });
     // Asking Scout always runs in Ask mode (read-only) and sealed against tools/connectors,
     // with its 14-day look log brief passed via slot.instructions, before policy evaluation. An app's own work sent
@@ -3343,7 +3365,7 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
             runtime,
             model,
             mode.as_str(),
-            false,
+            cloud,
             effective_account.is_some(),
         ) {
             return Err(why);
@@ -3416,6 +3438,23 @@ fn send_inner(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_h
         && let Some(why) = crate::runtime::apple::refuse_mode(mode)
     {
         return Err(why.into());
+    }
+    if cloud {
+        // codex-mission.ts:1950–1962. A cloud request is addressed to
+        // this separate transport, never to a local account or CLI.
+        if !matches!(runtime_name, "codex" | "claude" | "opencode") {
+            return Err("Your cloud computer runs OpenCode, Claude Code and Codex teammates for now. Pick one of their models, or turn Cloud off.".into());
+        }
+        if is_side {
+            return Err("A question on the side is asked on this computer, not on your cloud computer.".into());
+        }
+        if job.model.as_deref().or(job.teammate.model.as_deref()).is_some_and(|model| model.starts_with("own-")) {
+            return Err("A model of your own answers from this computer, so it cannot go to your cloud computer. Pick an OpenCode model, or turn Cloud off.".into());
+        }
+        // Electron :1954–1956; do NOT start the ordinary native driver
+        // until the engine-owned remote transport can share its admission,
+        // ledger, and completion lifecycle. Nothing has been sent.
+        return Err("Cloud is not available in this window.".into());
     }
     // codex-mission.ts: whether the runtime is ready is asked before anything is recorded or started, and a start on
     // one that is not says which kind of not ready.
@@ -5894,6 +5933,9 @@ pub fn background_runs_for_with_program(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "native/cloud_start_tests.rs"]
+mod cloud_start_tests;
 
 #[cfg(test)]
 #[path = "long_history_tests.rs"]
