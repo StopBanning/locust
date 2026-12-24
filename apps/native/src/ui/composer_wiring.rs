@@ -131,6 +131,7 @@ pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Op
 
 pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {
     s.drafts.promote(previous, next);
+    crate::cloud_window::promote_choice(s, previous, next);
 }
 
 fn fill_destination(s: &State) -> String {
@@ -392,6 +393,9 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
     // comparison on screen comes before every one of them (`asking === undefined` in each).
     if let Some(cmp) = crate::compare_view::asked(s) {
         return composer::asking_placeholder(crate::compare_view::asked_columns(cmp));
+    }
+    if crate::cloud_window::selected_agent(s).is_some() {
+        return crate::cloud_window::COMPUTER_PLACEHOLDER.into();
     }
     if crate::background_runs::chosen(s) {
         return crate::background_runs::PLACEHOLDER.into();
@@ -1096,6 +1100,15 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         return;
     }
     crate::compare_view::leave_kept(s);
+    if crate::cloud_window::choice_unknown(s) {
+        s.composer_note = Some(crate::cloud_window::CHOICE_UNKNOWN.into());
+        return;
+    }
+    // Cloud must not fall through to a local turn while its admission is being connected.
+    if crate::cloud_window::selected_agent(s).is_some() {
+        s.composer_note = Some("Cloud computer turns are not ready in this version.".into());
+        return;
+    }
     if crate::background_runs::pending(s) {
         return;
     }

@@ -139,6 +139,15 @@ pub(crate) struct CloudWindow {
     pub(crate) setup: Option<Setup>,
     generation: u64,
     setup_waits: Vec<Wait>,
+    /// App.tsx:4322–4365: the chat kind is held per conversation and per new-chat box.
+    /// An entry of None is an explicit local/other kind, not a conversation we have yet to read.
+    choices: std::collections::HashMap<String, Option<ChatChoice>>,
+    restore_checked: std::collections::HashMap<String, String>,
+    restore_failed: std::collections::HashMap<String, String>,
+    restore_wait: Option<(String, String, Arc<dyn Answer>)>,
+    check_owner: Option<String>,
+    last_choice_box: Option<String>,
+    check_path: Option<PathBuf>,
     /// The pull request's message on each change card, lent to its box.
     pub(crate) pull_request_messages: std::collections::HashMap<String, rune::TextEdit>,
 }
@@ -244,6 +253,7 @@ pub(crate) fn poll(s: &mut State, frame_drawn: bool) -> bool {
     changed |= poll_listing(s);
     changed |= poll_act(s);
     changed |= poll_setup(s);
+    changed |= poll_chat_choice(s);
     // A change card's answer landed off the window's thread: draw it.
     changed |= crate::messages::cloud_answers_waiting();
     changed
@@ -255,7 +265,7 @@ fn section_open(s: &State) -> bool {
         && crate::settings_panel::shown_page(s) == Some(SettingsPageId::Cloud)
 }
 
-fn policy_refusal() -> Option<String> {
+pub(crate) fn policy_refusal() -> Option<String> {
     locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "cloud")
 }
 
@@ -358,13 +368,186 @@ pub(crate) fn close(s: &mut State) {
     cw.listing_wait = None;
     cw.act_wait = None;
     cw.startup = None;
+    cw.restore_wait = None;
 }
 
 // ---- The setup window -------------------------------------------------------------------------------------------
 
-/// The folder this window works in.
-fn folder(s: &State) -> Option<PathBuf> {
+/// The effective folder the composer names, not the open project's fallback when a conversation is elsewhere.
+pub(crate) fn folder(s: &State) -> Option<PathBuf> {
+    if let Some(target) = crate::composer_target(s) {
+        let (recorded, fresh) = crate::thread_view::conversation_folders(s, Some(target.teammate));
+        let chosen = if target.conversation.is_some() { recorded } else { fresh };
+        return match chosen {
+            locust_core::native::RunFolder::Here(path) if !path.as_os_str().is_empty() => Some(path),
+            _ => None,
+        };
+    }
     s.home.folder_path.as_deref().filter(|p| !p.trim().is_empty()).map(PathBuf::from)
+}
+
+/// Composer.tsx:510–524: OpenCode calls it Cloud, the two makers' agents say Cloud computer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChatChoice { OpenCode, Computer }
+
+pub(crate) const COMPUTER_CLOUD_DESC: &str = "Runs on your cloud computer, a GitHub Codespace; watch it here, bring the change home when it is done";
+pub(crate) const COMPUTER_PLACEHOLDER: &str = "Describe a task for your cloud computer…";
+
+pub(crate) fn agent_computer_desc(agent: CloudAgent) -> &'static str {
+    match agent {
+        CloudAgent::Claude => "Claude Code runs it on your cloud computer, a GitHub Codespace; watch it here, bring the change home when it is done",
+        CloudAgent::Codex => "Codex runs it on your cloud computer, a GitHub Codespace; watch it here, bring the change home when it is done",
+    }
+}
+
+/// App.tsx:11001–11024: the agent from the composer's actual route (not the teammate's original model).
+/// Some(None) is OpenCode, Some(Some(agent)) is that maker on the person's computer.
+pub(crate) fn offered_agent(s: &State) -> Option<Option<CloudAgent>> {
+    if !s.cloud_computer.switch { return None; }
+    let target = crate::composer_target(s)?;
+    let runtime = target.pick(s).and_then(|pick| pick.runtime.as_deref())
+        .or(target.teammate.runtime.as_deref()).unwrap_or_else(|| crate::default_composer_runtime(s));
+    match runtime {
+        "opencode" => Some(None),
+        "claude" => Some(Some(CloudAgent::Claude)),
+        "codex" => Some(Some(CloudAgent::Codex)),
+        _ => None,
+    }
+}
+
+pub(crate) fn composer_key(s: &State) -> Option<String> {
+    crate::composer_wiring::conversation_draft_key(s)
+}
+
+/// A choice is valid only for the matching route. A conversation's own choice is independent of its neighbours.
+pub(crate) fn selected_agent(s: &State) -> Option<Option<CloudAgent>> {
+    let agent = offered_agent(s)?;
+    let key = composer_key(s)?;
+    let kind = if agent.is_none() { ChatChoice::OpenCode } else { ChatChoice::Computer };
+    (s.cloud_computer.choices.get(&key) == Some(&Some(kind))).then_some(agent)
+}
+
+/// Do not run here merely because the selected cloud route changed, or its saved attribution has not answered.
+pub(crate) fn choice_unknown(s: &State) -> bool {
+    if !s.cloud_computer.switch { return false; }
+    if let Some(key) = composer_key(s)
+        && let Some(choice) = s.cloud_computer.choices.get(&key)
+    {
+        return choice.is_some() && selected_agent(s).is_none();
+    }
+    offered_agent(s).is_some() && latest_mission(s).is_some_and(|(key, mission)|
+        s.cloud_computer.restore_checked.get(&key) != Some(&mission))
+}
+
+pub(crate) const CHOICE_UNKNOWN: &str = "Locust has not confirmed where this conversation can continue. Choose Direct to work on this computer.";
+
+fn clear_other_kinds(s: &mut State) {
+    s.compare.composer_mode = crate::compare_view::CompareComposerMode::Direct;
+    s.compare.picks.clear();
+    s.compare.changes = false;
+    s.compare.model_menu = None;
+    crate::background_runs::choose(s, false);
+    crate::claude_cloud_panel::choose(s, false);
+    crate::cloud_tasks::choose(s, false);
+}
+
+/// Composer.tsx:2441–2471: a press on any other kind turns the cloud computer choice off.
+pub(crate) fn unchoose(s: &mut State) {
+    if !s.cloud_computer.switch { return; }
+    if let Some(key) = composer_key(s) {
+        s.cloud_computer.choices.insert(key.clone(), None);
+        // A held preflight may not put its modal back after the person has picked Direct.
+        if s.cloud_computer.check_owner.as_deref() == Some(key.as_str())
+            && s.cloud_computer.setup.is_none()
+        {
+            s.cloud_computer.generation += 1;
+            s.cloud_computer.check_owner = None;
+        }
+    }
+}
+
+/// The menu's own press, never a purchased Setup. Recheck the route and managed policy on press, too.
+pub(crate) fn choose(s: &mut State, agent: Option<CloudAgent>) {
+    if offered_agent(s) != Some(agent) { return; }
+    s.compare.mode_menu = false;
+    if let Some(why) = policy_refusal() {
+        s.composer_note = Some(why);
+        return;
+    }
+    let Some(key) = composer_key(s) else { return };
+    clear_other_kinds(s);
+    s.cloud_computer.choices.insert(key, Some(if agent.is_none() { ChatChoice::OpenCode } else { ChatChoice::Computer }));
+    check_folder(s, agent);
+}
+
+/// An admitted first send renames its draft key; it does not copy a choice into the next new conversation.
+pub(crate) fn promote_choice(s: &mut State, from: &str, to: &str) {
+    if !s.cloud_computer.switch || from == to { return; }
+    if let Some(choice) = s.cloud_computer.choices.remove(from) {
+        s.cloud_computer.choices.insert(to.to_owned(), choice);
+    }
+}
+
+fn latest_mission(s: &State) -> Option<(String, String)> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation) { return None; }
+    let pane = s.ledger.as_ref()?;
+    let key = pane.conversation.conversation_id.clone()?;
+    let mission = pane.snapshot.turn_metas.last()?.mission_id.clone();
+    if mission.is_empty() { return None; }
+    Some((key, mission))
+}
+
+/// App.tsx:4324–4335: an opened conversation that last went there has its cloud choice restored once.
+/// Of is a local worker read; there is no new timer or a new request on subsequent frames of the same ledger.
+fn poll_chat_choice(s: &mut State) -> bool {
+    let key = composer_key(s);
+    let changed_box = key != s.cloud_computer.last_choice_box;
+    s.cloud_computer.last_choice_box = key;
+    let mut changed = false;
+    if changed_box && selected_agent(s).is_some() && crate::compare_view::asked(s).is_none() {
+        // Local kind controls are older window state; do not let a neighbour's Compare/Background
+        // keep its mode when this conversation's own cloud choice is brought back.
+        clear_other_kinds(s);
+        changed = true;
+    }
+    let Some((key, mission)) = latest_mission(s) else {
+        s.cloud_computer.restore_wait = None;
+        return changed;
+    };
+    if s.cloud_computer.choices.contains_key(&key)
+        || s.cloud_computer.restore_checked.get(&key) == Some(&mission)
+        || s.cloud_computer.restore_failed.get(&key) == Some(&mission)
+        || offered_agent(s).is_none()
+    {
+        s.cloud_computer.restore_wait = None;
+        return changed;
+    }
+    let cw = &mut s.cloud_computer;
+    if cw.restore_wait.as_ref().is_some_and(|(k, m, _)| k != &key || m != &mission) {
+        cw.restore_wait = None;
+    }
+    if let Some((_, _, held)) = cw.restore_wait.as_ref() {
+        let Some(answer) = held.poll() else { return changed; };
+        cw.restore_wait = None;
+        match answer {
+            Ok(Reply::Of(Some(_))) => {
+                cw.restore_checked.insert(key.clone(), mission);
+                let Some(agent) = offered_agent(s) else { return false; };
+                clear_other_kinds(s);
+                s.cloud_computer.choices.insert(key, Some(if agent.is_none() { ChatChoice::OpenCode } else { ChatChoice::Computer }));
+            }
+            Ok(Reply::Of(None)) => { cw.restore_checked.insert(key, mission); }
+            _ => { cw.restore_failed.insert(key, mission); }
+        }
+        return true;
+    } else {
+        // No provider or cost operation: this is the stored attribution of a completed/known mission.
+        match ask(s, Request::Of(mission.clone())) {
+            Ok(answer) => s.cloud_computer.restore_wait = Some((key, mission, answer)),
+            Err(_) => { s.cloud_computer.restore_failed.insert(key, mission); return true; }
+        }
+    }
+    changed
 }
 
 /// The version of `runtime` found on this computer, for the same one on the cloud computer.
@@ -373,10 +556,18 @@ fn version_of(s: &State, runtime: &str) -> Option<String> {
 }
 
 /// `checkCloudComputer` (App.tsx:9228-9248 on main): asks whether this folder's repository has a cloud computer;
-/// the answer opens the window, or not. Asking creates nothing. Called by the composer's Cloud switch, which is the
-/// next round's (`Request::Dispatch` and the composer's switch are not in this one).
+/// the answer opens the window, or not. Asking creates nothing.
 pub(crate) fn check_folder(s: &mut State, agent: Option<CloudAgent>) {
+    if !s.cloud_computer.switch { return; }
     let Some(folder) = folder(s) else { return };
+    check_at(s, agent, folder);
+}
+
+fn check_at(s: &mut State, agent: Option<CloudAgent>, folder: PathBuf) {
+    if !s.cloud_computer.switch || policy_refusal().is_some() { return; }
+    s.cloud_computer.generation += 1;
+    s.cloud_computer.check_owner = composer_key(s);
+    s.cloud_computer.check_path = Some(folder.clone());
     let generation = s.cloud_computer.generation;
     if let Ok(answer) = ask(s, Request::ForFolder(folder)) {
         s.cloud_computer.setup_waits.push(Wait { generation, kind: Kind::Check(agent), answer });
@@ -438,8 +629,9 @@ pub(crate) fn press(s: &mut State, action: crate::cloud_setup::Action) {
         // :11772.
         Action::CheckAgain => {
             let agent = setup.agent;
-            s.cloud_computer.generation += 1;
-            check_folder(s, agent);
+            if let Some(folder) = setup.folder {
+                check_at(s, agent, folder);
+            }
         }
         // :11773-11780; a window still making a computer has no Close (cloud_setup.rs `modal`).
         Action::Close => close_setup(s),
@@ -448,6 +640,12 @@ pub(crate) fn press(s: &mut State, action: crate::cloud_setup::Action) {
 
 /// The window goes; its waits stay until the poll drops them by their generation, unread.
 fn close_setup(s: &mut State) {
+    // App.tsx:11667–11673: "Not now" takes Cloud off; a ready/signed-in computer remains chosen.
+    if s.cloud_computer.setup.as_ref().is_some_and(|d| !matches!(d.phase,
+        crate::cloud_setup::Phase::Ready | crate::cloud_setup::Phase::SignedIn { .. }))
+    {
+        unchoose(s);
+    }
     s.cloud_computer.setup = None;
     s.cloud_computer.generation += 1;
 }
@@ -477,6 +675,14 @@ fn dialog(phase: crate::cloud_setup::Phase, repo: Option<String>, agent: Option<
 
 fn poll_setup(s: &mut State) -> bool {
     use crate::cloud_setup::{Phase, SignStep};
+    let owner = composer_key(s);
+    if s.cloud_computer.check_owner.is_some() && s.cloud_computer.check_owner != owner
+        && s.cloud_computer.setup.is_none()
+    {
+        // A folder check made for an earlier composer may not open a setup dialog in the next.
+        s.cloud_computer.generation += 1;
+        s.cloud_computer.check_owner = None;
+    }
     let generation = s.cloud_computer.generation;
     // An answer for a window that was closed, or a check that another replaced, is dropped here, unread.
     s.cloud_computer.setup_waits.retain(|w| w.generation == generation);
@@ -532,13 +738,17 @@ fn land(s: &mut State, kind: Kind, answer: Result<Reply, CloudComputerError>) {
     use crate::cloud_setup::Phase;
     let current = s.cloud_computer.setup.clone();
     let repo = current.as_ref().and_then(|d| d.repo.clone());
-    let folder = current.as_ref().and_then(|d| d.folder.clone()).or_else(|| folder(s));
+    let folder = s.cloud_computer.check_path.clone().or_else(|| current.as_ref().and_then(|d| d.folder.clone()));
+    let checked_agent = match kind {
+        Kind::Check(agent) => agent,
+        _ => current.as_ref().and_then(|d| d.agent),
+    };
     let next = match (kind, answer) {
-        (_, Err(CloudComputerError::Permission(message))) => Some(dialog(Phase::Permission, None, None, None, message, folder)),
+        (_, Err(CloudComputerError::Permission(message))) => Some(dialog(Phase::Permission, None, checked_agent, None, message, folder)),
         // App.tsx:9239: a folder with no repository is told so, with nothing to try again.
-        (_, Err(CloudComputerError::NotOnGitHub(message))) => Some(dialog(Phase::NotOnGitHub, None, None, None, message, folder)),
+        (_, Err(CloudComputerError::NotOnGitHub(message))) => Some(dialog(Phase::NotOnGitHub, None, checked_agent, None, message, folder)),
         // App.tsx:9241-9247: a check that could not tell, said with no repository (so no Try again).
-        (Kind::Check(_), Err(CloudComputerError::Other(message))) => Some(dialog(Phase::Failed, None, None, None, message, folder)),
+        (Kind::Check(_), Err(CloudComputerError::Other(message))) => Some(dialog(Phase::Failed, None, checked_agent, None, message, folder)),
         (Kind::Check(agent), Ok(Reply::Folder(found))) => match &found.computer {
             None => Some(dialog(Phase::Ask, Some(found.repo.clone()), agent, None, String::new(), folder)),
             Some(reading) => agent
@@ -915,3 +1125,7 @@ pub(crate) fn setup_light_scene(s: &mut State) {
     setup_scene(s);
     s.appearance = Some(false);
 }
+
+#[cfg(test)]
+#[path = "cloud_choice_tests.rs"]
+mod cloud_choice_tests;
