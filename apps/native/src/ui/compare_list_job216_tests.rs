@@ -154,6 +154,21 @@ fn job216_the_compare_poll_asks_once_and_leaves_a_cold_refusal_unknown() {
         rt.update_if(|s,_|poll(s));frames(&mut rt);assert!(Instant::now()<deadline);std::thread::yield_now();
     }
     assert!(shown(&rt,"compare-heads"));
+    // A cold refusal is explicitly unknown and an idle poll does not
+    // keep reopening the failed file for an answer.
+    std::fs::write(store.root().join("compares.json"),b"{bad comparisons").unwrap();
+    rt.update(|s,_| {
+        s.compare.loaded=false;
+        s.compare.compares.clear();
+        s.compare.list_asked=None;
+    });
+    rt.update_if(|s,_|poll(s));
+    rt.update(|s,_|wait_for_compares(s));
+    frames(&mut rt);
+    assert!(!shown(&rt,"compare-heads"));
+    assert!(!rt.state.compare.loaded);
+    rt.update_if(|s,_|poll(s));
+    assert!(rt.state.compare.list_reading.is_none(),"idle refusal must not start a new read");
 }
 
 #[test]

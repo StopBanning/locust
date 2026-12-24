@@ -893,22 +893,13 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
         && request.compare == s.compare.active_id;
     match answer {
         Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems, ask_refusal }))) => {
-            // A list read started before this durable own receipt may
-            // not replace it when it lands late.
-            if s.compare.list_reading.is_some() { s.compare.list_again = true; }
             // The original poll does its initial file read only when the list is absent. Carry
             // that first list with the worker receipt so landing cannot fall into its git scan.
             if !s.compare.loaded && let Some(list) = initial_list {
                 s.compare.compares = list;
                 s.compare.loaded = true;
             }
-            if let Some(entry) = s.compare.compares.iter_mut().find(|old| old.compare_id == compare.compare_id) {
-                *entry = compare.clone();
-            } else {
-                s.compare.compares.push(compare.clone());
-                let excess = s.compare.compares.len().saturating_sub(locust_core::compare::MAX_COMPARES);
-                s.compare.compares.drain(..excess);
-            }
+            merge_admission(s, compare.clone());
             // A kept answer no longer has a per-column copy to count.
             if matches!(request.action, FileAction::Keep(_)) {
                 s.compare.changes_lines.retain(|(id, _), _| id != &compare.compare_id);
@@ -1908,12 +1899,8 @@ fn compare_list_scope(s: &State) -> Option<(PathBuf, PathBuf)> {
 pub(super) fn reload_compares(s: &mut State) {
     let Some(store) = s.data.clone() else { return };
     let scope = (store.root().to_owned(), store.electron().to_owned());
-    if s.compare.list_reading.is_some() {
-        // One reader: remember a request to read again, rather than
-        // superseding a worker still reading a file of arbitrary size.
-        s.compare.list_again = true;
-        return;
-    }
+    // Latest drives this single slot serially; a fresh explicit request
+    // supersedes its old generation without starting a second reader.
     s.compare.list_asked = Some(scope.clone());
     s.compare.list_reading = Some(scope);
     s.compare.list_again = false;
