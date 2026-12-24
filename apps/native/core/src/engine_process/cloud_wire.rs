@@ -47,8 +47,7 @@ fn refusal(words: impl Into<String>) -> CloudComputerError { CloudComputerError:
 fn public_request(request: &Value) -> Result<CloudRequest, String> {
     let request: CloudRequest = serde_json::from_value(request["request"].clone())
         .map_err(|_| "The engine could not read that cloud request.")?;
-    if matches!(request, CloudRequest::Startup | CloudRequest::Prepare(_) | CloudRequest::Carry { .. }
-        | CloudRequest::Settled(_) | CloudRequest::Dispatch(_)) {
+    if !request.window_request() {
         return Err("The engine does not accept unadmitted cloud turns.".into());
     }
     Ok(request)

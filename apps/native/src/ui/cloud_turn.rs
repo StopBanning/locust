@@ -110,11 +110,13 @@ pub(crate) struct Owner {
 impl Owner {
     fn answer(&self, request: locust_core::cloud_service::Request) -> Result<locust_core::cloud_service::Reply, String> {
         let answer = self.port.ask(request)?;
+        let (tell, heard) = std::sync::mpsc::channel();
+        answer.on_answer(Arc::new(move || { let _ = tell.send(()); }));
         loop {
             if let Some(answer) = answer.poll() {
                 return answer.map_err(locust_core::cloud_turns::CloudComputerError::words);
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            heard.recv().map_err(|_| DID_NOT_ANSWER.to_owned())?;
         }
     }
 }

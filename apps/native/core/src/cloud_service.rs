@@ -178,6 +178,15 @@ pub enum Request {
     },
 }
 
+impl Request {
+    /// Raw preparation, carrying and completion are private to admission.
+    /// The same boundary holds in an in-process engine and on its wire.
+    pub(crate) fn window_request(&self) -> bool {
+        !matches!(self, Self::Startup | Self::Prepare(_) | Self::Carry { .. }
+            | Self::Settled(_) | Self::Dispatch(_))
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Reply {
     Done,
@@ -574,6 +583,7 @@ pub(crate) fn close_owner() {
 /// Also safe in an in-process window: resolving Store can touch the disk.
 pub(crate) fn owner_request(request: Request) -> Result<Ticket, String> {
     if !enabled() { return Err(OFF_REASON.into()); }
+    if !request.window_request() { return Err("The engine does not accept unadmitted cloud turns.".into()); }
     Ticket::remote(move |proxy| {
         if proxy.was_cancelled() { proxy.complete(Err(other(CLOSED))); return; }
         let ticket = match owner().and_then(|owner| owner.request(request)) {
