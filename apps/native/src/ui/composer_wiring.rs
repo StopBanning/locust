@@ -1181,7 +1181,6 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     // A Send now still out: its rows are off the queue until the run answers, and nothing behind them goes first.
     settle_steer(s);
     if s.steering.is_pending() {
-        tx.wake_after(STEER_LOOK);
         return;
     }
     let Some(key) = queue_key_now(s) else {
