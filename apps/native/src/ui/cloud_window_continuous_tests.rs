@@ -129,6 +129,10 @@ pub(super) fn send_and_card(w: &mut World, prompt: &str) -> String {
     }).unwrap();
     let ledger = fs::read_to_string(w.store.write_path(&key).unwrap()).unwrap();
     assert!(ledger.contains("mission.created") && ledger.contains(prompt) && ledger.contains("run.completed"), "{ledger}");
+    let created: Value = serde_json::from_str(ledger.lines().next().unwrap()).unwrap();
+    assert_eq!(created["metadata"]["cloudComputer"], true);
+    assert_eq!(created["metadata"]["missionId"], key);
+    assert!(created["metadata"]["windowSendId"].as_str().is_some_and(|id| !id.is_empty()));
     assert!(words(&w.rt).contains("hello.txt") && words(&w.rt).contains("Fixture made a change there."));
     assert_eq!(w.fixture.protocol().lines().filter(|line| line.contains("\"launch\": true")).count(), 1);
     assert_eq!(w.fixture.log().iter().filter(|s| *s == "bring").count(), 1, "the real prepare made this fresh copy");
@@ -244,8 +248,10 @@ fn job215_d2_real_send_updates_the_hours_drawn_in_settings() {
     }
     let mut w = world("codex", true);
     choose(&mut w.rt);
-    send_and_card(&mut w, "Make the fixture change");
     let path = w.store.root().join("cloud-turns.json");
+    assert!(locust_core::cloud_turns::recorded_usage(&path, chrono::Utc::now()).is_none(),
+        "merely choosing the cloud computer does not count hours");
+    send_and_card(&mut w, "Make the fixture change");
     let before_listing = locust_core::cloud_turns::recorded_usage(&path, chrono::Utc::now()).expect("a real send recorded its hours");
     assert!(before_listing.hours > 0.);
     assert_eq!(before_listing.hours, before_listing.by_computer["owned-space"]);
