@@ -585,9 +585,13 @@ fn job212_d2_settings_allow_keeps_its_place_shows_refusal_and_never_buys() {
 // terminal is asked; the list stays visible and is not reloaded.
 fn job212_d3_settings_terminal_is_held_once_and_does_not_reload() {
     let mut w = on(Some(SettingsPageId::Cloud));
+    // CloudComputers.tsx:182,187: the visible name is the repository's
+    // last component, not the opaque Codespace id.
+    let mut kiln = reading("kiln-a1b2", "Shutdown", None, &[]);
+    kiln.computer.repository = "acme/kiln".into();
     w.cloud.last(is_computers).answer(Ok(listing(vec![
         reading("hearth-x7q9", "Available", None, &[]),
-        reading("kiln-a1b2", "Shutdown", None, &[]),
+        kiln,
     ])));
     poll(&mut w, true);
     press_twice(&mut w, "cloud-computer-kiln-a1b2-terminal");
