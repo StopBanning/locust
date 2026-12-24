@@ -785,13 +785,6 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "2026-12-23"
             ],
             [
-                "settings,settings-light",
-                "region:content/›",
-                "extra",
-                "Big Brother",
-                "2026-12-23"
-            ],
-            [
                 "*",
                 "behaviour:quit-anyway-quits",
                 "behaviour",
