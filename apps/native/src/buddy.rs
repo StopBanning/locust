@@ -193,6 +193,13 @@ struct Facts {
     modified: HashMap<PathBuf, Option<u64>>,
 }
 
+type RestartListener = Box<dyn Fn(&str) -> Result<(), String> + Send>;
+
+struct SetupAnswer {
+    restart: Option<RestartListener>,
+    result: Result<Status, String>,
+}
+
 pub struct State {
     pub board: Board,
     pub settings: BuddySettings,
@@ -208,7 +215,12 @@ pub struct State {
     /// What the last press of Add or Remove said went wrong, shown in the setup panel.
     pub setup_error: Option<String>,
     /// Restarts the listener with a new token: the running helper's wiring. `None` where there is no listener.
-    pub restart_listener: Option<Box<dyn Fn(&str) -> Result<(), String> + Send>>,
+    pub restart_listener: Option<RestartListener>,
+    setup_job: Latest<SetupAnswer>,
+    pub(crate) setup_busy: bool,
+    quit_after_setup: bool,
+    #[cfg(test)]
+    setup_hold: Option<Box<dyn FnOnce() + Send>>,
     /// Which app is in front and which owns a session's pid, as `(front, owner)`: asked only when a finish arrives, the
     /// one event it matters for. The running helper sets it; a [`Moment`] that already knows them wins.
     pub app_lookup: Option<Box<dyn Fn(Option<i32>) -> (Option<i32>, Option<i32>) + Send>>,
@@ -295,6 +307,11 @@ impl State {
             paths: SetupPaths { settings: PathBuf::from("settings.json"), header_file: PathBuf::from(HEADER_FILE), backups: PathBuf::from(BACKUPS_DIR) },
             setup_error: None,
             restart_listener: None,
+            setup_job: Latest::default(),
+            setup_busy: false,
+            quit_after_setup: false,
+            #[cfg(test)]
+            setup_hold: None,
             app_lookup: None,
             hooks_gen: 0,
             reduced_motion: Cell::new(false),
@@ -907,6 +924,7 @@ fn poll_open(s: &mut State) -> bool {
 /// The list's last row: what setting up Claude Code adds, for the person to read. Nothing is written. Where Claude
 /// Code's settings stand is read again, off the UI thread, for the panel's buttons.
 pub fn setup_pressed(s: &mut State) {
+    if s.setup_busy || s.quit_after_setup { return; }
     s.panel = Panel::Setup;
     s.setup_error = None;
     if s.overlay.is_some() {
@@ -955,7 +973,7 @@ fn write_owner_only(path: &Path, text: &str) -> std::io::Result<()> {
 
 /// Gives the header file its earlier text back, or removes it when there was none, and points the listener at the
 /// token that text holds. Says so when the listener could not be pointed back.
-fn put_header_file_back(s: &State, header_file: &Path, earlier: Option<&str>, repoint_listener: bool) -> Option<String> {
+fn put_header_file_back(restart: Option<&RestartListener>, header_file: &Path, earlier: Option<&str>, repoint_listener: bool) -> Option<String> {
     match earlier {
         Some(text) => {
             let _ = write_owner_only(header_file, text);
@@ -968,7 +986,7 @@ fn put_header_file_back(s: &State, header_file: &Path, earlier: Option<&str>, re
     if !repoint_listener {
         return None;
     }
-    let restart = s.restart_listener.as_ref()?;
+    let restart = restart?;
     restart(token).err().map(|error| format!(" Hooks already set up may not reach the buddy until it is started again: {error}"))
 }
 
@@ -997,7 +1015,7 @@ pub fn setup_blocker(paths: &SetupPaths) -> Option<String> {
     None
 }
 
-fn add_hooks(s: &State, paths: &SetupPaths, now: &str) -> Result<(), String> {
+fn add_hooks(restart: Option<&RestartListener>, port: u16, paths: &SetupPaths, now: &str) -> Result<(), String> {
     if let Some(blocker) = setup_blocker(paths) {
         return Err(blocker);
     }
@@ -1005,15 +1023,15 @@ fn add_hooks(s: &State, paths: &SetupPaths, now: &str) -> Result<(), String> {
     let earlier = std::fs::read_to_string(&paths.header_file).ok();
     let token = new_token();
     write_owner_only(&paths.header_file, &hook_setup::header_file_text(&token)).map_err(|error| format!("The buddy could not write its header file: {error}. Nothing was changed."))?;
-    if let Some(restart) = &s.restart_listener
+    if let Some(restart) = restart
         && let Err(error) = restart(&token)
     {
         // The restart put the old listener back itself; only the header file has to be as it was.
-        let _ = put_header_file_back(s, &paths.header_file, earlier.as_deref(), false);
+        let _ = put_header_file_back(Some(restart), &paths.header_file, earlier.as_deref(), false);
         return Err(error);
     }
-    if let Err(error) = hook_setup::install(&paths.settings, s.settings.port, &paths.header_file, &paths.backups, now) {
-        let note = put_header_file_back(s, &paths.header_file, earlier.as_deref(), true).unwrap_or_default();
+    if let Err(error) = hook_setup::install(&paths.settings, port, &paths.header_file, &paths.backups, now) {
+        let note = put_header_file_back(restart, &paths.header_file, earlier.as_deref(), true).unwrap_or_default();
         return Err(format!("{error}{note}"));
     }
     Ok(())
@@ -1022,25 +1040,32 @@ fn add_hooks(s: &State, paths: &SetupPaths, now: &str) -> Result<(), String> {
 /// The person pressed **Add these lines**: a fresh token goes in the header file and the listener, then the lines go
 /// into Claude Code's settings (the original copied first). On an error the panel stays and says it, the header file
 /// is as it was, and nothing in the settings changed.
+#[cfg(test)]
 pub fn setup_confirmed(s: &mut State, paths: &SetupPaths, now: &str) -> Result<(), String> {
-    let result = add_hooks(s, paths, now);
+    let result = add_hooks(s.restart_listener.as_ref(), s.settings.port, paths, now);
     finish_setup(s, paths, &result);
     result
 }
 
 /// The person pressed **Remove them**: exactly the buddy's lines leave the settings, the original copied first, and the
 /// header file goes.
-pub fn removal_confirmed(s: &mut State, paths: &SetupPaths, now: &str) -> Result<(), String> {
-    let result = match setup_blocker(paths) {
+fn remove_hooks(paths: &SetupPaths, now: &str) -> Result<(), String> {
+    match setup_blocker(paths) {
         Some(blocker) => Err(blocker),
         None => hook_setup::remove(&paths.settings, &paths.backups, now).map(|()| {
             let _ = std::fs::remove_file(&paths.header_file);
         }),
-    };
+    }
+}
+
+#[cfg(test)]
+pub fn removal_confirmed(s: &mut State, paths: &SetupPaths, now: &str) -> Result<(), String> {
+    let result = remove_hooks(paths, now);
     finish_setup(s, paths, &result);
     result
 }
 
+#[cfg(test)]
 fn finish_setup(s: &mut State, paths: &SetupPaths, result: &Result<(), String>) {
     match result {
         Ok(()) => {
@@ -1057,21 +1082,60 @@ fn stamp() -> String {
     chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
 }
 
-/// **Add these lines**, in the running helper.
-pub fn add_pressed(s: &mut State) {
+/// The settings, header and listener are one transaction. Keep the restart
+/// callback with the worker until the status of that transaction is known.
+fn request_setup(s: &mut State, add: bool) {
+    if s.setup_busy || s.quit_after_setup { return; }
+    s.setup_busy = true;
+    s.hooks_gen += 1;
+    s.hooks_job.cancel();
     let paths = s.paths.clone();
-    let _ = setup_confirmed(s, &paths, &stamp());
+    let port = s.settings.port;
+    let restart = s.restart_listener.take();
+    #[cfg(test)]
+    let hold = s.setup_hold.take();
+    s.setup_job.request((), move |()| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(hold) = hold { hold(); }
+            if add { add_hooks(restart.as_ref(), port, &paths, &stamp())?; }
+            else { remove_hooks(&paths, &stamp())?; }
+            Ok(read_hook_status(&paths.settings))
+        })).unwrap_or_else(|_| Err("Locust Buddy could not confirm the settings change. Check the settings before trying again.".into()));
+        SetupAnswer { restart, result }
+    });
 }
+
+fn poll_setup(s: &mut State) -> bool {
+    let Some(answer) = s.setup_job.take() else { return false };
+    s.setup_busy = false;
+    s.restart_listener = answer.restart;
+    match answer.result {
+        Ok(status) => {
+            s.hooks = status;
+            s.setup_error = None;
+            s.panel = Panel::List;
+        }
+        Err(error) => s.setup_error = Some(error),
+    }
+    true
+}
+
+/// **Add these lines**, in the running helper.
+pub fn add_pressed(s: &mut State) { request_setup(s, true); }
 
 /// **Remove them**, in the running helper.
-pub fn remove_pressed(s: &mut State) {
-    let paths = s.paths.clone();
-    let _ = removal_confirmed(s, &paths, &stamp());
+pub fn remove_pressed(s: &mut State) { request_setup(s, false); }
+
+/// Back from setup, but not halfway through its accepted write.
+pub fn back_pressed(s: &mut State) {
+    if !s.setup_busy { s.panel = Panel::List; }
 }
 
-/// Back from the setup panel to the list.
-pub fn back_pressed(s: &mut State) {
-    s.panel = Panel::List;
+/// Quit can wait for an accepted Add/Remove without blocking the overlay
+/// or tearing down its listener midway through a rollback.
+pub(crate) fn quit_ready(s: &mut State) -> bool {
+    if s.setup_busy { s.quit_after_setup = true; false } else { true }
 }
 
 /// Whether the overlay shows anything: the pet, or in the dot look only a bubble or a panel.
@@ -1494,6 +1558,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.titles_job.set_waker(waker.clone());
     s.sheet_job.set_waker(waker.clone());
     s.hooks_job.set_waker(waker.clone());
+    s.setup_job.set_waker(waker.clone());
     s.images = Some(Arc::new(ImageCache::new(waker)));
     request_hook_status(s);
     match crate::buddy_dot::mac_dot(|id| {
@@ -1514,7 +1579,8 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let now = epoch_ms();
-    let mut changed = poll_open(s);
+    let mut changed = poll_open(s) | poll_setup(s);
+    if s.quit_after_setup && !s.setup_busy { stop_listening(); std::process::exit(0); }
     if let Some(cut) = s.sheet_job.take() {
         if let (Some((cells, rows, tweens)), Some(images)) = (cut, s.images.as_ref()) {
             let cells = cells.into_iter().map(|(at, width, height, rgba)| (at, images.rgba(width, height, rgba))).collect();

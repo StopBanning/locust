@@ -1326,3 +1326,68 @@ fn job216_buddy_open_waits_on_a_worker_once_and_leaves_the_new_ask() {
         }
     }
 }
+
+// The Buddy is a separate Native overlay, not an Electron screen. Its own
+// Add/Remove confirmation runs a transaction of the header, listener and
+// settings. The real button remains mounted while the accepted job waits.
+#[test]
+fn job217_setup_buttons_hold_one_worker_and_quit_waits_for_its_receipt() {
+    use std::sync::{Arc,mpsc};
+    use std::time::{Duration,Instant};
+    for add in [true,false] {
+        let (_dir,paths)=temp_paths(Some(MINE));
+        let mut s=setup_state(&paths);
+        if !add { setup_confirmed(&mut s,&paths,NOW).unwrap(); }
+        setup_pressed(&mut s);
+        let before=std::fs::read(&paths.settings).unwrap();
+        let (wake,woke)=mpsc::channel();
+        s.setup_job.set_waker(Arc::new(move||{let _=wake.send(());}));
+        let (entered,began)=mpsc::channel();
+        let (release,held)=mpsc::channel();
+        let main=std::thread::current().id();
+        s.setup_hold=Some(Box::new(move||{
+            let worker=std::thread::current().id();
+            entered.send(worker).unwrap();
+            if worker!=main { held.recv_timeout(Duration::from_secs(30)).expect("release Buddy setup"); }
+        }));
+        let mut rt=Box::new(rune::Runtime::new(s,crate::buddy_view::view,SCENE_SIZE,rune::Env::new(true,1.0)));
+        for _ in 0..12 {rt.frame(0.016);}
+        let button=if add {"buddy-setup-add"} else {"buddy-setup-remove"};
+        let (x,y)=rt.find(button).expect("actual setup action");
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert_ne!(began.recv_timeout(Duration::from_secs(30)).expect("worker starts"),main);
+        let all=rt.elements();
+        assert!(has(&all,if add {"Saving…"} else {"Removing…"}));
+        assert_eq!(std::fs::read(&paths.settings).unwrap(),before);
+        rt.update(|s,_|s.setup_hold=Some(Box::new(||panic!("second write"))));
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert!(rt.state.setup_hold.is_some());
+        let (x,y)=rt.find("buddy-setup-cancel").expect("Cancel stays in view");
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert_eq!(rt.state.panel,Panel::Setup);
+        rt.update(|s,_|{
+            s.setup_hold=None;
+            assert_eq!(dot_picked(s,"quit",None),DotEffect::Nothing,"the real menu Quit cannot interrupt an accepted transaction");
+        });
+        // The overlay continues to draw, and an old hook result cannot
+        // replace the newly accepted action while the transaction waits.
+        rt.update(|s,_|{let old=s.hooks_gen-1; assert!(!hooks_read_done(s,old,Status::Absent));});
+        rt.frame(0.016);
+        while woke.try_recv().is_ok(){}
+        release.send(()).unwrap();
+        let until=Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,_|poll_setup(s));
+            rt.frame(0.016);
+            if !rt.state.setup_busy {break;}
+            woke.recv_timeout(until.saturating_duration_since(Instant::now())).expect("setup receipt wakes the overlay");
+        }
+        assert!(rt.state.quit_after_setup);
+        assert_eq!(dot_picked(&mut rt.state,"quit",None),DotEffect::Quit);
+        assert_eq!(rt.state.panel,Panel::List);
+        assert!(rt.state.setup_error.is_none());
+        assert_eq!(paths.header_file.exists(),add);
+        assert_ne!(std::fs::read(&paths.settings).unwrap(),before);
+        assert!(if add {matches!(rt.state.hooks,Status::Present{..})} else {rt.state.hooks==Status::Absent});
+    }
+}

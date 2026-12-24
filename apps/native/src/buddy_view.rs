@@ -431,12 +431,12 @@ fn setup(s: &State, p: &Palette) -> El {
     if let Some(error) = &s.setup_error {
         panel = panel.child(text(error.clone()).key("buddy-setup-error").font(type_::LABEL).color(p.red).w_full().wrap());
     }
-    let cancel = plain_button(p, "buddy-setup-cancel", "Cancel").on_press(buddy::back_pressed);
+    let cancel = plain_button(p, "buddy-setup-cancel", "Cancel").disabled(s.setup_busy).on_press(buddy::back_pressed);
     let mut buttons = row().w_full().justify_end().gap(8.0).child(cancel);
     if present {
-        buttons = buttons.child(plain_button(p, "buddy-setup-remove", "Remove them").on_press(buddy::remove_pressed));
+        buttons = buttons.child(plain_button(p, "buddy-setup-remove", if s.setup_busy { "Removing…" } else { "Remove them" }).disabled(s.setup_busy).on_press(buddy::remove_pressed));
     } else if usable.is_ok() {
-        buttons = buttons.child(plain_button(p, "buddy-setup-add", if outdated { "Replace with these lines" } else { "Add these lines" }).on_press(buddy::add_pressed));
+        buttons = buttons.child(plain_button(p, "buddy-setup-add", if s.setup_busy { "Saving…" } else if outdated { "Replace with these lines" } else { "Add these lines" }).disabled(s.setup_busy).on_press(buddy::add_pressed));
     }
     panel.child(buttons)
 }
