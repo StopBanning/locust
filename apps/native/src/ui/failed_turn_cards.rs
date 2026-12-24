@@ -90,8 +90,19 @@ pub(super) fn limit_sentence(agent: &str, said: &str, now: chrono::DateTime<chro
 }
 
 /// Whether the carry-on offer is held back: a turn is under way, or about to be.
-pub(super) fn carry_on_held_back(s: &State) -> bool {
-    s.flight.is_some() || s.sending.is_pending() || s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running || pane.after_tip.is_some())
+// App.tsx:6576–6587 distinguishes the failed turn's requested carry-on
+// from an already running turn (Thread.tsx:2128). The flight's captured tip,
+// rather than a global busy flag, identifies the exact failed offer.
+fn carry_on_starting(s: &State, mission: &str) -> bool {
+    s.send_origin.is_none() && s.flight.as_ref().is_some_and(|f|
+        f.message.is_none() && f.after_tip.as_deref() == Some(mission)
+        && s.ledger.as_ref().is_some_and(|p| !p.snapshot.running && p.snapshot.tip == mission
+            && p.conversation.conversation_id == f.conversation_id))
+}
+
+pub(super) fn carry_on_held_back(s: &State, mission: &str) -> bool {
+    !carry_on_starting(s, mission) && (s.flight.is_some() || s.sending.is_pending()
+        || s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running || pane.after_tip.is_some()))
 }
 
 /// What carrying a stopped turn on says and offers: the sentence, one press for the agent Locust suggests, "Choose
@@ -99,6 +110,7 @@ pub(super) fn carry_on_held_back(s: &State) -> bool {
 /// is the card of its own (messages.rs).
 pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, sentence: &str, key: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
+    let starting = carry_on_starting(s, conversation_id);
     let mut line = row().w_full().gap(12.0).center_y().child(col().grow(1.0).child(text(sentence.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap()));
     if let Some((runtime, model, account)) = &s.carry_offer {
         let mut label = format!("Carry on with {}", model.clone().unwrap_or_else(|| locust_core::carry_on::display_name(runtime).to_owned()));
@@ -109,19 +121,20 @@ pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, senten
         let account = account.clone();
         let (id, runtime, model) = (conversation_id.to_owned(), runtime.clone(), model.clone().unwrap_or_default());
         line = line.child(
-            crate::look::controls::button(&l, &label, crate::look::controls::Tone::Neutral, false)
+            crate::look::controls::button(&l, if starting { "Starting…" } else { &label }, crate::look::controls::Tone::Neutral, starting)
                 .key("carry-on-button")
                 .on_press(move |s: &mut State| crate::carry_on_account(s, id.clone(), runtime.clone(), model.clone(), account.clone())),
         );
     }
     let mut body = col().w_full().gap(6.0).child(line).child(
         text("Choose another agent")
+            .disabled(starting)
             .font(l.ty.body)
             .color(l.c("text-muted"))
             .hover(l.c("hover-surface"))
             .py(2.0)
             .role("button")
-            .on_press(|s: &mut State| crate::open_models(s, crate::CARRY_TARGET.into())),
+            .on_press(|s: &mut State| { if s.flight.is_none() && !s.sending.is_pending() { crate::open_models(s, crate::CARRY_TARGET.into()); } }),
     );
     if s.model_menu.as_deref() == Some(crate::CARRY_TARGET) {
         if let Some(agents) = s.models.get(crate::CARRY_TARGET).filter(|a| !a.is_empty()) {
@@ -243,7 +256,7 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
         Item::CarryOn { conversation_id, from, why } if why == "plan" => Some((conversation_id.as_str(), from.as_str(), why.as_str())),
         _ => None,
     });
-    if let Some((id, from, why)) = offer.filter(|_| !carry_on_held_back(s)) {
+    if let Some((id, from, why)) = offer.filter(|(id, _, _)| !carry_on_held_back(s, id)) {
         let sentence = locust_core::carry_on::stopped_sentence(from, why);
         // The first half of the sentence is the limit, said above: what is left to say is what is kept.
         let kept = sentence.split_once(". ").map_or(sentence.as_str(), |(_, rest)| rest);

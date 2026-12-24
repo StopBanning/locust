@@ -644,7 +644,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 body
             }
             ledger::Item::CarryOn { conversation_id, from, why } => {
-                if crate::failed_turn_cards::carry_on_held_back(s) {
+                if crate::failed_turn_cards::carry_on_held_back(s, conversation_id) {
                     continue;
                 }
                 let l = crate::look::controls::Look::of(p);

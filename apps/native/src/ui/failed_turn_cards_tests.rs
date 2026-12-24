@@ -296,7 +296,10 @@ fn the_receipt_line_opens_the_rest_of_the_record() {
 }
 
 // Receives the actual engine request from the press, without any provider or real account.
-struct CarryAccountEngine(std::sync::mpsc::Sender<(String, String, Option<String>)>);
+struct CarryAccountEngine(
+    std::sync::mpsc::Sender<(String, String, Option<String>)>,
+    Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+);
 
 impl locust_core::engine_api::EngineApi for CarryAccountEngine {
     fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
@@ -312,6 +315,10 @@ impl locust_core::engine_api::EngineApi for CarryAccountEngine {
     fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
     fn carry(&self, id: &str, runtime: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> {
         self.0.send((id.into(), runtime.into(), None)).unwrap();
+        if let Some(gate) = &self.1 {
+            gate.lock().unwrap().recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            return Err("fixture refusal".into());
+        }
         Ok(("carried".into(), None, "ask".into()))
     }
     fn carry_with(&self, id: &str, runtime: &str, _: Option<&str>, also: &locust_core::carry_on::CarryOnAlso) -> Result<(String, Option<String>, String), String> {
@@ -340,7 +347,7 @@ fn the_limit_card_offers_the_other_signed_in_account_first() {
         return;
     }
     let (sent, received) = std::sync::mpsc::channel();
-    locust_core::engine_api::install(std::sync::Arc::new(CarryAccountEngine(sent))).unwrap();
+    locust_core::engine_api::install(std::sync::Arc::new(CarryAccountEngine(sent, None))).unwrap();
     let mut rt = window(limited_items(), |snapshot, s| {
         s.engine = Some(Kind::Native);
         s.agent_accounts.accounts = vec![
@@ -443,4 +450,52 @@ fn a_new_choice_in_settings_changes_the_open_carry_on_card() {
     rt.frame(0.0);
     assert!(words(&rt.elements()).iter().any(|w| w == "Carry on with Cursor Agent"), "{:?}", words(&rt.elements()));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Thread.tsx:2128 and App.tsx:6576–6587: while this exact carry-on request
+// is waiting, its failed turn's remedy stays drawn but disabled.
+#[test]
+fn job216_carry_on_keeps_starting_disabled_until_its_real_request_answers() {
+    const CHILD: &str = "LOCUST_JOB216_CARRY_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = concat!(module_path!(), "::job216_carry_on_keeps_starting_disabled_until_its_real_request_answers");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "1").args(["--exact", name.split_once("::").unwrap().1, "--nocapture"]).output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let (seen, calls) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    locust_core::engine_api::install(std::sync::Arc::new(CarryAccountEngine(seen, Some(std::sync::Mutex::new(held))))).unwrap();
+    let items = vec![
+        Item::User("Do the looks pass".into()),
+        Item::Note { level: "error".into(), text: "Claude Code stopped".into() },
+        Item::CarryOn { conversation_id: "mission_8f3a91c2d4".into(), from: "claude".into(), why: "process".into() },
+    ];
+    let mut rt = Box::new(window(items, |_, s| { with_offer(s); s.engine = Some(Kind::Native); }));
+    let click = |rt: &mut rune::Runtime<State>| {
+        let (x, y) = rt.find("carry-on-button").expect("carry-on remedy remains drawn");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    };
+    click(&mut rt);
+    assert_eq!(calls.recv_timeout(std::time::Duration::from_secs(30)).unwrap().0, "mission_8f3a91c2d4");
+    rt.frame(0.0);
+    let button = find(&rt.elements(), "carry-on-button").clone();
+    assert!(!button.focusable && button.opacity < 0.6, "held answer does not let the remedy be pressed twice");
+    assert!(words(&rt.elements()).iter().any(|word| word == "Starting…"));
+    click(&mut rt);
+    assert!(calls.try_recv().is_err(), "the second physical press starts nothing");
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.sending.is_pending() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    // The existing receipt road takes the refusal and releases the flight.
+    rt.update(|s, tx| { crate::poll_data(s, 0.0, tx); });
+    rt.frame(0.0);
+    assert!(find(&rt.elements(), "carry-on-button").focusable, "on refusal the remedy is available again");
 }
