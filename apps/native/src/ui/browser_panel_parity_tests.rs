@@ -147,3 +147,47 @@ fn a_roster_that_cannot_be_read_signs_no_teammate_out() {
     keep_up(&mut s);
     assert_eq!(crate::invariants::lock(&s.browser.host).forgotten, [Profile(Some("tm_wren".into()))]);
 }
+
+// Electron index.ts:5097 forgets a profile only on a confirmed own-browser
+// change. No store is unknown, not a roster where every teammate turned it off.
+#[test]
+fn job217_unknown_browser_store_keeps_the_drawn_profile_and_its_tab() {
+    let t = temp("unknown-store");
+    let store = crate::store::Store::new(t.0.join("native"), t.0.join("electron")).unwrap();
+    let mut s = State::default();
+    s.data = Some(store.clone());
+    let wren = json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren","ownBrowser":true}]});
+    store.save_json("teammates.json", &wren).unwrap();
+    s.browser.menu = true;
+    crate::invariants::lock(&s.browser.host).open = true;
+    keep_up(&mut s);
+    let id = crate::invariants::lock(&s.browser.host).add(Profile(Some("tm_wren".into()))).unwrap();
+    let mut rt = Box::new(rune::Runtime::new(s,
+        |s, _| browser_panel::view(s, &Palette::new(true)).unwrap_or_else(col),
+        (600.0, 900.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("As Wren")));
+    rt.update(|s, _| {
+        s.data = None;
+        s.browser.profile_refresh = None;
+        keep_up(s);
+    });
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("As Wren")));
+    {
+        let host = crate::invariants::lock(&rt.state.browser.host);
+        assert!(host.tabs.iter().any(|tab| tab.id == id));
+        assert!(host.forgotten.is_empty());
+        assert_eq!(host.namespace, store.root().to_string_lossy());
+    }
+    store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[]})).unwrap();
+    rt.update(|s, _| {
+        s.data = Some(store.clone());
+        s.browser.profile_refresh = None;
+        keep_up(s);
+    });
+    rt.frame(0.0);
+    let host = crate::invariants::lock(&rt.state.browser.host);
+    assert!(!host.tabs.iter().any(|tab| tab.id == id));
+    assert_eq!(host.forgotten, [Profile(Some("tm_wren".into()))]);
+}

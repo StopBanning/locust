@@ -283,12 +283,12 @@ fn keep_up(s: &mut State) -> Duration {
     }
     {
         let mut previous = h.profiles.clone();
-        h.data_root = s.data.as_ref().map(|store| store.root().to_path_buf());
-        h.namespace = s
-            .data
-            .as_ref()
-            .map(|store| store.root().to_string_lossy().into_owned())
-            .unwrap_or_default();
+        // A missing store is not a new profile. Retain the previously
+        // identified namespace so an unconfirmed read cannot sign anyone out.
+        if let Some(store) = &s.data {
+            h.data_root = Some(store.root().to_path_buf());
+            h.namespace = store.root().to_string_lossy().into_owned();
+        }
         h.occluded = occluded(s);
         let due = s.browser.profile_refresh.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
         if due {
@@ -326,7 +326,7 @@ fn keep_up(s: &mut State) -> Duration {
                         })
                         .collect()
                 }
-                Ok(None) => h.profiles.clear(),
+                Ok(None) => previous.clear(),
                 Ok(Some(_)) => previous.clear(),
                 // A roster that cannot be read says nothing about who has sign-ins: the list stays as it was. Cleared, every
                 // teammate below counted as switched off, and forgetting deletes their cookies for good.
