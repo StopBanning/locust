@@ -268,7 +268,7 @@ fn model_form_caps_all_fields_in_utf16_units_and_keeps_key_masked() {
 #[test]
 fn return_adds_one_model_via_the_live_form_and_refuses_an_incomplete_form() {
     // case: OwnModels.tsx:122–146,224–225
-    let (_dir, mut rt, _, _) = window(false);
+    let (_dir, mut rt, _, rx) = window(false);
     press(&mut rt, "own-model-name");
     rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
     settle(&mut rt);
@@ -277,6 +277,17 @@ fn return_adds_one_model_via_the_live_form_and_refuses_an_incomplete_form() {
     rt.state.own_models.name.replace_text("Another model");
     press(&mut rt, "own-model-name");
     rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: Default::default() });
+    settle(&mut rt);
+    // The Enter path owns the same add receipt as the physical button.
+    // Await the actual UI update, not only the file write's completion.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.own_models.pending_add.is_some() {
+            assert!(std::time::Instant::now() < deadline, "the model save did not land");
+            let _ = rx.recv_timeout(Duration::from_millis(20));
+        }
+    }
     settle(&mut rt);
     assert!(store(&rt.state).unwrap().list().unwrap().iter().any(|m| m.name == "Another model"));
     assert!(rt.state.own_models.name.text.is_empty());
