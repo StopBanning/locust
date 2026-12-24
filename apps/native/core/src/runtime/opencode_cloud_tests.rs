@@ -368,3 +368,59 @@ fn job215_c_quit_retires_a_waiting_abort_and_one_already_queued_on_a_worker() {
     assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Unknown);
     CLOSING.store(false,Ordering::Release);
 }
+
+#[test]
+fn job215_c_reader_does_not_certify_a_replayed_user_then_idle() {
+    // Step the reader precisely across the Send boundary; this is the same
+    // parser used by the real forwarded HTTP stream. No sleeps or wall clock.
+    struct AtSend<'a> {
+        before: std::io::Cursor<Vec<u8>>,
+        after: std::io::Cursor<Vec<u8>>,
+        witness: &'a CloudReadWitness,
+    }
+    impl Read for AtSend<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.before.position() < self.before.get_ref().len() as u64 { return self.before.read(buf); }
+            self.witness.sent.store(true,Ordering::Release);
+            self.after.read(buf)
+        }
+    }
+    let user=|id:&str|json!({"type":"message.updated","properties":{"sessionID":"fixture-session","info":{"id":id,"role":"user","sessionID":"fixture-session"}}});
+    let idle=json!({"type":"session.idle","properties":{"sessionID":"fixture-session"}});
+    let frame=|v:&Value|format!("data: {v}\n\n").into_bytes();
+    for fresh in [false,true] {
+        let witness=Arc::new(CloudReadWitness::default());
+        let mut after=frame(&user("old-user"));
+        after.extend(frame(&idle));
+        if fresh {
+            after.extend(frame(&user("new-user")));
+            after.extend(frame(&idle));
+        }
+        let stream=AtSend {before:std::io::Cursor::new(frame(&user("old-user"))),after:std::io::Cursor::new(after),witness:&witness};
+        let (tx,rx)=event_channel();
+        let end=AtomicBool::new(false);
+        let sid=Mutex::new(Some("fixture-session".into()));
+        let overflow=AtomicBool::new(false);
+        read_events_inner(BufReader::new(stream),&tx,&end,&sid,&overflow,Some(&witness));
+        assert_eq!(end.load(Ordering::Relaxed),fresh);
+        assert_eq!(crate::invariants::lock(&witness.first_prompt).as_deref(),fresh.then_some("new-user"));
+        // Consume after both old frames were already queued: the reader's
+        // exact marker, not the current sent flag, decides our prompt id.
+        let mut serve=Serve::new_cloud(Command::new("/fixture/gh"),1234,"fixture".into(),"/workspaces/.locust/t_abcdef".into());
+        serve.cloud.as_mut().unwrap().read_witness=witness;
+        serve.session="fixture-session".into();
+        serve.prompted=true;
+        drop(tx);
+        for _ in 0..3 {
+            serve.accept(&rx.recv().unwrap().unwrap()).unwrap();
+            assert!(serve.prompt_id.is_none());
+            assert!(!serve.ended);
+        }
+        if fresh {
+            serve.accept(&rx.recv().unwrap().unwrap()).unwrap();
+            assert_eq!(serve.prompt_id.as_deref(),Some("new-user"));
+            serve.accept(&rx.recv().unwrap().unwrap()).unwrap();
+            assert!(serve.ended);
+        }
+    }
+}

@@ -183,9 +183,17 @@ struct CloudConnection {
     encoded_auth: String,
     folder: std::path::PathBuf,
     confirmed: bool,
-    prompt_sent: Arc<AtomicBool>,
+    read_witness: Arc<CloudReadWitness>,
     closing: Option<&'static AtomicBool>,
     abort_sent: bool,
+}
+
+/// The reader, not the time a queued frame happens to be consumed by
+/// Serve, identifies the first new user message after sending this prompt.
+#[derive(Default)]
+struct CloudReadWitness {
+    sent: AtomicBool,
+    first_prompt: Mutex<Option<String>>,
 }
 
 impl CloudConnection {
@@ -321,7 +329,7 @@ impl Serve {
             encoded_password: base64(password.as_bytes()),
             encoded_auth: base64(format!("opencode:{password}").as_bytes()),
             password, folder,
-            confirmed: false, prompt_sent: Arc::new(AtomicBool::new(false)), closing: None, abort_sent: false,
+            confirmed: false, read_witness: Arc::new(CloudReadWitness::default()), closing: None, abort_sent: false,
         });
         serve
     }
@@ -595,7 +603,7 @@ impl Serve {
         let end = self.own_end.clone();
         let sid = self.session_shared.clone();
         let overflow = self.overflow.clone();
-        let cloud_prompt = self.cloud.as_ref().map(|c| c.prompt_sent.clone());
+        let cloud_prompt = self.cloud.as_ref().map(|c| c.read_witness.clone());
         std::thread::spawn(move || {
             let reader = BufReader::new(response.into_reader());
             if let Some(prompt) = cloud_prompt {
@@ -674,9 +682,9 @@ impl Serve {
         }
         self.prompted = true;
         let (api, receipt, path) = (api.clone(), self.receipt.clone(), format!("/session/{}/prompt_async", encoded(&self.session)));
-        let cloud_prompt = self.cloud.as_ref().map(|c| c.prompt_sent.clone());
+        let cloud_prompt = self.cloud.as_ref().map(|c| c.read_witness.clone());
         std::thread::spawn(move || {
-            if let Some(prompt) = cloud_prompt { prompt.store(true, Ordering::Release); }
+            if let Some(prompt) = cloud_prompt { prompt.sent.store(true, Ordering::Release); }
             let sent = api.request(&path, Some(&body)).map(|_| ()).map_err(|e| e.to_string());
             *crate::invariants::lock(&receipt) = Some(sent);
         });
@@ -833,7 +841,7 @@ impl Serve {
                     (p["info"]["id"].as_str(), p["info"]["role"].as_str())
                 {
                     if self.prompted
-                        && self.cloud.as_ref().is_none_or(|c| c.prompt_sent.load(Ordering::Acquire))
+                        && self.cloud.as_ref().is_none_or(|c| crate::invariants::lock(&c.read_witness.first_prompt).as_deref()==Some(id))
                         && self.prompt_id.is_none()
                         && role == "user"
                         && p["info"]["sessionID"] == self.session.as_str()
@@ -1399,9 +1407,13 @@ fn read_events_inner(
     end: &AtomicBool,
     sid: &Mutex<Option<String>>,
     overflow: &AtomicBool,
-    cloud_prompt: Option<&AtomicBool>,
+    cloud_prompt: Option<&CloudReadWitness>,
 ) {
     let mut saw_cloud_prompt = false;
+    // Keep user ids seen on this stream before the request (including
+    // frames that arrived before /session answered). Electron's promptId
+    // chooses the first user not in roles (opencode-serve-run.ts:487).
+    let mut seen_users = HashSet::new();
     let mut data = String::new();
     loop {
         let mut line = vec![];
@@ -1435,12 +1447,22 @@ fn read_events_inner(
                 // reads its terminal. A replayed idle from a previous turn
                 // on that same remote session MUST NOT close a new card.
                 let props = &v["properties"];
-                if cloud_prompt.is_some_and(|sent| sent.load(Ordering::Acquire))
+                if let Some(cloud) = cloud_prompt
                     && v["type"] == "message.updated" && props["info"]["role"] == "user"
-                    && props["info"]["id"].is_string()
-                    && crate::invariants::lock(sid).as_deref().is_some_and(|id| props["info"]["sessionID"] == id)
+                    && let (Some(session), Some(id)) = (props["info"]["sessionID"].as_str(), props["info"]["id"].as_str())
                 {
-                    saw_cloud_prompt = true;
+                    let fresh = seen_users.insert((session.to_owned(), id.to_owned()));
+                    if seen_users.len() > MAX_QUEUED_EVENTS {
+                        overflow.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    if fresh && cloud.sent.load(Ordering::Acquire)
+                        && crate::invariants::lock(sid).as_deref() == Some(session)
+                    {
+                        let mut first = crate::invariants::lock(&cloud.first_prompt);
+                        if first.is_none() { *first = Some(id.to_owned()); }
+                        saw_cloud_prompt = true;
+                    }
                 }
                 if v["type"] == "session.idle"
                     && (cloud_prompt.is_none() || saw_cloud_prompt)
