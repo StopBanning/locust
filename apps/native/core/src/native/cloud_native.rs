@@ -64,6 +64,10 @@ fn begin(input: Dispatch, stop: Arc<AtomicBool>, say: impl Fn(CloudStartPhase) +
     if BEGIN.with(|hook| hook.borrow().is_some()) {
         return BEGIN.with(|hook| hook.borrow().as_ref().unwrap()(input, stop, Box::new(say)));
     }
+    #[cfg(feature = "test-hooks")]
+    if crate::cloud_service::test_fixture_active() {
+        return crate::cloud_service::begin_native(input, stop, say, mode, effort, resume);
+    }
     #[cfg(any(test, feature = "test-hooks"))]
     if crate::invariants::lock(&hooks::STATE).0.is_some() {
         return Err(refused("Cloud is not available in this window."));
@@ -79,6 +83,8 @@ fn version(runtime: &str) -> Result<String, CloudDispatchError> {
         }
         return Ok(if runtime == "claude" { "2.1.296" } else { "0.40.0" }.into());
     }
+    #[cfg(feature = "test-hooks")]
+    if crate::cloud_service::test_fixture_active() { return Ok("0.40.0".into()); }
     #[cfg(any(test, feature = "test-hooks"))]
     if crate::invariants::lock(&hooks::STATE).0.is_some() { return Err(refused("Cloud is not available in this window.")); }
     // Electron index.ts:6230–6231 uses the chosen installed runtime version.
