@@ -186,8 +186,8 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
     };
 
     if agent.is_some() && bin.is_none() {
-        return Err(CloudDispatchError::RuntimeStartFailed {
-            message: "Your cloud computer did not say where its copy of the agent is. Send again.".into(),
+        return Err(CloudDispatchError::AdmissionUncertain {
+            message: "Your cloud computer did not say where its copy of the agent is. It was not started again.".into(),
         });
     }
 

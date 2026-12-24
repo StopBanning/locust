@@ -119,6 +119,15 @@ pub trait DispatchRuntime: Send + Sync {
         args: &[String],
         control: &CloudRunControl<'_>,
     ) -> bool;
+    /// Native admission has a separate explicit Stop flag. Closing the
+    /// engine does not set it; preparation nevertheless sees both signals.
+    fn requested_stop(&self) -> bool { false }
+    /// The engine uses exactly the executable the service resolved for the
+    /// owned computer, not a second discovery or a provider-supplied path.
+    fn codex_with_gh(
+        &self, host: &CloudComputerHost<'_>, target: &CloudTarget,
+        bin: &str, args: &[String], _gh: &Path, control: &CloudRunControl<'_>,
+    ) -> bool { self.codex(host, target, bin, args, control) }
     fn opencode(
         &self,
         host: &CloudComputerHost<'_>,
@@ -650,6 +659,10 @@ impl CloudService {
     }
 
     pub fn request(&self, request: Request) -> Result<Ticket, String> {
+        self.request_with_dispatch(request, None)
+    }
+
+    fn request_with_dispatch(&self, request: Request, native: Option<Arc<dyn DispatchRuntime>>) -> Result<Ticket, String> {
         let inner = self.0.as_ref().ok_or(OFF_REASON)?;
         if matches!(
             request,
@@ -672,6 +685,9 @@ impl CloudService {
             if joins(prior, &request)
                 && let Some(job) = job.upgrade()
             {
+                // A per-mission native bridge owns its return channels.
+                // A second bridge may never take that mission's launch.
+                if native.is_some() { return Err(crate::cloud_turns::ALREADY_ADMITTED.into()); }
                 return Ok(Ticket(job));
             }
         }
@@ -701,7 +717,7 @@ impl CloudService {
             .name("locust-cloud".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run.run(request, &working)
+                    run.run(request, &working, native.as_deref())
                 }))
                 .unwrap_or_else(|_| Err(other("The cloud worker stopped before it finished.")));
                 working.finish(result);
@@ -775,9 +791,12 @@ fn other(words: impl Into<String>) -> CloudComputerError {
 }
 
 impl Inner {
-    fn run(&self, request: Request, job: &Job) -> Result<Reply, CloudComputerError> {
+    fn run(&self, request: Request, job: &Job, native: Option<&dyn DispatchRuntime>) -> Result<Reply, CloudComputerError> {
+        let dispatch_runtime = native.or(self.hooks.dispatch.as_deref());
         let closing = || self.closed.load(Ordering::Acquire);
-        let stop_requested = || job.cancelled.load(Ordering::Acquire);
+        let is_dispatch = matches!(request, Request::Dispatch(_));
+        let stop_requested = || job.cancelled.load(Ordering::Acquire)
+            || (is_dispatch && dispatch_runtime.is_some_and(DispatchRuntime::requested_stop));
         let cancelled = || closing() || stop_requested();
         if cancelled() {
             return Err(other(CLOSED));
@@ -787,7 +806,7 @@ impl Inner {
         if matches!(request, Request::Setup { .. } | Request::SignIn { .. })
             && let Some(message) = crate::org_policy::feature_refusal(Some(&crate::org_policy::current()), "cloud")
         { return Err(other(message)); }
-        if matches!(request, Request::Dispatch(_)) && self.hooks.dispatch.is_none() {
+        if matches!(request, Request::Dispatch(_)) && dispatch_runtime.is_none() {
             return Err(other("Cloud runtime dispatch is not attached."));
         }
         // Startup is an explicit entry for the future app owner. Read the local
@@ -867,7 +886,7 @@ impl Inner {
             return Err(other(crate::cloud_turns::ALREADY_ADMITTED));
         }
         if let Request::Dispatch(input) = &request {
-            let runtime = self.hooks.dispatch.as_ref().ok_or_else(|| other("Cloud runtime dispatch is not attached."))?;
+            let runtime = dispatch_runtime.ok_or_else(|| other("Cloud runtime dispatch is not attached."))?;
             // Electron codex-mission.ts:1686 onward/2831: the engine's own
             // policy, spending and start admission gates precede prepare.
             if let Err(error) = runtime.preflight(input) {
@@ -1113,15 +1132,12 @@ impl Inner {
                 }
             }
             Request::Dispatch(input) => {
-                let runtime = self
-                    .hooks
-                    .dispatch
-                    .as_ref()
-                    .ok_or_else(|| other("Cloud runtime dispatch is not attached."))?;
+                let runtime = dispatch_runtime.ok_or_else(|| other("Cloud runtime dispatch is not attached."))?;
                 let adapter = ServiceDispatch {
                     host: &host,
                     turns: &turns,
-                    runtime: runtime.as_ref(),
+                    runtime,
+                    gh: &gh_exe,
                     cancelled: &cancelled,
                     control: CloudRunControl { stop_requested: &stop_requested, closing: &closing },
                     scopes: &self.scopes,
@@ -1250,6 +1266,7 @@ struct ServiceDispatch<'a, 'host> {
     host: &'a CloudComputerHost<'host>,
     turns: &'a CloudTurns<'a, CloudComputerHost<'host>>,
     runtime: &'a dyn DispatchRuntime,
+    gh: &'a Path,
     cancelled: &'a dyn Fn() -> bool,
     control: CloudRunControl<'a>,
     ended: std::cell::Cell<bool>,
@@ -1342,7 +1359,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
         }
         self.ended.set(
             self.runtime
-                .codex(self.host, target, bin, args, &self.control),
+                .codex_with_gh(self.host, target, bin, args, self.gh, &self.control),
         );
     }
     fn spawn_cloud_opencode(&self, target: &CloudTarget, args: &[String]) {
@@ -1363,3 +1380,7 @@ mod live_tests;
 #[cfg(test)]
 #[path = "cloud_service_tests.rs"]
 mod safety_tests;
+
+#[path = "cloud_service/native_bridge.rs"]
+mod native_bridge;
+pub(crate) use native_bridge::{PreparedNativeCloud, begin_native_codex};

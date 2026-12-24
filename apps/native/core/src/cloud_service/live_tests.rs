@@ -1120,3 +1120,128 @@ fn explicit_cloud_stop_ends_the_turn_but_close_only_detaches_it() {
         assert_eq!(ports.counts.load(Ordering::SeqCst), 1);
     }
 }
+
+struct CodexFixturePorts { base: Fake, signed_in: bool }
+impl Ports for CodexFixturePorts {
+    fn gh_path(&self) -> Option<PathBuf> { self.base.gh_path() }
+    fn gh(&self, exe: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        if req.args.get(1).is_some_and(|arg| arg == "ssh") {
+            let script = req.args.last().unwrap();
+            if script.contains("codex@0.40.0") || script.contains("codex --version") {
+                return output("codex-cli 0.40.0\nLOCUST_HOME=/home/fixture\n");
+            }
+            if script.contains("login status") {
+                return output(if self.signed_in { "Logged in using ChatGPT\nLOCUST_STATUS=0\n" }
+                    else { "Not logged in\nLOCUST_STATUS=1\n" });
+            }
+        }
+        self.base.gh(exe, req)
+    }
+    fn git(&self, req: GitRequest<'_>) -> CommandAnswer { self.base.git(req) }
+    fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> { panic!("no real sign-in") }
+}
+fn native_input(files: &Files) -> Dispatch {
+    let Request::Dispatch(mut input) = dispatch(files) else { unreachable!() };
+    input.runtime = "codex".into();
+    input.version = Some("0.40.0".into());
+    input
+}
+
+#[test]
+fn job213_native_rendezvous_prepares_before_admission_and_launches_once_only_after_the_ledger() {
+    use crate::{ledger_write::LedgerWriter, runtime::{Runtime as _, Turn, codex::{Codex, CloudEnd}}};
+    let files = Files::new();
+    files.populate();
+    let ports = Arc::new(CodexFixturePorts { base: Fake { available:true, looks:Default::default(), counts:Default::default() }, signed_in:true });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+    let store = crate::store::Store::new(files.root.join("native"), files.root.join("electron")).unwrap();
+    let ledger_path = store.write_path("mission_follow").unwrap();
+    let launches = Arc::new(AtomicUsize::new(0));
+    let launch_count = launches.clone();
+    let path = ledger_path.clone();
+    let launch: native_bridge::Launch = Arc::new(move |_, target, bin, _, _| {
+        assert!(path.is_file(), "the ledger must exist before the guarded runtime can launch");
+        assert!(fs::read_to_string(&path).unwrap().contains("mission.created"));
+        assert_eq!(bin, "/home/fixture/.locust/npm/bin/codex");
+        assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
+        launch_count.fetch_add(1, Ordering::SeqCst);
+        let mut fake = std::process::Command::new("python3");
+        fake.args(["-u", "-c", r#"
+import json,sys
+def emit(x): print(json.dumps(x),flush=True)
+for line in sys.stdin:
+    v=json.loads(line); m=v.get('method'); p=v.get('params',{})
+    if m=='initialized': continue
+    if m=='initialize': emit({'id':v['id'],'result':{}})
+    elif m=='thread/start':
+        assert p['cwd']=='/workspaces/.locust/t_abcdef'
+        emit({'id':v['id'],'result':{'thread':{'id':'thread'}}})
+    elif m=='turn/start':
+        assert p['input'][0]['text']=='continue this'
+        emit({'id':v['id'],'result':{'turn':{'id':'turn'}}})
+        emit({'method':'turn/completed','params':{'threadId':'thread','turn':{'id':'turn','status':'completed'}}})
+    else: raise RuntimeError(m)
+"#]);
+        Codex::spawn_cloud(&mut fake, target.dir.clone().into()).map_err(|_| "fake driver did not start".into())
+    });
+    let input = native_input(&files);
+    let mut run = native_bridge::begin_on(&service, input.clone(), Arc::new(AtomicBool::new(false)), |_| {}, launch.clone()).unwrap();
+    assert_eq!(run.target.dir, "/workspaces/.locust/t_abcdef");
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::Working));
+    assert!(!ledger_path.exists());
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
+    assert!(matches!(native_bridge::begin_on(&service, input, Arc::new(AtomicBool::new(false)), |_| {}, launch), Err(CloudDispatchError::AdmissionUncertain { .. })));
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
+    let mut writer = LedgerWriter::create_runtime(&store,"mission_follow","continue this","account-default",
+        "codex","codex",&["app-server".into()],None).unwrap();
+    run.recorded().unwrap();
+    let mut codex = run.take_codex().unwrap();
+    codex.start(&Turn { prompt:"continue this".into(), folder:run.target.dir.clone().into(),
+        model:None, effort:None, resume:None, mode:crate::approval::Mode::AcceptEdits, approvals:None,
+        mission_id:"mission_follow".into(), run_id:"run_mission_follow".into() }).unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < until, "the fake runtime never ended");
+        if let Some(event) = codex.next_event().unwrap() {
+            let end = event.kind == "run.completed";
+            writer.append(&event.kind, event.payload, event.thread.as_deref()).unwrap();
+            if end { break; }
+        }
+    }
+    assert_eq!(codex.cloud_end(), Some(CloudEnd::Confirmed));
+    drop(writer);
+    run.finish(true).unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    assert_eq!(ports.base.counts.load(Ordering::Relaxed), 1);
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::There));
+    assert!(matches!(completed(service.request(Request::Settled("mission_follow".into())).unwrap()), Ok(Reply::Done)));
+    assert_eq!(ports.base.counts.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn job213_native_rendezvous_typed_sign_in_refusal_and_dropped_admission_launch_nothing() {
+    for signed_in in [false,true] {
+        let files = Files::new();
+        files.populate();
+        let ports = Arc::new(CodexFixturePorts { base: Fake { available:true, looks:Default::default(), counts:Default::default() }, signed_in });
+        let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+        let launches = Arc::new(AtomicUsize::new(0));
+        let count = launches.clone();
+        let launch: native_bridge::Launch = Arc::new(move |_,_,_,_,_| {
+            count.fetch_add(1, Ordering::SeqCst); Err("the ledger was not confirmed".into())
+        });
+        let result = native_bridge::begin_on(&service, native_input(&files), Arc::new(AtomicBool::new(false)), |_| {}, launch);
+        if signed_in {
+            // The native writer died after prepare, before the acknowledgement.
+            drop(result.unwrap());
+        } else {
+            assert!(matches!(result, Err(CloudDispatchError::CloudSignInNeeded { .. })));
+        }
+        let until = Instant::now() + Duration::from_secs(30);
+        while service.active() != 0 { assert!(Instant::now() < until); std::thread::yield_now(); }
+        assert_eq!(launches.load(Ordering::SeqCst), 0);
+        assert_eq!(ports.base.counts.load(Ordering::Relaxed), 0);
+        assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"),
+            signed_in.then_some(CloudTurnState::Working));
+    }
+}
