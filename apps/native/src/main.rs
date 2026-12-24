@@ -1590,6 +1590,17 @@ fn send(s: &mut State, tx: &mut Tx) {
 }
 
 fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraft>) {
+    // A starter, folder confirmation, or queue acknowledgement can reach
+    // the shared local entry without submit_composer. The engine wire cannot
+    // admit a cloud turn yet; never reinterpret a chosen/unknown cloud as local.
+    if cloud_window::choice_unknown(s) || cloud_window::selected_agent(s).is_some() {
+        s.composer_note = Some(if cloud_window::choice_unknown(s) {
+            cloud_window::CHOICE_UNKNOWN.into()
+        } else {
+            "Not sent: Cloud is not available in this window.".into()
+        });
+        return;
+    }
     if !can_send(s) {
         s.scout.pending_send_card_id = None;
         return;
