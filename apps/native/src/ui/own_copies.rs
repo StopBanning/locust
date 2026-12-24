@@ -144,11 +144,16 @@ fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
         #[cfg(not(test))]
         let running = locust_core::engine_api::api().running_now();
         let refusal = match running {
-            Ok(missions) if store.as_ref().is_some_and(|store| missions.iter().any(|mission|
-                locust_core::people::owner_of(store, mission).as_deref() == Some(id.as_str()))) =>
-                Some("A run is live in that worktree. Stop it first.".into()),
-            Ok(missions) if !missions.is_empty() && store.is_none() => Some("That worktree could not be removed.".into()),
-            Ok(_) => None,
+            Ok(missions) if missions.is_empty() => None,
+            Ok(missions) => match store.as_ref().and_then(|store| locust_core::people::presentation_owners(store).ok()) {
+                // index.ts:9711,9738–9748: the roster and owner answer
+                // must both read before removing. An unreadable profile
+                // is not evidence a running turn belongs to nobody.
+                Some((owners, _)) if missions.iter().any(|mission| owners.get(mission) == Some(&id)) =>
+                    Some("A run is live in that worktree. Stop it first.".into()),
+                Some(_) => None,
+                None => Some("That worktree could not be removed.".into()),
+            },
             Err(_) => Some("That worktree could not be removed.".into()),
         };
         if let Some(message) = refusal { return Err(Answer { message, changes: None }); }

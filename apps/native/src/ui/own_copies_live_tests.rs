@@ -388,3 +388,18 @@ fn job216_own_copy_paint_uses_the_same_known_owner_as_the_sidebar() {
     assert!(button.focusable,"a newer known-empty assignment is not an old live owner");
     assert!(!f.says("In use"));
 }
+
+
+// Electron index.ts:9711,9738–9748 refuses on a failed fresh owner read.
+// The row was pressable; a running owner is no longer readable at press.
+#[test]
+fn job216_worktree_remove_refuses_an_unreadable_fresh_owner_map() {
+    let mut f=Box::new(Fixture::new());
+    assert!(f.says("Remove") && !f.says("In use"));
+    *f.engine.lock().unwrap()=vec!["m_codec".into()];
+    let store=f.rt.state.data.as_ref().unwrap();
+    std::fs::write(store.root().join("teammates.json"),b"{bad profile").unwrap();
+    f.press("remove");
+    assert!(f.tree.exists(),"an unknown owner is not permission to delete the live copy");
+    assert!(f.says("That worktree could not be removed."));
+}
