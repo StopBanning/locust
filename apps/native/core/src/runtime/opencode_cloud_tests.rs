@@ -31,6 +31,7 @@ password=assigned('OPENCODE_SERVER_PASSWORD')
 auth='Basic '+base64.b64encode(('opencode:'+password).encode()).decode()
 assert len(password)==32
 assert 'OPENCODE_SERVER_PASSWORD' not in __import__('os').environ
+assert 'OPENCODE_CONFIG_CONTENT' not in __import__('os').environ
 if scenario=='busy':
     print('database is locked',file=sys.stderr,flush=True)
     sys.exit(2)
@@ -117,6 +118,9 @@ class Server(ThreadingHTTPServer):
     daemon_threads=True
     def handle_error(self,*a): pass
 httpd=Server(('127.0.0.1',0 if scenario=='wrong-port' else port),H)
+while scenario=='wrong-port' and httpd.server_address[1]==port:
+    httpd.server_close()
+    httpd=Server(('127.0.0.1',0),H)
 print(f'listening on http://127.0.0.1:{httpd.server_address[1]}',flush=True)
 httpd.serve_forever()
 "#;

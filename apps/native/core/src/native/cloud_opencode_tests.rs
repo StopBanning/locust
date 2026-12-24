@@ -14,7 +14,15 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         let test = format!("{module}::job215_c_native_open_code_send_prepares_records_drives_and_settles_once");
         for which in ["run","stop","quit","v2","off","moved-copy","bad-effort"] {
             let mut child = Command::new(std::env::current_exe().unwrap());
-            child.args(["--exact", &test]).env(CHILD,which).env_remove("LOCUST_NATIVE_CLOUD");
+            child.args(["--exact", &test]).env(CHILD,which).env_remove("LOCUST_NATIVE_CLOUD")
+                .env("OPENCODE_SERVER_PASSWORD","local-fixture-password")
+                .env("OPENCODE_CONFIG_CONTENT","{}")
+                .env("HTTP_PROXY","http://127.0.0.1:1")
+                .env("HTTPS_PROXY","http://127.0.0.1:1")
+                .env("ALL_PROXY","http://127.0.0.1:1")
+                .env("http_proxy","http://127.0.0.1:1")
+                .env("https_proxy","http://127.0.0.1:1")
+                .env("all_proxy","http://127.0.0.1:1");
             if which!="off" { child.env("LOCUST_NATIVE_CLOUD","1"); }
             let output = child.output().unwrap();
             assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),

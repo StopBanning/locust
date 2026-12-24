@@ -85,17 +85,24 @@ pub struct Api {
     base: String,
     auth: String,
     agent: ureq::Agent,
+    cloud: bool,
 }
 impl Api {
-    fn new(base: String, password: &str) -> Self {
+    fn builder(cloud: bool) -> ureq::AgentBuilder {
+        let builder = ureq::AgentBuilder::new().redirects(0);
+        // The password is for the local SSH forward alone. Even a local
+        // system proxy must not receive it or the prompt.
+        if cloud { builder.try_proxy_from_env(false) } else { builder }
+    }
+    fn new(base: String, password: &str, cloud: bool) -> Self {
         Self {
             base,
             auth: format!(
                 "Basic {}",
                 base64(format!("opencode:{password}").as_bytes())
             ),
-            agent: ureq::AgentBuilder::new()
-                .redirects(0)
+            cloud,
+            agent: Self::builder(cloud)
                 .timeout_connect(Duration::from_secs(3))
                 .timeout_read(Duration::from_secs(10))
                 .timeout_write(Duration::from_secs(10))
@@ -107,8 +114,8 @@ impl Api {
         Api {
             base: self.base.clone(),
             auth: self.auth.clone(),
-            agent: ureq::AgentBuilder::new()
-                .redirects(0)
+            cloud: self.cloud,
+            agent: Self::builder(self.cloud)
                 .timeout_connect(Duration::from_secs(3))
                 .timeout_read(Duration::from_secs(6 * 60 * 60))
                 .timeout_write(Duration::from_secs(10))
@@ -466,7 +473,7 @@ impl Serve {
                     p.stop();
                     return Err(err("OpenCode did not name the prepared cloud connection."));
                 }
-                self.api = Some(Api::new(base, &password));
+                self.api = Some(Api::new(base, &password, self.cloud.is_some()));
                 self.process = Some(p);
                 break;
             }
@@ -516,8 +523,7 @@ impl Serve {
             .as_ref()
             .ok_or_else(|| err("OpenCode API is unavailable"))?
             .clone();
-        let event_agent = ureq::AgentBuilder::new()
-            .redirects(0)
+        let event_agent = Api::builder(self.cloud.is_some())
             .timeout_connect(Duration::from_secs(3))
             .timeout_read(Duration::from_secs(24 * 60 * 60))
             .build();
