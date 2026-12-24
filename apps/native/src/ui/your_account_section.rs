@@ -218,7 +218,10 @@ fn start_work(acct: &mut AccountPanelState, scope: Option<Identity>, work: Work)
                     AccountAction::Bring | AccountAction::Ask => Err(RESTORE_UNAVAILABLE.into()),
                 }
             }
-        })).unwrap_or_else(|_| Err(CHANGE_FAILED.into()));
+        })).unwrap_or_else(|_| {
+            host.clear_failed_work();
+            Err(CHANGE_FAILED.into())
+        });
         Answer { scope, result }
     });
 }
@@ -308,6 +311,9 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                         if acct.failure.as_deref() == Some(READ_FAILED) { acct.failure = None; }
                     }
                     Err(why) => {
+                        if kind.user_action() || matches!(kind, Work::SyncDue) {
+                            acct.status.syncing = false;
+                        }
                         if kind.user_action() || matches!(kind, Work::Start | Work::Read { visible_failure: true }) {
                             acct.failure = Some(why);
                         }

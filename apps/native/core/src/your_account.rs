@@ -359,8 +359,11 @@ impl YourAccount {
 
     fn build_status(&self, link: Option<&AccountLink>) -> YourAccountStatus {
         let saved = self.read_saved();
+        self.build_status_with_saved(link, saved.as_ref())
+    }
+
+    fn build_status_with_saved(&self, link: Option<&AccountLink>, saved: Option<&Saved>) -> YourAccountStatus {
         let ours = saved
-            .as_ref()
             .zip(link)
             .is_some_and(|(s, l)| s.account == l.user);
         let last_synced = if ours {
@@ -415,7 +418,7 @@ impl YourAccount {
                 since: iso_from_ms(a.since_ms),
             })
         });
-        let sync = if ours && saved.as_ref().is_some_and(|s| s.on) {
+        let sync = if ours && saved.is_some_and(|s| s.on) {
             AccountSyncState::On
         } else {
             AccountSyncState::Off
@@ -444,8 +447,16 @@ impl YourAccount {
     }
 
     pub fn status_checked(&self) -> Result<YourAccountStatus, String> {
-        self.read_saved_checked()?;
-        Ok(self.status())
+        let saved = self.read_saved_checked()?;
+        let link = (self.link)();
+        if let Some(ref link) = link { self.look_elsewhere(link); }
+        Ok(self.build_status_with_saved(link.as_ref(), saved.as_ref()))
+    }
+
+    /// A worker fault must release an in-progress presentation just as a
+    /// normal refusal does. Do not read the key store or the relay here.
+    pub fn clear_failed_work(&self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).syncing = false;
     }
 
     /// Called after the live phone has read its saved state (your-account.ts:293–296).
@@ -466,7 +477,10 @@ impl YourAccount {
         if self.schedule.tick(self.now_ms(), (self.busy)()) {
             let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.push_once()));
             self.schedule.finished(self.now_ms());
-            if answer.is_err() { return Err("That did not finish. Nothing changed.".into()); }
+            if answer.is_err() {
+                self.clear_failed_work();
+                return Err("That did not finish. Nothing changed.".into());
+            }
         }
         self.status_checked()
     }
@@ -583,8 +597,8 @@ impl YourAccount {
             });
             diff
         };
-        if changed {
-            self.tell(self.build_status(Some(link)));
+        if changed && let Ok(saved) = self.read_saved_checked() {
+            self.tell(self.build_status_with_saved(Some(link), saved.as_ref()));
         }
     }
 

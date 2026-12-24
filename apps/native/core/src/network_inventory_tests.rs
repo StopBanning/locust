@@ -21,6 +21,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("core/src/mac_self_update.rs", 2, "Its own updates (Mac)"),
     ("core/src/pet_gallery.rs", 1, "The pet gallery"),
     ("core/src/phone_server.rs", 1, "Your phone"),
+    ("core/src/profile_sync.rs", 1, "Your account: a copy on Locust's relay"),
     ("core/src/runtime/opencode_commands.rs", 1, "OpenCode's local server"),
     ("core/src/runtime/opencode_serve.rs", 1, "OpenCode's local server"),
     ("core/src/voice_http.rs", 1, "OpenAI voice typing"),
@@ -36,7 +37,7 @@ fn source_root() -> &'static Path {
 }
 
 fn scan(dir: &Path, found: &mut BTreeMap<String, usize>) {
-    let reaches = crate::invariants::regex(r"(?:\bureq::AgentBuilder::new\(|\bTcpListener::bind\(|\bTcpStream::connect\(|\.ws\.connect\(|\btx\.open_url\(|\.send\(TranscriptionRequest\s*\{|\.request\(&req\.method)");
+    let reaches = crate::invariants::regex(r"(?:\bureq::AgentBuilder::new\(|\bureq::request\(|\bTcpListener::bind\(|\bTcpStream::connect\(|\.ws\.connect\(|\btx\.open_url\(|\.send\(TranscriptionRequest\s*\{|\.request\(&req\.method)");
     let test_module = crate::invariants::regex(r"(?m)^#\[cfg\(test\)\]\s*\n(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{");
     for item in fs::read_dir(dir).unwrap() {
         let path = item.unwrap().path();
