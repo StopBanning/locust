@@ -478,3 +478,47 @@ fn job216_own_model_receipt_does_not_clear_another_profiles_form() {
     assert_eq!(rt.state.own_models.name.text, "New draft");
     assert!(store(&rt.state).unwrap().list().unwrap().is_empty());
 }
+
+// OwnModels.tsx:124–145: a completed refusal releases Add and keeps the form.
+// A panicking stand-in must still return a real refusal receipt that wakes the
+// window; an unhandled worker panic has no Latest answer/wake.
+#[test]
+fn job218_a_panicking_add_wakes_the_window_with_a_refusal_and_keeps_the_form() {
+    let (_dir, rt, _id, wake) = window(false);
+    let mut rt = Box::new(rt);
+    for (key, value) in [
+        ("own-model-name", "Fixture draft"),
+        ("own-model-model", "fixture-model"),
+        ("own-model-address", "https://fixture.example.invalid/v1"),
+    ] {
+        press(&mut rt, key);
+        rt.paste(value);
+        settle(&mut rt);
+    }
+    assert!(element(&rt, "own-model-add").focusable);
+    let (entered, started) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let window_thread = std::thread::current().id();
+    rt.state.own_models.add_gate = Some(Box::new(move || {
+        entered.send(std::thread::current().id()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+        panic!("fixture add did not answer");
+    }));
+    press(&mut rt, "own-model-add");
+    assert_ne!(started.recv_timeout(Duration::from_secs(30)).unwrap(), window_thread);
+    assert!(!element(&rt, "own-model-add").focusable);
+    release.send(()).unwrap();
+    // Do not poll to manufacture a refusal for a missing answer. The actual
+    // worker receipt owns the wake, including if it lands immediately.
+    if rt.state.own_models.pending_add.is_some() {
+        wake.recv_timeout(Duration::from_secs(30)).expect("the refused add receipt wakes the window");
+        rt.update_if(|s,_| poll(s));
+    }
+    settle(&mut rt);
+    said(&rt, "own-model-said", false, "That model could not be added. Nothing was changed.");
+    assert!(element(&rt, "own-model-add").focusable);
+    assert_eq!(element(&rt, "own-model-name").text.as_deref(), Some("Fixture draft"));
+    assert_eq!(element(&rt, "own-model-model").text.as_deref(), Some("fixture-model"));
+    assert_eq!(element(&rt, "own-model-address").text.as_deref(), Some("https://fixture.example.invalid/v1"));
+    assert_eq!(store(&rt.state).unwrap().list().unwrap().len(),1);
+}

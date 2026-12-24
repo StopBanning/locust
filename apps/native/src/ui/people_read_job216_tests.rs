@@ -326,3 +326,61 @@ fn job218_memory_notice_during_a_month_read_keeps_the_new_spending_answer() {
     landed(&mut rt, &wake);
     assert!(new_spending && !old_spending, "the pending month was lost behind the memory notice");
 }
+
+// Thread.tsx:1872–1878, InstructionsCard.tsx:27–50 and App.tsx:6622–6640:
+// the confirmed interview Save supplies the new teammate prop; an older
+// profile answer cannot undo it. The next mounted interview uses that prop.
+#[test]
+fn job218_interview_save_outdates_a_profile_read_already_held() {
+    const PRIOR: &str = "The earlier saved instructions.";
+    const NEW: &str = "The instructions just saved from this interview.";
+    let (_dir, store) = scratch();
+    let mut team = saved_team("Ada");
+    team["teammates"][0]["instructions"] = json!(PRIOR);
+    store.save_json("teammates.json",&team).unwrap();
+    store.save_json("memories.json",&memory("Fixture memory")).unwrap();
+    let mut rt = fixture(&store, false);
+    rt.update(|s,_| {
+        s.people_panel.team = people::team(&store).unwrap();
+        s.teammates = vec![Teammate {
+            id:"tm_one".into(),name:"Ada".into(),role:"Research & Briefs".into(),runtime:None,
+            model:None,account:None,busy:false,runs_in:"ask".into(),folder:None,
+        }];
+        s.selected=0;
+        s.ledger=None;
+        s.conversations.insert("tm_one".into(),Conversation {
+            conversation_id:Some("interview-one".into()),
+            turns:vec![("You".into(),"Interview me so you can write your own standing instructions.".into()),
+                ("Ada".into(),format!("Thanks.\n\n<locust-instructions>\n{NEW}\n</locust-instructions>"))],
+            ..Default::default()
+        });
+    });
+    let (wait,release,wake,_) = held(&mut rt);
+    command(&mut rt,'2');
+    wait.recv_timeout(Duration::from_secs(30)).expect("the real Team key has already read the old instructions");
+    rt.update(|s,_| crate::pages::show(s,crate::pages::Page::Conversation));
+    settle(&mut rt);
+    assert!(shown(&rt,"They take the place of the instructions Ada has now."));
+    rt.update(|_,tx|tx.scroll_into_view("instructions-card-save"));
+    settle(&mut rt);
+    let button=rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some("instructions-card-save")).unwrap();
+    let [x,y,w,h]=button.visible;
+    assert!(w>1.0 && h>1.0,"the actual Save is reachable");
+    rt.pointer_down(x+w/2.0,y+h/2.0);
+    rt.pointer_up(x+w/2.0,y+h/2.0);
+    settle(&mut rt);
+    assert!(rt.find("instructions-card-saved").is_some());
+    assert_eq!(people::team(&store).unwrap()["teammates"][0]["instructions"],NEW);
+    release.send(()).unwrap();
+    landed(&mut rt,&wake);
+
+    // A second conversation, with the same proposed instructions, mounts
+    // from the roster receipt rather than the first card's local Saved bit.
+    rt.update(|s,_| {
+        s.conversations.get_mut("tm_one").unwrap().conversation_id=Some("interview-two".into());
+    });
+    settle(&mut rt);
+    assert!(rt.find("instructions-card-saved").is_some(),"the newer saved instructions still own the next interview's real card");
+    assert!(rt.find("instructions-card-save").is_none());
+    assert_eq!(people::team(&store).unwrap()["teammates"][0]["instructions"],NEW);
+}
