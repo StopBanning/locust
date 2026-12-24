@@ -922,7 +922,8 @@ fn stored_turns(s: &State) -> Option<Rc<BTreeMap<String, PublicCloudTurn>>> {
     if store.root() != store.electron() {
         files.push(store.root().join("cloud-turns.json"));
     }
-    Some(recorded(&files))
+    let revision = s.cloud_computer.switch.then(|| crate::drawn_engine_presentation(s).and_then(|reads| reads.cloud_revision)).flatten();
+    Some(recorded(&files, revision))
 }
 
 /// False: a cloud turn whose files are elsewhere. True: a cloud turn whose files are here.
@@ -968,21 +969,21 @@ pub(super) fn in_thread(s: &State, mission_id: &str, p: &Palette) -> Option<El> 
 }
 
 /// The sidecar read again only when one of its files has changed, not every frame.
-fn recorded(files: &[std::path::PathBuf]) -> Rc<BTreeMap<String, PublicCloudTurn>> {
+fn recorded(files: &[std::path::PathBuf], revision: Option<u64>) -> Rc<BTreeMap<String, PublicCloudTurn>> {
     type Seen = Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)>;
     thread_local! {
-        static READ: RefCell<Option<(Seen, Rc<BTreeMap<String, PublicCloudTurn>>)>> = const { RefCell::new(None) };
+        static READ: RefCell<Option<(Seen, Option<u64>, Rc<BTreeMap<String, PublicCloudTurn>>)>> = const { RefCell::new(None) };
     }
     let seen: Seen = files.iter().map(|f| (f.clone(), std::fs::metadata(f).ok().and_then(|m| Some((m.modified().ok()?, m.len()))))).collect();
     READ.with(|read| {
         let mut read = read.borrow_mut();
-        if let Some((was, turns)) = read.as_ref()
-            && *was == seen
+        if let Some((was, prior, turns)) = read.as_ref()
+            && *was == seen && *prior == revision
         {
             return turns.clone();
         }
         let turns = Rc::new(recorded_turns(files));
-        *read = Some((seen, turns.clone()));
+        *read = Some((seen, revision, turns.clone()));
         turns
     })
 }

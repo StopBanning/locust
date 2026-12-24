@@ -1321,3 +1321,34 @@ pub(crate) fn native_fixture_missing_service(store: &crate::store::Store) -> Clo
         available:true, looks:Default::default(), counts:Default::default()
     })))
 }
+
+#[test]
+fn job214_d3_working_and_settled_receipts_advance_the_owner_revision_only_when_saved() {
+    let files = Files::new();
+    files.populate();
+    let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+    let off = CloudService::with_ports(false, files.paths(), CloudServiceHooks::default(), ports.clone());
+    assert_eq!(off.revision(), None);
+    assert_eq!(ports.looks.load(Ordering::Relaxed), 0);
+
+    let (entered, wait) = std::sync::mpsc::sync_channel(1);
+    let (release, held) = std::sync::mpsc::sync_channel(1);
+    let runtime = Arc::new(Runtime {
+        ended: true, notes: Default::default(), blocked: Some((entered, Mutex::new(held))),
+    });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks {
+        dispatch: Some(runtime), ..Default::default()
+    }, ports);
+    assert_eq!(service.revision(), Some(0));
+    let request = service.request(dispatch(&files)).unwrap();
+    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::Working));
+    let working = service.revision();
+    assert_eq!(working, Some(1));
+    assert!(matches!(completed(service.request(Request::Of("mission_follow".into())).unwrap()), Ok(Reply::Of(Some(_)))));
+    assert_eq!(service.revision(), working, "reading the existing receipt is not a write");
+    release.send(()).unwrap();
+    assert!(matches!(completed(request), Ok(Reply::Dispatch(Ok(())))));
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::There));
+    assert_eq!(service.revision(), Some(2));
+}

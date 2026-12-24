@@ -472,6 +472,10 @@ fn strings(v: &Value) -> Vec<String> {
 #[cfg(test)]
 pub(crate) fn answer_chat_loopback(request: &Value) -> Value { answer(&crate::engine_api::InProcess, request) }
 
+fn attach_cloud_revision(reads: &mut Value, revision: Option<u64>) {
+    if let Some(revision) = revision { reads["cloud_revision"] = json!(revision); }
+}
+
 fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
     let result: Result<Value, String> = (|| match request["op"].as_str().unwrap_or("") {
         "send" => {
@@ -602,6 +606,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             "acp_capabilities": engine.acp_capabilities(),
             "start_labels": engine.start_labels(),
             });
+            attach_cloud_revision(&mut reads, engine.cloud_revision());
             if request["memoryChanges"] == true {
                 reads["memory_changes"] = memory_changes_json(&engine.memory_changes());
             }
@@ -923,7 +928,7 @@ impl Clone for Reads {
         WHOLE_READ_COPIES.with(|n| n.set(n.get() + 1));
         Self {
             running: self.running.clone(), mid_turn: self.mid_turn.clone(),
-            checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, fingerprint: self.fingerprint,
+            checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, cloud_revision: self.cloud_revision, fingerprint: self.fingerprint,
             end_attention: self.end_attention.clone(),
             acp_capabilities: self.acp_capabilities.clone(),
             start_labels: self.start_labels.clone(),
@@ -1006,6 +1011,8 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     }
     let chat_changes = v["chat_changes"].as_u64().unwrap_or_default();
     chat_changes.hash(&mut fingerprint);
+    let cloud_revision = v["cloud_revision"].as_u64();
+    if let Some(cloud_revision) = cloud_revision { cloud_revision.hash(&mut fingerprint); }
     v["end_unsaid"].is_array().hash(&mut fingerprint);
     let acp_capabilities = v["acp_capabilities"].as_object().cloned().unwrap_or_default();
     let mut capability_key: Vec<_> = acp_capabilities.iter().map(|(runtime, said)| (runtime, said.to_string())).collect();
@@ -1025,7 +1032,7 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {
             card_from(wire).ok()
         }).collect(),
-        chat_changes, fingerprint, acp_capabilities, start_labels,
+        chat_changes, cloud_revision, fingerprint, acp_capabilities, start_labels,
         end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))

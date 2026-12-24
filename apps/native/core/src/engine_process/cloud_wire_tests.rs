@@ -201,3 +201,26 @@ fn job213_cloud_send_is_a_separate_full_origin_operation_and_only_admitted_start
     assert!(matches!(cloud_send_result(Ok(json!({"started":{"conversationId":"mission_anchor"}}))),
         Err(CloudDispatchError::AdmissionUncertain { .. })));
 }
+
+#[test]
+fn job214_d3_cloud_receipt_revision_wakes_the_existing_presentation_only_when_on() {
+    let base = json!({"running":[], "running_checks":[], "waiting":[], "start_labels":{}});
+    let mut off = base.clone();
+    attach_cloud_revision(&mut off, None);
+    assert_eq!(off, base, "switch off (and older engine) sends no new field");
+    let (previous, _) = decode_reads(&base);
+    let (same, _) = decode_reads(&off);
+    assert!(previous.same_presentation(&same));
+    let mut receipt = base.clone();
+    attach_cloud_revision(&mut receipt, Some(1));
+    let (working, _) = decode_reads(&receipt);
+    attach_cloud_revision(&mut receipt, Some(2));
+    let (settled, _) = decode_reads(&receipt);
+    assert_eq!(settled.cloud_revision, Some(2));
+    assert!(!working.same_presentation(&settled), "a saved receipt changes the existing reader even after the run ended");
+    let mut local_working = Reads::default();
+    local_working.cloud_revision = Some(1);
+    let mut local_settled = Reads::default();
+    local_settled.cloud_revision = Some(2);
+    assert!(!local_working.same_presentation(&local_settled), "the in-process engine also wakes on the revision");
+}

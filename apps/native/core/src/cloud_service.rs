@@ -589,6 +589,11 @@ pub(crate) fn owner() -> Result<&'static CloudService, String> {
     Ok(service)
 }
 
+/// Presentation-only memory read; never construct the owner or inspect disk.
+pub(crate) fn owner_revision() -> Option<u64> {
+    enabled().then(|| OWNER.get().and_then(CloudService::revision).unwrap_or_default())
+}
+
 pub(crate) fn close_owner() {
     if enabled() { OWNER_CLOSING.store(true, Ordering::Release); }
     if let Some(service) = OWNER.get() { service.close(); }
@@ -629,6 +634,10 @@ fn open_sign_in_page(url: &str) -> Result<(), ()> {
 }
 
 impl CloudService {
+    fn revision(&self) -> Option<u64> {
+        self.0.as_ref().map(|inner| inner.memory.revision.load(Ordering::Acquire))
+    }
+
     pub fn new(paths: CloudServicePaths, hooks: CloudServiceHooks) -> Self {
         Self::with_ports(
             enabled(),

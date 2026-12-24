@@ -838,6 +838,7 @@ pub fn recorded_places(file: &Path) -> BTreeMap<String, CloudPlace> {
 
 #[derive(Default)]
 pub(crate) struct CloudTurnMemory {
+    pub(crate) revision: std::sync::Arc<AtomicU64>,
     ready: std::sync::Arc<Mutex<HashMap<String, ReadyEntry>>>,
     store_lock: std::sync::Arc<Mutex<()>>,
 }
@@ -851,6 +852,7 @@ pub struct CloudTurns<'a, C: CloudComputers> {
     now: Box<dyn Fn() -> String + 'a>,
     ready: std::sync::Arc<Mutex<HashMap<String, ReadyEntry>>>,
     store_lock: std::sync::Arc<Mutex<()>>,
+    revision: Option<std::sync::Arc<AtomicU64>>,
 }
 
 impl<'a, C: CloudComputers> CloudTurns<'a, C> {
@@ -869,12 +871,14 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             now: Box::new(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             ready: Default::default(),
             store_lock: Default::default(),
+            revision: None,
         }
     }
 
     pub(crate) fn with_memory(mut self, memory: std::sync::Arc<CloudTurnMemory>) -> Self {
         self.ready = std::sync::Arc::clone(&memory.ready);
         self.store_lock = std::sync::Arc::clone(&memory.store_lock);
+        self.revision = Some(std::sync::Arc::clone(&memory.revision));
         self
     }
 
@@ -931,10 +935,10 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         if store.use_since.as_deref().and_then(time).is_none_or(|at| begin < at) {
             store.use_since = Some(iso(begin));
         }
-        let _ = self.write_store(&store);
+        let _ = self.write_store(&store, false);
     }
 
-    fn write_store(&self, store: &CloudStore) -> Result<(), String> {
+    fn write_store(&self, store: &CloudStore, turn_change: bool) -> Result<(), String> {
         let mut turns: Vec<StoredTurn> = store.turns.values().cloned().collect();
         turns.sort_by(|a, b| a.at.cmp(&b.at));
         if turns.len() > MAX_TURNS {
@@ -971,7 +975,15 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         fs::rename(&tmp_path, &self.file).map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
             e.to_string()
-        })
+        })?;
+        // The owner publishes only a durable turn receipt, never an attempted
+        // write or a usage/sign-in-only write. The existing generation wakes
+        // its window; no new poller, even for startup reconciliation.
+        if turn_change && let Some(revision) = &self.revision {
+            revision.fetch_add(1, Ordering::AcqRel);
+            crate::engine_api::changed();
+        }
+        Ok(())
     }
 
     fn tell(&self, store: &CloudStore, mission_id: &str) {
@@ -997,7 +1009,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         let mut stored = read_for_admission(&self.file).map_err(|_|
             CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))?;
         stored.agents.entry(name.into()).or_default().insert(agent.as_str().into(), state);
-        self.write_store(&stored).map_err(|_|
+        self.write_store(&stored, false).map_err(|_|
             CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))
     }
 
@@ -1169,7 +1181,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = self.read_store();
         store.agents.remove(name);
-        self.write_store(&store).map_err(|_|
+        self.write_store(&store, false).map_err(|_|
             CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))
     }
 
@@ -1460,7 +1472,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                     at: (self.now)(),
                 },
             );
-            if self.write_store(&current).is_err() {
+            if self.write_store(&current, true).is_err() {
                 return CloudPrepared::Err { message: PREPARE_RECEIPT_FAILED.into(), setup: None, sign_in: None };
             }
             self.tell(&current, input.mission_id);
@@ -1536,7 +1548,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             }
         }
         current.turns.insert(mission_id.to_string(), next);
-        if self.write_store(&current).is_err() {
+        if self.write_store(&current, true).is_err() {
             return false;
         }
         for other_id in &carried_ids {
@@ -1712,7 +1724,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             latest.state = if files.is_empty() { CloudTurnState::None } else { CloudTurnState::There };
             latest.files = Some(files);
             latest.at = (self.now)();
-            if self.write_store(&current).is_ok() {
+            if self.write_store(&current, true).is_ok() {
                 self.tell(&current, &turn.mission_id);
             }
         }
@@ -1786,7 +1798,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 ..turn
             },
         );
-        let _ = self.write_store(&current);
+        let _ = self.write_store(&current, true);
         for other_id in &resolved_ids {
             self.tell(&current, other_id);
         }
@@ -1829,7 +1841,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 ..turn
             },
         );
-        let _ = self.write_store(&current);
+        let _ = self.write_store(&current, true);
         for other_id in &resolved_ids {
             self.tell(&current, other_id);
         }
@@ -1952,7 +1964,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 ..turn
             },
         );
-        let _ = self.write_store(&current);
+        let _ = self.write_store(&current, true);
         for other_id in &resolved_ids {
             self.tell(&current, other_id);
         }
