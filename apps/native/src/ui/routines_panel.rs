@@ -43,6 +43,7 @@ pub(super) struct Panel {
     recovery_busy: std::collections::HashSet<(String, String)>,
     recovery_error: std::collections::HashMap<(String, String), String>,
     pub file: Value,
+    pub(super) read_revision: u64,
     pub entry: Value,
     pub choose_runner: bool,
     /// The new shelf draft asks with the same Select as RoutineDialog.tsx:394–412.
@@ -147,6 +148,7 @@ impl Default for Panel {
             recovery_busy: Default::default(),
             recovery_error: Default::default(),
             file: Value::Null,
+            read_revision: 0,
             entry: Value::Null,
             choose_runner: false,
             new_runner_prompt: false,
@@ -203,15 +205,26 @@ pub(super) fn reload_file(s: &mut State) {
     reload(s);
 }
 
-fn reload(s: &mut State) {
-    match s
-        .data
-        .as_ref()
-        .ok_or("No native data folder".into())
-        .and_then(crate::routines::list)
-    {
+// Team mounts only the saved routine cards (Screens.tsx:850–895). Its
+// profile worker uses the same file/read and guarded landing, without
+// consulting every offer in the separate Routines shelf.
+pub(super) struct TeamRoutineRead {
+    file: Result<Value, String>,
+    names: Vec<crate::org::RoutineName>,
+}
+pub(super) fn read_for_team(store: &crate::store::Store) -> TeamRoutineRead {
+    TeamRoutineRead { file: crate::routines::list(store), names: crate::org::routine_names(store) }
+}
+pub(super) fn land_team_read(s: &mut State, revision: u64, read: TeamRoutineRead) {
+    if s.routines.read_revision != revision { return; }
+    land_file(s, read.file, Some(read.names));
+}
+fn land_file(s: &mut State, result: Result<Value, String>, names: Option<Vec<crate::org::RoutineName>>) {
+    s.routines.read_revision = s.routines.read_revision.wrapping_add(1);
+    match result {
         Ok(v) => {
             s.routines.file = v;
+            if let Some(names) = names { s.org.routines = names; }
             if s.routines.armed_discard.as_ref().is_some_and(|(target, _)| !target.still_waiting(s)) {
                 s.routines.armed_discard = None;
             }
@@ -221,6 +234,10 @@ fn reload(s: &mut State) {
         }
         Err(e) => s.routines.error = e,
     }
+}
+fn reload(s: &mut State) {
+    let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(crate::routines::list);
+    land_file(s, result, None);
     // The sidebar, the header and the Board name routines from the same file: keep them with it.
     if let Some(store) = &s.data {
         s.org.routines = crate::org::routine_names(store);

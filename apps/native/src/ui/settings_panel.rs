@@ -2624,6 +2624,7 @@ mod tests {
             let _ = view(&s, &Palette::new(true));
         }
         crate::people_panel::open(&mut s);
+        crate::people_panel::wait_for_profile_test(&mut s);
         let _ = crate::usage_ledger::usage_turns(s.data.as_ref().unwrap()).unwrap();
         assert!(s.settings_panel.error.is_empty());
         assert_eq!(fingerprint(&electron), before);

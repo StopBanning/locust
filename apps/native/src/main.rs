@@ -2397,6 +2397,7 @@ fn take_team_connectors(s: &mut State, team: serde_json::Value) {
     }
     s.teammate_connectors = map;
     // Keep template starters and custom role titles ready before the Team screen opens.
+    s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
     s.people_panel.team = team;
 }
 

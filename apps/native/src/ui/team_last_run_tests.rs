@@ -161,6 +161,7 @@ fn team_state(store: &Store, clock: chrono::DateTime<chrono::Utc>) -> State {
     s.people_panel.roster_now = Some(clock);
     s.scene_live_now_ms = Some(clock.timestamp_millis());
     crate::people_panel::open_team(&mut s);
+    crate::people_panel::wait_for_profile_test(&mut s);
     s
 }
 

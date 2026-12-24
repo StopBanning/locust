@@ -328,6 +328,7 @@ fn keep(s: &mut State, painted: &InterviewKey, name: &str) {
             if let Some(store) = &s.data
                 && let Ok(team) = people::team(store)
             {
+                s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
                 s.people_panel.team = team;
             }
         }

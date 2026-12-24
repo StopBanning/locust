@@ -276,7 +276,7 @@ fn both_mounted_routine_surfaces_restore_the_held_attempt_without_a_notice() {
         store.save_json("teammates.json", &s.people_panel.team).unwrap();
         s.data = Some(store.clone());
         // The real page entries read the file. Seed no in-memory routine or notification.
-        if team { crate::people_panel::open(&mut s); } else { super::open(&mut s); }
+        if team { crate::people_panel::open(&mut s); crate::people_panel::wait_for_profile_test(&mut s); } else { super::open(&mut s); }
         assert!(s.routines.notices.is_empty());
         let elements = draw(s);
         let cards = elements.iter().filter(|e| e.key.as_deref() == Some("routine-recovery-rt_one")).collect::<Vec<_>>();

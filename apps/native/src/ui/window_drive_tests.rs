@@ -496,7 +496,7 @@ fn all_of_a_teammates_conversations_opens_the_board_narrowed_to_them() {
 #[test]
 fn the_team_screen_edits_in_a_form_and_asks_before_removing() {
     let (_dirs, _store, mut rt) = window();
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     assert!(rt.find("team-card-tm_codec").is_some(), "a card per teammate");
     assert!(rt.find("team-form").is_none(), "no form until asked for");
@@ -533,6 +533,7 @@ fn how_memory_is_kept_is_chosen_on_the_memory_screen() {
     let (_dirs, store, mut rt) = window();
     rt.update(|s, _| {
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
         s.people_panel.tab = 1;
         s.people_panel.memory_tab = true;
     });
@@ -1880,7 +1881,7 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
             "missionOwners": {}, "settings": {}}))
         .unwrap();
     // The card's switch says the branch, and saving writes worktree: true.
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
     // The look picker sits above it: scroll to the switch, as a person would. The dialog's body is what scrolls
@@ -2927,6 +2928,7 @@ fn creating_a_teammate_runs_the_interview() {
             crate::pages::show(s, crate::pages::Page::Conversation);
         }
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
         s.people_panel.form_open = true;
         s.people_panel.fields[0].replace_text("Ada");
         s.people_panel.fields[1].replace_text("Research & Briefs");
@@ -3039,6 +3041,7 @@ fn a_teammates_setup_opens_from_its_card() {
         // This fixture replaces the roster; explicitly pick its new teammate.
         s.selected = 0;
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
     });
     settle(&mut rt);
 
@@ -3286,6 +3289,7 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     rt.update(|s, _| {
         s.home.folder_path = Some(work.to_string_lossy().into());
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
     });
     settle(&mut rt);
 
@@ -4475,7 +4479,7 @@ fn tune_note_lesson_stores_lesson_and_next_tune_draft_prompt_includes_it() {
     rt.key(Key::Escape.into());
     settle(&mut rt);
     assert!(rt.state.tune_card.is_none(), "Escape puts the tune card away");
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
     rt.update(|_, tx| tx.scroll_key_to("team-tune-lessons", 0.0));
@@ -4620,7 +4624,7 @@ fn edit_teammate_picks_and_keeps_account_in_window() {
     let work = accounts.add("codex", "Work").unwrap();
     crate::agent_accounts_card::use_accounts(accounts);
 
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
 
@@ -5195,6 +5199,7 @@ fn a_key_asked_for_is_kept_from_its_card_and_listed_in_the_teammates_form() {
     // The edit form lists it by name, with Remove.
     rt.update(|s, _| {
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
         s.people_panel.form_open = true;
         s.people_panel.editing = Some("tm_mira".into());
         s.people_panel.entry = serde_json::json!({"teammateId": "tm_mira", "name": "Mira"});

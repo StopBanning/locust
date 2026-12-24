@@ -27,6 +27,7 @@ fn painted_memory_thread(running: bool, mode: rune::FontSmoothing) -> (ReceiptFi
     s.demo = true;
     s.data = Some(store.clone());
     people_panel::refresh_memories(&mut s);
+    people_panel::wait_for_profile_test(&mut s);
     let said = |id: &str, words: &str| ledger::Item::Assistant { item_id: id.into(), text: words.into(), r#final: true };
     s.ledger = Some(LedgerPane {
         cold_tip: None,
