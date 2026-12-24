@@ -106,6 +106,9 @@ fn another_profile_run_is_counted_and_can_be_opened_from_recent() {
     s.demo = true;
     s.data = Some(store);
     open(&mut s);
+    // The imported profile is read on the same worker as the roster.
+    // Do not assert its counts before that known answer has landed.
+    wait_for_profile_test(&mut s);
     let mut rt = mount(s, FontSmoothing::Off);
     let said = words(&rt);
     for word in ["1", "3 weeks ago", "Recent", "Investigate cache"] {

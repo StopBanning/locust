@@ -4604,6 +4604,7 @@ mod memory_proposal_tests {
                 state.data = Some(open_store());
                 state.home.folder_path = Some(folder.to_string_lossy().into_owned());
                 open(&mut state);
+                wait_for_profile_test(&mut state);
                 let mut rt = Runtime::new(
                     state, |s, _| memory_screen(s, &Palette::new(true)),
                     (900., 2000.), Env::new(true, 1.),
@@ -4891,7 +4892,7 @@ for line in sys.stdin:
             assert!(std::time::Instant::now() < deadline, "Wren never proposed the merge");
             std::thread::sleep(Duration::from_millis(15));
         };
-        rt.update(|s, _| open(s));
+        rt.update(|s, _| { open(s); wait_for_profile_test(s); });
         rt.frame(0.3);
         let key = format!("memory-keep-{proposal_id}");
         assert!(texts(&rt).iter().any(|words| words == "Merge them"));
