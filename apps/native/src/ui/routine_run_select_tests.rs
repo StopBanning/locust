@@ -249,3 +249,58 @@ fn a_fault_while_a_routine_starts_is_said_in_its_dialog_and_frees_the_schedule()
     assert!(named(&rt, RUN).focusable, "it can be tried again");
     assert_eq!(rt.state.routines.pending_input_runs, 0);
 }
+
+// The schedule waits while a start is being answered: the runner may hold its own lock all that time, and a second
+// piece of work would queue behind it.
+#[test]
+fn the_schedule_waits_for_a_held_start_and_goes_on_after_it() {
+    use std::time::{Duration, Instant};
+    let (mut rt, _cleanup, observed, answer) = held_input_window("schedule");
+    press(&mut rt, TONE);
+    press(&mut rt, "routine-run-choice-0-1");
+    press(&mut rt, RUN);
+    observed.recv_timeout(Duration::from_secs(30)).unwrap();
+    let ticked = |rt: &Runtime<State>| rt.state.routines.engine.as_ref().unwrap().last_tick;
+    let before = ticked(&rt);
+    rt.state.routines.cadence.tick = Duration::ZERO;
+    rt.update(|s, _| { poll(s); });
+    assert_eq!(ticked(&rt), before, "nothing starts beside a held start");
+    answer.send(Err("The routine could not start.".into())).unwrap();
+    let limit = Instant::now() + Duration::from_secs(30);
+    while ticked(&rt) == before {
+        assert!(Instant::now() < limit, "the schedule never went on");
+        rt.update(|s, _| { poll(s); });
+        std::thread::yield_now();
+    }
+}
+
+// Two starts can be out at once: one cancelled in its dialog, one from the dialog opened after it.
+#[test]
+fn an_older_starts_answer_leaves_the_newer_start_waiting_for_its_own() {
+    use std::time::{Duration, Instant};
+    let (mut rt, _cleanup, observed, answer) = held_input_window("two");
+    for choice in ["routine-run-choice-0-1", "routine-run-choice-0-0"] {
+        press(&mut rt, TONE);
+        press(&mut rt, choice);
+        press(&mut rt, RUN);
+        observed.recv_timeout(Duration::from_secs(30)).unwrap();
+        if choice.ends_with('1') {
+            press(&mut rt, "routine-run-cancel");
+            press(&mut rt, "routine-run-rt_review");
+        }
+    }
+    assert_eq!(rt.state.routines.pending_input_runs, 2);
+    for (left, answered) in [(1, "The first could not start."), (0, "The second could not start.")] {
+        answer.send(Err(answered.into())).unwrap();
+        let limit = Instant::now() + Duration::from_secs(30);
+        while rt.state.routines.pending_input_runs != left {
+            assert!(Instant::now() < limit, "{answered}");
+            rt.update(|s, _| { poll(s); });
+            std::thread::yield_now();
+        }
+        frame(&mut rt);
+        let said = rt.elements().iter().any(|e| e.text.as_deref() == Some(answered));
+        assert_eq!(said, left == 0, "only its own answer is said in the dialog");
+        assert_eq!(named(&rt, RUN).label.as_deref(), Some(if left == 0 { "Run routine" } else { "Starting…" }));
+    }
+}
