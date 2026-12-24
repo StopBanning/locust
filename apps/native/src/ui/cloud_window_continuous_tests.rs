@@ -214,9 +214,17 @@ fn job215_d1_real_mounted_send_to_apply_discard_and_pull_request() {
         }
         "pr" => {
             press(&mut w.rt, &format!("{key}-pull-request"));
+            // CloudTurn.tsx:248–250 drafts the original ask and teammate
+            // in the message. Edit its real field, not its internal state.
+            assert_eq!(w.rt.state.cloud_computer.pull_request_messages[&mission].text,
+                "Make the fixture change\n\nLocust-Teammate: Codec");
             press(&mut w.rt, &format!("{key}-message"));
-            w.rt.paste("Fixture pull request");
+            w.rt.key(rune::KeyEvent { key: rune::Key::Command('a'),
+                mods: rune::Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), logo: cfg!(target_os = "macos"), ..Default::default() } });
             settle(&mut w.rt);
+            w.rt.paste("Fixture pull request\n\nIts own body.");
+            settle(&mut w.rt);
+            assert_eq!(w.rt.state.cloud_computer.pull_request_messages[&mission].text, "Fixture pull request\n\nIts own body.");
             press(&mut w.rt, &format!("{key}-send"));
             ("Sent to a pull request on GitHub", "pr")
         }

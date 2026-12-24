@@ -51,6 +51,7 @@ impl Ports for Fixture {
             assert!(req.args.contains(&"--head=locust/change".to_owned()));
             assert!(req.args.contains(&"--base=main".to_owned()));
             assert!(req.args.contains(&"--title=Fixture pull request".to_owned()));
+            assert!(req.args.contains(&"--body=Its own body.".to_owned()));
             self.operations.lock().unwrap().push("open-pr".into());
             return okay("https://github.com/example/fixture/pull/17"); // public-guard: allow
         }
@@ -74,7 +75,7 @@ impl Ports for Fixture {
                 // The PR command also creates a temporary worktree, but it
                 // carries a commit message, not a bundle.
                 if line.contains("LOCUST_BRANCH=") {
-                    assert_eq!(req.input, Some(b"Fixture pull request\n".as_slice()));
+                    assert_eq!(req.input, Some(b"Fixture pull request\n\nIts own body.\n".as_slice()));
                     self.operations.lock().unwrap().push("push-pr".into());
                     return okay("LOCUST_BRANCH=locust/change\nLOCUST_INTO=main\n");
                 }
