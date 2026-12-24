@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     let Ok(scenario) = std::env::var("LOCUST_TEST_CLOUD_CONTINUOUS") else {
-        for scenario in ["attached", "none"] {
+        for scenario in ["attached", "none", "absolute-before-cloud"] {
             child(&format!("{}::job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch",
                 module_path!().split_once("::").unwrap().1), scenario);
         }
@@ -14,9 +14,9 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     let mut w = world("codex", true);
     let attached = scenario == "attached";
     let first = ".locust/attachments/report.txt";
-    let second = ".locust/attachments/figure.txt";
+    let second = ".locust/attachments/figure.bin";
     let first_source = w.store.root().join("report.txt");
-    let second_source = w.store.root().join("figure.txt");
+    let second_source = w.store.root().join("figure.bin");
     let other_source = w.store.root().join("unpicked.txt");
     fs::write(&first_source, b"fixture report\n").unwrap();
     fs::write(&second_source, [0_u8, 1, 2, 255]).unwrap();
@@ -24,6 +24,27 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     // An earlier message has an attachment, but this message did not pick it.
     assert_eq!(locust_core::attachments_for_run::take_text_attachment(&w.folder, &other_source, true).unwrap(),
         ".locust/attachments/unpicked.txt");
+    if scenario == "absolute-before-cloud" {
+        // This attachment was picked BEFORE the cloud choice, through the
+        // ordinary non-text intake, so it still names this computer.
+        press(&mut w.rt, "composer");
+        w.rt.update(|s, _| crate::composer_wiring::attach_dropped_paths(s, &[second_source.clone()]));
+        let absolute = second_source.to_string_lossy().into_owned();
+        assert_eq!(w.rt.state.attached, [absolute.clone()]);
+        choose(&mut w.rt);
+        press(&mut w.rt, "composer");
+        w.rt.paste("Do work with the file");
+        settle(&mut w.rt);
+        press(&mut w.rt, "send");
+        pump(&mut w.rt, "the known refusal returns the original packet", |rt|
+            words(rt).contains("Attach it again with Cloud computer chosen."));
+        assert_eq!(w.rt.state.draft.text, "Do work with the file");
+        assert_eq!(w.rt.state.attached, [absolute]);
+        assert!(!w.fixture.log().iter().any(|op| op == "bring" || op == "carry"));
+        assert!(w.fixture.protocol().is_empty());
+        assert!(fs::read_dir(w.store.ledger_dir().unwrap()).unwrap().next().is_none());
+        return;
+    }
     choose(&mut w.rt);
     if attached {
         // Exercise the actual file-paste intake, copy worker, and its
@@ -58,7 +79,7 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     if attached {
         let script = String::from_utf8(scripts[0].clone()).unwrap();
         assert!(script.contains("base64 -d > '.locust/attachments/report.txt' <<'LOCUST_FILE'\nZml4dHVyZSByZXBvcnQK\nLOCUST_FILE\n"), "{script}");
-        assert!(script.contains("base64 -d > '.locust/attachments/figure.txt' <<'LOCUST_FILE'\nAAEC/w==\nLOCUST_FILE\n"), "{script}");
+        assert!(script.contains("base64 -d > '.locust/attachments/figure.bin' <<'LOCUST_FILE'\nAAEC/w==\nLOCUST_FILE\n"), "{script}");
         assert!(!script.contains("unpicked.txt"), "another message's attachment was carried");
         assert!(brought < operations.iter().position(|op| op == "carry").unwrap());
     } else {
