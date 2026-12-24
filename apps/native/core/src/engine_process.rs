@@ -1639,6 +1639,16 @@ pub fn join_or_start(_dir: &Path, _exe: &Path) -> Result<Arc<dyn EngineApi>, Str
     Err("Locust's separate engine process is unavailable on this platform.".into())
 }
 
+/// The engine's own output, kept between starts. A full one is put aside first, as the error log is
+/// (`diagnostic_log::note_at`), so it stays at one file and the one before it. Only a start does this: a running
+/// engine holds the file open.
+#[cfg(unix)]
+fn engine_log(dir: &Path) -> std::io::Result<std::fs::File> {
+    let path = dir.join("engine.log");
+    crate::diagnostic_log::roll_when_full(&path);
+    std::fs::OpenOptions::new().create(true).append(true).open(path)
+}
+
 /// Start `<exe> --engine` in `dir` and wait up to five seconds for it to answer.
 #[cfg(unix)]
 fn start_engine(dir: &Path, exe: &Path) -> Result<(), String> {
@@ -1647,10 +1657,7 @@ fn start_engine(dir: &Path, exe: &Path) -> Result<(), String> {
         return Ok(());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("The engine's folder could not be made: {e}"))?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("engine.log"))
+    let log = engine_log(dir)
         .map_err(|e| format!("The engine's log could not be opened: {e}"))?;
     let child = std::process::Command::new(exe)
         .arg("--engine")

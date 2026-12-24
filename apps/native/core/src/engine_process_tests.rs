@@ -587,3 +587,23 @@ fn checkpoint_mutations_use_the_engines_running_folder_gate() {
     assert_eq!(said["ok"]["restored"], json!(["note.txt"]), "{said}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
 }
+
+// The engine's own output had no limit at all: every start added to one file for good.
+#[cfg(unix)]
+#[test]
+fn a_full_engine_log_is_put_aside_at_the_next_start_and_a_small_one_is_kept() {
+    use std::io::Write;
+    let t = Temp::new();
+    let full = crate::report_problem::MAX_LOG_BYTES as usize;
+    let path = t.0.join("engine.log");
+    std::fs::write(&path, "one line\n").unwrap();
+    engine_log(&t.0).unwrap().write_all(b"another\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one line\nanother\n", "a small log goes on");
+    assert!(!t.0.join("engine.log.1").exists());
+
+    std::fs::write(t.0.join("engine.log.1"), "the oldest").unwrap();
+    std::fs::write(&path, vec![b'x'; full]).unwrap();
+    engine_log(&t.0).unwrap().write_all(b"the new start\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "the new start\n");
+    assert_eq!(std::fs::metadata(t.0.join("engine.log.1")).unwrap().len() as usize, full, "one before it, never more");
+}
