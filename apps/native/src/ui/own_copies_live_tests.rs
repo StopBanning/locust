@@ -370,3 +370,21 @@ fn job216_a_successful_worktree_refresh_lands_the_new_row_by_its_wake() {
     gate.finish(&mut rt);
     assert!(rt.find("own-copy-tm_other").is_some(), "the fresh answer appears without a second press");
 }
+
+
+// WorktreeRow.tsx:39 uses its current busy prop. A known newer owner list
+// that no longer assigns a run cannot be replaced by an older raw profile.
+#[test]
+fn job216_own_copy_paint_uses_the_same_known_owner_as_the_sidebar() {
+    let mut f = Box::new(Fixture::new());
+    *f.engine.lock().unwrap() = vec!["m_codec".into()];
+    f.rt.update(|s,_| {
+        s.mission_owners.clear();
+        s.mission_owners_known=true;
+        s.people_panel.team=serde_json::json!({"missionOwners":{"m_codec":CODEC}});
+    });
+    for _ in 0..12 { f.rt.frame(0.05); }
+    let button=f.rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("own-copy-remove-tm_codec")).unwrap();
+    assert!(button.focusable,"a newer known-empty assignment is not an old live owner");
+    assert!(!f.says("In use"));
+}

@@ -223,10 +223,7 @@ pub(super) fn busy(s: &State, teammate_id: &str) -> bool {
 fn owns_running_mission(s: &State, teammate_id: &str, missions: &[String]) -> bool {
     // Use the same already-landed owners that draw the roster, not another
     // metadata/stat/JSON read for each owner of each row on every paint.
-    missions.iter().any(|mission| {
-        s.mission_owners.get(mission).map(String::as_str)
-            .or_else(|| s.people_panel.team["missionOwners"][mission].as_str()) == Some(teammate_id)
-    })
+    missions.iter().any(|mission| crate::sidebar::known_owner(s, mission) == Some(teammate_id))
 }
 
 /// The running turns asked of the engine now, for a press that deletes or replaces what they write. The list the window
