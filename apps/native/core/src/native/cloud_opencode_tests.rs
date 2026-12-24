@@ -12,7 +12,7 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
     let Some(scenario) = std::env::var(CHILD).ok() else {
         let (_, module) = module_path!().split_once("::").unwrap();
         let test = format!("{module}::job215_c_native_open_code_send_prepares_records_drives_and_settles_once");
-        for which in ["run","stop","quit","v2","off","moved-copy","bad-effort","switched-protocol"] {
+        for which in ["run","stop","quit","v2","off","moved-copy","bad-effort","switched-protocol","approval","quit-approval","unknown-version"] {
             let mut child = Command::new(std::env::current_exe().unwrap());
             child.args(["--exact", &test]).env(CHILD,which).env_remove("LOCUST_NATIVE_CLOUD")
                 .env("OPENCODE_SERVER_PASSWORD","local-fixture-password")
@@ -42,7 +42,7 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
     let fake=remote.join("fake-gh");
     fs::write(&fake,crate::runtime::opencode_serve::CLOUD_TEST_SERVER).unwrap();
     fs::set_permissions(&fake,fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(remote.join("scenario"),match scenario.as_str() {"stop"=>"stop","quit"=>"close","switched-protocol"=>"switched-protocol",_=>"finish"}).unwrap();
+    fs::write(remote.join("scenario"),match scenario.as_str() {"stop"=>"stop","quit"=>"close","switched-protocol"=>"switched-protocol","approval"=>"approval","quit-approval"=>"quit-approval",_=>"finish"}).unwrap();
     let store=Store::new(root.join("native"),root.join("electron")).unwrap();
     let _installed=hooks::install(store.clone(),Some((PathBuf::from("/bin/sh"),vec![
         "-c".into(),"printf local > \"$1\"".into(),"fixture".into(),root.join("local-launched").to_string_lossy().into(),
@@ -59,7 +59,9 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         conversation:Some("mission_prior".into()),prompt:"fixture prompt".into(),model:Some("fixture/model".into()),
         effort:Some(if scenario=="bad-effort" {"nonesuch"} else {"high"}.into()),
     };
-    let origin=|| Origin {mode:Some(Mode::Ask),window_send_id:Some("fixture-send".into()),..Default::default()};
+    let approval=matches!(scenario.as_str(),"approval"|"quit-approval");
+    let mode=if approval {Mode::ApproveEach} else {Mode::Ask};
+    let origin=|| Origin {mode:Some(mode),window_send_id:Some("fixture-send".into()),..Default::default()};
     let begins=Arc::new(AtomicUsize::new(0));
     let begin_count=begins.clone();
     if scenario=="off" {
@@ -70,7 +72,7 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
     }
     let mut prior=LedgerWriter::create_runtime_with(&store,"mission_prior","earlier words","fixture/model","opencode","opencode",
         &["serve".into()],None,&json!({"cwd":source,"workspaceId":crate::workspace_settings::workspace_id_for(&source),
-        "mode":"ask","cloudComputer":true,"cliVersion":if scenario=="switched-protocol" {"2.0.0"} else {"1.18.27"}})).unwrap();
+        "mode":mode.as_str(),"cloudComputer":true,"cliVersion":if scenario=="switched-protocol" {"2.0.0"} else {"1.18.27"}})).unwrap();
     prior.append("run.completed",json!({"runtimeThreadId":"fixture-session"}),Some("fixture-session")).unwrap();
     drop(prior);
     let (service,settlements)=crate::cloud_service::native_fixture_open_code_service(&store,&source,fake.clone());
@@ -87,10 +89,17 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
             .map(|mut run| { if moved { run.target.codespace="another-computer".into(); } run })
     })));
     if scenario=="v2" { cloud_native::OPENCODE_VERSION.with(|v|*v.borrow_mut()=Some("2.0.0".into())); }
+    if scenario=="unknown-version" { cloud_native::OPENCODE_VERSION.with(|v|*v.borrow_mut()=Some("3.0.0".into())); }
     let answer=crate::engine_process::cloud_send_loopback(make_job(),origin());
     if scenario=="v2" {
         assert!(matches!(answer,Err(CloudDispatchError::RuntimeStartFailed{message})
             if message=="OpenCode 2 runs on this computer through ACP. Turn Cloud off for this conversation, or choose an OpenCode 1 installation for the cloud route."));
+        assert_eq!(begins.load(Ordering::SeqCst),0);
+        assert!(!remote.join("launches").exists());
+        return;
+    }
+    if scenario=="unknown-version" {
+        assert!(matches!(answer,Err(CloudDispatchError::RuntimeStartFailed{message}) if message.contains("OpenCode 3.0.0 is not supported")));
         assert_eq!(begins.load(Ordering::SeqCst),0);
         assert!(!remote.join("launches").exists());
         return;
@@ -113,6 +122,26 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
     let ledger=store.write_path(&id).unwrap();
     let record=|| fs::read_to_string(&ledger).unwrap();
     assert!(record().contains("mission.created") && record().contains("fixture-send"));
+    if approval {
+        let deadline=Instant::now()+Duration::from_secs(30);
+        let card=loop {
+            let waiting=waiting_approvals_for(&id);
+            if !waiting.is_empty() {
+                assert_eq!(waiting.len(),1);
+                break waiting.into_iter().next().unwrap();
+            }
+            assert!(Instant::now()<deadline,"the ordinary OpenCode approval did not reach the window");
+            std::thread::yield_now();
+        };
+        assert_eq!(card.mission_id,id);
+        assert_eq!(card.cwd.as_deref(),Some("/workspaces/.locust/t_abcdef"));
+        let label=format!("{} {}",card.summary,card.detail);
+        assert!(label.contains("echo") && label.contains("[redacted]"),"{label}");
+        for word in fs::read_to_string(remote.join("secret")).unwrap().lines() { assert!(!label.contains(word)); }
+        if scenario=="approval" {
+            decide_approval(&card.approval_id,Decision::ApproveOnce,None).unwrap();
+        }
+    }
     if scenario=="stop" {
         crate::load_waits::wait_for("the prompt reached the forwarded server",|| remote.join("prompt").exists());
         stop("mission_prior").unwrap();
@@ -120,8 +149,8 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         fs::write(remote.join("release"),"yes").unwrap();
         crate::load_waits::wait_for("the one remote abort",||remote.join("abort").exists());
         fs::write(remote.join("idle"),"yes").unwrap();
-    } else if scenario=="quit" {
-        crate::load_waits::wait_for("the forwarded turn began",|| remote.join("working").exists());
+    } else if matches!(scenario.as_str(),"quit"|"quit-approval") {
+        if scenario=="quit" { crate::load_waits::wait_for("the forwarded turn began",|| remote.join("working").exists()); }
         shutdown_in_background_for(Duration::from_secs(8));
         wait_for_shutdown();
         assert!(shutdown_receipt().is_ok());
@@ -140,8 +169,8 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         assert!(!record().contains(word),"the forwarded credential reached the ledger");
     }
     let state=recorded_state(&store.root().join("cloud-turns.json"),&id);
-    if scenario=="quit" {
-        assert!(!remote.join("abort").exists());
+    if matches!(scenario.as_str(),"quit"|"quit-approval") {
+        assert!(!remote.join("abort").exists() && !remote.join("approval").exists());
         assert!(!record().contains("run.cancelled") && !record().contains("run.completed") && !record().contains("run.failed"));
         assert_eq!(state,Some(CloudTurnState::Working));
         assert_eq!(settlements.load(Ordering::SeqCst),0);
@@ -153,6 +182,7 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
             assert!(remote.join("abort").exists() && record().contains("run.cancelled"));
         } else {
             assert!(record().contains("answer from the cloud") && record().contains("run.completed"));
+            if approval { assert!(remote.join("approval").exists()); }
             let duplicate=crate::engine_process::cloud_send_loopback(make_job(),origin());
             assert!(matches!(duplicate,Err(CloudDispatchError::AdmissionUncertain{..})));
             assert_eq!(begins.load(Ordering::SeqCst),1);

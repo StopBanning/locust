@@ -27,7 +27,7 @@ assert 'env -u GITHUB_TOKEN -u GH_TOKEN -u GITHUB_CODESPACE_TOKEN -u SSH_CONNECT
 def assigned(key):
     return base64.b64decode(re.search(re.escape(key)+r'=\$\(printf %s ([^ ]+) \| base64 -d\)',line).group(1)).decode()
 config=json.loads(assigned('OPENCODE_CONFIG_CONTENT'))
-assert config['permission']['edit']=='deny' and 'plugin' not in config and 'mcp' not in config
+assert config['permission']['edit']==('ask' if scenario in ('approval','quit-approval') else 'deny') and 'plugin' not in config and 'mcp' not in config
 password=assigned('OPENCODE_SERVER_PASSWORD')
 auth='Basic '+base64.b64encode(('opencode:'+password).encode()).decode()
 assert len(password)==32
@@ -39,6 +39,7 @@ if scenario=='busy':
     sys.exit(2)
 prompted=threading.Event()
 aborted=threading.Event()
+answered=threading.Event()
 def wait_file(name):
     deadline=time.monotonic()+30
     while not (root/name).exists():
@@ -78,6 +79,12 @@ class H(BaseHTTPRequestHandler):
             self.answer(True)
             aborted.set()
             return
+        if self.path=='/permission/own-permission/reply':
+            assert v['reply']=='once'
+            mark('approval')
+            self.answer(True)
+            answered.set()
+            return
         raise AssertionError(self.path)
     def do_GET(self):
         assert self.headers.get('Authorization')==auth
@@ -107,6 +114,10 @@ class H(BaseHTTPRequestHandler):
         send('session.idle',{'sessionID':'fixture-session'})
         send('session.idle',{'sessionID':'other-session'})
         send('message.updated',{'sessionID':'fixture-session','info':{'id':'user-1','role':'user','sessionID':'fixture-session'}})
+        if scenario in ('approval','quit-approval'):
+            send('permission.asked',{'sessionID':'foreign-session','id':'foreign-permission','permission':'bash','patterns':['echo foreign'],'metadata':{'command':'echo foreign'}})
+            send('permission.asked',{'sessionID':'fixture-session','id':'own-permission','permission':'bash','patterns':['echo '+password],'metadata':{'command':'echo '+password}})
+            assert answered.wait(30)
         if scenario=='stop':
             assert aborted.wait(30)
             wait_file('idle')
