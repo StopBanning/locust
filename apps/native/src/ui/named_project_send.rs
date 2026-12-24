@@ -8,7 +8,7 @@ use locust_core::{named_folder::{self,NamedFolderContext,RealFiles},workspace_la
 
 #[derive(Clone,PartialEq)]
 struct Scope {
-    root:PathBuf,electron:PathBuf,folder:PathBuf,visit:u64,page:pages::Page,
+    root:PathBuf,electron:PathBuf,folder:PathBuf,invented:bool,folder_revision:u64,visit:u64,page:pages::Page,
     key:String,owner:String,pick:Option<TurnPick>,mode:Option<String>,route:Option<String>,
     packet:composer::BoxDraft,prepared:String,send_now:bool,
 }
@@ -32,7 +32,7 @@ impl Scope {
         // Ordinary words without a possible absolute path need no filesystem
         // job. The parser itself, including quotes and URLs, stays on worker.
         if !prepared.contains('/') && !(cfg!(windows)&&prepared.contains('\\')) {return None;}
-        Some(Self {root:store.root().into(),electron:store.electron().into(),folder,visit:s.page_visit,
+        Some(Self {root:store.root().into(),electron:store.electron().into(),folder,invented:s.home.folder_invented,folder_revision:s.named_project.folder_revision,visit:s.page_visit,
             page:target.page,key:conversation_draft_key(s)?,owner:target.teammate.id.clone(),
             pick:target.pick(s).cloned(),mode:target.picked_mode(s).map(str::to_owned),route:target.teammate.runtime.clone(),
             packet:composer::BoxDraft {words:s.draft.text.clone(),files:s.attached.clone(),why:None},
@@ -42,19 +42,56 @@ impl Scope {
 
 #[derive(Clone)]
 pub(super) struct Move {
+    id:u128,
     store:store::Store,
     pub(super) from:PathBuf,
     pub(super) to:PathBuf,
-    before:Result<Option<Vec<u8>>,String>,
-    // The actual Send worker is the only writer. An acknowledged run is
-    // successful even if remembering its folder fails; say that separately.
-    saved:Arc<Mutex<Option<Result<bool,String>>>>,
+    before:Result<Option<native::OpenFolderReceipt>,String>,
+    from_invented:bool,
+    selection:Arc<Mutex<Selection>>,
+    #[cfg(test)]
+    switch_gate:Option<Arc<dyn Fn()+Send+Sync>>,
+}
+#[derive(Default)]
+enum Selection {
+    #[default] Pending,
+    Switched(native::OpenFolderReceipt),
+    Superseded,
+    RolledBack,
+    Failed,
+    RollbackFailed(String),
 }
 impl Move {
-    pub(super) fn admitted(&self) {
+    /// Electron index.ts:10270–76 switches before starting; the exact
+    /// worker owns both the switch and a definite refusal's compensation.
+    pub(super) fn run<T>(&self,wake:Option<&Waker>,send:impl FnOnce()->Result<T,String>)->Result<T,String>{
+        #[cfg(test)]
+        if let Some(gate)=&self.switch_gate{gate();}
         let result=self.before.as_ref().map_err(Clone::clone).and_then(|before|
             native::set_open_folder_if_receipt(&self.store,before,&self.to));
-        *invariants::lock(&self.saved)=Some(result);
+        let installed=match result {
+            Ok(installed)=>installed,
+            Err(error)=>{
+                *invariants::lock(&self.selection)=Selection::Failed;
+                if let Some(wake)=wake{wake();}
+                return Err(format!("Not sent: the project folder could not be changed. ({error})"));
+            }
+        };
+        *invariants::lock(&self.selection)=installed.clone().map_or(Selection::Superseded,Selection::Switched);
+        if let Some(wake)=wake{wake();}
+        let result=send();
+        // The lack of an answer is not response.ok=false. It never switches
+        // the project back and never causes the packet to be sent again.
+        if result.as_ref().is_err_and(|error|!crate::send_away::unconfirmed(error)) && let Some(installed)=installed {
+            let rollback=native::set_open_folder_if_receipt(&self.store,&Some(installed),&self.from);
+            *invariants::lock(&self.selection)=match rollback {
+                Ok(Some(_))=>Selection::RolledBack,
+                Ok(None)=>Selection::Superseded,
+                Err(error)=>Selection::RollbackFailed(error),
+            };
+            if let Some(wake)=wake{wake();}
+        }
+        result
     }
 }
 struct Resolved {scope:Scope,moved:Option<Move>}
@@ -67,8 +104,14 @@ pub(super) struct Book {
     waiting:Option<Scope>,
     resolved:Option<Resolved>,
     unknown:Vec<Unknown>,
+    // The one project change whose visible state has not been superseded
+    // by another folder choice. The Send owns its independent durable receipt.
+    active:Option<Move>,
+    folder_revision:u64,
     #[cfg(test)]
     gate:Option<Arc<dyn Fn()+Send+Sync>>,
+    #[cfg(test)]
+    switch_gate:Option<Arc<dyn Fn()+Send+Sync>>,
     // A temporary home for deterministic fixture caution; no real home
     // directory is inspected by those tests.
     #[cfg(test)]
@@ -105,7 +148,9 @@ fn read(scope:&Scope,store:store::Store,home:Option<String>)->Option<Move>{
     let to=locust_core::folders::same_as(&store,&to).ok().map(PathBuf::from)
         .filter(|known|same_folder(known,&to)).unwrap_or(to);
     let before=native::open_folder_receipt(&store);
-    Some(Move{store,from:scope.folder.clone(),to,before,saved:Default::default()})
+    Some(Move{id:locust_core::invariants::unique_nanos(),store,from:scope.folder.clone(),to,before,
+        from_invented:scope.invented,selection:Default::default(),
+        #[cfg(test)] switch_gate:None})
 }
 
 /// The actual composer entry. A newer press may supersede a read, but only
@@ -131,15 +176,16 @@ pub(super) fn hold(s:&mut State,typed:&str,send_now:bool)->bool{
     true
 }
 pub(super) fn poll(s:&mut State,tx:&mut Tx)->bool{
-    let Some(scope)=s.named_project.waiting.as_ref() else{return false};
-    if s.named_project.job.is_pending(){return false;}
+    let selected=poll_selection(s);
+    let Some(scope)=s.named_project.waiting.as_ref() else{return selected};
+    if s.named_project.job.is_pending(){return selected;}
     let send_now=scope.send_now;
     let current=Scope::current(s,s.draft.text.trim(),send_now);
     let scope=s.named_project.waiting.take().unwrap();
     let answer=s.named_project.job.take();
-    if current.as_ref()!=Some(&scope){return false;}
+    if current.as_ref()!=Some(&scope){return selected;}
     // A panicked worker has no receipt. Do not send on its behalf.
-    let Some(moved)=answer else{return false};
+    let Some(moved)=answer else{return selected};
     s.named_project.resolved=Some(Resolved{scope,moved});
     crate::composer_wiring::submit_composer(s,tx,send_now);
     // A refusal/queue or folder question may prevent dispatch; don't
@@ -150,29 +196,65 @@ pub(super) fn poll(s:&mut State,tx:&mut Tx)->bool{
 pub(super) fn effective_folder(s:&State)->Option<&str>{
     s.named_project.resolved.as_ref()?.moved.as_ref()?.to.to_str()
 }
-pub(super) fn take_move(s:&mut State)->Option<Move>{s.named_project.resolved.take()?.moved}
+pub(super) fn take_move(s:&mut State)->Option<Move>{
+    let moved=s.named_project.resolved.take()?.moved?;
+    #[cfg(test)]
+    let moved={let mut moved=moved;moved.switch_gate=s.named_project.switch_gate.take();moved};
+    s.named_project.active=Some(moved.clone());
+    Some(moved)
+}
+fn same_profile(s:&State,moved:&Move)->bool{
+    s.data.as_ref().is_some_and(|store|store.root()==moved.store.root()&&store.electron()==moved.store.electron())
+}
+/// A real chooser's committed selection supersedes even a choice of the
+/// same path: an older refusal cannot put that person's project back.
+pub(super) fn chosen_folder(s:&mut State){
+    s.named_project.active=None;
+    s.named_project.folder_revision=s.named_project.folder_revision.wrapping_add(1);
+}
+/// Before the worker's switch result is known, a second new Send from the
+/// same project's UI could otherwise read a different durable workspace.
+pub(super) fn switching(s:&State)->bool{
+    s.named_project.active.as_ref().is_some_and(|m|same_profile(s,m)
+        && s.home.folder_path.as_deref()==m.from.to_str()
+        && matches!(*invariants::lock(&m.selection),Selection::Pending|Selection::Switched(_)))
+}
+fn poll_selection(s:&mut State)->bool{
+    let Some(moved)=s.named_project.active.clone() else{return false};
+    if !same_profile(s,&moved){s.named_project.active=None;return false;}
+    let (folder,invented)={
+        let selection=invariants::lock(&moved.selection);
+        match &*selection {
+            Selection::Switched(_) | Selection::RollbackFailed(_)
+                if s.home.folder_path.as_deref()==moved.from.to_str()=>(&moved.to,false),
+            Selection::RolledBack
+                if s.home.folder_path.as_deref()==moved.to.to_str()=>(&moved.from,moved.from_invented),
+            _=>return false,
+        }
+    };
+    s.home.folder_path=Some(folder.to_string_lossy().into_owned());
+    s.home.folder_invented=invented;
+    s.folder_question=None;
+    crate::thread_view::forget_run_folders();
+    refresh_recent(s);
+    true
+}
 pub(super) fn land_move(s:&mut State,moved:&Move){
-    if !s.data.as_ref().is_some_and(|store|store.root()==moved.store.root()&&store.electron()==moved.store.electron())
-        || s.home.folder_path.as_deref()!=moved.from.to_str(){return;}
-    match invariants::lock(&moved.saved).take(){
-        Some(Ok(true))=>{
-            s.home.folder_path=Some(moved.to.to_string_lossy().into_owned());
-            s.home.folder_invented=false;
-            s.folder_question=None;
-            crate::thread_view::forget_run_folders();
-            refresh_recent(s);
-        }
-        Some(Err(error))=>{
-            s.composer_note=Some(format!("The conversation started, but Locust could not remember its folder. ({error})"));
-        }
-        _=>{} // another folder choice is newer
+    if !s.named_project.active.as_ref().is_some_and(|active|active.id==moved.id){return;}
+    poll_selection(s);
+    if let Selection::RollbackFailed(error)=&*invariants::lock(&moved.selection){
+        s.composer_note=Some(format!("The conversation did not start, but Locust could not restore its previous folder. ({error})"));
     }
+    s.named_project.active=None;
 }
 
 const UNCERTAIN:&str="Your message may already have been sent. Check the conversation before pressing Send again.";
 pub(super) fn hold_unknown(s:&mut State,moved:Move,origin:&crate::send_away::Origin){
+    let folder=if matches!(*invariants::lock(&moved.selection),Selection::Switched(_)|Selection::RollbackFailed(_)){
+        moved.to.clone()
+    }else{moved.from.clone()};
     s.named_project.unknown.push(Unknown{id:locust_core::invariants::unique_nanos(),key:origin.draft_key.clone(),
-        root:moved.store.root().into(),folder:moved.from,
+        root:moved.store.root().into(),folder,
         packet:composer::BoxDraft{words:origin.words.clone(),files:origin.files.clone().unwrap_or_default(),why:None}});
 }
 fn unknown_at(s:&State)->Option<usize>{

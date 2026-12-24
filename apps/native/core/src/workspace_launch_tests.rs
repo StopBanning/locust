@@ -549,3 +549,27 @@ fn opened_from_finder_the_remembered_folder_is_kept_and_slash_is_never_the_insta
     assert_eq!(resolved.path.as_deref(), Some("/Users/person/work/locust"));
     assert_eq!(resolved.source, WorkspaceSource::Remembered);
 }
+
+// A late named-project refusal must not undo a newer chooser even when that
+// chooser wrote the exact same Electron-shaped JSON. The native lock's
+// revision distinguishes the writes, and an interrupted token refuses.
+#[test]
+fn job218_workspace_receipt_refuses_same_path_reselection_and_damaged_revision() {
+    let dir=WorkspaceFixture::new();
+    std::fs::create_dir_all(dir.0.join("electron")).unwrap();
+    let store=crate::store::Store::new(dir.0.join("native"),dir.0.join("electron")).unwrap();
+    let before=dir.0.join("before");
+    let selected=dir.0.join("selected");
+    crate::native::set_open_folder(&store,&before).unwrap();
+    let receipt=crate::native::open_folder_receipt(&store).unwrap();
+    let installed=crate::native::set_open_folder_if_receipt(&store,&receipt,&selected).unwrap().unwrap();
+    crate::native::set_open_folder(&store,&selected).unwrap();
+    assert!(crate::native::set_open_folder_if_receipt(&store,&Some(installed),&before).unwrap().is_none());
+    assert_eq!(read_remembered_workspace(&store.root().join("workspace.json")).as_deref(),selected.to_str());
+    let receipt=crate::native::open_folder_receipt(&store).unwrap();
+    let lock=store.root().join("workspace.json.lock");
+    std::fs::write(lock,b"unfinished").unwrap();
+    assert!(crate::native::open_folder_receipt(&store).is_err());
+    assert!(crate::native::set_open_folder_if_receipt(&store,&receipt,&before).is_err());
+    assert_eq!(read_remembered_workspace(&store.root().join("workspace.json")).as_deref(),selected.to_str());
+}

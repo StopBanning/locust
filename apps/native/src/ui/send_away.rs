@@ -122,8 +122,9 @@ pub(super) fn named_project_admitted(s:&mut State){
     if let Some(moved)=s.send_start.named_project.take(){crate::named_project_send::land_move(s,&moved);}
 }
 pub(super) fn named_project_refused(s:&mut State, origin:&Origin,error:&str){
-    if let Some(moved)=s.send_start.named_project.take() && unconfirmed(error){
-        crate::named_project_send::hold_unknown(s,moved,origin);
+    if let Some(moved)=s.send_start.named_project.take(){
+        crate::named_project_send::land_move(s,&moved);
+        if unconfirmed(error){crate::named_project_send::hold_unknown(s,moved,origin);}
     }
 }
 /// Cloud admission uses the same exact start that moves between windows.
@@ -448,8 +449,9 @@ pub(super) fn poll(s: &mut State) -> bool {
                 let unconfirmed = unconfirmed(&error);
                 let named_project=send.start.named_project.take();
                 let was_named_project=named_project.is_some();
-                if let Some(moved)=named_project && unconfirmed {
-                    crate::named_project_send::hold_unknown(s,moved,&send.origin);
+                if let Some(moved)=named_project {
+                    crate::named_project_send::land_move(s,&moved);
+                    if unconfirmed {crate::named_project_send::hold_unknown(s,moved,&send.origin);}
                 }
                 let held = send.queued.take().is_some_and(|row| {
                     let originals = std::mem::take(&mut send.originals);

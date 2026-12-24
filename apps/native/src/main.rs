@@ -1604,7 +1604,7 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
-    if recent_owner_waiting(s) || named_project_send::unknown_here(s).is_some() { return false; }
+    if recent_owner_waiting(s) || named_project_send::unknown_here(s).is_some() || named_project_send::switching(s) { return false; }
     if compare_view::asked(s).is_some() {
         return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)
             && (!s.draft.text.trim().is_empty() || !s.attached.is_empty() || !s.page_points.chips.is_empty());
@@ -1842,6 +1842,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let receipt = s.edit.receipt.clone();
     let cloud_queue = s.queue_in_flight.as_ref().is_some_and(|row| row.cloud_runtime.is_some());
     let cloud_after = s.queue_in_flight.as_ref().and_then(|row| row.cloud_after.clone());
+    let named_wake=s.send_waker.clone();
     #[cfg(test)]
     let test_send = s.test_send.clone();
     #[cfg(test)]
@@ -1851,9 +1852,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         move |(id, conversation, message, pick, native_job)| {
             #[cfg(test)]
             if cloud.is_none() && let Some(send) = test_send {
-                let result=send(conversation,message);
-                if result.is_ok() && let Some(moved)=&named_project {moved.admitted();}
-                return result;
+                return if let Some(moved)=&named_project {
+                    moved.run(named_wake.as_ref(),||send(conversation,message))
+                } else {send(conversation,message)};
             }
             let model = pick.as_ref().map(|p| p.model.as_str());
             let effort = pick.as_ref().and_then(|p| p.effort.as_deref());
@@ -1902,9 +1903,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                     return locust_core::engine_api::api().cloud_send(job, origin)
                         .map_err(|e| cloud.report(e));
                 }
-                let result=locust_core::engine_api::api().send(job, origin);
-                if result.is_ok() && let Some(moved)=&named_project {moved.admitted();}
-                return result;
+                return if let Some(moved)=&named_project {
+                    moved.run(named_wake.as_ref(),||locust_core::engine_api::api().send(job,origin))
+                } else {locust_core::engine_api::api().send(job,origin)};
             }
             let engine = Engine::local()?;
             match conversation {

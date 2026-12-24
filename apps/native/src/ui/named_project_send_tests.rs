@@ -194,7 +194,10 @@ fn job218_named_project_unknown_answer_holds_the_packet_until_explicit_restore()
     pump(&mut rt,|rt|rt.find("named-project-send-restore").is_some());
     assert!(shown(&rt,"may already have been sent"));
     assert_eq!(calls.load(Ordering::SeqCst),1);
-    assert_eq!(rt.state.home.folder_path.as_deref(),w.settings.to_str());
+    // Electron index.ts:10273 and :10304–05: the switch happened, but
+    // only a definite response.ok=false switches back, not a lost answer.
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.tree.to_str());
+    assert_eq!(locust_core::workspace_launch::read_remembered_workspace(&w.store.root().join("workspace.json")).as_deref(),w.tree.to_str());
     press(&mut rt,"named-project-send-restore");
     assert_eq!(rt.state.draft.text,text);
     assert_eq!(rt.state.attached,[w.brief.to_string_lossy().into_owned()]);
@@ -259,4 +262,119 @@ fn job218_named_project_a_held_valid_send_wakes_and_admits_once(){
     pump(&mut rt,|rt|rt.state.flight.is_none());
     assert_eq!(reads.load(Ordering::SeqCst),1);
     assert_eq!(count.load(Ordering::SeqCst),1);
+}
+
+
+// index.ts:10270–76 and :10304–05: the named switch precedes admission,
+// with no need to wait for its response; a definite refusal rolls it back.
+#[test]
+fn job218_named_project_switch_is_visible_and_durable_while_admission_waits_then_refuses(){
+    let w=world();let mut rt=window(&w,&w.settings);
+    let (entered,seen)=mpsc::channel();let (release,wait)=mpsc::channel();let wait=Mutex::new(wait);
+    let (wake,woken)=mpsc::channel();
+    rt.state.send_waker=Some(Arc::new(move||{let _=wake.send(());}));
+    rt.state.test_send=Some(Arc::new(move|_,_|{
+        entered.send(()).unwrap();wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Err("Fixture: definitely refused.".into())
+    }));
+    let text=words(&w);
+    enter(&mut rt,&text);read_until(&mut rt);
+    seen.recv_timeout(Duration::from_secs(30)).expect("the admission is held, after the folder switch");
+    woken.recv_timeout(Duration::from_secs(30)).expect("the switch phase wakes the window before the send has answered");
+    look(&mut rt);
+    let durable=locust_core::workspace_launch::read_remembered_workspace(&w.store.root().join("workspace.json"));
+    let visible=rt.state.home.folder_path.clone();
+    let chip=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("folder-chip"))
+        .and_then(|e|e.help);
+    let still_waiting=rt.state.sending.is_pending();
+    release.send(()).unwrap();
+    pump(&mut rt,|rt|rt.state.flight.is_none()&&rt.state.draft.text==text);
+    assert!(still_waiting,"the next folder is shown before the admission answer");
+    assert_eq!(durable.as_deref(),w.tree.to_str());
+    assert_eq!(visible.as_deref(),w.tree.to_str());
+    assert!(chip.as_deref().is_some_and(|h|h.contains(w.tree.to_str().unwrap())),"the drawn chip names the new project: {chip:?}");
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.settings.to_str());
+    assert_eq!(locust_core::workspace_launch::read_remembered_workspace(&w.store.root().join("workspace.json")).as_deref(),w.settings.to_str());
+}
+
+fn choose_folder(rt:&mut Runtime<State>,folder:PathBuf){
+    frames(rt);
+    let home=if rt.find("sidebar-home-button").is_some(){"sidebar-home-button"}else{"rail-home-button"};
+    press(rt,home);
+    press(rt,"plus");
+    press(rt,"plus-folder");
+    assert_eq!(rt.file_dialog().expect("the real Choose a folder control asks the chooser").0,rune::FileDialogKind::Folder);
+    rt.resolve_file_dialog(Some(folder)).unwrap();
+    frames(rt);
+}
+
+// The same folder bytes are not the same choice. A newer ordinary chooser
+// receipt supersedes an older Send's rollback, even if it reselected the
+// candidate before the refusal arrived.
+#[test]
+fn job218_named_project_newer_same_folder_choice_survives_the_older_refusal(){
+    let w=world();let mut rt=window(&w,&w.settings);
+    let (entered,seen)=mpsc::channel();let(release,wait)=mpsc::channel();let wait=Mutex::new(wait);
+    rt.state.test_send=Some(Arc::new(move|_,_|{
+        entered.send(()).unwrap();wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Err("Fixture: definitely refused.".into())
+    }));
+    enter(&mut rt,&words(&w));read_until(&mut rt);
+    seen.recv_timeout(Duration::from_secs(30)).unwrap();look(&mut rt);
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.tree.to_str());
+    choose_folder(&mut rt,w.tree.clone());
+    let visible=rt.state.home.folder_path.clone();
+    release.send(()).unwrap();
+    let end=Instant::now()+Duration::from_secs(30);
+    while !rt.state.detached_sends.is_empty(){
+        rt.update(|s,_|{crate::send_away::poll(s);});assert!(Instant::now()<end);std::thread::yield_now();
+    }
+    assert_eq!(visible.as_deref(),w.tree.to_str());
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.tree.to_str());
+    assert_eq!(locust_core::workspace_launch::read_remembered_workspace(&w.store.root().join("workspace.json")).as_deref(),w.tree.to_str());
+}
+
+// Another chooser can get to the shared receipt before the Send's worker
+// does. The named turn still has its own explicit destination, but it
+// must not replace the newer workspace choice.
+#[test]
+fn job218_named_project_newer_choice_before_switch_keeps_its_durable_folder(){
+    let w=world();let mut rt=window(&w,&w.settings);
+    let (entered,seen)=mpsc::channel();let(release,wait)=mpsc::channel();let wait=Mutex::new(wait);
+    rt.state.named_project.switch_gate=Some(Arc::new(move||{
+        entered.send(()).unwrap();wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    let (sent,arrived)=mpsc::channel();
+    rt.state.test_send=Some(Arc::new(move|_,_|{
+        sent.send(()).unwrap();
+        Ok(Started{conversation_id:"m_named_fixture".into(),mode:"ask".into(),turn:Some("m_named_fixture".into())})
+    }));
+    enter(&mut rt,&words(&w));read_until(&mut rt);
+    seen.recv_timeout(Duration::from_secs(30)).unwrap();
+    choose_folder(&mut rt,w.other.clone());
+    release.send(()).unwrap();
+    arrived.recv_timeout(Duration::from_secs(30)).unwrap();
+    let end=Instant::now()+Duration::from_secs(30);
+    while !rt.state.detached_sends.is_empty(){
+        rt.update(|s,_|{crate::send_away::poll(s);});assert!(Instant::now()<end);std::thread::yield_now();
+    }
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.other.to_str());
+    assert_eq!(locust_core::workspace_launch::read_remembered_workspace(&w.store.root().join("workspace.json")).as_deref(),w.other.to_str());
+}
+
+// Even picking the same original folder while the named read is held is
+// a newer chooser action. The old draft is not submitted automatically.
+#[test]
+fn job218_named_project_same_path_choose_during_read_invalidates_the_preflight(){
+    let w=world();let mut rt=window(&w,&w.settings);
+    let (entered,release,_)=held(&mut rt);
+    let calls=Arc::new(AtomicUsize::new(0));let copy=calls.clone();
+    rt.state.test_send=Some(Arc::new(move|_,_|{copy.fetch_add(1,Ordering::SeqCst);Err("Fixture refusal.".into())}));
+    let text=words(&w);
+    enter(&mut rt,&text);entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    choose_folder(&mut rt,w.settings.clone());
+    release.send(()).unwrap();read_until(&mut rt);
+    assert_eq!(calls.load(Ordering::SeqCst),0);
+    assert_eq!(rt.state.draft.text,text);
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.settings.to_str());
 }

@@ -743,15 +743,44 @@ fn workspace_folder(electron: &Path) -> Option<PathBuf> {
 /// Opens a folder in the native app (Home's Choose folder, a project named in a message): its own `workspace.json`,
 /// in Electron's shape. Electron's is never written.
 pub fn set_open_folder(store: &Store, path: &Path) -> Result<(), String> {
-    let _gate = crate::shared_write::lock(store, "workspace.json")?;
-    write_open_folder(store,path)
+    let mut gate = crate::shared_write::lock(store, "workspace.json")?;
+    write_open_folder(store,path,&mut gate).map(|_|())
 }
-fn write_open_folder(store: &Store,path: &Path) -> Result<(),String> {
-    store.save_json("workspace.json", &crate::workspace_launch::remembered_workspace_record(&path.to_string_lossy()))
+/// The workspace JSON keeps Electron's exact shape. Its existing native
+/// shared lock file carries the revision of the chooser, under that lock.
+/// An atomic rewrite with identical path bytes is still a different choice.
+#[derive(Clone,PartialEq,Eq)]
+pub struct OpenFolderReceipt {
+    bytes:Vec<u8>,
+    revision:Option<String>,
 }
-/// A named project's admission may outlive a different folder choice.
-pub fn open_folder_receipt(store: &Store) -> Result<Option<Vec<u8>>,String> {
-    use std::io::Read;
+fn write_open_folder(store:&Store,path:&Path,gate:&mut std::fs::File)->Result<OpenFolderReceipt,String>{
+    use std::io::{Seek,SeekFrom,Write};
+    let revision=uuid_v4().map_err(|e|e.to_string())?;
+    // Change the revision before changing the path. If its write fails,
+    // nothing moves; a failed path write invalidates old receipts safely.
+    gate.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+    gate.write_all(revision.as_bytes()).map_err(|e|e.to_string())?;
+    gate.set_len(revision.len() as u64).map_err(|e|e.to_string())?;
+    gate.sync_all().map_err(|e|e.to_string())?;
+    let value=crate::workspace_launch::remembered_workspace_record(&path.to_string_lossy());
+    store.save_json("workspace.json",&value)?;
+    Ok(OpenFolderReceipt{bytes:value.to_string().into_bytes(),revision:Some(revision)})
+}
+fn read_open_folder_receipt(store:&Store,gate:&mut std::fs::File)->Result<Option<OpenFolderReceipt>,String>{
+    use std::io::{Read,Seek,SeekFrom};
+    gate.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+    let mut revision=String::new();
+    gate.take(64).read_to_string(&mut revision).map_err(|e|e.to_string())?;
+    // An empty file comes from a Native version before the revision. A
+    // damaged revision is not permission to treat an older choice as new.
+    let revision=if revision.is_empty(){None}else{
+        if revision.len()!=36 || !revision.bytes().enumerate().all(|(i,b)|
+            if matches!(i,8|13|18|23){b==b'-'}else{b.is_ascii_hexdigit()}){
+            return Err("The folder choice could not be read.".into());
+        }
+        Some(revision)
+    };
     let path=store.check(&store.root().join("workspace.json")).map_err(|e|e.to_string())?;
     let file=match std::fs::File::open(path) {
         Ok(file)=>file,
@@ -761,14 +790,20 @@ pub fn open_folder_receipt(store: &Store) -> Result<Option<Vec<u8>>,String> {
     let mut bytes=Vec::new();
     file.take(64*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
     if bytes.len()>64*1024 {return Err("The remembered folder could not be read.".into());}
-    Ok(Some(bytes))
+    Ok(Some(OpenFolderReceipt {bytes,revision}))
 }
-/// Compare and write under the same mutation gate as the ordinary chooser.
-pub fn set_open_folder_if_receipt(store:&Store, before:&Option<Vec<u8>>, path:&Path)->Result<bool,String>{
-    let _gate=crate::shared_write::lock(store,"workspace.json")?;
-    if open_folder_receipt(store)?!=*before {return Ok(false);}
-    write_open_folder(store,path)?;
-    Ok(true)
+/// A named project's admission may outlive a different folder choice.
+/// Called from the named-folder worker, never from a draw.
+pub fn open_folder_receipt(store: &Store)->Result<Option<OpenFolderReceipt>,String>{
+    let mut gate=crate::shared_write::lock(store,"workspace.json")?;
+    read_open_folder_receipt(store,&mut gate)
+}
+/// Compare and write under the same mutation gate as the ordinary chooser,
+/// and return our own exact installed choice before releasing that gate.
+pub fn set_open_folder_if_receipt(store:&Store,before:&Option<OpenFolderReceipt>,path:&Path)->Result<Option<OpenFolderReceipt>,String>{
+    let mut gate=crate::shared_write::lock(store,"workspace.json")?;
+    if read_open_folder_receipt(store,&mut gate)?!=*before {return Ok(None);}
+    write_open_folder(store,path,&mut gate).map(Some)
 }
 
 /// Where a turn of this teammate runs, and the project it belongs to when that is the teammate's own copy: a teammate
