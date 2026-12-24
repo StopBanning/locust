@@ -5545,6 +5545,11 @@ mod tests {
         let pending=store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE);
         assert!(!account_element(&rt,"account-bring-button").focusable);
         assert!(account_element(&rt,"account-ask-button").focusable);
+        let oversized="X".repeat(201);
+        type_recovery(&mut rt,&oversized);
+        confirm_bring(&mut rt);
+        assert!(all_text(&rt.elements()).contains("That was refused."));
+        assert!(rt.state.settings_panel.account.recovery_input.text==oversized && !pending.exists());
         type_recovery(&mut rt,&code);
 
         let (reading,release)=account_gate(&run_gate);
@@ -5624,7 +5629,8 @@ mod tests {
         assert!(!remote.writes.lock().unwrap().contains_key(&ask_id()));
         rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Home));
         let before=remote.copies.load(Ordering::SeqCst);
-        restore_idle(&mut rt,5.0);
+        restore_tick(&mut rt,5.0);
+        assert!(crate::your_account_section::test_idle(&rt.state),"no grant worker starts after Stop asking");
         assert_eq!(remote.copies.load(Ordering::SeqCst),before,"there is no grant clock after Stop asking");
         rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Settings));
         rt.frame(0.016);
@@ -5642,17 +5648,24 @@ mod tests {
         rt.update(|s,_| crate::pages::show(s,crate::pages::Page::Home));
         restore_idle(&mut rt,9.999);
         assert!(!pending.exists());
+        // A damaged account receipt must not be mistaken for an empty
+        // account and overwritten by a grant. A later valid look may use it.
+        let saved=store.root().join(locust_core::your_account::ACCOUNT_SYNC_FILE);
+        std::fs::write(&saved,b"{not an account").unwrap();
         restore_idle(&mut rt,10.0);
+        assert!(!pending.exists() && rt.state.settings_panel.account.status.asking.is_some());
+        std::fs::remove_file(&saved).unwrap();
+        restore_idle(&mut rt,15.0);
         assert!(pending.is_file(),"the actual grant check staged the restore without another press");
         assert!(!remote.writes.lock().unwrap().contains_key(&ask_id()));
         rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Settings));
         rt.frame(0.016);
         assert!(all_text(&rt.elements()).contains("Other computer is ready. Restarting"));
-        restore_tick(&mut rt,10.599);
+        restore_tick(&mut rt,15.599);
         assert_eq!(restarts.load(Ordering::SeqCst),0);
-        restore_tick(&mut rt,10.6);
+        restore_tick(&mut rt,15.6);
         assert_eq!(restarts.load(Ordering::SeqCst),1);
-        restore_tick(&mut rt,15.0);
+        restore_tick(&mut rt,20.0);
         assert_eq!(restarts.load(Ordering::SeqCst),1);
         crate::your_account_section::dispose(&mut rt.state);
         dispose(&mut rt.state);
