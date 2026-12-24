@@ -102,6 +102,8 @@ pub(crate) struct PhoneAnywhereLink {
     copied_link: Option<CopiedLink>,
     #[cfg(test)]
     away_gh: Option<Arc<dyn ScoutAwayGh>>,
+    #[cfg(test)]
+    away_marker_gate: Option<Arc<dyn Fn() + Send + Sync>>,
     rx: Option<std::sync::mpsc::Receiver<(u64, PhoneAnywhereSettings)>>,
     push_revision: Arc<AtomicU64>,
     seen_push: u64,
@@ -1043,10 +1045,6 @@ fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<
     }
     if s.phone_anywhere_link.away.is_none() && !showing { return false; }
     let Some(away) = ensure_scout_away(s) else { return false };
-    let room_gone = s.data.as_ref().is_some_and(|store| {
-        std::fs::metadata(store.root().join(PHONE_ANYWHERE_FILE))
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    });
     let link = &mut s.phone_anywhere_link;
     let result = link.away_job.take();
     let mut changed = false;
@@ -1058,7 +1056,17 @@ fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<
     if link.away_job.is_pending() { return changed; }
     if link.away_gone {
         link.away_gone = false;
-        link.away_job.request((), move |()| away.phone_gone(room_gone));
+        let marker = s.data.as_ref().map(|store| store.root().join(PHONE_ANYWHERE_FILE));
+        #[cfg(test)]
+        let marker_gate = link.away_marker_gate.clone();
+        link.away_job.request(marker, move |marker| {
+            #[cfg(test)]
+            if let Some(gate) = marker_gate { gate(); }
+            let room_gone = marker.is_some_and(|path| {
+                std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            });
+            away.phone_gone(room_gone)
+        });
         return true;
     }
     let refresh = link.away_pulse.swap(false, Ordering::AcqRel);
@@ -3189,6 +3197,50 @@ mod tests {
             matches!(s.phone_anywhere_link.away_status.as_ref(), Some(ScoutAwayStatus::Off { message: Some(message), .. })
                 if message.contains("Your phones were turned off"))
         });
+        assert!(!store.root().join(SCOUT_AWAY_FILE).exists());
+    }
+
+    // ScoutSetting.tsx:66–78,185–199: the status stays held when a
+    // phone is turned off; the saved room is checked only by its cleanup.
+    #[test]
+    fn job217_turning_off_the_phone_checks_the_marker_only_on_its_held_worker() {
+        use std::sync::{Mutex, mpsc};
+        let gh = Arc::new(ScoutGithubFake::default());
+        let (_root, store, _relay, rt) = away_desk("away-held-marker", gh);
+        let mut rt = Box::new(rt);
+        enable_phone_for_scout(&mut rt);
+        request_away(&mut rt, ScoutAwaySet::On);
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let caller = std::thread::current().id();
+        rt.state.phone_anywhere_link.away_marker_gate = Some(Arc::new(move || {
+            assert_ne!(caller, std::thread::current().id(), "the marker probe belongs to the worker");
+            entered.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        for _ in 0..3 { rt.update(|s, _| { poll_scout_away(s, false); }); }
+        assert!(matches!(started.try_recv(), Err(mpsc::TryRecvError::Empty)), "ordinary away polls do not look at the marker");
+        click_key(&mut rt, "phone-switch");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            rt.update(|s, _| { poll(s); });
+            match started.try_recv() {
+                Ok(()) => break,
+                Err(mpsc::TryRecvError::Empty) => {
+                    assert!(std::time::Instant::now() < deadline, "phone cleanup did not ask for the marker");
+                    std::thread::yield_now();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => panic!("marker worker was lost"),
+            }
+        }
+        rt.frame(0.05);
+        assert!(rt.find("phone-switch").is_some(), "phone settings are still drawn");
+        assert!(store.root().join(SCOUT_AWAY_FILE).exists(), "Scout remains held while cleanup has no answer");
+        release.send(()).unwrap();
+        rt.state.phone_anywhere_link.away_marker_gate = None;
+        pump_until(&mut rt, "Scout stopped after marker read", |s| matches!(s.phone_anywhere_link.away_status.as_ref(),
+            Some(ScoutAwayStatus::Off { message: Some(message), .. }) if message.contains("Your phones were turned off")));
         assert!(!store.root().join(SCOUT_AWAY_FILE).exists());
     }
 
