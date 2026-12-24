@@ -4975,6 +4975,7 @@ mod tests {
         put_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         delete_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         copies_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        get_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         puts: AtomicU64,
         deletes: AtomicU64,
         copies: AtomicU64,
@@ -4994,6 +4995,8 @@ mod tests {
             Ok(())
         }
         fn get(&self, room: &str, id: &str) -> Result<Option<Vec<u8>>, locust_core::profile_sync::SyncRefused> {
+            let gate=self.get_gate.lock().unwrap().take();
+            if let Some(gate)=gate { gate(); }
             Ok(self.incoming.lock().unwrap().get(&(room.to_owned(),id.to_owned())).cloned()
                 .or_else(||self.asks.lock().unwrap().get(room).cloned()))
         }
@@ -5651,6 +5654,109 @@ mod tests {
         assert_eq!(restarts.load(Ordering::SeqCst),1);
         restore_tick(&mut rt,15.0);
         assert_eq!(restarts.load(Ordering::SeqCst),1);
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
+    }
+
+    #[test]
+    fn job218_account_restore_refuses_retired_profile_and_changed_phone_at_each_fresh_gate() {
+        // A held download and a held live-run read are two separate gaps.
+        // The real phone sign-out retires the authority before the first or
+        // second check respectively. A changed profile retires the worker
+        // even though the old phone instance itself has not closed yet.
+        for situation in ["download","fresh-read","profile"] {
+            let (_root,store)=temp_store("account-restore-scope");
+            let relay=FakeRelay::new();
+            let remote=Arc::new(AccountRemote::default());
+            let (_room,_key,code)=restore_copy(&remote);
+            let calls=Arc::new(AtomicU64::new(0));
+            let reads=calls.clone();
+            let run_gate=Arc::new(Mutex::new(None::<Box<dyn FnOnce()+Send>>));
+            let gate=run_gate.clone();
+            let mut rt=account_window_with_clock(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone(),None,
+                Arc::new(move||{
+                    reads.fetch_add(1,Ordering::SeqCst);
+                    let held=gate.lock().unwrap().take();
+                    if let Some(held)=held { held(); }
+                    Ok(Vec::new())
+                }));
+            let restarts=Arc::new(AtomicU64::new(0));
+            restore_fixture(&mut rt,restarts.clone());
+            account_sign_in(&mut rt,&relay);
+            let pending=store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE);
+            type_recovery(&mut rt,&code);
+            let (entered,release)=if situation=="download" { account_gate(&remote.get_gate) } else { account_gate(&run_gate) };
+            let old_host=crate::your_account_section::test_host(&rt.state);
+            confirm_bring(&mut rt);
+            assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+            assert!(!pending.exists());
+            let (_other, other)=temp_store("account-restore-other-profile");
+            if situation=="profile" {
+                rt.update(|s,tx| {
+                    s.data=Some(other.clone());
+                    crate::your_account_section::poll(s,0.0,tx);
+                });
+            } else {
+                press_key(&mut rt,"phone-github-btn");
+                account_pump(&mut rt,"the real phone account closed",|s|
+                    s.phone_anywhere.as_ref().is_some_and(|a|a.github_login.is_none()));
+            }
+            release.send(()).unwrap();
+            if situation=="profile" {
+                let end=std::time::Instant::now()+Duration::from_secs(30);
+                while Arc::strong_count(&old_host)>1 {
+                    assert!(std::time::Instant::now()<end,"the retired host's actual worker ended");
+                    std::thread::yield_now();
+                }
+            } else {
+                account_pump(&mut rt,"the scoped restore answered",crate::your_account_section::test_idle);
+            }
+            assert!(!pending.exists(),"no stale account/profile may stage a restore");
+            assert!(!other.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE).exists());
+            assert_eq!(calls.load(Ordering::SeqCst), if situation=="download" {0} else {1},
+                "the worker checks phone authority before the possibly slow engine read");
+            restore_tick(&mut rt,2.0);
+            assert_eq!(restarts.load(Ordering::SeqCst),0);
+            crate::your_account_section::dispose(&mut rt.state);
+            dispose(&mut rt.state);
+        }
+    }
+
+    #[test]
+    fn job218_account_grant_clock_waits_for_a_definite_phone_receipt() {
+        let (_root,store)=temp_store("account-ask-unknown-phone");
+        let relay=FakeRelay::new();
+        let remote=Arc::new(AccountRemote::default());
+        let _copy=restore_copy(&remote);
+        let mut rt=account_window(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone());
+        account_sign_in(&mut rt,&relay);
+        press_key(&mut rt,"account-ask-button");
+        restore_idle(&mut rt,0.0);
+        let pending=store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE);
+        // A real sign-out held in the phone worker is unknown in the window,
+        // not an empty signed-in state or an authority to start a new check.
+        let (closing,requested)=std::sync::mpsc::channel();
+        let (answer,wait)=std::sync::mpsc::channel();
+        let wait=Mutex::new(wait);
+        *relay.pair_open_hold.lock().unwrap()=Some(Arc::new(move||{
+            closing.send(std::thread::current().id()).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        press_key(&mut rt,"phone-github-btn");
+        assert_ne!(requested.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+        rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Home));
+        let copies=remote.copies.load(Ordering::SeqCst);
+        restore_tick(&mut rt,5.0);
+        assert!(crate::your_account_section::test_idle(&rt.state),"unknown phone receipt holds the due grant check");
+        assert_eq!(remote.copies.load(Ordering::SeqCst),copies);
+        assert!(rt.state.settings_panel.account.status.asking.is_some() && !pending.exists());
+        answer.send(()).unwrap();
+        account_pump(&mut rt,"the definite sign-out retires the clock",|s|
+            s.phone_anywhere.as_ref().is_some_and(|a|a.github_login.is_none())
+                && crate::your_account_section::test_idle(s));
+        assert!(rt.state.settings_panel.account.status.asking.is_none());
+        restore_idle(&mut rt,10.0);
+        assert!(!pending.exists());
         crate::your_account_section::dispose(&mut rt.state);
         dispose(&mut rt.state);
     }

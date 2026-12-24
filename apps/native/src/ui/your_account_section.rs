@@ -487,6 +487,11 @@ pub(crate) fn test_idle(s: &State) -> bool {
     s.settings_panel.account.running.is_none() && s.settings_panel.account.queued.is_none()
 }
 
+#[cfg(test)]
+pub(crate) fn test_host(s: &State) -> Arc<YourAccount> {
+    s.settings_panel.account.owner.as_ref().unwrap().host.clone()
+}
+
 pub(crate) fn dispose(s: &mut State) {
     let acct = &mut s.settings_panel.account;
     acct.stopped = true;
