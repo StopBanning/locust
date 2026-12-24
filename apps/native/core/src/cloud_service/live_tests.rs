@@ -135,8 +135,12 @@ struct Runtime {
 }
 
 impl DispatchRuntime for Runtime {
-    fn record_mission(&self, prompt: &str) {
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+        assert!(matches!(mission_id, "mission_follow" | "mission_next"));
+        assert_eq!(target.codespace, "owned-space");
+        assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
         self.notes.lock().unwrap().push(prompt.into());
+        Ok(())
     }
 
     fn brief_hint(&self, folder: Option<&str>) {
@@ -980,4 +984,70 @@ fn attribution_reads_an_electron_cloud_turn_without_importing_its_copy() {
     assert!(!paths.native_turns.exists(), "attribution is not a copy migration");
     assert!(!paths.receipt_file.exists(), "attribution is not proof of current provider ownership");
     assert_eq!(ports.looks.load(Ordering::Relaxed), 0);
+}
+
+struct HeldFailedAdmission {
+    observed: std::sync::mpsc::SyncSender<(String, CloudTarget, String)>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    launches: AtomicUsize,
+}
+impl DispatchRuntime for HeldFailedAdmission {
+    fn record_mission(&self, id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+        self.observed.send((id.into(), target.clone(), prompt.into())).unwrap();
+        self.release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Err("fake ledger failure; an untrusted diagnostic".into())
+    }
+    fn brief_hint(&self, folder: Option<&str>) {
+        assert_eq!(folder, Some("/workspaces/.locust/t_abcdef"));
+    }
+    fn claude(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: CloudSpawnCall, _: &dyn Fn() -> bool) -> bool {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+    fn codex(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &str, _: &[String], _: &dyn Fn() -> bool) -> bool {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+    fn opencode(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &[String], _: &dyn Fn() -> bool) -> bool {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+}
+
+#[test]
+fn a_cloud_mission_that_could_not_be_recorded_starts_no_agent_and_is_not_retried() {
+    use std::sync::mpsc::sync_channel;
+    let files = Files::new();
+    files.populate();
+    let (seen, observed) = sync_channel(1);
+    let (resume, release) = sync_channel(1);
+    let runtime = Arc::new(HeldFailedAdmission { observed: seen, release: Mutex::new(release), launches: Default::default() });
+    let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks {
+        dispatch: Some(runtime.clone()), ..Default::default()
+    }, ports.clone());
+    let first = service.request(dispatch(&files)).unwrap();
+    let (id, target, prompt) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+    // The prepare receipt exists before local admission (codex-mission.ts:2831–2857).
+    assert_eq!(id, "mission_follow");
+    assert_eq!(target, CloudTarget { codespace: "owned-space".into(), dir: "/workspaces/.locust/t_abcdef".into() });
+    assert_eq!(prompt, "continue this");
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, &id), Some(CloudTurnState::Working));
+    assert!(first.poll().is_none());
+    assert_eq!(runtime.launches.load(Ordering::SeqCst), 0);
+    let second = service.request(dispatch(&files)).unwrap();
+    assert!(first.joins(&second));
+    resume.send(()).unwrap();
+    // The local persistence result is checked before spawning. Do not leak
+    // the backend diagnostic or present this as a retryable typed refusal.
+    for answer in [completed(first), completed(second)] {
+        assert!(matches!(answer, Err(CloudComputerError::Other(words)) if words ==
+            "Locust could not confirm the cloud mission in the durable local ledger. It was not started again."));
+    }
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, &id), Some(CloudTurnState::Working));
+    assert_eq!(ports.counts.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.launches.load(Ordering::SeqCst), 0);
+    assert!(matches!(completed(service.request(dispatch(&files)).unwrap()),
+        Err(CloudComputerError::Other(words)) if words == crate::cloud_turns::ALREADY_ADMITTED));
+    assert_eq!(runtime.launches.load(Ordering::SeqCst), 0);
 }

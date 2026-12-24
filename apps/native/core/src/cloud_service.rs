@@ -80,7 +80,9 @@ pub struct Dispatch {
 /// turn to completion with the existing guarded provider, or return false if
 /// interrupted; they must close owned transports when cancellation is set.
 pub trait DispatchRuntime: Send + Sync {
-    fn record_mission(&self, prompt: &str);
+    /// The exact prepared mission must be durably admitted before a runtime
+    /// is allowed to receive the person's prompt.
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String>;
     fn brief_hint(&self, own_folder: Option<&str>);
     fn claude(
         &self,
@@ -861,6 +863,9 @@ impl Inner {
                     &adapter,
                     &mut |phase| progress(Progress::Prepare(phase)),
                 );
+                if let Err(CloudDispatchError::AdmissionUncertain { message }) = &result {
+                    return Err(other(message.clone()));
+                }
                 if result.is_ok() && !adapter.ended.get() {
                     return Err(other(
                         "The cloud turn did not finish here. Locust will read its changes next time.",
@@ -1027,10 +1032,11 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
             self.settled_receipt.set(self.turns.settled(id));
         }
     }
-    fn record_mission(&self, prompt: &str) {
-        if !(self.cancelled)() {
-            self.runtime.record_mission(prompt)
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+        if (self.cancelled)() {
+            return Err(CLOSED.into());
         }
+        self.runtime.record_mission(mission_id, target, prompt)
     }
     fn brief_hint(&self, folder: Option<&str>) {
         if !(self.cancelled)() {

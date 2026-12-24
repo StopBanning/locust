@@ -345,7 +345,7 @@ fn closed_service_cannot_admit_new_paid_work() {
 struct NoDispatch;
 
 impl DispatchRuntime for NoDispatch {
-    fn record_mission(&self, _: &str) {
+    fn record_mission(&self, _: &str, _: &CloudTarget, _: &str) -> Result<(), String> {
         panic!("a refused dispatch must not record a mission")
     }
     fn brief_hint(&self, _: Option<&str>) {

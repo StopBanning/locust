@@ -59,8 +59,13 @@ impl CloudTurnHooks for FakeHooks {
         self.settled_calls.borrow_mut().push(mission_id.to_string());
     }
 
-    fn record_mission(&self, prompt: &str) {
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+        // The fixture's old assertions stay; now the record must also name
+        // the prepared mission and target, never a local or unprepared one.
+        assert_eq!(self.prepare_calls.borrow().last().unwrap().mission_id, mission_id);
+        assert!(matches!(&self.prepared, CloudPrepared::Ok { dir, codespace, .. } if dir == &target.dir && codespace == &target.codespace));
         self.recorded.borrow_mut().push(prompt.to_string());
+        Ok(())
     }
 
     fn brief_hint(&self, own_folder: Option<&str>) {
