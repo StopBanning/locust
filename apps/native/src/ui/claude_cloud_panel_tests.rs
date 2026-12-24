@@ -258,8 +258,11 @@ fn job210_expanded_cloud_row_age_ticks_and_hiding_stops_its_deadline() {
     assert!(age(&rt).is_none());
     assert!(rt.accessibility_action(&format!("cloud-session-check-{ID}"), rune::accesskit::Action::Click, None));
     rt.frame(0.0);
-    assert_eq!(rt.wake_deadline(), Some(0.0), "the actual expanded row asks for its first data frame after the press");
-    rt.frame(0.0); // the scheduled mount frame, no input
+    let ready = |rt: &Runtime<State>| rt.has_pending_input() || rt.wake_deadline().is_some_and(|due| due <= 1e-6);
+    assert!(ready(&rt), "the actual expanded row asks for its first frame after the press");
+    for _ in 0..4 {
+        if ready(&rt) { rt.frame(0.0); }
+    }
     assert_eq!(words(&rt), "Updated 1 min ago");
     let due = rt.wake_deadline().expect("a visible reading has a minute wake");
     assert!((due - 60.0).abs() < 0.001, "one minute: {due}");

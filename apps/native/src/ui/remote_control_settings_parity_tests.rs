@@ -208,8 +208,14 @@ fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
     assert!(rt.accessibility_action("settings-nav-runtimes", rune::accesskit::Action::Click, None));
     rt.frame(0.0);
     assert!(rt.find("remote-control-switch").is_some());
-    assert_eq!(rt.wake_deadline(), Some(0.0), "the card's actual first layout asks for a data frame after navigation");
-    rt.frame(0.0); // the scheduled mount frame, no input
+    // Rune may queue the layout callback for the following frame rather
+    // than run it inside the frame that mounted the card. Its host treats
+    // that queue precisely like a wake request.
+    let ready = |rt: &Runtime<State>, now: f64| rt.has_pending_input() || rt.wake_deadline().is_some_and(|due| due <= now + 1e-6);
+    assert!(ready(&rt, 0.0), "the card's actual first layout asks for a frame after navigation");
+    for _ in 0..4 {
+        if ready(&rt, 0.0) { rt.frame(0.0); }
+    }
     let due = rt.wake_deadline().expect("mounted card's status deadline");
     assert!((due - 1.0).abs() < 0.001, "one second: {due}");
     woken.recv_timeout(Duration::from_secs(30)).expect("initial status read wakes the window");
@@ -235,8 +241,10 @@ fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
     assert!(woken.try_recv().is_err(), "a card that went away no longer asks the server");
     assert!(rt.accessibility_action("settings-nav-runtimes", rune::accesskit::Action::Click, None));
     rt.frame(0.0);
-    assert!(rt.wake_deadline().is_some_and(|due| due <= 2.002), "remount requests a fresh data frame at once");
-    rt.frame(0.0);
+    assert!(ready(&rt, 2.001), "remount requests a fresh data frame at once");
+    for _ in 0..4 {
+        if ready(&rt, 2.001) { rt.frame(0.0); }
+    }
     woken.recv_timeout(Duration::from_secs(30)).expect("the remounted card reads at once");
     rt.frame(0.0);
     assert!(words(&rt).starts_with("Off."));
