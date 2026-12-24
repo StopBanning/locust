@@ -63,7 +63,7 @@ pub fn carried_path(path: &str) -> bool {
         .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudComputerState {
     Available,
     Starting,
@@ -82,7 +82,7 @@ pub fn cloud_state_of(state: &str) -> CloudComputerState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudAgent {
     Claude,
     Codex,
@@ -104,7 +104,7 @@ impl CloudAgent {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudStartPhase {
     CloudMaking,
     CloudWaking,
@@ -133,7 +133,7 @@ impl CloudStartPhase {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Codespace {
     pub name: String,
     pub display_name: String,
@@ -142,7 +142,7 @@ pub struct Codespace {
     pub last_used_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudChangeFile {
     pub path: String,
     pub added: u64,
@@ -156,14 +156,14 @@ pub struct CloudChange {
     pub files: Vec<CloudChangeFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudPullRequest {
     pub number: u64,
     pub url: String,
     pub into: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudTurnState {
     Working,
     There,
@@ -203,7 +203,7 @@ impl CloudTurnState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudTurnOutcome {
     Home,
     Pr,
@@ -229,7 +229,7 @@ impl CloudTurnOutcome {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PublicCloudTurn {
     pub mission_id: String,
     pub codespace: String,
@@ -251,14 +251,14 @@ pub fn cloud_files_here(turn: Option<&PublicCloudTurn>) -> bool {
         || (turn.state == CloudTurnState::Carried && turn.outcome == Some(CloudTurnOutcome::Home)))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudSetup {
     pub repo: String,
     pub branch: Option<String>,
     pub permission: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudSignIn {
     pub computer: String,
     pub repo: String,
@@ -266,7 +266,7 @@ pub struct CloudSignIn {
 }
 
 /// Public progress from the explicit sign-in operation, not a background UI refresh.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudSignInStep {
     Waking,
     Installing,
@@ -274,7 +274,7 @@ pub enum CloudSignInStep {
     Waiting,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudAgentState {
     SignedIn,
     SignedOut,
@@ -304,7 +304,7 @@ pub struct CloudSignInInput<'a> {
     pub cancelled: &'a dyn Fn() -> bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudPrepared {
     Ok {
         dir: String,
@@ -361,7 +361,7 @@ pub struct AgentInstalled {
 
 /// A cloud provider distinguishes permission from an ordinary failure: only permission opens the
 /// cloud-setup recovery flow, never arbitrary text from a failed command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudComputerError {
     Permission(String),
     /// The folder has no GitHub repository to copy (cloud-turns.ts:274-277): said, with nothing to try again.
@@ -451,13 +451,13 @@ pub struct PrepareInput<'a> {
     pub set_up: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudTurnAction {
     Ok { turn: PublicCloudTurn },
     Err { message: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudPullRequestAction {
     Ok { turn: PublicCloudTurn, added: bool },
     Err { message: String },
@@ -509,7 +509,7 @@ struct CloudStore {
 type UsageSpan = (String, String);
 type UsageMonths = BTreeMap<String, BTreeMap<String, Vec<UsageSpan>>>;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CloudUsage {
     pub hours: f64,
     pub words: String,
@@ -565,27 +565,27 @@ pub fn hours_words(hours: f64) -> String {
 }
 
 /// Cloud Settings and setup use owned provider records, never arbitrary names.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CloudComputerReading {
     pub computer: Codespace,
     pub agents: BTreeMap<String, CloudAgentState>,
     pub hours_this_month: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CloudComputerListing {
     pub computers: Vec<CloudComputerReading>,
     pub usage: Option<CloudUsage>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CloudFolder {
     pub repo: String,
     pub branch: Option<String>,
     pub computer: Option<CloudComputerReading>,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudSetupStep {
     Making,
     Readying,

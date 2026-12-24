@@ -94,6 +94,10 @@ pub trait EngineApi: std::marker::Send + Sync {
 
     /// Opt the window, not Quick Ask or the MCP bridge, into the engine's push feed of admitted starts.
     fn watch_conversation_starts(&self) {}
+    /// Experimental cloud operations are explicit, never a fallback to local Send.
+    fn cloud_request(&self, _request: crate::cloud_service::Request) -> Result<crate::cloud_service::Ticket, String> {
+        Err("This engine does not know the cloud-request operation.".into())
+    }
     /// Start or continue a turn. Returns once its ledger exists; the window follows the ledger file.
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String>;
     /// Switch a live mission by its exact writer and preserve its conversation.
@@ -273,6 +277,9 @@ impl EngineApi for InProcess {
     fn record_acp_capabilities(&self, runtime: &str, said: [bool; 6]) {
         crate::acp_capabilities::record_local(runtime, said);
     }
+    fn cloud_request(&self, request: crate::cloud_service::Request) -> Result<crate::cloud_service::Ticket, String> {
+        crate::cloud_service::owner_request(request)
+    }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         native::send_from(job, origin)
     }
@@ -344,10 +351,13 @@ impl EngineApi for InProcess {
         if let Some(store) = native::store() {
             crate::rooms::resume_after_restart(&store);
         }
+        // This is already the engine's startup worker, never a window draw.
+        if crate::cloud_service::enabled() { let _ = crate::cloud_service::owner(); }
         crate::chat_host::start_local();
     }
-    fn chat_shutdown(&self) { crate::chat_host::stop_local(); }
+    fn chat_shutdown(&self) { crate::cloud_service::close_owner(); crate::chat_host::stop_local(); }
     fn shut_down(&self) {
+        crate::cloud_service::close_owner();
         native::shutdown_in_background();
     }
     fn wait_for_shutdown(&self) {

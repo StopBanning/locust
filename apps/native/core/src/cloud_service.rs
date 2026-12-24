@@ -58,14 +58,14 @@ pub struct CloudServicePaths {
     pub native_turns: PathBuf,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SetupConsent {
     NotGranted,
     Confirmed,
 }
 
 /// A projected view of the admitted turn: it contains no credentials.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dispatch {
     pub mission_id: String,
     pub folder: PathBuf,
@@ -135,7 +135,7 @@ pub struct CloudServiceHooks {
     pub dispatch: Option<Arc<dyn DispatchRuntime>>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Request {
     Startup,
     Computers,
@@ -178,7 +178,7 @@ pub enum Request {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Reply {
     Done,
     Of(Option<(String, String)>),
@@ -192,7 +192,7 @@ pub enum Reply {
     Dispatch(Result<(), CloudDispatchError>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Progress {
     Prepare(CloudStartPhase),
     Setup(CloudSetupStep, bool),
@@ -290,6 +290,7 @@ pub type AnswerWaker = Arc<dyn Fn() + Send + Sync>;
 struct JobState {
     progress: Option<Progress>,
     wakers: Vec<AnswerWaker>,
+    cancel_waker: Option<AnswerWaker>,
 }
 
 struct Job {
@@ -319,6 +320,7 @@ impl Job {
             if self.answer.set(answer).is_err() {
                 return;
             }
+            state.cancel_waker.take();
             std::mem::take(&mut state.wakers)
         };
         for wake in wakers { wake(); }
@@ -352,7 +354,38 @@ impl Ticket {
     }
 
     pub fn cancel(&self) {
-        self.0.cancelled.store(true, Ordering::Release);
+        if !self.0.cancelled.swap(true, Ordering::AcqRel) {
+            let notify = self.0.state.lock().unwrap_or_else(|e| e.into_inner()).cancel_waker.take();
+            if let Some(notify) = notify { notify(); }
+        }
+    }
+
+    /// A proxy for a request on the private engine socket. Only its worker
+    /// touches the connection; a cancel callback must only hand off work.
+    pub(crate) fn remote(work: impl FnOnce(Ticket) + Send + 'static) -> Result<Self, String> {
+        let ticket = Ticket(Arc::new(Job {
+            answer: OnceLock::new(), state: Mutex::new(JobState::default()),
+            cancelled: AtomicBool::new(false),
+        }));
+        let worker = ticket.clone();
+        std::thread::Builder::new().name("locust-cloud-wire".into()).spawn(move || {
+            let answer = worker.clone();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(worker)));
+            answer.complete(Err(other("Locust's engine did not confirm the cloud request.")));
+        }).map_err(|_| "Locust could not start the cloud request worker.")?;
+        Ok(ticket)
+    }
+
+    pub(crate) fn was_cancelled(&self) -> bool { self.0.cancelled.load(Ordering::Acquire) }
+    pub(crate) fn publish_progress(&self, progress: Progress) { self.0.progress(progress); }
+    pub(crate) fn complete(&self, result: Result<Reply, CloudComputerError>) { self.0.finish(result); }
+    pub(crate) fn on_cancel(&self, wake: AnswerWaker) {
+        let already = {
+            let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            if self.was_cancelled() { true }
+            else { state.cancel_waker = Some(wake.clone()); false }
+        };
+        if already { wake(); }
     }
 
     pub fn joins(&self, other: &Self) -> bool {
@@ -366,6 +399,7 @@ enum Scope {
     Computer(String),
     Task(String),
     Mission(String),
+    SignIn,
 }
 
 #[derive(Default)]
@@ -491,10 +525,75 @@ struct Inner {
 
 pub struct CloudService(Option<Arc<Inner>>);
 
+/// The engine owns the service. Refuse without even resolving Store when off.
+pub fn enabled() -> bool {
+    cfg!(unix) && std::env::var_os("LOCUST_NATIVE_CLOUD").is_some_and(|value| value == "1")
+}
+
+static OWNER: OnceLock<CloudService> = OnceLock::new();
+
+pub(crate) fn owner() -> Result<&'static CloudService, String> {
+    if !enabled() { return Err(OFF_REASON.into()); }
+    if let Some(owner) = OWNER.get() { return Ok(owner); }
+    let store = crate::native::store().ok_or("Locust's store is not available.")?;
+    Ok(OWNER.get_or_init(|| {
+        let paths = CloudServicePaths {
+            receipt_file: store.root().join("cloud-computers.json"),
+            electron_turns: store.electron().join("cloud-turns.json"),
+            native_turns: store.root().join("cloud-turns.json"),
+        };
+        let service = CloudService::new(paths, CloudServiceHooks {
+            // The sign-in host validates the HTTPS page and proved loopback
+            // before invoking this callback. Do not capture or log its URL.
+            open_sign_in: Some(Arc::new(open_sign_in_page)),
+            ..CloudServiceHooks::default()
+        });
+        let _ = service.startup();
+        service
+    }))
+}
+
+pub(crate) fn close_owner() {
+    if let Some(service) = OWNER.get() { service.close(); }
+}
+
+/// Also safe in an in-process window: resolving Store can touch the disk.
+pub(crate) fn owner_request(request: Request) -> Result<Ticket, String> {
+    if !enabled() { return Err(OFF_REASON.into()); }
+    Ticket::remote(move |proxy| {
+        if proxy.was_cancelled() { proxy.complete(Err(other(CLOSED))); return; }
+        let ticket = match owner().and_then(|owner| owner.request(request)) {
+            Ok(ticket) => ticket,
+            Err(words) => { proxy.complete(Err(other(words))); return; }
+        };
+        let cancel = ticket.clone();
+        proxy.on_cancel(Arc::new(move || cancel.cancel()));
+        let (wake, answer) = std::sync::mpsc::channel();
+        ticket.on_answer(Arc::new(move || { let _ = wake.send(()); }));
+        while answer.recv().is_ok() {
+            if let Some(phase) = ticket.progress() { proxy.publish_progress(phase); }
+            if let Some(result) = ticket.poll() { proxy.complete(result); return; }
+        }
+    })
+}
+
+fn open_sign_in_page(url: &str) -> Result<(), ()> {
+    #[cfg(unix)]
+    {
+        let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
+        std::process::Command::new(opener).arg(url)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()).status()
+            .ok().filter(|status| status.success()).map(|_| ()).ok_or(())
+    }
+    #[cfg(not(unix))]
+    { let _ = url; Err(()) }
+}
+
 impl CloudService {
     pub fn new(paths: CloudServicePaths, hooks: CloudServiceHooks) -> Self {
         Self::with_ports(
-            cfg!(unix) && std::env::var_os("LOCUST_NATIVE_CLOUD").is_some_and(|value| value == "1"),
+            enabled(),
             paths,
             hooks,
             Arc::new(Local),
@@ -879,6 +978,8 @@ impl Inner {
             });
         let open_sign_in =
             |host: &CloudComputerHost<'_>, name: &str, agent, hooks: &mut CloudSignInHooks<'_>| {
+                let _sign_in = self.scopes.try_hold(Scope::SignIn, &cancelled)?
+                    .ok_or_else(|| other(COMPUTER_BUSY))?;
                 let mut io = self.ports.sign_in(&gh_exe);
                 host.sign_in(
                     name,

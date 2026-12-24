@@ -3,10 +3,10 @@
 //! the setup window (`CloudSetupDialog.tsx`, App.tsx:9222-9275 and 11753-11773 on main) and the change card under a
 //! turn that ran there (`CloudTurn.tsx`, drawn by messages.rs `cloud_turn`).
 //!
-//! One owner, `locust_core::cloud_service::CloudService`, answers all three. This window builds it once, after its
+//! One owner, the engine’s `locust_core::cloud_service::CloudService`, answers all three. This window connects to it after its
 //! first frame, and only with the switch on: off, nothing here starts a thread, reads a file, runs a process or draws
 //! anything new. The window never waits on it: a request gives back an [`Answer`] that the window's poll reads, and
-//! the same worker wakes the window when it has one. Quitting closes it (`close`), and waits on nothing remote.
+//! the same worker wakes the window when it has one. Quitting drops the window’s proxy (`close`); the engine owns service shutdown.
 //!
 //! The owner is reached through [`Port`], so tests put a stand-in in its place: core's `Ticket` cannot be made
 //! outside core.
@@ -15,7 +15,7 @@ use crate::look::type_;
 use crate::settings_pages::SettingsPageId;
 use crate::{Palette, State};
 use locust_core::cloud_service::{
-    CloudService, CloudServiceHooks, CloudServicePaths, Progress, Reply, Request, SetupConsent, Ticket,
+    CloudServicePaths, Progress, Reply, Request, SetupConsent, Ticket,
 };
 use locust_core::cloud_turns::{
     CloudAgent, CloudAgentState, CloudComputerError, CloudComputerListing, CloudComputerReading, CloudComputerState,
@@ -66,13 +66,16 @@ pub(crate) trait Port: Send + Sync {
     fn dispatch_attached(&self) -> bool { false }
 }
 
-impl Port for CloudService {
+struct EnginePort;
+
+impl Port for EnginePort {
     fn ask(&self, request: Request) -> Result<Arc<dyn Answer>, String> {
-        self.request(request).map(|ticket| Arc::new(ticket) as Arc<dyn Answer>)
+        locust_core::engine_api::api().cloud_request(request)
+            .map(|ticket| Arc::new(ticket) as Arc<dyn Answer>)
     }
-    fn close(&self) {
-        CloudService::close(self)
-    }
+    // The engine owns the service and its shutdown. Closing this window
+    // cannot close another window's cloud operations.
+    fn close(&self) {}
 }
 
 /// Opens a sign-in page in the person's browser (shell.openExternal in Electron's main).
@@ -204,11 +207,7 @@ pub(crate) fn port(s: &State) -> Option<&Arc<dyn Port>> {
 }
 
 fn real_make() -> Make {
-    Arc::new(|paths, open| {
-        let hooks = CloudServiceHooks { open_sign_in: Some(open), ..CloudServiceHooks::default() };
-        let service = CloudService::new(paths, hooks);
-        Arc::new(service) as Arc<dyn Port>
-    })
+    Arc::new(|_paths, _open| Arc::new(EnginePort) as Arc<dyn Port>)
 }
 
 fn real_opener() -> Opener {
@@ -241,8 +240,11 @@ pub(crate) fn poll(s: &mut State, frame_drawn: bool) -> bool {
         let make = s.cloud_computer.make.clone().unwrap_or_else(real_make);
         s.cloud_computer.built = true;
         s.cloud_computer.port = Some(make(paths, real_opener()));
-        // cloud_service.rs `startup`: the window owner asks for the startup sweep once, after building it.
-        s.cloud_computer.startup = ask(s, Request::Startup).ok();
+        // Startup reconciliation belongs to the engine. The stand-in's
+        // startup call remains observable without touching the real owner.
+        if s.cloud_computer.make.is_some() {
+            s.cloud_computer.startup = ask(s, Request::Startup).ok();
+        }
         changed = true;
     }
     if s.cloud_computer.port.is_none() {

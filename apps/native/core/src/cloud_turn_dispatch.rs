@@ -23,7 +23,7 @@ pub struct CloudSpawnCall {
     pub cwd: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudPrepareRequest {
     pub mission_id: String,
     pub folder: String,
@@ -33,7 +33,7 @@ pub struct CloudPrepareRequest {
     pub set_up: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudDispatchError {
     RuntimeStartFailed {
         message: String,

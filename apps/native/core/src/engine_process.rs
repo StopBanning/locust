@@ -48,6 +48,9 @@ mod conversation_starts;
 pub(crate) use conversation_starts::{announce as announce_conversation_started, ended as announce_run_ended, refused as announce_provider_refused, commands_changed as announce_runtime_commands_changed};
 #[cfg(unix)]
 const WATCH_STARTS: &str = "watch-conversation-starts";
+#[cfg(any(unix, test))]
+#[path = "engine_process/cloud_wire.rs"]
+mod cloud_wire;
 
 pub const SOCKET: &str = "engine.sock";
 pub const LOCK: &str = "engine.lock";
@@ -558,6 +561,10 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(request) if request["op"] == WATCH_STARTS => {
                 conversation_starts::serve(root, id, stream, &mut reader, request["runEvents"] == true, request["commandEvents"] == true);
+                return;
+            }
+            Ok(request) if request["op"] == "cloud-request" => {
+                cloud_wire::serve_unix(engine, &request, stream, reader);
                 return;
             }
             Ok(request) => answer(engine, &request),
@@ -1437,6 +1444,12 @@ impl EngineApi for Client {
         handoff_response(self.changing(self.call(handoff_request(route)))?)
     }
 
+    fn cloud_request(&self, request: crate::cloud_service::Request) -> Result<crate::cloud_service::Ticket, String> {
+        #[cfg(unix)]
+        { cloud_wire::ask(self.inner.clone(), request) }
+        #[cfg(not(unix))]
+        { let _ = request; Err(crate::cloud_service::OFF_REASON.into()) }
+    }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default(), turn: text(&v, "missionId") })
