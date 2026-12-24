@@ -187,12 +187,17 @@ fn read_entry(path: &Path, stamp: (u64, u128)) -> Entry {
     Entry { stamp, named: files_named_in(&events), relative: relative_files_named_in(&events), workspace_id }
 }
 
-/// Every ledger file's entry in `dirs`, brought up to date: a file that changed since the last read is parsed again, one
-/// that is gone is forgotten.
+/// Electron's `MAX_MISSION_FILES` (`packages/mission-store/src/index.ts:217`), which `namedByATeammate` reads through
+/// `refreshedLedger` (`apps/desktop/src/main/mission-history.ts:627-629,676-690`).
+const MAX_MISSION_FILES: usize = 2_000;
+
+/// Up to the newest `MAX_MISSION_FILES` ledger entries per folder in `dirs`, brought up to date: a file that changed
+/// since the last read is parsed again, one that is gone or past the cap is forgotten.
 fn refreshed(dirs: &[PathBuf]) -> Vec<Entry> {
     let mut present: Vec<(PathBuf, (u64, u128))> = Vec::new();
     for dir in dirs {
         let Ok(listing) = std::fs::read_dir(dir) else { continue };
+        let mut in_dir: Vec<(PathBuf, (u64, u128))> = Vec::new();
         for item in listing.flatten() {
             let path = item.path();
             if path.extension().is_none_or(|e| e != "jsonl") || !item.file_type().is_ok_and(|t| t.is_file()) {
@@ -200,8 +205,11 @@ fn refreshed(dirs: &[PathBuf]) -> Vec<Entry> {
             }
             let Ok(meta) = item.metadata() else { continue };
             let modified = meta.modified().unwrap_or(UNIX_EPOCH).duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-            present.push((path, (meta.len(), modified)));
+            in_dir.push((path, (meta.len(), modified)));
         }
+        in_dir.sort_by(|a, b| b.1.1.cmp(&a.1.1).then_with(|| a.0.cmp(&b.0)));
+        in_dir.truncate(MAX_MISSION_FILES);
+        present.extend(in_dir);
     }
     let mut held = lock(cache());
     let here: HashSet<&PathBuf> = present.iter().map(|(p, _)| p).collect();
