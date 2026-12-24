@@ -583,19 +583,34 @@ fn job216_the_ordinary_reread_retires_the_previous_stamp_check() {
 fn job216_a_missing_ledger_probe_never_replaces_the_last_drawn_thread_with_nothing() {
     if !in_disk_probe_child("job216_a_missing_ledger_probe_never_replaces_the_last_drawn_thread_with_nothing") { return; }
     let (dirs, _hook, mut rt, woke) = probe_window();
+    // The header can still draw the opening question when the entire
+    // ledger is empty. First mount an actual answer that has no fallback.
+    append_late_words(&dirs);
+    rt.update_if(|s,tx| ledger_tick(s, 0.0, tx));
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx| ledger_tick(s, 0.25, tx));
+        rt.frame(0.016);
+        if thread_says(&rt, "The late answer.") { break; }
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the answer is drawn");
+    }
+    let original = rt.state.ledger.as_ref().unwrap().items.clone();
+    assert!(!original.is_empty());
     std::fs::remove_file(ledger_folder(&dirs).join("m_a.jsonl")).unwrap();
     // The file is missing but the directory stamp is unchanged. A
     // separate folder change must not hide a broken missing-file clause.
     backdate(&ledger_folder(&dirs), 0);
-    rt.update_if(|s,tx| ledger_tick(s, 1.0, tx));
+    rt.update_if(|s,tx| ledger_tick(s, 2.0, tx));
     let until = std::time::Instant::now() + Duration::from_secs(30);
     loop {
-        rt.update_if(|s,tx| ledger_tick(s, 1.25, tx));
+        rt.update_if(|s,tx| ledger_tick(s, 2.25, tx));
         rt.frame(0.016);
         assert!(thread_says(&rt, "m_a's question"), "a failed reread is not a withdrawn conversation");
+        assert!(thread_says(&rt, "The late answer."), "the actual recorded reply stays drawn on a failed read");
         if rt.state.status == "Local conversation could not be read." { break; }
         woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the read refusal wakes");
     }
+    assert_eq!(rt.state.ledger.as_ref().unwrap().items, original, "unknown keeps every recorded item");
     assert!(rt.state.ledger.as_ref().unwrap().worker.is_some(), "the real reader is retained for a later recovery");
 }
 
