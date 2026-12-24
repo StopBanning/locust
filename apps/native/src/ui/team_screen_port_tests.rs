@@ -252,8 +252,8 @@ fn job217_team_remove_keeps_the_roster_and_typing_while_the_one_worker_is_held()
         let worker=std::thread::current().id();entered.send(worker).unwrap();
         if worker!=main {held.recv_timeout(Duration::from_secs(30)).unwrap();}
     }));
-    let mut rt=Box::new(Runtime::new(s,|s,_|col()
-        .child(view(s,&Palette::new(true)))
+    let mut rt=Box::new(Runtime::new(s,|s,_|row()
+        .child(col().w(850.).child(view(s,&Palette::new(true))))
         .child(rune::text_input(&s.draft,type_::BODY).w(200.).key("remove-typing").on_edit(|s:&mut State|&mut s.draft)),
         (1100.,900.),Env::new(true,1.)));
     flip(&mut rt);
@@ -284,6 +284,7 @@ fn job217_team_remove_keeps_the_roster_and_typing_while_the_one_worker_is_held()
     flip(&mut rt);
     assert!(rt.find("team-card-tm_wren").is_none());
     assert!(rt.find("team-card-tm_codec").is_some());
+    assert!(!rt.state.teammates.iter().any(|mate|mate.id=="tm_wren"),"the sidebar roster also takes the accepted removal");
     assert_eq!(people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
     assert_eq!(rt.state.draft.text,"Still typing while Team waits");
 }
