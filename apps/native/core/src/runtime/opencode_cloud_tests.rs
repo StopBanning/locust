@@ -69,7 +69,7 @@ class H(BaseHTTPRequestHandler):
             assert v['model']=={'providerID':'fixture','modelID':'model'}
             assert v['variant']=='high'
             mark('prompt')
-            if scenario=='stop': wait_file('release')
+            if scenario in ('stop','stop-no-terminal'): wait_file('release')
             prompted.set()
             self.answer(None,204)
             return
@@ -119,8 +119,9 @@ class H(BaseHTTPRequestHandler):
             send('permission.asked',{'sessionID':'foreign-session','id':'foreign-permission','permission':'bash','patterns':['echo foreign'],'metadata':{'command':'echo foreign'}})
             send('permission.asked',{'sessionID':'fixture-session','id':'own-permission','permission':'bash','patterns':['echo '+password],'metadata':{'command':'echo '+password}})
             assert answered.wait(30)
-        if scenario=='stop':
+        if scenario in ('stop','stop-no-terminal'):
             assert aborted.wait(30)
+            if scenario=='stop-no-terminal': return
             wait_file('idle')
             send('session.idle',{'sessionID':'fixture-session'})
         elif scenario=='close':
@@ -320,4 +321,50 @@ fn job215_c_quit_does_not_wait_for_a_silent_forwarded_event_stream() {
     QUITTING.store(false,Ordering::Release);
     assert_eq!(answer.unwrap(),super::super::codex::CloudEnd::Unknown);
     assert!(!f.0.join("prompt").exists() && !f.0.join("abort").exists());
+}
+
+#[test]
+fn job215_c_an_abort_answer_is_not_the_remote_turns_terminal() {
+    let f=Fixture::new("stop-no-terminal");
+    let mut serve=f.launch();
+    serve.start(&turn()).unwrap();
+    f.waits("prompt");
+    serve.stop().unwrap();
+    fs::write(f.0.join("release"),"yes").unwrap();
+    let until=Instant::now()+Duration::from_secs(30);
+    while !f.0.join("abort").exists() {
+        assert!(Instant::now()<until,"the admitted prompt was never stopped");
+        let _=serve.next_event().unwrap();
+    }
+    // Move the stop deadline, not the wall clock. A successful HTTP abort
+    // response and lost SSE are not a durable remote terminal.
+    serve.stopping=Some(Instant::now()-Duration::from_secs(31));
+    let (end,_)=terminal(&mut serve);
+    assert_eq!(end.kind,"run.failed","{:?}",end.payload);
+    assert_eq!(end.payload["runtimeTerminal"],"missing");
+    assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Unknown);
+}
+
+#[test]
+fn job215_c_quit_retires_a_waiting_abort_and_one_already_queued_on_a_worker() {
+    static CLOSING:AtomicBool=AtomicBool::new(false);
+    let f=Fixture::new("stop");
+    let mut serve=f.launch().with_cloud_closing(&CLOSING);
+    serve.start(&turn()).unwrap();
+    f.waits("prompt");
+    serve.stop().unwrap();
+    CLOSING.store(true,Ordering::Release);
+    fs::write(f.0.join("release"),"yes").unwrap();
+    let until=Instant::now()+Duration::from_secs(30);
+    while !serve.received {
+        assert!(Instant::now()<until,"the stand-in did not acknowledge its prompt");
+        let _=serve.next_event().unwrap();
+    }
+    assert!(!serve.cloud.as_ref().unwrap().abort_sent);
+    // This is the body the queued worker runs, invoking the real HTTP API
+    // if closing did not win before that worker first got time to run.
+    post_cloud_abort(serve.api.clone().unwrap(), encoded(&serve.session), Some(&CLOSING));
+    assert!(!f.0.join("abort").exists());
+    assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Unknown);
+    CLOSING.store(false,Ordering::Release);
 }

@@ -1122,12 +1122,15 @@ impl Serve {
         cloud.abort_sent = true;
         let closing = cloud.closing;
         let id = encoded(&self.session);
-        std::thread::spawn(move || {
-            if closing.is_some_and(|f| f.load(Ordering::Acquire)) { return; }
-            let _ = api.request(&format!("/session/{id}/abort"), Some(&json!({})));
-        });
+        std::thread::spawn(move || post_cloud_abort(api, id, closing));
         true
     }
+}
+// The window may quit after the abort worker was scheduled but before it
+// gets a thread. Closing can never turn that not-yet-sent request into Stop.
+fn post_cloud_abort(api: Api, id: String, closing: Option<&'static AtomicBool>) {
+    if closing.is_some_and(|f| f.load(Ordering::Acquire)) { return; }
+    let _ = api.request(&format!("/session/{id}/abort"), Some(&json!({})));
 }
 /// opencode-serve-run.ts `chronologicalParts`: OpenCode's own part ids carry their creation order; imported or
 /// id-less parts are put in order by their clock within each step, and step markers stay where they are.
