@@ -315,7 +315,7 @@ impl locust_core::voice_audio::Audio for GreetingSound {
         panic!("a kept greeting does not start a live call")
     }
 
-    fn play(&self, audio: &[u8]) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
+    fn prepare_play(&self, audio: &[u8], _: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
         assert!(locust_core::voice_preview::valid_greeting(audio));
         assert_eq!(audio[4], 37, "play the cached greeting for the selected voice");
         self.0.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

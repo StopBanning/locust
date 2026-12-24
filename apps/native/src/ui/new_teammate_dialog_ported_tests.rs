@@ -866,6 +866,13 @@ struct PreviewTrace {
     dropped: std::sync::atomic::AtomicUsize,
     finished: std::sync::atomic::AtomicBool,
     no_output: std::sync::atomic::AtomicBool,
+    fault: std::sync::atomic::AtomicBool,
+    hold: std::sync::Mutex<Option<PreviewHold>>,
+}
+struct PreviewHold {
+    entered: std::sync::mpsc::Sender<Arc<std::sync::atomic::AtomicBool>>,
+    release: std::sync::mpsc::Receiver<()>,
+    cancelled: std::sync::mpsc::Sender<()>,
 }
 struct PreviewAudio(Arc<PreviewTrace>);
 struct PreviewLease(Arc<PreviewTrace>);
@@ -876,16 +883,29 @@ impl locust_core::voice_audio::Audio for PreviewAudio {
     fn call(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::AudioPeer>, String> {
         panic!("A kept greeting must never start a call")
     }
-    fn play(&self, audio: &[u8]) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
+    fn prepare_play(&self, audio: &[u8], cancel: Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
         assert!(locust_core::voice_preview::valid_greeting(audio));
         if self.0.no_output.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("No audio output device is available.".into());
         }
-        self.0.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let hold = locust_core::invariants::lock(&self.0.hold).take();
+        if let Some(hold) = hold {
+            hold.entered.send(cancel.clone()).unwrap();
+            hold.release.recv().unwrap();
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                hold.cancelled.send(()).unwrap();
+                return Err("Cancelled".into());
+            }
+        }
+        assert!(!self.0.fault.load(std::sync::atomic::Ordering::Acquire), "fixture playback start fault");
         Ok(Box::new(PreviewLease(Arc::clone(&self.0))))
     }
 }
 impl locust_core::voice_audio::Playback for PreviewLease {
+    fn enable(&self) {
+        self.0.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn finished(&self) -> bool {
         self.0.finished.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -1255,4 +1275,76 @@ fn job210_a_refused_remove_says_so_beside_the_skills_and_can_retry() {
     assert!(!texts(&rt).iter().any(|t| t == refusal), "a successful retry clears the old refusal");
     assert!(!has(&rt, "team-tune-skills"));
     assert!(locust_core::teammate_skills::list_checked(&store, Some("tm_wren")).unwrap().is_empty());
+}
+
+#[test]
+fn stopping_a_held_preview_start_keeps_the_window_live_and_replays_once() {
+    use std::sync::{atomic::Ordering, mpsc};
+    let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+    let (entered, opening) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    let (cancelled, stopped) = mpsc::channel();
+    *locust_core::invariants::lock(&trace.hold) = Some(PreviewHold { entered, release: hold, cancelled });
+    press_at(&mut rt, "team-voice-play");
+    let timeout = Duration::from_secs(5);
+    let cancel = opening.recv_timeout(timeout).unwrap();
+    rt.frame(0.0);
+    assert!(texts(&rt).iter().any(|t| t == "Getting Maple…"));
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|element| element.focused));
+    press_at(&mut rt, "team-voice-play");
+    assert!(cancel.load(Ordering::Acquire));
+    release.send(()).unwrap();
+    stopped.recv_timeout(timeout).unwrap();
+    assert_eq!(trace.started.load(Ordering::SeqCst), 0);
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview(&mut rt, &trace, 1);
+    press_at(&mut rt, "team-voice-play");
+    assert_eq!(trace.dropped.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_faulted_preview_start_shows_the_refusal_and_releases_the_button() {
+    use std::sync::atomic::Ordering;
+    let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+    trace.fault.store(true, Ordering::Release);
+    press_at(&mut rt, "team-voice-play");
+    wait_for_preview_state(&mut rt, "playback fault refusal never arrives", |rt| {
+        texts(rt).iter().any(|t| t == "The kept greeting could not play.")
+    });
+    assert_eq!(preview_button(&rt).label.as_deref(), Some("Hear Maple"));
+    assert_eq!(trace.started.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_held_greeting_cannot_start_after_the_dialog_voice_or_profile_changes() {
+    use std::sync::{atomic::Ordering, mpsc};
+    for change in ["close", "voice", "profile"] {
+        let (_dir, mut rt, trace) = voice_preview_fixture(Some("maple"));
+        let (_other, other_store) = store_with(&wren());
+        let (entered, opening) = mpsc::channel();
+        let (release, hold) = mpsc::channel();
+        let (cancelled, stopped) = mpsc::channel();
+        *locust_core::invariants::lock(&trace.hold) = Some(PreviewHold { entered, release: hold, cancelled });
+        press_at(&mut rt, "team-voice-play");
+        let timeout = Duration::from_secs(5);
+        let cancel = opening.recv_timeout(timeout).unwrap();
+        if change == "close" {
+            press_at(&mut rt, "team-dialog-close");
+        } else {
+            rt.update(move |s, tx| {
+                if change == "voice" {
+                    s.people_panel.entry["voice"] = json!("sol");
+                } else {
+                    s.data = Some(other_store);
+                }
+                poll_voice_preview(s, tx);
+            });
+        }
+        assert!(cancel.load(Ordering::Acquire), "{change}");
+        release.send(()).unwrap();
+        stopped.recv_timeout(timeout).unwrap();
+        assert_eq!(trace.started.load(Ordering::SeqCst), 0, "{change}");
+    }
 }

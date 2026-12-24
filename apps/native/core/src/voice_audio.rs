@@ -1,5 +1,6 @@
 //! The native window owns its recording, playback and peer connection. Dropping a lease closes its resources.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub trait Recording: Send {
@@ -10,6 +11,8 @@ pub trait Recording: Send {
 pub trait Playback: Send {
     /// Player leases may be dropped to stop immediately.
     fn finished(&self) -> bool;
+    /// Allow output after the window accepts the prepared lease.
+    fn enable(&self) {}
 }
 
 pub trait AudioPeer: Send {
@@ -29,7 +32,12 @@ pub trait Audio: Send + Sync {
     /// Whether `call` has anything to place a call with. Recording and playing need no peer, so having audio at all
     /// does not say.
     fn can_call(&self) -> bool { false }
-    fn play(&self, audio: &[u8]) -> Result<Box<dyn Playback>, String>;
+    fn prepare_play(&self, audio: &[u8], cancel: Arc<AtomicBool>) -> Result<Box<dyn Playback>, String>;
+    fn play(&self, audio: &[u8]) -> Result<Box<dyn Playback>, String> {
+        let lease = self.prepare_play(audio, Arc::new(AtomicBool::new(false)))?;
+        lease.enable();
+        Ok(lease)
+    }
 }
 
 pub fn talk_runs_on(platform: &str) -> bool {

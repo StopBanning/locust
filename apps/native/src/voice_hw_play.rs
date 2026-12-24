@@ -259,6 +259,7 @@ pub fn prepare_output(
 pub struct PlaybackSource {
     samples: Vec<f32>,
     pos: usize,
+    enabled: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
 }
@@ -271,6 +272,7 @@ impl PlaybackSource {
         Self {
             samples,
             pos: 0,
+            enabled: Arc::new(AtomicBool::new(true)),
             done,
             stopped,
         }
@@ -280,6 +282,10 @@ impl PlaybackSource {
         if self.stopped.load(Ordering::Acquire) || self.pos >= self.samples.len() {
             out.fill(0.0);
             self.done.store(true, Ordering::Release);
+            return;
+        }
+        if !self.enabled.load(Ordering::Acquire) {
+            out.fill(0.0);
             return;
         }
         let remaining = self.samples.len() - self.pos;
@@ -311,6 +317,7 @@ impl PlaybackSource {
 
 struct NativePlayback {
     stream: Option<cpal::Stream>,
+    enabled: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
 }
@@ -324,14 +331,23 @@ impl Drop for NativePlayback {
 }
 
 impl Playback for NativePlayback {
+    fn enable(&self) {
+        self.enabled.store(true, Ordering::Release);
+    }
+
     fn finished(&self) -> bool {
         self.done.load(Ordering::Acquire)
     }
 }
 
 /// Decode WAV or WebM/Opus audio and play it on the default `cpal` output device.
-pub fn play_audio(audio: &[u8]) -> Result<Box<dyn Playback>, String> {
+pub fn play_audio(audio: &[u8], stopped: Arc<AtomicBool>) -> Result<Box<dyn Playback>, String> {
+    let check = || {
+        if stopped.load(Ordering::Acquire) { Err("Playback was cancelled.".to_owned()) } else { Ok(()) }
+    };
+    check()?;
     let decoded = decode_audio(audio)?;
+    check()?;
     let host = cpal::default_host();
     let device = host
         .default_output_device()
@@ -341,8 +357,10 @@ pub fn play_audio(audio: &[u8]) -> Result<Box<dyn Playback>, String> {
         .map_err(|_| "Could not read audio output configuration.".to_owned())?;
     let samples = prepare_output(&decoded, config.sample_rate(), config.channels())?;
     let done = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::new(AtomicBool::new(false));
     let mut source = PlaybackSource::new(samples, done.clone(), stopped.clone());
+    source.enabled.store(false, Ordering::Release);
+    let enabled = source.enabled.clone();
+    check()?;
     let stream_config: cpal::StreamConfig = config.clone().into();
     let err_done = done.clone();
     let err_fn = move |_err: cpal::Error| {
@@ -370,11 +388,13 @@ pub fn play_audio(audio: &[u8]) -> Result<Box<dyn Playback>, String> {
         _ => return Err("Unsupported audio output sample format.".into()),
     }
     .map_err(|_| "Could not open audio output stream.".to_owned())?;
+    check()?;
     stream
         .play()
         .map_err(|_| "Could not start audio playback.".to_owned())?;
     Ok(Box::new(NativePlayback {
         stream: Some(stream),
+        enabled,
         done,
         stopped,
     }))
@@ -391,6 +411,22 @@ mod tests {
         WebmWriter,
         matroska_spec::{Frame, Master},
     };
+
+    #[test]
+    fn prepared_output_is_silent_until_accepted_and_stays_silent_after_stop() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let mut source = PlaybackSource::new(vec![0.5, 0.25], Arc::default(), stopped.clone());
+        source.enabled.store(false, Ordering::Release);
+        let mut sample = [9.0];
+        source.fill_f32(&mut sample);
+        assert_eq!(sample, [0.0]);
+        source.enabled.store(true, Ordering::Release);
+        source.fill_f32(&mut sample);
+        assert_eq!(sample, [0.5]);
+        stopped.store(true, Ordering::Release);
+        source.fill_f32(&mut sample);
+        assert_eq!(sample, [0.0]);
+    }
 
     fn make_webm_opus(frames_48k: usize) -> Vec<u8> {
         let mut encoder =
