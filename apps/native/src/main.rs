@@ -1199,6 +1199,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.settings_panel.agents_recheck.set_waker(waker.clone());
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
+    s.exchange_stop_job.set_waker(waker.clone());
     s.handoff_job.set_waker(waker.clone());
     s.handoff_preview_clock.set_waker(waker.clone());
     s.import_dialog.list_job.set_waker(waker.clone());
@@ -2096,7 +2097,6 @@ fn detach(s: &mut State) {
     side_chat::close(s);
     s.selection_ask = None;
     s.left_out_by_you.clear();
-    s.exchange_stopping = false;
     send_away::park_stop(s);
     let awaiting_host = send_away::detach(s);
     if !awaiting_host { s.sending.cancel(); }
@@ -3103,7 +3103,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // Busy until this returns: work that runs on too long is written down as the window not answering.
     let _answering = locust_core::diagnostic_log::answering();
     let rail_flash = prompt_rail::poll(s, now, tx);
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash;
+    let exchange_stopped = exchange_strip::poll(s);
+    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped;
     if s.demo {
         return seen;
     }

@@ -746,6 +746,7 @@ pub(super) struct State {
     pub(super) edit: crate::edit_message::Panel,
     pub(super) exchange_open: Option<String>,
     pub(super) exchange_stopping: bool,
+    pub(super) exchange_stop_job: Latest<()>,
     pub(super) earlier_turn_budgets: HashMap<String, usize>,
     pub(super) peer_thread_open: HashMap<String, bool>,
     /// A Stop pressed while the run was still starting, remembered against its key until the start names it.
@@ -1130,6 +1131,7 @@ impl Default for State {
             edit: crate::edit_message::Panel::default(),
             exchange_open: None,
             exchange_stopping: false,
+            exchange_stop_job: Latest::default(),
             earlier_turn_budgets: HashMap::new(),
             peer_thread_open: HashMap::new(),
             scout: crate::scout_cards::Panel::default(),
