@@ -31,6 +31,7 @@ pub(super) struct Panel {
     lesson_teammate: Option<String>,
     lessons: crate::draw_cache::DiskValue<Vec<locust_core::tune::PublicTuneLesson>>,
     skill_teammate: Option<String>,
+    skill_problem: Option<String>,
     skill_index: crate::draw_cache::DiskValue<Option<Result<locust_core::teammate_skills::EditIndex, String>>>,
     skills: crate::draw_cache::DiskValue<Option<Result<Vec<locust_core::tune::PublicTeammateSkill>, String>>>,
     pub team: Value,
@@ -320,6 +321,7 @@ fn changed_in_folder(memories: &Value, folder: Option<&str>) -> std::collections
 }
 pub(super) fn edit(s: &mut State, id: Option<&str>) {
     s.people_panel.voice_preview.reset();
+    s.people_panel.skill_problem = None;
     let mut entry = id.and_then(|id|s.people_panel.team["teammates"].as_array()?.iter().find(|t|t["teammateId"] == id)).cloned().unwrap_or_else(||json!({"teammateId":"","role":"Research & Briefs"}));
     if id.is_none() {
         let taken: Vec<&str> = s.people_panel.team["teammates"].as_array().into_iter().flatten().filter_map(|t| t["hue"].as_str()).collect();
@@ -1885,11 +1887,16 @@ fn skills_field(s: &State, tm_id: &str, l: &crate::look::controls::Look) -> Opti
                         .child(text(sk.description.clone()).font(l.ty.body).color(l.c("text-muted")).wrap()),
                 )
                 .child(crate::look::controls::ghost_button(l, "Remove").key(format!("team-skill-remove-{}", sk.skill_id)).on_press(move |s: &mut State| {
-                    if let Some(st) = s.data.as_ref() {
-                        let _ = locust_core::teammate_skills::remove(st, &sid);
+                    s.people_panel.skill_problem = None;
+                    // NewTeammateDialog.tsx:1047–1053 and main/index.ts:5806–5813
+                    // say a refusal beside the skills and keep the existing list.
+                    let result = s.data.as_ref().ok_or("Locust is not ready. The teammate’s skills are unchanged.")
+                        .and_then(|st| locust_core::teammate_skills::remove(st, &sid)
+                            .map_err(|_| "That skill could not be removed. The teammate’s skills are unchanged."));
+                    match result {
+                        Ok(_) => { refresh_edit_skills(s); reload(s); }
+                        Err(why) => s.people_panel.skill_problem = Some(why.to_owned()),
                     }
-                    refresh_edit_skills(s);
-                    reload(s);
                 })),
         );
     }
@@ -1899,7 +1906,11 @@ fn skills_field(s: &State, tm_id: &str, l: &crate::look::controls::Look) -> Opti
     } else {
         format!("Kept from tunes. Only a {} run is handed these, so they wait until this teammate runs on one of them again.", locust_core::skill_runtimes::SKILL_RUNTIME_NAMES)
     };
-    Some(col().key("team-tune-skills").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5")).child(field_label(l, "Skills")).child(list).child(field_hint(l, note)))
+    Some(col().key("team-tune-skills").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5"))
+        .child(field_label(l, "Skills")).child(list).child(field_hint(l, note))
+        // NewTeammateDialog.tsx:1067: lc-field__hint lc-tone-red role=alert.
+        .children(panel.skill_problem.as_ref().map(|why| field_hint(l, why.clone())
+            .key("team-skill-problem").color(l.c("red-text")).role("alert"))))
 }
 
 /// Rust's own account choice for Claude Code and Codex teammates (Electron picks the account inside the RoutePicker and

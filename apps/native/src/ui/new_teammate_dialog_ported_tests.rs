@@ -1231,3 +1231,28 @@ fn narrow_inline_model_picker_enters_search_and_keeps_change_before_it() {
         assert!(x >= bounds[0] - 0.25 && x + width <= bounds[0] + bounds[2] + 0.25, "{key}");
     }
 }
+
+// NewTeammateDialog.tsx:1047–1053,1067 and main/index.ts:5806–5813:
+// a refused Remove keeps the old skills and says why beside the list.
+#[test]
+fn job210_a_refused_remove_says_so_beside_the_skills_and_can_retry() {
+    let (_root, s) = with_skill("claude", "sonnet");
+    let store = s.data.as_ref().unwrap().clone();
+    // The actual atomic index write must fail (also when tests run as root).
+    let blocker = store.root().join("teammate-skills/skills.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let mut rt = draw(s);
+    let remove = rt.elements().into_iter().find_map(|e| e.key.filter(|k| k.starts_with("team-skill-remove-"))).unwrap();
+    press(&mut rt, &remove);
+    let refusal = "That skill could not be removed. The teammate’s skills are unchanged.";
+    assert!(texts(&rt).iter().any(|t| t == refusal), "the dialog must say the same refusal as Electron");
+    let alert = node(&rt, "team-skill-problem");
+    assert_eq!(alert["role"].as_str(), Some("alert"));
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"), "the skill is still drawn");
+    assert_eq!(locust_core::teammate_skills::list_checked(&store, Some("tm_wren")).unwrap().len(), 1);
+    std::fs::remove_dir(blocker).unwrap();
+    press(&mut rt, &remove);
+    assert!(!texts(&rt).iter().any(|t| t == refusal), "a successful retry clears the old refusal");
+    assert!(!has(&rt, "team-tune-skills"));
+    assert!(locust_core::teammate_skills::list_checked(&store, Some("tm_wren")).unwrap().is_empty());
+}
