@@ -90,6 +90,16 @@ pub fn prompt_attachment_files(prompt: &str) -> Vec<String> {
         .filter(|path| carried_path(path)).collect()
 }
 
+/// A file name with a control character is JSON-quoted by the composer.
+/// Recognize that representation too, without granting disk authority to a
+/// word in the prompt. Only the actual leading attachment list is checked.
+pub(crate) fn has_unplaced_absolute_attachment(prompt: &str) -> bool {
+    crate::attachments::split_attachments(prompt).1.iter().any(|file| {
+        Path::new(file).is_absolute()
+            || serde_json::from_str::<String>(file).ok().is_some_and(|name| Path::new(&name).is_absolute())
+    })
+}
+
 /// Builds the Claude Code CLI arguments for a cloud turn: never includes local-computer
 /// guards (`--settings`, `--mcp-config`, `--permission-prompt-tool`, `--plugin-dir`, `--allowedTools`).
 pub fn cloud_claude_args(model: Option<&str>) -> Vec<String> {

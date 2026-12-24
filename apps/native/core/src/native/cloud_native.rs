@@ -126,7 +126,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     // yet been placed in its workspace. Never read an arbitrary absolute
     // name from a prompt or send that name to the remote agent. Refuse
     // before prepare; the original packet can be put back and reattached.
-    if crate::attachments::split_attachments(&job.prompt).1.iter().any(|file| Path::new(file).is_absolute()) {
+    if crate::cloud_turn_dispatch::has_unplaced_absolute_attachment(&job.prompt) {
         return Err(refused("One of this message's files is still on this computer. Attach it again with Cloud computer chosen. Nothing was started."));
     }
     let id = mission_for(&origin);

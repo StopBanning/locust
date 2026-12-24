@@ -467,3 +467,14 @@ fn job215_d4_carry_reads_the_composers_numbered_header_and_only_its_files() {
     assert_eq!(super::prompt_attachment_files(&prompt), names[..2]);
     assert!(super::prompt_attachment_files(body).is_empty(), "a header quoted in prose is not the message's attachment list");
 }
+
+
+#[test]
+fn job215_d4_absolute_attachment_names_are_not_remote_prompt_paths_even_when_the_composer_quotes_them() {
+    for file in ["/fixture/outside.bin", "/fixture/line\nbreak.bin"] {
+        let prompt = crate::attachments::with_attachments("Read it", &[file.into()]);
+        assert!(super::has_unplaced_absolute_attachment(&prompt));
+    }
+    assert!(!super::has_unplaced_absolute_attachment("A file at /fixture/outside.bin is mentioned in prose."));
+    assert!(!super::has_unplaced_absolute_attachment(&crate::attachments::with_attachments("Read it", &[".locust/attachments/ok.bin".into()])));
+}
