@@ -970,6 +970,7 @@ fn job215_a_only_the_exact_ledger_marker_clears_the_held_send_even_if_the_turn_h
     assert!(f.rt.find("cloud-send-uncertain").is_some(), "the same words and a different marker prove nothing");
     read_cloud_receipt(&mut f.rt, &f.marker, "newly_named_turn");
     assert!(f.rt.find("cloud-send-uncertain").is_none(), "the exact marker was read");
+    assert!(words(&f.rt).iter().all(|word| !word.contains("Send not confirmed.")), "the proven start is no longer an uncertain status");
     assert!(f.rt.state.draft.text.is_empty(), "admission does not put sent words back in the box");
     assert!(f.rt.state.attached.is_empty());
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
@@ -990,8 +991,10 @@ fn job215_a_putting_the_uncertain_packet_back_preserves_new_words_and_files_and_
     assert_eq!(f.rt.state.draft.text, "Original words\n\nNewer words");
     assert_eq!(f.rt.state.attached, [".locust/attachments/original.txt", ".locust/attachments/new.txt"]);
     assert!(words(&f.rt).iter().any(|text| text.contains("may already have been sent")));
+    assert!(words(&f.rt).iter().all(|word| !word.contains("Send not confirmed.")), "only the explicit handback warning remains");
     // The actual keyboard is back on the composer, not on the removed button.
     f.rt.paste(" plus");
+    settle(&mut f.rt); // Rune dispatches the queued paste on its next frame.
     assert!(f.rt.state.draft.text.contains(" plus"));
     assert!(super::admission(&f.rt.state).unwrap().is_some(), "a new press is allowed");
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);

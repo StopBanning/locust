@@ -438,6 +438,14 @@ fn clear_uncertain_note(s: &mut State, key: &str) {
         s.send_refusals.remove(key);
     }
     if composer_key(s).as_deref() == Some(key) {
+        // The on-screen loss also left the window's own red status. Do not
+        // retain an admission warning after that exact packet is released,
+        // and do not overwrite a newer or unrelated status.
+        if s.status_tone == crate::StatusTone::Red
+            && s.status.contains(": Send not confirmed. Check the conversation before sending again.") {
+            s.status.clear();
+            s.status_tone = crate::StatusTone::Muted;
+        }
         if s.draft_return_note.as_deref() == Some(UNCERTAIN) { s.draft_return_note = None; }
         if s.composer_note.as_deref() == Some(UNCERTAIN) { s.composer_note = None; }
     }
