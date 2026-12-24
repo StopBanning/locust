@@ -201,16 +201,10 @@ pub(crate) fn uncertain_here(s: &State) -> Option<&composer::BoxDraft> {
 /// shared/start-phase.ts:27–34. Shown only for the exact box whose preparation
 /// is pending, not the last cloud request in the window.
 pub(crate) fn phase_words(s: &State) -> Option<String> {
-    use locust_core::cloud_turns::CloudStartPhase::*;
     if !s.cloud_computer.switch { return None; }
     let key = composer_key(s)?;
     let pending = s.cloud_computer.pending_sends.iter().find(|p| s.drafts.resolved(&p.target) == key)?;
-    Some(match pending.phase {
-        Some(CloudMaking) => "Making your cloud computer, about a minute".into(),
-        Some(CloudWaking) => "Waking your cloud computer, about a minute and a half".into(),
-        Some(CloudInstalling) => format!("Setting up {} on your cloud computer", pending.agent.map_or("OpenCode", CloudAgent::display_name)),
-        Some(CloudBringing) => "Bringing this folder to your cloud computer".into(),
-        None => "Starting".into(),
-    })
+    Some(pending.phase.map_or_else(|| "Starting".into(),
+        |phase| phase.label(pending.agent.map_or("OpenCode", CloudAgent::display_name))))
 }
 
