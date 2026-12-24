@@ -28,13 +28,21 @@ pub const ASK_EVERY_MS: u64 = 5_000;
 pub const ASK_FOR_MS: u64 = 10 * 60_000;
 const ASK_NAME_MAX: usize = 60;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountLink {
     pub relay: String,
     pub room: String,
     pub token: String,
     pub user: u64,
     pub login: String,
+}
+
+impl std::fmt::Debug for AccountLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never put relay authentication material in an error or a debug log.
+        f.debug_struct("AccountLink").field("user", &self.user)
+            .field("token", &"[redacted]").finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,10 +91,17 @@ pub struct YourAccountStatus {
     pub good: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TurnOnResult {
     pub status: YourAccountStatus,
     pub code: Option<String>,
+}
+
+impl std::fmt::Debug for TurnOnResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurnOnResult").field("status", &self.status)
+            .field("code", &self.code.as_ref().map(|_| "[redacted]")).finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -303,10 +318,20 @@ impl YourAccount {
         (self.now)().timestamp_millis().max(0) as u64
     }
 
+    fn read_saved_checked(&self) -> Result<Option<Saved>, String> {
+        const FAILED: &str = "Your account could not be read. Nothing changed.";
+        match fs::read_to_string(self.profile.join(ACCOUNT_SYNC_FILE)) {
+            Ok(text) => {
+                let value = serde_json::from_str::<Value>(&text).map_err(|_| FAILED.to_owned())?;
+                Saved::from_json(&value).map(Some).ok_or_else(|| FAILED.to_owned())
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(FAILED.into()),
+        }
+    }
+
     fn read_saved(&self) -> Option<Saved> {
-        let text = fs::read_to_string(self.profile.join(ACCOUNT_SYNC_FILE)).ok()?;
-        let val: Value = serde_json::from_str(&text).ok()?;
-        Saved::from_json(&val)
+        self.read_saved_checked().ok().flatten()
     }
 
     fn write_saved(&self, saved: &Saved) -> Result<(), String> {
@@ -410,6 +435,36 @@ impl YourAccount {
             message: st.message.as_ref().map(|(m, _)| m.clone()),
             good: st.message.as_ref().map(|(_, g)| *g),
         }
+    }
+
+    /// Presentation may keep the last answer on a damaged/unreadable
+    /// profile instead of presenting it as a new account.
+    pub fn status_checked(&self) -> Result<YourAccountStatus, String> {
+        self.read_saved_checked()?;
+        Ok(self.status())
+    }
+
+    /// Called after the live phone has read its saved state (your-account.ts:293–296).
+    pub fn start(&self) -> Result<YourAccountStatus, String> {
+        if self.read_saved_checked()?.is_some_and(|saved| saved.on) {
+            self.schedule.touched(self.now_ms());
+        }
+        self.status_checked()
+    }
+
+    /// The scheduler is memory-only; only the due worker asks the live-run
+    /// gate and runs the profile push. Unknown activity is supplied as busy.
+    pub fn sync_due_at(&self) -> Option<u64> {
+        self.schedule.deadline()
+    }
+
+    pub fn sync_if_due(&self) -> Result<YourAccountStatus, String> {
+        if self.schedule.tick(self.now_ms(), (self.busy)()) {
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.push_once()));
+            self.schedule.finished(self.now_ms());
+            if answer.is_err() { return Err("That did not finish. Nothing changed.".into()); }
+        }
+        self.status_checked()
     }
 
     fn tell(&self, status: YourAccountStatus) {

@@ -1104,6 +1104,13 @@ impl SyncSchedule {
         true
     }
 
+    /// A window schedules one wake at the real quiet deadline rather than
+    /// polling a profile that is unchanged or switched off.
+    pub fn deadline(&self) -> Option<u64> {
+        let st = self.inner.lock().unwrap();
+        if st.stopped || st.running { None } else { st.deadline }
+    }
+
     pub fn finished(&self, now_ms: u64) {
         let mut st = self.inner.lock().unwrap();
         st.running = false;
