@@ -14,16 +14,26 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     let mut w = world("codex", true);
     let attached = scenario == "attached";
     let first = ".locust/attachments/report.txt";
-    let second = ".locust/attachments/figure.bin";
-    fs::create_dir_all(w.folder.join(".locust/attachments")).unwrap();
-    fs::write(w.folder.join(first), b"fixture report\n").unwrap();
-    fs::write(w.folder.join(second), [0_u8, 1, 2, 255]).unwrap();
-    // This file belongs to another message. No provider request may carry it.
-    fs::write(w.folder.join(".locust/attachments/unpicked.txt"), b"other packet").unwrap();
+    let second = ".locust/attachments/figure.txt";
+    let first_source = w.store.root().join("report.txt");
+    let second_source = w.store.root().join("figure.txt");
+    let other_source = w.store.root().join("unpicked.txt");
+    fs::write(&first_source, b"fixture report\n").unwrap();
+    fs::write(&second_source, [0_u8, 1, 2, 255]).unwrap();
+    fs::write(&other_source, b"other packet").unwrap();
+    // An earlier message has an attachment, but this message did not pick it.
+    assert_eq!(locust_core::attachments_for_run::take_text_attachment(&w.folder, &other_source, true).unwrap(),
+        ".locust/attachments/unpicked.txt");
     choose(&mut w.rt);
     if attached {
-        w.rt.update(|s, _| s.attached = vec![first.into(), second.into()]);
+        // Exercise the actual file-paste intake, copy worker, and its
+        // resulting project-relative paths, not a hand-filled prompt.
+        press(&mut w.rt, "composer");
+        w.rt.update(|s, _| crate::composer_wiring::attach_pasted_paths(s, &[first_source, second_source]));
+        pump(&mut w.rt, "the attached copies reach their original box",
+            |rt| rt.state.attached == [first, second]);
     }
+    assert!(fs::read_to_string(w.folder.join(".git/info/exclude")).unwrap().contains(".locust/"));
     let id = send_and_card(&mut w, "Read the report and make the fixture change");
     let scripts = w.fixture.carried_scripts();
     assert_eq!(scripts.len(), usize::from(attached));
@@ -37,7 +47,7 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     if attached {
         let script = String::from_utf8(scripts[0].clone()).unwrap();
         assert!(script.contains("base64 -d > '.locust/attachments/report.txt' <<'LOCUST_FILE'\nZml4dHVyZSByZXBvcnQK\nLOCUST_FILE\n"), "{script}");
-        assert!(script.contains("base64 -d > '.locust/attachments/figure.bin' <<'LOCUST_FILE'\nAAEC/w==\nLOCUST_FILE\n"), "{script}");
+        assert!(script.contains("base64 -d > '.locust/attachments/figure.txt' <<'LOCUST_FILE'\nAAEC/w==\nLOCUST_FILE\n"), "{script}");
         assert!(!script.contains("unpicked.txt"), "another message's attachment was carried");
         assert!(brought < operations.iter().position(|op| op == "carry").unwrap());
     } else {
