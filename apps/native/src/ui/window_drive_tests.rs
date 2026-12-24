@@ -4811,6 +4811,7 @@ fn a_model_of_your_own_is_added_with_its_key_kept_out_of_sight_and_removed() {
     click(&mut rt, "own-model-key");
     rt.paste("acme-made-up-key");
     click(&mut rt, "own-model-add");
+    pump(&mut rt, "the model save receipt arrived", |s| s.own_models.models.len() == 1);
     assert_eq!(rt.state.own_models.models.len(), 1, "{:?}", rt.state.own_models.said);
     assert_eq!(sealed.0.lock().unwrap().clone(), vec!["acme-made-up-key".to_owned()]);
     assert!(rt.state.own_models.key.text.is_empty(), "the key field is cleared once added");

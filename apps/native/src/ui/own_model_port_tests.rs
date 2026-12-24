@@ -360,3 +360,49 @@ fn model_buttons_keep_css_padding_inside_their_borders() {
         assert!((words.rect[0] - button.rect[0] - inset).abs() < 0.25, "{key}");
     }
 }
+
+// OwnModels.tsx:124–145,224 and shell.css:11338–11340: the real Add
+// model button stays in view, dimmed and disabled until its save answers.
+#[test]
+fn job216_adding_an_own_model_holds_the_submit_while_its_save_waits() {
+    let (_dir, rt, _id, wake) = window(false);
+    let mut rt = Box::new(rt);
+    rt.update(|s, _| {
+        s.own_models.address.replace_text("https://models.example.invalid/v1");
+        s.own_models.name.replace_text("Another model");
+        s.own_models.model.replace_text("another");
+    });
+    settle(&mut rt);
+    let (arrived, entered) = mpsc::channel();
+    let (finish, held) = mpsc::channel();
+    rt.state.own_models.add_gate = Some(Box::new(move || {
+        arrived.send(std::thread::current().id()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    let owner = std::thread::current().id();
+    press(&mut rt, "own-model-add");
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), owner);
+    let button = element(&rt, "own-model-add");
+    assert!(!button.focusable);
+    assert!((button.opacity - 0.38).abs() < 0.01);
+    assert_eq!(button.label.as_deref(), Some("Add model"));
+    press(&mut rt, "own-model-add");
+    assert_eq!(store(&rt.state).unwrap().list().unwrap().len(), 1);
+    assert!(rt.state.own_models.pending_add.is_some());
+    finish.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    // A fast answer can arrive in the same look as a wake. Never demand a
+    // second wake after the complete receipt was consumed.
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.own_models.pending_add.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = wake.recv_timeout(Duration::from_millis(20));
+        }
+    }
+    settle(&mut rt);
+    assert_eq!(store(&rt.state).unwrap().list().unwrap().len(), 2);
+    assert_eq!(rt.state.own_models.models.len(), 2);
+    assert!(rt.state.own_models.name.text.is_empty());
+    assert!(!element(&rt, "own-model-add").focusable, "the completed form is now empty, not still saving");
+}
