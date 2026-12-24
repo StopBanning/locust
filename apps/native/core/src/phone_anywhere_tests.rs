@@ -3082,6 +3082,29 @@ fn a_github_sign_in_finished_while_the_line_was_down_is_known_when_it_is_back() 
     again(None);
 }
 
+// Electron phone-anywhere.ts:825–831 and index.ts:10869–10871:
+    // the current room's real GitHub sign-in supplies the sealed-copy owner.
+#[test]
+fn job217_account_link_is_the_real_signed_in_room_and_never_exposes_a_debug_token() {
+    let relay = MemoryRelay::with_github(Arc::new(|_, _| {}));
+    let (dir, pc, _) = github_pc(&relay);
+    assert!(pc.account_link().is_none(), "pairing alone is not an account");
+    let (room, _) = tie_github(&relay, &pc);
+    let link = pc.account_link().expect("Github-linked room");
+    assert_eq!(link.user, 42);
+    assert_eq!(link.login, "octo");
+    assert_eq!(link.room, room);
+    assert_eq!(pc.account_identity(), Some((room, 42)));
+    let held: Value = serde_json::from_slice(&fs::read(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap()).unwrap();
+    assert!(held["token"].as_str().is_some_and(|token| !token.is_empty() && token == link.token),
+        "uses the existing authenticated room token");
+    assert!(!format!("{link:?}").contains(&link.token), "account credentials are redacted");
+    pc.github_sign_out();
+    assert!(pc.account_link().is_none() && pc.account_identity().is_none());
+    pc.dispose();
+    assert!(pc.account_link().is_none());
+}
+
 #[test]
 // case: signing out lets the account go: the relay forgets it and gives no more tickets
 fn signing_out_lets_the_account_go_the_relay_forgets_it_and_gives_no_more_tickets() {

@@ -888,3 +888,65 @@ fn after_ten_minutes_with_no_approval_the_ask_is_given_up_and_taken_down() {
     pc.account.stop();
     mac.account.stop();
 }
+
+// Electron your-account.ts:293–296,285–288: at startup a kept account
+// arms its quiet spell. A running turn extends it; it pushes only once.
+#[test]
+fn job217_start_arms_the_saved_account_and_busy_turns_delay_the_push() {
+    use std::sync::atomic::AtomicBool;
+    let dir = TempDir::new("schedule");
+    let relay = FakeRelay::new(7, false);
+    let link = link_as(7, "fixture");
+    let secrets = FakeSecretBox::new(true);
+    let key = new_profile_key();
+    let saved = json!({"v":1,"on":true,"account":7,"key":secrets.seal(&to_base64url(&key)).unwrap()});
+    fs::write(dir.0.join(ACCOUNT_SYNC_FILE), saved.to_string()).unwrap();
+    fs::write(dir.0.join("people.json"), "{}").unwrap();
+    let clock = Arc::new(AtomicI64::new(1_761_933_600_000));
+    let reader = clock.clone();
+    let busy = Arc::new(AtomicBool::new(true));
+    let reading = busy.clone();
+    let account = YourAccount::new(YourAccountOptions {
+        profile: dir.0.clone(), link: Arc::new(move || Some(link.clone())),
+        secrets, computer: Arc::new(|| "Fixture".into()), app_version: "0.845.0".into(),
+        busy: Arc::new(move || reading.load(Ordering::SeqCst)), remote: Some(relay.remote_factory()),
+        now: Some(Arc::new(move || Utc.timestamp_millis_opt(reader.load(Ordering::SeqCst)).single().unwrap())),
+        quiet_ms: Some(60), copies_fresh_ms: Some(0), ask_for_ms: None, changed: None, restore: None,
+    });
+    assert_eq!(account.start().unwrap().sync, AccountSyncState::On);
+    let due = account.sync_due_at().unwrap();
+    clock.store(due as i64, Ordering::SeqCst);
+    account.sync_if_due().unwrap();
+    assert!(relay.held_keys().is_empty(), "busy engine keeps the sealed copy here");
+    assert_eq!(account.sync_due_at(), Some(due + 60));
+    busy.store(false, Ordering::SeqCst);
+    clock.store((due + 60) as i64, Ordering::SeqCst);
+    account.sync_if_due().unwrap();
+    assert!(!relay.held_keys().is_empty(), "quiet tick sends the actual sealed copy");
+    assert_eq!(account.sync_due_at(), None);
+    account.touched();
+    assert!(account.sync_due_at().is_some());
+    account.stop();
+    assert_eq!(account.sync_due_at(), None);
+}
+
+#[test]
+fn job217_status_distinguishes_an_unreadable_saved_account_from_no_account() {
+    let dir = TempDir::new("unknown");
+    let h = an_account(&dir.0, Some(link_as(7, "fixture")), None, true, "Fixture", None, None);
+    assert!(!h.account.status_checked().unwrap().has_key);
+    fs::write(dir.0.join(ACCOUNT_SYNC_FILE), "{not valid").unwrap();
+    assert!(h.account.status_checked().is_err());
+    assert!(h.account.start().is_err());
+}
+
+#[test]
+fn job217_recovery_result_does_not_debug_the_recovery_code_or_room_token() {
+    let dir = TempDir::new("redacted");
+    let link = link_as(7, "fixture");
+    let h = an_account(&dir.0, Some(link.clone()), None, true, "Fixture", None, None);
+    let answer = h.account.turn_on();
+    let code = answer.code.as_deref().expect("one-time code");
+    assert!(!format!("{answer:?}").contains(code), "recovery code must not enter debug output");
+    assert!(!format!("{link:?}").contains(&link.token), "room token must not enter debug output");
+}
