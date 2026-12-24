@@ -35,6 +35,17 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     }
     assert!(fs::read_to_string(w.folder.join(".git/info/exclude")).unwrap().contains(".locust/"));
     let id = send_and_card(&mut w, "Read the report and make the fixture change");
+    // The scratch-index commit really sent by bring contains none of the
+    // attachment directory. The only route for these bytes is carry.
+    let receipts: Value = serde_json::from_slice(&fs::read(w.store.root().join("cloud-turns.json")).unwrap()).unwrap();
+    let task = receipts["turns"][&id]["taskId"].as_str().unwrap();
+    let base = receipts["tasks"][task]["base"].as_str().unwrap();
+    let tree = std::process::Command::new("git").current_dir(&w.folder)
+        .args(["ls-tree", "-r", "--name-only", base]).output().unwrap();
+    assert!(tree.status.success());
+    let tree = String::from_utf8(tree.stdout).unwrap();
+    assert!(tree.lines().any(|name| name == "hello.txt"));
+    assert!(!tree.lines().any(|name| name.starts_with(".locust/attachments/")));
     let scripts = w.fixture.carried_scripts();
     assert_eq!(scripts.len(), usize::from(attached));
     let protocol: Vec<Value> = w.fixture.protocol().lines()
