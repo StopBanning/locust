@@ -1086,7 +1086,7 @@ fn ask_comparison(s: &mut State, typed: &str) {
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
     s.decision_press = None;
-    if crate::cloud_window::pending_here(s) { return; }
+    if crate::cloud_window::pending_here(s) || crate::named_project_send::unknown_here(s).is_some() { return; }
     // Nothing goes while the allow card waits (Composer.tsx `submit`'s `commandAsk !== undefined`).
     if s.demo || s.own_commands.ask.is_some() {
         return;
@@ -1201,6 +1201,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     if s.compare.composer_mode == compare_view::CompareComposerMode::Direct {
         crate::folder_line_pick::poll(s, tx);
     }
+    if crate::named_project_send::hold(s, &typed, send_now) { return; }
     if crate::folder_confirmation::hold_send(s) {
         return;
     }

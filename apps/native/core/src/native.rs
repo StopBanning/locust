@@ -743,7 +743,32 @@ fn workspace_folder(electron: &Path) -> Option<PathBuf> {
 /// Opens a folder in the native app (Home's Choose folder, a project named in a message): its own `workspace.json`,
 /// in Electron's shape. Electron's is never written.
 pub fn set_open_folder(store: &Store, path: &Path) -> Result<(), String> {
+    let _gate = crate::shared_write::lock(store, "workspace.json")?;
+    write_open_folder(store,path)
+}
+fn write_open_folder(store: &Store,path: &Path) -> Result<(),String> {
     store.save_json("workspace.json", &crate::workspace_launch::remembered_workspace_record(&path.to_string_lossy()))
+}
+/// A named project's admission may outlive a different folder choice.
+pub fn open_folder_receipt(store: &Store) -> Result<Option<Vec<u8>>,String> {
+    use std::io::Read;
+    let path=store.check(&store.root().join("workspace.json")).map_err(|e|e.to_string())?;
+    let file=match std::fs::File::open(path) {
+        Ok(file)=>file,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e)=>return Err(e.to_string()),
+    };
+    let mut bytes=Vec::new();
+    file.take(64*1024+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.len()>64*1024 {return Err("The remembered folder could not be read.".into());}
+    Ok(Some(bytes))
+}
+/// Compare and write under the same mutation gate as the ordinary chooser.
+pub fn set_open_folder_if_receipt(store:&Store, before:&Option<Vec<u8>>, path:&Path)->Result<bool,String>{
+    let _gate=crate::shared_write::lock(store,"workspace.json")?;
+    if open_folder_receipt(store)?!=*before {return Ok(false);}
+    write_open_folder(store,path)?;
+    Ok(true)
 }
 
 /// Where a turn of this teammate runs, and the project it belongs to when that is the teammate's own copy: a teammate
@@ -2714,6 +2739,8 @@ pub struct Origin {
     pub as_runtime_command: bool,
     pub mode: Option<Mode>,
     pub folder: Option<PathBuf>,
+    /// A fresh local message selected this named checkout from the shown project.
+    pub named_project_from: Option<PathBuf>,
     pub started_by: Option<Value>,
     /// The window's unique send marker, for its live start phase. The first
     /// send also writes it in its ledger so an early list refresh can match it.
@@ -4497,6 +4524,15 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     clock.admitted(&memory_id);
     clock.show(if reads_folder { crate::start_timing::Phase::ReadingFolder } else { crate::start_timing::Phase::StartingRuntime });
     let issue_store = origin.as_runtime_command.then(|| store.clone());
+    // index.ts:10292–10302: only a fresh local admission says where the
+    // message moved. The engine's own writer records it, never a second
+    // process appending to a live ledger.
+    let named_project_note = (!cloud && job.conversation.is_none() && origin.rewind.is_none()
+        && origin.slot.is_none() && origin.started_by.is_none() && origin.as_runtime_command)
+        .then(|| origin.named_project_from.as_ref().zip(origin.folder.as_ref())).flatten()
+        .filter(|(from,to)|from!=to)
+        .map(|(from,to)|format!("Working in {}, the project your message names, instead of {}.",
+            crate::folders::folder_name(&to.to_string_lossy()), crate::folders::folder_name(&from.to_string_lossy())));
     // Counted before the spawn, so a test's guard can never look between the spawn and the count.
     #[cfg(any(test, feature = "test-hooks"))]
     let counted = TurnThread::begin();
@@ -4506,6 +4542,11 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             // Dropped last of all, when the closure's whole ending is done.
             #[cfg(any(test, feature = "test-hooks"))]
             let _counted = counted;
+            if let Some(note)=named_project_note {
+                if let Err(error)=writer.append("adapter.diagnostic",json!({"level":"info","code":"host.named_project","message":note}),None){
+                    push_ledger_failure(&memory_id,&error.to_string());
+                }
+            }
             // The folder as it is before the run, read with git while the checkpoint below reads it, not after it
             // (O240); both are done before the runtime starts. Not for Cursor: its guard below writes the folder's
             // .cursor/cli.json first, and the folder is read after that, as it always was.

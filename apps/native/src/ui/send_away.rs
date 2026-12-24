@@ -18,6 +18,7 @@ pub(super) struct Start {
     shown_phase: Option<String>,
     mode: Option<String>,
     cloud: Option<crate::cloud_window::Admission>,
+    named_project: Option<crate::named_project_send::Move>,
     /// The conversation and the turn the host named for it, once it is accepted on screen.
     named: Option<(String, String)>,
 }
@@ -109,10 +110,22 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
         shown_phase: None,
         mode: s.composer_mode.clone(),
         cloud: None,
+        named_project: None,
         named: None,
     };
 }
 
+pub(super) fn set_named_project(s:&mut State, moved:Option<crate::named_project_send::Move>){
+    s.send_start.named_project=moved;
+}
+pub(super) fn named_project_admitted(s:&mut State){
+    if let Some(moved)=s.send_start.named_project.take(){crate::named_project_send::land_move(s,&moved);}
+}
+pub(super) fn named_project_refused(s:&mut State, origin:&Origin,error:&str){
+    if let Some(moved)=s.send_start.named_project.take() && unconfirmed(error){
+        crate::named_project_send::hold_unknown(s,moved,origin);
+    }
+}
 /// Cloud admission uses the same exact start that moves between windows.
 pub(super) fn set_cloud(s: &mut State, mut cloud: Option<crate::cloud_window::Admission>) {
     if cloud.is_some() && let Some(origin) = &mut s.send_origin
@@ -404,6 +417,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
         match result {
             Ok(started) => {
+                if let Some(moved)=send.start.named_project.take(){crate::named_project_send::land_move(s,&moved);}
                 let cloud_mission = send.start.cloud.is_some().then(|| started.turn.as_deref()).flatten();
                 if let Some(cloud) = send.start.cloud.take() {
                     crate::cloud_window::admitted(s, &send.origin.draft_key, &cloud, &started.conversation_id, started.turn.as_deref());
@@ -432,6 +446,11 @@ pub(super) fn poll(s: &mut State) -> bool {
             Err(error) => {
                 thread_view::forget_run_folders();
                 let unconfirmed = unconfirmed(&error);
+                let named_project=send.start.named_project.take();
+                let was_named_project=named_project.is_some();
+                if let Some(moved)=named_project && unconfirmed {
+                    crate::named_project_send::hold_unknown(s,moved,&send.origin);
+                }
                 let held = send.queued.take().is_some_and(|row| {
                     let originals = std::mem::take(&mut send.originals);
                     if unconfirmed {
@@ -448,7 +467,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                     refresh_recent(s);
                     s.send_refusals.insert(key.clone(), unconfirmed_note(&error));
                 } else if !held && !send.from_card {
-                    return_draft_with_merge(s, &send.origin, &error, send.start.cloud.is_some());
+                    return_draft_with_merge(s, &send.origin, &error, send.start.cloud.is_some()||was_named_project);
                 } else {
                     s.send_refusals.insert(key.clone(), error.clone());
                 }
@@ -661,7 +680,7 @@ pub(super) const RETURNED_ELSEWHERE: &str =
 
 /// Composer.tsx:1323–1340 receives the send's original words and files, not the assembled host prompt.
 pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
-    let merge = s.send_start.cloud.is_some();
+    let merge = s.send_start.cloud.is_some()||s.send_start.named_project.is_some();
     return_draft_with_merge(s, origin, why, merge);
 }
 

@@ -17,7 +17,7 @@ fn target(s: &State) -> Option<(String, String)> {
     }
     Some((
         target.teammate.id.clone(),
-        s.home.folder_path.as_ref()?.clone(),
+        crate::named_project_send::effective_folder(s).or(s.home.folder_path.as_deref())?.to_owned(),
     ))
 }
 
@@ -57,9 +57,7 @@ pub(super) fn needs_fresh_answer(s: &State, teammate_folder: Option<&str>) -> bo
 }
 
 fn caution(s: &State, folder: &str) -> Option<String> {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok();
+    let home = crate::named_project_send::home_for(s);
     let system = std::env::var("SystemRoot").ok();
     let why = locust_core::thread_view::folder_caution(folder, home.as_deref(), cfg!(windows), system.as_deref())?;
     let kept = s.data.as_ref().and_then(|store| confirmed(store).ok()).unwrap_or_default();

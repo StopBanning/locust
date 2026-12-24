@@ -669,10 +669,10 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 /// Electron keeps these entries locally and carries finished output with the next message once.
-pub(super) fn carry(s: &mut State, prompt: String) -> String {
+fn carrying(s: &State) -> Vec<(usize,String)> {
     let key = key(s);
     let mut blocks = vec![];
-    for e in &mut s.terminal.commands {
+    for (i,e) in s.terminal.commands.iter().enumerate() {
         if e.key != key || e.carried {
             continue;
         }
@@ -684,7 +684,7 @@ pub(super) fn carry(s: &mut State, prompt: String) -> String {
                     .map(|c| format!("exit {c}"))
                     .unwrap_or_else(|| "ended".into())
             };
-            blocks.push(format!(
+            blocks.push((i,format!(
                 "The person's command and its output ({how}):\n!{}\n{}{}",
                 e.command,
                 if r.output.is_empty() {
@@ -696,15 +696,21 @@ pub(super) fn carry(s: &mut State, prompt: String) -> String {
                     .as_ref()
                     .map(|n| format!("\n{n}"))
                     .unwrap_or_default()
-            ));
-            e.carried = true;
+            )));
         }
     }
-    if blocks.is_empty() {
-        prompt
-    } else {
-        format!("{}\n\n{prompt}", blocks.join("\n\n"))
+    blocks
+}
+fn with_carry(prompt:String, blocks:Vec<(usize,String)>)->String {
+    if blocks.is_empty(){prompt}else{
+        format!("{}\n\n{prompt}",blocks.into_iter().map(|(_,text)|text).collect::<Vec<_>>().join("\n\n"))
     }
+}
+pub(super) fn preview_carry(s:&State,prompt:String)->String {with_carry(prompt,carrying(s))}
+pub(super) fn carry(s:&mut State,prompt:String)->String {
+    let blocks=carrying(s);
+    for (index,_) in &blocks {s.terminal.commands[*index].carried=true;}
+    with_carry(prompt,blocks)
 }
 /// .lc-commandlog uses the regular width token even in Electron's compact shell.
 pub(super) fn read_command_cap(s: &State, cx: &mut Cx<State>) {

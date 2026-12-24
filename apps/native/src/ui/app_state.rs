@@ -304,6 +304,7 @@ pub(super) struct State {
     pub(super) pending_link: Option<(locust_core::locust_link::LocustLink, std::time::Instant)>,
     /// The folder a new conversation's `Folder:` line last named (folder_line_pick), so it is opened once.
     pub(super) folder_line_tried: Option<std::path::PathBuf>,
+    pub(super) named_project: crate::named_project_send::Book,
     /// Claude Code's Remote Control server, as last read while Settings was open.
     pub(super) remote_control: Option<locust_core::remote_control::RemoteControlState>,
     pub(super) remote_control_read: crate::remote_control_card::ServerRead,
@@ -903,6 +904,7 @@ impl Default for State {
             from_link: false,
             pending_link: None,
             folder_line_tried: None,
+            named_project: Default::default(),
             remote_control: None,
             remote_control_read: Default::default(),
             remote_mcp: None,

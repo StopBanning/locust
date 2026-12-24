@@ -346,6 +346,8 @@ mod claude_app_card;
 mod link_open;
 #[path = "ui/folder_line_pick.rs"]
 mod folder_line_pick;
+#[path = "ui/named_project_send.rs"]
+mod named_project_send;
 #[path = "ui/reply_page_ui.rs"]
 mod reply_page_ui;
 #[path = "ui/file_view_page.rs"]
@@ -1313,6 +1315,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.live_faces.job.set_waker(waker.clone());
     compare_view::set_file_work_waker(s, waker.clone());
     s.sending.set_waker(waker.clone());
+    named_project_send::set_waker(s,waker.clone());
     s.send_waker = Some(waker.clone());
     s.queue_io.set_waker(waker.clone());
     s.waiting.set_waker(waker.clone());
@@ -1601,7 +1604,7 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
-    if recent_owner_waiting(s) { return false; }
+    if recent_owner_waiting(s) || named_project_send::unknown_here(s).is_some() { return false; }
     if compare_view::asked(s).is_some() {
         return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)
             && (!s.draft.text.trim().is_empty() || !s.attached.is_empty() || !s.page_points.chips.is_empty());
@@ -1786,7 +1789,10 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     // The files a person picked for these words: the box's own, or the queued row's that is going now.
     let picked_files = if consumes_files { s.attached.clone() }
         else { s.queue_in_flight.as_ref().map(|row| row.attachments.clone()).unwrap_or_default() };
+    let named_project = named_project_send::take_move(s);
+    if let Some(moved)=&named_project {header.folder=Some(moved.to.to_string_lossy().into_owned());}
     send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
+    send_away::set_named_project(s,named_project.clone());
     send_away::set_cloud(s, cloud.clone());
     let message = if cloud.is_some() { words } else { terminal_panel::carry(s, words) };
     // The notes on the changes go with this message, as one block after the person's words.
@@ -1840,7 +1846,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         move |(id, conversation, message, pick, native_job)| {
             #[cfg(test)]
             if cloud.is_none() && let Some(send) = test_send {
-                return send(conversation, message);
+                let result=send(conversation,message);
+                if result.is_ok() && let Some(moved)=&named_project {moved.admitted();}
+                return result;
             }
             let model = pick.as_ref().map(|p| p.model.as_str());
             let effort = pick.as_ref().and_then(|p| p.effort.as_deref());
@@ -1876,7 +1884,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         mode,
                         left_out_by_you,
                         rewind,
-                        folder: cloud.as_ref().map(|c| c.folder()),
+                        folder: cloud.as_ref().map(|c| c.folder()).or_else(||named_project.as_ref().map(|m|m.to.clone())),
+                        named_project_from: named_project.as_ref().map(|m|m.from.clone()),
                         cloud_queue, cloud_after, picked_files,
                         ..Default::default()
                     };
@@ -1888,7 +1897,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                     return locust_core::engine_api::api().cloud_send(job, origin)
                         .map_err(|e| cloud.report(e));
                 }
-                return locust_core::engine_api::api().send(job, origin);
+                let result=locust_core::engine_api::api().send(job, origin);
+                if result.is_ok() && let Some(moved)=&named_project {moved.admitted();}
+                return result;
             }
             let engine = Engine::local()?;
             match conversation {
@@ -3468,6 +3479,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= settings_panel::poll_door(s);
     changed |= link_open::poll(s);
     changed |= folder_line_pick::poll(s, tx);
+    changed |= named_project_send::poll(s, tx);
     changed |= remote_control_card::poll(s, now, tx);
     changed |= remote_mcp_card::poll(s);
     changed |= phone_section::poll_window(s, now, tx);
@@ -3735,6 +3747,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
             match result {
                 Ok(started) => {
                     send_away::accepted_on_screen(s, &started);
+                    send_away::named_project_admitted(s);
                     issue_list::reload_on_receipt(s);
                     if let Some((cid, expected_tid, expected_conv)) =
                         s.scout.in_flight_comment_card.take()
@@ -3870,7 +3883,10 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         }
                         set_status(s, &id, &error, StatusTone::Red);
                     }
-                    if let Some(origin) = &origin { send_away::cloud_refused_on_screen(s, origin, &error); }
+                    if let Some(origin) = &origin {
+                        send_away::named_project_refused(s, origin, &error);
+                        send_away::cloud_refused_on_screen(s, origin, &error);
+                    }
                     s.flight = None;
                     if let Some(pane) = s.ledger.as_mut() {
                         if pane.worker.is_none()

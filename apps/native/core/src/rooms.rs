@@ -279,6 +279,7 @@ pub fn start_room_member(
     let origin = Origin {
         mode,
         folder: None,
+        named_project_from: None,
         started_by: Some(json!({
             "kind": "room",
             "roomId": room.room_id,
