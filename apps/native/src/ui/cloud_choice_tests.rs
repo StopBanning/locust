@@ -506,3 +506,51 @@ fn a_refused_cloud_send_does_not_leave_its_scout_card_for_the_next_send() {
     assert_eq!(world.sends.load(Ordering::SeqCst), 0);
     assert_eq!(rt.state.scout.pending_send_card_id, None);
 }
+
+#[test]
+// Electron 3f8b2e0b2 shared/start-phase.ts:27–34 and ThreadItems.tsx:1277–1278.
+// The existing start clock supplies the normal thread's swept headline, first
+// under the actual Send marker, then under the admitted mission as well.
+fn job214_d2_cloud_phases_reach_the_provisional_thread_live_line() {
+    use locust_core::{cloud_turn_dispatch::CloudDispatchError, cloud_turns::CloudStartPhase, start_timing::Clock};
+    use std::{sync::{mpsc, Mutex}, time::Duration};
+    let (_world, mut rt) = cloud_send_box("codex");
+    let (sent, received) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        s.cloud_computer.test_admission = Some(Arc::new(move |_, origin| {
+            sent.send(origin.window_send_id.expect("an exact start id")).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            Err(CloudDispatchError::RuntimeStartFailed { message: "fixture done".into() })
+        }));
+    });
+    press(&mut rt, "composer");
+    rt.paste("A live cloud turn");
+    press(&mut rt, "send");
+    let id = received.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(crate::send_away::phase_id(&rt.state), Some(id.as_str()));
+    let clock = Clock::sent();
+    clock.track(Some(&id), "codex");
+    let mission = format!("mission_{}", id);
+    for (at, (phase, wanted)) in [
+        (CloudStartPhase::CloudMaking, "Making your cloud computer, about a minute"),
+        (CloudStartPhase::CloudWaking, "Waking your cloud computer, about a minute and a half"),
+        (CloudStartPhase::CloudInstalling, "Setting up Codex on your cloud computer"),
+        (CloudStartPhase::CloudBringing, "Bringing this folder to your cloud computer"),
+    ].into_iter().enumerate() {
+        if at == 2 { clock.admitted(&mission); }
+        clock.show_cloud(phase);
+        assert!(rt.update_if(|s, _| crate::send_away::poll(s)), "the phase is a data change");
+        settle(&mut rt);
+        let drawn = row(&rt, "live-step-label");
+        let sweep = format!("{wanted}…");
+        assert!(drawn.text.as_deref() == Some(sweep.as_str()) || drawn.label.as_deref() == Some(sweep.as_str()),
+            "drawn label {:?}, text {:?}, wanted {sweep}", drawn.label, drawn.text);
+        let reads = crate::drawn_engine_presentation(&rt.state).expect("the existing presentation answer");
+        assert_eq!(reads.start_label(&id), Some(wanted));
+        assert_eq!(reads.start_label(&mission), (at >= 2).then_some(wanted));
+    }
+    release.send(()).unwrap();
+}
