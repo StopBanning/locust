@@ -12,7 +12,7 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
     let Some(scenario) = std::env::var(CHILD).ok() else {
         let (_, module) = module_path!().split_once("::").unwrap();
         let test = format!("{module}::job215_c_native_open_code_send_prepares_records_drives_and_settles_once");
-        for which in ["run","stop","quit","v2","off","moved-copy","bad-effort","switched-protocol","approval","quit-approval","unknown-version"] {
+        for which in ["run","stop","quit","v2","off","moved-copy","bad-effort","switched-protocol","approval","quit-approval","unknown-version","unknown"] {
             let mut child = Command::new(std::env::current_exe().unwrap());
             child.args(["--exact", &test]).env(CHILD,which).env_remove("LOCUST_NATIVE_CLOUD")
                 .env("OPENCODE_SERVER_PASSWORD","local-fixture-password")
@@ -42,7 +42,7 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
     let fake=remote.join("fake-gh");
     fs::write(&fake,crate::runtime::opencode_serve::CLOUD_TEST_SERVER).unwrap();
     fs::set_permissions(&fake,fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(remote.join("scenario"),match scenario.as_str() {"stop"=>"stop","quit"=>"close","switched-protocol"=>"switched-protocol","approval"=>"approval","quit-approval"=>"quit-approval",_=>"finish"}).unwrap();
+    fs::write(remote.join("scenario"),match scenario.as_str() {"stop"=>"stop","quit"=>"close","switched-protocol"=>"switched-protocol","approval"=>"approval","quit-approval"=>"quit-approval","unknown"=>"lost",_=>"finish"}).unwrap();
     let store=Store::new(root.join("native"),root.join("electron")).unwrap();
     let _installed=hooks::install(store.clone(),Some((PathBuf::from("/bin/sh"),vec![
         "-c".into(),"printf local > \"$1\"".into(),"fixture".into(),root.join("local-launched").to_string_lossy().into(),
@@ -174,6 +174,11 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         assert!(!record().contains("run.cancelled") && !record().contains("run.completed") && !record().contains("run.failed"));
         assert_eq!(state,Some(CloudTurnState::Working));
         assert_eq!(settlements.load(Ordering::SeqCst),0);
+    } else if scenario=="unknown" {
+        assert!(record().contains("run.failed") && !record().contains("run.cancelled"));
+        assert_eq!(state,Some(CloudTurnState::Working));
+        assert_eq!(settlements.load(Ordering::SeqCst),0);
+        assert!(!remote.join("abort").exists());
     } else {
         assert_ne!(state,Some(CloudTurnState::Working));
         assert_eq!(settlements.load(Ordering::SeqCst),1);
