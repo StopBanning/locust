@@ -91,8 +91,10 @@ impl AgentTransport {
         let (Some(port), Some(password)) = (self.open_code_port, self.open_code_password) else {
             return Err("That is not an OpenCode connection.".into());
         };
+        let mut command = runner::gh_command(gh, &self.argv);
+        command.env_remove("OPENCODE_CONFIG_CONTENT").env_remove("OPENCODE_SERVER_PASSWORD");
         Ok(runtime::opencode_serve::Serve::new_cloud(
-            runner::gh_command(gh, &self.argv), port, password, self.target.dir.into(),
+            command, port, password, self.target.dir.into(),
         ))
     }
 
