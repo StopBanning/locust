@@ -228,6 +228,36 @@ mod tests {
     }
 
     #[test]
+    fn job215_b_claude_rechecks_owned_computer_and_agent_before_opening_ssh() {
+        let good = host();
+        let target = fixture();
+        let other = CloudComputerHost::new(&|_| panic!("gh"), &|_| panic!("git"), []);
+        let transport = good.claude_transport(&target, "/home/remote/.locust/npm/bin/claude", Mode::Ask, None, None, None).unwrap();
+        assert!(matches!(transport.start_claude(&other, Path::new("/missing/fake-gh")),
+            Err(words) if words == "That is not a cloud computer Locust made for this repository."));
+        let wrong = good.codex_transport(&target, "/home/remote/.locust/npm/bin/codex", None).unwrap();
+        assert!(matches!(wrong.start_claude(&good, Path::new("/missing/fake-gh")),
+            Err(words) if words == "That is not a Claude Code connection."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job215_b_claude_cannot_send_the_prompt_to_a_wrong_or_cancelled_copy() {
+        use runtime::Runtime;
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut fake = std::process::Command::new("/bin/sh");
+        fake.args(["-c","cat >/dev/null"]);
+        let mut runtime = runtime::claude::Claude::spawn_cloud(&mut fake, fixture().dir.into()).unwrap().with_cancel(flag.clone());
+        let mut wrong = turn();
+        wrong.folder = "/workspaces/another-task".into();
+        assert!(runtime.start(&wrong).unwrap_err().to_string().contains("cannot use this cloud connection"));
+        flag.store(true,Ordering::Release);
+        assert!(runtime.start(&turn()).unwrap_err().to_string().contains("stopped before its prompt was sent"));
+        assert!(!runtime.close_cloud_connection());
+    }
+
+    #[test]
     fn the_guarded_agent_connection_takes_protocol_input_and_stop_closes_it() {
         use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
         let root = std::env::temp_dir().join(format!("locust-cloud-transport-{}", std::process::id()));

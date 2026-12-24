@@ -49,7 +49,7 @@ for k in ['--settings','--mcp-config','--permission-prompt-tool','--plugin-dir',
     assert k not in args
 assert ('--resume' in args)==(scenario!='cold')
 if '--resume' in args: assert args[args.index('--resume')+1]=='prior-thread'
-assert str(root/'work') not in sys.argv[6]
+assert str((root/'work').resolve()) not in sys.argv[6]
 # Launch is legal only after the exact ledger was durably recorded.
 records=[p for p in (root/'native'/'mission-ledger').glob('*.jsonl') if p.name!='mission_prior.jsonl']
 assert len(records)==1
@@ -62,7 +62,7 @@ v=json.loads(sys.stdin.readline())
 assert v['type']=='user'
 prompt=v['message']['content']
 assert 'Do work on the cloud computer' in prompt and '/workspaces/.locust/t_abcdef' in prompt
-assert str(root/'work') not in prompt
+assert str((root/'work').resolve()) not in prompt
 assert ('earlier words' in prompt)==(scenario=='cold')
 def emit(v): print(json.dumps(v),flush=True)
 emit({{'type':'system','subtype':'init','session_id':'cloud-thread','model':'fixture-model','tools':[]}})
@@ -129,11 +129,17 @@ elif scenario!='lost':
         let id=started.turn.unwrap();
         let deadline=Instant::now()+Duration::from_secs(30);
         while !f.root.join("ready").is_file() {
-            assert!(Instant::now()<deadline,"remote Claude did not receive its own prompt");
+            assert!(TURN_THREADS.load(Ordering::SeqCst)>0 && Instant::now()<deadline,"remote Claude did not receive its own prompt");
             std::thread::yield_now();
         }
         if scenario=="stop" || scenario=="stop-lost" { stop("mission_prior").unwrap(); }
         if scenario=="quit" {
+            // The fixture's pipe can get ahead of the ledger's last batch.
+            // Quit only after the last known words have actually landed.
+            while !fs::read_to_string(store.write_path(&id).unwrap()).unwrap_or_default().contains("Claude answered there") {
+                assert!(Instant::now()<deadline,"the reply did not land");
+                std::thread::yield_now();
+            }
             shutdown_in_background_for(Duration::from_secs(8));
             wait_for_shutdown();
             assert!(shutdown_receipt().is_ok());
