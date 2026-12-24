@@ -511,3 +511,32 @@ fn job216_carry_on_keeps_starting_disabled_until_its_real_request_answers() {
     for _ in 0..40 { rt.frame(0.016); }
     assert!(rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some("carry-on-button") && e.focusable), "on refusal the remedy is available again");
 }
+
+/// A different admission or a normal user Send must not borrow this
+/// failed mission's Starting… label (App.tsx:6576 addresses missionId).
+#[test]
+fn job216_only_the_matching_carry_admission_keeps_the_failed_offer_mounted() {
+    for (wrong_tip, ordinary_send, wrong_conversation, running) in [
+        (true,false,false,false),
+        (false,true,false,false),
+        (false,false,true,false),
+        (false,false,false,true),
+    ] {
+        let mut rt = Box::new(window(vec![
+            Item::User("Do the looks pass".into()),
+            Item::CarryOn { conversation_id: "mission_8f3a91c2d4".into(), from: "claude".into(), why: "process".into() },
+        ], |snapshot,s| {
+            snapshot.running=running;
+            with_offer(s);
+            s.flight=Some(Flight {
+                teammate_id: "tm_wren".into(),
+                conversation_id: Some(if wrong_conversation { "another" } else { "mission_8f3a91c2d4" }.into()),
+                after_tip: Some(if wrong_tip { "another" } else { "mission_8f3a91c2d4" }.into()),
+                header: None,
+                message: ordinary_send.then(|| "A different message".into()),
+            });
+        }));
+        rt.frame(0.0);
+        assert!(rt.find("carry-on-button").is_none(), "another admission must not mount the failed remedy");
+    }
+}
