@@ -169,6 +169,11 @@ fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once
         let launch_count = launches.clone();
         let service_store = store.clone();
         let source = root.clone();
+        let scenario = which.to_string_lossy().into_owned();
+        let ready_file = f.root.join("remote-ready");
+        let interrupt_file = f.root.join("remote-interrupt");
+        let ready_to_launch = ready_file.clone();
+        let interrupt_to_launch = interrupt_file.clone();
         cloud_native::BEGIN.with(|begin| *begin.borrow_mut() = Some(Box::new(move |input, stop, say| {
             // The reservation exists, but its new ledger must not exist before prepare.
             assert!(owns(&input.mission_id));
@@ -178,6 +183,9 @@ fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once
             let launch_count = launch_count.clone();
             let store_launch = store_launch.clone();
             let source = source.clone();
+            let scenario = scenario.clone();
+            let ready_file = ready_to_launch.clone();
+            let interrupt_file = interrupt_to_launch.clone();
             let id = input.mission_id.clone();
             crate::cloud_service::test_begin_native_codex(&service, input, stop, say, Arc::new(move |_, target, _, _, _| {
                 assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
@@ -187,7 +195,8 @@ fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once
                 let mut command = Command::new("python3");
                 command.args(["-u", "-c", r#"
 import json,sys
-source=sys.argv[1]
+from pathlib import Path
+source,scenario,ready,interrupt=sys.argv[1:]
 def emit(v): print(json.dumps(v),flush=True)
 for line in sys.stdin:
     v=json.loads(line); m=v.get('method'); p=v.get('params',{})
@@ -204,16 +213,23 @@ for line in sys.stdin:
         emit({'id':v['id'],'result':{'turn':{'id':'new-turn'}}})
         emit({'method':'turn/started','params':{'threadId':'prior-thread','turn':{'id':'new-turn'}}})
         emit({'method':'item/completed','params':{'threadId':'prior-thread','turnId':'new-turn','item':{'id':'reply','type':'agentMessage','text':'fixture answered on cloud'}}})
-        emit({'method':'turn/completed','params':{'threadId':'prior-thread','turn':{'id':'new-turn','status':'completed'}}})
+        Path(ready).write_text('ready')
+        if scenario=='run':
+            emit({'method':'turn/completed','params':{'threadId':'prior-thread','turn':{'id':'new-turn','status':'completed'}}})
+    elif m=='turn/interrupt':
+        assert p=={'threadId':'prior-thread','turnId':'new-turn'}
+        with Path(interrupt).open('a') as out: out.write('once\n')
+        emit({'id':v['id'],'result':{}})
+        emit({'method':'turn/completed','params':{'threadId':'prior-thread','turn':{'id':'new-turn','status':'interrupted'}}})
     else: raise RuntimeError(m)
-"#]).arg(&source);
+"#]).arg(&source).arg(&scenario).arg(&ready_file).arg(&interrupt_file);
                 Codex::spawn_cloud(&mut command, target.dir.clone().into()).map_err(|_| "fake driver could not start".into())
             }))
         })));
         let mut job = f.send();
         if !missing { job.conversation = Some("mission_prior".into()); }
         let answer = crate::engine_process::cloud_send_loopback(job, Origin { mode: Some(Mode::Ask), window_send_id: Some("fixture-send".into()), ..Default::default() });
-        if which != "run" {
+        if missing || which == "sign-in" {
             if missing { assert!(matches!(answer, Err(CloudDispatchError::CloudSetupNeeded { .. }))); }
             else { assert!(matches!(answer, Err(CloudDispatchError::CloudSignInNeeded { .. }))); }
             assert_eq!(launches.load(Ordering::SeqCst),0);
@@ -226,6 +242,14 @@ for line in sys.stdin:
         let id = started.turn.unwrap();
         assert_eq!(started.conversation_id, "mission_prior");
         let deadline = Instant::now() + Duration::from_secs(30);
+        if which == "stop" || which == "quit" {
+            while !ready_file.is_file() {
+                assert!(Instant::now() < deadline,"the remote stand-in did not receive the turn");
+                std::thread::yield_now();
+            }
+            if which == "stop" { stop("mission_prior").unwrap(); }
+            else { shutdown_in_background_for(Duration::from_secs(8)); wait_for_shutdown(); }
+        }
         while TURN_THREADS.load(Ordering::SeqCst) > 0 {
             assert!(Instant::now() < deadline, "The fake native cloud turn never ended");
             std::thread::sleep(Duration::from_millis(5));
@@ -233,15 +257,27 @@ for line in sys.stdin:
         cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
         assert_eq!(launches.load(Ordering::SeqCst), 1);
         let record = fs::read_to_string(store.write_path(&id).unwrap()).unwrap();
-        assert!(record.contains("fixture answered on cloud") && record.contains("run.completed") && record.contains("fixture-send"));
+        assert!(record.contains("fixture-send"));
         assert!(!record.contains("codespace ssh"));
-        assert_ne!(crate::cloud_turns::recorded_state(&store.root().join("cloud-turns.json"), &id), Some(crate::cloud_turns::CloudTurnState::Working));
+        let state = crate::cloud_turns::recorded_state(&store.root().join("cloud-turns.json"), &id);
+        if which == "quit" {
+            assert!(!interrupt_file.exists(),"quitting must not send the remote Stop");
+            assert!(!record.contains("run.cancelled") && !record.contains("run.completed") && !record.contains("run.failed"));
+            assert_eq!(state,Some(crate::cloud_turns::CloudTurnState::Working));
+        } else if which == "stop" {
+            assert_eq!(fs::read_to_string(interrupt_file).unwrap(),"once\n");
+            assert!(record.contains("run.cancelled"));
+            assert_ne!(state,Some(crate::cloud_turns::CloudTurnState::Working));
+        } else {
+            assert!(record.contains("fixture answered on cloud") && record.contains("run.completed") && record.contains("fixture-send"));
+            assert_ne!(state,Some(crate::cloud_turns::CloudTurnState::Working));
+        }
         assert!(!owns(&id));
         return;
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once");
-    for which in ["setup","sign-in","run"] {
+    for which in ["setup","sign-in","run","stop","quit"] {
         let output = Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD,which).env("LOCUST_NATIVE_CLOUD","1").output().unwrap();
         assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{which}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     }
