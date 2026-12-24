@@ -526,6 +526,7 @@ fn begin_ledger(
     tx.settle();
     // App.tsx: a run built from the saved record is `restored`; one this window is waiting on is live.
     s.ledger_restored = after_tip.is_none();
+    s.opened_live_owner = None;
     let Some(dir) = ledger_dir() else {
         s.status = "Locust's data folder could not be found.".into();
         s.status_tone = StatusTone::Red;
@@ -2540,8 +2541,9 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         // status.ts:1077–1099, App.tsx:7631–7637: the shown run's owner is fresher than
         // the renderer's already held missionOwnersRef. Capture it before detaching
         // the observer, but never make a new blocking profile read on the press.
-        let owner = recent_run_owner(s, &row.id).map(str::to_owned)
-            .or_else(|| sidebar::known_owner(s, &row.id).map(str::to_owned));
+        let live_owner = recent_run_owner(s, &row.id).map(str::to_owned);
+        let opened_live_owner = live_owner.as_ref().map(|owner| (row.id.clone(), owner.clone()));
+        let owner = live_owner.or_else(|| sidebar::known_owner(s, &row.id).map(str::to_owned));
         let owner_unknown = owner.is_none() && !s.mission_owners_known && s.data.is_some();
         let pending_owner = owner_unknown.then(|| (row.id.clone(), !s.recents.is_pending()));
         let header = recent_header(s, &summary, owner.as_deref());
@@ -2558,6 +2560,7 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         s.selected = s.teammates.iter().position(|mate| mate.id == header.id).unwrap_or(usize::MAX);
         begin_ledger(s, row.id, row.title, header, None, tx);
         s.pending_open_owner = pending_owner;
+        s.opened_live_owner = opened_live_owner;
         switch_recent_draft(s, previous_draft);
         return;
     }

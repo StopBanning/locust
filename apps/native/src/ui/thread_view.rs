@@ -2584,7 +2584,13 @@ fn shown_header_owner<'a>(s: &'a State, opened: &'a Teammate) -> Option<&'a Team
     let started_for = s.own_turn.as_ref()
         .filter(|turn| turn.tip.as_deref().is_some_and(|tip| Some(tip) == shown))
         .and_then(|turn| recent_run_owner(s, &turn.conversation));
-    let id = started_for.or_else(|| shown.and_then(|id| s.mission_owners.get(id).map(String::as_str)))
+    // App.tsx:7631–7637: the already named run that the sidebar opened
+    // also supplied its owner. Only that exact run beats the held profile;
+    // a follow-up's new tip still uses its own recorded owner.
+    let captured = s.opened_live_owner.as_ref()
+        .filter(|(mission,_)| Some(mission.as_str()) == shown)
+        .map(|(_,owner)| owner.as_str());
+    let id = started_for.or(captured).or_else(|| shown.and_then(|id| s.mission_owners.get(id).map(String::as_str)))
         .unwrap_or(opened.id.as_str());
     s.teammates.iter().find(|mate| mate.id == id)
 }

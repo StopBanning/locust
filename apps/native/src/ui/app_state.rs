@@ -777,6 +777,9 @@ pub(super) struct State {
     /// The recent row opened before the profile owner answer. The boolean
     /// asks for the existing history reader only if no answer was underway.
     pub(super) pending_open_owner: Option<(String, bool)>,
+    /// A named run's own owner was known before a sidebar open. Prefer
+    /// that exact run over the profile snapshot until a different tip.
+    pub(super) opened_live_owner: Option<(String, String)>,
     pub(super) relay_live: native::RelayLiveState,
     pub(super) ledger_failures: std::collections::BTreeMap<String, String>,
     #[cfg(test)]
@@ -1209,6 +1212,7 @@ impl Default for State {
             mission_owners: HashMap::new(),
             mission_owners_known: false,
             pending_open_owner: None,
+            opened_live_owner: None,
             relay_live: native::RelayLiveState::default(),
             ledger_failures: Default::default(),
             #[cfg(test)]
