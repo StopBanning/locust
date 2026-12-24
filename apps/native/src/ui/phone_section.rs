@@ -2310,7 +2310,7 @@ mod tests {
             self.frames.lock().unwrap().push(val.clone());
             let kind = val.get("t").and_then(serde_json::Value::as_str).unwrap_or("");
             let id = val.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
-            if kind == "pair-open" && id.is_some() {
+            if matches!(kind, "pair-open" | "github-open" | "github-close") && id.is_some() {
                 let held = self.pair_open_hold.lock().unwrap().clone();
                 if let Some(held) = held { held(); }
             }
@@ -3765,12 +3765,64 @@ mod tests {
             wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("phone answer wakes the window");
             rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
             rt.frame(0.0);
-            if all_text(&rt.elements()).contains(OPENING_IN_BROWSER) { break; }
+            if all_text(&rt.elements()).contains(OPENING_IN_BROWSER)
+                && by_key(&rt.elements(), "phone-switch").is_some_and(|e| e.focusable)
+            { break; }
             assert!(Instant::now() < deadline, "desk code was not painted");
         }
         assert_eq!(opened.lock().unwrap().len(), 1);
         assert!(by_key(&rt.elements(), "phone-switch").unwrap().focusable);
         assert!(enter.try_recv().is_err());
+    }
+
+    // PhoneSettings.tsx:198–199 uses the same busy promise road for GitHub.
+    #[test]
+    fn job210_phone_github_link_waits_off_thread_and_wakes_its_button() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        let (_root, store) = temp_store("held-github");
+        let relay = FakeRelay::new();
+        let mut rt = headless_phone_window(store, &relay);
+        let (wake, wakes) = mpsc::channel();
+        rt.update(move |s, _| setup(s, Arc::new(move || { let _ = wake.send(()); })));
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|p| p.connected));
+        let (entered, enter) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let released = Mutex::new(released);
+        let ui = std::thread::current().id();
+        *relay.pair_open_hold.lock().unwrap() = Some(Arc::new(move || {
+            let worker = std::thread::current().id();
+            let _ = entered.send(worker);
+            if worker != ui { let _ = released.lock().unwrap().recv_timeout(Duration::from_secs(30)); }
+        }));
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let seen = opened.clone();
+        rt.state.phone_anywhere_link.set_test_open_browser(Arc::new(move |url| seen.lock().unwrap().push(url.to_owned())));
+        click_key(&mut rt, "phone-github-btn");
+        assert_ne!(enter.recv_timeout(Duration::from_secs(30)).unwrap(), ui);
+        let els = rt.elements();
+        let btn = by_key(&els, "phone-github-btn").unwrap();
+        assert_eq!(btn.label.as_deref(), Some("Sign in with GitHub"));
+        assert!(!btn.focusable);
+        click_key(&mut rt, "phone-github-btn");
+        assert!(enter.try_recv().is_err());
+        assert!(opened.lock().unwrap().is_empty());
+        // Navigating back to this page must read the held state, not the occupied serial lock.
+        rt.update(|s, _| read(s));
+        rt.frame(0.05);
+        assert!(!by_key(&rt.elements(), "phone-github-btn").unwrap().focusable);
+        while wakes.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("GitHub receipt wakes the window");
+            rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
+            rt.frame(0.0);
+            if by_key(&rt.elements(), "phone-github-btn").is_some_and(|e| e.focusable) { break; }
+            assert!(Instant::now() < deadline);
+        }
+        assert_eq!(opened.lock().unwrap().len(), 1);
     }
 
     #[test]
