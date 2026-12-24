@@ -970,6 +970,7 @@ impl PullLinkReader {
         let finished_at = (self.now)();
         {
             let mut cache = lock(&self.cache);
+            cache.retain(|_, kept| finished_at.saturating_sub(kept.at) < self.cache_for_ms);
             cache.insert(
                 key.clone(),
                 CachedLink {
