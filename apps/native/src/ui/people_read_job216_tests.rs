@@ -267,3 +267,62 @@ fn job216_a_held_team_receipt_cannot_restore_a_rule_removed_after_its_read() {
     landed(&mut rt,&wake);
     assert!(rt.state.people_panel.rules.is_empty());
 }
+
+// Screens.tsx:820–826 and App.tsx:4657–4695: a memory refresh must not
+// strand a pending spending/roster read. The next opening keeps its last
+// actual spending answer while the new Team request is still held.
+#[test]
+fn job218_memory_notice_during_a_month_read_keeps_the_new_spending_answer() {
+    let (_dir, store) = scratch();
+    let mut team = saved_team("Fixture teammate");
+    team["missionOwners"] = json!({"m_month":"tm_one"});
+    team["teammates"][0]["monthlyLimitUsd"] = json!(10.0);
+    store.save_json("teammates.json", &team).unwrap();
+    store.save_json("memories.json", &memory("First memory")).unwrap();
+    let write_spend = |usd: f64| {
+        let at = chrono::Local::now().to_rfc3339();
+        let rows = [
+            json!({"schemaVersion":27,"recordType":"mission.created","metadata":{
+                "missionId":"m_month","runtime":"codex","model":"fixture-model","createdAt":at,"prompt":"Fixture"}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{
+                "sequence":1,"occurredAt":at,"type":"run.completed","payload":{"usage":{"usd":usd}}}}),
+        ];
+        std::fs::write(store.ledger_dir().unwrap().join("m_month.jsonl"),
+            rows.iter().map(|row|format!("{row}\n")).collect::<String>()).unwrap();
+    };
+    write_spend(1.25);
+    let mut rt = fixture(&store, true);
+    command(&mut rt, '2');
+    rt.update(|s,_| wait_for_profile_test(s));
+    settle(&mut rt);
+    assert!(shown(&rt, "$1.25 of $10.00"), "the first month answer is drawn");
+    write_spend(2.75);
+    let (entered, release, wake, _) = held(&mut rt);
+    // Let the real periodic Team look reach the next month deadline without sleeping.
+    rt.update(|s,_| {
+        s.people_panel.month_read = Some(std::time::Instant::now() - Duration::from_secs(31));
+        poll(s);
+    });
+    entered.recv_timeout(Duration::from_secs(30)).expect("the month look reached its worker");
+    let (x,y) = rt.find("sidebar-home-button").or_else(|| rt.find("rail-home-button")).expect("the real Home button");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    settle(&mut rt);
+    assert!(pages::is(&rt.state, pages::Page::Home));
+    store.save_json("memories.json", &memory("New memory from a run")).unwrap();
+    rt.update(|s,_| heard_memory_changed(s, &locust_core::people::MemoryChanged {
+        by:"Fixture teammate".into(), kept:vec!["New memory from a run".into()], ..Default::default()
+    }));
+    release.send(()).unwrap();
+    landed(&mut rt, &wake);
+    // Return while the new opening read is held: whether the earlier
+    // Memory answer displaced the month is visible on the real card now.
+    let (entered, release, wake, _) = held(&mut rt);
+    command(&mut rt, '2');
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    let new_spending = shown(&rt, "$2.75 of $10.00");
+    let old_spending = shown(&rt, "$1.25 of $10.00");
+    release.send(()).unwrap();
+    landed(&mut rt, &wake);
+    assert!(new_spending && !old_spending, "the pending month was lost behind the memory notice");
+}
