@@ -338,3 +338,6 @@ fn job215_d3_mounted_both_agents_sign_in_and_stop_through_the_engine_owner() {
     press(&mut w.rt, "cloud-setup-Close");
     assert!(w.rt.find("cloud-setup-dialog").is_none());
 }
+
+#[path = "cloud_window_attachment_continuous_tests.rs"]
+mod attachments;
