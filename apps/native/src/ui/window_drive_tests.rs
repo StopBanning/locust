@@ -5089,6 +5089,7 @@ fn install_runs_the_rows_line_and_says_how_it_ended() {
         through_cli: false,
         checking: false,
     };
+    let still_missing = missing.clone();
     rt.update(move |s, _| {
         crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
@@ -5107,6 +5108,18 @@ fn install_runs_the_rows_line_and_says_how_it_ended() {
     pump(&mut rt, "the second install ends", |s| !s.agents_install_job.is_pending() && s.agents_install.outcome.as_ref().is_some_and(|(_, o)| o.is_ok()));
     assert!(rt.state.settings_panel.agents_job.is_pending() || rt.state.settings_panel.agents.is_some(), "looks again");
     assert!(!text_in(&rt, "agents-section").join(" ").contains("could not write"), "the failure is gone");
+    // An install that faults (the stand-in has no answer left) still ends, says so, and can be pressed again.
+    rt.update(move |s, _| {
+        s.settings_panel.agents_job.cancel();
+        s.settings_panel.agents = Some(vec![still_missing]);
+    });
+    settle(&mut rt);
+    click(&mut rt, "agents-install-opencode");
+    pump(&mut rt, "the faulted install ends", |s| !s.agents_install_job.is_pending() && s.agents_install.outcome.as_ref().is_some_and(|(_, o)| o.is_err()));
+    settle(&mut rt);
+    assert!(text_in(&rt, "agents-section").join("\n").contains("OpenCode was not installed."), "the fault is said");
+    let again = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("agents-install-opencode")).expect("Install is back");
+    assert!(again.focusable && again.label.as_deref() != Some("Installing\u{2026}"), "{again:?}");
     on_quit(&mut rt.state, &mut Tx::default());
 }
 

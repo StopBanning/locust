@@ -1518,7 +1518,8 @@ fn admit_judge(
 
     for col in &cmp.slots {
         let Some(newest) = col.mission_ids.last() else { continue };
-        let Some((text, ran)) = spoken.get(newest).cloned() else { continue };        let mut diff = None;
+        let Some((text, ran)) = spoken.get(newest).cloned() else { continue };
+        let mut diff = None;
         let mut check = None;
         if cmp.changes && cmp.changes_in != Some(ChangesIn::Folder)
             && let Some(ref f) = folder

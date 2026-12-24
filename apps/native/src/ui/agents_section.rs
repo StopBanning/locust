@@ -691,7 +691,16 @@ fn install(s: &mut State, id: String, name: String) {
         let Some(installer) = installer else {
             return (id, Err(locust_core::agent_install::Failure { what: "No install runs in a test.".into(), next: "Nothing was changed.".into(), restart: false, command: None }));
         };
-        let outcome = installer.install(&id, &name, None, &mut |said| *line.lock().unwrap_or_else(|e| e.into_inner()) = said.to_owned());
+        // A fault is an answer too: without one the row would say Installing for good.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            installer.install(&id, &name, None, &mut |said| *line.lock().unwrap_or_else(|e| e.into_inner()) = said.to_owned())
+        }))
+        .unwrap_or_else(|_| Err(locust_core::agent_install::Failure {
+            what: format!("{name} was not installed."),
+            next: "The install stopped on a fault in Locust. Try again.".into(),
+            restart: false,
+            command: None,
+        }));
         (id, outcome)
     });
 }
