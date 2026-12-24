@@ -22,6 +22,7 @@ fn fixture_with_html(dark: bool, name: &str, html: &str) -> (Folder, rune::Runti
     s.demo = false;
     s.ledger.as_mut().unwrap().header.folder = Some(folder.0.to_string_lossy().into_owned());
     crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: name.into(), start: 0, end: 0 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::with_text(s, crate::view, (1219.0, 800.0), rune::Env::new(dark, 1.0),
         rune::text::TextSystem::new(crate::look::FONTS, ("Figtree", "Geist Mono")));
     rt.frame(0.25);

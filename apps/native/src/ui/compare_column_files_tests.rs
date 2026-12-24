@@ -139,6 +139,8 @@ fn job183_a46_an_open_in_the_second_column_uses_its_own_worktree() {
         "the result's diff says what this turn recorded, not the conversation's current disk text: {words}");
     let open = key(&rt, OPEN).expect("Open for the checked column file");
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert_eq!(rt.state.file_view_folder.as_ref(), Some(&f.worktree));
     assert!(rt.find("file-reader").is_some(), "the real viewer mounts beside Compare");
     assert_eq!(rt.state.file_view.as_ref().and_then(|(_, text)| text.as_deref().ok()), Some("the second column's current words"));
@@ -164,6 +166,8 @@ fn job183_a46_a_removed_or_kept_away_copy_cannot_open_a_stale_action() {
     f.store.keep(&f.compare, CompareSlotId::A, None).unwrap();
     // Keep is already saved on disk, but the mounted view is still the one that offered Open.
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert!(rt.state.file_view.is_none(), "a stale control cannot open a file from a dropped column");
 }
 
@@ -180,6 +184,8 @@ fn job183_a46_a_link_outside_the_column_is_not_opened_or_revealed() {
     std::fs::remove_file(&member).unwrap();
     std::os::unix::fs::symlink(f.folder.join("conversation/same.txt"), &member).unwrap();
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     press(&mut rt, &reveal);
     assert!(rt.state.file_view.is_none(), "the old Open cannot follow a replacement link out of the worktree");
     assert!(REVEALS.with_borrow(|targets| targets.as_ref().unwrap().is_empty()));
@@ -193,6 +199,8 @@ fn job183_a46_deleting_a_copy_does_not_fall_back_to_the_conversation() {
     let open = key(&rt, OPEN).expect("Open was available before the copy disappeared");
     std::fs::remove_dir_all(&f.worktree).unwrap();
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert!(rt.state.file_view.is_none());
 }
 
@@ -204,6 +212,8 @@ fn job183_a46_only_the_missing_file_gets_a_refusal_in_the_retained_column() {
     let open = key(&rt, OPEN).expect("the second column's Open");
     std::fs::remove_file(f.worktree.join("same.txt")).unwrap();
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert_eq!(rt.state.file_view_folder.as_ref(), Some(&f.worktree));
     assert!(rt.find("file-reader/refused").is_some());
     assert_eq!(rt.state.file_view.as_ref().and_then(|(_, result)| result.as_ref().err()).map(String::as_str),

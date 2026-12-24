@@ -118,6 +118,7 @@ fn a_file_a_reply_names_opens_from_the_folder_the_conversation_ran_in() {
     std::fs::write(ran.join("same-name.txt"), "from the conversation").unwrap();
     std::fs::write(open.join("same-name.txt"), "from the window").unwrap();
     crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: "same-name.txt".into(), start: 0, end: 0 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let (_, body) = s.file_view.as_ref().expect("the viewer opened");
     assert!(body.as_ref().is_ok_and(|text| text.contains("from the conversation")), "{body:?}");
 }

@@ -40,6 +40,7 @@ fn setup(dark: bool, truncated: bool) -> (Scratch, State) {
         edit("second", EDITED, truncated),
     ];
     open_file(&mut s, FileTarget { path: PATH.into(), start: 0, end: 0 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     (root, s)
 }
 
@@ -116,6 +117,7 @@ fn history_does_not_follow_an_open_file_to_another_thread_or_file() {
         let folder = s.ledger.as_ref().unwrap().header.folder.clone().unwrap();
         std::fs::write(Path::new(&folder).join("other.md"), "Unchanged file.").unwrap();
         open_file(s, FileTarget { path: "other.md".into(), start: 0, end: 0 });
+        crate::reply_actions::wait_for_file_open_test(s);
     });
     rt.frame(0.25);
     assert!(words(&rt, "Unchanged file."));

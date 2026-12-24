@@ -160,6 +160,8 @@ fn offers_to_open_a_file_it_touched_not_only_to_go_find_it() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.0);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert_eq!(rt.state.file_view.as_ref().map(|(t, _)| t.path.as_str()), Some("docs/report.md"));
 }
 
@@ -223,4 +225,94 @@ fn says_only_a_refusal_one_of_its_own_rows_asked_for() {
     assert!(said_with(&row).contains("That file is not there. The teammate named it but did not write it."));
     assert!(!said_with("file-reader").contains("That file is not there."), "the viewer's refusal is not the fold's");
     assert!(!said_with("conv/c2/file/0").contains("That file is not there."), "another fold's row's refusal is not this one's");
+}
+
+// App.tsx:2296–2348 installs a document on the host's answer, not before.
+// The real Open on an edited file keeps the old viewer and the typing
+// surface, waits for one worker, and only the current origin gets its reply.
+#[test]
+fn job217_a_held_file_read_keeps_the_window_alive_and_only_the_original_view_gets_it() {
+    use std::{sync::mpsc, path::PathBuf};
+    struct Clean(PathBuf);
+    impl Drop for Clean { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    for (path, changed) in [("docs/report.md",false),("docs/report.docx",false),("docs/report.md",true)] {
+        let root = std::env::temp_dir().join(format!("locust-held-reader-{}", locust_core::invariants::unique_nanos()));
+        let _clean = Clean(root.clone());
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        if path.ends_with(".docx") {
+            std::fs::write(root.join(path), include_bytes!("../../../desktop/test/documents/report-python-docx.docx")).unwrap();
+        } else {
+            std::fs::write(root.join(path),"# The freshly read report\n").unwrap();
+        }
+        let patch = format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1,2 @@\n first line\n+second line");
+        FOLD_ITEM.with(|drawn| *drawn.borrow_mut()=Some(ledger::Item::Tool {
+            name:"edit".into(),summary:String::new(), detail:Box::new(ledger::ToolDetail {
+                id:"c1".into(),patch:Some(locust_core::activity_entries::Patch {text:patch,added:1,removed:0,truncated:false}),
+                ..Default::default()
+            }),status:ledger::Status::Done
+        }));
+        let mut s = State::default();
+        s.teammates.push(Teammate { id:"tm_first".into(), name:"Wren".into(), role:String::new(), runtime:None,
+            model:None,account:None,busy:false,runs_in:"ask".into(),folder:Some(root.to_string_lossy().into_owned()) });
+        s.teammates.push(Teammate { id:"tm_other".into(),name:"Other".into(),role:String::new(),runtime:None,
+            model:None,account:None,busy:false,runs_in:"ask".into(),folder:Some(root.to_string_lossy().into_owned()) });
+        s.conversations.insert("tm_first".into(),Conversation {conversation_id:Some("m_first".into()),turns:vec![]});
+        s.conversations.insert("tm_other".into(),Conversation {conversation_id:Some("m_other".into()),turns:vec![]});
+        s.demo = true;
+        s.browser.initialized = true;
+        s.settings_panel.agents=Some(vec![]);
+        crate::pages::show_without_draft(&mut s,crate::pages::Page::Conversation);
+        install_view(&mut s,FileTarget {path:"old.md".into(),start:0,end:0},Ok("Previously opened words".into()),Some(&root));
+        let (wake,woke)=mpsc::channel();
+        s.waiting.set_waker(Arc::new(move || {let _=wake.send(());}));
+        let (began,entered)=mpsc::channel();
+        let (release,held)=mpsc::channel();
+        let main=std::thread::current().id();
+        s.file_open_hold=Some(Box::new(move || {
+            let worker=std::thread::current().id();
+            began.send(worker).unwrap();
+            if worker!=main {held.recv_timeout(Duration::from_secs(30)).expect("release the real document read");}
+        }));
+        let mut rt=Box::new(rune::Runtime::new(s,|s,_| row()
+            .child(col().w(500.0).child(FOLD_ITEM.with(|item| item.borrow().as_ref().map(|item|
+                crate::activity_drawers::activity_item(item,&Palette::new(true),s,"reader-fixture")).unwrap_or_else(col)))
+                .child(rune::text_input(&s.draft,type_::BODY).w(300.).key("reader-typing").on_edit(|s:&mut State|&mut s.draft)))
+            .children(viewer_on(s,&Palette::new(true),"darwin",&[])),
+            (1100.,900.),rune::Env::new(true,1.)));
+        for _ in 0..8 {rt.frame(0.05);}
+        let open=rt.elements().into_iter().find(|e|e.key.as_deref().is_some_and(|k|k.ends_with("/view"))).unwrap().key.unwrap();
+        press(&mut rt,&open);
+        assert_ne!(entered.recv_timeout(Duration::from_secs(30)).expect("the file Open reached its worker"),main);
+        assert_eq!(rt.state.file_view.as_ref().unwrap().0.path,"old.md");
+        assert!(said(&rt).contains("Previously opened words"));
+        rt.update(|s,_|s.file_open_hold=Some(Box::new(|| panic!("duplicate file read"))));
+        press(&mut rt,&open);
+        assert!(rt.state.file_open_hold.is_some(),"the same pending Open cannot create a second worker");
+        rt.update(|s,_|s.file_open_hold=None);
+        press(&mut rt,"reader-typing");
+        rt.key(rune::Key::Text("the window still answers".into()).into());
+        rt.frame(0.016);
+        assert_eq!(rt.state.draft.text,"the window still answers");
+        if changed {
+            rt.update(|s,_|s.selected=1);
+            rt.frame(0.016);
+        }
+        while woke.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        let until=std::time::Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,tx|crate::poll_data(s,0.5,tx));
+            rt.frame(0.016);
+            if rt.state.file_open.pending.is_none() {break;}
+            woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the document answer wakes the window");
+        }
+        assert_eq!(rt.state.draft.text,"the window still answers");
+        if changed {
+            assert_eq!(rt.state.file_view.as_ref().unwrap().0.path,"old.md","the stale answer never becomes the new conversation's file");
+        } else {
+            assert_eq!(rt.state.file_view.as_ref().unwrap().0.path,path);
+            let expected=if path.ends_with(".docx") {"Quarterly Report"} else {"The freshly read report"};
+            assert!(said(&rt).contains(expected),"the accepted read supplies its actual parsed content");
+        }
+    }
 }

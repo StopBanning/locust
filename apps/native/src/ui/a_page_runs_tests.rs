@@ -462,6 +462,7 @@ fn file_viewer_page_uses_workspace_json_fallback_refuses_outside_and_stays_confi
     s.conversations.insert("tm".into(), Default::default());
     crate::pages::show(&mut s, crate::pages::Page::Conversation);
     reply_actions::open_file(&mut s, reply_actions::FileTarget { path: "site/index.html".into(), start: 1, end: 1 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::new(
         s,
         |s, _| reply_actions::viewer(s, &Palette::new(true)).unwrap_or_else(col),

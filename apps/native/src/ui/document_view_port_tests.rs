@@ -51,6 +51,7 @@ fn document_view_opens_a_deck_with_its_slide_number_and_title_on_the_same_ruled_
     crate::scenes::composer_base_scene(&mut s, false);
     s.teammates[s.selected].folder = Some(dir.0.to_string_lossy().into_owned());
     open_file(&mut s, FileTarget { path: "deck.pptx".into(), start: 0, end: 0 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::new(
         s, |s, _| viewer_on(s, &Palette::new(true), "darwin", &[]).unwrap(),
         (1200.0, 900.0), rune::Env::new(true, 1.0),

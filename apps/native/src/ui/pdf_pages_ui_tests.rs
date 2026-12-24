@@ -83,6 +83,7 @@ fn viewer_on_file(folder: &std::path::Path, path: &str) -> rune::Runtime<State> 
     s.conversations.insert("tm".into(), Default::default());
     s.image_cache = Some(std::sync::Arc::new(rune::ImageCache::new(std::sync::Arc::new(|| {}))));
     crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: path.into(), start: 1, end: 1 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::new(
         s,
         |s, _| crate::reply_actions::viewer_on(s, &Palette::new(false), "darwin", &[]).unwrap(),

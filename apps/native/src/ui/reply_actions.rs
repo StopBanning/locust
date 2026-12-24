@@ -302,17 +302,129 @@ pub(super) fn open_file(s: &mut State, target: FileTarget) {
     open_file_in(s, target, root.as_deref());
 }
 
-/// App.tsx:2268–2274,2326–2335: the caller's resolved folder owns both the read and the mounted viewer.
-/// The Files card passes the turn's checked worktree rather than asking this conversation for a new folder.
+/// App.tsx:2296–2348: a host read answers before its viewer is installed.
+/// Keep the last open file while the new read waits, not an invented loading
+/// pane or an empty document. The caller's exact folder owns the read.
 pub(super) fn open_file_in(s: &mut State, target: FileTarget, folder: Option<&Path>) {
-    let body = folder
-        .ok_or_else(|| "This conversation has no folder.".into())
-        // A picture is drawn by the viewer itself (step_pictures::thread_picture), never read as text.
-        .and_then(|root| if locust_core::image_files::is_image_path(&target.path) { Ok(String::new()) } else { read_document(root, &target) });
-    install_view(s, target, body, folder);
+    if folder.is_none() || locust_core::image_files::is_image_path(&target.path) {
+        // Raster image decoding already has the picture worker. A missing
+        // folder has nothing on disk to ask for.
+        let body = folder.map(|_| String::new()).ok_or_else(|| "This conversation has no folder.".into());
+        install_view(s, target, body, folder);
+        return;
+    }
+    let folder = folder.unwrap().to_path_buf();
+    let read_target = target.clone();
+    let read_folder = folder.clone();
+    request_file(s, target, Some(folder), None, move || Some(read_at(read_target, read_folder)));
+}
+
+/// The column's own worker checks the durable comparison and its file
+/// containment before providing the exact admitted folder/target.
+pub(super) fn open_file_for_column(
+    s: &mut State, target: FileTarget, column: crate::compare_view::ColumnFiles,
+    check: impl FnOnce() -> Option<(FileTarget, PathBuf, Option<String>)> + Send + 'static,
+) {
+    let folder = column.folder().map(Path::to_path_buf);
+    request_file(s, target, folder, Some(column), move || {
+        let (target, folder, refused) = check()?;
+        Some(match refused {
+            Some(why) => FileRead { target, folder, document: Err(why) },
+            None => read_at(target, folder),
+        })
+    });
+}
+
+#[derive(PartialEq, Eq)]
+struct OpenOrigin {
+    page: crate::pages::Page,
+    visit: u64,
+    draft: Option<String>,
+    folder: Option<String>,
+    project: Option<String>,
+}
+impl OpenOrigin {
+    fn current(s: &State) -> Self {
+        Self {
+            page: page_shown(s), visit: s.page_visit,
+            draft: crate::composer_wiring::conversation_draft_key(s),
+            folder: selected_conversation(s).and_then(|(t,_)| t.folder.clone()),
+            project: s.home.folder_path.clone(),
+        }
+    }
+}
+
+struct PendingFile {
+    target: FileTarget,
+    folder: Option<PathBuf>,
+    origin: OpenOrigin,
+    column: Option<crate::compare_view::ColumnFiles>,
+}
+#[derive(Default)]
+pub(super) struct FileReads {
+    // One independent serial Latest slot. Superseding an opening keeps its
+    // answer out, even if the old PDF extraction is still writing its pages.
+    job: Option<rune::Latest<Option<FileRead>>>,
+    pending: Option<PendingFile>,
+}
+
+fn request_file(
+    s: &mut State, target: FileTarget, folder: Option<PathBuf>,
+    column: Option<crate::compare_view::ColumnFiles>,
+    read: impl FnOnce() -> Option<FileRead> + Send + 'static,
+) {
+    let origin = OpenOrigin::current(s);
+    let column_key = column.as_ref().map(|column| column.menu_key());
+    if s.file_open.pending.as_ref().is_some_and(|pending|
+        pending.target == target && pending.folder == folder && pending.origin == origin
+            && pending.column.as_ref().map(|column| column.menu_key()) == column_key)
+    { return; }
+    #[cfg(test)]
+    let held = s.file_open_hold.take();
+    let panic_refusal = if column.is_none() { folder.as_ref().map(|folder| FileRead {
+        target: target.clone(), folder: folder.clone(),
+        document: Err("Locust could not read that file. Nothing was changed.".into()),
+    }) } else { None };
+    let job = s.file_open.job.get_or_insert_with(|| s.waiting.sibling().own_workers());
+    job.request((), move |()| {
+        #[cfg(test)]
+        if let Some(held) = held { held(); }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(panic_refusal)
+    });
+    s.file_open.pending = Some(PendingFile { target, folder, origin, column });
+}
+
+pub(super) fn cancel_file_open(s: &mut State) {
+    s.file_open.pending = None;
+    if let Some(job) = &s.file_open.job { job.cancel(); }
+}
+
+pub(super) fn poll_file_open(s: &mut State) -> bool {
+    let Some(job) = &s.file_open.job else { return false };
+    if job.is_pending() { return false; }
+    let Some(pending) = s.file_open.pending.take() else { return false };
+    let Some(Some(answer)) = job.take() else { return false };
+    if pending.origin != OpenOrigin::current(s)
+        || pending.column.as_ref().is_some_and(|column| !column.active(s)) { return false; }
+    let FileRead { target, folder, document } = answer;
+    let body = document.map(|document| document.install(&folder, &target.path));
+    install_view(s, target, body, Some(&folder));
+    s.compare.file_column = pending.column;
+    true
+}
+
+#[cfg(test)]
+pub(super) fn wait_for_file_open_test(s: &mut State) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while s.file_open.pending.is_some() {
+        poll_file_open(s);
+        assert!(std::time::Instant::now() < until, "the file read never answered");
+        std::thread::yield_now();
+    }
 }
 
 pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<String, String>, folder: Option<&Path>) {
+    cancel_file_open(s);
     s.compare.file_column = None;
     s.file_view = Some((target, body));
     s.file_view_folder = folder.map(Path::to_path_buf);
@@ -322,8 +434,43 @@ pub(super) fn install_view(s: &mut State, target: FileTarget, body: Result<Strin
     crate::file_view_page::opened(s);
 }
 
+struct FileRead {
+    target: FileTarget,
+    folder: PathBuf,
+    document: Result<ReadDocument, String>,
+}
+fn read_at(target: FileTarget, folder: PathBuf) -> FileRead {
+    let document = if locust_core::image_files::is_image_path(&target.path) {
+        Ok(ReadDocument::Words(String::new()))
+    } else { read_document(&folder, &target) };
+    FileRead { target, folder, document }
+}
+
+// Return parsed objects together with the text. A superseded read must not
+// replace the live viewer's cache for a path that was opened again.
+enum ReadDocument {
+    Words(String),
+    Pdf(String, crate::pdf_pages_ui::RememberedPdf),
+    Office(String, crate::office::OfficeDocument),
+    Sheet(String, crate::office::Workbook),
+}
+
+impl ReadDocument {
+    fn install(self, root: &Path, path: &str) -> String {
+        match self {
+            Self::Words(words) => words,
+            Self::Pdf(words, reading) => {
+                crate::pdf_pages_ui::keep_prepared(root, path, reading);
+                words
+            }
+            Self::Office(words, doc) => { keep_office_document(root, path, doc); words }
+            Self::Sheet(words, book) => { crate::sheet_view::keep(root, path, book); words }
+        }
+    }
+}
+
 /// UTF-8 text, or extracted PDF/office/sheet words when the path is one of those.
-fn read_document(root: &Path, target: &FileTarget) -> Result<String, String> {
+fn read_document(root: &Path, target: &FileTarget) -> Result<ReadDocument, String> {
     let ext = crate::file_menu::file_extension(&target.path);
     if ext == "pdf" || crate::pdf::is_pdf_path(&target.path) {
         let name = crate::file_menu::file_base_name(&target.path);
@@ -336,36 +483,31 @@ fn read_document(root: &Path, target: &FileTarget) -> Result<String, String> {
             &name,
             crate::pdf::MAX_PICTURES,
         )?;
-        // Its pages, for the viewer to draw (pdf_pages_ui, Electron PdfPages).
-        crate::pdf_pages_ui::keep(root, &target.path, readable);
+        let pages = crate::pdf_pages_ui::prepare_read(root, &target.path, readable);
         let bytes = std::fs::read(&abs).map_err(|e| e.to_string())?;
         let reading = crate::pdf::read_pdf_bytes(&bytes)?;
-        return Ok(crate::pdf::reading_text(&name, &reading));
+        return Ok(ReadDocument::Pdf(crate::pdf::reading_text(&name, &reading), pages));
     }
     if ext == "docx" || ext == "pptx" {
         let bytes = read_office_file(root, target)?;
         let doc = crate::office::read_office(&bytes, &ext)?;
         let words = crate::office::document_words(&crate::file_menu::file_base_name(&target.path), &doc);
-        keep_office_document(root, &target.path, doc);
-        return Ok(words);
+        return Ok(ReadDocument::Office(words, doc));
     }
     if ext == "xlsx" {
         let bytes = read_office_file(root, target)?;
         let book = crate::office::read_xlsx(&bytes)?;
         let words = format_workbook(&book);
-        // Its grid, for the viewer to draw (sheet_view, Electron SheetView).
-        crate::sheet_view::keep(root, &target.path, book);
-        return Ok(words);
+        return Ok(ReadDocument::Sheet(words, book));
     }
     if ext == "csv" || ext == "tsv" {
         let text = read_sheet_text(root, target)?;
         // Named after the file, as Electron's host names it (`csvWorkbook(name, ...)`).
         let book = crate::office::read_csv(crate::file_menu::file_base_name(&target.path).as_str(), &text, ext == "tsv");
         let words = format_workbook(&book);
-        crate::sheet_view::keep(root, &target.path, book);
-        return Ok(words);
+        return Ok(ReadDocument::Sheet(words, book));
     }
-    read_file(root, target)
+    read_file(root, target).map(ReadDocument::Words)
 }
 
 /// main/index.ts:7049–7066,7072–7090: Office and spreadsheet reads keep the same folder containment as text.
@@ -1848,6 +1990,7 @@ pub(super) fn viewer_in_slot(s: &State) -> bool {
 }
 
 fn close_view(s: &mut State, tx: &mut Tx) {
+    cancel_file_open(s);
     crate::file_view_page::close(s);
     s.file_view = None;
     s.compare.file_column = None;

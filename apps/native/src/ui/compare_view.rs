@@ -4974,16 +4974,20 @@ impl ColumnFiles {
     }
 
     pub(super) fn open(&self, s: &mut State, path: &str) {
-        let Some(root) = self.current_folder(s) else { return };
+        if !self.active(s) { return; }
+        let Some(data) = s.data.clone() else { return };
+        let recorded = self.recorded_cwd(s);
+        let column = self.clone();
+        let path = path.to_owned();
         let target = |path: String| super::reply_actions::FileTarget { path, start: 0, end: 0 };
-        match self.file_at(&root, path) {
-            Ok(file) => super::reply_actions::open_file_in(s, target(file.to_string_lossy().into_owned()), Some(&root)),
-            Err(ColumnFileRefusal::Missing) => super::reply_actions::install_view(
-                s, target(path.to_owned()), Err(locust_core::text_files::NOT_THERE.into()), Some(&root),
-            ),
-            Err(ColumnFileRefusal::Outside) => return,
-        }
-        s.compare.file_column = Some(self.clone());
+        super::reply_actions::open_file_for_column(s, target(path.clone()), self.clone(), move || {
+            let root = column.checked_folder(&data, recorded.as_deref())?;
+            match column.file_at(&root, &path) {
+                Ok(file) => Some((target(file.to_string_lossy().into_owned()), root, None)),
+                Err(ColumnFileRefusal::Missing) => Some((target(path), root, Some(locust_core::text_files::NOT_THERE.into()))),
+                Err(ColumnFileRefusal::Outside) => None,
+            }
+        });
     }
 
     pub(super) fn reveal(&self, s: &mut State, key: &str, path: &str) {

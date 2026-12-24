@@ -3492,6 +3492,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     bench_opened(s);
     changed |= browser_panel::poll(s, tx);
     changed |= page_points_ui::poll(s);
+    changed |= reply_actions::poll_file_open(s);
     changed |= file_view_page::poll(s, tx);
     changed |= page_card_ui::poll(s, tx);
     changed |= step_pictures::poll_changed(s, now);

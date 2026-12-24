@@ -259,7 +259,7 @@ fn source_stamp(folder: Option<&str>, path: &str) -> std::io::Result<Option<Sour
     }))
 }
 
-struct RememberedPdf {
+pub(super) struct RememberedPdf {
     reading: crate::pdf::ReadablePdf,
     source: Option<SourceStamp>,
 }
@@ -268,12 +268,16 @@ struct RememberedPdf {
 /// it while the file it represents is still the file that was read.
 static READ: LazyLock<Mutex<HashMap<(std::path::PathBuf, String), RememberedPdf>>> = LazyLock::new(Default::default);
 
+pub(super) fn prepare_read(folder: &std::path::Path, path: &str, reading: crate::pdf::ReadablePdf) -> RememberedPdf {
+    RememberedPdf { reading, source: source_stamp(folder.to_str(), path).ok().flatten() }
+}
+
+pub(super) fn keep_prepared(folder: &std::path::Path, path: &str, reading: RememberedPdf) {
+    READ.lock().unwrap_or_else(|e| e.into_inner()).insert((folder.to_path_buf(), path.to_owned()), reading);
+}
+
 pub(super) fn keep(folder: &std::path::Path, path: &str, reading: crate::pdf::ReadablePdf) {
-    let source = source_stamp(folder.to_str(), path).ok().flatten();
-    READ.lock().unwrap_or_else(|e| e.into_inner()).insert(
-        (folder.to_path_buf(), path.to_owned()),
-        RememberedPdf { reading, source },
-    );
+    keep_prepared(folder, path, prepare_read(folder, path, reading));
 }
 
 fn remembered(folder: &std::path::Path, path: &str) -> Option<crate::pdf::ReadablePdf> {

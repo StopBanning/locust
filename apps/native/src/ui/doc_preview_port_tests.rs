@@ -447,6 +447,8 @@ fn open_opens_the_whole_file_in_the_viewer() {
     assert_eq!(open.label.as_deref(), Some("Open brand-guide.md"));
     click(&mut rt, &open);
     rt.frame(1.0 / 60.0);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     let (target, _) = rt.state.file_view.as_ref().expect("the viewer opens");
     assert_eq!(target.path, "brand-guide.md", "the file the change wrote");
 }
