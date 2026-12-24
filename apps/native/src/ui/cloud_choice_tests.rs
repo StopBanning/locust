@@ -993,6 +993,9 @@ fn job215_a_a_receipt_read_before_the_lost_answer_clears_only_its_own_send_after
     press(&mut f.rt, "composer");
     f.rt.paste("Different box");
     read_cloud_receipt(&mut f.rt, &f.marker, "named_while_away");
+    // A later list no longer contains this turn. Its receipt was already
+    // read; the pending admission must not forget it with the list.
+    read_cloud_receipt(&mut f.rt, "another_press", "another_recent_turn");
     lose_cloud_answer(&mut f);
     assert_eq!(f.rt.state.draft.text, "Different box");
     assert!(f.rt.find("cloud-send-uncertain").is_none());
@@ -1070,4 +1073,60 @@ fn job215_a_a_full_existing_ledger_read_proves_a_non_tip_turn_without_a_recent_s
     assert!(f.rt.find("cloud-send-restore").is_none(), "the marker of a non-tip turn was read");
     assert!(f.rt.state.draft.text.is_empty());
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn job215_a_two_uncertain_packets_for_one_box_are_restored_once_each_and_a_stale_action_cannot_restore_the_second() {
+    let (_world, mut rt, _) = cloud_box_with_queue(serde_json::json!([]));
+    let key = super::composer_key(&rt.state).unwrap();
+    rt.update(|s, _| {
+        super::send::keep_uncertain_for_test(s, key.clone(), crate::composer::BoxDraft { words:"First packet".into(), files:vec![], why:None });
+        super::send::keep_uncertain_for_test(s, key, crate::composer::BoxDraft { words:"Second packet".into(), files:vec![], why:None });
+    });
+    settle(&mut rt);
+    let first = super::restore_handle(&rt.state).unwrap();
+    press(&mut rt, "cloud-send-restore");
+    assert_eq!(rt.state.draft.text, "First packet");
+    assert!(rt.find("cloud-send-restore").is_some(), "the second packet was not overwritten");
+    // A stale press callback carrying the first card's exact identity cannot
+    // consume the new card that occupies the same control's place.
+    rt.update(|s, tx| super::restore_uncertain_here(s, tx, first));
+    assert_eq!(rt.state.draft.text, "First packet");
+    assert!(rt.find("cloud-send-restore").is_some());
+    press(&mut rt, "cloud-send-restore");
+    assert_eq!(rt.state.draft.text, "Second packet\n\nFirst packet");
+    assert!(rt.find("cloud-send-restore").is_none());
+}
+
+#[test]
+fn job215_a_restoring_an_unknown_send_does_not_release_the_queue_that_waited_for_its_receipt() {
+    use std::time::{Duration, Instant};
+    let mut f = held_cloud_start();
+    let (wake, landed) = std::sync::mpsc::channel();
+    f.rt.update(|s, _| s.queue_io.set_waker(Arc::new(move || { let _ = wake.send(()); })));
+    press(&mut f.rt, "composer");
+    f.rt.paste("Queued behind that send");
+    press(&mut f.rt, "send");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        f.rt.update_if(|s, tx| crate::composer_wiring::poll_queue_io(s, tx));
+        if f.rt.state.queue_rows.iter().any(|row| row.text == "Queued behind that send") { break; }
+        assert!(Instant::now() < deadline, "the real Queue press did not save");
+        let _ = landed.recv_timeout(Duration::from_millis(50));
+    }
+    lose_cloud_answer(&mut f);
+    press(&mut f.rt, "cloud-send-restore");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        f.rt.update_if(|s, tx| crate::composer_wiring::poll_queue_io(s, tx));
+        if !f.rt.state.queue_io.writing() && f.rt.state.queue_rows.iter().any(|row|
+            row.text == "Queued behind that send" && row.restored) { break; }
+        assert!(Instant::now() < deadline, "the queue handback was not held");
+        let _ = landed.recv_timeout(Duration::from_millis(50));
+    }
+    f.rt.update(|s, tx| crate::composer_wiring::drain_queue_after_turn(s, tx));
+    assert_eq!(f.rt.state.draft.text, "Original words");
+    assert!(f.rt.state.queue_rows.iter().any(|row| row.text == "Queued behind that send" && row.restored && row.cloud_after.is_none()));
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1, "restoring does not release the queue or resend");
+    assert_eq!(f.world.sends.load(Ordering::SeqCst), 0);
 }
