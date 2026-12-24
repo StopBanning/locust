@@ -308,6 +308,7 @@ fn asking_another_model_after_keeping_preserves_the_kept_slot() {
         store.keep(&id, CompareSlotId::A, None).unwrap();
         s.compare.active_id = Some(id.clone());
         reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
     });
     settle(&mut rt);
     assert!(words(&rt).contains("ASK ANOTHER MODEL"));

@@ -1,0 +1,125 @@
+//! The renderer asks for its existing comparison list once, and keeps it
+//! mounted while the main process reads it (App.tsx:2070–2072).
+use super::*;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+fn compare_fixture(store: &store::Store) -> Compare {
+    let cs = locust_core::compare::CompareStore::from_store(store).unwrap();
+    let mut a = CompareRoute::new("codex", "local-a");
+    a.label = Some("First choice".into());
+    let mut b = CompareRoute::new("codex", "local-b");
+    b.label = Some("Second choice".into());
+    let cmp = cs.create(CreateCompareInput {
+        teammate_id: None, prompt:"Compare the alternatives".into(), routes:vec![a,b],
+        changes:false, changes_in:None, blind:false, base:None, rerun_of:None,
+    }).unwrap();
+    cs.add_turn(&cmp.compare_id, CompareSlotId::A, "m_answer_a").unwrap();
+    cs.add_turn(&cmp.compare_id, CompareSlotId::B, "m_answer_b").unwrap()
+}
+
+fn window(store: store::Store, cmp: &Compare) -> Box<rune::Runtime<State>> {
+    let mut s = State::default();
+    s.data = Some(store);
+    s.demo = true;
+    s.browser.initialized = true;
+    s.reduced_motion.set(true);
+    pages::show(&mut s, pages::Page::Compare);
+    s.compare.compares = vec![cmp.clone()];
+    s.compare.loaded = true;
+    s.compare.active_id = Some(cmp.compare_id.clone());
+    for (id, text) in [("m_answer_a", "First answer"), ("m_answer_b", "Second answer")] {
+        s.compare.snapshots.insert(id.into(), ledger::Snapshot {
+            tip:id.into(), items:vec![ledger::Item::Assistant { item_id:"final".into(),text:text.into(),r#final:true }],
+            ..Default::default()
+        });
+    }
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| view(s, &Palette::new(true)), (1219.0,800.0), rune::Env::new(true,1.0)));
+    frames(&mut rt);
+    rt
+}
+
+fn frames(rt: &mut rune::Runtime<State>) {
+    for _ in 0..12 { rt.frame(0.05); }
+}
+
+fn shown(rt: &rune::Runtime<State>, key: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.key.as_deref()==Some(key))
+}
+
+fn add(store: &store::Store, cmp: &Compare, model: &str) -> Compare {
+    let mut route = CompareRoute::new("codex", model);
+    route.label = Some(model.into());
+    locust_core::compare::CompareStore::from_store(store).unwrap().add_column(&cmp.compare_id, route).unwrap()
+}
+
+#[test]
+fn job216_a_held_comparison_list_keeps_the_columns_and_criteria_live_then_wakes() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    let old = compare_fixture(&store);
+    let mut rt = window(store.clone(), &old);
+    assert!(shown(&rt,"compare-name-text-a") || shown(&rt,"compare-name-text-A"));
+    let cs = add(&store,&old,"Third choice");
+    let (entered, entry)=mpsc::channel();
+    let (release, held)=mpsc::channel();
+    let (wake, woke)=mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _=wake.send(()); }));
+    rt.state.compare.list_test_gate=Some(Box::new(move || {
+        entered.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    rt.update(|s,_| reload_compares(s));
+    entry.recv_timeout(Duration::from_secs(30)).unwrap();
+    frames(&mut rt);
+    assert_eq!(on_screen(&rt.state).unwrap().slots.len(),2);
+    assert!(!shown(&rt,"compare-name-text-c") && !shown(&rt,"compare-name-text-C"));
+    rt.update(|_,tx| tx.scroll_into_view("compare-judge-criteria"));
+    frames(&mut rt);
+    let (x,y)=rt.find("compare-judge-criteria").expect("the real criteria box remains");
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.paste("Do not lose these words."); frames(&mut rt);
+    let field=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("compare-judge-criteria")&&!e.exiting).unwrap();
+    assert_eq!(field.text.as_deref(),Some("Do not lose these words."));
+    release.send(()).unwrap();
+    if rt.state.compare.list_job.is_pending() { woke.recv_timeout(Duration::from_secs(30)).expect("the list answers without input"); }
+    let deadline=Instant::now()+Duration::from_secs(30);
+    while rt.state.compare.list_reading.is_some() {
+        rt.update_if(|s,_| poll_compare_list(s)); frames(&mut rt);
+        assert!(Instant::now()<deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(on_screen(&rt.state).unwrap(),&cs);
+    assert!(shown(&rt,"compare-name-text-c") || shown(&rt,"compare-name-text-C"),"the third column is actually drawn");
+    assert_eq!(rt.state.compare.criteria[&old.compare_id].text,"Do not lose these words.");
+}
+
+#[test]
+fn job216_a_refused_or_older_list_cannot_erase_a_newer_comparison_receipt() {
+    let (_dir, store)=crate::org::tests::temp_store();
+    let old=compare_fixture(&store);
+    let mut rt=window(store.clone(),&old);
+    let _third=add(&store,&old,"Third choice");
+    let (entered,entry)=mpsc::channel();
+    let (release,held)=mpsc::channel();
+    rt.state.compare.list_test_gate=Some(Box::new(move||{
+        entered.send(()).unwrap(); held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    rt.update(|s,_|reload_compares(s));
+    entry.recv_timeout(Duration::from_secs(30)).unwrap();
+    let latest=add(&store,&old,"Fourth choice");
+    rt.update(|s,_|merge_admission(s,latest.clone()));
+    frames(&mut rt);
+    assert!(shown(&rt,"compare-name-text-d") || shown(&rt,"compare-name-text-D"));
+    release.send(()).unwrap();
+    let deadline=Instant::now()+Duration::from_secs(30);
+    while rt.state.compare.list_job.is_pending() {
+        assert!(Instant::now()<deadline); std::thread::yield_now();
+    }
+    rt.update_if(|s,_|poll_compare_list(s)); frames(&mut rt);
+    assert!(shown(&rt,"compare-name-text-d") || shown(&rt,"compare-name-text-D"),"a late old list does not undo the new receipt");
+    rt.update(|s,_|wait_for_compares(s));
+    std::fs::write(store.root().join("compares.json"),b"{bad comparison file").unwrap();
+    rt.update(|s,_|{ reload_compares(s); wait_for_compares(s); });
+    frames(&mut rt);
+    assert!(shown(&rt,"compare-name-text-d") || shown(&rt,"compare-name-text-D"),"unknown is not empty");
+    assert_eq!(on_screen(&rt.state).unwrap(),&latest);
+}

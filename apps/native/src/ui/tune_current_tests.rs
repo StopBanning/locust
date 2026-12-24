@@ -195,6 +195,7 @@ fn tune_runs_the_edited_current_on_the_same_route_and_keeping_it_does_not_save_i
             ..Default::default()
         });
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
     });
     settle(&mut rt);
     let key = format!("compare-keep-{}", slot.as_str());

@@ -286,6 +286,7 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cid.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
     });
     settle(&mut rt);
@@ -377,6 +378,7 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
 
     rt.update(|s, tx| {
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
     });
     settle(&mut rt);
@@ -458,6 +460,7 @@ fn keep_this_one_brings_column_change_into_folder_and_other_copies_go() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
     });
     settle(&mut rt);
@@ -516,6 +519,7 @@ fn a_column_run_again_answers_again() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
     });
     settle(&mut rt);
@@ -625,6 +629,7 @@ fn a_benchmark_of_two_runs_reads_as_one_table() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(origin.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
     });
     settle(&mut rt);
@@ -1372,6 +1377,7 @@ fn compare_view_restores_both_silent_native_columns_as_running() {
     rt.update(|s, _| {
         s.compare.snapshots.clear();
         compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         compare_view::poll(s);
     });
     settle(&mut rt);
@@ -1726,6 +1732,7 @@ fn compare_two_changed_copies() -> (Dirs, Store, Runtime<State>, String) {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
     });
     (dirs, store, rt, cmp.compare_id)
 }
@@ -1952,6 +1959,7 @@ fn keep_stop_witness(test: &str, refuse: bool) {
     }
     rt.update(|s, _| {
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
     });
     let copy_root = locust_core::compare_copies::compare_root(&store);
     let copies = [CompareSlotId::A, CompareSlotId::B].into_iter()

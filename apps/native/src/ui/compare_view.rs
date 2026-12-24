@@ -172,6 +172,14 @@ pub(super) struct CompareState {
     hovered_slot: Option<String>,
     pub(super) compares: Vec<Compare>,
     pub(super) loaded: bool,
+    /// App.tsx:2070–2072: one optional list receipt, never a file read
+    /// while building or polling the window. A change during a read asks again.
+    list_job: Latest<Result<Vec<Compare>, String>>,
+    list_asked: Option<(PathBuf, PathBuf)>,
+    list_reading: Option<(PathBuf, PathBuf)>,
+    list_again: bool,
+    #[cfg(test)]
+    list_test_gate: Option<Box<dyn FnOnce() + Send>>,
     pub(super) active_id: Option<String>,
     /// The conversation a Keep became, and the page it was pressed on: opened as soon as it is listed.
     kept_opening: Option<(String, u64)>,
@@ -847,6 +855,7 @@ pub(super) fn file_work_busy(s: &State) -> bool {
 pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
     s.compare.in_place_job.set_waker(waker.clone());
     s.compare.count_job.set_waker(waker.clone());
+    s.compare.list_job.set_waker(waker.clone());
     if let Some(admission) = &s.compare.judge_admission { admission.job.set_waker(waker.clone()); }
     if let Some(admission) = &s.compare.draft_admission { admission.job.set_waker(waker.clone()); }
     if let Some((_, admission)) = &s.compare.retry_admission { admission.job.set_waker(waker.clone()); }
@@ -884,6 +893,9 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
         && request.compare == s.compare.active_id;
     match answer {
         Some(Ok(Some(FileReceipt { compare, initial_list, receipt_problems, ask_refusal }))) => {
+            // A list read started before this durable own receipt may
+            // not replace it when it lands late.
+            if s.compare.list_reading.is_some() { s.compare.list_again = true; }
             // The original poll does its initial file read only when the list is absent. Carry
             // that first list with the worker receipt so landing cannot fall into its git scan.
             if !s.compare.loaded && let Some(list) = initial_list {
@@ -1459,6 +1471,7 @@ impl<T: Send + 'static> Admission<T> {
 }
 
 fn merge_admission(s: &mut State, compare: Compare) {
+    if s.compare.list_reading.is_some() { s.compare.list_again = true; }
     if let Some(shown) = s.compare.compares.iter_mut().find(|old| old.compare_id == compare.compare_id) {
         *shown = compare;
     } else {
@@ -1887,13 +1900,59 @@ fn await_admissions(s: &mut State) {
     }
 }
 
+fn compare_list_scope(s: &State) -> Option<(PathBuf, PathBuf)> {
+    let store = s.data.as_ref()?;
+    Some((store.root().to_owned(), store.electron().to_owned()))
+}
+
 pub(super) fn reload_compares(s: &mut State) {
-    let Some(store) = s.data.as_ref() else { return };
-    if let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(store)
-        && let Ok(list) = cmp_store.list()
-    {
+    let Some(store) = s.data.clone() else { return };
+    let scope = (store.root().to_owned(), store.electron().to_owned());
+    if s.compare.list_reading.is_some() {
+        // One reader: remember a request to read again, rather than
+        // superseding a worker still reading a file of arbitrary size.
+        s.compare.list_again = true;
+        return;
+    }
+    s.compare.list_asked = Some(scope.clone());
+    s.compare.list_reading = Some(scope);
+    s.compare.list_again = false;
+    #[cfg(test)]
+    let gate = s.compare.list_test_gate.take();
+    s.compare.list_job.request(store, move |store| {
+        let answer = locust_core::compare::CompareStore::from_store(&store).and_then(|store| store.list());
+        #[cfg(test)]
+        if let Some(gate) = gate { gate(); }
+        answer
+    });
+}
+
+fn poll_compare_list(s: &mut State) -> bool {
+    let Some(scope) = s.compare.list_reading.clone() else { return false };
+    if s.compare.list_job.is_pending() { return false }
+    let answer = s.compare.list_job.take();
+    s.compare.list_reading = None;
+    let same = compare_list_scope(s).as_ref() == Some(&scope);
+    let again = std::mem::take(&mut s.compare.list_again);
+    if same && !again && let Some(Ok(list)) = answer {
         s.compare.compares = list;
         s.compare.loaded = true;
+    }
+    // An unreadable list is unknown, not a known empty list. Keep the
+    // previous rows and do not retry on every idle poll.
+    if again || !same { reload_compares(s); }
+    true
+}
+
+/// Existing fixtures wait for the same worker receipt before exercising
+/// the original assertion, instead of assuming a synchronous list read.
+#[cfg(test)]
+pub(super) fn wait_for_compares(s: &mut State) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while s.compare.list_reading.is_some() {
+        assert!(std::time::Instant::now() < deadline, "comparison list did not answer");
+        poll_compare_list(s);
+        std::thread::yield_now();
     }
 }
 
@@ -2633,7 +2692,9 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     let Some(store) = s.data.clone() else { return receipt_ended | admissions };
     let mut changed = compare_benchmark::poll_use_model(s) | receipt_ended | admissions;
-    if !s.compare.loaded || s.compare.rerun_dirty.swap(false, Ordering::AcqRel) {
+    changed |= poll_compare_list(s);
+    let rerun = s.compare.rerun_dirty.swap(false, Ordering::AcqRel);
+    if rerun || (s.compare.list_asked != compare_list_scope(s) && (s.compare.list_asked.is_some() || !s.compare.loaded)) {
         reload_compares(s);
         changed = true;
     }
@@ -6810,3 +6871,7 @@ mod compare_judge_note_tests;
 #[cfg(test)]
 #[path = "compare_column_files_tests.rs"]
 mod compare_column_files_tests;
+
+#[cfg(test)]
+#[path = "compare_list_job216_tests.rs"]
+mod compare_list_job216_tests;
