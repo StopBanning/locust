@@ -284,6 +284,13 @@ for line in sys.stdin:
             assert!(Instant::now() < deadline, "The fake native cloud turn never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
+        if which == "run" {
+            let mut duplicate = f.send();
+            duplicate.conversation = Some("mission_prior".into());
+            assert!(matches!(crate::engine_process::cloud_send_loopback(duplicate, Origin {
+                mode:Some(Mode::Ask), window_send_id:Some("fixture-send".into()), ..Default::default()
+            }),Err(CloudDispatchError::AdmissionUncertain{..})), "the exact send marker must never mint a second mission");
+        }
         cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
         assert_eq!(launches.load(Ordering::SeqCst), 1);
         let record = fs::read_to_string(store.write_path(&id).unwrap()).unwrap();

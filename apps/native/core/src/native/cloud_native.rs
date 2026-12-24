@@ -62,6 +62,17 @@ fn version() -> Result<String, CloudDispatchError> {
         .ok_or_else(|| refused("Locust could not tell which Codex is installed here."))
 }
 
+/// The window's exact send marker is not a second mission id. Derive one
+/// stable native id from it so a repeated or disconnected request cannot
+/// mint a new mission after the first receipt has already been published.
+fn mission_for(origin: &Origin) -> String {
+    use sha2::{Digest, Sha256};
+    match origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) {
+        Some(marker) => format!("mission_native_cloud_{:x}", Sha256::digest(marker.as_bytes())),
+        None => new_id(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: crate::start_timing::Clock,
     effective_account: Option<String>, expected_tip: Option<&str>) -> Result<Started, CloudDispatchError> {
@@ -76,12 +87,15 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     {
         return Err(refused("Cloud is not available in this window."));
     }
+    let id = mission_for(&origin);
+    let native_receipts = store.root().join("cloud-turns.json");
+    if crate::cloud_turns::recorded_admission(&native_receipts, &id).map_err(|_| uncertain())?
+        || store.write_path(&id).map_err(|_| uncertain())?.exists() { return Err(uncertain()); }
     let version = version()?;
     let previous = job.conversation.as_deref().map(real_tip).transpose().map_err(refused)?;
     if expected_tip.is_some_and(|expected| previous.as_deref() != Some(expected)) {
         return Err(refused("The conversation moved on before this reply could start. Send it again."));
     }
-    let native_receipts = store.root().join("cloud-turns.json");
     let electron_receipts = store.electron().join("cloud-turns.json");
     let mut prior_copy = None;
     let mut resume = None;
@@ -122,7 +136,6 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     } else { (model, job.effort.clone()) };
     // The same native anchor/slot and pool guard precede prepare. The
     // anchor is visible as starting; no mission ledger has been created.
-    let id = new_id();
     let anchor = job.conversation.clone().unwrap_or_else(|| id.clone());
     let flag = Arc::new(AtomicBool::new(false));
     let registered = register_turn(&id, &anchor, &job.teammate, &source, "codex", None, None, None, &flag, None, true).map_err(refused)?;
