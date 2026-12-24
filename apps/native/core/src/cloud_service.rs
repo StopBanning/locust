@@ -1384,3 +1384,7 @@ mod safety_tests;
 #[path = "cloud_service/native_bridge.rs"]
 mod native_bridge;
 pub(crate) use native_bridge::{PreparedNativeCloud, begin_native_codex};
+#[cfg(test)]
+pub(crate) use live_tests::native_fixture_service;
+#[cfg(test)]
+pub(crate) use native_bridge::begin_on as test_begin_native_codex;

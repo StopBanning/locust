@@ -11,7 +11,7 @@ enum Notice {
     Changed,
 }
 
-pub(super) type Launch = Arc<dyn Fn(&CloudComputerHost<'_>, &CloudTarget, &str, Option<&str>, &Path) -> Result<Codex, String> + Send + Sync>;
+pub(crate) type Launch = Arc<dyn Fn(&CloudComputerHost<'_>, &CloudTarget, &str, Option<&str>, &Path) -> Result<Codex, String> + Send + Sync>;
 
 struct NativeRuntime {
     exact: Dispatch,
@@ -126,7 +126,7 @@ pub(crate) fn begin_native_codex(
         host.codex_transport(target, bin, version)?.start_codex(host, gh)))
 }
 
-pub(super) fn begin_on(
+pub(crate) fn begin_on(
     service: &CloudService, input: Dispatch, stop: Arc<AtomicBool>,
     say: impl Fn(CloudStartPhase) + Send + Sync + 'static, launch: Launch,
 ) -> Result<PreparedNativeCloud, CloudDispatchError> {

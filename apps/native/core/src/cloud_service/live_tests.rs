@@ -1245,3 +1245,26 @@ fn job213_native_rendezvous_typed_sign_in_refusal_and_dropped_admission_launch_n
             signed_in.then_some(CloudTurnState::Working));
     }
 }
+
+/// Native's isolated integration witness uses this very same service and
+/// provider ports, with a known previous task and no real git/gh process.
+pub(crate) fn native_fixture_service(store: &crate::store::Store, folder: &Path, signed_in: bool) -> CloudService {
+    let time = "2026-01-01T00:00:00.000Z";
+    let data = json!({
+        "tasks": {"t_abcdef": {
+            "taskId":"t_abcdef", "codespace":"owned-space", "repo":"acme/hearth",
+            "folder":folder, "base":"a".repeat(40), "createdAt":time
+        }},
+        "turns":{"mission_prior":{"missionId":"mission_prior","taskId":"t_abcdef","state":"none","at":time}}
+    });
+    let paths = CloudServicePaths {
+        receipt_file:store.root().join("cloud-computers.json"),
+        electron_turns:store.electron().join("cloud-turns.json"),
+        native_turns:store.root().join("cloud-turns.json"),
+    };
+    fs::write(&paths.electron_turns,data.to_string()).unwrap();
+    fs::write(&paths.native_turns,data.to_string()).unwrap();
+    CloudService::with_ports(true, paths, CloudServiceHooks::default(), Arc::new(CodexFixturePorts {
+        base:Fake { available:true, looks:Default::default(), counts:Default::default() }, signed_in
+    }))
+}
