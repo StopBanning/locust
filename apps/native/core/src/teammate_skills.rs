@@ -253,7 +253,15 @@ pub const EDIT_INDEX_PATH: &str = "teammate-skills/skills.json";
 
 pub fn edit_index(store: &Store, teammate_id: &str) -> Result<EditIndex, String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let base = active_base_dir(store);
+    // Presentation cannot substitute the older Electron list on a refusal:
+    // only an absent index may fall back. NotADirectory, permission denied,
+    // an index which is itself a directory, and other failures are unknown.
+    let native = store.root().join(STORE_DIR);
+    let base = match fs::metadata(native.join(INDEX_FILE)) {
+        Ok(_) => native,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => store.electron().join(STORE_DIR),
+        Err(_) => return Err(UNREADABLE.into()),
+    };
     let skills = read_index_at(&base)?.into_iter().filter(|skill| skill.teammate_id == teammate_id).collect();
     Ok(EditIndex { base, skills })
 }
@@ -478,6 +486,28 @@ mod tests {
         names.sort();
         assert_eq!(names, ["skills.json", "tm_wren"].map(std::ffi::OsString::from));
         assert!(filenames().is_empty());
+    }
+
+    #[test]
+    fn job217_edit_index_falls_back_only_when_the_native_index_is_absent() {
+        let (_tmp, store) = test_store("edit-index-authority");
+        let native = store.root().join(STORE_DIR);
+        let electron = store.electron().join(STORE_DIR);
+        let skill = add(&store, "tm_wren", &check_cause(), None).unwrap();
+        // A valid previous Electron profile exists. It is a fallback only when
+        // there is genuinely no native index, not when we cannot read it.
+        fs::rename(&native, &electron).unwrap();
+        let got = edit_index(&store, "tm_wren").unwrap().read();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].skill_id, skill.skill_id);
+        fs::create_dir_all(native.join(INDEX_FILE)).unwrap();
+        assert!(matches!(edit_index(&store, "tm_wren"), Err(error) if error == UNREADABLE));
+        fs::remove_dir_all(&native).unwrap();
+        fs::write(&native, b"not a directory").unwrap();
+        assert!(matches!(edit_index(&store, "tm_wren"), Err(error) if error == UNREADABLE),
+            "a lookup through a non-directory must not read the older Electron list");
+        fs::remove_file(&native).unwrap();
+        assert_eq!(edit_index(&store, "tm_wren").unwrap().read()[0].skill_id, skill.skill_id);
     }
 
     // a-tune-can-give-a-claude-teammate-a-skill.test.ts:180–191
