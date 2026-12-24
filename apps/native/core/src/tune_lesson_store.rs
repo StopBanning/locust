@@ -110,10 +110,6 @@ fn new_lesson_id() -> String {
 const UNREADABLE: &str = "The tune lesson record on disk could not be read.";
 
 /// What a list shows: the lessons, or none when the record cannot be read (nothing is written from this).
-fn read_lessons_raw(store: &Store) -> Vec<StoredTuneLesson> {
-    read_lessons(store).unwrap_or_default()
-}
-
 /// tune-lesson-store.ts read + parsedLessonFile: no file is no lessons; a file too large, not JSON, of another
 /// schemaVersion or without a lessons array is UNREADABLE, so a write that follows refuses instead of saving over it.
 fn read_lessons(store: &Store) -> Result<Vec<StoredTuneLesson>, String> {
@@ -189,13 +185,17 @@ impl From<StoredTuneLesson> for PublicTuneLesson {
     }
 }
 
-pub fn list(store: &Store, teammate_id: Option<&str>) -> Vec<PublicTuneLesson> {
+pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<PublicTuneLesson>, String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    read_lessons_raw(store)
+    Ok(read_lessons(store)?
         .into_iter()
         .filter(|l| teammate_id.is_none_or(|id| l.teammate_id == id))
         .map(PublicTuneLesson::from)
-        .collect()
+        .collect())
+}
+
+pub fn list(store: &Store, teammate_id: Option<&str>) -> Vec<PublicTuneLesson> {
+    list_checked(store, teammate_id).unwrap_or_default()
 }
 
 pub fn add(store: &Store, input: NewTuneLesson<'_>) -> Result<PublicTuneLesson, String> {

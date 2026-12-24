@@ -410,7 +410,7 @@ fn the_side_thread_renders_markdown_from_both_questions() {
         items: vec![
             ledger::Item::Assistant { item_id: "second".into(), text: "Read [the notes](https://example.com/notes).".into(), r#final: true },
         ],
-        phase: "completed".into(), error: None, session: None, last_at: None,
+        phase: "completed".into(), error: None, read_ledger: false, last_at: None,
     });
     let rt = window(side, Arc::new(Recording::default()));
     let words = rt.elements().into_iter().filter_map(|e| e.text).collect::<Vec<_>>();
@@ -669,7 +669,7 @@ fn job210_side_close_unmounts_while_stop_is_held_and_drops_the_old_refusal() {
     let mut side = tests::sample_side("running", Vec::new());
     side.turns.insert(0, SideTurn {
         mission_id: "finished-answer".into(), phase: "completed".into(),
-        prompt: "Earlier question".into(), items: Vec::new(), session: None, error: None, last_at: None,
+        prompt: "Earlier question".into(), items: Vec::new(), read_ledger: false, error: None, last_at: None,
     });
     let mut rt = window(side, engine.clone());
     let landed = stop_landing(&rt);
@@ -791,4 +791,42 @@ fn job211_reopened_side_card_cannot_answer_twice_during_delivery() {
     hear_reply(&mut rt, landed);
     assert!(rt.find("side-approve-ap_mission_side").is_none());
     assert!(rt.find("side-deny-ap_mission_side").is_none());
+}
+
+// App.tsx:11304–11317 and SideChat.tsx:109–128 pass the side turn's own
+// known items to the panel. Its read may wait without taking the input.
+#[test]
+fn job217_side_ledger_keeps_the_reply_and_input_while_held_and_unknown() {
+    let root=std::env::temp_dir().join(format!("locust-side-reader-{}",locust_core::invariants::unique_nanos()));
+    let store=crate::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+    let dir=store.ledger_dir().unwrap(); std::fs::create_dir_all(&dir).unwrap();
+    let path=dir.join("mission_side.jsonl");
+    let write=|answer:&str| {
+        let rows=[
+            json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":"mission_side","runtime":"claude","model":"account-default","prompt":"Why?","createdAt":"2026-01-01T00:00:00Z"}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-01-01T00:00:01Z","type":"message.delta","payload":{"itemId":"answer","text":answer,"operation":"replace","final":true}}}),
+            json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-01-01T00:00:02Z","type":"run.completed","payload":{}}}),
+        ]; std::fs::write(&path, rows.iter().map(|row|format!("{row}\n")).collect::<String>()).unwrap();
+    };
+    write("Previous side reply");
+    let mut side=tests::sample_side("completed",Vec::new()); side.turns[0].read_ledger=true;
+    let mut rt=Box::new(window(side,Arc::new(Recording::default()))); rt.state.data=Some(store.clone());
+    let shows=|rt:&Runtime<State>,words:&str|rt.elements().into_iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|text|text.contains(words)));
+    rt.update(|s,_|{poll(s);}); rt.state.side_chat.as_ref().unwrap().ledger_reader.wait_for_answer(); rt.update(|s,_|{poll(s);});
+    for _ in 0..5 {rt.frame(0.05);}
+    assert!(shows(&rt,"Previous side reply"));
+    let (entered,wait)=mpsc::channel(); let (release,held)=mpsc::channel(); let (wake,woken)=mpsc::channel();
+    let window=std::thread::current().id();
+    let reader=&mut rt.state.side_chat.as_mut().unwrap().ledger_reader;
+    reader.gate=Some(Box::new(move ||{assert_ne!(std::thread::current().id(),window);entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();}));
+    reader.set_waker(Arc::new(move||{let _=wake.send(());}));
+    write("Updated side reply"); rt.update(|s,_|{poll(s);}); wait.recv_timeout(Duration::from_secs(30)).unwrap();
+    press(&mut rt,"side-chat-input");rt.paste("Another question remains typed");rt.frame(0.05);
+    assert!(shows(&rt,"Previous side reply")); assert!(!shows(&rt,"Updated side reply"));
+    assert!(rt.state.side_chat.as_ref().unwrap().draft.text.contains("Another question remains typed"));
+    release.send(()).unwrap(); woken.recv_timeout(Duration::from_secs(30)).unwrap(); rt.update(|s,_|{poll(s);});for _ in 0..5{rt.frame(0.05);}
+    assert!(shows(&rt,"Updated side reply")); assert!(rt.state.side_chat.as_ref().unwrap().draft.text.contains("Another question remains typed"));
+    std::fs::remove_file(&path).unwrap();rt.update(|s,_|{poll(s);});rt.state.side_chat.as_ref().unwrap().ledger_reader.wait_for_answer();rt.update(|s,_|{poll(s);});for _ in 0..5{rt.frame(0.05);}
+    assert!(shows(&rt,"Updated side reply")); assert!(woken.try_recv().is_err(),"an unknown read did not wake itself again");
+    let _=std::fs::remove_dir_all(root);
 }

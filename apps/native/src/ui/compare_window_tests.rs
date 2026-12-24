@@ -136,7 +136,7 @@ pub(crate) fn wait_for_compare_file_work(rt: &mut Runtime<State>) {
         rt.update(|s, _| {
             compare_view::poll_file_work(s);
             // As in the main window, a newly kept Tune loads its display inputs before drawing.
-            compare_view::poll_kept_sources(s);
+            compare_view::poll_kept_sources_test(s);
         });
         rt.frame(0.016);
         std::thread::sleep(Duration::from_millis(5));

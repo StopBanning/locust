@@ -1041,7 +1041,7 @@ fn held_tune_side(test: &str, combine: bool) {
         s.browser.initialized = true;
         s.compare.compares = vec![store.get(&id).unwrap().unwrap()];
         s.compare.loaded = true;
-        poll_kept_sources(s);
+        poll_kept_sources_test(s);
     });
     settle(&mut rt);
     let key = if combine { "tune-combine-edits" } else { "tune-note-lesson" };

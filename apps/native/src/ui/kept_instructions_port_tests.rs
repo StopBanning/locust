@@ -191,7 +191,7 @@ fn strip_of(store: &locust_core::store::Store, cmp: Compare, smoothing: rune::Fo
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
     s.compare.compares = vec![cmp];
-    poll_kept_sources(&mut s);
+    poll_kept_sources_test(&mut s);
     let mut rt = Runtime::with_text(
         s,
         |s, _| {
@@ -217,7 +217,7 @@ fn the_compare_page_offers_the_kept_instructions_without_saving_them() {
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
     s.compare.compares = vec![cmp];
-    poll_kept_sources(&mut s);
+    poll_kept_sources_test(&mut s);
     let mut rt = Runtime::with_text(
         s,
         |s, _| view(s, &Palette::new(true)),
@@ -270,7 +270,7 @@ fn click(rt: &mut Strip, key: &str) {
     // worker now delivers that same receipt via the regular poll.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !rt.state.compare.kept_writes.is_empty() {
-        rt.update_if(|s, _| poll_kept_sources(s));
+        rt.update_if(|s, _| poll_kept_sources_test(s));
         assert!(std::time::Instant::now() < deadline, "kept write did not answer");
         std::thread::yield_now();
     }
@@ -388,6 +388,12 @@ fn use_these_instructions_never_writes_words_that_went_stale_before_the_next_fra
     locust_core::people::save_teammate_id(&store, entry).unwrap();
     go(&mut rt);
     rt.frame(1.0 / 60.0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {
+        rt.update_if(|s,_| poll_kept_sources_test(s));
+        assert!(std::time::Instant::now() < deadline, "the actual stale press answered");
+        std::thread::yield_now();
+    }
     assert_eq!(saved_words(&store), "Be concise. Quote the file.", "the newer words stand");
     assert!(rt.state.compare.kept_offer.problem.is_none());
     // Combined words that came back after the strip was drawn: the old press does not save the kept words over them.
@@ -775,7 +781,7 @@ fn the_kept_instructions_are_mounted_for_the_shown_conversation_not_the_active_c
     s.compare.active_id = Some("cmp_tune".into());
     let pane = s.ledger.as_mut().unwrap();
     pane.snapshot.turn_metas.push(ledger::Metadata { mission_id: "m_1".into(), ..Default::default() });
-    poll_kept_sources(&mut s);
+    poll_kept_sources_test(&mut s);
     let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0), fonts(rune::FontSmoothing::default()));
     settle(&mut rt);
     let [_, banner_y, _, banner_h] = keyed(&rt, "thread-kept-tune").rect;
@@ -804,7 +810,7 @@ fn the_kept_instructions_are_mounted_for_the_shown_conversation_not_the_active_c
         let pane = s.ledger.as_mut().unwrap();
         pane.snapshot.tip = "other_conversation".into();
         pane.snapshot.turn_metas.clear();
-        poll_kept_sources(s);
+        poll_kept_sources_test(s);
     });
     settle(&mut rt);
     assert!(keyed_opt(&rt, "thread-kept-instructions").is_none(), "the previously open comparison does not mount this band");
@@ -845,7 +851,7 @@ fn the_kept_conversation_composer_keeps_its_recorded_model_when_you_type() {
     let pane = s.ledger.as_mut().unwrap();
     // Leave its roster alias (sonnet) alone: the shown receipt is the explicit model.
     pane.snapshot.turn_metas[0].model = "claude-sonnet-4".into();
-    poll_kept_sources(&mut s);
+    poll_kept_sources_test(&mut s);
     let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0), fonts(rune::FontSmoothing::default()));
     settle(&mut rt);
     assert!(keyed_opt(&rt, "thread-kept-instructions").is_some());
@@ -906,7 +912,7 @@ fn job216_kept_offer_holds_all_its_use_and_dismiss_presses_until_the_write_recei
         release.send(()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
         while !rt.state.compare.kept_writes.is_empty() {
-            rt.update_if(|s, _| poll_kept_sources(s));
+            rt.update_if(|s, _| poll_kept_sources_test(s));
             if !rt.state.compare.kept_writes.is_empty() {
                 assert!(Instant::now() < deadline);
                 let _ = woken.recv_timeout(Duration::from_millis(20));
@@ -967,7 +973,7 @@ fn job216_kept_writes_guard_old_frame_presses_and_an_untaken_receipt() {
     press(&rt, "tune-use-skill")(&mut rt);
     settle(&mut rt);
     assert_eq!(rt.state.compare.kept_writes.len(), 1);
-    rt.update(|s, _| { poll_kept_sources(s); });
+    rt.update(|s, _| { poll_kept_sources_test(s); });
     settle(&mut rt);
     assert_eq!(saved_words(&store), "Be concise. Check your work before you finish.");
     assert!(locust_core::teammate_skills::list(&store, Some("tm_wren")).is_empty());
@@ -994,7 +1000,7 @@ fn job216_kept_instruction_worker_does_not_replace_words_saved_since_the_press()
     release.send(()).unwrap();
     let end = Instant::now() + Duration::from_secs(30);
     while !rt.state.compare.kept_writes.is_empty() {
-        rt.update_if(|s, _| poll_kept_sources(s));
+        rt.update_if(|s, _| poll_kept_sources_test(s));
         assert!(Instant::now() < end);
         std::thread::yield_now();
     }
@@ -1021,14 +1027,14 @@ fn job216_late_kept_write_cannot_mark_another_profiles_same_named_strip_applied(
     entered.recv_timeout(Duration::from_secs(30)).unwrap();
     rt.update(|s, _| {
         s.data = Some(other.clone());
-        poll_kept_sources(s);
+        poll_kept_sources_test(s);
     });
     settle(&mut rt);
     assert!(keyed(&rt, "tune-use-instructions").focusable);
     release.send(()).unwrap();
     let end = Instant::now() + Duration::from_secs(30);
     while !rt.state.compare.kept_writes.is_empty() {
-        rt.update_if(|s, _| poll_kept_sources(s));
+        rt.update_if(|s, _| poll_kept_sources_test(s));
         assert!(Instant::now() < end);
         std::thread::yield_now();
     }
@@ -1066,14 +1072,14 @@ fn job216_a_lesson_removed_after_leaving_its_strip_is_not_offered_again() {
     release.send(()).unwrap();
     let end = Instant::now() + Duration::from_secs(30);
     while !rt.state.compare.kept_writes.is_empty() {
-        rt.update_if(|s, _| poll_kept_sources(s));
+        rt.update_if(|s, _| poll_kept_sources_test(s));
         assert!(Instant::now() < end);
         std::thread::yield_now();
     }
     rt.update(|s, _| {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some("cmp_tune".into());
-        poll_kept_sources(s);
+        poll_kept_sources_test(s);
     });
     settle(&mut rt);
     assert!(locust_core::tune_lesson_store::list(&store, Some("tm_wren")).is_empty());
@@ -1093,7 +1099,7 @@ fn job216_a_stale_compare_strip_cannot_save_after_the_active_comparison_changes(
     settle(&mut rt);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !rt.state.compare.kept_writes.is_empty() {
-        rt.update_if(|s, _| poll_kept_sources(s));
+        rt.update_if(|s, _| poll_kept_sources_test(s));
         assert!(std::time::Instant::now() < deadline);
         std::thread::yield_now();
     }
