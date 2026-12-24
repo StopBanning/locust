@@ -482,6 +482,13 @@ pub(super) fn poll(s: &mut State) -> bool {
     // Drain a delivered reply even after its mount closes. A waiting list
     // is applied first, but only when the presentation reader knows it.
     if s.side_chat.is_none() { return changed | poll_replies(s); }
+    if s.side_chat.as_ref().is_some_and(|side| !side.ledger_reader.belongs_to_profile(s.data.as_ref())) {
+        // A side panel belongs to its conversation, not the same id in
+        // another data folder. As when the thread changes, hide it; this
+        // is not the person's explicit Close/Stop press.
+        hide(s);
+        return true | poll_replies(s);
+    }
     // SideChat.tsx:115–128 maps the waiting requests for this panel's own
     // turns. No separate per-turn engine read, and no withdrawal from None.
     #[cfg(test)]

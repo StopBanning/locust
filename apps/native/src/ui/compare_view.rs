@@ -172,6 +172,11 @@ impl PanelLedgerReader {
 
     pub(super) fn get(&self, id: &str) -> Option<&ledger::Snapshot> { self.raw.get(id) }
 
+    pub(super) fn belongs_to_profile(&self, store: Option<&crate::store::Store>) -> bool {
+        self.scope.as_ref().is_none_or(|scope| store.is_some_and(|store|
+            scope.profile.0 == store.root() && scope.profile.1 == store.electron()))
+    }
+
     pub(super) fn poll(&mut self, store: Option<&crate::store::Store>, mut ids: Vec<String>) -> bool {
         ids.sort_unstable(); ids.dedup();
         let Some(store) = store.filter(|_| !ids.is_empty()) else {
@@ -285,6 +290,7 @@ pub(super) struct CompareState {
     focused: Option<(String, CompareSlotId)>,
     pub(super) problem: Option<String>,
     pub(super) snapshots: HashMap<String, ledger::Snapshot>,
+    snapshot_profile: Option<(PathBuf, PathBuf)>,
     /// One ledger reader per mission the poll watches, kept between polls: a kept reader reads only what was appended
     /// and lists the ledger folders only when they change. A fresh one each poll listed and stat'd every ledger, for
     /// every column and judge, on every window poll while a comparison was open (review 13 Dec, W2).
@@ -2783,7 +2789,11 @@ pub(super) fn poll(s: &mut State) -> bool {
     if receipt_ended {
         s.compare.copied = None;
     }
-    let Some(store) = s.data.clone() else { s.compare.ledger_reader.poll(None, Vec::new()); return receipt_ended | admissions };
+    let Some(store) = s.data.clone() else {
+        s.compare.ledger_reader.poll(None, Vec::new());
+        if s.compare.snapshot_profile.take().is_some() { s.compare.snapshots.clear(); }
+        return receipt_ended | admissions;
+    };
     let mut changed = compare_benchmark::poll_use_model(s) | receipt_ended | admissions;
     changed |= poll_compare_list(s);
     let rerun = s.compare.rerun_dirty.swap(false, Ordering::AcqRel);
@@ -2811,9 +2821,14 @@ pub(super) fn poll(s: &mut State) -> bool {
     let watched = ids.clone();
     ids.extend([&s.compare.draft_mission_id, &s.compare.tune_combine_mission_id, &s.compare.tune_note_mission_id]
         .into_iter().flatten().cloned());
-    if s.compare.ledger_reader.scope.as_ref().is_some_and(|old| old.profile != (store.root().to_owned(), store.electron().to_owned())) {
+    let profile = (store.root().to_owned(), store.electron().to_owned());
+    // The rendered column cache survives closing Compare, unlike the live
+    // sessions. Its own profile must therefore be checked independently.
+    if s.compare.snapshot_profile.as_ref().is_some_and(|old| old != &profile) {
+        changed |= !s.compare.snapshots.is_empty();
         s.compare.snapshots.clear();
     }
+    s.compare.snapshot_profile = Some(profile);
     s.compare.ledger_reader.poll(Some(&store), ids);
     let load_mission = |s: &State, id: &str| s.compare.ledger_reader.get(id).cloned();
 
@@ -6660,7 +6675,23 @@ mod tests {
         let _=std::fs::remove_dir_all(old_root); let _=std::fs::remove_dir_all(new_root);
     }
 
-    // App.tsx:10584–10595 hands in saved sources asynchronously; the strip
+    #[test]
+    fn job217_closed_compare_does_not_reopen_a_cached_other_profile_answer() {
+        let (old_root,old)=read_store("closed-old");let(new_root,new)=read_store("closed-new");
+        record_answer(&old,"m_a","Previous profile's answer");record_answer(&new,"m_a","Current profile's answer");
+        let mut rt=panel_window(&old); let id=rt.state.compare.active_id.clone();
+        assert!(panel_shows(&rt,"Previous profile's answer"));
+        rt.update(|s,_|{s.compare.active_id=None;poll(s);});
+        let (wait,release,_wake)=held_ledger(&mut rt);
+        rt.update(|s,_|{s.data=Some(new.clone());s.compare.active_id=id;poll(s);});wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        for _ in 0..5{rt.frame(0.05);}
+        assert!(!panel_shows(&rt,"Previous profile's answer"),"closing Compare did not forget which profile owned its snapshot");
+        release.send(()).unwrap();rt.state.compare.ledger_reader.wait_for_answer();rt.update(|s,_|{poll(s);});for _ in 0..5{rt.frame(0.05);}
+        assert!(panel_shows(&rt,"Current profile's answer"));
+        let _=std::fs::remove_dir_all(old_root);let _=std::fs::remove_dir_all(new_root);
+    }
+
+    // App.tsx:2073–2078 and 10520–10533 hand in saved sources asynchronously; the strip
     // must keep its rendered offer and let its review disclosure work meanwhile.
     #[test]
     fn job217_kept_sources_hold_the_last_offer_and_fail_without_emptying_it() {

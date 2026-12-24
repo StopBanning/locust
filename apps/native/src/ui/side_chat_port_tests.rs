@@ -828,5 +828,13 @@ fn job217_side_ledger_keeps_the_reply_and_input_while_held_and_unknown() {
     assert!(shows(&rt,"Updated side reply")); assert!(rt.state.side_chat.as_ref().unwrap().draft.text.contains("Another question remains typed"));
     std::fs::remove_file(&path).unwrap();rt.update(|s,_|{poll(s);});rt.state.side_chat.as_ref().unwrap().ledger_reader.wait_for_answer();rt.update(|s,_|{poll(s);});for _ in 0..5{rt.frame(0.05);}
     assert!(shows(&rt,"Updated side reply")); assert!(woken.try_recv().is_err(),"an unknown read did not wake itself again");
+    rt.state.side_chat.as_ref().unwrap().ledger_reader.wait_for_answer();
+    let (entered,wait)=mpsc::channel();let(release,held)=mpsc::channel();
+    rt.state.side_chat.as_mut().unwrap().ledger_reader.gate=Some(Box::new(move||{entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();}));
+    write("Late other profile's reply");rt.update(|s,_|{poll(s);});wait.recv_timeout(Duration::from_secs(30)).unwrap();
+    let fresh=crate::store::Store::new(root.join("other-native"),root.join("other-electron")).unwrap();
+    rt.update(|s,_|{s.data=Some(fresh);poll(s);});for _ in 0..5{rt.frame(0.05);}
+    assert!(rt.state.side_chat.is_none());assert!(!shows(&rt,"Updated side reply"));
+    release.send(()).unwrap();
     let _=std::fs::remove_dir_all(root);
 }
