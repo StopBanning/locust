@@ -411,3 +411,34 @@ fn job212_b_an_added_account_refuses_before_the_port_and_keeps_the_box() {
     assert_eq!(rt.state.draft.text, "Keep this draft");
     assert!(words(&rt).iter().any(|t| t.contains("Added accounts run on this computer.")), "{:?}", words(&rt));
 }
+
+#[test]
+// codex-mission.ts:1954–1956: an unavailable cloud transport says so, not a
+// local start. This is also the intentional production boundary for 212.
+fn job212_b_a_port_without_engine_admission_never_takes_the_words_or_starts_locally() {
+    let (world, mut rt) = cloud_send_box("codex");
+    world.cloud.blocked_dispatch.store(true, Ordering::SeqCst);
+    press(&mut rt, "composer");
+    rt.paste("No local fallback");
+    settle(&mut rt);
+    press(&mut rt, "send");
+    assert_eq!(rt.state.draft.text, "No local fallback");
+    assert!(words(&rt).iter().any(|t| t == "Not sent: Cloud is not available in this window."));
+    assert_eq!(world.cloud.count(is_dispatch), 0);
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+// IdleTeammate.tsx:187–190 and the same unavailable-route refusal in
+// codex-mission.ts:1954–1956: the direct starter road must not bypass the
+// chosen cloud routing, even though it calls the shared send entry.
+fn job212_b_the_real_starter_cannot_bypass_the_cloud_boundary() {
+    let (world, mut rt) = cloud_send_box("codex");
+    world.cloud.blocked_dispatch.store(true, Ordering::SeqCst);
+    press(&mut rt, "idle-starter-0");
+    assert_eq!(world.cloud.count(is_dispatch), 0);
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+    assert!(rt.state.flight.is_none());
+    assert!(words(&rt).iter().any(|t| t == "Not sent: Cloud is not available in this window."));
+    assert!(!rt.state.draft.text.is_empty(), "the starter's words are still in the box");
+}

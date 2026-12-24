@@ -39,6 +39,7 @@ impl Answer for Held {
 pub(crate) struct StandIn {
     pub(crate) asked: Mutex<Vec<(Request, Arc<Held>)>>,
     pub(crate) closed: AtomicBool,
+    pub(crate) blocked_dispatch: AtomicBool,
     /// How many times the window built an owner.
     pub(crate) built: AtomicUsize,
     /// Where it was told to keep receipts and turns.
@@ -73,7 +74,7 @@ impl StandIn {
 }
 
 impl Port for StandIn {
-    fn dispatch_attached(&self) -> bool { true }
+    fn dispatch_attached(&self) -> bool { !self.blocked_dispatch.load(Ordering::SeqCst) }
     fn ask(&self, request: Request) -> Result<Arc<dyn Answer>, String> {
         if self.closed.load(Ordering::SeqCst) {
             return Err("Locust is closing. That cloud request was not started.".into());
