@@ -312,12 +312,17 @@ fn copy_address(s: &State, l: &crate::look::controls::Look, address: String) -> 
 }
 
 fn section(s: &State, p: &Palette) -> Option<El> {
-    let state: &RemoteMcpState = s.remote_mcp.as_ref()?;
+    let state = s.remote_mcp.as_ref();
+    // RemoteMcpSettings.tsx:47–63: when the API exists but its first
+    // answer has not arrived, the row is already drawn with a disabled
+    // switch. This is not the same state as a known disabled service.
+    if state.is_none() && s.engine != Some(Kind::Native) && s.data.is_none() { return None; }
     let l = crate::look::controls::Look::of(p);
-    let on = state.enabled;
+    let on = state.is_some_and(|state| state.enabled);
     let busy = s.phone_anywhere_link.remote_mcp_change.is_some();
-    let switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, busy).key("remote-mcp-switch");
-    let switch = if busy { switch } else { switch.on_press(toggle) };
+    let disabled = busy || state.is_none();
+    let switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, disabled).key("remote-mcp-switch");
+    let switch = if disabled { switch.hit() } else { switch.on_press(toggle) };
     let title = rune::TextStyle { weight: 500.0, ..type_::BODY };
     let mut out = col().w_full().mt(14.0).key("remote-mcp")
         .child(el().key("remote-mcp-rule").w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)))
@@ -327,6 +332,7 @@ fn section(s: &State, p: &Palette) -> Option<El> {
                     .font(title).color(l.c("text-primary")))
                 .child(settings_note(&l, if on { LEDE_ON } else { LEDE_OFF }).key("remote-mcp-lede")))
             .child(switch));
+    let Some(state) = state else { return Some(out) };
     if let (true, Some(address)) = (on, &state.address) {
         let mut box_col = col()
             .w_full()
