@@ -61,7 +61,11 @@ fn its_own() -> serde_json::Value {
 
 /// The card opened with nothing asked for, and what it says in place of the drafts.
 fn refused(s: &mut State) -> String {
+    let (wake, landed) = std::sync::mpsc::channel();
+    s.sending.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     open_from_composer(s);
+    landed.recv_timeout(std::time::Duration::from_secs(30)).expect("saved draft setup wakes");
+    poll_launch(s);
     let card = s.tune_card.as_ref().expect("the tune card opens, as Electron's does before its draft is answered");
     assert!(!card.drafting, "no draft was asked for");
     assert!(card.draft_mission_id.is_none(), "no side turn was started");
@@ -89,4 +93,110 @@ fn drafts_only_from_an_owned_finished_conversation_on_the_teammates_own_route_an
     // Wren's route names an account; the turn ran on the agent's own sign-in.
     let (_dir, mut s) = wren(its_own(), "tm_wren", true, Some("account_work"));
     assert_eq!(refused(&mut s), ANOTHER);
+}
+
+
+use std::{sync::{mpsc, Mutex}, time::Duration};
+use locust_core::{approval::{Decision, Request}, approval_rules::RuleEffect, engine::Started};
+
+struct HeldTune {
+    window: std::thread::ThreadId,
+    entering: mpsc::Sender<&'static str>,
+    start: Mutex<mpsc::Receiver<Result<Started, String>>>,
+    stop: Mutex<mpsc::Receiver<()>>,
+    stopped: Mutex<Vec<String>>,
+}
+impl EngineApi for HeldTune {
+    fn presentation_snapshot(&self) -> Option<Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
+    fn send(&self, _: native::Send, origin: Origin) -> Result<Started, String> {
+        assert_ne!(std::thread::current().id(), self.window, "Tune start must not wait on the window");
+        assert!(origin.slot.as_ref().is_some_and(|slot| slot.sealed));
+        self.entering.send("start").unwrap();
+        self.start.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("release the start")
+    }
+    fn stop(&self, run: &str) -> Result<String, String> {
+        assert_ne!(std::thread::current().id(), self.window, "Tune close must not wait on the window");
+        self.stopped.lock().unwrap().push(run.into());
+        self.entering.send("stop").unwrap();
+        self.stop.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("release the stop");
+        Ok(run.into())
+    }
+    fn owns(&self, _: &str) -> bool { true }
+    fn running(&self) -> Vec<String> { vec![] }
+    fn waiting(&self) -> Vec<Request> { vec![] }
+    fn decide(&self, _: &str, _: Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &Request, _: RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+}
+
+fn click(rt: &mut rune::Runtime<State>, key: &str) {
+    for _ in 0..12 { rt.frame(0.05); }
+    let (x,y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+}
+fn started() -> Started { Started { conversation_id: "mission_tune_draft".into(), mode: "ask".into(), turn: None } }
+
+// App.tsx:4935–4944 mounts the editable card before admission, and
+// 4962–4967 dismisses at once; an admission after dismissal is cancelled.
+#[test]
+fn job211_tune_opens_while_held_and_closes_both_named_and_late_admissions() {
+    for close_before_answer in [true, false] {
+        let (_dir, mut s) = wren(its_own(), "tm_wren", true, None);
+        let (enter, entering) = mpsc::channel();
+        let (start, starting) = mpsc::channel();
+        let (stop, stopping) = mpsc::channel();
+        let (wake, landed) = mpsc::channel();
+        let engine = Arc::new(HeldTune { window: std::thread::current().id(), entering: enter,
+            start: Mutex::new(starting), stop: Mutex::new(stopping), stopped: Mutex::default() });
+        s.tune_test_engine = Some(engine.clone());
+        s.browser.initialized = true;
+        s.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 880.0), rune::Env::new(true, 1.0));
+        rt.on_key = Some(crate::on_key);
+        click(&mut rt, "composer");
+        rt.paste("/tune Check this");
+        rt.frame(0.016);
+        rt.key(Key::Enter.into());
+        rt.frame(0.016);
+        assert!(rt.find("tune-modal").is_some(), "real /tune opens immediately");
+        landed.recv_timeout(Duration::from_secs(30)).expect("setup wakes");
+        rt.update(|s, _| { poll_launch(s); });
+        rt.frame(0.016);
+        assert_eq!(entering.recv_timeout(Duration::from_secs(30)).unwrap(), "start");
+        click(&mut rt, "tune-ask");
+        rt.paste("extra words");
+        rt.frame(0.016);
+        assert!(rt.state.tune_card.as_ref().unwrap().ask.text.contains("extra words"));
+        assert!(!rt.elements().iter().find(|e| e.key.as_deref() == Some("tune-run-all")).unwrap().focusable);
+        if !close_before_answer {
+            start.send(Ok(started())).unwrap();
+            landed.recv_timeout(Duration::from_secs(30)).unwrap();
+            rt.update(|s, _| { poll_launch(s); });
+            rt.frame(0.016);
+        }
+        click(&mut rt, "tune-close");
+        assert!(rt.state.tune_card.is_none());
+        if close_before_answer {
+            start.send(Ok(started())).unwrap();
+            landed.recv_timeout(Duration::from_secs(30)).unwrap();
+            rt.update(|s, _| { poll_launch(s); });
+            rt.frame(0.016);
+        }
+        assert_eq!(entering.recv_timeout(Duration::from_secs(30)).unwrap(), "stop");
+        click(&mut rt, "composer");
+        rt.paste("typing while Stop waits");
+        rt.frame(0.016);
+        assert!(rt.state.draft.text.contains("typing while Stop waits"));
+        stop.send(()).unwrap();
+        landed.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.update(|s, _| { poll_launch(s); });
+        assert!(rt.state.tune_card.is_none());
+        assert_eq!(*engine.stopped.lock().unwrap(), ["mission_tune_draft"]);
+    }
 }

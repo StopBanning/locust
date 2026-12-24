@@ -6,7 +6,8 @@
 
 use super::*;
 use locust_core::compare::{CompareRoute, shuffled_columns};
-use locust_core::engine_api::api;
+use locust_core::engine_api::{api, EngineApi};
+use std::sync::Arc;
 use locust_core::interview::MAX_TEAMMATE_INSTRUCTIONS;
 use locust_core::native::{self, Origin, SlotOrigin};
 use locust_core::skill_runtimes::takes_skills;
@@ -19,6 +20,7 @@ use locust_core::tune_lesson_store;
 #[derive(Clone)]
 pub(super) struct TuneCardState {
     opening: u128,
+    loading: bool,
     pub(super) teammate_id: String,
     pub(super) teammate_name: String,
     pub(super) runtime: String,
@@ -185,7 +187,79 @@ pub(super) fn active_folder_path(s: &State, teammate: &Teammate) -> Option<std::
         .or_else(|| std::env::current_dir().ok())
 }
 
+#[derive(Clone)]
+struct DraftEngine(Option<Arc<dyn EngineApi>>);
+impl DraftEngine {
+    fn of(s: &State) -> Self {
+        #[cfg(test)]
+        if let Some(engine) = &s.tune_test_engine { return Self(Some(engine.clone())); }
+        let _ = s;
+        Self(None)
+    }
+    fn get(&self) -> &dyn EngineApi { match &self.0 { Some(engine) => engine.as_ref(), None => api() } }
+}
+
+pub(super) struct Prepared {
+    card: TuneCardState,
+    request: Option<(native::Send, Origin)>,
+}
+pub(super) struct Admission {
+    opening: u128,
+    job: Latest<Option<Result<locust_core::engine::Started, String>>>,
+}
+
+fn card_of(opening: u128, mate: &Teammate, ask: &str, current: &str,
+    runtime: String, model: String, account: Option<String>, effort: Option<String>, mode: String,
+) -> TuneCardState {
+    let drafts = current_drafts(current);
+    TuneCardState {
+        opening, loading: false,
+        teammate_id: mate.id.clone(), teammate_name: mate.name.clone(),
+        takes_skills: takes_skills(Some(&runtime)),
+        runtime, model, account, effort, mode,
+        current_instructions: instruction_edit(current),
+        ask: text_edit(ask).max_utf16(native::MAX_PROMPT_LENGTH),
+        summary: drafts.summary, work_inst: instruction_edit(&drafts.work.instructions), work_why: drafts.work.why,
+        know_inst: instruction_edit(&drafts.know.instructions), know_why: drafts.know.why,
+        know_skill_mode: false, skill_name: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_NAME),
+        skill_desc: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_DESCRIPTION),
+        skill_body: resizable_edit("", locust_core::tune::MAX_SKILL_BODY), skill_aside: None,
+        drafting: true, draft_mission_id: None, draft_note: None, problem: None,
+    }
+}
+
+fn prepare_draft(
+    store: locust_core::store::Store, mate: Teammate, ask: String, opening: u128,
+    tip: Option<String>, folder: Option<std::path::PathBuf>,
+) -> Option<Prepared> {
+    let (tm_name, current, rt, model, account, effort, mode) = read_teammate_saved(&store, &mate.id)?;
+    let mut card = card_of(opening, &mate, &ask, &current, rt.clone(), model.clone(), account.clone(), effort.clone(), mode);
+    card.teammate_name = tm_name.clone();
+    if let Some(why) = draft_refusal(&store, tip.as_deref(), &mate.id, &rt, &model, account.as_deref()) {
+        card.drafting = false;
+        card.draft_note = Some(why.into());
+        return Some(Prepared { card, request: None });
+    }
+    let lessons = tune_lesson_store::list(&store, Some(&mate.id));
+    let prompt = tune_draft_prompt(&current, &lessons, card.takes_skills, Some(locust_core::carry_on::display_name(&rt)));
+    let req_model = (model != "account-default").then(|| model.clone());
+    let side_tm = locust_core::engine::Teammate {
+        id: mate.id.clone(), name: tm_name, role: mate.role.clone(), runtime: Some(rt.clone()), model: req_model.clone(),
+        account: None, busy: false, runs_in: "ask".into(), folder: folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
+    };
+    let key_suffix = tip.unwrap_or_else(|| mate.id.clone());
+    let request = (native::Send { teammate: side_tm, conversation: None, prompt, model: req_model, effort },
+        Origin { mode: Some(locust_core::approval::Mode::Ask), folder, runtime: Some(rt),
+            slot: Some(SlotOrigin { key: format!("tune-draft:{key_suffix}:{}", locust_core::invariants::unique_nanos()),
+                cwd: None, instructions: None, skill: None, sealed: true }), ..Default::default() });
+    Some(Prepared { card, request: Some(request) })
+}
+
 pub(super) fn open_from_composer(s: &mut State) {
+    if s.tune_card.is_some() {
+        s.composer_note = Some("The tune card is already open. Nothing else was started.".into());
+        return;
+    }
     // App.tsx:4932–4940: Tune is tied to the shown finished turn and its owner.
     let mate = selected_conversation(s)
         .filter(|(mate, _)| s.teammates.iter().any(|saved| saved.id == mate.id))
@@ -208,132 +282,112 @@ pub(super) fn open_from_composer(s: &mut State) {
         s.composer_note = Some("Native data folder could not be read.".into());
         return;
     };
-    let Some((tm_name, current_inst, rt, model, account, effort, mode)) =
-        read_teammate_saved(&store, &mate.id)
-    else {
-        s.composer_note = Some("This teammate’s saved instructions could not be read.".into());
-        return;
-    };
-
-    let mut drafts = current_drafts(&current_inst);
-    let ask_seed = last_user_prompt(s);
-    let skills = takes_skills(Some(&rt));
-    // App.tsx:4928-4929: the turn the draft is asked of is the conversation's newest, the one on screen.
+    let ask = last_user_prompt(s);
+    let opening = locust_core::invariants::unique_nanos();
     let tip = crate::active_record_mission_id(s);
+    let folder = active_folder_path(s, &mate);
+    // App.tsx:4935 mounts Drafting before asking the host. Native's full
+    // saved record is read on a worker; the blank Current is held read-only
+    // until that record lands, so a late read cannot erase an edit.
+    let mut card = card_of(opening, &mate, &ask, "", mate.runtime.clone().unwrap(), mate.model.clone().unwrap(),
+        mate.account.clone(), None, mate.runs_in.clone());
+    card.loading = true;
+    s.composer_note = None;
+    s.tune_card = Some(card);
+    let job = s.sending.sibling();
+    job.request((store, mate, ask, opening, tip, folder), |(store, mate, ask, opening, tip, folder)|
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| prepare_draft(store, mate, ask, opening, tip, folder))).ok().flatten());
+    s.tune_preparing = Some((opening, job));
+}
 
-    let mut drafting = false;
-    let mut draft_mission_id = None;
-    let mut draft_note = None;
+fn request_stop(s: &mut State, run: String) {
+    let engine = DraftEngine::of(s);
+    let job = s.sending.sibling();
+    job.request(run, move |id| { let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.get().stop(&id))); });
+    s.tune_stops.push(job);
+}
 
-    if let Some(why) = draft_refusal(&store, tip.as_deref(), &mate.id, &rt, &model, account.as_deref()) {
-        draft_note = Some(why.into());
-    } else {
-        let lessons = tune_lesson_store::list(&store, Some(&mate.id));
-        let rt_display = locust_core::carry_on::display_name(&rt);
-        let prompt = tune_draft_prompt(&current_inst, &lessons, skills, Some(rt_display));
-        let folder = active_folder_path(s, &mate);
-        let req_model = (model != "account-default").then(|| model.clone());
-        let side_tm = locust_core::engine::Teammate {
-            id: mate.id.clone(),
-            name: tm_name.clone(),
-            role: mate.role.clone(),
-            runtime: Some(rt.clone()),
-            model: req_model.clone(),
-            account: None,
-            busy: false,
-            runs_in: "ask".into(),
-            folder: folder.as_ref().map(|p| p.to_string_lossy().into_owned()),
-        };
-        let key_suffix = tip.clone().unwrap_or_else(|| mate.id.clone());
-        match api().send(
-            native::Send {
-                teammate: side_tm,
-                conversation: None,
-                prompt,
-                model: req_model,
-                effort: effort.clone(),
-            },
-            Origin {
-                mode: Some(locust_core::approval::Mode::Ask),
-                folder,
-                runtime: Some(rt.clone()),
-                slot: Some(SlotOrigin {
-                    key: format!("tune-draft:{key_suffix}:{}", locust_core::invariants::unique_nanos()),
-                    cwd: None,
-                    instructions: None,
-                    skill: None,
-                    sealed: true,
-                }),
-                ..Default::default()
-            },
-        ) {
-            Ok(started) => {
-                drafting = true;
-                draft_mission_id = Some(started.conversation_id);
+fn poll_launch(s: &mut State) -> bool {
+    let mut changed = false;
+    if let Some((opening, job)) = s.tune_preparing.as_ref()
+        && !job.is_pending()
+    {
+        let opening = *opening;
+        let prepared = job.take().flatten();
+        s.tune_preparing = None;
+        if let Some(card) = s.tune_card.as_mut().filter(|c| c.opening == opening) {
+            if let Some(mut prepared) = prepared {
+                prepared.card.ask = card.ask.clone();
+                *card = prepared.card;
+                if let Some(request) = prepared.request {
+                    let engine = DraftEngine::of(s);
+                    let job = s.sending.sibling();
+                    job.request(request, move |(send, origin)|
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.get().send(send, origin))).ok());
+                    s.tune_admissions.push(Admission { opening, job });
+                }
+            } else {
+                s.tune_card = None;
+                s.composer_note = Some("This teammate’s saved instructions could not be read.".into());
             }
-            Err(why) => {
-                draft_note = Some(format!("{why} You can write the two alternatives yourself below."));
-                drafts = current_drafts(&current_inst);
-            }
+            changed = true;
         }
     }
-
-    s.composer_note = None;
-    s.tune_card = Some(TuneCardState {
-        opening: locust_core::invariants::unique_nanos(),
-        teammate_id: mate.id,
-        teammate_name: tm_name,
-        runtime: rt,
-        model,
-        account,
-        effort,
-        mode,
-        current_instructions: instruction_edit(&current_inst),
-        takes_skills: skills,
-        ask: text_edit(&ask_seed).max_utf16(native::MAX_PROMPT_LENGTH),
-        summary: drafts.summary,
-        work_inst: instruction_edit(&drafts.work.instructions),
-        work_why: drafts.work.why,
-        know_inst: instruction_edit(&drafts.know.instructions),
-        know_why: drafts.know.why,
-        know_skill_mode: false,
-        skill_name: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_NAME),
-        skill_desc: text_edit("").max_utf16(locust_core::tune::MAX_SKILL_DESCRIPTION),
-        skill_body: resizable_edit("", locust_core::tune::MAX_SKILL_BODY),
-        skill_aside: None,
-        drafting,
-        draft_mission_id,
-        draft_note,
-        problem: None,
+    let mut landed = Vec::new();
+    s.tune_admissions.retain(|pending| {
+        if pending.job.is_pending() { return true; }
+        landed.push((pending.opening, pending.job.take().flatten()));
+        false
     });
+    for (opening, answer) in landed {
+        let Some(card) = s.tune_card.as_mut().filter(|card| card.opening == opening) else {
+            // App.tsx:4937–4939: cancel only this late admitted draft, not a replacement.
+            if let Some(Ok(started)) = answer { request_stop(s, started.conversation_id); }
+            continue;
+        };
+        match answer {
+            Some(Ok(started)) => card.draft_mission_id = Some(started.conversation_id),
+            failure => {
+                let current = card.current_instructions.text.clone();
+                card.work_inst.replace_text(&current);
+                card.know_inst.replace_text(&current);
+                card.drafting = false;
+                card.draft_note = match failure { Some(Err(why)) => Some(format!("{why} You can write the two alternatives yourself below.")), _ => None };
+            }
+        }
+        changed = true;
+    }
+    s.tune_stops.retain(|job| job.is_pending());
+    changed
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
+    let changed = poll_launch(s);
     let Some(mid) = s
         .tune_card
         .as_ref()
         .and_then(|c| c.draft_mission_id.clone())
     else {
-        return false;
+        return changed;
     };
     let Some(store) = s.data.as_ref() else {
-        return false;
+        return changed;
     };
     let Ok(ledger_dir) = store.ledger_dir() else {
-        return false;
+        return changed;
     };
     let electron_ledger = store.electron().join("mission-ledger");
     let Ok(snap) = locust_core::ledger::Session::new(ledger_dir, mid)
         .also_read(electron_ledger)
         .poll()
     else {
-        return false;
+        return changed;
     };
     if snap.running {
-        return false;
+        return changed;
     }
     let Some(card) = s.tune_card.as_mut() else {
-        return false;
+        return changed;
     };
     let raw = snap
         .items
@@ -533,11 +587,12 @@ fn cancel_tune(s: &mut State, opening: u128) {
         return;
     }
     if let Some(card) = s.tune_card.take() {
+        s.tune_preparing = None;
         // App.tsx:4962–4967. Cancel only the draft belonging to the dismissed card.
         if card.drafting
             && let Some(run) = card.draft_mission_id
         {
-            let _ = api().stop(&run);
+            request_stop(s, run);
         }
     }
 }
@@ -709,6 +764,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             .child(resize_instructions(
                 text_input(&card.current_instructions, l.ty.control.lh(21.0))
                     .key("tune-current-input")
+                    .disabled(card.loading)
                     .label("Current instructions")
                     .w_full()
                     .px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_CURRENT_INPUT)
@@ -722,7 +778,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     })
                     .wrap_anywhere(),
                 &card.current_instructions, opening, "tune-current-resize", false,
-                |c| Some(&mut c.current_instructions),
+                |c| (!c.loading).then_some(&mut c.current_instructions),
             ))
             .child(instruction_count(&l, &card.current_instructions, MAX_TEAMMATE_INSTRUCTIONS)),
     );
@@ -923,6 +979,7 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
 pub(super) fn sample_card(runtime: &str) -> TuneCardState {
     TuneCardState {
         opening: locust_core::invariants::unique_nanos(),
+        loading: false,
         teammate_id: "tm_1".into(),
         teammate_name: "Codec".into(),
         runtime: runtime.into(),

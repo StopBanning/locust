@@ -742,6 +742,11 @@ pub(super) struct State {
     pub(super) setup_card_job: Latest<crate::setup_card::SetupAnswer>,
     pub(super) instructions_card: crate::instructions_card::InstructionsCardState,
     pub(super) tune_card: Option<crate::tune_teammate::TuneCardState>,
+    pub(super) tune_preparing: Option<(u128, Latest<Option<crate::tune_teammate::Prepared>>)>,
+    pub(super) tune_admissions: Vec<crate::tune_teammate::Admission>,
+    pub(super) tune_stops: Vec<Latest<()>>,
+    #[cfg(test)]
+    pub(super) tune_test_engine: Option<std::sync::Arc<dyn locust_core::engine_api::EngineApi>>,
     pub(super) compare: crate::compare_view::CompareState,
     pub(super) rooms: crate::room_screen::RoomsState,
     pub(super) workroom_messages: HashMap<String, locust_core::workroom::Message>,
@@ -1150,6 +1155,11 @@ impl Default for State {
             setup_card_job: Latest::default(),
             instructions_card: crate::instructions_card::InstructionsCardState::default(),
             tune_card: None,
+            tune_preparing: None,
+            tune_admissions: Vec::new(),
+            tune_stops: Vec::new(),
+            #[cfg(test)]
+            tune_test_engine: None,
             compare: crate::compare_view::CompareState::default(),
             rooms: crate::room_screen::RoomsState::new(),
             workroom_messages: HashMap::new(),
