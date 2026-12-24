@@ -875,10 +875,22 @@ struct LostCloudStart {
     calls: Arc<AtomicUsize>,
 }
 
-fn held_cloud_start() -> LostCloudStart {
+fn held_cloud_start() -> LostCloudStart { held_cloud_start_in(false) }
+
+fn held_cloud_start_in(fresh: bool) -> LostCloudStart {
     use locust_core::cloud_turn_dispatch::CloudDispatchError;
     use std::{sync::{mpsc, Mutex}, time::Duration};
     let (world, mut rt, _) = cloud_box_with_queue(serde_json::json!([]));
+    if fresh {
+        rt.update(|s, _| {
+            s.conversations.get_mut("codec").unwrap().conversation_id = None;
+            s.ledger = None;
+            let key = super::composer_key(s).unwrap();
+            assert!(key.starts_with("pending:"));
+            s.cloud_computer.choices.insert(key, Some(super::ChatChoice::Computer));
+            crate::composer_wiring::sync_draft_key(s);
+        });
+    }
     let (release, held) = mpsc::channel();
     let held = Mutex::new(held);
     let (sent, received) = mpsc::channel();
@@ -983,6 +995,19 @@ fn job215_a_putting_the_uncertain_packet_back_preserves_new_words_and_files_and_
     assert!(f.rt.state.draft.text.contains(" plus"));
     assert!(super::admission(&f.rt.state).unwrap().is_some(), "a new press is allowed");
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(f.world.sends.load(Ordering::SeqCst), 0);
+    let (sent, received) = std::sync::mpsc::channel();
+    let counted = f.calls.clone();
+    f.rt.update(|s, _| s.cloud_computer.test_admission = Some(Arc::new(move |job, _| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        sent.send(job.prompt).unwrap();
+        Err(locust_core::cloud_turn_dispatch::CloudDispatchError::RuntimeStartFailed { message: "test refusal".into() })
+    })));
+    press(&mut f.rt, "send");
+    let prompt = received.recv_timeout(std::time::Duration::from_secs(30)).expect("a person's own second press can send");
+    assert!(prompt.contains("Original words") && prompt.contains("Newer words"));
+    assert!(prompt.contains(".locust/attachments/original.txt") && prompt.contains(".locust/attachments/new.txt"));
+    assert_eq!(f.calls.load(Ordering::SeqCst), 2);
     assert_eq!(f.world.sends.load(Ordering::SeqCst), 0);
 }
 
@@ -1129,4 +1154,22 @@ fn job215_a_restoring_an_unknown_send_does_not_release_the_queue_that_waited_for
     assert!(f.rt.state.queue_rows.iter().any(|row| row.text == "Queued behind that send" && row.restored && row.cloud_after.is_none()));
     assert_eq!(f.calls.load(Ordering::SeqCst), 1, "restoring does not release the queue or resend");
     assert_eq!(f.world.sends.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn job215_a_an_older_uncertain_packet_cannot_be_put_in_a_different_unnamed_row_while_it_starts() {
+    let mut f = held_cloud_start_in(true);
+    assert!(crate::send_away::on_starting_row(&f.rt.state));
+    let key = super::composer_key(&f.rt.state).unwrap();
+    // The earlier detached first send's uncertain answer arrives while this
+    // other first send is being prepared from the same teammate's new slot.
+    f.rt.update(|s, _| super::send::keep_uncertain_for_test(s, key,
+        crate::composer::BoxDraft { words:"First unnamed packet".into(), files:vec![], why:None }));
+    settle(&mut f.rt);
+    assert!(f.rt.find("cloud-send-uncertain").is_some());
+    assert!(f.rt.find("cloud-send-restore").is_none(), "a different provisional row must not absorb the earlier packet");
+    lose_cloud_answer(&mut f);
+    press(&mut f.rt, "cloud-send-restore");
+    assert_eq!(f.rt.state.draft.text, "First unnamed packet");
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
 }
