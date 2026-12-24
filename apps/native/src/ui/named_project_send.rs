@@ -109,8 +109,12 @@ fn read(scope:&Scope,store:store::Store,home:Option<String>)->Option<Move>{
 /// The actual composer entry. A newer press may supersede a read, but only
 /// its exact still-present packet may proceed. Nothing is consumed yet.
 pub(super) fn hold(s:&mut State,typed:&str,send_now:bool)->bool{
-    let Some(scope)=Scope::current(s,typed,send_now) else{return false};
+    let Some(scope)=Scope::current(s,typed,send_now) else{
+        s.named_project.resolved=None;
+        return false;
+    };
     if s.named_project.resolved.as_ref().is_some_and(|r|r.scope==scope){return false;}
+    s.named_project.resolved=None;
     if s.named_project.waiting.as_ref()==Some(&scope){return true;}
     let store=s.data.clone().unwrap();
     let home=home_for(s);

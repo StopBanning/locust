@@ -120,7 +120,9 @@ fn job218_named_project_uses_the_real_send_before_caution_and_says_its_admitted_
 #[test]
 fn job218_named_project_another_worktree_of_the_same_repository_is_the_actual_run(){
     if child("job218_named_project_another_worktree_of_the_same_repository_is_the_actual_run"){return;}
-    let w=world();let _g=real_hook(&w);let mut rt=window(&w,&w.repo);
+    let w=world();
+    std::fs::write(w.tree.join(".git"),"gitdir: ../project/.git/worktrees/checkout\n").unwrap();
+    let _g=real_hook(&w);let mut rt=window(&w,&w.repo);
     enter(&mut rt,&words(&w));assert_named(&w,&mut rt,&w.repo);
 }
 // case: stays where it is for another repository, its own checkout, a loose file or a path that is not there
@@ -141,13 +143,17 @@ fn job218_named_project_a_reference_to_another_repository_does_not_move(){
 #[test]
 fn job218_named_project_never_selects_a_settings_checkout(){
     if child("job218_named_project_never_selects_a_settings_checkout"){return;}
-    let w=world();let _g=real_hook(&w);let mut rt=window(&w,&w.repo);
-    std::fs::create_dir(w.settings.join(".git")).unwrap();
-    let note=format!("Read {}",w.settings.display());
+    let w=world();let _g=real_hook(&w);let mut rt=window(&w,&w.settings);
+    let forbidden=w.root.join("home/.config");
+    std::fs::create_dir_all(forbidden.join(".git")).unwrap();
+    let note=format!("Read {}",forbidden.display());
     enter(&mut rt,&note);
-    pump(&mut rt,|rt|rt.state.ledger.as_ref().is_some_and(|p|!p.loading&&!p.snapshot.running)&&rt.state.flight.is_none());
-    assert_eq!(rt.state.home.folder_path.as_deref(),w.repo.to_str());
-    assert!(!rows(&w).iter().any(|r|r["event"]["payload"]["code"]=="host.named_project"));
+    read_until(&mut rt);
+    assert!(shown(&rt,"Start this conversation in .claude?"),"cautioned candidate never replaces the original folder question");
+    assert!(!shown(&rt,"Start this conversation in .config?"));
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.settings.to_str());
+    assert!(rt.state.flight.is_none());
+    assert_eq!(rt.state.draft.text,note);
 }
 fn held(rt:&mut Runtime<State>)->(mpsc::Receiver<()>,mpsc::Sender<()>,Arc<AtomicUsize>){
     let (entered,seen)=mpsc::channel();let (release,wait)=mpsc::channel();
@@ -226,4 +232,31 @@ fn job218_named_project_a_newer_real_folder_choice_cannot_be_overwritten_by_its_
     while !rt.state.detached_sends.is_empty(){rt.update(|s,_|{crate::send_away::poll(s);});assert!(Instant::now()<end);std::thread::yield_now();}
     assert_eq!(rt.state.home.folder_path.as_deref(),w.other.to_str());
     assert_eq!(locust_core::workspace_launch::read_remembered_workspace(&w.store.root().join("workspace.json")).as_deref(),w.other.to_str());
+}
+
+
+// A first worker's real wake may arrive before the next look gets its
+// receipt. Valid words proceed once without another press or a timer.
+#[test]
+fn job218_named_project_a_held_valid_send_wakes_and_admits_once(){
+    let w=world();let mut rt=window(&w,&w.settings);
+    let (sent,seen)=mpsc::channel();let count=Arc::new(AtomicUsize::new(0));let copies=count.clone();
+    rt.state.test_send=Some(Arc::new(move|_,prompt|{
+        copies.fetch_add(1,Ordering::SeqCst);sent.send(prompt).unwrap();Err("Fixture refusal.".into())
+    }));
+    let (wake,woken)=mpsc::channel();
+    super::set_waker(&rt.state,Arc::new(move||{let _=wake.send(());}));
+    let (entered,release,reads)=held(&mut rt);
+    let text=words(&w);
+    enter(&mut rt,&text);entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    press(&mut rt,"send");
+    assert!(seen.try_recv().is_err());
+    assert!(woken.try_recv().is_err());
+    release.send(()).unwrap();
+    if rt.state.named_project.job.is_pending(){woken.recv_timeout(Duration::from_secs(30)).expect("the named project reader wakes");}
+    read_until(&mut rt);
+    assert_eq!(seen.recv_timeout(Duration::from_secs(30)).unwrap(),text);
+    pump(&mut rt,|rt|rt.state.flight.is_none());
+    assert_eq!(reads.load(Ordering::SeqCst),1);
+    assert_eq!(count.load(Ordering::SeqCst),1);
 }
