@@ -61,14 +61,21 @@ pub(super) fn zoom_around(view: ImageView, factor: f64, px: f64, py: f64, min_sc
 }
 type PictureKey = (std::path::PathBuf, String);
 type Stamp = crate::workspace_image::PictureStamp;
-type Stamps = std::sync::Arc<std::sync::Mutex<HashMap<PictureKey, (std::path::PathBuf, Option<Stamp>)>>>;
+type StampMap = HashMap<PictureKey, (PathBuf, Option<Stamp>)>;
+type Stamps = std::sync::Arc<std::sync::Mutex<StampMap>>;
+type InvalidPictures = Vec<(PictureKey, PathBuf, Option<Stamp>)>;
+#[cfg(test)]
+type ReadStamp = Box<dyn FnMut(&Path) -> std::io::Result<Option<Stamp>> + Send>;
 
 /// Keep pictures from the active thread; the cache never evicts half of a drawn reply.
 #[derive(Default)]
 pub(super) struct PictureChecks {
     scope: std::cell::RefCell<Option<(String, Option<String>, std::path::PathBuf)>>,
     stamps: Stamps,
+    scan: Latest<InvalidPictures>,
     due: f64,
+    #[cfg(test)]
+    held_read: Option<ReadStamp>,
     epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -83,6 +90,9 @@ fn scope(s: &State, folder: &std::path::Path) {
     let mut previous = s.picture_checks.scope.borrow_mut();
     if previous.as_ref() != Some(&next) {
         if previous.is_some() {
+            // The old request can finish on its worker, but cannot withdraw
+            // a picture from the new thread, even for the same path/stamp.
+            s.picture_checks.scan.cancel();
             s.thread_pictures.borrow_mut().clear();
             let mut linked = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             s.picture_checks.epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -93,9 +103,8 @@ fn scope(s: &State, folder: &std::path::Path) {
     }
 }
 
-fn stamped_image(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey, path: std::path::PathBuf) -> rune::Image {
+fn image_with_stamp(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey, path: PathBuf, stamp: Option<Stamp>) -> rune::Image {
     use std::hash::{Hash, Hasher};
-    let stamp = crate::workspace_image::picture_stamp(&path);
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     stamp.hash(&mut hash);
     let image = cache.file_revision(&path, PICTURE_MAX_HEIGHT, 2.0, hash.finish());
@@ -103,15 +112,46 @@ fn stamped_image(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey, pa
     image
 }
 
-/// Stamp checks use existing data polls, separately from paint, and never hold the cache lock while checking disk.
+fn stamped_image(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey, path: PathBuf) -> rune::Image {
+    let stamp = crate::workspace_image::picture_stamp(&path);
+    image_with_stamp(cache, stamps, key, path, stamp)
+}
+
+pub(super) fn set_waker(s: &State, waker: Waker) {
+    s.picture_checks.scan.set_waker(waker);
+}
+
+/// AttachedImage.tsx:7–13, 50–54 reads and takes an answer asynchronously.
+/// Native's extra revision check keeps its existing one-second data-poll
+/// cadence. Never stat a picture on the window's poll thread, and do not
+/// restart a held check or add an idle timer.
 pub(super) fn poll_changed(s: &mut State, now: f64) -> bool {
-    if now < s.picture_checks.due { return false; }
+    // Checking pending first means an answer cannot be lost by replacing
+    // its slot just as it finishes. An unchanged/unknown answer does not wake.
+    if s.picture_checks.scan.is_pending() { return false; }
+    let changed = s.picture_checks.scan.take().is_some_and(|invalid| invalidate_changed(s, invalid));
+    if now < s.picture_checks.due { return changed; }
     s.picture_checks.due = now + 1.0;
     let previous = s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-    let invalid: Vec<_> = previous.into_iter().filter_map(|(key, (path, was))| {
-        (crate::workspace_image::picture_stamp(&path) != was).then_some((key, path, was))
-    }).collect();
-    if invalid.is_empty() { return false; }
+    if previous.is_empty() { return changed; }
+    #[cfg(test)]
+    let mut held = s.picture_checks.held_read.take();
+    s.picture_checks.scan.request_opt(previous, move |previous| {
+        let invalid: InvalidPictures = previous.into_iter().filter_map(|(key, (path, was))| {
+            #[cfg(test)]
+            let stamp = if let Some(read) = held.as_mut() { read(&path) } else { crate::workspace_image::checked_picture_stamp(&path) };
+            #[cfg(not(test))]
+            let stamp = crate::workspace_image::checked_picture_stamp(&path);
+            // A transient refusal is not evidence the previously read
+            // picture vanished. Only a measured, different stamp is.
+            matches!(stamp, Ok(stamp) if stamp != was).then_some((key, path, was))
+        }).collect();
+        (!invalid.is_empty()).then_some(invalid)
+    });
+    changed
+}
+
+fn invalidate_changed(s: &mut State, invalid: InvalidPictures) -> bool {
     let mut kept = s.link_pictures.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut stamps = s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut changed = false;
@@ -525,10 +565,16 @@ pub(super) fn link_picture(s: &State, path: &str) -> LinkPicture {
                 let asked = path.to_owned();
                 let ask = move || {
                     let named = |file: &std::path::Path| locust_core::named_files::named_by_a_teammate(&locust_core::named_files::ledger_dirs(), &file.to_string_lossy(), &folders);
-                    let answer = crate::workspace_image::reply_picture(&asked, &folder, named);
+                    let answer = crate::workspace_image::reply_picture(&asked, &folder, named)
+                        .map(|real| {
+                            // The stamp can wait on the filesystem. Neither the
+                            // poll nor paint may wait with us on this cache lock.
+                            let stamp = crate::workspace_image::picture_stamp(&real);
+                            (real, stamp)
+                        });
                     let mut linked = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if epoch.load(std::sync::atomic::Ordering::Relaxed) == requested_epoch {
-                        let answer = answer.map(|real| stamped_image(&cache, &stamps, &key, real));
+                        let answer = answer.map(|(real, stamp)| image_with_stamp(&cache, &stamps, &key, real, stamp));
                         linked.insert(key, Some(answer));
                     }
                 };

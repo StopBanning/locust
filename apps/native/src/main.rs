@@ -1318,6 +1318,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.import_dialog.list_job.set_waker(waker.clone());
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
+    step_pictures::set_waker(s, waker.clone());
     file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
     s.beside_job.set_waker(waker.clone());
