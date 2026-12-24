@@ -103,7 +103,7 @@ fn compare_judge_explains_blind_models_without_the_setup_note() {
 
 // Records the app's actual judge requests. A fake engine here means no tools, account or network is used.
 #[derive(Default)]
-struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool, Mutex<Option<AdmissionGate>>);
+struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool, Mutex<Option<AdmissionGate>>, std::sync::atomic::AtomicBool);
 struct AdmissionGate {
     window: std::thread::ThreadId,
     entered: std::sync::mpsc::Sender<std::thread::ThreadId>,
@@ -131,7 +131,7 @@ impl EngineApi for FakeEngine {
             gate.release.recv_timeout(std::time::Duration::from_secs(30))
                 .expect("The window answers while this host request waits.");
         }
-        if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if self.3.load(std::sync::atomic::Ordering::SeqCst) || self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err("The fixture judge refused the draft.".into());
         }
         Ok(locust_core::engine::Started { conversation_id: format!("fixture_judge_{count}"), mode: "ask".into(), turn: None })
@@ -782,4 +782,80 @@ fn job211_count_changes_does_not_hold_the_window() {
     rt.update(|s, _| { poll(s); });
     settle(&mut rt);
     assert!(words(&rt).contains(&expected), "count actually drawn: {expected}");
+}
+
+fn held_ask_every_column(test: &str, refused: bool) {
+    const CHILD: &str = "LOCUST_JOB211_ASK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::{test}", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    engine.3.store(refused, std::sync::atomic::Ordering::SeqCst);
+    let window_thread = std::thread::current().id();
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: window_thread, entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = window(false);
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Native);
+        s.browser.initialized = true;
+        let tm = synthetic_teammate(s, None, &routes(false)[0]);
+        apply_team(s, vec![tm]);
+        s.compare.loaded = true;
+        crate::pages::show(s, crate::pages::Page::Compare);
+        crate::composer_wiring::sync_draft_key(s);
+    });
+    let id = rt.state.compare.active_id.clone().unwrap();
+    settle(&mut rt);
+    press(&mut rt, "composer");
+    rt.paste("Follow up");
+    settle(&mut rt);
+    let (wake, woken) = mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    press(&mut rt, "send");
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), window_thread);
+    assert_eq!(engine.0.lock().unwrap().len(), 1, "first column alone has reached its held engine");
+    assert!(rt.state.draft.text.is_empty(), "the sent words leave the actual box immediately");
+    press(&mut rt, "composer");
+    rt.paste("Later words");
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused));
+    press(&mut rt, "send");
+    assert_eq!(engine.0.lock().unwrap().len(), 1, "a second press cannot ask again while the first waits");
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the last column's receipt wakes the window");
+    rt.update(|s, _| { poll_file_work(s); });
+    settle(&mut rt);
+    let calls = engine.0.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|(send,_)| send.prompt == "Follow up"));
+    let saved = store.get(&id).unwrap().unwrap();
+    let shown = rt.state.compare.compares.iter().find(|c| c.compare_id == id).unwrap();
+    assert_eq!(shown.slots, saved.slots);
+    if refused {
+        assert!(rt.state.draft.text.contains("Follow up") && rt.state.draft.text.contains("Later words"));
+        assert!(words(&rt).contains("The fixture judge refused the draft."));
+    } else {
+        assert_eq!(rt.state.draft.text, "Later words");
+        assert!(saved.slots.iter().all(|col| col.mission_ids.len() == 2));
+    }
+}
+
+#[test]
+fn job211_ask_every_column_does_not_hold_the_box() {
+    held_ask_every_column("job211_ask_every_column_does_not_hold_the_box", false);
+}
+
+#[test]
+fn job211_all_columns_refuse_and_the_words_return_to_the_box() {
+    held_ask_every_column("job211_all_columns_refuse_and_the_words_return_to_the_box", true);
 }

@@ -976,14 +976,14 @@ pub(super) fn cycle_mode(s: &mut State) {
 /// App.tsx:5127-5136 `askCompare`: the words leave the box once a column has them, and come back with the reason when
 /// none would take them.
 fn ask_comparison(s: &mut State, typed: &str) {
+    if crate::compare_view::file_work_busy(s) { return }
     let (words, files) = crate::page_points_ui::with_points(s, typed, &s.attached);
     let prompt = composer::with_attachments(&words, &files);
-    if let Err(why) = crate::compare_view::ask_compare(s, &prompt) {
+    if let Err(why) = crate::compare_view::ask_compare(s, &prompt, typed) {
         s.composer_note = Some(why);
         return;
     }
-    crate::tag_send::send_tags(s, &composer::with_attachments(typed, &s.attached));
-    crate::page_points_ui::sent(s);
+    // The worker owns this press, its words and attached files until the host answers.
     s.composer_note = None;
     s.draft.clear();
     s.attached.clear();
