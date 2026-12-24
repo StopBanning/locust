@@ -1270,6 +1270,7 @@ pub(crate) fn native_fixture_service(store: &crate::store::Store, folder: &Path,
         electron_turns:store.electron().join("cloud-turns.json"),
         native_turns:store.root().join("cloud-turns.json"),
     };
+    fs::create_dir_all(store.root()).unwrap();
     fs::write(&paths.electron_turns,data.to_string()).unwrap();
     fs::write(&paths.native_turns,data.to_string()).unwrap();
     CloudService::with_ports(true, paths, CloudServiceHooks::default(), Arc::new(CodexFixturePorts {
