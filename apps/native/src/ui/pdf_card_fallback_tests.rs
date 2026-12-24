@@ -237,6 +237,9 @@ fn job217_a_pdf_refusal_keeps_the_last_drawn_count() {
     let (mut rt, _dir, wake) = live_pdf_window(|key| source_stamp(key.0.as_deref(), &key.1));
     rt.frame(0.0);
     wait_pdf(&mut rt, &wake, 0.0, "PDF · 2 pages");
+    // The first data look may already have started the old cadence's
+    // unchanged check. Observe it finish before asking the next one.
+    wait_pdf_jobs(&rt);
     let (entered, starts) = std::sync::mpsc::channel();
     rt.update(move |s,_| *s.pdf_cards.read_stamp.get_mut() = Some(Box::new(move |_| {
         entered.send(()).unwrap(); Err(std::io::ErrorKind::PermissionDenied.into())

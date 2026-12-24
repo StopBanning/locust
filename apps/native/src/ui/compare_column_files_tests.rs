@@ -391,11 +391,17 @@ fn job217_a_first_comparison_picture_uses_the_columns_copy_and_checks_a_late_kee
         release.send(()).unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(30);
         loop {
-            let changed = rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
-            rt.frame(0.0);
-            if kept_away && changed && crate::step_pictures::column_receipt_for_test(&rt.state, column.as_ref().unwrap(), name).is_some() { break; }
+            rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
+            rt.frame(0.016);
+            // A receipt can land during either that poll or its frame.
+            // The transient return value of the poll is not its proof.
+            let receipt = crate::step_pictures::column_receipt_for_test(&rt.state, column.as_ref().unwrap(), name);
+            if kept_away && receipt.is_some() { break; }
+            assert_ne!(receipt, Some(false), "the accepted column's own copy must pass its recorded authority");
             if !kept_away && rt.find("viewer-picture:chart.png").is_some() { break; }
-            woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the column's picture wakes the window");
+            woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or_else(|_| panic!("the column's picture wakes the window ({scenario}, receipt {receipt:?}, viewer {:?})",
+                    rt.state.file_view.as_ref().map(|(target, _)| &target.path)));
         }
         if kept_away {
             assert!(rt.find("viewer-picture:chart.png").is_none());
