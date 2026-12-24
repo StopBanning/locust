@@ -192,3 +192,12 @@ fn a_codex_the_sweep_is_still_checking_is_started_for_its_models() {
     assert_eq!(kept_catalog(&cache, || fake.read_after(Some(&checking))).len(), 3);
     assert_eq!(fake.starts(), 1);
 }
+
+/// A test's window reads the catalogue like any other, and no agent of this machine is started for it.
+#[test]
+fn a_test_build_asks_no_agent_of_this_machine_for_its_models() {
+    let (listed, incomplete) = read_listed_checked();
+    assert!(incomplete, "nothing was asked, so nothing is kept");
+    assert!(listed.codex.is_none() && listed.claude.is_none() && listed.cursor.is_none() && listed.opencode.is_none());
+    assert!(listed.antigravity.is_none() && listed.antigravity_usage.is_none() && !listed.copilot && !listed.muse);
+}
