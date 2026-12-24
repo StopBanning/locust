@@ -515,10 +515,18 @@ fn job218_p191_the_real_team_import_stays_responsive_and_one_accept_lands_by_wak
     assert!(rt.file_dialog().is_none());
     assert_eq!(people::team(&dest).unwrap()["teammates"].as_array().unwrap().len(),1);
     assert!(rt.find("team-edit-tm_wren").is_some(),"the held roster stays drawn");
-    press(&mut rt,"sidebar-search");
-    rt.paste("Held");
+    // The narrow Team fixture has no sidebar search. Its real Edit
+    // control and name input remain available while the PNG job waits.
+    press(&mut rt,"team-edit-tm_wren");
+    for _ in 0..8 {rt.frame(0.05);}
+    press(&mut rt,"person-field-0");
+    rt.paste("draft words");
     rt.frame(0.05);
-    assert_eq!(rt.state.sidebar_query.text,"Held");
+    assert!(info(&rt,"person-field-0").focused);
+    assert!(rt.state.people_panel.fields[0].text.contains("draft words"));
+    press(&mut rt,"team-dialog-close");
+    for _ in 0..8 {rt.frame(0.05);}
+    assert!(rt.find("team-edit-tm_wren").is_some());
     release.send(()).unwrap();
     job218_import_poll(&mut rt,&woke);
     assert_eq!(info(&rt,"team-notice").text.as_deref(),Some("Added Wren, Otto from the team card."));
@@ -547,7 +555,9 @@ fn job218_p191_a_picker_for_another_profile_and_a_cancel_never_import() {
 fn job218_p191_an_accepted_import_answers_only_its_profile_not_a_new_one() {
     let (dir,dest,path,mut rt)=job218_import_fixture();
     let other=store::Store::new(dir.0.join("other"),dir.0.join("other-electron")).unwrap();
-    let empty=people::team(&other).unwrap();
+    let empty=json!({"schemaVersion":1,"teammates":[],"missionOwners":{},"settings":{}});
+    let other_team=other.root().join("teammates.json");
+    assert!(!other_team.exists(),"the new profile has never been read");
     let (wake,woke)=std::sync::mpsc::channel();
     rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
     let (entered,began)=std::sync::mpsc::channel();
@@ -568,7 +578,8 @@ fn job218_p191_an_accepted_import_answers_only_its_profile_not_a_new_one() {
     job218_import_poll(&mut rt,&woke);
     assert_eq!(info(&rt,"team-notice").text.as_deref(),Some("Other profile"));
     assert!(rt.state.teammates.is_empty());
-    assert_eq!(people::team(&other).unwrap(),empty);
+    assert!(!other_team.exists(),"a stale import receipt must not even seed the new profile");
+    assert_eq!(rt.state.people_panel.team,empty);
     assert_eq!(people::team(&dest).unwrap()["teammates"].as_array().unwrap().len(),3);
 }
 #[test]
