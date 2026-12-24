@@ -1121,7 +1121,9 @@ fn explicit_cloud_stop_ends_the_turn_but_close_only_detaches_it() {
     }
 }
 
+#[cfg(unix)]
 struct CodexFixturePorts { base: Fake, signed_in: bool }
+#[cfg(unix)]
 impl Ports for CodexFixturePorts {
     fn gh_path(&self) -> Option<PathBuf> { self.base.gh_path() }
     fn gh(&self, exe: &Path, req: GhRequest<'_>) -> CommandAnswer {
@@ -1140,6 +1142,7 @@ impl Ports for CodexFixturePorts {
     fn git(&self, req: GitRequest<'_>) -> CommandAnswer { self.base.git(req) }
     fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> { panic!("no real sign-in") }
 }
+#[cfg(unix)]
 fn native_input(files: &Files) -> Dispatch {
     let Request::Dispatch(mut input) = dispatch(files) else { unreachable!() };
     input.runtime = "codex".into();
@@ -1148,6 +1151,7 @@ fn native_input(files: &Files) -> Dispatch {
 }
 
 #[test]
+#[cfg(unix)]
 fn job213_native_rendezvous_prepares_before_admission_and_launches_once_only_after_the_ledger() {
     use crate::{ledger_write::LedgerWriter, runtime::{Runtime as _, Turn, codex::{Codex, CloudEnd}}};
     let files = Files::new();
@@ -1221,6 +1225,7 @@ for line in sys.stdin:
 }
 
 #[test]
+#[cfg(unix)]
 fn job213_native_rendezvous_typed_sign_in_refusal_and_dropped_admission_launch_nothing() {
     for signed_in in [false,true] {
         let files = Files::new();
@@ -1250,6 +1255,7 @@ fn job213_native_rendezvous_typed_sign_in_refusal_and_dropped_admission_launch_n
 
 /// Native's isolated integration witness uses this very same service and
 /// provider ports, with a known previous task and no real git/gh process.
+#[cfg(unix)]
 pub(crate) fn native_fixture_service(store: &crate::store::Store, folder: &Path, signed_in: bool) -> CloudService {
     let time = "2026-01-01T00:00:00.000Z";
     let data = json!({
@@ -1289,7 +1295,9 @@ fn job213_startup_sweep_never_settles_a_newly_admitted_cloud_mission() {
     assert_eq!(crate::cloud_turns::recorded_state(&path,"mission_prior"),Some(CloudTurnState::Working));
 }
 
+#[cfg(unix)]
 struct MissingComputer(Fake);
+#[cfg(unix)]
 impl Ports for MissingComputer {
     fn gh_path(&self) -> Option<PathBuf> { self.0.gh_path() }
     fn gh(&self, _: &Path, req: GhRequest<'_>) -> CommandAnswer {
@@ -1302,6 +1310,7 @@ impl Ports for MissingComputer {
     fn git(&self, req: GitRequest<'_>) -> CommandAnswer { self.0.git(req) }
     fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> { panic!("Send may not sign in") }
 }
+#[cfg(unix)]
 pub(crate) fn native_fixture_missing_service(store: &crate::store::Store) -> CloudService {
     CloudService::with_ports(true, CloudServicePaths {
         receipt_file:store.root().join("cloud-computers.json"),

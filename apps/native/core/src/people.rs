@@ -2148,6 +2148,7 @@ pub fn turn_brief_held_in(
 /// The same brief, but the own folder belongs to a remote computer. Only
 /// the source's instructions and remembered text are read on this one.
 /// Electron codex-mission.ts:2870–2874 and :2875–2880 (`ownFolder = cloudDir`).
+#[cfg(any(unix,test))]
 pub(crate) fn cloud_turn_brief_held_in(
     store: &Store,
     who: &str,
