@@ -4959,6 +4959,12 @@ mod tests {
         assert!(rt.state.settings_panel.account.status.elsewhere.is_some(),"unknown is not empty");
         let failure=account_element(&rt,"account-message");
         assert_eq!(failure.text.as_deref(),Some("Your account could not be read. Nothing changed."));
+        let (_other, other)=temp_store("account-new-profile");
+        let before=remote.copies.load(Ordering::SeqCst);
+        rt.update(|s,tx| { s.data=Some(other); crate::your_account_section::poll(s,s.frame_clock,tx); });
+        rt.frame(0.016);
+        assert!(rt.find("account-switch").is_none(),"another profile cannot borrow this profile’s phone link");
+        assert_eq!(remote.copies.load(Ordering::SeqCst),before);
         crate::your_account_section::dispose(&mut rt.state);
         dispose(&mut rt.state);
     }
