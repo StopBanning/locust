@@ -266,6 +266,15 @@ fn press(rt: &Strip, key: &str) -> impl FnOnce(&mut Strip) + use<> {
 fn click(rt: &mut Strip, key: &str) {
     press(rt, key)(rt);
     settle(rt);
+    // The old assertions read the result of the completed save. A held
+    // worker now delivers that same receipt via the regular poll.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {
+        rt.update_if(|s, _| poll_kept_sources(s));
+        assert!(std::time::Instant::now() < deadline, "kept write did not answer");
+        std::thread::yield_now();
+    }
+    settle(rt);
 }
 
 fn saved_words(store: &locust_core::store::Store) -> String {
@@ -857,5 +866,62 @@ fn the_kept_conversation_composer_keeps_its_recorded_model_when_you_type() {
         // (Electron 8ab3161bf, Dec 10), not 3f8b2e0b2's ivory primary.
         let arrow_rule = if typed.is_empty() { disc } else { ".lc-send:not(:disabled):not(.is-stop):not(.is-queue)" };
         same(keyed(&rt, "send-arrow").text_color.unwrap(), colour(&css(arrow_rule, "color")), "the button's arrow ink");
+    }
+}
+
+// KeptInstructions.tsx:174–188,214–217 — each button in the strip
+// shares the save's busy state; dismissal is not a way around it.
+#[test]
+fn job216_kept_offer_holds_all_its_use_and_dismiss_presses_until_the_write_receipt() {
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+    for first in ["tune-use-instructions", "tune-use-skill"] {
+        let (_dir, store) = wren("claude", "claude-haiku-5-5");
+        let cmp = skill_tune("claude", "claude-haiku-5-5", CompareSlotId::B);
+        let mut rt = Box::new(strip_of(&store, cmp, rune::FontSmoothing::default()));
+        let (arrived, entered) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let (wake, woken) = mpsc::channel();
+        set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+        rt.state.compare.kept_write_gate = Some(Box::new(move || {
+            arrived.send(std::thread::current().id()).unwrap();
+            held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        let window_thread = std::thread::current().id();
+        press(&rt, first)(&mut rt);
+        settle(&mut rt);
+        let receipt = entered.recv_timeout(Duration::from_secs(30));
+        assert_eq!(saved_words(&store), "Be concise.");
+        assert!(locust_core::teammate_skills::list(&store, Some("tm_wren")).is_empty());
+        assert_ne!(receipt.expect("the actual write was started"), window_thread);
+        for key in ["tune-use-instructions", "tune-not-now", "tune-use-skill", "tune-skill-not-now", "tune-note-lesson"] {
+            let button = keyed(&rt, key);
+            assert!(!button.focusable, "held write disables {key}");
+            press(&rt, key)(&mut rt);
+            settle(&mut rt);
+        }
+        assert_eq!(rt.state.compare.kept_writes.len(), 1);
+        assert_eq!(saved_words(&store), "Be concise.", "another press does not use or dismiss these words");
+        assert!(locust_core::teammate_skills::list(&store, Some("tm_wren")).is_empty());
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !rt.state.compare.kept_writes.is_empty() {
+            rt.update_if(|s, _| poll_kept_sources(s));
+            if !rt.state.compare.kept_writes.is_empty() {
+                assert!(Instant::now() < deadline);
+                let _ = woken.recv_timeout(Duration::from_millis(20));
+            }
+        }
+        settle(&mut rt);
+        assert!(keyed_opt(&rt, first).is_none(), "the exact used offer is gone");
+        if first == "tune-use-instructions" {
+            assert_eq!(saved_words(&store), "Be concise. Check your work before you finish.");
+            assert!(keyed(&rt, "tune-use-skill").focusable);
+            assert!(locust_core::teammate_skills::list(&store, Some("tm_wren")).is_empty());
+        } else {
+            assert_eq!(saved_words(&store), "Be concise.");
+            assert_eq!(locust_core::teammate_skills::list(&store, Some("tm_wren")).len(), 1);
+            assert!(keyed(&rt, "tune-use-instructions").focusable);
+        }
     }
 }

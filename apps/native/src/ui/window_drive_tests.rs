@@ -4390,6 +4390,9 @@ fn tune_combine_edits_shows_combined_instructions_and_saves_only_when_pressed() 
     assert_eq!(saved_codec_instructions(&store), "Original saved instructions.");
 
     click(&mut rt, "tune-use-instructions");
+    pump(&mut rt, "the combined instructions are saved", |_| {
+        saved_codec_instructions(&store) == "Check tests first and quote file paths."
+    });
     settle(&mut rt);
     assert_eq!(
         saved_codec_instructions(&store),

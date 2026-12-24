@@ -229,6 +229,9 @@ pub(super) struct CompareState {
     pub(super) kept_offer: KeptOfferState,
     thread_kept_offer: Option<(String, KeptOfferState)>,
     kept_sources: Option<KeptSources>,
+    kept_writes: Vec<KeptWrite>,
+    #[cfg(test)]
+    kept_write_gate: Option<Box<dyn FnOnce() + Send>>,
     /// A judge asked while a copy's check still ran (0.811): this comparison's, asked again once every check has said.
     pub(super) judge_waiting: Option<String>,
     /// The column whose answer was just copied, and when: its tool shows the check for 1.6s (CompareView.tsx:284-288).
@@ -850,6 +853,7 @@ pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
     if let Some(admission) = &s.compare.add_admission { admission.job.set_waker(waker.clone()); }
     if let Some((_, admission)) = &s.compare.tune_admission { admission.job.set_waker(waker.clone()); }
     if let Some(admission) = &s.compare.tune_note_save { admission.job.set_waker(waker.clone()); }
+    for write in &s.compare.kept_writes { write.job.set_waker(waker.clone()); }
     s.compare.file_work.set_waker(waker);
 }
 
@@ -5350,27 +5354,35 @@ fn check_teammate_route_matches_tune(
 }
 
 /// App.tsx:4989-5002 `useTunedInstructions` at 3f8b2e0b2: the teammate read fresh, its words replaced, or why not.
+#[cfg(test)]
 pub(super) fn use_tune_instructions(s: &mut State, teammate_id: &str, instructions: &str) -> Result<(), String> {
     let Some(store) = s.data.clone() else { return Err("Locust is not ready. The teammate is unchanged.".into()) };
-    let entry = locust_core::people::team(&store)
+    save_tune_instructions(&store, teammate_id, instructions, None).map(|_| ())
+}
+
+fn save_tune_instructions(store: &crate::store::Store, teammate_id: &str, instructions: &str, expected: Option<&str>) -> Result<bool, String> {
+    let entry = locust_core::people::team(store)
         .ok()
         .and_then(|team| team["teammates"].as_array().and_then(|arr| arr.iter().find(|r| r["teammateId"] == teammate_id)).cloned());
     let Some(mut entry) = entry else { return Err("That teammate is no longer available. Nothing was changed.".into()) };
+    // The fresh saved words may have changed between the press and this worker.
+    if expected.is_some_and(|expected| entry["instructions"].as_str().unwrap_or_default() != expected) {
+        return Ok(false);
+    }
     entry["instructions"] = serde_json::json!(instructions.trim());
-    locust_core::people::save_teammate_id(&store, entry)
-        .map(|_| ())
+    locust_core::people::save_teammate_id(store, entry)
+        .map(|_| true)
         .map_err(|_| "The instructions could not be saved. The teammate is unchanged.".to_owned())
 }
 
 /// KeptInstructions.tsx:111-126 at 3f8b2e0b2: the offered skill added to the teammate's own, or why not.
-pub(super) fn use_tune_skill(
-    s: &mut State,
+fn use_tune_skill(
+    store: &crate::store::Store,
     teammate_id: &str,
     compare_id: &str,
     skill: &locust_core::tune::TuneSkill,
 ) -> Result<(), String> {
-    let Some(store) = s.data.clone() else { return Err("Locust is not ready. The teammate is unchanged.".into()) };
-    let Some((tm_name, _, cur_rt, _, _, _, _)) = crate::tune_teammate::read_teammate_saved(&store, teammate_id) else {
+    let Some((tm_name, _, cur_rt, _, _, _, _)) = crate::tune_teammate::read_teammate_saved(store, teammate_id) else {
         return Err("That teammate is no longer available. Nothing was changed.".into());
     };
     if !locust_core::skill_runtimes::takes_skills(Some(&cur_rt)) {
@@ -5378,7 +5390,7 @@ pub(super) fn use_tune_skill(
             "{tm_name} no longer runs on an agent that takes skills, so a skill would not reach it. The teammate is unchanged."
         ));
     }
-    locust_core::teammate_skills::add(&store, teammate_id, skill, Some(compare_id))
+    locust_core::teammate_skills::add(store, teammate_id, skill, Some(compare_id))
         .map(|_| ())
         .map_err(|_| "That skill could not be saved. The teammate is unchanged.".to_owned())
 }
@@ -5555,6 +5567,7 @@ pub(super) struct KeptStrip {
     note_message: Option<String>,
     combine_message: Option<String>,
     state: KeptOfferState,
+    write_busy: bool,
 }
 
 impl KeptStrip {
@@ -5566,7 +5579,7 @@ impl KeptStrip {
     }
     /// Either side turn holds the other: one at a time on the teammate's route (KeptInstructions.tsx:95).
     fn side_busy(&self) -> bool {
-        self.noting || self.combining
+        self.write_busy || self.noting || self.combining
     }
 }
 
@@ -5622,12 +5635,99 @@ fn shown_kept_tune(s: &State) -> Option<(&str, &Compare)> {
     locust_core::tune::is_kept_tune(compare).then_some((conversation, compare))
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct ThreadKeptScope {
     conversation: String,
     compare: String,
     kept: CompareSlotId,
     profile: KeptSourceKey,
+}
+
+// KeptInstructions.tsx:95,111–126,174–188,214–217,234–254:
+// the saving request shares one busy state across all of this strip's
+// controls until its own answer. A different mounted tune owns another state.
+enum KeptWriteKind { Instructions, Skill, RemoveLesson(String) }
+
+struct KeptWrite {
+    key: String,
+    scope: Option<ThreadKeptScope>,
+    profile: KeptSourceKey,
+    visit: u64,
+    compare: String,
+    kind: KeptWriteKind,
+    job: Latest<Result<bool, String>>,
+    fallback: &'static str,
+}
+
+fn kept_write_busy(s: &State, key: &str, _scope: Option<&ThreadKeptScope>) -> bool {
+    s.compare.kept_writes.iter().any(|write| write.key == key
+        && s.data.as_ref().is_some_and(|store| write.profile.matches(store, &write.profile.teammate)))
+}
+
+fn start_kept_write(
+    s: &mut State, now: &KeptStrip, compare: &str, scope: Option<&ThreadKeptScope>,
+    kind: KeptWriteKind, fallback: &'static str,
+    work: impl FnOnce(&crate::store::Store) -> Result<bool, String> + Send + 'static,
+) {
+    if kept_write_busy(s, &now.key, scope) || (scope.is_none() &&
+        (s.compare.active_id.as_deref() != Some(compare) || !crate::pages::is(s, crate::pages::Page::Compare))) { return; }
+    let Some(store) = s.data.clone() else { return };
+    let profile = KeptSourceKey::for_teammate(&store, &now.teammate_id);
+    kept_offer_mut(s, &now.key, scope).problem = None;
+    let job = s.compare.file_work.sibling().own_workers();
+    #[cfg(test)]
+    let gate = s.compare.kept_write_gate.take();
+    job.request(store, move |store| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            work(&store)
+        })).unwrap_or_else(|_| Err(fallback.into()))
+    });
+    s.compare.kept_writes.push(KeptWrite {
+        key: now.key.clone(), scope: scope.cloned(), profile, visit: s.page_visit,
+        compare: compare.to_owned(), kind, job, fallback,
+    });
+}
+
+fn poll_kept_writes(s: &mut State) -> bool {
+    let mut changed = false;
+    for write in std::mem::take(&mut s.compare.kept_writes) {
+        if write.job.is_pending() {
+            s.compare.kept_writes.push(write);
+            continue;
+        }
+        changed = true;
+        let answer = write.job.take().unwrap_or_else(|| Err(write.fallback.into()));
+        let still_here = s.data.as_ref().is_some_and(|store| write.profile.matches(store, &write.profile.teammate))
+            && s.page_visit == write.visit
+            && match &write.scope {
+                Some(scope) => shown_kept_tune(s).is_some_and(|(conversation, cmp)| conversation == scope.conversation
+                    && cmp.compare_id == write.compare && kept_offer_key(cmp).as_deref() == Some(write.key.as_str())),
+                None => crate::pages::is(s, crate::pages::Page::Compare)
+                    && s.compare.active_id.as_deref() == Some(&write.compare)
+                    && s.compare.compares.iter().any(|cmp| cmp.compare_id == write.compare
+                        && kept_offer_key(cmp).as_deref() == Some(write.key.as_str())),
+            };
+        if !still_here { continue; }
+        let scope = write.scope.as_ref();
+        match (write.kind, answer) {
+            (KeptWriteKind::Instructions, Ok(true)) => kept_offer_mut(s, &write.key, scope).applied = true,
+            (KeptWriteKind::Skill, Ok(true)) => kept_offer_mut(s, &write.key, scope).skill_applied = true,
+            (KeptWriteKind::RemoveLesson(lesson_id), Ok(true)) => {
+                if s.compare.tune_note_saved.as_ref().is_some_and(|one| one.lesson_id == lesson_id) {
+                    s.compare.tune_note_saved = None;
+                }
+                if s.compare.tune_note_compare_id.as_deref() == Some(write.compare.as_str()) {
+                    s.compare.tune_note_status = None;
+                    s.compare.tune_note_error = None;
+                }
+            }
+            (_, Err(why)) => kept_offer_mut(s, &write.key, scope).problem = Some(why),
+            (_, Ok(false)) => {}
+        }
+    }
+    changed
 }
 
 fn kept_scope_press<F>(scope: Option<&ThreadKeptScope>, action: F) -> impl Fn(&mut State) + 'static + use<F>
@@ -5684,6 +5784,7 @@ pub(super) fn kept_in_conversation(s: &State, p: &Palette) -> Option<El> {
 /// App.tsx:2074–2080,10517–10531: both mounted strips use the saved roster,
 /// skills, and lesson state sampled in poll, never read in the view.
 pub(super) fn poll_kept_sources(s: &mut State) -> bool {
+    let changed = poll_kept_writes(s);
     // A disclosure or dismissal belongs to this mount, not the same tune
     // reached from another conversation or the Compare view.
     let dismiss_mount = s.compare.thread_kept_offer.as_ref().is_some_and(|(shown, _)| {
@@ -5698,7 +5799,7 @@ pub(super) fn poll_kept_sources(s: &mut State) -> bool {
         shown_kept_tune(s).map(|(_, compare)| compare)
     }.and_then(|cmp| cmp.teammate_id.clone());
     let Some((id, store)) = active.as_deref().zip(s.data.as_ref()) else {
-        return s.compare.kept_sources.take().is_some() || dismiss_mount;
+        return s.compare.kept_sources.take().is_some() || dismiss_mount || changed;
     };
     if !s.compare.kept_sources.as_ref().is_some_and(|cache| cache.key.matches(store, id)) {
         s.compare.kept_sources = Some(KeptSources {
@@ -5707,7 +5808,7 @@ pub(super) fn poll_kept_sources(s: &mut State) -> bool {
         });
     }
     let cache = s.compare.kept_sources.as_mut().expect("the currently displayed kept tune");
-    dismiss_mount | cache.teammate.refresh(&crate::draw_cache::profile_paths(store, "teammates.json"), || read_kept_teammate(store, id))
+    changed | dismiss_mount | cache.teammate.refresh(&crate::draw_cache::profile_paths(store, "teammates.json"), || read_kept_teammate(store, id))
         | cache.skills.refresh(&crate::draw_cache::profile_paths(store, "teammate-skills/skills.json"),
             || locust_core::teammate_skills::list(store, Some(id)))
         | cache.lessons.refresh(&crate::draw_cache::profile_paths(store, crate::draw_cache::LESSONS_FILE),
@@ -5751,6 +5852,7 @@ fn kept_strip_from(
     } else {
         Some(&s.compare.kept_offer)
     }.filter(|state| state.for_key == key).cloned().unwrap_or_default();
+    let write_busy = kept_write_busy(s, &key, scope);
     Some(KeptStrip {
         key,
         teammate_id,
@@ -5765,6 +5867,7 @@ fn kept_strip_from(
         note_message: noted_here.then(|| s.compare.tune_note_error.clone().or_else(|| s.compare.tune_note_status.clone())).flatten(),
         combine_message: combined_here.then(|| s.compare.tune_combine_error.clone()).flatten(),
         state,
+        write_busy,
     })
 }
 
@@ -5785,12 +5888,13 @@ fn kept_strip_of(s: &State, compare_id: &str, scope: Option<&ThreadKeptScope>) -
 /// secondary; under the pointer the strong wash and the hover edge. `disabled` is the `<button disabled>` it is. Its
 /// edge is inside its 32 and outside its padding (`box-sizing: border-box`, shell.css:10-14).
 fn tune_ghost(l: &crate::look::controls::Look, key: &str, label: &str, disabled: bool) -> El {
-    crate::look::controls::ghost_button(l, label)
+    let button = crate::look::controls::ghost_button(l, label)
         .key(key.to_owned())
         .border_layout()
         .hover(l.c("hover-surface-strong"))
         .hover_border(l.c("hover-border"))
-        .disabled(disabled)
+        .disabled(disabled);
+    if disabled { button.cursor(rune::Cursor::Default).hit() } else { button }
 }
 
 /// `.lc-tuneoffer__say` (shell.css:25063): one sentence, `flex: 1 1 320px; min-width: 0`.
@@ -5890,27 +5994,25 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
         let use_label = now.offer.use_instructions_label.clone().unwrap_or_default();
         let (drawn_key, drawn_words, drawn_own) = (key.clone(), words.clone(), now.own_instructions.clone());
         let use_cid = cid.clone();
-        let use_btn = tune_ghost(l, "tune-use-instructions", &use_label, false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+        let use_btn = tune_ghost(l, "tune-use-instructions", &use_label, now.write_busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
             // A press acts only on the words still offered, over the teammate's words still as they were drawn: a
             // second press, combined words that came back since, or newer words saved in Edit teammate stop it.
             let Some(now) = kept_strip_of(s, &use_cid, scope) else { return };
-            if now.key != drawn_key
+            if now.write_busy || now.key != drawn_key
                 || !now.offer_instructions()
                 || now.offer.instructions.as_deref() != Some(drawn_words.as_str())
                 || now.own_instructions != drawn_own
             {
                 return;
             }
-            let said = use_tune_instructions(s, &now.teammate_id, &drawn_words);
-            let state = kept_offer_mut(s, &drawn_key, scope);
-            match said {
-                Ok(()) => state.applied = true,
-                Err(why) => state.problem = Some(why),
-            }
+            let (teammate, words, expected) = (now.teammate_id.clone(), drawn_words.clone(), drawn_own.clone());
+            start_kept_write(s, &now, &use_cid, scope, KeptWriteKind::Instructions,
+                "The instructions could not be saved. The teammate is unchanged.",
+                move |store| save_tune_instructions(store, &teammate, &words, Some(&expected)));
         }));
         let (not_key, not_cid) = (key.clone(), cid.clone());
-        let not_now = tune_ghost(l, "tune-not-now", "Not now", false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
-            if kept_strip_of(s, &not_cid, scope).is_some_and(|now| now.key == not_key) {
+        let not_now = tune_ghost(l, "tune-not-now", "Not now", now.write_busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+            if kept_strip_of(s, &not_cid, scope).is_some_and(|now| now.key == not_key && !now.write_busy) {
                 kept_offer_mut(s, &not_key, scope).dismissed = true;
             }
         }));
@@ -5938,22 +6040,19 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
         }
         strip = strip.child(tune_say(l, "tune-skill-say", say, false).flex_basis(320.0));
         let (drawn_key, drawn_skill, skill_cid) = (key.clone(), skill.clone(), cid.clone());
-        let use_skill = tune_ghost(l, "tune-use-skill", &format!("Use this skill for {name}"), false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+        let use_skill = tune_ghost(l, "tune-use-skill", &format!("Use this skill for {name}"), now.write_busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
             let Some(now) = kept_strip_of(s, &skill_cid, scope) else { return };
-            if now.key != drawn_key || !now.offer_skill() || now.offer.skill.as_ref().map(|o| &o.1) != Some(&drawn_skill) {
+            if now.write_busy || now.key != drawn_key || !now.offer_skill() || now.offer.skill.as_ref().map(|o| &o.1) != Some(&drawn_skill) {
                 return;
             }
-            kept_offer_mut(s, &drawn_key, scope).problem = None;
-            let said = use_tune_skill(s, &now.teammate_id, &skill_cid, &drawn_skill);
-            let state = kept_offer_mut(s, &drawn_key, scope);
-            match said {
-                Ok(()) => state.skill_applied = true,
-                Err(why) => state.problem = Some(why),
-            }
+            let (teammate, cid, skill) = (now.teammate_id.clone(), skill_cid.clone(), drawn_skill.clone());
+            start_kept_write(s, &now, &skill_cid, scope, KeptWriteKind::Skill,
+                "That skill could not be saved. The teammate is unchanged.",
+                move |store| use_tune_skill(store, &teammate, &cid, &skill).map(|_| true));
         }));
         let (not_key, not_cid) = (key.clone(), cid.clone());
-        let not_now = tune_ghost(l, "tune-skill-not-now", "Not now", false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
-            if kept_strip_of(s, &not_cid, scope).is_some_and(|now| now.key == not_key) {
+        let not_now = tune_ghost(l, "tune-skill-not-now", "Not now", now.write_busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+            if kept_strip_of(s, &not_cid, scope).is_some_and(|now| now.key == not_key && !now.write_busy) {
                 kept_offer_mut(s, &not_key, scope).skill_dismissed = true;
             }
         }));
@@ -5999,21 +6098,11 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
             if now.side_busy() || now.lesson.as_ref().map(|one| one.lesson_id.as_str()) != Some(lesson_id.as_str()) {
                 return;
             }
-            kept_offer_mut(s, &now.key, scope).problem = None;
-            let Some(store) = s.data.clone() else { return };
-            match locust_core::tune_lesson_store::remove(&store, &lesson_id) {
-                Ok(_) => {
-                    if s.compare.tune_note_saved.as_ref().is_some_and(|one| one.lesson_id == lesson_id) {
-                        s.compare.tune_note_saved = None;
-                    }
-                    if s.compare.tune_note_compare_id.as_deref() == Some(remove_cid.as_str()) {
-                        s.compare.tune_note_status = None;
-                        s.compare.tune_note_error = None;
-                    }
-                    poll_kept_sources(s);
-                }
-                Err(_) => kept_offer_mut(s, &now.key, scope).problem = Some("That tune lesson could not be removed. Your lessons are unchanged.".into()),
-            }
+            let lesson_id = lesson_id.clone();
+            start_kept_write(s, &now, &remove_cid, scope, KeptWriteKind::RemoveLesson(lesson_id.clone()),
+                "That tune lesson could not be removed. Your lessons are unchanged.",
+                move |store| locust_core::tune_lesson_store::remove(store, &lesson_id).map(|_| true)
+                    .map_err(|_| "That tune lesson could not be removed. Your lessons are unchanged.".into()));
         }));
         let line = locust_core::tune::tune_lesson_line(&lesson.when, &lesson.r#do);
         strip = strip.child(
