@@ -70,8 +70,8 @@ fn the_window_runs_on_its_own_engine_while_electrons_door_is_up() {
 #[ignore = "run by the_window_runs_on_its_own_engine_while_electrons_door_is_up in a child process"]
 fn choose_engine_in_a_child() {
     HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-    match choose_engine() {
-        Ok((kind, _)) => println!("chose {kind:?}"),
+    match read_team(None, None) {
+        Ok((kind, _, _)) => println!("chose {kind:?}"),
         Err(words) => println!("no engine: {words}"),
     }
 }
