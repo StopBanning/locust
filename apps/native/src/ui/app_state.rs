@@ -725,6 +725,7 @@ pub(super) struct State {
     /// Last handed-file reveal refusal, keyed by message scope.
     pub(super) handed_file_refusal: Option<(String, String)>,
     pub(super) handed_copy_jobs: Vec<crate::handed_files::CopyJob>,
+    pub(super) handed_copy_checks: Vec<crate::handed_files::CopyCheckJob>,
     /// Post-edit checks currently running on the engine: `mission_id -> command`.
     pub(super) running_checks: HashMap<String, String>,
     /// Expanded "What Locust sent" disclosures on `CheckFixLine` items.
@@ -1144,6 +1145,7 @@ impl Default for State {
             next_steps_gone: std::collections::HashSet::new(),
             handed_file_refusal: None,
             handed_copy_jobs: Vec::new(),
+            handed_copy_checks: Vec::new(),
             running_checks: HashMap::new(),
             open_check_fix_prompts: std::collections::HashSet::new(),
             last_restore: None,

@@ -390,10 +390,14 @@ fn a_refused_file_save_keeps_the_open_pdf_at_its_scroll_position() {
     assert!(scrolled < top - 20.0, "fixture actually scrolled: {scrolled} vs {top}");
     // The earlier read is still drawn, but there is no file on disk. Save's
     // actual press is refused before any file dialog or write can take place.
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
     let (x,y) = rt.find("file-reader/save").unwrap();
     rt.pointer_down(x,y);
     rt.pointer_up(x,y);
     rt.frame(0.016);
+    landed.recv_timeout(std::time::Duration::from_secs(30)).expect("Save refusal wakes");
+    rt.update_if(crate::handed_files::poll_copies);
     rt.settle_all();
     rt.frame(0.016);
     assert!(texts(&rt).iter().any(|t| t == "Locust could not reach that file. Nothing was changed."));

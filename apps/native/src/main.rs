@@ -3213,7 +3213,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
     let folders_applied = restored_folders_card::poll_apply(s);
     let approval_answered = approval_card::poll_replies(s);
     let record_saved = save_record::poll(s, tx);
-    let copies_saved = handed_files::poll_copies(s);
+    let copies_saved = handed_files::poll_copies(s, tx);
     let text_attached = composer_wiring::poll_text_attachments(s);
     let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached;
     if s.demo {

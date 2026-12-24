@@ -208,6 +208,7 @@ fn job211_text_attachment_copy_is_off_window_and_lands_on_its_draft() {
     click(&mut rt, "plus");
     click(&mut rt, "plus-attach");
     rt.resolve_file_dialog(Some(source.clone())).unwrap();
+    rt.frame(0.016); // the dialog answer is queued for the next frame
     let (folder, path, pasted, worker) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
     assert_eq!(folder.canonicalize().unwrap(), dirs.0.join("work").canonicalize().unwrap());
     assert_eq!(path, source);
