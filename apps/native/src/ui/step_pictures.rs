@@ -146,7 +146,7 @@ fn image_with_stamp(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey,
 /// Legacy scene and one-frame tests capture a settled frame, by waiting
 /// for the *worker*, never by resolving the path on the drawing thread.
 /// A live test explicitly exercises the real nonwaiting draw below.
-fn capture_pictures(s: &State) -> bool {
+fn capture_pictures(#[cfg_attr(not(test), allow(unused_variables))] s: &State) -> bool {
     #[cfg(test)]
     if !s.picture_checks.live_capture { return true; }
     HEADLESS.load(std::sync::atomic::Ordering::Relaxed)

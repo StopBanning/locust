@@ -274,7 +274,7 @@ fn every_reader_moved_off_the_window_wakes_it_when_it_answers() {
         ("the routines shelf", s.routines.shelf_job.sibling()),
         ("a tune's draft", s.tune_ledger.beside_for_test()),
         ("an idle teammate's folder", s.folder_empty_read.job.sibling()),
-        ("other apps' keys", s.remote_mcp_read.job.sibling()),
+        ("other apps' keys", s.remote_mcp_read.beside_for_test()),
     ];
     readers.extend(crate::compare_view::readers_for_test(&s));
     while woke.try_recv().is_ok() {}

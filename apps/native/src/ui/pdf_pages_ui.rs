@@ -95,7 +95,7 @@ fn card_scope(s: &State) -> (u64, Option<(String, Option<String>, Option<String>
     (s.page_visit, selected_conversation(s).map(|(t, thread)| (t.id.clone(), thread.conversation_id.clone(), t.folder.clone())))
 }
 
-fn ask_card(cards: &PdfCards, key: CardKey, slot: &CardSlot) {
+fn ask_card(#[cfg_attr(not(test), allow(unused_variables))] cards: &PdfCards, key: CardKey, slot: &CardSlot) {
     let was = slot.known.clone();
     #[cfg(test)]
     let read_stamp = cards.read_stamp.borrow_mut().take();
@@ -128,7 +128,7 @@ fn ask_card(cards: &PdfCards, key: CardKey, slot: &CardSlot) {
     });
 }
 
-fn take_card(cards: &PdfCards, slot: &mut CardSlot) -> bool {
+fn take_card(#[cfg_attr(not(test), allow(unused_variables))] cards: &PdfCards, slot: &mut CardSlot) -> bool {
     // Observe pending before take: a late answer must not be overwritten
     // by a fresh periodic request.
     if slot.job.is_pending() { return false; }

@@ -90,6 +90,10 @@ pub(crate) struct PairingRead {
     #[cfg(test)]
     slot: Arc<Mutex<Option<Owner>>>,
 }
+#[cfg(test)]
+impl PairingRead {
+    pub(crate) fn beside_for_test(&self) -> Latest<()> { self.job.sibling() }
+}
 impl Default for PairingRead {
     fn default() -> Self {
         Self {
