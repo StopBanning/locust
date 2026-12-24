@@ -743,7 +743,16 @@ fn job211_count_changes_does_not_hold_the_window() {
     let expected = changes_line(f,a,r);
     let id = cmp.compare_id.clone();
     for (slot, suffix) in [(CompareSlotId::A, "a"), (CompareSlotId::B, "b")] {
-        store.add_turn(&id, slot, &format!("{id}_{suffix}")).unwrap();
+        let mid = format!("{id}_{suffix}");
+        store.add_turn(&id, slot, &mid).unwrap();
+        let ledger = rt.state.data.as_ref().unwrap().ledger_dir().unwrap();
+        std::fs::create_dir_all(&ledger).unwrap();
+        let rows = [
+            serde_json::json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":mid,"runtime":"opencode","model":"opencode/example-free","prompt":"Change notes.","createdAt":"2026-10-21T12:00:00Z"}}),
+            serde_json::json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-10-21T12:00:01Z","type":"message.delta","payload":{"itemId":"answer","text":"Done.","operation":"replace","final":true}}}),
+            serde_json::json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
+        ];
+        std::fs::write(ledger.join(format!("{mid}.jsonl")), rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
     }
     let (enter, entered) = mpsc::channel();
     let (release, released) = mpsc::channel();
@@ -809,9 +818,13 @@ fn held_ask_every_column(test: &str, refused: bool) {
         s.engine = Some(Kind::Native);
         s.browser.initialized = true;
         let tm = synthetic_teammate(s, None, &routes(false)[0]);
-        apply_team(s, vec![tm]);
+        s.teammates = vec![tm];
+        s.selected = 0;
         s.compare.loaded = true;
-        crate::pages::show(s, crate::pages::Page::Compare);
+        // window(false) already opened the comparison. Re-showing the
+        // page clears active_id (pages::show_without_draft), even when
+        // the page itself has not changed. Keep that real comparison and
+        // mount its composer now that it has a teammate.
         crate::composer_wiring::sync_draft_key(s);
     });
     let id = rt.state.compare.active_id.clone().unwrap();
