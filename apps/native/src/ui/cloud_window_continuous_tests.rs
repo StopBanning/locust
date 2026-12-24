@@ -232,7 +232,7 @@ fn job215_d1_real_mounted_send_to_apply_discard_and_pull_request() {
     };
     pump(&mut w.rt, "a resolved or refused change", |rt| {
         let shown = words(rt);
-        ["Brought into this folder", "Its change was put back on your cloud computer", "Sent to a pull request on GitHub"]
+        ["Brought into this folder", "Its change was put back on your cloud computer", "Sent to pull request #", "Sent to a pull request on GitHub"]
             .iter().any(|said| shown.contains(said)) || rt.find(&format!("{key}-problem")).is_some()
     });
     assert!(words(&w.rt).contains(said), "a different answer came: {}", words(&w.rt));
