@@ -230,3 +230,58 @@ fn job211_text_attachment_copy_is_off_window_and_lands_on_its_draft() {
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("held.txt")));
     assert_eq!(rt.state.draft.text, "still typing");
 }
+
+/// A held copy, a person who moves to a teammate working elsewhere, then the copy landing.
+/// The files belong to the message they were picked for (Composer.tsx:1741–1773), and never to the one on screen.
+fn moved_away_while_copying(replace_the_project: bool) -> (Dirs, Runtime<State>, Vec<String>) {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    let root = dirs.0.clone();
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let pip = Teammate {
+        id: "tm_pip".into(), name: "Pip".into(), folder: Some(elsewhere.to_string_lossy().into()), ..teammate(&root, "ask")
+    };
+    rt.update(|s, _| apply_team(s, vec![teammate(&root, "ask"), pip]));
+    rt.update(|s, tx| select_teammate(s, "tm_codec", tx));
+    settle(&mut rt);
+    let (text, sheet) = (root.join("kept.txt"), root.join("chart.png"));
+    std::fs::write(&text, TEXT).unwrap();
+    std::fs::write(&sheet, b"not opened here").unwrap();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let stand_in: crate::composer_wiring::TestTextAttachment = Arc::new(move |folder, source, pasted| {
+        held.lock().unwrap().recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        locust_core::attachments_for_run::take_text_attachment(folder, source, pasted)
+    });
+    crate::composer_wiring::TEST_TEXT_ATTACHMENT.with(|slot| *slot.borrow_mut() = Some(stand_in));
+    rt.update(|s, _| crate::composer_wiring::attach_dropped_paths(s, &[text.clone(), sheet.clone()]));
+    crate::composer_wiring::TEST_TEXT_ATTACHMENT.with(|slot| slot.borrow_mut().take());
+    rt.update(|s, tx| select_teammate(s, "tm_pip", tx));
+    settle(&mut rt);
+    if replace_the_project {
+        rt.update(|s, _| s.home.folder_path = Some(elsewhere.to_string_lossy().into_owned()));
+    }
+    release.send(()).unwrap();
+    pump(&mut rt, "the held copy lands", |s| !s.attaching);
+    settle(&mut rt);
+    assert!(rt.state.attached.is_empty(), "nothing joins the message of the teammate on screen: {:?}", rt.state.attached);
+    rt.update(|s, tx| select_teammate(s, "tm_codec", tx));
+    settle(&mut rt);
+    let whole = vec![".locust/attachments/kept.txt".to_owned(), sheet.to_string_lossy().into_owned()];
+    (dirs, rt, whole)
+}
+
+#[test]
+fn files_copied_while_another_teammate_is_on_screen_wait_with_their_own_message() {
+    let (_dirs, rt, whole) = moved_away_while_copying(false);
+    assert_eq!(rt.state.attached, whole);
+    assert_eq!(rt.state.draft_return_note, None);
+}
+
+#[test]
+fn a_relative_file_is_left_out_and_said_when_the_project_was_replaced_meanwhile() {
+    let (_dirs, rt, whole) = moved_away_while_copying(true);
+    assert_eq!(rt.state.attached, whole[1..], "a whole path still names the same file");
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some("Those files could not be attached. Your message is untouched."));
+}

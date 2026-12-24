@@ -699,6 +699,8 @@ pub(super) fn attach_pasted_paths(s: &mut State, paths: &[std::path::PathBuf]) {
 pub(super) struct AttachmentOrigin {
     target: composer::DraftTarget,
     workspace: Option<std::path::PathBuf>,
+    /// The project open then, which every conversation's relative paths are read from.
+    project: Option<String>,
 }
 
 fn attachment_workspace(s: &State) -> Option<std::path::PathBuf> {
@@ -714,7 +716,7 @@ fn attachment_workspace(s: &State) -> Option<std::path::PathBuf> {
 
 pub(super) fn attachment_origin(s: &mut State) -> Option<AttachmentOrigin> {
     let workspace = attachment_workspace(s);
-    Some(AttachmentOrigin { target: capture_draft_key(s)?, workspace })
+    Some(AttachmentOrigin { target: capture_draft_key(s)?, workspace, project: s.home.folder_path.clone() })
 }
 
 fn attach_selected_paths(s: &mut State, paths: &[std::path::PathBuf], pasted: bool) {
@@ -780,16 +782,19 @@ pub(super) fn poll_text_attachments(s: &mut State) -> bool {
     changed
 }
 
-fn land_attachment(s: &mut State, origin: &AttachmentOrigin, placed: &[String], note: Option<String>) {
-    // A relative workspace path must never name a file in a replacement
-    // project. The accepted copy stays at the original destination.
-    if attachment_workspace(s) != origin.workspace { return; }
+fn land_attachment(s: &mut State, origin: &AttachmentOrigin, placed: &[String], mut note: Option<String>) {
     let key = resolve_draft_key(s, &origin.target);
-    if fill_destination(s) == key {
-        if !placed.is_empty() { attach_files(s, placed); }
+    let here = fill_destination(s) == key;
+    // A relative path must never name a file in a replacement project, so it is left out, and said. Another
+    // conversation on screen has a folder of its own, which says nothing about the one the files were picked for.
+    let same_place = if here { attachment_workspace(s) == origin.workspace } else { s.home.folder_path == origin.project };
+    let kept: Vec<String> = placed.iter().filter(|path| same_place || std::path::Path::new(path).is_absolute()).cloned().collect();
+    if kept.len() < placed.len() { note = Some("Those files could not be attached. Your message is untouched.".into()); }
+    if here {
+        if !kept.is_empty() { attach_files(s, &kept); }
         if let Some(note) = note { s.composer_note = Some(note); }
-    } else {
-        s.drafts.return_to(&key, "", placed, note.as_deref());
+    } else if !kept.is_empty() || note.is_some() {
+        s.drafts.return_to(&key, "", &kept, note.as_deref());
     }
 }
 
