@@ -139,7 +139,8 @@ fn write_fake_kilo(bin_dir: &Path) {
          if [ -n \"$LOCUST_KILO_LOG\" ]; then printf '%s\\n' \"$KILO_CONFIG_DIR\" >> \"$LOCUST_KILO_LOG\"; fi\n\
          if [ -n \"$LOCUST_KILO_READY\" ] && [ -n \"$LOCUST_KILO_GO\" ]; then\n\
            printf 'alive\\n' > \"$KILO_CONFIG_DIR/during-run.txt\"\n\
-           printf '%s\\n' \"$KILO_CONFIG_DIR\" > \"$LOCUST_KILO_READY\"\n\
+           printf '%s\\n' \"$KILO_CONFIG_DIR\" > \"$LOCUST_KILO_READY.part\"\n\
+           mv \"$LOCUST_KILO_READY.part\" \"$LOCUST_KILO_READY\"\n\
            while [ ! -f \"$LOCUST_KILO_GO\" ]; do sleep 0.02; done\n\
            [ -d \"$KILO_CONFIG_DIR\" ] && [ -f \"$KILO_CONFIG_DIR/during-run.txt\" ] || exit 9\n\
          fi\n\
