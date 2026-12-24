@@ -65,6 +65,33 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+// A fresh named-project Send retains the destination and the previous
+// project across the ordinary split engine's wire. Older packets omit
+// this optional receipt field; they must not invent a move notice.
+#[test]
+fn job218_named_project_origin_has_both_folders_across_the_send_wire() {
+    let t = Temp::new();
+    let from=t.0.join("previous");
+    let to=t.0.join("work");
+    let origin=Origin {
+        folder:Some(to.clone()),
+        named_project_from:Some(from.clone()),
+        as_runtime_command:true,
+        ..Default::default()
+    };
+    let wire=origin_json(&origin);
+    assert_eq!(wire["folder"],to.to_string_lossy().as_ref());
+    assert_eq!(wire["namedProjectFrom"],from.to_string_lossy().as_ref());
+    let back=origin_from(&wire).unwrap();
+    assert_eq!(back.folder,Some(to));
+    assert_eq!(back.named_project_from,Some(from));
+    assert!(back.as_runtime_command);
+    let plain=origin_json(&Origin::default());
+    assert!(plain.get("namedProjectFrom").is_none());
+    assert!(origin_from(&plain).unwrap().named_project_from.is_none());
+    assert!(origin_from(&json!({"namedProjectFrom":"not-an-absolute-folder"})).unwrap().named_project_from.is_none());
+}
+
 #[test]
 fn the_wire_carries_a_send_an_origin_and_a_card_whole() {
     let t = Temp::new();

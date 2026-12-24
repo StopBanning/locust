@@ -1790,7 +1790,6 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let picked_files = if consumes_files { s.attached.clone() }
         else { s.queue_in_flight.as_ref().map(|row| row.attachments.clone()).unwrap_or_default() };
     let named_project = named_project_send::take_move(s);
-    if let Some(moved)=&named_project {header.folder=Some(moved.to.to_string_lossy().into_owned());}
     send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
     send_away::set_named_project(s,named_project.clone());
     send_away::set_cloud(s, cloud.clone());
@@ -1823,6 +1822,12 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
 
     s.model_menu = None;
     let native_job = (s.engine == Some(Kind::Native)).then(|| flight_teammate(s, &teammate_id));
+    // Only the presented flight header follows the named folder. The
+    // actual engine job reaches it through its explicit Origin.folder,
+    // not by rewriting the selected teammate's saved route.
+    if let Some(moved)=&named_project && let Some(header)=s.flight.as_mut().and_then(|f|f.header.as_mut()) {
+        header.folder=Some(moved.to.to_string_lossy().into_owned());
+    }
     let references = reference_chips::ids(s);
     let left_out_by_you = std::mem::take(&mut s.left_out_by_you);
     let left_out_by_you = if crosses_runtimes { left_out_by_you } else { Vec::new() };
