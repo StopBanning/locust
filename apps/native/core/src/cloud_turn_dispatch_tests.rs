@@ -111,6 +111,7 @@ fn is_refused_in_words_on_a_runtime_it_does_not_run_there_before_anything() {
             cli_version: Some("1.18.27"),
             model: Some("composer-2"),
             prompt: "Add a greeting file.",
+            files: &super::prompt_attachment_files("Add a greeting file."),
             follows: None,
             side: false,
             set_up: false,
@@ -140,6 +141,7 @@ fn runs_a_claude_code_turn_there_its_own_copy_in_the_copy_there_with_nothing_of_
             cli_version: Some("1.18.27"),
             model: Some("claude-haiku-4-5"),
             prompt: "Add a greeting file.",
+            files: &super::prompt_attachment_files("Add a greeting file."),
             follows: None,
             side: false,
             set_up: false,
@@ -191,6 +193,7 @@ fn runs_a_codex_turn_there_on_its_app_server_over_the_connection_never_the_one_h
             cli_version: Some("1.18.27"),
             model: Some("gpt-6-sol"),
             prompt: "Add a greeting file.",
+            files: &super::prompt_attachment_files("Add a greeting file."),
             follows: None,
             side: false,
             set_up: false,
@@ -238,6 +241,7 @@ fn hands_the_words_back_and_offers_the_sign_in_when_the_agent_is_not_signed_in_t
             cli_version: Some("1.18.27"),
             model: Some("claude-haiku-4-5"),
             prompt: "Add a greeting file.",
+            files: &super::prompt_attachment_files("Add a greeting file."),
             follows: None,
             side: false,
             set_up: false,
@@ -269,6 +273,7 @@ fn runs_opencodes_server_on_the_cloud_computer_readied_first_and_said_on_the_liv
             cli_version: Some("1.18.27"),
             model: Some("opencode/space-bunny-free"),
             prompt: "Add a greeting file.",
+            files: &super::prompt_attachment_files("Add a greeting file."),
             follows: None,
             side: false,
             set_up: false,
@@ -300,6 +305,7 @@ fn tells_the_brief_the_turn_stands_in_its_own_copy_there_never_this_folder() {
             cli_version: Some("1.18.27"),
             model: Some("opencode/space-bunny-free"),
             prompt: "Add a greeting file.",
+            files: &super::prompt_attachment_files("Add a greeting file."),
             follows: None,
             side: false,
             set_up: false,
@@ -326,6 +332,7 @@ fn sends_the_messages_own_files_to_the_copy_there_before_the_agent_starts() {
             cli_version: Some("1.18.27"),
             model: Some("opencode/space-bunny-free"),
             prompt: "Read this file in the workspace before you answer:\n- .locust/attachments/shot.png\n\nWhat is wrong in this picture?",
+            files: &super::prompt_attachment_files("Read this file in the workspace before you answer:\n- .locust/attachments/shot.png\n\nWhat is wrong in this picture?"),
             follows: None,
             side: false,
             set_up: false,
@@ -353,6 +360,7 @@ fn sends_nothing_over_for_a_message_with_no_files_of_its_own() {
             cli_version: Some("1.18.27"),
             model: Some("opencode/space-bunny-free"),
             prompt: "Add a greeting file.",
+            files: &super::prompt_attachment_files("Add a greeting file."),
             follows: None,
             side: false,
             set_up: false,
@@ -385,6 +393,7 @@ fn hands_the_words_back_and_asks_first_when_the_repository_has_no_cloud_computer
             cli_version: Some("1.18.27"),
             model: Some("opencode/space-bunny-free"),
             prompt: "Add a greeting file.",
+            files: &super::prompt_attachment_files("Add a greeting file."),
             follows: None,
             side: false,
             set_up: false,
@@ -415,6 +424,7 @@ fn is_refused_for_a_model_of_the_persons_own_which_answers_from_this_computer() 
             cli_version: Some("1.18.27"),
             model: Some("own-a1b2c3d4/llama"),
             prompt: "Add a greeting file.",
+            files: &super::prompt_attachment_files("Add a greeting file."),
             follows: None,
             side: false,
             set_up: false,
@@ -440,7 +450,7 @@ fn a_turn_already_admitted_or_with_no_agent_there_is_uncertain_and_starts_nothin
         let res = dispatch_cloud_turn(
             CloudDispatchInput {
                 mission_id: "mission_1", folder: Path::new("/safe-workspace"), runtime: "codex", cli_version: Some("0.153.0"),
-                model: None, prompt: "Add a greeting file.", follows: None, side: false, set_up: false,
+                model: None, prompt: "Add a greeting file.", files: &[], follows: None, side: false, set_up: false,
             },
             &hooks,
             &mut |_| {},
@@ -473,8 +483,8 @@ fn job215_d4_carry_reads_the_composers_numbered_header_and_only_its_files() {
 fn job215_d4_absolute_attachment_names_are_not_remote_prompt_paths_even_when_the_composer_quotes_them() {
     for file in ["/fixture/outside.bin", "/fixture/line\nbreak.bin"] {
         let prompt = crate::attachments::with_attachments("Read it", &[file.into()]);
-        assert!(super::has_unplaced_absolute_attachment(&prompt));
+        assert!(crate::attachments_for_run::names_an_unpicked_file(&prompt, &[]));
     }
-    assert!(!super::has_unplaced_absolute_attachment("A file at /fixture/outside.bin is mentioned in prose."));
-    assert!(!super::has_unplaced_absolute_attachment(&crate::attachments::with_attachments("Read it", &[".locust/attachments/ok.bin".into()])));
+    assert!(!crate::attachments_for_run::names_an_unpicked_file("A file at /fixture/outside.bin is mentioned in prose.", &[]));
+    assert!(!crate::attachments_for_run::names_an_unpicked_file(&crate::attachments::with_attachments("Read it", &[".locust/attachments/ok.bin".into()]), &[]));
 }

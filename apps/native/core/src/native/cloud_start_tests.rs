@@ -234,6 +234,8 @@ for line in sys.stdin:
         prompt=p['input'][0]['text']; assert 'Do work on the cloud computer' in prompt and source not in prompt
         # A new remote session has none of the conversation, so it is told what was said; a resumed one already knows.
         assert ('previous words' in prompt)==(scenario=='approval')
+        # A project file this run's folder lacks is named where its copy is, in a resumed session and a new one alike.
+        assert ('- .locust/attachments/NOTES.md' in prompt)==(scenario in ('run','approval')) and '- NOTES.md' not in prompt
         if scenario=='stop':
             # The admission answer is held until the person has asked to stop.
             Path(ready).write_text('ready')
@@ -282,6 +284,45 @@ for line in sys.stdin:
             cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
             return;
         }
+        if which == "files" {
+            // What the person picked outside the project is copied in, placed where this run reads it and named to the
+            // carry; a copy that was never made ready takes the pick's copy away again.
+            let project = f.root.join("open-project");
+            fs::create_dir(&project).unwrap();
+            set_open_folder(&store, &project).unwrap();
+            let picked = f.root.join("figure.bin").to_string_lossy().into_owned();
+            fs::write(&picked, b"picked").unwrap();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let uncertain = Arc::new(AtomicBool::new(false));
+            let (sees, unsure) = (seen.clone(), uncertain.clone());
+            cloud_native::BEGIN.with(|begin| *begin.borrow_mut() = Some(Box::new(move |input, _, _| {
+                sees.lock().unwrap().push((input.prompt, input.files));
+                let message = "reached the copy".into();
+                Err(if unsure.load(Ordering::SeqCst) { CloudDispatchError::AdmissionUncertain { message } } else { CloudDispatchError::RuntimeStartFailed { message } })
+            })));
+            let words = |file: &str| crate::attachments::with_attachments("Read it", &[file.to_owned()]);
+            let go = |files: Vec<String>| {
+                let mut job = f.send();
+                job.prompt = words(&picked);
+                job.conversation = Some("mission_prior".into());
+                crate::engine_process::cloud_send_loopback(job, Origin { mode: Some(Mode::Ask), picked_files: files, ..Default::default() })
+            };
+            assert!(refusal(go(vec![])).contains("Attach it again with Cloud computer chosen."));
+            assert!(seen.lock().unwrap().is_empty(), "a name nobody picked reached the copy");
+            let copy = ".locust/attachments/figure.bin";
+            assert_eq!(refusal(go(vec![picked.clone()])), "reached the copy");
+            assert_eq!(*seen.lock().unwrap(), [(words(copy), vec![copy.to_owned()])]);
+            assert_eq!(fs::read(root.join(copy)).unwrap(), b"picked", "the run's own folder has it");
+            assert!(!project.join(copy).exists(), "a refused start leaves no copy in the project");
+            uncertain.store(true, Ordering::SeqCst);
+            assert!(matches!(go(vec![picked.clone()]), Err(CloudDispatchError::AdmissionUncertain { .. })));
+            assert_eq!(fs::read(project.join(copy)).unwrap(), b"picked", "one that may have started keeps what it names");
+            fs::remove_file(&picked).unwrap();
+            assert!(refusal(go(vec![picked.clone()])).ends_with("Nothing was started."));
+            assert_eq!(seen.lock().unwrap().len(), 2);
+            cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
+            return;
+        }
         if which == "settling" {
             // The earlier turn's receipt still says Working. Only its own known ending, still being counted, lets a reply through.
             let receipts = store.root().join("cloud-turns.json");
@@ -308,6 +349,13 @@ for line in sys.stdin:
             assert_eq!(begun.load(Ordering::SeqCst), 0);
             cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
             return;
+        }
+        if which == "run" || which == "approval" {
+            let project = f.root.join("open-project");
+            fs::create_dir(&project).unwrap();
+            fs::write(project.join("NOTES.md"), "notes").unwrap();
+            set_open_folder(&store, &project).unwrap();
+            job.prompt = crate::attachments::with_attachments(&job.prompt, &["NOTES.md".into()]);
         }
         let answer = crate::engine_process::cloud_send_loopback(job, Origin { mode: Some(if which=="approval" { Mode::ApproveEach } else { Mode::Ask }), window_send_id: Some("fixture-send".into()), ..Default::default() });
         if missing || which == "sign-in" {
@@ -399,7 +447,7 @@ for line in sys.stdin:
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once");
-    for which in ["setup","sign-in","origins","settling","busy-elsewhere","moved-copy","stop-preparing","run","stop","quit","approval"] {
+    for which in ["setup","sign-in","origins","files","settling","busy-elsewhere","moved-copy","stop-preparing","run","stop","quit","approval"] {
         let output = Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD,which).env("LOCUST_NATIVE_CLOUD","1").output().unwrap();
         assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{which}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     }

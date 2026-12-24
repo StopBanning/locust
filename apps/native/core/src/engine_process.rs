@@ -157,6 +157,7 @@ fn cloud_origin_json(origin: &Origin) -> Value {
     let mut json = origin_json(origin);
     if origin.cloud_queue { json["cloudQueue"] = Value::Bool(true); }
     if let Some(after) = &origin.cloud_after { json["cloudAfter"] = Value::String(after.clone()); }
+    if !origin.picked_files.is_empty() { json["pickedFiles"] = json!(origin.picked_files); }
     if origin.allow_cut_off { json["allowCutOff"] = Value::Bool(true); }
     if let Some(skill) = origin.slot.as_ref().and_then(|slot| slot.skill.as_ref()) {
         json["slot"]["skill"] = skill.to_json();
@@ -169,6 +170,9 @@ fn cloud_origin_from(value: &Value) -> Result<Origin, String> {
     origin.cloud_queue = value["cloudQueue"] == true;
     if let Some(after) = value.get("cloudAfter") {
         origin.cloud_after = Some(after.as_str().filter(|id| crate::ledger::safe_id(id) && origin.cloud_queue).ok_or("Invalid queued cloud mission")?.to_owned());
+    }
+    if let Some(files) = value.get("pickedFiles") {
+        origin.picked_files = serde_json::from_value(files.clone()).map_err(|_| "Unreadable picked files.")?;
     }
     if let Some(skill) = value["slot"].get("skill") {
         let slot = origin.slot.as_mut().ok_or("Unreadable cloud slot.")?;
@@ -308,6 +312,7 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         allow_cut_off: v["allowCutOff"] == true,
         cloud_queue: false,
         cloud_after: None,
+        picked_files: Vec::new(),
         as_runtime_command: v["asRuntimeCommand"] == true,
     })
 }

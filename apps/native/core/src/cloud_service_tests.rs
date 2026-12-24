@@ -236,7 +236,7 @@ fn disabled_service_rejects_every_entry_before_looking_up_gh_or_touching_disk() 
             runtime: "opencode".into(),
             version: Some("1.18.27".into()),
             model: None,
-            prompt: "test".into(),
+            prompt: "test".into(), files: Vec::new(),
             follows: None,
             side: false,
         }),
@@ -427,7 +427,7 @@ fn dispatch_offers_setup_without_launching_or_recording_a_turn() {
             runtime: "opencode".into(),
             version: Some("1.18.27".into()),
             model: Some("provider/model".into()),
-            prompt: "Do some work.".into(),
+            prompt: "Do some work.".into(), files: Vec::new(),
             follows: None,
             side: false,
         }),
@@ -666,7 +666,7 @@ fn a_held_policy_or_spend_refusal_never_reaches_cloud_prepare() {
         let input = Dispatch {
             mission_id: "m_policy".into(), folder: f.root.clone(), runtime: "opencode".into(),
             version: Some("1.18.27".into()), model: Some("provider/model".into()),
-            prompt: "Do some work.".into(), follows: None, side: false,
+            prompt: "Do some work.".into(), files: Vec::new(), follows: None, side: false,
         };
         let first = service.request(Request::Dispatch(input.clone())).unwrap();
         let received = observed.recv_timeout(Duration::from_secs(30)).expect("admission gate was bypassed");

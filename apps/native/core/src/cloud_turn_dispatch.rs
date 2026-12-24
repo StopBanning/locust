@@ -61,6 +61,8 @@ pub struct CloudDispatchInput<'a> {
     pub cli_version: Option<&'a str>,
     pub model: Option<&'a str>,
     pub prompt: &'a str,
+    /// The message's own files, already in `folder`, that go to the copy there before the agent starts.
+    pub files: &'a [String],
     pub follows: Option<&'a str>,
     pub side: bool,
     pub set_up: bool,
@@ -88,17 +90,6 @@ pub trait CloudTurnHooks {
 pub fn prompt_attachment_files(prompt: &str) -> Vec<String> {
     crate::attachments::split_attachments(prompt).1.into_iter()
         .filter(|path| carried_path(path)).collect()
-}
-
-/// A file name with a control character is JSON-quoted by the composer.
-/// Recognize that representation too, without granting disk authority to a
-/// word in the prompt. Only the actual leading attachment list is checked.
-#[cfg(any(unix, test))]
-pub(crate) fn has_unplaced_absolute_attachment(prompt: &str) -> bool {
-    crate::attachments::split_attachments(prompt).1.iter().any(|file| {
-        Path::new(file).is_absolute()
-            || serde_json::from_str::<String>(file).ok().is_some_and(|name| Path::new(&name).is_absolute())
-    })
 }
 
 /// Builds the Claude Code CLI arguments for a cloud turn: never includes local-computer
@@ -200,9 +191,8 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
     }
 
     // Carry the message's own files before the agent starts; nothing sent if none.
-    let files = prompt_attachment_files(input.prompt);
-    if !files.is_empty() {
-        hooks.carry(input.mission_id, input.folder, &files);
+    if !input.files.is_empty() {
+        hooks.carry(input.mission_id, input.folder, input.files);
     }
 
     // Brief stands in the cloud copy, never this computer's folder.

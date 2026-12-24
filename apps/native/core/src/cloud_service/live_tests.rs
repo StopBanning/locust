@@ -95,7 +95,12 @@ impl Ports for Fake {
             ),
             "ssh" => {
                 let script = req.args.last().unwrap();
-                if script.contains("creation.log") {
+                if let Some(sent) = req.input.filter(|sent| sent.ends_with(b"echo LOCUST_CARRIED\n")) {
+                    // The one file a sender here names: the project's NOTES.md, placed for the run.
+                    let sent = String::from_utf8_lossy(sent);
+                    assert!(sent.contains("base64 -d > '.locust/attachments/NOTES.md' <<'LOCUST_FILE'\nbm90ZXM=\nLOCUST_FILE\n"), "{sent}");
+                    output("LOCUST_CARRIED\n")
+                } else if script.contains("creation.log") {
                     output("Finished configuring codespace")
                 } else if script.contains("opencode-ai@1.2.3") {
                     output("1.2.3\n")
@@ -197,7 +202,7 @@ fn dispatch(files: &Files) -> Request {
         runtime: "opencode".into(),
         version: Some("1.2.3".into()),
         model: None,
-        prompt: "continue this".into(),
+        prompt: "continue this".into(), files: Vec::new(),
         follows: Some("mission_prior".into()),
         side: false,
     })

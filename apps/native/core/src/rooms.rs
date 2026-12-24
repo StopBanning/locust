@@ -298,6 +298,7 @@ pub fn start_room_member(
         allow_cut_off: false,
         cloud_queue: false,
         cloud_after: None,
+        picked_files: Vec::new(),
         as_runtime_command: false,
     };
     match api().send(job, origin) {
