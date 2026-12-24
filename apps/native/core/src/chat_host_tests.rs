@@ -65,6 +65,7 @@ impl ChatTransport for Wire {
     fn send(&self, _place: &str, text: &str, extra: &ChatSendExtra) -> Option<String> {
         if text.contains("needs your approval") { self.record("card"); }
         if text.contains("The synthetic answer.") { self.record("reply"); }
+        if text.contains("Fixture waits for your OK") { self.record("routine-alert"); }
         self.sent.lock().unwrap().push(Sent { text: text.to_owned(), extra: extra.clone() });
         Some(format!("msg_{}", self.next.fetch_add(1, Ordering::SeqCst)))
     }
@@ -587,6 +588,13 @@ pub(super) fn process_test_host() -> Option<Arc<ChatHost>> {
     h.discord.load();
     h.slack.load();
     h.telegram.load();
+    // Actual owner rules with the same fake links, but no approval watch
+    // thread for this deterministic owner fixture.
+    let links=vec![h.discord.clone(),h.slack.clone(),h.telegram.clone()];
+    let alerts=chat_alerts_owned(links,Arc::new(native::waiting_approvals),
+        Arc::new(||WINDOW_AWAY.load(Ordering::SeqCst)),Arc::new(||chrono::Utc::now().timestamp_millis()),
+        crate::scout::scheduler::RealScheduler::new(),h.alert_inputs.clone());
+    *crate::invariants::lock(&h.alerts)=Some(alerts);
     Some(h)
 }
 
@@ -1421,4 +1429,55 @@ fn job218_one_alert_owner_merges_phone_and_chat_and_holds_both_in_quiet_hours() 
     link.dispose();
     drop(receipt);
     let _=std::fs::remove_dir_all(root);
+}
+
+// The actual typed EngineApi operations cross the same private request
+// dispatcher used in the app. No fake provider, and the one leased phone
+// receipt is drained by a mutation, not returned on ordinary reads.
+#[test]
+fn job218_alert_owner_receives_semantic_events_over_the_real_engine_wire(){
+    use crate::{engine_api::EngineApi,engine_process::Client,phone_alert_owner::{Recipient,Event}};
+    use std::io::{BufRead,BufReader,Write};
+    const TEST:&str="chat_host::tests::job218_alert_owner_receives_semantic_events_over_the_real_engine_wire";
+    if let Some(root)=std::env::var_os(OWNER_ROOT).map(PathBuf::from){
+        let seed=process_link(&root,false,"telegram");
+        let link=seed.set_token(TokenInput::Single("stand-in-token".into())).link.unwrap().url;
+        owner_incoming(&seed,"seed-alert",&format!("/start {}",link.split("start=").nth(1).unwrap()));
+        seed.set_alerts(true);
+        seed.dispose();
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr=listener.local_addr().unwrap();
+        let worker=std::thread::spawn(move||{
+            // Five actual client operations, including an unknown replay
+            // probe. All use the normal request handler, not a fake API.
+            for _ in 0..5{
+                let(mut socket,_)=listener.accept().unwrap();
+                let mut line=String::new();
+                BufReader::new(&mut socket).read_line(&mut line).unwrap();
+                let request=serde_json::from_str(&line).unwrap();
+                writeln!(socket,"{}",crate::engine_process::answer_chat_loopback(&request)).unwrap();
+            }
+        });
+        crate::engine_api::InProcess.chat_startup();
+        let client=Client::chat_loopback(addr);
+        let receipt=Recipient::acquire(&root).unwrap();
+        assert!(client.phone_alert_receipt(receipt.token(),false).unwrap().is_empty());
+        client.alert_event(Event::RoutineOk{mission:"mission_wire".into(),step:2,name:Some("Fixture".into())}).unwrap();
+        let got=client.phone_alert_receipt(receipt.token(),false).unwrap();
+        assert_eq!(got.len(),1);
+        assert_eq!(got[0].title,"Fixture waits for your OK");
+        assert!(client.phone_alert_receipt(receipt.token(),false).unwrap().is_empty());
+        client.phone_alert_retire(receipt.token());
+        worker.join().unwrap();
+        let counts=std::fs::read_to_string(root.join("counts")).unwrap();
+        assert_eq!(counts.lines().filter(|l|*l=="routine-alert").count(),1,"the same engine sender reached exactly one paired chat");
+        crate::engine_api::InProcess.chat_shutdown();
+        return;
+    }
+    let root=guard_temp_dir("alert-engine-wire");
+    std::fs::create_dir_all(&root).unwrap();
+    let out=std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact",TEST,"--nocapture"])
+        .env(OWNER_ROOT,&root).output().unwrap();
+    let _=std::fs::remove_dir_all(root);
+    assert!(out.status.success(),"{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
 }
