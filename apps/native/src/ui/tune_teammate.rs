@@ -384,6 +384,8 @@ pub(super) struct DraftLedger {
 }
 impl DraftLedger {
     pub(super) fn set_waker(&self, waker: rune::Waker) { self.job.set_waker(waker); }
+    #[cfg(test)]
+    pub(super) fn beside_for_test(&self) -> Latest<()> { self.job.sibling() }
 }
 fn draft_scope(s: &State) -> Option<DraftScope> {
     let card = s.tune_card.as_ref()?;

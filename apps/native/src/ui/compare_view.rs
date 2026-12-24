@@ -238,6 +238,9 @@ impl PanelLedgerReader {
     }
 
     #[cfg(test)]
+    pub(super) fn beside_for_test(&self) -> Latest<()> { self.job.sibling() }
+
+    #[cfg(test)]
     pub(super) fn wait_for_answer(&self) {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while self.job.is_pending() {
@@ -2979,6 +2982,10 @@ pub(super) fn poll(s: &mut State) -> bool {
 // Older fixtures wrote a ledger and immediately inspected the synchronous
 // poll. Await the same real reader: settle an outstanding answer (which may
 // predate a fixture's write), ask its next normal look, and take that receipt.
+#[cfg(test)]
+pub(super) fn readers_for_test(s: &State) -> [(&'static str, Latest<()>); 2] {
+    [("a comparison's columns", s.compare.ledger_reader.beside_for_test()), ("a kept tune's sources", s.compare.kept_read_job.sibling())]
+}
 #[cfg(test)]
 pub(super) fn await_display_ledgers(s: &mut State) {
     let requested = s.compare.ledger_reader.requested;
