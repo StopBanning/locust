@@ -57,3 +57,19 @@ fn step_2_held_for_what_it_is_too_long_nothing_started_not_as_an_uncertain_dispa
     assert_eq!(after["canContinue"], false);
     assert_eq!(host.starts().len(), 1);
 }
+
+// The window asks this while a start may hold the runner: busy is "not known", never "nothing is being followed", or it
+// would stop looking for the end of a step that is running.
+#[test]
+fn a_busy_runner_says_it_does_not_know_whether_a_step_is_followed() {
+    let mem = Mem::with(vec![saved_before(vec!["Read status.ts.".into(), "Say done.".into()])]);
+    let host = Arc::new(Fake::default());
+    let r = runner(&mem, &host);
+    assert_eq!(r.following_now(), Some(false));
+    ok(r.run("rt_1", None));
+    assert_eq!(r.following_now(), Some(true));
+    r.hold_inner_for_test(|| {
+        std::thread::scope(|threads| assert_eq!(threads.spawn(|| r.following_now()).join().unwrap(), None));
+    });
+    assert_eq!(r.following_now(), Some(true));
+}
