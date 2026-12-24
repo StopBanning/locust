@@ -149,6 +149,69 @@ fn historical_chips_live_in_one_hairlined_band_with_their_prompt_titles() {
     assert!((second.rect[0] - first.rect[0] - first.rect[2] - gap).abs() < 0.1);
 }
 
+// case: starts afresh for each file, and each version
+#[test]
+fn starts_afresh_for_each_file_and_each_version() {
+    // Two files two turns changed, each with a long run of unchanged lines that folds.
+    let same: String = (1..=30).map(|n| format!("let same_{n} = {n};\n")).collect();
+    let patches = |path: &str| {
+        let made = format!("diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,31 @@\n+let day = \"Monday\";\n{}",
+            same.lines().map(|line| format!("+{line}\n")).collect::<String>());
+        let edited = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,31 +1,31 @@\n-let day = \"Monday\";\n+let day = \"Tuesday\";\n{}",
+            same.lines().map(|line| format!(" {line}\n")).collect::<String>());
+        (made, edited)
+    };
+    let changed = |id: &str, path: &str, diff: &str| {
+        let ledger::Item::Tool { name, status, detail, .. } = edit(id, diff, false) else { unreachable!() };
+        ledger::Item::Tool { name, status, summary: path.into(), detail }
+    };
+    let (_root, mut rt) = viewer(true, false);
+    let open = |rt: &mut rune::Runtime<State>, path: &'static str| {
+        rt.update(move |s, _| {
+            open_file(s, FileTarget { path: path.into(), start: 0, end: 0 });
+            crate::reply_actions::wait_for_file_open_test(s);
+        });
+        rt.frame(0.25);
+    };
+    rt.update(|s, _| {
+        let pane = s.ledger.as_mut().unwrap();
+        let folder = pane.header.folder.clone().unwrap();
+        pane.items = vec![ledger::Item::User("Write them".into())];
+        for path in ["one.rs", "two.rs"] {
+            std::fs::write(Path::new(&folder).join(path), format!("let day = \"Tuesday\";\n{same}")).unwrap();
+            pane.items.push(changed(&format!("made-{path}"), path, &patches(path).0));
+        }
+        pane.items.push(ledger::Item::User("Change the day".into()));
+        for path in ["one.rs", "two.rs"] { pane.items.push(changed(&format!("edited-{path}"), path, &patches(path).1)); }
+    });
+    let fold = |rt: &rune::Runtime<State>| rt.elements().iter().filter(|e| !e.exiting)
+        .filter_map(|e| e.key.clone()).find(|key| key.starts_with("diff-fold-"));
+    let last_change = |rt: &mut rune::Runtime<State>| {
+        press(rt, "file-history-turn-1");
+        press(rt, "file-history-as-change");
+        assert!(has(rt, "diff-view"));
+    };
+    open(&mut rt, "one.rs");
+    last_change(&mut rt);
+    let key = fold(&rt).expect("the unchanged lines are folded");
+    press(&mut rt, &key);
+    assert_eq!(fold(&rt), None, "the fold is open");
+    // Another version, and back to this one: its folds are closed again.
+    press(&mut rt, "file-history-turn-0");
+    last_change(&mut rt);
+    assert_eq!(fold(&rt), Some(key.clone()));
+    press(&mut rt, &key);
+    // Another file opens on itself, not on the last file's turn, though it has the same turns.
+    open(&mut rt, "two.rs");
+    assert!(has(&rt, "file-history-strip"), "this file has turns of its own");
+    assert!(!has(&rt, "diff-view") && words(&rt, "Tuesday") && !words(&rt, "The file as it was after turn"));
+    // And so does the first one, folds and all.
+    open(&mut rt, "one.rs");
+    assert!(!has(&rt, "diff-view") && !words(&rt, "The file as it was after turn"));
+    last_change(&mut rt);
+    assert_eq!(fold(&rt), Some(key));
+}
+
 #[test]
 #[ignore = "opt-in Native | Electron historical FileViewer witness"]
 fn render_job175_historical_file() {
