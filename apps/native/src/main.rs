@@ -1343,6 +1343,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
     step_pictures::set_waker(s, waker.clone());
+    s.folder_empty_read.job.set_waker(waker.clone());
     file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
     s.ledger_disk_job.set_waker(waker.clone());
@@ -3366,7 +3367,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     let record_saved = save_record::poll(s, tx);
     let copies_saved = handed_files::poll_copies(s, tx);
     let text_attached = composer_wiring::poll_text_attachments(s);
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | terminal_resumed | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached;
+    let seen = idle_teammate::poll_folder(s) | home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | terminal_resumed | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached;
     if s.demo {
         return seen;
     }

@@ -727,6 +727,7 @@ pub(super) struct State {
     /// The last answer to whether the idle teammate's folder holds nothing yet: the folder, when it was asked, and the
     /// answer (idle_teammate::folder_holds_nothing_yet).
     pub(super) folder_empty_seen: std::cell::RefCell<Option<(std::path::PathBuf, std::time::Instant, bool)>>,
+    pub(super) folder_empty_read: idle_teammate::FolderEmptyRead,
     /// Suggested tasks the person put away (`NextSteps.tsx` `gone`).
     pub(super) next_steps_gone: std::collections::HashSet<String>,
     /// Last handed-file reveal refusal, keyed by message scope.
@@ -1159,6 +1160,7 @@ impl Default for State {
             pdf_cards: pdf_pages_ui::PdfCards::default(),
             picture_checks: step_pictures::PictureChecks::default(),
             folder_empty_seen: std::cell::RefCell::new(None),
+            folder_empty_read: Default::default(),
             next_steps_gone: std::collections::HashSet::new(),
             handed_file_refusal: None,
             handed_file_actions: Vec::new(),

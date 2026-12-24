@@ -102,29 +102,73 @@ fn starters(entry: &Value, role: &str, fresh: bool) -> Vec<String> {
     }
     own.unwrap_or_else(|| role_starters(role))
 }
-/// How long an answer to `folder_holds_nothing_yet` stands. The view is drawn far more often than a folder changes.
+/// The existing freshness window is opportunistic, not a new idle timer.
+/// Electron refreshes on opening a folder/after history changes (App.tsx
+/// 7465–7476); the old draw also noticed the first file another app wrote.
 const FOLDER_EMPTY_FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+type FolderAnswer = (std::path::PathBuf, Option<bool>);
 
-/// Whether the folder this teammate works in holds nothing yet (`folders::holds_nothing_yet`): the teammate's own
-/// folder, else the one Locust has open; no folder is not an empty one. Electron asks when the folder changes and after
-/// each turn (`workspaceEmpty`); here it is asked as the view is drawn, at most every two seconds, so the first file a
-/// turn writes ends the empty-folder starters without a hook on every place a folder can change.
+#[derive(Default)]
+pub(super) struct FolderEmptyRead {
+    asked: std::cell::RefCell<Option<(std::path::PathBuf, std::time::Instant)>>,
+    pub(super) job: Latest<FolderAnswer>,
+    #[cfg(test)]
+    pub(super) read: Option<std::sync::Arc<dyn Fn(&std::path::Path) -> Option<bool> + Send + Sync>>,
+}
+
+fn folder_of(s: &State, mate: &Teammate) -> Option<std::path::PathBuf> {
+    mate.folder.as_deref().filter(|f| !f.is_empty()).or(s.home.folder_path.as_deref()).map(Into::into)
+}
+
+/// A draw only looks at the last known answer and schedules a bounded-key
+/// worker if needed. Repainting cannot rewalk a directory; while the worker
+/// holds, the same-folder starters remain where they were.
 pub(super) fn folder_holds_nothing_yet(s: &State, mate: &Teammate) -> bool {
-    let Some(folder) = mate.folder.as_deref().filter(|f| !f.is_empty()).or(s.home.folder_path.as_deref()) else {
-        return false;
-    };
-    let folder = std::path::Path::new(folder);
+    let Some(folder) = folder_of(s, mate) else { return false; };
     let now = std::time::Instant::now();
-    let mut seen = s.folder_empty_seen.borrow_mut();
-    if let Some((path, at, empty)) = seen.as_ref()
-        && path == folder
-        && now.duration_since(*at) < FOLDER_EMPTY_FRESH
-    {
-        return *empty;
+    let mut asked = s.folder_empty_read.asked.borrow_mut();
+    let due = asked.as_ref().is_none_or(|(path, at)| path != &folder
+        || (!s.folder_empty_read.job.is_pending() && now.saturating_duration_since(*at) >= FOLDER_EMPTY_FRESH));
+    if due {
+        *asked = Some((folder.clone(), now));
+        #[cfg(test)]
+        let read = s.folder_empty_read.read.clone();
+        s.folder_empty_read.job.request(folder.clone(), move |path| {
+            #[cfg(test)]
+            let empty = read.as_ref().map_or_else(|| locust_core::folders::checked_holds_nothing_yet(&path), |read| read(&path));
+            #[cfg(not(test))]
+            let empty = locust_core::folders::checked_holds_nothing_yet(&path);
+            (path, empty)
+        });
     }
-    let empty = locust_core::folders::holds_nothing_yet(folder);
-    *seen = Some((folder.to_owned(), now, empty));
-    empty
+    s.folder_empty_seen.borrow().as_ref().is_some_and(|(path, _, empty)| path == &folder && *empty)
+}
+
+/// Only land an answer for the still-shown idle folder, not an abandoned
+/// conversation/page. None is unknown; the held state never becomes empty
+/// or nonempty merely because the directory could not be read.
+pub(super) fn poll_folder(s: &mut State) -> bool {
+    let current = if crate::pages::is(s, crate::pages::Page::Conversation) && s.ledger.is_none() {
+        composer_target(s).filter(|target| target.conversation.is_none_or(|c| c.turns.is_empty()))
+            .and_then(|target| folder_of(s, target.teammate))
+    } else { None };
+    if s.folder_empty_read.asked.borrow().as_ref().is_some_and(|(path, _)| Some(path) != current.as_ref()) {
+        s.folder_empty_read.job.cancel();
+        *s.folder_empty_read.asked.borrow_mut() = None;
+        return false;
+    }
+    let Some((path, Some(empty))) = s.folder_empty_read.job.take() else { return false; };
+    if Some(&path) != current.as_ref() { return false; }
+    let seen = s.folder_empty_seen.get_mut();
+    let changed = seen.as_ref().is_none_or(|(old, _, was_empty)| old != &path || *was_empty != empty);
+    *seen = Some((path, std::time::Instant::now(), empty));
+    changed
+}
+
+#[cfg(test)]
+pub(super) fn folder_due_for_test(s: &mut State) {
+    let (_, at) = s.folder_empty_read.asked.get_mut().as_mut().expect("the worker was asked");
+    *at = at.checked_sub(std::time::Duration::from_secs(3)).unwrap();
 }
 
 fn description(role: &str) -> Option<&'static str> {
