@@ -155,7 +155,7 @@ fn reads_the_same_from_an_older_host_that_sends_no_choice() {
     // The engine's own composition, cached for what is on screen (refresh_preview), with no choice in it: the line under
     // the box is the task alone, and nothing says the person left anything out.
     let mut s = composer("claude", &[]);
-    let (key, _, _) = preview_key(&s).expect("a reply on another runtime has a preview");
+    let key = preview_key(&s).expect("a reply on another runtime has a preview");
     let preview = locust_core::carry_on::HandoffPreview::Switch { kept: vec!["task".into()], omitted: vec![], unsettled_count: 0, task_by_file: false, task_clipped: false };
     s.handoff_preview = Some((key, locust_core::carry_on::handoff_preview_line(Some(&preview))));
     let said = texts(&drawn(s));
@@ -221,4 +221,167 @@ fn says_nothing_more_when_nothing_was_left_out() {
     let (from, to) = switched("codex", "claude", |_| {});
     let words = divider(from, to).1;
     assert!(!words.iter().any(|w| w.contains("You left out")), "{words:?}");
+}
+
+// Composer.tsx:657–678 — first request after 350ms, edit replaces the timer,
+// and dropping/putting back a part requests a new composition immediately.
+#[test]
+fn job209_handoff_preview_waits_for_typing_but_not_for_a_clicked_part() {
+    let _isolate = native::hooks::no_saved_rules();
+    let (called, calls) = std::sync::mpsc::channel::<(String, Vec<String>)>();
+    let mut s = composer("claude", &[]);
+    s.teammates.push(s.ledger.as_ref().unwrap().header.clone());
+    s.handoff_preview_reader = Some(std::sync::Arc::new(move |_, _, reply, left_out| {
+        called.send((reply.to_owned(), left_out.to_vec())).unwrap();
+        Some(format!("Preview of {reply}: {left_out:?}"))
+    }));
+    let mut rt = Runtime::new(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0));
+    let (woke, answers) = std::sync::mpsc::channel();
+    rt.state.handoff_preview_clock.set_waker(std::sync::Arc::new(move || { let _ = woke.send(()); }));
+    rt.poll = Some(refresh_preview);
+    rt.frame(0.0);
+    assert!(calls.try_recv().is_err(), "initial preview waits as the Electron effect does");
+    rt.frame(0.1);
+    press(&mut rt, "composer");
+    rt.paste("first");
+    rt.frame(0.0);
+    rt.frame(0.0); // the next data frame observes the input (the poll runs before it)
+    rt.frame(0.349);
+    assert!(calls.try_recv().is_err(), "typing supersedes the previous 350ms deadline");
+    rt.frame(0.002);
+    assert_eq!(calls.recv_timeout(std::time::Duration::from_secs(30)).unwrap(), ("first".into(), vec![]));
+    answers.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(texts(&rt).contains(&"Preview of first: []".to_owned()));
+    // A one-character edit inside the old 2,000-byte bucket must restart the clock.
+    rt.paste("x");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(texts(&rt).contains(&"Preview of first: []".to_owned()), "the last painted preview stays while we type");
+    rt.frame(0.349);
+    assert!(calls.try_recv().is_err());
+    rt.frame(0.002);
+    assert_eq!(calls.recv_timeout(std::time::Duration::from_secs(30)).unwrap(), ("firstx".into(), vec![]));
+    answers.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(texts(&rt).contains(&"Preview of firstx: []".to_owned()));
+    press(&mut rt, "handoff-omit-earlier");
+    rt.frame(0.0);
+    assert_eq!(calls.recv_timeout(std::time::Duration::from_secs(30)).unwrap(), ("firstx".into(), vec!["earlier".into()]));
+    answers.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(texts(&rt).contains(&"Preview of firstx: [\"earlier\"]".to_owned()));
+    // This is a newly mounted row in a growing composer. Land its geometry
+    // without advancing the clock, then give its real button the keyboard.
+    rt.settle_all();
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.focus_key("handoff-put-back"));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("handoff-put-back") && e.focused));
+    // Rune's macOS button contract: Space presses a focused button;
+    // Return is reserved for the default button (runtime/input/focus.rs).
+    rt.key(rune::Key::Text(" ".into()).into());
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.state.left_out_by_you.is_empty(), "the real Put back action ran");
+    assert_eq!(calls.recv_timeout(std::time::Duration::from_secs(30)).unwrap(), ("firstx".into(), vec![]));
+    answers.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(texts(&rt).contains(&"Preview of firstx: []".to_owned()));
+}
+
+// Composer.tsx:664–677 — a timer belongs to the current continuation. Leaving
+// the page cancels the timer and an already running read cannot show old words.
+#[test]
+fn job209_handoff_drops_a_held_answer_and_cancels_the_timer_on_leave() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let _isolate = native::hooks::no_saved_rules();
+    let mut s = composer("claude", &[]);
+    s.teammates.push(s.ledger.as_ref().unwrap().header.clone());
+    s.draft.replace_text("old");
+    let (called, calls) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    s.handoff_preview_reader = Some(Arc::new(move |_, _, reply, _| {
+        called.send(reply.to_owned()).unwrap();
+        if reply == "old" {
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        Some(format!("Preview for {reply}"))
+    }));
+    let (woke, answers) = mpsc::channel();
+    s.handoff_preview_clock.set_waker(Arc::new(move || { let _ = woke.send(()); }));
+    let mut rt = Runtime::new(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0));
+    rt.poll = Some(refresh_preview);
+    rt.frame(0.0);
+    rt.frame(0.351);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "old");
+    // This read is held while the actual field is edited and remains usable.
+    press(&mut rt, "composer");
+    rt.paste("new");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    let latest = rt.state.draft.text.clone();
+    assert!(latest.contains("new") && latest != "old");
+    release.send(()).unwrap();
+    rt.frame(0.349);
+    assert!(calls.try_recv().is_err(), "the replacement has its own clock");
+    assert!(!texts(&rt).contains(&"Preview for old".to_owned()));
+    rt.frame(0.002);
+    assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), latest);
+    answers.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(texts(&rt).contains(&format!("Preview for {latest}")));
+    assert!(!texts(&rt).contains(&"Preview for old".to_owned()));
+
+    rt.paste("later");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(texts(&rt).contains(&format!("Preview for {latest}")), "same continuation retains the last answer");
+    // Switching to another conversation before the timer answers must not show
+    // the retained preview from the previous conversation.
+    rt.update(|s, _| {
+        s.ledger.as_mut().unwrap().conversation.conversation_id = Some("m2".into());
+    });
+    rt.frame(0.0);
+    assert!(!texts(&rt).contains(&format!("Preview for {latest}")), "a new continuation has no prior answer");
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+    rt.frame(0.0);
+    rt.frame(0.351);
+    assert!(calls.try_recv().is_err(), "leaving did not dispatch the queued read");
+    assert!(rt.find("handoff-omissions").is_none());
+}
+
+// Composer.tsx:664–677 — a quiet window needs one deadline (not a stream of
+// polls) to request the preview. Use just the real preview strip for this
+// clock test so no neighbouring face/field animation supplies another wake.
+#[test]
+fn job209_handoff_preview_has_one_deadline_and_no_idle_wakes() {
+    let mut s = composer("claude", &[]);
+    let (called, calls) = std::sync::mpsc::channel();
+    s.handoff_preview_reader = Some(std::sync::Arc::new(move |_, _, _, _| {
+        called.send(()).unwrap();
+        Some("Preview answer".into())
+    }));
+    let (woke, answers) = std::sync::mpsc::channel();
+    s.handoff_preview_clock.set_waker(std::sync::Arc::new(move || { let _ = woke.send(()); }));
+    let mut rt = Runtime::new(
+        s,
+        |s, _| composer_omissions(s, &s.ledger.as_ref().unwrap().header, &Palette::new(true)).unwrap(),
+        (900.0, 300.0),
+        Env::new(true, 1.0),
+    );
+    rt.poll = Some(refresh_preview);
+    rt.frame(0.0);
+    let deadline = rt.wake_deadline().expect("the idle frame asks for the debounce wake");
+    assert!((deadline - 0.35).abs() < 0.001, "deadline {deadline}");
+    rt.frame(0.15);
+    assert_eq!(rt.wake_deadline(), Some(deadline), "no extra wake while waiting");
+    rt.frame(0.201);
+    calls.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    answers.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(texts(&rt).contains(&"Preview answer".to_owned()));
+    assert!(rt.wake_deadline().is_none(), "one answer leaves the idle screen asleep");
 }

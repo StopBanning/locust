@@ -4823,3 +4823,46 @@ fn job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn() {
     assert_eq!(after["lastRunAt"], at);
     assert_eq!(after["schedule"], row["schedule"]);
 }
+
+#[test]
+fn turn_deadline_watcher_does_not_poll_and_wakes_immediately_on_finish() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let done = TurnDeadline::new();
+    let (exited_tx, exited_rx) = std::sync::mpsc::channel();
+
+    let (flag_bg, done_bg) = (flag.clone(), done.clone());
+    let watcher = std::thread::spawn(move || {
+        done_bg.wait_and_flag(Duration::from_secs(180), &flag_bg);
+        let _ = exited_tx.send(());
+    });
+
+    // Wait until the watcher has entered its wait so zero wake-ups cannot pass.
+    let wait_start = Instant::now();
+    while done.wakes.load(Ordering::SeqCst) == 0 && wait_start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let entered = done.wakes.load(Ordering::SeqCst);
+    assert!(entered >= 1, "expected watcher to enter its wait, got {entered} wakes");
+
+    std::thread::sleep(Duration::from_millis(650));
+    let before_finish = done.wakes.load(Ordering::SeqCst);
+    assert!(
+        before_finish <= 2,
+        "expected turn deadline watcher to sleep instead of polling every 200 ms, got {before_finish} wakes"
+    );
+
+    done.finish();
+    exited_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("finishing the turn must wake the deadline watcher at once");
+    watcher.join().unwrap();
+    assert!(!flag.load(Ordering::Relaxed), "finishing before the deadline must not set the stop flag");
+
+    // When the turn does not finish in time, the deadline still sets the stop flag in one wake.
+    let timed_out = AtomicBool::new(false);
+    let short = TurnDeadline::new();
+    short.wait_and_flag(Duration::from_millis(30), &timed_out);
+    assert!(timed_out.load(Ordering::Relaxed), "reaching the deadline must set the stop flag");
+    let short_wakes = short.wakes.load(Ordering::SeqCst);
+    assert!((1..=2).contains(&short_wakes), "expected 1..=2 wakes for deadline expiry, got {short_wakes}");
+}

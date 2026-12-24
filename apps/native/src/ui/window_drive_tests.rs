@@ -2187,6 +2187,9 @@ fn privacy_page_backs_up_previews_and_applies_restore_at_next_start() {
     let (kind, _opts) = rt.file_dialog().expect("backup folder picker");
     assert_eq!(kind, rune::FileDialogKind::Folder);
     rt.resolve_file_dialog(Some(backup_parent.clone())).unwrap();
+    rt.frame(0.0);
+    crate::backup_section::finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
     settle(&mut rt);
     let done_text = text_in(&rt, "backup-done").join(" ");
     assert!(done_text.contains("Backed up 2 teammates and 1 conversation"), "{done_text}");
@@ -2210,6 +2213,9 @@ fn privacy_page_backs_up_previews_and_applies_restore_at_next_start() {
     let (kind, _opts) = rt.file_dialog().expect("restore folder picker");
     assert_eq!(kind, rune::FileDialogKind::Folder);
     rt.resolve_file_dialog(Some(backup_folder)).unwrap();
+    rt.frame(0.0);
+    crate::backup_section::finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
     settle(&mut rt);
     let preview_text = text_in(&rt, "backup-preview").join(" ");
     assert!(preview_text.contains("2 teammates and 1 conversation"), "{preview_text}");
@@ -2217,6 +2223,9 @@ fn privacy_page_backs_up_previews_and_applies_restore_at_next_start() {
 
     // 3. Ask for restore; check pending-restore.json is written (and test does not exit/relaunch).
     click_into_view(&mut rt, "backup-restore-confirm");
+    rt.frame(0.0);
+    crate::backup_section::finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
     settle(&mut rt);
     assert!(store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE).exists());
     assert!(rt.find("backup-restarting").is_some());
@@ -2318,6 +2327,9 @@ fn privacy_page_previews_and_confirms_retention_keeping_running_and_electron() {
 
     click(&mut rt, "retention-days-30");
     click(&mut rt, "retention-review");
+    rt.frame(0.0);
+    crate::backup_section::finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
     settle(&mut rt);
 
     let plan_text = text_in(&rt, "retention-plan").join(" ");
@@ -2325,6 +2337,9 @@ fn privacy_page_previews_and_confirms_retention_keeping_running_and_electron() {
     assert!(plan_text.contains("1 turn kept because they are running"), "{plan_text}");
 
     click(&mut rt, "retention-confirm");
+    rt.frame(0.0);
+    crate::backup_section::finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
     settle(&mut rt);
 
     assert!(!native_ledger.join("mission_old_native.jsonl").exists(), "old native conversation deleted");

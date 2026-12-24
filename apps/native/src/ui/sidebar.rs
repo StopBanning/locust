@@ -485,8 +485,61 @@ pub(super) fn open_sidebar_mission(s: &mut State, row: &SidebarMission, tx: &mut
     }
 }
 
+/// Sidebar.tsx:546–552. One alarm for the earliest future snooze;
+/// the list holds the same clock reading until the alarm lands.
+#[derive(Default)]
+pub(super) struct SnoozeClock {
+    shown_ms: Option<i64>,
+    alarm: Option<(i64, f64)>,
+}
+
+pub(super) fn poll_snoozes(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    const SNOOZE_LATE_MS: i64 = 500;
+    const MAX_TIMEOUT_MS: i64 = 2_147_000_000;
+    let hidden = crate::pages::is(s, crate::pages::Page::Boot) || !tx.shown();
+    let clock = &mut s.sidebar_snooze;
+    if hidden {
+        // A hidden list asks for no more timer wakes. Retain its prior
+        // reading so the first shown frame detects an expiry while away.
+        clock.alarm = None;
+        return false;
+    }
+    let wall = (crate::label_wall_seconds(now) * 1000.0).round() as i64;
+    let landed = clock.alarm.is_some_and(|(_, due)| now >= due - 1e-6);
+    if landed {
+        clock.alarm = None;
+    }
+    let previous = clock.shown_ms;
+    if clock.alarm.is_none() {
+        clock.shown_ms = Some(wall);
+    }
+    // Read only on data polls (not every animation frame). An expiry or
+    // a change to the earliest snooze replaces this one-shot alarm.
+    let shown = clock.shown_ms.unwrap_or(wall);
+    let (mut end, mut caught_up) = (None, false);
+    for at in s.org.settled.values()
+        .filter_map(|entry| chrono::DateTime::parse_from_rfc3339(entry.until.as_deref()?).ok())
+        .map(|at| at.timestamp_millis())
+    {
+        if at > shown {
+            end = Some(end.map_or(at, |before: i64| before.min(at)));
+        } else if previous.is_some_and(|before| before < at) {
+            caught_up = true;
+        }
+    }
+    if end != clock.alarm.map(|(end, _)| end) {
+        clock.alarm = end.map(|end| {
+            let wait_ms = end.saturating_sub(wall).saturating_add(SNOOZE_LATE_MS).clamp(1, MAX_TIMEOUT_MS);
+            let wait = std::time::Duration::from_millis(wait_ms as u64);
+            tx.wake_after(wait);
+            (end, now + wait.as_secs_f64())
+        });
+    }
+    landed || caught_up
+}
+
 pub(super) fn sidebar_missions_now(s: &State) -> Vec<SidebarMission> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = s.sidebar_snooze.shown_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let selected = selected_conversation(s)
         .and_then(|(_, c)| c.conversation_id.clone())
         .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()));
@@ -2370,17 +2423,7 @@ fn faces_strip(s: &State, p: &Palette, l: &crate::look::controls::Look, owned: &
             .on_secondary_press(move |s: &mut State, at, _| {
                 context_menu::open_teammate_menu(s, &menu_id, (at.x, at.y));
             })
-            .on_hover_change(move |s: &mut State, over, _| {
-                if over {
-                    s.rail_over_face = Some(hover_id.clone());
-                    if !s.rail_pinned {
-                        s.rail_open = Some(hover_id.clone());
-                    }
-                } else if s.rail_over_face.as_deref() == Some(hover_id.as_str()) {
-                    s.rail_over_face = None;
-                    s.rail_left_at = Some(std::time::Instant::now());
-                }
-            })
+            .on_hover_change(move |s: &mut State, over, tx| rail::hover_face(s, &hover_id, over, tx))
             .on_press_tx(move |s: &mut State, tx| select_teammate(s, &id, tx)));
     }
     if rest > 0 {

@@ -604,7 +604,7 @@ fn model_row(s: &State, p: &Palette) -> El {
             crate::look::controls::button(&l, if open { "Cancel" } else { "Change" }, crate::look::controls::Tone::Neutral, false)
                 .key("team-model-change")
                 .expanded(open)
-                .on_press(move |s: &mut State| {
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                     // NewTeammateDialog.tsx:586–589: Cancel closes without loading the picker again.
                     if !s.people_panel.form_open || s.people_panel.model_open != open || s.engine.is_none() {
                         return;
@@ -612,6 +612,7 @@ fn model_row(s: &State, p: &Palette) -> El {
                     if !open {
                         crate::open_models(s, LEDGER_TARGET.into());
                         s.model_menu = None;
+                        tx.focus_key_within("team-form", "model-search");
                     }
                     s.people_panel.model_open = !open;
                 }),

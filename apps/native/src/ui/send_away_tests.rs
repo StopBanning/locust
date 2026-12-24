@@ -1764,3 +1764,27 @@ fn each_starting_row_draws_its_own_current_start_phase() {
     answer(&mut rt, &second, &landed, Err(SECOND_REFUSAL.into()));
     answer(&mut rt, &first, &landed, Err(REFUSAL.into()));
 }
+
+// App.tsx:966–992: a reply left behind before the host answered is still the teammate's work, so removing them says so.
+#[test]
+fn removing_a_teammate_whose_send_was_left_behind_says_it_stops_their_work() {
+    let mate = |id: &str| Teammate {
+        id: id.into(), name: "Wren".into(), role: "Builder".into(), runtime: Some("codex".into()),
+        model: None, account: None, busy: false, runs_in: "folder".into(), folder: None,
+    };
+    let mut s = State::default();
+    s.teammates = vec![mate("tm_left"), mate("tm_idle")];
+    s.send_origin = Some(crate::send_away::Origin { draft_key: ORIGINAL.into(), queue_key: None, words: WORDS.into(), files: None });
+    s.flight = Some(Flight {
+        teammate_id: "tm_left".into(), conversation_id: Some(ORIGINAL.into()), header: None, after_tip: None,
+        message: Some(WORDS.into()),
+    });
+    assert!(crate::send_away::detach(&mut s));
+    assert!(s.flight.is_none());
+    let mut asks = |id: &str| {
+        crate::context_menu::open_teammate_menu(&mut s, id, (0.0, 0.0));
+        s.row_menu.as_ref().unwrap().items.iter().find_map(|item| item.confirm_label.clone()).unwrap()
+    };
+    assert_eq!(asks("tm_left"), "Remove, and stop what they are running?");
+    assert_eq!(asks("tm_idle"), "Remove for good?");
+}

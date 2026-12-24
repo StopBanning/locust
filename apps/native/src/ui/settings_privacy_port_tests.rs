@@ -481,3 +481,52 @@ fn narrow_trash_rows_give_way_at_the_title_and_keep_the_date_and_restore_button(
     near(button.rect[0] + button.rect[2], row[0] + row[2]);
     assert!(button.focusable);
 }
+
+#[test]
+fn privacy_keeps_unavailable_review_and_backup_controls_in_place_at_minimum_width() {
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(SettingsPageId::Privacy);
+    s.settings_panel.privacy.storage = Some(Ok(StorageReport::default()));
+    s.settings_panel.privacy.backup = crate::backup_section::BackupUiState::Restarting;
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let width = locust_core::window_bounds::MIN_WINDOW_WIDTH as f32 - 268.0;
+    let mut rt = Runtime::with_text(s, |s, _| view(s, &Palette::new(true)),
+        (width, 1550.0), Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let restart = element(&rt, "backup-restarting");
+    assert_eq!(restart.text.as_deref(), Some("Restarting to restore…"));
+    for (section, key) in [
+        ("privacy-storage-section", "retention-review"),
+        ("privacy-backup-section", "backup-choose"),
+        ("privacy-backup-section", "backup-restore-choose"),
+    ] {
+        let card = element(&rt, section).rect;
+        let button = element(&rt, key);
+        assert!(!button.focusable, "{key}");
+        near(button.opacity, 0.5);
+        assert!(button.rect[0] >= card[0] - 0.25);
+        assert!(button.rect[0] + button.rect[2] <= card[0] + card[2] + 0.25);
+    }
+}
+
+#[test]
+fn both_privacy_chevrons_turn_over_the_css_transition() {
+    for (row, marker, other) in [
+        ("how-it-works-privacy", "privacy-retention-more-marker", "privacy-network-marker"),
+        ("privacy-network-fold", "privacy-network-marker", "privacy-retention-more-marker"),
+    ] {
+        let mut rt = fixture(true, FontSmoothing::Off, |_| {});
+        let angle = |rt: &Runtime<State>, key: &str| rt.presented_pose(key).unwrap().rotation();
+        assert_eq!(angle(&rt, marker), 0.0);
+        press(&mut rt, row);
+        rt.frame(0.06);
+        assert!(angle(&rt, marker) > 0.0 && angle(&rt, marker) < std::f32::consts::FRAC_PI_2, "{marker}: {}", angle(&rt, marker));
+        rt.settle_all();
+        rt.frame(0.0);
+        near(angle(&rt, marker), std::f32::consts::FRAC_PI_2);
+        assert_eq!(angle(&rt, other), 0.0, "only the opened one turns");
+    }
+}

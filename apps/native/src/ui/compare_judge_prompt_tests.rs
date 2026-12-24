@@ -406,6 +406,15 @@ fn a_refused_rubric_draft_says_why_in_the_judges_section() {
     assert!(note.rect[1] >= draft.rect[1] + draft.rect[3] - 0.5, "the note is below the draft offer");
     assert!(rt.find("compare-problem").is_none(), "not a top-bar notice");
     let id = rt.state.compare.active_id.clone().unwrap();
+    // The refusal belongs to the comparison it was asked in: another one's is never drawn here.
+    let mine = rt.state.compare.draft_problem.take();
+    rt.update(|s, _| s.compare.draft_problem = Some(("another-comparison".into(), "Somebody else's refusal.".into())));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("compare-draft-problem")));
+    rt.update(|s, _| s.compare.draft_problem = mine);
+    rt.settle_all();
+    rt.frame(0.0);
     assert!(rt.state.compare.criteria.get(&id).is_none_or(|e| e.text.is_empty()));
     press(&mut rt, "compare-draft-points");
     assert_eq!(engine.0.lock().unwrap().len(), 2, "the real retry can be pressed");

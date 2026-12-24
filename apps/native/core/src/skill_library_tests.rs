@@ -524,3 +524,90 @@ fn a_repository_github_calls_private_is_refused_even_when_it_answers() {
     let lib = SkillLibrary::new(t.0.clone(), Box::new(Private));
     assert_eq!(lib.preview("acme/secret").unwrap_err(), "No public repository at acme/secret. Locust reads public repositories only.");
 }
+
+struct HeldDownload {
+    github: Arc<Fake>,
+    entered: std::sync::mpsc::Sender<()>,
+    release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl HttpClient for HeldDownload {
+    fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        if request.url.starts_with(RAW) && let Some(release) = self.release.lock().unwrap().take() {
+            self.entered.send(()).unwrap();
+            release.recv().unwrap();
+        }
+        self.github.send(request)
+    }
+}
+
+fn overlapping_library_writes(remove: bool) {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let temporary = scratch();
+    let root = temporary.0.join("library");
+    let github = fake(vec![
+        ("acme/kit", repo(vec![(SHA_A, repo_at_a())])),
+        ("other/tools", repo(vec![(SHA_B, vec![("notes/SKILL.md".into(), f("---\ndescription: Notes.\n---\n"))])])),
+    ]);
+    let (entered, halfway) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    let first = SkillLibrary::new(root.clone(), Box::new(HeldDownload {
+        github: github.clone(), entered, release: Mutex::new(Some(hold)),
+    }));
+    if remove {
+        let seed = library(&root, &github);
+        let preview = seed.preview("other/tools").unwrap();
+        seed.install(&preview.keep(&["notes"])).unwrap();
+    } else {
+        // The first instance resolved the path before the library existed.
+        std::fs::create_dir(&root).unwrap();
+    }
+    let mut second = library(&root.canonicalize().unwrap(), &github);
+    // Looked at through the other instance: a look downloads too, and only the Keep may be held.
+    let request = second.preview("acme/kit").unwrap().keep(&["pdf"]);
+    let other = second.preview("other/tools").unwrap().keep(&["notes"]);
+    let (waiting, blocked) = mpsc::channel();
+    second.write_blocked = Some(Box::new(move || { waiting.send(()).unwrap(); }));
+    let one = std::thread::spawn(move || first.install(&request));
+    halfway.recv_timeout(Duration::from_secs(5)).expect("Keep is staging the pack");
+    let two = std::thread::spawn(move || if remove { second.remove("other/tools") } else { second.install(&other) });
+    let waited = blocked.recv_timeout(Duration::from_secs(5));
+    release.send(()).unwrap();
+    one.join().unwrap().unwrap();
+    let index = two.join().unwrap().unwrap();
+    waited.expect("the second writer encountered the held library lock");
+    let reader = library(&root, &github);
+    assert_eq!(reader.list(), index);
+    let folders = names(&reader.skills_folder());
+    if remove {
+        assert_eq!(folders, ["pdf"]);
+        assert_eq!(index.iter().map(|entry| entry.source.as_str()).collect::<Vec<_>>(), ["acme/kit"]);
+    } else {
+        assert_eq!(folders, ["notes", "pdf"]);
+        assert_eq!(index.iter().map(|entry| entry.source.as_str()).collect::<Vec<_>>(), ["acme/kit", "other/tools"]);
+    }
+}
+
+#[test]
+fn remove_waits_for_a_keep_in_another_library_instance() {
+    overlapping_library_writes(true);
+}
+
+#[test]
+fn two_keeps_share_the_lock_even_if_the_folder_is_created_between_instances() {
+    overlapping_library_writes(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_library_reached_through_a_link_shares_the_real_folders_lock() {
+    let home = std::env::temp_dir().join(format!("locust-library-link-{}", crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(home.join("real")).unwrap();
+    std::os::unix::fs::symlink(home.join("real"), home.join("link")).unwrap();
+    let real = library_lock(&home.join("real/library"));
+    // The library itself is not there yet: only the folder above it is a link.
+    assert!(Arc::ptr_eq(&real, &library_lock(&home.join("link/library"))));
+    assert!(!Arc::ptr_eq(&real, &library_lock(&home.join("real/other"))));
+    let _ = std::fs::remove_dir_all(home);
+}

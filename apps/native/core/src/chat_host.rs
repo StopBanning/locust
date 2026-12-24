@@ -14,7 +14,7 @@ use crate::scout::scheduler::ScoutScheduler;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 #[path = "chat_host_wire.rs"]
 pub(crate) mod wire;
@@ -41,11 +41,52 @@ impl WsClient for NoopHttp {
     }
 }
 
+/// Stop signal for `watch_loop` so stopping ends the wait without sleeping the whole interval.
+#[derive(Default)]
+struct WatchStop {
+    stopped: Mutex<bool>,
+    wake: Condvar,
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicUsize,
+}
+
+impl WatchStop {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn stop(&self) {
+        *crate::invariants::lock(&self.stopped) = true;
+        self.wake.notify_all();
+    }
+
+    fn is_stopped(&self) -> bool {
+        *crate::invariants::lock(&self.stopped)
+    }
+
+    fn wait(&self, interval: std::time::Duration) {
+        let deadline = std::time::Instant::now() + interval;
+        let mut stopped = crate::invariants::lock(&self.stopped);
+        while !*stopped {
+            let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return;
+            };
+            if rem.is_zero() {
+                return;
+            }
+            #[cfg(test)]
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+            let (guard, _) = self.wake.wait_timeout(stopped, rem).unwrap_or_else(|e| e.into_inner());
+            stopped = guard;
+        }
+    }
+}
+
 pub struct ChatHost {
     pub discord: Arc<ChatLink>,
     pub slack: Arc<ChatLink>,
     pub telegram: Arc<ChatLink>,
-    stop_watch: Arc<AtomicBool>,
+    stop_watch: Arc<WatchStop>,
     watcher: Mutex<Option<std::thread::JoinHandle<()>>>,
     // An in-process fallback also holds this lease. A second process cannot create
     // chat transports even when it could not reach the existing owner's socket.
@@ -54,7 +95,7 @@ pub struct ChatHost {
 
 impl ChatHost {
     fn dispose(&self) {
-        self.stop_watch.store(true, Ordering::SeqCst);
+        self.stop_watch.stop();
         for app in crate::chat_apps::CHAT_APPS { self.for_app(app).dispose(); }
         if let Some(watcher) = crate::invariants::lock(&self.watcher).take() {
             let _ = watcher.join();
@@ -307,7 +348,7 @@ fn host() -> Option<Arc<ChatHost>> {
     discord.load();
     slack.load();
     telegram.load();
-    let h = Arc::new(ChatHost { discord, slack, telegram, stop_watch: Arc::new(AtomicBool::new(false)),
+    let h = Arc::new(ChatHost { discord, slack, telegram, stop_watch: WatchStop::new(),
         watcher: Mutex::new(None), _lease: Some(lease) });
     *guard = Some(h.clone());
     owner_started();
@@ -501,18 +542,18 @@ fn watch_loop(
     ledger_dir: Option<&Path>,
     team: &dyn Fn() -> Vec<ChatTeammate>,
     live: &dyn Fn(&str) -> bool,
-    stop: &AtomicBool,
+    stop: &WatchStop,
     interval: std::time::Duration,
 ) {
-    while !stop.load(Ordering::SeqCst) {
+    while !stop.is_stopped() {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let ch = channel();
             watch_once(&mut hook, &ch, ledger_dir, team, live);
         }));
-        if stop.load(Ordering::SeqCst) {
+        if stop.is_stopped() {
             return;
         }
-        std::thread::sleep(interval);
+        stop.wait(interval);
     }
 }
 

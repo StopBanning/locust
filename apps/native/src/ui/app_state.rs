@@ -369,6 +369,9 @@ pub(super) struct State {
     pub(super) skills_job: Latest<crate::skills_from_github::Answer>,
     pub(super) claude_app_job: Latest<crate::claude_app_card::Answer>,
     pub(super) review_job: Latest<crate::review_changes::Answer>,
+    pub(super) review_settling: Option<crate::review_changes::Settlement>,
+    #[cfg(test)]
+    pub(super) review_test_host: Option<crate::review_changes::TestHost>,
     pub(super) selection_ask: Option<crate::side_chat::SelectionAskState>,
     /// Window rect of the selected reply when its Ask offer is first drawn.
     pub(super) selection_ask_rect: Option<[f32; 4]>,
@@ -484,7 +487,9 @@ pub(super) struct State {
     pub(super) rail_pinned: bool,
     pub(super) rail_over_face: Option<String>,
     pub(super) rail_over_card: bool,
-    pub(super) rail_left_at: Option<std::time::Instant>,
+    pub(super) rail_delay: Option<crate::rail::HoverDelay>,
+    pub(super) rail_clock: f64,
+    pub(super) sidebar_snooze: crate::sidebar::SnoozeClock,
     pub(super) model_job: Latest<(String, Result<Vec<engine::Models>, String>)>,
     pub(super) own_turn: Option<OwnTurn>,
     pub(super) stopping: Latest<(String, Result<String, String>)>,
@@ -492,6 +497,7 @@ pub(super) struct State {
     pub(super) stop_acknowledged: Option<String>,
     pub(super) status: String,
     pub(super) status_tone: StatusTone,
+    pub(super) row_notices: crate::row_notices::Panel,
     pub(super) load_error: Option<String>,
     pub(super) flight: Option<Flight>,
     /// Per-press correlator, until the send receipt gives this window the mission id.
@@ -521,6 +527,7 @@ pub(super) struct State {
     /// The icon gallery scene (look::gallery::icons_view).
     pub(super) icon_gallery: bool,
     pub(super) activity_open: HashMap<String, bool>,
+    pub(super) plan_peek_hover: Option<crate::messages::PlanPeekHover>,
     pub(super) recent: Vec<ConversationRow>,
     pub(super) recent_error: Option<String>,
     pub(super) opening_teammate: Option<String>,
@@ -674,6 +681,7 @@ pub(super) struct State {
     pub(super) viewer_grab: Option<(f64, f64)>,
     /// Last Copy press feedback (`Copied` / `Not copied`), keyed by body.
     pub(super) copy_feedback: Option<reply_actions::CopyFeedback>,
+    pub(super) shell_output_copied: HashMap<String, crate::activity_drawers::ShellOutputCopy>,
     /// ReplyDiagram Code tab is selected when true; keyed by fence source hash.
     pub(super) diagram_code_tab: HashMap<u64, bool>,
     /// Decodes math/PDF/attachment PNGs for Markdown images (set in setup).
@@ -704,6 +712,7 @@ pub(super) struct State {
     pub(super) inspector_open: bool,
     pub(super) inspector_tab: crate::inspector_panel::Tab,
     pub(super) inspector_turn: Option<usize>,
+    pub(super) inspector_artifact_refusal: Option<(std::path::PathBuf, String, String)>,
     pub(super) connector_names: Vec<String>,
     pub(super) teammate_connectors: HashMap<String, Vec<String>>,
     pub(super) dropped_problem: Option<(String, String)>,
@@ -729,9 +738,11 @@ pub(super) struct State {
     pub(super) recent_damage: native::ListDamage,
     pub(super) left_out_by_you: Vec<String>,
     /// The handoff preview under the box, as the send would compose it, and what it was composed for (the
-    /// conversation, the runtime the reply goes to, the leave-outs, the draft's size), so it is read again only when
-    /// one of those changes (handoff_divider::refresh_preview).
-    pub(super) handoff_preview: Option<(String, Option<String>)>,
+    /// conversation, the runtime the reply goes to, the leave-outs and the exact draft).
+    pub(super) handoff_preview: Option<(crate::handoff_divider::PreviewKey, Option<String>)>,
+    pub(super) handoff_preview_clock: crate::handoff_divider::PreviewClock,
+    #[cfg(test)]
+    pub(super) handoff_preview_reader: Option<crate::handoff_divider::PreviewReader>,
     pub(super) edit: crate::edit_message::Panel,
     pub(super) exchange_open: Option<String>,
     pub(super) exchange_stopping: bool,
@@ -866,6 +877,9 @@ impl Default for State {
             skills_job: Latest::default(),
             claude_app_job: Latest::default(),
             review_job: Latest::default(),
+            review_settling: None,
+            #[cfg(test)]
+            review_test_host: None,
             selection_ask: None,
             selection_ask_rect: None,
             teammates: Vec::new(),
@@ -925,13 +939,16 @@ impl Default for State {
             rail_pinned: false,
             rail_over_face: None,
             rail_over_card: false,
-            rail_left_at: None,
+            rail_delay: None,
+            rail_clock: 0.0,
+            sidebar_snooze: Default::default(),
             model_job: Latest::default(),
             own_turn: None,
             stopping: Latest::default().own_workers(),
             stop_acknowledged: None,
             status: "Loading teammates…".into(),
             status_tone: StatusTone::Muted,
+            row_notices: Default::default(),
             load_error: None,
             flight: None,
             window_send_id: None,
@@ -949,6 +966,7 @@ impl Default for State {
             send_metal_focused: false,
             icon_gallery: false,
             activity_open: HashMap::new(),
+            plan_peek_hover: None,
             recent: Vec::new(),
             recent_error: None,
             opening_teammate: None,
@@ -1068,6 +1086,7 @@ impl Default for State {
             viewer_pane: None,
             viewer_grab: None,
             copy_feedback: None,
+            shell_output_copied: HashMap::new(),
             diagram_code_tab: HashMap::new(),
             image_cache: None,
             thread_pictures: std::cell::RefCell::new(HashMap::new()),
@@ -1084,6 +1103,7 @@ impl Default for State {
             inspector_open: false,
             inspector_tab: crate::inspector_panel::Tab::Activity,
             inspector_turn: None,
+            inspector_artifact_refusal: None,
             connector_names: Vec::new(),
             teammate_connectors: HashMap::new(),
             dropped_problem: None,
@@ -1104,6 +1124,9 @@ impl Default for State {
             recent_damage: native::ListDamage::default(),
             left_out_by_you: Vec::new(),
             handoff_preview: None,
+            handoff_preview_clock: Default::default(),
+            #[cfg(test)]
+            handoff_preview_reader: None,
             edit: crate::edit_message::Panel::default(),
             exchange_open: None,
             exchange_stopping: false,

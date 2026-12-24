@@ -72,7 +72,7 @@ fn the_message_jumped_to_is_marked_for_a_moment_and_does_not_move() {
     };
     let before = part(&rt, bubble);
     assert!(drawn(&rt, rune::render::KIND_RECT, "find-now").is_empty());
-    rt.update(|s, tx| crate::prompt_rail::jump(s, 0, "mission_j164_1/ledger-item-0", tx));
+    rt.update(|s, tx| { crate::prompt_rail::jump(s, 0, "mission_j164_1/ledger-item-0", tx); crate::prompt_rail::poll(s, 0.0, tx); });
     for _ in 0..30 { rt.frame(0.016); }
     let after = part(&rt, bubble);
     assert_eq!([before[0], before[2], before[3]], [after[0], after[2], after[3]], "marked, it is as wide and as tall");
@@ -85,7 +85,7 @@ fn the_message_jumped_to_is_marked_for_a_moment_and_does_not_move() {
     let words: Vec<_> = yellow.iter().filter(|r| r[0] >= after[0] + 15.0 && r[3] < after[3] - 20.0).collect();
     assert!(!words.is_empty(), "its words are marked: {yellow:?}");
     assert!(!drawn(&rt, rune::render::KIND_GLYPH, "find-now-text").is_empty(), "in letters that read on it");
-    rt.update(|s, _| s.prompt_rail.tick(std::time::Instant::now() + std::time::Duration::from_millis(2401)));
+    rt.update_if(|s, tx| crate::prompt_rail::poll(s, 2.401, tx));
     for _ in 0..30 { rt.frame(0.016); }
     assert!(drawn(&rt, rune::render::KIND_RECT, "find-now").is_empty(), "and then no more");
 }
@@ -156,4 +156,36 @@ fn job207_a_visible_conversation_menu_keeps_the_prompt_rails_key() {
     rt.key(event);
     for _ in 0..80 { rt.frame(0.016); }
     assert!((part(&rt, bubble)[1] - before).abs() > 10.0, "the same real key moves the thread after closing the menu");
+}
+
+// PromptRail.tsx:25–39: the flash has a real deadline even when the reader
+// lifts the pointer and nothing else in the window needs to draw.
+#[test]
+fn job209_prompt_rail_flash_arms_its_own_wake_and_clears_on_the_clock() {
+    let mut s = State::default();
+    crate::scenes::thread_busy_164_scene::dark(&mut s);
+    let mut rt = Box::new(rune::Runtime::with_text(
+        s, crate::view, (1219.0, 800.0), rune::Env::new(true, 1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES),
+    ));
+    rt.poll = Some(crate::prompt_rail::poll);
+    for _ in 0..30 { rt.frame(0.016); }
+    let (x, y) = rt.find("prompt-rail-mark-0").expect("real mark");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.016);
+    rt.pointer_move(10.0, 10.0);
+    let fill = crate::look::controls::Look::new(true).c("find-now").premul(1.0);
+    let marked = |rt: &rune::Runtime<State>| rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_RECT
+        && i.fill.iter().zip(fill).all(|(a, b)| (a - b).abs() < 0.006));
+    for _ in 0..60 { rt.frame(0.016); }
+    assert!(marked(&rt));
+    let wake = rt.wake_deadline().expect("a quiet window has to return to clear the painted words");
+    assert!((2.85..2.95).contains(&wake), "the wake belongs to this 2400ms flash: {wake}");
+    // The clock is 0.496 + 0.960 seconds here. No input or worker.
+    rt.frame(wake - 1.456 - 0.001);
+    assert!(marked(&rt), "the full 2.4 seconds");
+    rt.frame(0.002);
+    assert!(rt.state.prompt_rail.hit_key.is_none(), "the clock spent its deadline");
+    assert!(!marked(&rt), "the clock clears the actual highlight");
 }

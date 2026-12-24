@@ -20,6 +20,10 @@ pub(super) struct Panel {
     pub all_shown: bool,
     pub working: Option<Then>,
     pub result: Option<CommitResult>,
+    /// A refusal belongs to this outcome, never to the unrelated reply links.
+    link_refusal: Option<String>,
+    #[cfg(test)]
+    test_link_open: Option<fn(&mut State, &str) -> Result<(), String>>,
     pub was_running: bool,
     /// The teammate is writing the message from the changes.
     pub drafting: bool,
@@ -131,6 +135,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 crate::changes_panel::committed(s, &done_in);
             }
             s.commit.result = Some(result);
+            s.commit.link_refusal = None;
             read(s, done_in);
         }
         changed = true;
@@ -233,6 +238,7 @@ pub(super) fn control(s: &State, p: &Palette, narrow: bool) -> El {
             s.commit.open = true;
             s.commit.folder = folder.clone();
             s.commit.result = None;
+            s.commit.link_refusal = None;
             s.commit.all_shown = false;
             s.commit.draft_said = None;
             s.commit.message = TextEdit::new(&draft);
@@ -306,6 +312,27 @@ fn go(s: &mut State, then: Then, shown_files: &[String]) {
     });
 }
 
+// CommitChanges.tsx:238–253; main/index.ts:6437–6459. Use the same
+// checked browser road as a reply, but leave its receipt where it was.
+fn open_pull_request_link(s: &mut State, folder: &PathBuf, result: &CommitResult, url: &str) {
+    if !s.commit.open || &s.commit.folder != folder || s.commit.result.as_ref() != Some(result) {
+        return;
+    }
+    #[cfg(test)]
+    if let Some(open) = s.commit.test_link_open {
+        s.commit.link_refusal = open(s, url).err();
+        return;
+    }
+    let previous = s.link_refusal.take();
+    crate::published_cards::open_web_link(s, url);
+    s.commit.link_refusal = s.link_refusal.take().map(|(_, why)| {
+        if why == locust_core::published_links::NO_BROWSER {
+            "That link could not be opened. Nothing on this machine changed.".into()
+        } else { why }
+    });
+    s.link_refusal = previous;
+}
+
 /// The panel under the header (the dialog Electron opens below its Commit button).
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     if !s.commit.open {
@@ -340,7 +367,22 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             // CommitChanges.tsx:260 colours the after receipt from its state, regardless of its words.
             let failed_after = i == last && matches!(result, CommitResult::Done { after: Some(_), .. });
             let tone = l.c(if refused || failed_after { "amber-text" } else { "text-secondary" });
-            card = card.child(said(&line, tone));
+            if i == 1 && let CommitResult::Done { pull_request_url: Some(url), .. } = result {
+                // shell.css:23624–23642: an inline, underlined lime button in
+                // the outcome paragraph. The label omits the GitHub prefix.
+                let word = url.strip_prefix("https://github.com/").unwrap_or(url).to_owned();
+                let (folder, shown, url) = (s.commit.folder.clone(), result.clone(), url.clone());
+                card = card.child(row().w_full().wrap().items_baseline()
+                    .child(text("Pull request opened: ").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(tone))
+                    .child(link(&l, word, false).font(type_::BODY.lh(type_::BODY.size * 1.5))
+                        .min_w(0.0).shrink().wrap_anywhere().key("commit-pr-link").cursor(rune::Cursor::Pointer)
+                        .on_press(move |s: &mut State| open_pull_request_link(s, &folder, &shown, &url))));
+                if let Some(why) = &s.commit.link_refusal {
+                    card = card.child(said(why, l.c("amber-text")));
+                }
+            } else {
+                card = card.child(said(&line, tone));
+            }
         }
         // CommitChanges.tsx `CommitOutcome`: a refusal's one button is Back, a commit's is Done, each an `.lc-button`.
         let (word, key, back): (&str, &str, fn(&mut State)) = if refused {

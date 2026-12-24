@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The longest answer Locust reads for the chat; each app's own limits cut it further.
@@ -351,9 +352,70 @@ struct State {
     posting: HashMap<String, PostingCard>,
     wrong_code_at: HashMap<String, u64>,
     seen: Vec<String>,
-    ticker_stop: Option<Arc<AtomicBool>>,
-    typing_stop: Option<Arc<AtomicBool>>,
+    ticker_stop: Option<Arc<StopSignal>>,
+    typing_stop: Option<Arc<StopSignal>>,
     disposed: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a link started by this test's thread looks at the refusal and its commands.
+    static TICKER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
+}
+
+fn ticker_period() -> Duration {
+    #[cfg(test)]
+    return TICKER.get();
+    #[cfg(not(test))]
+    Duration::from_secs(60)
+}
+
+#[derive(Default)]
+struct StopSignal {
+    stopped: Mutex<bool>,
+    wake: Condvar,
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicUsize,
+}
+
+impl StopSignal {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    fn stop(&self) {
+        let mut stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        *stopped = true;
+        self.wake.notify_all();
+    }
+
+    fn is_stopped(&self) -> bool {
+        *self.stopped.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sleep for `delay`, returning `false` as soon as `stop()` is called.
+    fn wait(&self, delay: Duration) -> bool {
+        let deadline = std::time::Instant::now() + delay;
+        let mut stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            #[cfg(test)]
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+            if *stopped {
+                return false;
+            }
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return true;
+            };
+            if left.is_zero() {
+                return true;
+            }
+            stopped = self
+                .wake
+                .wait_timeout(stopped, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
 }
 
 pub struct ChatLink {
@@ -420,8 +482,8 @@ impl ChatEvents for EventsAdapter {
                 s.connected = false;
                 s.message = Some(safe_provider_words(msg, s.secret.as_deref()));
                 if stop {
-                    if let Some(flag) = s.ticker_stop.take() {
-                        flag.store(true, Ordering::SeqCst);
+                    if let Some(signal) = s.ticker_stop.take() {
+                        signal.stop();
                     }
                     s.transport.take()
                 } else {
@@ -1175,8 +1237,8 @@ impl ChatLink {
         self.stop_transport();
         let (kept_saved, kept_secret, settings) = {
             let mut s = crate::invariants::lock(&self.state);
-            if let Some(flag) = s.typing_stop.take() {
-                flag.store(true, Ordering::SeqCst);
+            if let Some(signal) = s.typing_stop.take() {
+                signal.stop();
             }
             let ks = s.saved.take();
             let ksec = s.secret.take();
@@ -1287,8 +1349,8 @@ impl ChatLink {
         {
             let mut s = crate::invariants::lock(&self.state);
             s.disposed = true;
-            if let Some(flag) = s.typing_stop.take() {
-                flag.store(true, Ordering::SeqCst);
+            if let Some(signal) = s.typing_stop.take() {
+                signal.stop();
             }
         }
         self.stop_transport();
@@ -1297,8 +1359,8 @@ impl ChatLink {
     fn stop_transport(&self) {
         let transport = {
             let mut s = crate::invariants::lock(&self.state);
-            if let Some(flag) = s.ticker_stop.take() {
-                flag.store(true, Ordering::SeqCst);
+            if let Some(signal) = s.ticker_stop.take() {
+                signal.stop();
             }
             s.connected = false;
             s.transport.take()
@@ -1309,7 +1371,7 @@ impl ChatLink {
     }
 
     fn start_transport(self: &Arc<Self>) {
-        let (secret, bot, stop_flag) = {
+        let (secret, bot, stop_signal) = {
             let mut s = crate::invariants::lock(&self.state);
             if s.disposed || s.transport.is_some() {
                 return;
@@ -1319,9 +1381,9 @@ impl ChatLink {
             };
             let sec = sec.clone();
             let bot = sv.bot.clone();
-            let flag = Arc::new(AtomicBool::new(false));
-            s.ticker_stop = Some(flag.clone());
-            (sec, bot, flag)
+            let signal = StopSignal::new();
+            s.ticker_stop = Some(signal.clone());
+            (sec, bot, signal)
         };
         let events: Arc<dyn ChatEvents> = Arc::new(EventsAdapter { link: Arc::downgrade(self) });
         let t = self.app.connect(&secret, &bot, events);
@@ -1336,14 +1398,9 @@ impl ChatLink {
         }
         let _ = (secret, bot);
         let weak = Arc::downgrade(self);
+        let every = ticker_period();
         std::thread::spawn(move || {
-            while !stop_flag.load(Ordering::SeqCst) {
-                for _ in 0..600 {
-                    if stop_flag.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+            while stop_signal.wait(every) {
                 let Some(link) = weak.upgrade() else { return };
                 let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if let Some(refused) = (link.options.refusal)() {
@@ -1571,7 +1628,7 @@ impl ChatLink {
     }
 
     fn typing_on(self: &Arc<Self>) {
-        let (stop_flag, interval_ms) = {
+        let (stop_signal, interval_ms) = {
             let mut s = crate::invariants::lock(&self.state);
             if s.typing_stop.is_some() {
                 return;
@@ -1581,31 +1638,31 @@ impl ChatLink {
                 return;
             }
             let ms = self.options.typing_ms.or_else(|| t.typing_ms()).unwrap_or(4_500);
-            let flag = Arc::new(AtomicBool::new(false));
-            s.typing_stop = Some(flag.clone());
-            (flag, ms)
+            let signal = StopSignal::new();
+            s.typing_stop = Some(signal.clone());
+            (signal, ms)
         };
         let weak = Arc::downgrade(self);
         std::thread::spawn(move || {
             struct ClearTyping {
                 weak: std::sync::Weak<ChatLink>,
-                flag: Arc<AtomicBool>,
+                signal: Arc<StopSignal>,
             }
             impl Drop for ClearTyping {
                 fn drop(&mut self) {
                     if let Some(link) = self.weak.upgrade() {
                         let mut s = crate::invariants::lock(&link.state);
-                        if s.typing_stop.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &self.flag)) {
+                        if s.typing_stop.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &self.signal)) {
                             s.typing_stop = None;
                         }
                     }
                 }
             }
-            let _guard = ClearTyping { weak: weak.clone(), flag: stop_flag.clone() };
+            let _guard = ClearTyping { weak: weak.clone(), signal: stop_signal.clone() };
             let interval = Duration::from_millis(interval_ms);
             loop {
                 let Some(link) = weak.upgrade() else { return };
-                if stop_flag.load(Ordering::SeqCst) {
+                if stop_signal.is_stopped() {
                     return;
                 }
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1635,7 +1692,7 @@ impl ChatLink {
                             working_any = sv.turns.iter().any(|t| live_ids.contains(&t.mission_id) && !waiting_on.contains(&t.mission_id));
                         }
                         if empty {
-                            if s.typing_stop.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &stop_flag)) {
+                            if s.typing_stop.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &stop_signal)) {
                                 s.typing_stop = None;
                             }
                             (None, None, true)
@@ -1657,10 +1714,9 @@ impl ChatLink {
                     false
                 }))
                 .unwrap_or(false);
-                if done || stop_flag.load(Ordering::SeqCst) {
+                if done || !stop_signal.wait(interval) {
                     return;
                 }
-                std::thread::sleep(interval);
             }
         });
     }
@@ -2606,6 +2662,68 @@ mod typing_loop_tests {
         fn words(&self) -> &ChatWords { &self.words }
     }
 
+    // chat-link.ts: once a minute a connected link asks whether chat is still allowed, and lets go when it is not.
+    #[test]
+    fn a_connected_link_lets_go_at_its_next_tick_once_chat_is_refused() {
+        TICKER.set(Duration::from_millis(20));
+        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dir = std::env::temp_dir().join(format!("locust-chat-ticker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let typing_calls = Arc::new(AtomicUsize::new(0));
+        let transport = Arc::new(PanickingTypingTransport { typing_calls: typing_calls.clone() });
+        let app = Arc::new(TypingTestApp {
+            words: ChatWords {
+                address: |cmd, _| format!("/{cmd}"),
+                own: |cmd| format!("/{cmd}"),
+                who_line: |cmd, name, role| format!("/{cmd} {name}, {role}"),
+                carry_on: "Reply to carry on.",
+                reply_to_card_or_own: "Reply.",
+                reply_to_card_only: "Reply.",
+                wrong_code: "Wrong code.",
+                help_more: None,
+                no_token: "No token.",
+                unreadable: "Unreadable.",
+            },
+            transport,
+        });
+        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        let link = create_chat_link(
+            app,
+            ChatLinkOptions {
+                directory: dir.clone(),
+                secrets: Arc::new(PlainSecretBox),
+                refusal: { let refused = refused.clone(); Arc::new(move || refused.load(Ordering::SeqCst).then(|| "Turned off here.".to_owned())) },
+                computer: Arc::new(|| "DESK-PC".into()),
+                team: Arc::new(|| vec![ChatTeammate { teammate_id: "t_ada".into(), name: "Ada".into(), role: "Research".into() }]),
+                start: Arc::new(|_, _, _| ChatStart::Ok { mission_id: "mission_1".into() }),
+                read: Arc::new(|_| None),
+                live: Arc::new(|id| id == "mission_1"),
+                carried: Arc::new(|_| false),
+                waiting: Arc::new(|| vec![]),
+                decide: Arc::new(|_| false),
+                changed: None,
+                note: None,
+                now: Some(Arc::new(move || now_ms)),
+                typing_ms: Some(20),
+            },
+        );
+        link.set_token(TokenInput::Single("tok".into()));
+        let connected = || crate::invariants::lock(&link.state).transport.is_some();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(connected(), "an allowed link stays connected over its ticks");
+        refused.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while connected() {
+            assert!(std::time::Instant::now() < deadline, "the link never looked again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(crate::invariants::lock(&link.state).message.as_deref(), Some("Turned off here."));
+        link.dispose();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn typing_loop_keeps_sending_typing_after_a_panicking_tick_and_stops_on_dispose() {
         let dir = std::env::temp_dir().join(format!("locust-chat-typing-panic-{}", std::process::id()));
@@ -2694,5 +2812,50 @@ mod typing_loop_tests {
         );
         link.dispose();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_link_ticker_and_typing_waits_do_not_poll_and_stop_immediately() {
+        use std::sync::mpsc;
+
+        // 1. 60 s refusal/refresh ticker wait (line 1345): enters, stays asleep across 350 ms, wakes at once on stop().
+        let ticker = StopSignal::new();
+        let (done_tx, done_rx) = mpsc::channel();
+        let ticker_bg = ticker.clone();
+        let h = std::thread::spawn(move || {
+            let cont = ticker_bg.wait(Duration::from_secs(60));
+            let _ = done_tx.send(cont);
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(350)).is_err(), "ticker wait must not expire early");
+        let wakes = ticker.wakes.load(Ordering::Relaxed);
+        assert!(wakes >= 1, "ticker wait must have begun before checking wake-ups");
+        assert!(wakes <= 2, "chat_link ticker wait woke {wakes} times in 350 ms instead of sleeping");
+        ticker.stop();
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(false),
+            "stop() must end a 60 s chat_link ticker wait immediately"
+        );
+        h.join().unwrap();
+
+        // 2. 4.5 s typing beat wait (line 1663, chat-link.ts:511): stays asleep across 350 ms, wakes at once on stop().
+        let typing = StopSignal::new();
+        let (done_tx2, done_rx2) = mpsc::channel();
+        let typing_bg = typing.clone();
+        let h2 = std::thread::spawn(move || {
+            let cont = typing_bg.wait(Duration::from_millis(4_500));
+            let _ = done_tx2.send(cont);
+        });
+        assert!(done_rx2.recv_timeout(Duration::from_millis(350)).is_err(), "typing wait must not expire early");
+        let wakes2 = typing.wakes.load(Ordering::Relaxed);
+        assert!(wakes2 >= 1, "typing wait must have begun before checking wake-ups");
+        assert!(wakes2 <= 2, "chat_link typing wait woke {wakes2} times in 350 ms instead of sleeping");
+        typing.stop();
+        assert_eq!(
+            done_rx2.recv_timeout(Duration::from_secs(1)),
+            Ok(false),
+            "stop() must end a 4.5 s chat_link typing wait immediately"
+        );
+        h2.join().unwrap();
     }
 }

@@ -109,10 +109,10 @@ pub(super) fn conversation_for_report(s: &State) -> Option<String> {
 }
 
 /// What the header's own entries do; the rest are the conversation menu's (`context_menu::run`).
-pub(super) fn run(s: &mut State, action: &str) -> bool {
+pub(super) fn run(s: &mut State, action: &str, tx: &mut Tx) -> bool {
     match action {
         "header:verbose" => settings_panel::toggle_transcript_view(s),
-        "header:terminal" => crate::terminal_panel::open_in_terminal(s),
+        "header:terminal" => crate::terminal_panel::open_in_terminal(s, tx),
         "header:ask-on-side" => crate::side_chat::open_from_state(s),
         "header:save-routine" => {
             if let Some(tip) = save_as_routine_id(s) {

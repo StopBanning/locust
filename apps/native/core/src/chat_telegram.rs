@@ -13,7 +13,7 @@ use crate::chat_telegram_fmt::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const TELEGRAM_FILE: &str = "telegram.json";
@@ -133,15 +133,52 @@ struct TelegramTransport {
     options: TelegramOptions,
     events: Arc<dyn ChatEvents>,
     stop_flag: Arc<AtomicBool>,
+    stop_state: Mutex<bool>,
+    stop_wake: Condvar,
+    #[cfg(test)]
+    wait_wakes: std::sync::atomic::AtomicUsize,
 }
 
 impl TelegramTransport {
     fn start(token: String, options: TelegramOptions, events: Arc<dyn ChatEvents>) -> Arc<Self> {
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let transport = Arc::new(Self { token, options, events, stop_flag });
+        let transport = Arc::new(Self {
+            token,
+            options,
+            events,
+            stop_flag,
+            stop_state: Mutex::new(false),
+            stop_wake: Condvar::new(),
+            #[cfg(test)]
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
         let t = transport.clone();
         std::thread::spawn(move || t.poll_loop());
         transport
+    }
+
+    /// Sleep for `ms` unless stopped; returns `true` when stopped early.
+    fn wait_backoff(&self, ms: u64) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_millis(ms);
+        let mut stopped = self.stop_state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            #[cfg(test)]
+            self.wait_wakes.fetch_add(1, Ordering::Relaxed);
+            if *stopped || self.stop_flag.load(Ordering::SeqCst) {
+                return true;
+            }
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return false;
+            };
+            if left.is_zero() {
+                return false;
+            }
+            stopped = self
+                .stop_wake
+                .wait_timeout(stopped, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
     }
 
     fn poll_loop(&self) {
@@ -222,12 +259,8 @@ impl TelegramTransport {
                         };
                         self.events.trouble(msg, false);
                         let wait_ms = if err.code == 409 { 30_000 } else { backoff_ms };
-                        let steps = (wait_ms / 100).max(1);
-                        for _ in 0..steps {
-                            if self.stop_flag.load(Ordering::SeqCst) {
-                                return true;
-                            }
-                            std::thread::sleep(Duration::from_millis(100));
+                        if self.wait_backoff(wait_ms) {
+                            return true;
                         }
                         backoff_ms = (backoff_ms * 2).min(60_000);
                         false
@@ -238,12 +271,8 @@ impl TelegramTransport {
                 Ok(true) => return,
                 Ok(false) => {}
                 Err(_) => {
-                    let steps = (backoff_ms / 100).max(1);
-                    for _ in 0..steps {
-                        if self.stop_flag.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
+                    if self.wait_backoff(backoff_ms) {
+                        return;
                     }
                     backoff_ms = (backoff_ms * 2).min(60_000);
                 }
@@ -255,6 +284,9 @@ impl TelegramTransport {
 impl ChatTransport for TelegramTransport {
     fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
+        let mut stopped = self.stop_state.lock().unwrap_or_else(|e| e.into_inner());
+        *stopped = true;
+        self.stop_wake.notify_all();
     }
 
     fn send(&self, place: &str, html: &str, extra: &ChatSendExtra) -> Option<String> {
@@ -754,5 +786,51 @@ mod tests {
     #[test]
     fn sk_ant_123456789012345678901234567890_is_not_a_telegram_bot() {
         assert_eq!(telegram_for_shape_case().keeps(&format!("sk-ant-{}", "1234567890".repeat(3))), false, "telegram bot shape refuses another service key");
+    }
+
+    #[test]
+    fn telegram_backoff_wait_does_not_poll_and_stops_immediately() {
+        use std::sync::mpsc;
+
+        struct NoopEvents;
+        impl ChatEvents for NoopEvents {
+            fn connected(&self) {}
+            fn trouble(&self, _: &str, _: bool) {}
+            fn problem(&self, _: &str) {}
+            fn note(&self, _: &str) {}
+            fn message(&self, _: ChatIncoming) {}
+            fn press(&self, _: ChatPress) {}
+            fn offset(&self) -> Option<i64> { None }
+            fn set_offset(&self, _: i64) {}
+        }
+
+        let transport = Arc::new(TelegramTransport {
+            token: "123:abc".into(),
+            options: TelegramOptions { http: FakeTelegramHttp::new(None), api: None, poll_seconds: None },
+            events: Arc::new(NoopEvents),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            stop_state: Mutex::new(false),
+            stop_wake: Condvar::new(),
+            wait_wakes: std::sync::atomic::AtomicUsize::new(0),
+        });
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let t_bg = transport.clone();
+        let h = std::thread::spawn(move || {
+            let stopped = t_bg.wait_backoff(30_000);
+            let _ = done_tx.send(stopped);
+        });
+        assert!(done_rx.recv_timeout(Duration::from_millis(350)).is_err(), "backoff wait must not finish early");
+        let wakes = transport.wait_wakes.load(Ordering::Relaxed);
+        assert!(wakes >= 1, "telegram backoff wait must have begun before checking wake-ups");
+        assert!(wakes <= 2, "telegram backoff wait woke {wakes} times in 350 ms instead of sleeping");
+
+        transport.stop();
+        assert_eq!(
+            done_rx.recv_timeout(Duration::from_secs(2)),
+            Ok(true),
+            "stop() must end a 30 s Telegram backoff wait immediately"
+        );
+        h.join().unwrap();
     }
 }

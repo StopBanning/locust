@@ -520,10 +520,15 @@ fn the_box_says_what_a_reply_on_another_runtime_carries() {
     send(&mut s, &mut Tx::default());
     pump(&mut s, "the answer", |s| idle(s) && answers(s) >= 1);
     let teammate = s.ledger.as_ref().unwrap().header.id.clone();
-    handoff_divider::refresh_preview(&mut s);
+    handoff_divider::refresh_preview(&mut s, 0.0, &mut Tx::default());
     assert!(s.handoff_preview.is_none(), "the same runtime has nothing to preview");
     s.picks.insert(teammate, TurnPick { model: "sonnet".into(), effort: None, runtime: Some("claude".into()), account: None });
-    handoff_divider::refresh_preview(&mut s);
+    handoff_divider::refresh_preview(&mut s, 0.0, &mut Tx::default());
+    let (wake, answer) = std::sync::mpsc::channel();
+    s.handoff_preview_clock.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    handoff_divider::refresh_preview(&mut s, 0.351, &mut Tx::default());
+    answer.recv_timeout(std::time::Duration::from_secs(30)).expect("the preview worker answers");
+    handoff_divider::refresh_preview(&mut s, 0.351, &mut Tx::default());
     let line = s.handoff_preview.as_ref().and_then(|(_, line)| line.clone()).expect("a preview");
     assert!(line.starts_with("It carries the task"), "{line}");
     // The box draws that line, not a fixed list of every part.
@@ -547,10 +552,10 @@ fn home_draws_no_handoff_strip_from_the_conversation_left_behind() {
     pump(&mut s, "the answer", |s| idle(s) && answers(s) >= 1);
     let teammate = s.ledger.as_ref().unwrap().header.id.clone();
     s.picks.insert(teammate, TurnPick { model: "sonnet".into(), effort: None, runtime: Some("claude".into()), account: None });
-    handoff_divider::refresh_preview(&mut s);
+    handoff_divider::refresh_preview(&mut s, 0.0, &mut Tx::default());
     assert!(handoff_divider::composer_omissions(&s, &s.ledger.as_ref().unwrap().header, &Palette::new(true)).is_some(), "the conversation itself shows it");
     crate::pages::show(&mut s, crate::pages::Page::Home);
-    handoff_divider::refresh_preview(&mut s);
+    handoff_divider::refresh_preview(&mut s, 0.0, &mut Tx::default());
     assert!(s.handoff_preview.is_none(), "Home composes no handoff");
     assert!(handoff_divider::composer_omissions(&s, &s.ledger.as_ref().unwrap().header, &Palette::new(true)).is_none(), "Home draws no strip");
 }

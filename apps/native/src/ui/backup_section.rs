@@ -37,13 +37,22 @@ pub(crate) enum BackupUiState {
     Error(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrivacyWork { Retention, Backup, Read, Restore }
+
+enum PrivacyAnswer {
+    Retention(RetentionUiState),
+    Backup(BackupUiState),
+}
+
 pub(crate) struct PrivacyPanelState {
     pub storage: Option<Result<StorageReport, String>>,
     pub retention_days: i64,
     pub retention: RetentionUiState,
     pub backup: BackupUiState,
     pub trash: crate::trash_section::TrashUiState,
+    pending: Option<PrivacyWork>,
+    job: rune::Latest<PrivacyAnswer>,
 }
 
 impl Default for PrivacyPanelState {
@@ -54,6 +63,8 @@ impl Default for PrivacyPanelState {
             retention: RetentionUiState::Idle,
             backup: BackupUiState::Idle,
             trash: crate::trash_section::TrashUiState::default(),
+            pending: None,
+            job: Default::default(),
         }
     }
 }
@@ -132,45 +143,89 @@ fn request_retention(
     retention::prune_missions(&dir, days, dry_run, only, &running(), now)
 }
 
-fn preview_retention(s: &mut State) {
-    let days = s.settings_panel.privacy.retention_days;
-    match request_retention(s.data.as_ref(), Some(days as f64), None, None, Utc::now(), || engine_api::api().running()) {
-        Ok(result) => {
-            let summary = retention::prune_preview_summary(&result);
-            s.settings_panel.privacy.retention = RetentionUiState::Preview {
-                days,
-                summary,
-                ids: result.deleted,
-            };
-        }
-        Err(msg) => {
-            s.settings_panel.privacy.retention = RetentionUiState::Error(msg);
-        }
+fn start(s: &mut State, kind: PrivacyWork, work: impl FnOnce() -> PrivacyAnswer + Send + 'static) {
+    let privacy = &mut s.settings_panel.privacy;
+    if privacy.pending.is_none() && !matches!(privacy.backup, BackupUiState::Restarting) {
+        privacy.pending = Some(kind);
+        privacy.job.request((), move |()| work());
     }
 }
 
-fn confirm_retention(s: &mut State) {
-    let RetentionUiState::Preview { days, ids, .. } = &s.settings_panel.privacy.retention else {
-        return;
+/// The worker wakes the window when it has its answer.
+pub(super) fn set_waker(s: &State, waker: crate::Waker) {
+    s.settings_panel.privacy.job.set_waker(waker);
+}
+
+pub(super) fn poll(s: &mut State) -> bool {
+    let privacy = &mut s.settings_panel.privacy;
+    let Some(kind) = privacy.pending else { return false };
+    if privacy.job.is_pending() { return false; }
+    let answer = match privacy.job.take() {
+        Some(answer) => answer,
+        None if kind == PrivacyWork::Retention => PrivacyAnswer::Retention(
+            RetentionUiState::Error("The missions could not be pruned.".into())),
+        None => PrivacyAnswer::Backup(BackupUiState::Error("The backup operation could not finish.".into())),
     };
-    let days = *days;
-    let ids = ids.clone();
-    let result = crate::own_copies::running_now(s)
-        .map_err(|_| "The missions could not be pruned.".to_owned())
-        .and_then(|live| request_retention(s.data.as_ref(), Some(days as f64), Some(false), Some(&ids), Utc::now(), || live));
-    match result {
-        Ok(PruneResult { deleted, .. }) => {
-            let gone = deleted.len();
-            s.settings_panel.privacy.retention = RetentionUiState::Done(format!(
-                "Deleted {gone} turn{}.",
-                if gone == 1 { "" } else { "s" }
-            ));
-            reload(s);
+    privacy.pending = None;
+    match answer {
+        PrivacyAnswer::Retention(state) => {
+            let done = matches!(&state, RetentionUiState::Done(_));
+            if !matches!(&state, RetentionUiState::Preview { days, .. } if *days != privacy.retention_days) {
+                privacy.retention = state;
+            }
+            if done { reload(s); }
         }
-        Err(msg) => {
-            s.settings_panel.privacy.retention = RetentionUiState::Error(msg);
+        PrivacyAnswer::Backup(state) => {
+            let restart = matches!(&state, BackupUiState::Restarting);
+            privacy.backup = state;
+            if restart { relaunch_for_restore(); }
         }
     }
+    true
+}
+
+#[cfg(test)]
+pub(crate) fn finish_privacy_test_work(s: &mut State) {
+    let (send, receive) = std::sync::mpsc::channel();
+    let job = &s.settings_panel.privacy.job;
+    job.set_waker(std::sync::Arc::new(move || { let _ = send.send(()); }));
+    if job.is_pending() {
+        receive.recv_timeout(std::time::Duration::from_secs(5)).expect("Privacy work completes");
+    }
+    poll(s);
+}
+
+fn preview_retention(s: &mut State) {
+    let days = s.settings_panel.privacy.retention_days;
+    let store = s.data.clone();
+    start(s, PrivacyWork::Retention, move || {
+        PrivacyAnswer::Retention(match request_retention(store.as_ref(), Some(days as f64), None, None, Utc::now(), || engine_api::api().running()) {
+            Ok(result) => RetentionUiState::Preview { days, summary: retention::prune_preview_summary(&result), ids: result.deleted },
+            Err(msg) => RetentionUiState::Error(msg),
+        })
+    });
+}
+
+fn confirm_retention(s: &mut State) {
+    if s.settings_panel.privacy.pending.is_some() || matches!(s.settings_panel.privacy.backup, BackupUiState::Restarting) { return; }
+    let RetentionUiState::Preview { days, ids, .. } = &s.settings_panel.privacy.retention else { return };
+    let (days, ids) = (*days, ids.clone());
+    let store = s.data.clone();
+    #[cfg(test)]
+    let live = crate::own_copies::running_now(s);
+    start(s, PrivacyWork::Retention, move || {
+        #[cfg(not(test))]
+        let live = engine_api::api().running_now();
+        let result = live.map_err(|_| "The missions could not be pruned.".to_owned())
+            .and_then(|live| request_retention(store.as_ref(), Some(days as f64), Some(false), Some(&ids), Utc::now(), || live));
+        PrivacyAnswer::Retention(match result {
+            Ok(PruneResult { deleted, .. }) => {
+                let gone = deleted.len();
+                RetentionUiState::Done(format!("Deleted {gone} turn{}.", if gone == 1 { "" } else { "s" }))
+            }
+            Err(msg) => RetentionUiState::Error(msg),
+        })
+    });
 }
 
 fn pick_backup_destination(tx: &mut Tx) {
@@ -185,24 +240,19 @@ fn pick_backup_destination(tx: &mut Tx) {
 }
 
 pub(crate) fn perform_backup(s: &mut State, parent: &std::path::Path) {
+    if s.settings_panel.privacy.pending.is_some() || matches!(s.settings_panel.privacy.backup, BackupUiState::Restarting) { return; }
     let Some(store) = s.data.clone() else {
         s.settings_panel.privacy.backup =
             BackupUiState::Error("Native data folder could not be determined.".into());
         return;
     };
-    match profile_backup::write_backup(
-        store.root(),
-        parent,
-        env!("CARGO_PKG_VERSION"),
-        Local::now(),
-    ) {
-        Ok(written) => {
-            s.settings_panel.privacy.backup = BackupUiState::BackedUp(backup_written_line(&written));
-        }
-        Err(reason) => {
-            s.settings_panel.privacy.backup = BackupUiState::Error(reason);
-        }
-    }
+    let parent = parent.to_path_buf();
+    start(s, PrivacyWork::Backup, move || {
+        PrivacyAnswer::Backup(match profile_backup::write_backup(store.root(), &parent, env!("CARGO_PKG_VERSION"), Local::now()) {
+            Ok(written) => BackupUiState::BackedUp(backup_written_line(&written)),
+            Err(reason) => BackupUiState::Error(reason),
+        })
+    });
 }
 
 fn pick_restore_source(tx: &mut Tx) {
@@ -217,20 +267,19 @@ fn pick_restore_source(tx: &mut Tx) {
 }
 
 pub(crate) fn preview_restore(s: &mut State, folder: &std::path::Path) {
+    if s.settings_panel.privacy.pending.is_some() || matches!(s.settings_panel.privacy.backup, BackupUiState::Restarting) { return; }
     let Some(store) = s.data.clone() else {
         s.settings_panel.privacy.backup =
             BackupUiState::Error("Native data folder could not be determined.".into());
         return;
     };
-    match profile_backup::read_backup(folder, env!("CARGO_PKG_VERSION")) {
-        Ok(reading) => {
-            let current = profile_backup::count_profile(store.root());
-            s.settings_panel.privacy.backup = BackupUiState::Preview { reading, current };
-        }
-        Err(reason) => {
-            s.settings_panel.privacy.backup = BackupUiState::Error(reason);
-        }
-    }
+    let folder = folder.to_path_buf();
+    start(s, PrivacyWork::Read, move || {
+        PrivacyAnswer::Backup(match profile_backup::read_backup(&folder, env!("CARGO_PKG_VERSION")) {
+            Ok(reading) => BackupUiState::Preview { reading, current: profile_backup::count_profile(store.root()) },
+            Err(reason) => BackupUiState::Error(reason),
+        })
+    });
 }
 
 fn relaunch_for_restore() {
@@ -249,6 +298,7 @@ fn relaunch_for_restore() {
 }
 
 pub(crate) fn confirm_restore(s: &mut State) {
+    if s.settings_panel.privacy.pending.is_some() || matches!(s.settings_panel.privacy.backup, BackupUiState::Restarting) { return; }
     let folder: PathBuf = match &s.settings_panel.privacy.backup {
         BackupUiState::Preview { reading, .. } => reading.folder.clone(),
         _ => return,
@@ -258,28 +308,18 @@ pub(crate) fn confirm_restore(s: &mut State) {
             BackupUiState::Error("Native data folder could not be determined.".into());
         return;
     };
-    let live_runs = match crate::own_copies::running_now(s) {
-        Ok(live) => live.len(),
-        Err(_) => {
-            s.settings_panel.privacy.backup = BackupUiState::Error("Locust could not check for running turns, so nothing was restored. Try again.".into());
-            return;
-        }
-    };
-    match profile_backup::request_restore(
-        &folder,
-        store.root(),
-        env!("CARGO_PKG_VERSION"),
-        live_runs,
-        Utc::now(),
-    ) {
-        Ok(_) => {
-            s.settings_panel.privacy.backup = BackupUiState::Restarting;
-            relaunch_for_restore();
-        }
-        Err(reason) => {
-            s.settings_panel.privacy.backup = BackupUiState::Error(reason);
-        }
-    }
+    #[cfg(test)]
+    let live = crate::own_copies::running_now(s);
+    start(s, PrivacyWork::Restore, move || {
+        #[cfg(not(test))]
+        let live = engine_api::api().running_now();
+        let result = live.map_err(|_| "Locust could not check for running turns, so nothing was restored. Try again.".to_owned())
+            .and_then(|runs| profile_backup::request_restore(&folder, store.root(), env!("CARGO_PKG_VERSION"), runs.len(), Utc::now()));
+        PrivacyAnswer::Backup(match result {
+            Ok(_) => BackupUiState::Restarting,
+            Err(reason) => BackupUiState::Error(reason),
+        })
+    });
 }
 
 /// When the backup was made, in this computer's own time (Screens.tsx:1244 `new Date(createdAt).toLocaleString()`).
@@ -348,6 +388,11 @@ fn on_disk(storage: Option<&Result<StorageReport, String>>) -> String {
     }
 }
 
+/// Both of this page's chevrons turn over 120ms (shell.css:12454–12460 `More`, :13197–13204 the network fold).
+fn marker_turn() -> rune::Curve {
+    rune::Curve::tween(crate::look::motion::SETTINGS_MORE_DISCLOSURE_SECONDS, rune::Easing::EASE)
+}
+
 fn network_receipt(s: &State, l: &crate::look::controls::Look) -> El {
     let open = s.settings_panel.folds.is_open(NETWORK_FOLD);
     let mut network = col().w_full().gap(6.0)
@@ -359,8 +404,9 @@ fn network_receipt(s: &State, l: &crate::look::controls::Look) -> El {
             .focus_ring(2.0, 2.0, l.c("focus-ring"))
             .child(text("What reaches the network").font(type_::BODY).color(l.c("text-secondary"))
                 .group_color(l.c("text-primary")))
-            .child(text("›").font(type_::BODY).color(l.c("text-secondary"))
-                .group_color(l.c("text-primary")).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+            .child(text("›").key("privacy-network-marker").font(type_::BODY).color(l.c("text-secondary"))
+                .group_color(l.c("text-primary"))
+                .rotate_motion(marker_turn()).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
             .on_press(|s: &mut State| {
                 if crate::pages::is(s, crate::pages::Page::Settings) && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Privacy) {
                     s.settings_panel.folds.toggle(NETWORK_FOLD);
@@ -397,7 +443,7 @@ fn privacy_receipt(s: &State, l: &crate::look::controls::Look) -> El {
     let label_w = labels.iter().map(|words| rune::text::advance(words, type_::BODY)).fold(0.0, f32::max);
     let max = 60.0 * rune::text::advance("0", type_::BODY);
     let fact = |label: &'static str, value: El| {
-        row().w_full().gap(16.0)
+        row().w_full().gap(16.0).items_start()
             .child(text(label).font(type_::BODY).color(l.c("text-secondary")).w(label_w))
             .child(col().min_w(0.0).grow(1.0).shrink().max_w(max).child(value))
     };
@@ -421,8 +467,8 @@ fn retention_more(s: &State, l: &crate::look::controls::Look) -> El {
         .gap(6.0).h(type_::BODY.line_height).center_y().hover_group()
         .role("button").label("How it works").expanded(open).focusable(true)
         .focus_ring(2.0, 2.0, l.c("focus-ring"))
-        .child(text("›").font(type_::LABEL).color(l.c("text-muted")).w(10.0)
-            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
+        .child(text("›").key("privacy-retention-more-marker").font(type_::LABEL).color(l.c("text-muted")).w(10.0)
+            .rotate_motion(marker_turn()).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }))
         .child(text("How it works").font(type_::LABEL).color(l.c("text-muted"))
             .group_color(l.c("text-secondary")))
         .on_press(|s: &mut State| {
@@ -469,9 +515,10 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
                 }),
         );
     }
-    let review_disabled = priv_state.storage.as_ref()
+    let working = priv_state.pending == Some(PrivacyWork::Retention);
+    let review_disabled = priv_state.pending.is_some() || priv_state.storage.as_ref()
         .is_some_and(|report| report.as_ref().is_ok_and(|report| report.mission_count == 0));
-    let mut review = crate::look::controls::button(&l, "Review", crate::look::controls::Tone::Neutral, review_disabled)
+    let mut review = crate::look::controls::button(&l, if working { "Working…" } else { "Review" }, crate::look::controls::Tone::Neutral, review_disabled)
         .key("retention-review");
     if !review_disabled {
         review = review.on_press(|s: &mut State| preview_retention(s));
@@ -479,37 +526,39 @@ pub(super) fn storage_and_retention_section(s: &State, p: &Palette) -> El {
     row_el = row_el.child(review);
     let mut controls = col().w_full().mt(l.t.px("space-4")).gap(l.t.px("space-4")).child(row_el);
 
-    match &priv_state.retention {
-        RetentionUiState::Idle => {}
-        RetentionUiState::Preview { summary, ids, .. } => {
-            let mut plan = row()
-                .key("retention-plan")
-                .w_full().center_y().flex_wrap().gap(l.t.px("space-3"))
-                .padding(l.t.px("space-4")).radius(l.t.px("radius-control"))
-                .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
-                .child(crate::settings_panel::components::setting_lede(&l, "retention-preview-summary", summary.clone())
-                    .min_w(0.0).shrink());
-            if !ids.is_empty() {
-                plan = plan.child(
-                    crate::look::controls::button(&l, "Delete them for good", crate::look::controls::Tone::Danger, false)
-                        .key("retention-confirm")
-                        .on_press(|s: &mut State| confirm_retention(s)),
+    if !working {
+        match &priv_state.retention {
+            RetentionUiState::Idle => {}
+            RetentionUiState::Preview { summary, ids, .. } => {
+                let mut plan = row()
+                    .key("retention-plan")
+                    .w_full().center_y().flex_wrap().gap(l.t.px("space-3"))
+                    .padding(l.t.px("space-4")).radius(l.t.px("radius-control"))
+                    .fill(l.c("bg-raised")).border(1.0, l.c("border-card")).border_layout()
+                    .child(crate::settings_panel::components::setting_lede(&l, "retention-preview-summary", summary.clone())
+                        .min_w(0.0).shrink());
+                if !ids.is_empty() {
+                    plan = plan.child(
+                        crate::look::controls::button(&l, "Delete them for good", crate::look::controls::Tone::Danger, false)
+                            .key("retention-confirm")
+                            .on_press(|s: &mut State| confirm_retention(s)),
+                    );
+                }
+                controls = controls.child(plan);
+            }
+            RetentionUiState::Done(msg) => {
+                controls = controls.child(
+                    crate::settings_panel::components::setting_lede(&l, "retention-done", msg.clone()),
                 );
             }
-            controls = controls.child(plan);
+            RetentionUiState::Error(msg) => {
+                controls = controls.child(
+                    crate::settings_panel::components::setting_lede(&l, "retention-error", msg.clone()).color(l.c("red-text")),
+                );
+            }
         }
-        RetentionUiState::Done(msg) => {
-            controls = controls.child(
-                crate::settings_panel::components::setting_lede(&l, "retention-done", msg.clone()),
-            );
-        }
-        RetentionUiState::Error(msg) => {
-            controls = controls.child(
-                crate::settings_panel::components::setting_lede(&l, "retention-error", msg.clone()).color(l.c("red-text")),
-            );
-        }
-    }
 
+    }
     section.child(controls)
 }
 
@@ -526,91 +575,84 @@ pub(super) fn backup_section(s: &State, p: &Palette) -> El {
                 "A backup is a folder you choose, holding your teammates, routines, memories, saved approvals and conversations. Your own model keys are never in it.")));
 
     // Screens.tsx:1227–1235 and shell.css:686–713,16009–16021.
-    let busy = matches!(priv_state.backup, BackupUiState::Restarting);
+    let busy = priv_state.pending.is_some() || matches!(priv_state.backup, BackupUiState::Restarting);
     let mut buttons = row().key("settings-backup-controls").w_full().center_y().gap(l.t.px("space-3")).flex_wrap();
-    let back_up_btn = button(&l, "Back up…", Tone::Neutral, busy).key("backup-choose");
-    let restore_btn = button(&l, "Restore from a backup…", Tone::Neutral, busy).key("backup-restore-choose");
+    let back_up_btn = button(&l, if priv_state.pending == Some(PrivacyWork::Backup) { "Backing up…" } else { "Back up…" }, Tone::Neutral, busy).key("backup-choose");
+    let restore_btn = button(&l, if priv_state.pending == Some(PrivacyWork::Read) { "Reading the backup…" } else { "Restore from a backup…" }, Tone::Neutral, busy).key("backup-restore-choose");
     if !busy {
         buttons = buttons
-            .child(back_up_btn.on_press_tx(|_s: &mut State, tx| pick_backup_destination(tx)))
-            .child(restore_btn.on_press_tx(|_s: &mut State, tx| pick_restore_source(tx)));
+            .child(back_up_btn.on_press_tx(|s: &mut State, tx| { if s.settings_panel.privacy.pending.is_none() { pick_backup_destination(tx); } }))
+            .child(restore_btn.on_press_tx(|s: &mut State, tx| { if s.settings_panel.privacy.pending.is_none() { pick_restore_source(tx); } }));
     } else {
         buttons = buttons.child(back_up_btn).child(restore_btn);
     }
     section = section.child(buttons);
 
-    match &priv_state.backup {
-        BackupUiState::Idle => {}
-        BackupUiState::BackedUp(line) => {
-            section = section.child(
-                text(line.clone())
-                    .key("backup-done")
-                    .font(type_::LABEL)
-                    .color(p.secondary)
-                    .wrap(),
-            );
+    if priv_state.pending == Some(PrivacyWork::Restore) {
+        section = section.child(setting_lede(&l, "backup-requesting", "Asking for the restore…"));
+    } else if priv_state.pending.is_none() {
+        match &priv_state.backup {
+            BackupUiState::Idle => {}
+            BackupUiState::BackedUp(line) => {
+                section = section.child(
+                    setting_lede(&l, "backup-done", line.clone()),
+                );
+            }
+            BackupUiState::Preview { reading, current } => {
+                let folder_label =
+                    profile_backup::folder_name(&reading.folder.to_string_lossy());
+                let holds_line = format!(
+                    "{} · {}",
+                    profile_backup::counts_line(&reading.manifest.counts),
+                    storage_bytes(reading.bytes)
+                );
+                let replaces_line = format!("{}, here now", profile_backup::counts_line(current));
+                let made_line = format!(
+                    "{} by Locust {}",
+                    made_at(&reading.manifest.created_at), reading.manifest.app_version
+                );
+                // Screens.tsx:1238–1265: the same flush receipt as Help, in a raised plan.
+                let facts = [("Backup", folder_label), ("Made", made_line), ("Holds", holds_line), ("Replaces", replaces_line)];
+                let term_face = rune::TextStyle { weight: 600.0, ..type_::BODY };
+                let label_width = facts.iter().map(|(term, _)| rune::text::advance(term, term_face)).fold(0.0, f32::max);
+                let value_width = 60.0 * rune::text::advance("0", type_::BODY);
+                let secondary = l.c("text-secondary");
+                let receipt = col().key("backup-preview-receipt").w_full().gap(l.t.px("space-3"))
+                    .mt(type_::BODY.size).mb(type_::BODY.size)
+                    .children(facts.into_iter().map(|(term, value)| {
+                        let face = if term == "Backup" { type_::BODY.mono() } else { type_::BODY };
+                        row().w_full().gap(l.t.px("space-6")).items_start()
+                            .child(text(term).font(term_face).color(secondary).w(label_width))
+                            .child(text(value).key(format!("backup-preview-{term}")).font(face).color(secondary)
+                                .grow(1.0).shrink().min_w(0.0).max_w(value_width).wrap_anywhere())
+                    }));
+                section = section.child(
+                    col().key("backup-preview").w_full().gap(l.t.px("space-3"))
+                        .padding(l.t.px("space-4")).fill(l.c("bg-raised")).radius(l.t.px("radius-control"))
+                        .border(1.0, l.c("border-card")).border_layout()
+                        .child(receipt)
+                        .child(setting_lede(&l, "backup-preview-note",
+                            "Locust restarts to restore it. What is here now is moved aside in its profile folder, not deleted, so this can be undone. Your own model keys are never in a backup, and stay as they are."))
+                        .child(row().key("backup-preview-actions").w_full().center_y().flex_wrap().gap(l.t.px("space-3"))
+                            .child(button(&l, "Restore and restart", Tone::Danger, false).key("backup-restore-confirm")
+                                .on_press(|s: &mut State| confirm_restore(s)))
+                            .child(button(&l, "Cancel", Tone::Neutral, false).key("backup-restore-cancel")
+                                .on_press(|s: &mut State| s.settings_panel.privacy.backup = BackupUiState::Idle))),
+                );
+            }
+            BackupUiState::Restarting => {
+                section = section.child(
+                    setting_lede(&l, "backup-restarting", "Restarting to restore…"),
+                );
+            }
+            BackupUiState::Error(msg) => {
+                section = section.child(
+                    setting_lede(&l, "backup-error", msg.clone()).color(l.c("red-text")),
+                );
+            }
         }
-        BackupUiState::Preview { reading, current } => {
-            let folder_label =
-                profile_backup::folder_name(&reading.folder.to_string_lossy());
-            let holds_line = format!(
-                "{} · {}",
-                profile_backup::counts_line(&reading.manifest.counts),
-                storage_bytes(reading.bytes)
-            );
-            let replaces_line = format!("{}, here now", profile_backup::counts_line(current));
-            let made_line = format!(
-                "{} by Locust {}",
-                made_at(&reading.manifest.created_at), reading.manifest.app_version
-            );
-            // Screens.tsx:1238–1265: the same flush receipt as Help, in a raised plan.
-            let facts = [("Backup", folder_label), ("Made", made_line), ("Holds", holds_line), ("Replaces", replaces_line)];
-            let term_face = rune::TextStyle { weight: 600.0, ..type_::BODY };
-            let label_width = facts.iter().map(|(term, _)| rune::text::advance(term, term_face)).fold(0.0, f32::max);
-            let value_width = 60.0 * rune::text::advance("0", type_::BODY);
-            let secondary = l.c("text-secondary");
-            let receipt = col().key("backup-preview-receipt").w_full().gap(l.t.px("space-3"))
-                .mt(type_::BODY.size).mb(type_::BODY.size)
-                .children(facts.into_iter().map(|(term, value)| {
-                    let face = if term == "Backup" { type_::BODY.mono() } else { type_::BODY };
-                    row().w_full().gap(l.t.px("space-6"))
-                        .child(text(term).font(term_face).color(secondary).w(label_width))
-                        .child(text(value).key(format!("backup-preview-{term}")).font(face).color(secondary)
-                            .grow(1.0).shrink().min_w(0.0).max_w(value_width).wrap_anywhere())
-                }));
-            section = section.child(
-                col().key("backup-preview").w_full().gap(l.t.px("space-3"))
-                    .padding(l.t.px("space-4")).fill(l.c("bg-raised")).radius(l.t.px("radius-control"))
-                    .border(1.0, l.c("border-card")).border_layout()
-                    .child(receipt)
-                    .child(setting_lede(&l, "backup-preview-note",
-                        "Locust restarts to restore it. What is here now is moved aside in its profile folder, not deleted, so this can be undone. Your own model keys are never in a backup, and stay as they are."))
-                    .child(row().key("backup-preview-actions").w_full().center_y().flex_wrap().gap(l.t.px("space-3"))
-                        .child(button(&l, "Restore and restart", Tone::Danger, false).key("backup-restore-confirm")
-                            .on_press(|s: &mut State| confirm_restore(s)))
-                        .child(button(&l, "Cancel", Tone::Neutral, false).key("backup-restore-cancel")
-                            .on_press(|s: &mut State| s.settings_panel.privacy.backup = BackupUiState::Idle))),
-            );
-        }
-        BackupUiState::Restarting => {
-            section = section.child(
-                text("Restarting to restore…")
-                    .key("backup-restarting")
-                    .font(type_::LABEL)
-                    .color(p.secondary),
-            );
-        }
-        BackupUiState::Error(msg) => {
-            section = section.child(
-                text(msg.clone())
-                    .key("backup-error")
-                    .font(type_::LABEL)
-                    .color(p.red)
-                    .wrap(),
-            );
-        }
-    }
 
+    }
     settings_box(&l, "privacy-backup-section", section)
 }
 
@@ -750,6 +792,7 @@ mod electron_backup_tests {
         let mut s = State::default();
         s.data = Some(store);
         perform_backup(&mut s, &temp("receipt-to"));
+        finish_privacy_test_work(&mut s);
         let BackupUiState::BackedUp(line) = &s.settings_panel.privacy.backup else {
             panic!("{:?}", s.settings_panel.privacy.backup);
         };
@@ -787,12 +830,14 @@ mod electron_backup_tests {
         s.data = Some(Store::new(root.join("native"), root.join("electron")).unwrap());
 
         preview_restore(&mut s, &made_by("0.882.0"));
+        finish_privacy_test_work(&mut s);
         match &s.settings_panel.privacy.backup {
             BackupUiState::Preview { reading, .. } => assert_eq!(reading.manifest.counts.teammates, 1),
             other => panic!("an Electron 0.882.0 backup is read, not {other:?}"),
         }
 
         preview_restore(&mut s, &made_by("0.884.0"));
+        finish_privacy_test_work(&mut s);
         match &s.settings_panel.privacy.backup {
             BackupUiState::Error(words) => assert_eq!(
                 words,
@@ -809,3 +854,118 @@ mod electron_backup_tests {
 #[cfg(test)]
 #[path = "retention_host_case_tests.rs"]
 mod retention_host_case_tests;
+
+#[cfg(test)]
+#[test]
+fn a_held_backup_worker_disables_both_actions_and_refuses_a_second_job() {
+    use std::{sync::mpsc, time::Duration};
+    let (release, hold) = mpsc::channel();
+    let (started, entered) = mpsc::channel();
+    let mut s = State::default();
+    start(&mut s, PrivacyWork::Backup, move || {
+        started.send(()).unwrap();
+        hold.recv().unwrap();
+        PrivacyAnswer::Backup(BackupUiState::BackedUp("Backed up the profile.".into()))
+    });
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (second, ran) = mpsc::channel();
+    start(&mut s, PrivacyWork::Read, move || {
+        second.send(()).unwrap();
+        PrivacyAnswer::Backup(BackupUiState::Idle)
+    });
+    assert!(matches!(ran.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = rune::Runtime::with_text(s, |s, _| backup_section(s, &Palette::new(true)),
+        (680.0, 800.0), rune::Env::new(true, 1.0), fonts);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let nodes = rt.elements();
+    for (key, caption) in [("backup-choose", "Backing up…"), ("backup-restore-choose", "Restore from a backup…")] {
+        let (i, button) = nodes.iter().enumerate().find(|(_, n)| n.key.as_deref() == Some(key)).unwrap();
+        assert!(!button.focusable);
+        assert!((button.opacity - 0.5).abs() < 0.01);
+        assert!(nodes.iter().any(|n| n.parent == Some(i) && n.text.as_deref() == Some(caption)));
+    }
+    release.send(()).unwrap();
+    finish_privacy_test_work(&mut rt.state);
+    rt.invalidate();
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|n| n.key.as_deref() == Some("backup-done")
+        && n.text.as_deref() == Some("Backed up the profile.")));
+}
+
+// The window sleeps while a Privacy job runs: without this wake-up its answer waits for the next key or press.
+#[cfg(test)]
+#[test]
+fn the_window_is_woken_when_a_privacy_job_ends() {
+    use std::{cell::Cell, sync::{Arc, mpsc}, time::{Duration, Instant}};
+    const TEST: &str = "backup_section::the_window_is_woken_when_a_privacy_job_ends";
+    const CHILD: &str = "LOCUST_PRIVACY_WAKE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let root = std::env::temp_dir().join(format!("locust-privacy-wake-{}", std::process::id()));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"]).env(CHILD, "1").env("LOCUST_NATIVE_ENGINE", "1")
+            .env("LOCUST_NATIVE_DATA", root.join("native")).env("LOCUST_ELECTRON_DATA", root.join("electron"))
+            .status().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        assert!(status.success());
+        return;
+    }
+    // Every other job wakes the window through the same waker, so only this job's own thread counts.
+    thread_local!(static OURS: Cell<bool> = const { Cell::new(false) });
+    let (wake, woken) = mpsc::channel();
+    let mut s = State::default();
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(OURS.get()); }), false);
+    start(&mut s, PrivacyWork::Backup, || {
+        OURS.set(true);
+        PrivacyAnswer::Backup(BackupUiState::BackedUp("Backed up the profile.".into()))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !woken.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the finished job wakes the window") {}
+    assert!(poll(&mut s));
+    assert!(matches!(&s.settings_panel.privacy.backup, BackupUiState::BackedUp(_)));
+}
+
+#[cfg(test)]
+#[test]
+fn a_finished_prune_measures_the_storage_again_and_a_preview_for_other_days_is_dropped() {
+    let root = std::env::temp_dir().join(format!("locust-prune-done-{}", locust_core::invariants::unique_nanos()));
+    let mut s = State::default();
+    s.data = Some(Store::new(root.join("native"), root.join("electron")).unwrap());
+    let preview = |days| move || PrivacyAnswer::Retention(RetentionUiState::Preview {
+        days, summary: "Two turns.".into(), ids: vec![],
+    });
+    s.settings_panel.privacy.retention_days = 90;
+    // The person picked 90 days while the count for 30 was still being made.
+    start(&mut s, PrivacyWork::Retention, preview(30));
+    finish_privacy_test_work(&mut s);
+    assert!(matches!(s.settings_panel.privacy.retention, RetentionUiState::Idle), "an answer about other days is not shown");
+    start(&mut s, PrivacyWork::Retention, preview(90));
+    finish_privacy_test_work(&mut s);
+    assert!(matches!(s.settings_panel.privacy.retention, RetentionUiState::Preview { days: 90, .. }));
+    assert!(s.settings_panel.privacy.storage.is_none(), "a preview deletes nothing, so nothing is measured");
+
+    start(&mut s, PrivacyWork::Retention, || PrivacyAnswer::Retention(RetentionUiState::Done("Deleted 2 turns.".into())));
+    finish_privacy_test_work(&mut s);
+    assert!(matches!(s.settings_panel.privacy.storage, Some(Ok(_))), "the storage lines are read again");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(test)]
+#[test]
+fn a_failed_backup_is_said_in_red() {
+    for dark in [true, false] {
+        let mut s = State::default();
+        s.settings_panel.privacy.backup = BackupUiState::Error("The folder is full.".into());
+        let view: fn(&State, &mut Cx<State>) -> El = if dark {
+            |s, _| backup_section(s, &Palette::new(true))
+        } else {
+            |s, _| backup_section(s, &Palette::new(false))
+        };
+        let mut rt = rune::Runtime::new(s, view, (680.0, 800.0), rune::Env::new(dark, 1.0));
+        rt.frame(0.0);
+        let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("backup-error")).unwrap();
+        assert_eq!(said.text_color, Some(crate::look::tokens(dark).color("red-text")));
+    }
+}

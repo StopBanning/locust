@@ -281,3 +281,69 @@ fn the_message_label_uses_the_draft_links_baseline() {
     assert_eq!(label.text_color, Some(l.c("text-muted")));
     assert_eq!(draft.text_color, Some(l.c("lime-text")));
 }
+
+// CommitChanges.tsx:238–253 and main/index.ts:6437–6459: the receipt's
+// pull request is a real button; a refused address speaks beside it.
+#[test]
+fn job209_commit_receipt_pull_request_link_opens_and_reports_refusal() {
+    for (url, label, opened, refusal) in [
+        ("https://github.com/example/project/pull/7", "example/project/pull/7", true, None),
+        ("file:///outside", "file:///outside", false, Some("Locust does not open that address.")),
+    ] {
+        let mut s = fixture();
+        s.commit.result = Some(CommitResult::Done {
+            sha: "1234567".into(), branch: "example".into(), files: 1, left_out: vec![],
+            new_branch: None, pushed: Some(true), pull_request_url: Some(url.into()), after: None,
+        });
+        let mut rt = rendered(s);
+        let link = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("commit-pr-link"))
+            .expect("the pull request in the actual commit receipt is a button");
+        assert_eq!((link.role, link.label.as_deref()), ("button", Some(label)));
+        press(&mut rt, "commit-pr-link");
+        assert_eq!(rt.state.opened_links, if opened { vec![url.to_owned()] } else { vec![] });
+        if let Some(refusal) = refusal {
+            assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(refusal)));
+        }
+        assert!(rt.find("commit-done").is_some());
+        assert!(matches!(rt.state.commit.result, Some(CommitResult::Done { .. })));
+    }
+}
+
+#[test]
+fn job209_commit_receipt_returned_open_failure_stays_beside_the_receipt_until_success() {
+    let mut s = fixture();
+    s.commit.result = Some(CommitResult::Done {
+        sha: "1234567".into(), branch: "example".into(), files: 1, left_out: vec![],
+        new_branch: None, pushed: Some(true),
+        pull_request_url: Some("https://github.com/example/project/pull/7".into()), after: None,
+    });
+    // An opener refusing a validated address, never the real browser.
+    s.commit.test_link_open = Some(|_, _| Err("That link could not be opened. Nothing on this machine changed.".into()));
+    let mut rt = rendered(s);
+    press(&mut rt, "commit-pr-link");
+    let refusal = "That link could not be opened. Nothing on this machine changed.";
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(refusal)));
+    assert!(rt.find("commit-done").is_some());
+    rt.state.commit.test_link_open = Some(|_, _| Ok(()));
+    press(&mut rt, "commit-pr-link");
+    assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some(refusal)));
+}
+
+#[test]
+fn job209_an_old_commit_receipt_cannot_open_the_new_result() {
+    let mut s = fixture();
+    s.commit.result = Some(CommitResult::Done {
+        sha: "1234567".into(), branch: "example".into(), files: 1, left_out: vec![],
+        new_branch: None, pushed: Some(true),
+        pull_request_url: Some("https://github.com/example/project/pull/7".into()), after: None,
+    });
+    let mut rt = rendered(s);
+    // Replace the receipt before the previously drawn button can act.
+    if let Some(CommitResult::Done { pull_request_url, .. }) = &mut rt.state.commit.result {
+        *pull_request_url = Some("https://github.com/example/project/pull/8".into());
+    }
+    press(&mut rt, "commit-pr-link");
+    assert!(rt.state.opened_links.is_empty(), "the stale hit did not open either receipt");
+    press(&mut rt, "commit-pr-link");
+    assert_eq!(rt.state.opened_links, ["https://github.com/example/project/pull/8"]);
+}

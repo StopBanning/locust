@@ -273,3 +273,36 @@ fn choosing_the_current_usage_range_preserves_the_summary_and_does_not_reload() 
         "an actual range change reaches the same reader and replaces the old summary");
     assert!(rt.elements().iter().any(|el| el.role == "alert" && el.text.as_deref() == Some(USAGE_READ_FAIL)));
 }
+
+#[test]
+fn usage_header_close_draws_the_thirteen_point_electron_icon() {
+    let mut rt = window(populated());
+    rt.settle_all();
+    rt.frame(0.0);
+    let glyph = keyed(&rt, "usage-close-glyph");
+    let button = keyed(&rt, "usage-close-head");
+    assert_eq!(glyph.rect[2..], [13.0, 13.0]);
+    assert_eq!(button.rect[2..], [28.0, 28.0]);
+}
+
+#[test]
+fn a_limit_whose_reset_passes_updates_on_the_next_render_of_the_open_dialog() {
+    let mut s = populated();
+    s.usage_panel.readings = vec![("claude".into(),
+        "5-hour window 100% used · resets 2026-11-10T12:01:00.000Z".into())];
+    // Beside the state: the dialog's own buttons know only `State`.
+    thread_local!(static CLOCK: std::cell::Cell<DateTime<Utc>> = std::cell::Cell::new(fixture_clock()));
+    let mut rt = Runtime::new(s, |s, _| view_at(s, &Palette::new(true), CLOCK.get()),
+        (1215.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let has = |rt: &Runtime<State>, text| rt.elements().iter().any(|e| e.text.as_deref() == Some(text));
+    assert!(has(&rt, "0% left"));
+    assert!(rt.elements().iter().any(|e| e.role == "meter"));
+    CLOCK.set(CLOCK.get() + chrono::Duration::minutes(2));
+    rt.invalidate();
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.usage_panel.open);
+    assert!(has(&rt, "reset since"));
+    assert!(rt.elements().iter().all(|e| e.exiting || e.role != "meter"));
+}

@@ -1025,3 +1025,75 @@ fn two_takers_paused_inside_the_stale_check_still_leave_exactly_one_winner() {
     let won = [a.join().unwrap(), b.join().unwrap()];
     assert_eq!(won.iter().filter(|w| **w).count(), 1, "{won:?}");
 }
+
+#[test]
+fn beater_sleeps_when_no_lock_is_held_and_wakes_on_first_lock_or_stop() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let held_list: Arc<Mutex<Vec<Weak<Inner>>>> = Arc::new(Mutex::new(Vec::new()));
+    let wake = Arc::new(std::sync::Condvar::new());
+    let stop = Arc::new(AtomicBool::new(false));
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let (done_tx, done_rx) = mpsc::channel();
+
+    let (held_bg, wake_bg, stop_bg, wakes_bg) = (held_list.clone(), wake.clone(), stop.clone(), wakes.clone());
+    let worker = std::thread::spawn(move || {
+        beater::beat_loop_on(
+            &held_bg,
+            &wake_bg,
+            Duration::from_millis(10),
+            move || stop_bg.load(Ordering::SeqCst),
+            Some(&wakes_bg),
+        );
+        let _ = done_tx.send(());
+    });
+
+    // Empty lock list: must enter the wait and stay asleep across 250 ms without waking every 10 ms.
+    assert!(done_rx.recv_timeout(Duration::from_millis(250)).is_err(), "beater must keep running until stopped");
+    let idle_wakes = wakes.load(Ordering::Relaxed);
+    assert!(idle_wakes >= 1, "beater must have entered its wait before checking wake-ups");
+    assert!(
+        idle_wakes <= 2,
+        "session_lock beater woke {idle_wakes} times in 250 ms with no locks held"
+    );
+
+    // First lock added wakes the beater and gets beaten once due.
+    let r = root();
+    let now = Arc::new(AtomicI64::new(T0));
+    let s = clock(&Seams { app: App::Native, ..seams(&r.0) }, &now);
+    let Take::Held(lock_held) = take(&s, RUNTIME, "sess-wake-first", "mission_wake") else {
+        panic!("lock not held")
+    };
+    now.store(T0 + BEAT_MS, Ordering::SeqCst);
+    {
+        crate::invariants::lock(&held_list).push(Arc::downgrade(&lock_held.inner));
+        wake.notify_all();
+    }
+    let want = iso(T0 + BEAT_MS);
+    let beat_deadline = Instant::now() + Duration::from_secs(2);
+    while std::fs::read_to_string(lock_held.path())
+        .ok()
+        .as_deref()
+        .and_then(parse)
+        .and_then(|b| b.beat_at)
+        .as_deref()
+        != Some(want.as_str())
+    {
+        assert!(Instant::now() < beat_deadline, "woken beater did not beat the first lock");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Release the lock and verify stop wakes the beater immediately.
+    lock_held.release();
+    {
+        let _g = crate::invariants::lock(&held_list);
+        stop.store(true, Ordering::SeqCst);
+        wake.notify_all();
+    }
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("stop must end session_lock beater immediately");
+    worker.join().unwrap();
+}

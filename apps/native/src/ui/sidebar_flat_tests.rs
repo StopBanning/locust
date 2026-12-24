@@ -439,10 +439,14 @@ fn a_faces_card_filters_the_list_to_that_teammate_and_clear_puts_everyone_back()
         vec![conv("m_w1", "Fix the parser", "Wren", 0), conv("m_s1", "Parser tests", "Sable", 1)],
     );
     let mut rt = window(s, "wide");
+    rt.poll = Some(crate::poll);
     let (x, y) = rt.find("teammate-tm_wren").expect("Wren's face in the strip");
     rt.pointer_move(x, y);
-    rt.frame(0.05);
-    rt.frame(0.05);
+    // Sidebar.tsx:424–429 opens only after 120ms of intent.
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.frame(0.121);
+    rt.frame(0.0);
     // The card opens beside the face (main.rs's wide-sidebar flyout line), with the list filter in it.
     let face = rect(&rt, "teammate-tm_wren");
     let filter = rect(&rt, "rail-filter");
@@ -742,4 +746,109 @@ fn job207_teammate_menu_edit_opens_the_real_target_teammate_form() {
     assert!(rt.find("team-dialog-title").is_some(), "the real existing teammate form mounts");
     assert!(rt.find("person-field-0").is_some(), "the actual target name input is mounted");
     assert!(rt.find("row-menu").is_none());
+}
+
+// ContextMenu.tsx:255–258: the second click of one double-click is not a
+// second decision, so it neither removes the teammate nor shuts the menu.
+#[test]
+fn a_double_click_on_remove_only_arms_it() {
+    let (_dir, store, mut rt) = job207_teammate_menu_window("wide", false);
+    let kept = |store: &store::Store| locust_core::people::team(store).unwrap()["teammates"].as_array().unwrap().len();
+    job207_open_teammate_menu(&mut rt, "teammate-tm_wren");
+    press(&mut rt, "row-menu-item-remove-teammate");
+    press(&mut rt, "row-menu-item-remove-teammate");
+    assert_eq!(kept(&store), 2, "a double-click never removes anybody");
+    assert!(layout(&rt, "row-menu-item-remove-teammate-label").is_some(), "the armed choice still stands");
+    for _ in 0..16 { rt.frame(0.05); }
+    press(&mut rt, "row-menu-item-remove-teammate");
+    assert_eq!(kept(&store), 1, "a press of its own is the answer");
+}
+
+// RailFlyout.tsx:95–107: a press on a rail face is not a press outside the
+// pinned card, so the face itself says what happens: its own shuts the card,
+// another's moves it.
+#[test]
+fn a_rail_face_decides_what_happens_to_the_pinned_card() {
+    let (_dir, _store, mut rt) = job207_teammate_menu_window("compact", false);
+    let pinned = |rt: &Runtime<State>| rt.state.rail_open.clone().filter(|_| rt.state.rail_pinned);
+    press(&mut rt, "rail-tm_wren");
+    for _ in 0..12 { rt.frame(0.05); }
+    assert_eq!(pinned(&rt).as_deref(), Some("tm_wren"));
+    press(&mut rt, "rail-tm_sage");
+    for _ in 0..12 { rt.frame(0.05); }
+    assert_eq!(pinned(&rt).as_deref(), Some("tm_sage"), "another face moves the card");
+    press(&mut rt, "rail-tm_sage");
+    for _ in 0..12 { rt.frame(0.05); }
+    assert_eq!(pinned(&rt), None, "the same face shuts its card instead of opening it again");
+}
+
+// Sidebar.tsx:407–435, 1910–1911: a short pass over a face does not
+// open its card. 120ms of intent opens it; a 160ms leave allows the
+// pointer to cross from the face to the card without closing it.
+#[test]
+fn job209_flyout_hover_waits_on_the_window_clock_in_both_sidebar_layouts() {
+    for (layout, key) in [("compact", "rail-tm_wren"), ("wide", "teammate-tm_wren")] {
+        let mut rt = window(state(vec![mate("tm_wren", "Wren")], vec![]), layout);
+        rt.poll = Some(crate::poll);
+        let (x, y) = rt.find(key).expect("the real face");
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("rail-flyout").is_none(), "{layout}: pointer intent has not elapsed");
+        rt.frame(0.119);
+        assert!(rt.find("rail-flyout").is_none(), "{layout}: no early hover opening");
+        let deadline = rt.wake_deadline().expect("the quiet window asks for one wake");
+        assert!((deadline - (0.05 + 0.120)).abs() < 0.001, "{layout}: {deadline}");
+        rt.frame(0.002);
+        rt.frame(0.0);
+        assert!(rt.find("rail-flyout").is_some(), "{layout}: opens at 120ms");
+        rt.pointer_move(1380.0, 870.0);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt.frame(0.159);
+        assert!(rt.find("rail-flyout").is_some(), "{layout}: the crossing grace still holds");
+        let (cx, cy) = rt.find("rail-flyout").unwrap();
+        rt.pointer_move(cx, cy);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt.frame(0.002);
+        assert!(rt.find("rail-flyout").is_some(), "{layout}: entering the card cancels its old close");
+        rt.pointer_move(1380.0, 870.0);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt.frame(0.161);
+        rt.frame(0.0);
+        assert!(rt.find("rail-flyout").is_none(), "{layout}: closes at 160ms even with no other input");
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.080);
+        rt.pointer_move(1380.0, 870.0);
+        rt.frame(0.0);
+        rt.frame(0.250);
+        assert!(rt.find("rail-flyout").is_none(), "{layout}: leaving before intent cancels the old open");
+    }
+}
+
+// Sidebar.tsx:441–449: a click pins at once, not after the hover delay.
+#[test]
+fn job209_click_pins_without_waiting_and_cancels_the_delayed_hover_close() {
+    let mut rt = window(state(vec![mate("tm_wren", "Wren")], vec![]), "compact");
+    rt.poll = Some(crate::poll);
+    let (x, y) = rt.find("rail-tm_wren").expect("the real face");
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.find("rail-flyout").is_some(), "the press opens at once");
+    rt.pointer_move(1380.0, 870.0);
+    rt.frame(0.0);
+    rt.frame(0.400);
+    assert!(rt.find("rail-flyout").is_some(), "a pin survives both timer deadlines");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    rt.frame(0.400);
+    assert!(rt.find("rail-flyout").is_none(), "unpinning does not revive a delayed hover");
 }

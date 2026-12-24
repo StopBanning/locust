@@ -24,8 +24,15 @@ pub(super) const RAIL_ROWS_SHOWN: usize = 6;
 pub(super) const RAIL_WIDTH: f32 = 64.0;
 /// `--lc-titlebar-height`.
 pub(super) const TITLEBAR_HEIGHT: f32 = 38.0;
-/// How long the card waits after the pointer leaves before it closes (Sidebar.tsx railLeave).
-const CLOSE_AFTER_MS: u128 = crate::look::motion::RAIL_FLYOUT_CLOSE_MS;
+/// Sidebar.tsx:424,434: wait for intent to hover, then allow the pointer to cross to the card.
+const OPEN_AFTER: f64 = 0.120;
+const CLOSE_AFTER: f64 = crate::look::motion::RAIL_FLYOUT_CLOSE_MS as f64 / 1000.0;
+
+#[derive(Clone, Copy)]
+pub(super) enum HoverDelay {
+    Open(f64),
+    Close(f64),
+}
 
 /// resolveLayout: a chosen preference wins at every width; `auto` asks the width.
 pub(super) fn compact_for(preference: &str, width: f32) -> bool {
@@ -115,22 +122,89 @@ pub(super) fn layout_lede(preference: &str, compact_now: bool) -> String {
     }
 }
 
-fn close(s: &mut State) {
+pub(super) fn close(s: &mut State) {
     s.rail_open = None;
     s.rail_pinned = false;
-    s.rail_left_at = None;
+    s.rail_delay = None;
+    s.rail_over_card = false;
 }
 
-/// Closes a card the pointer left, once it has been gone long enough to not be on its way into the card.
-pub(super) fn poll(s: &mut State) -> bool {
-    if s.rail_pinned || s.rail_open.is_none() || s.rail_over_face.is_some() || s.rail_over_card
-        || s.row_menu.is_some() || s.rename_id.is_some()
-    {
+fn ask_delay(s: &mut State, opening: bool, tx: &mut Tx) {
+    let delay = if opening { OPEN_AFTER } else { CLOSE_AFTER };
+    // Rune polls before routing the frame's queued pointer events. The
+    // exact clock sampled by that poll (not the rounded motion clock)
+    // is the current event frame, even after a long idle. Ask one wake
+    // from that frame; no extra frame to start a second clock.
+    let due = s.rail_clock + delay;
+    s.rail_delay = Some(if opening { HoverDelay::Open(due) } else { HoverDelay::Close(due) });
+    tx.wake_after(std::time::Duration::from_secs_f64(delay));
+}
+
+/// Sidebar.tsx:407–435: both rail and wide-strip faces use the same two deadlines.
+pub(super) fn hover_face(s: &mut State, id: &str, over: bool, tx: &mut Tx) {
+    if over {
+        s.rail_over_face = Some(id.to_owned());
+        if !s.rail_pinned {
+            ask_delay(s, true, tx);
+        }
+    } else if s.rail_over_face.as_deref() == Some(id) {
+        s.rail_over_face = None;
+        s.rail_delay = None;
+        if !s.rail_pinned && s.rail_open.is_some() && !s.rail_over_card {
+            ask_delay(s, false, tx);
+        }
+    }
+}
+
+fn hover_card(s: &mut State, over: bool, tx: &mut Tx) {
+    s.rail_over_card = over;
+    if over {
+        if matches!(s.rail_delay, Some(HoverDelay::Close(_))) {
+            s.rail_delay = None;
+        }
+    } else if !s.rail_pinned && s.rail_open.is_some() && s.rail_over_face.is_none() {
+        ask_delay(s, false, tx);
+    }
+}
+
+/// Read the clock only while a deadline exists. A superseded deadline may
+/// wake once, but cannot open or close a card and never schedules another wake.
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    s.rail_clock = now;
+    if s.rail_pinned {
+        s.rail_delay = None;
         return false;
     }
-    if s.rail_left_at.is_some_and(|t| t.elapsed().as_millis() >= CLOSE_AFTER_MS) {
+    if !tx.shown() {
+        let changed = s.rail_open.is_some();
         close(s);
-        return true;
+        s.rail_over_face = None;
+        return changed;
+    }
+    match s.rail_delay {
+        Some(HoverDelay::Open(due)) if now >= due - 1e-6 => {
+            s.rail_delay = None;
+            if s.row_menu.is_none() && s.rename_id.is_none()
+                && let Some(id) = &s.rail_over_face
+                && s.teammates.iter().any(|mate| &mate.id == id)
+            {
+                let changed = s.rail_open.as_ref() != Some(id);
+                s.rail_open = Some(id.clone());
+                return changed;
+            }
+        }
+        Some(HoverDelay::Close(due)) if now >= due - 1e-6 => {
+            // Keep the existing hold while a menu or rename field is open;
+            // its next user event resumes the close, not a repeating timer.
+            if s.row_menu.is_none() && s.rename_id.is_none() {
+                s.rail_delay = None;
+                if s.rail_open.is_some() && s.rail_over_face.is_none() && !s.rail_over_card {
+                    close(s);
+                    return true;
+                }
+            }
+        }
+        _ => {}
     }
     false
 }
@@ -283,21 +357,11 @@ pub(super) fn rail(s: &State, p: &Palette) -> El {
                 .help(locust_core::teammate_tooltip::teammate_tooltip(teammate))
                 .label(locust_core::teammate_tooltip::teammate_tooltip(teammate))
                 .description(state_words)
-                .on_hover_change(move |s: &mut State, over, _| {
-                    // Which face the pointer is on: leaving one after entering the next, in either order, keeps a card.
-                    if over {
-                        s.rail_over_face = Some(hover_id.clone());
-                        if !s.rail_pinned {
-                            s.rail_open = Some(hover_id.clone());
-                        }
-                    } else if s.rail_over_face.as_deref() == Some(hover_id.as_str()) {
-                        s.rail_over_face = None;
-                        s.rail_left_at = Some(std::time::Instant::now());
-                    }
-                })
+                .on_hover_change(move |s: &mut State, over, tx| hover_face(s, &hover_id, over, tx))
                 .on_press_tx(move |s: &mut State, tx| {
                     let pinned_here = s.rail_pinned && s.rail_open.as_deref() == Some(id.as_str());
                     select_teammate(s, &id, tx);
+                    s.rail_delay = None;
                     if pinned_here {
                         close(s);
                     } else {
@@ -599,12 +663,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 })
             })),
     );
-    let card = card.on_hover_change(|s: &mut State, over, _| {
-        s.rail_over_card = over;
-        if !over {
-            s.rail_left_at = Some(std::time::Instant::now());
-        }
-    });
+    let card = card.on_hover_change(hover_card);
     // RailFlyout.tsx:95–107: the pinned card is not modal. An outside
     // press closes it without swallowing the control being pressed, and
     // another rail slot changes the pin itself.

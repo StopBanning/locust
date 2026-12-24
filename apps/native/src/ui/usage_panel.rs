@@ -171,7 +171,7 @@ fn view_at(s: &State, p: &Palette, now: chrono::DateTime<chrono::Utc>) -> El {
         .child(crate::settings_panel::components::segmented(&l, "usage-range", "Which days", choices))
         .child(controls::dialog_close_motion(&l, row().key("usage-close-head").ml(4.0).size(28.0, 28.0).center().radius(l.t.px("radius-button"))
             .role("button").label("Close").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
-            .child(controls::glyph(&l, &crate::look::icons::CLOSE, 14.0, Some(l.c("text-muted")))
+            .child(controls::glyph(&l, &crate::look::icons::CLOSE, 13.0, Some(l.c("text-muted"))).key("usage-close-glyph")
                 .group_color(l.c("text-primary"))))
             .on_press(close));
 

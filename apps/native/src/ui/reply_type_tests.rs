@@ -357,12 +357,13 @@ fn recorded_reply_fences_paint_the_measured_json_and_bash_colors() {
     let t = crate::look::tokens(true);
     let els = rt.elements();
     for (needle, colors) in [
-        ("skipNextSpeakerCheck", ["violet-text","green-text","amber-text"]),
+        ("skipNextSpeakerCheck", ["violet-text","green-text","number"]),
         ("--disable-telemetry", ["blue-text","green-text","text-secondary"]),
     ] {
         let node = els.iter().find(|e| e.text.as_deref().is_some_and(|s| s.contains(needle))).expect(needle);
         for key in colors {
-            let ink = t.color(key);
+            // KNOWN-DIFFERENCES, 23 Dec: teal, where Electron has amber.
+            let ink = if key == "number" { color("#74d3cf") } else { t.color(key) };
             let actual = rt.instances.iter().any(|i| i.params[1] == rune::render::KIND_GLYPH
                 && i.rect[1] >= node.rect[1] && i.rect[1] < node.rect[1]+node.rect[3]
                 && painted(ink).into_iter().any(|c| same(i.fill,c)));

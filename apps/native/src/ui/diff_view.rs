@@ -119,28 +119,7 @@ fn colour_hunk(lang: Option<&str>, before: &str, after: &str) -> [std::rc::Rc<[r
     if !within_limit(before) || !within_limit(after) {
         return std::array::from_fn(|_| std::rc::Rc::from([]));
     }
-    let paint = |code: &str| {
-        use rune_kit::syntax::{Paint, Syntax};
-        let highlighted = rune_kit::syntax::highlight(lang, code);
-        // The pinned TypeScript/TSX grammar scopes the built-in types as constants.
-        // codeColors.ts:26–27,59–63,140–143; shell.css:1552. Leave the scanner's
-        // other Type tokens alone rather than treating all names as constants.
-        if !matches!(lang, Some("ts" | "tsx" | "mts" | "cts" | "typescript")) {
-            return highlighted;
-        }
-        highlighted.iter().map(|(range, paint)| {
-            let paint = if *paint == Paint::Kind(Syntax::Type)
-                && matches!(&code[range.clone()],
-                    "any" | "bigint" | "boolean" | "never" | "number" | "object" | "string" | "symbol" | "unknown")
-            {
-                Paint::Kind(Syntax::Number)
-            } else {
-                *paint
-            };
-            (range.clone(), paint)
-        }).collect()
-    };
-    [paint(before), paint(after)]
+    [before, after].map(|code| rune_kit::syntax::highlight(lang, code))
 }
 
 /// The file's hunks and its foot. `notes` is the folder and whether a note can be written on a row (review notes);
@@ -260,6 +239,55 @@ fn reported_counts(p: &Palette, mut statement: String, reported: Option<(usize, 
     (statement, marks)
 }
 
+/// The dark theme's grounds under a changed line and under its changed words, stronger than Electron's, whose changed
+/// lines sit about 12 steps off the panel (KNOWN-DIFFERENCES, 23 Dec: Claude Code's stand out at a glance). Each is
+/// Electron's own ground moved an eighth of the way to its mark. The light theme keeps Electron's: any stronger and
+/// the code's inks fall under 4.5 to 1.
+const DARK_ADDED: &str = "#1f3524";
+const DARK_ADDED_WORDS: &str = "#2b5033";
+const DARK_REMOVED: &str = "#402121";
+const DARK_REMOVED_WORDS: &str = "#5c2c2f";
+/// Line numbers, comments and punctuation on those grounds, 5.3 to 1 or better on a changed line.
+const DARK_QUIET: &str = "#a3a5a2";
+/// The bar down a changed line's left edge: whole for an added line, hatched for a removed one, so the two are told
+/// apart without their colours.
+const EDGE: f32 = 4.0;
+const HATCHES_A_LINE: usize = 4;
+
+/// The ground of a changed line, or of the words in it that changed.
+pub(super) fn changed_ground(l: &Look, dark: bool, added: bool, words: bool) -> Color {
+    match (dark, added, words) {
+        (true, true, false) => color(DARK_ADDED),
+        (true, true, true) => color(DARK_ADDED_WORDS),
+        (true, false, false) => color(DARK_REMOVED),
+        (true, false, true) => color(DARK_REMOVED_WORDS),
+        (false, true, false) => l.c("diff-add-bg"),
+        (false, true, true) => l.c("diff-add-word"),
+        (false, false, false) => l.c("diff-del-bg"),
+        (false, false, true) => l.c("diff-del-word"),
+    }
+}
+
+fn edge(l: &Look, added: bool, line: &str) -> El {
+    let bar = row().key("diff-edge").pin(Some(0.0), Some(0.0), None, Some(0.0)).w(EDGE).a11y_hidden();
+    if added {
+        return bar.fill(l.c("diff-add-mark"));
+    }
+    // A wrapped line is a whole number of lines tall, so the hatch meets the next removed line's without a step. It is
+    // drawn for the most lines this text can wrap onto and cut at the row's own foot.
+    const NARROWEST_WRAP: usize = 24;
+    const MOST_LINES: usize = 200;
+    let step = diff_font(l).line_height / HATCHES_A_LINE as f32;
+    let lines = (line.len() / NARROWEST_WRAP + 1).min(MOST_LINES);
+    let mut hatch = rune::Shape::new();
+    for k in 0..=(lines * HATCHES_A_LINE) {
+        let top = k as f32 * step - EDGE;
+        hatch = hatch.fill([[0.0, top + EDGE], [EDGE, top], [EDGE, top + step / 2.0], [0.0, top + EDGE + step / 2.0]],
+            l.c("diff-del-mark"));
+    }
+    bar.clip_rounded(crate::look::shape::DIFF_VIEW_EDGE_CLIP).shape(hatch)
+}
+
 pub(super) fn code_row(
     r: &changes::Row,
     line: &str,
@@ -297,7 +325,9 @@ fn painted_code_row(
         }
         range
     });
-    let word = l.c(if r.kind == '+' { "diff-add-word" } else { "diff-del-word" });
+    let changed = r.kind != ' ';
+    let word = changed_ground(&l, p.dark, r.kind == '+', true);
+    let quiet = if changed && p.dark { color(DARK_QUIET) } else { l.c("text-muted") };
     let mut ink_spans = Vec::new();
     let mut piece = |spans: El, a: usize, b: usize, c: Color| -> El {
         let mut spans = spans;
@@ -312,14 +342,18 @@ fn painted_code_row(
                 ink_spans.push(if w == 1 { span.bg(word, 0.0) } else { span });
             } else {
                 let t = text(line[x..y].to_owned()).font(style).color(c).wrap_anywhere().shrink().selectable(true);
-                spans = spans.child(if w == 1 { t.fill(word).radius(crate::look::shape::DIFF_VIEW_CODE_ROW_CORNER) } else { t });
+                // One changed word can be several colours: only its two outer ends are rounded, so its ground has no
+                // notches between them.
+                let round = |outer: bool| if outer { crate::look::shape::DIFF_VIEW_CODE_ROW_CORNER } else { f32::default() };
+                let (first, last) = (round(x == marked.0), round(y == marked.1));
+                spans = spans.child(if w == 1 { t.fill(word).corners([first, last, last, first]) } else { t });
             }
         }
         spans
     };
     let (fill, sign, sign_tone) = match r.kind {
-        '+' => (l.c("diff-add-bg"), "+", l.c("diff-add-mark")),
-        '-' => (l.c("diff-del-bg"), "−", l.c("diff-del-mark")),
+        '+' => (changed_ground(&l, p.dark, true, false), "+", l.c("diff-add-mark")),
+        '-' => (changed_ground(&l, p.dark, false, false), "−", l.c("diff-del-mark")),
         _ => (l.c("diff-surface"), "", Color::TRANSPARENT),
     };
     let mut spans = row().key("diff-code").grow(1.0).min_w(0.0).gap(0.0)
@@ -339,17 +373,8 @@ fn painted_code_row(
             spans = piece(spans, cursor, a, ink)
         }
         let c = match paint {
-            Paint::Color(c) => *c,
-            // The Electron grammar is Shiki and ours is Rune's scanner; use the same CSS ink
-            // for the kinds both recognise (shell.css:1544–1561).
-            Paint::Kind(Syntax::Comment | Syntax::Punctuation) => l.c("text-muted"),
-            Paint::Kind(Syntax::String | Syntax::Inserted) => l.c("green-text"),
-            Paint::Kind(Syntax::Number) => l.c("amber-text"),
-            Paint::Kind(Syntax::Keyword | Syntax::Type) => l.c("violet-text"),
-            Paint::Kind(Syntax::Function) => l.c("blue-text"),
-            Paint::Kind(Syntax::Parameter) => l.c("text-primary"),
-            Paint::Kind(Syntax::Deleted) => l.c("red-text"),
-            _ => ink,
+            Paint::Kind(Syntax::Comment | Syntax::Punctuation) => quiet,
+            paint => crate::file_code_view::token_ink(&l, paint, ink),
         };
         spans = piece(spans, a, b, c);
         cursor = b;
@@ -369,11 +394,13 @@ fn painted_code_row(
         spans = spans.child(rune::rich(line.to_owned(), ink_spans).font(style).color(ink)
             .w(code_width).min_w(0.0).wrap_anywhere().selectable(true));
     }
+    let number_ink = if changed && p.dark { color(DARK_QUIET) } else { l.c("diff-gutter") };
     let gutter = |key, n: Option<usize>| {
         row().w(NUMBER_GUTTER).key(key).justify_end().pr(9.0)
-            .child(text(n.map(|n| n.to_string()).unwrap_or_default()).font(style).color(l.c("diff-gutter")))
+            .child(text(n.map(|n| n.to_string()).unwrap_or_default()).font(style).color(number_ink))
     };
     row().w_full().items_start().fill(fill)
+        .children(changed.then(|| edge(&l, r.kind == '+', line)))
         .child(gutter("diff-old", r.old))
         .child(gutter("diff-new", r.new))
         .child(row().w(SIGN_GUTTER).key("diff-sign").justify_center().child(text(sign).font(style).color(sign_tone)))

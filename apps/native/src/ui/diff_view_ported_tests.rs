@@ -220,7 +220,7 @@ fn changes_diff_syntax_colors_known_code_and_leaves_an_unknown_file_plain() {
     let colored = draw(patch, true, 820.0, false).elements();
     let word = colored.iter().find(|e| e.text.as_deref() == Some("const")).unwrap();
     assert_eq!(word.text_color, Some(color("#c9b8f3")));
-    assert!(colored.iter().any(|e| e.text.as_deref() == Some("2") && e.fill == color("#1f4029")));
+    assert!(colored.iter().any(|e| e.text.as_deref() == Some("2") && e.fill == color("#2b5033")));
     let plain = draw(&patch.replace(".ts", ".unknown"), true, 820.0, false).elements();
     assert!(plain.iter().filter(|e| e.text.as_deref().is_some_and(|t| t.contains("const")))
         .all(|e| e.text_color == Some(color("#e7e3dc"))));

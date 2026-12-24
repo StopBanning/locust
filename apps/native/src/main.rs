@@ -316,6 +316,8 @@ mod draw_cache;
 mod turn_undo;
 #[path = "ui/header_menu.rs"]
 mod header_menu;
+#[path = "ui/row_notices.rs"]
+mod row_notices;
 #[path = "ui/review_action.rs"]
 mod review_action;
 #[path = "ui/what_locust_can_stop_ui.rs"]
@@ -1150,6 +1152,7 @@ fn setup(s: &mut State, waker: Waker) {
 /// Wire jobs and reread the profile. Recovering only the view must not repeat startup-only host work.
 fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.window_fallback.set_waker(waker.clone());
+    backup_section::set_waker(s, waker.clone());
     #[cfg(target_os = "macos")]
     {
         crate::invariants::lock(&s.browser.host).wake_first_tab = Some(waker.clone());
@@ -1197,6 +1200,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
     s.handoff_job.set_waker(waker.clone());
+    s.handoff_preview_clock.set_waker(waker.clone());
     s.import_dialog.list_job.set_waker(waker.clone());
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
@@ -2475,8 +2479,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.rail_open.is_some() {
-            s.rail_open = None;
-            s.rail_pinned = false;
+            rail::close(s);
             return true;
         }
         if crate::pages::is(s, crate::pages::Page::Changes) {
@@ -3024,8 +3027,16 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     poll_find(s, now, tx);
     let mut changed = home_panel::poll_cover(s, tx);
+    changed |= rail::poll(s, now, tx);
+    changed |= messages::poll_plan_peek(s, now, tx);
+    changed |= activity_drawers::poll_shell_output_copies(s, now, tx);
+    changed |= row_notices::poll(s, now, tx);
     if data {
+        // Read the updated org (including Snooze and Bring back) before
+        // choosing the next expiry.
         changed |= poll_data(s, now, tx);
+        changed |= sidebar::poll_snoozes(s, now, tx);
+        changed |= scout_cards::poll_watch(s, now, tx);
     }
     changed |= home_panel::poll_startup_boot(s, tx);
     if s.demo {
@@ -3091,8 +3102,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     // Busy until this returns: work that runs on too long is written down as the window not answering.
     let _answering = locust_core::diagnostic_log::answering();
-    s.prompt_rail.tick(std::time::Instant::now());
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed;
+    let rail_flash = prompt_rail::poll(s, now, tx);
+    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash;
     if s.demo {
         return seen;
     }
@@ -3120,6 +3131,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= home_panel::update_whats_new(s, tx);
     changed |= usage_line::poll(s);
     changed |= usage_panel::poll(s);
+    changed |= backup_section::poll(s);
     changed |= agent_card_ui::poll(s);
     changed |= take_limits(s);
     changed |= picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
@@ -3140,7 +3152,6 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= claude_cloud_panel::poll(s, now);
     changed |= tag_send::poll(s);
     changed |= next_steps::poll(s, tx);
-    changed |= rail::poll(s);
     changed |= open_pressed_notification(s, tx, notify::take_clicked());
     bench_opened(s);
     changed |= browser_panel::poll(s, tx);
@@ -3150,7 +3161,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= step_pictures::poll_changed(s, now);
     changed |= pdf_pages_ui::poll_changed(s, now);
     changed |= changes_panel::poll(s, tx);
-    changed |= turn_undo::poll(s);
+    changed |= turn_undo::poll(s, now, tx);
     changed |= edit_message::poll(s);
     changed |= commit_panel::poll(s);
     changed |= pull_request_chip::poll(s, tx);
@@ -3159,7 +3170,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= terminal_panel::poll(s);
     changed |= side_chat::poll(s);
     changed |= beside::poll(s, now, tx);
-    changed |= review_changes::poll(s, tx);
+    changed |= review_changes::poll(s, now, tx);
     changed |= compare_view::poll_file_work(s);
     changed |= compare_view::poll_kept_opening(s, tx);
     changed |= compare_view::poll_in_place(s);
@@ -3573,7 +3584,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= settings_panel::tick_face_legend(s, now, tx);
     changed |= crate::composer_wiring::poll_queue_io(s, tx);
     drain_queue_after_turn(s, tx);
-    handoff_divider::refresh_preview(s);
+    changed |= handoff_divider::refresh_preview(s, now, tx);
     // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
     // band's rebuilds while anything worked. They keep that, once a minute, only while a band or sweep is drawn: a
     // window at rest still asks for no wakes, and its labels were never live at rest.
@@ -3831,6 +3842,7 @@ fn markdown_style(p: &Palette) -> MarkdownStyle {
         .inline_code_pad(type_::INLINE_CODE_PAD)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, type_::INLINE_CODE_WEIGHT)
         .code_block(p.raised, p.hairline)
+        .syntax_theme(look::code_ink::code_theme(p.dark, t.color("text-secondary")))
         .rule(p.hairline)
         .body_font(type_::BODY)
 }
@@ -3846,6 +3858,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let _memo = s.view_memo.open();
     // The sidebar says so as it draws a shimmering title (`ViewMemo::drew_shimmer`); none drawn, none shimmers.
     s.view_memo.set_shimmer(false);
+    s.scout.watch_drawn.set(false);
     // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
     cx.focus_on_activation_keys();
     #[cfg(test)]
@@ -3932,7 +3945,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // App.tsx:10758 keeps the keychain diagnostic in the main pane regardless
     // of screen. Workroom's own column mounts it immediately before the composer.
-    let pane_note = page != pages::Page::Conversation && !home_with_composer && !compare_with_composer && s.keychain_asking;
+    let outside_composer = page != pages::Page::Conversation && !home_with_composer && !compare_with_composer;
+    let pane_note = outside_composer && s.keychain_asking;
+    let pane_receipts = outside_composer.then(|| row_notices::view(s, &p)).flatten();
     if page == pages::Page::Conversation {
         // The same column with the bar open or closed: a new one would be a new scroller, and opening Find would throw a
         // reader who had scrolled up back to the bottom.
@@ -3968,7 +3983,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // and goes. App.tsx:10758 adds a sibling, not a new parent of the screen.
     let mut thread = col().grow(1.0).h_full()
         .min_w(if changes_shown || reserve_two_panes || file_viewer_shown { 0.0 } else { 380.0 })
-        .child(if pane_note { thread.grow(1.0).min_h(0.0) } else { thread })
+        .child(if pane_note || pane_receipts.is_some() { thread.grow(1.0).min_h(0.0) } else { thread })
+        .children(pane_receipts)
         .children(crate::keychain_note::view(pane_note, p.dark).map(|note| note.shrink_weight(0.0)));
     if file_viewer_shown && s.layout_compact.get() {
         thread = thread.pr(reply_actions::viewer_width(window));

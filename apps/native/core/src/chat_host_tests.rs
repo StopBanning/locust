@@ -582,7 +582,7 @@ pub(super) fn process_test_host() -> Option<Arc<ChatHost>> {
         discord: process_link(&root, true, "discord"),
         slack: process_link(&root, true, "slack"),
         telegram: process_link(&root, true, "telegram"),
-        stop_watch: Arc::new(AtomicBool::new(false)), watcher: Mutex::new(None), _lease: None,
+        stop_watch: WatchStop::new(), watcher: Mutex::new(None), _lease: None,
     });
     h.discord.load();
     h.slack.load();
@@ -903,7 +903,7 @@ fn chat_cards_watcher_keeps_running_after_a_panicking_look() {
         h.clock.clone(),
     );
     let hook = CardHook::new(vec![h.link.clone()], alerts);
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = WatchStop::new();
     let panicked = Arc::new(AtomicBool::new(false));
 
     let stop_bg = stop.clone();
@@ -944,7 +944,7 @@ fn chat_cards_watcher_keeps_running_after_a_panicking_look() {
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    stop.store(true, Ordering::SeqCst);
+    stop.stop();
     watcher.join().unwrap();
 
     let cards = h.cards_sent();
@@ -1296,3 +1296,60 @@ fn chat_alerts_delivers_to_other_links_and_next_alert_after_a_panicking_link() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn watch_loop_wakes_at_once_on_stop_without_extra_wakeups() {
+    let root = guard_temp_dir("watch-stop");
+    let (link, _wire) = paired_guard_link(root.join("a"), "mission_1");
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let alerts = chat_alerts(
+        vec![link.clone()],
+        Arc::new(Vec::new),
+        Arc::new(|| false),
+        {
+            let c = clock.clone();
+            Arc::new(move || c.now_ms())
+        },
+        clock,
+    );
+    let hook = CardHook::new(vec![link.clone()], alerts);
+    let channel = Channel::new();
+    let stop = WatchStop::new();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+    let stop_bg = stop.clone();
+    let channel_bg = channel.clone();
+    let watcher = std::thread::spawn(move || {
+        let channel_fn = move || channel_bg.clone();
+        watch_loop(
+            hook,
+            &channel_fn,
+            None,
+            &Vec::new,
+            &|_| false,
+            &stop_bg,
+            Duration::from_secs(5),
+        );
+        let _ = done_tx.send(());
+    });
+
+    // Wait until the loop has entered its interval wait so zero wake-ups cannot pass.
+    let wait_start = Instant::now();
+    while stop.wakes.load(Ordering::SeqCst) == 0 && wait_start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let entered = stop.wakes.load(Ordering::SeqCst);
+    assert!(entered >= 1, "expected watch_loop to enter its wait, got {entered} wakes");
+
+    std::thread::sleep(Duration::from_millis(150));
+    let before_stop = stop.wakes.load(Ordering::SeqCst);
+    assert!(before_stop <= 2, "expected no extra wake-ups during the wait, got {before_stop}");
+
+    stop.stop();
+    done_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("stopping must wake watch_loop at once instead of waiting out the interval");
+    watcher.join().unwrap();
+
+    link.dispose();
+    let _ = std::fs::remove_dir_all(&root);
+}

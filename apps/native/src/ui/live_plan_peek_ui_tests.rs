@@ -208,3 +208,36 @@ fn messages_live_plan_a_second_press_closes_it() {
     press(&mut rt);
     assert!(!expanded(&rt), "the second press closes the plan");
 }
+
+// ThreadItems.tsx:957–959,984–995: hovering for 250ms opens the plan, leaving
+// cancels, and moving from its button to its own card keeps the disclosure open.
+#[test]
+fn job209_plan_peek_hover_follows_the_clock_and_its_own_card() {
+    let mut rt = window(true);
+    rt.state.demo = true; // the real window clock, without a provider or store
+    crate::pages::show(&mut rt.state, crate::pages::Page::Conversation);
+    rt.poll = Some(crate::poll);
+    let (x, y) = rt.find("live-step-peek").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(0.20);
+    assert!(rt.find("live-plan-card").is_none(), "not before the 250ms dwell");
+    rt.pointer_move(1.0, 1.0);
+    rt.frame(0.0);
+    rt.frame(0.30);
+    assert!(rt.find("live-plan-card").is_none(), "leaving cancels the dwell");
+    let button_path = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("live-step-peek") && !e.exiting).unwrap().path;
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(0.30);
+    let (cx, cy) = rt.find("live-plan-card").expect("hover opens at the deadline without another press");
+    let after = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("live-step-peek") && !e.exiting).unwrap().path;
+    assert_eq!(button_path, after, "open plan keeps its button mounted");
+    rt.pointer_move(cx, cy);
+    rt.frame(0.05);
+    assert!(rt.find("live-plan-card").is_some(), "entering the plan is not leaving it");
+    rt.pointer_move(1.0, 1.0);
+    rt.frame(0.0); // deliver pointer leave; Runtime polls before queued input
+    rt.frame(0.05); // consume the zero-delay wake, after both hover callbacks
+    assert!(rt.find("live-plan-card").is_none(), "leaving the plan closes it");
+}

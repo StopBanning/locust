@@ -75,22 +75,7 @@ pub(crate) fn highlight_reply_code(
             }
             return tokens;
         }
-        // Shiki's TypeScript grammar scopes these built-ins as constants, as in the diff renderer
-        // (codeColors.ts:26–27,59–63,140–143 and shell.css:1552).
-        if !matches!(language, Some("ts" | "tsx" | "mts" | "cts" | "typescript")) {
-            return highlighted.to_vec();
-        }
-        highlighted.iter().map(|(range, paint)| {
-            let paint = if *paint == Paint::Kind(Syntax::Type)
-                && matches!(&code[range.clone()],
-                    "any" | "bigint" | "boolean" | "never" | "number" | "object" | "string" | "symbol" | "unknown")
-            {
-                Paint::Kind(Syntax::Number)
-            } else {
-                *paint
-            };
-            (range.clone(), paint)
-        }).collect()
+        highlighted.to_vec()
     }
 }
 
@@ -1417,22 +1402,8 @@ const REPLY_EMPHASIS_WEIGHT: f32 = 500.0;
 /// - list words and marker lines use the chosen paragraph line, and headings scale with it.
 /// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
-    use rune_kit::syntax::Syntax;
     let t = crate::look::tokens(p.dark);
     reply_ink(p)
-        // shell.css:1544–1561 gives reply fences and diffs one Shiki palette. Rune still scans
-        // the source; paint the categories both recognise without using Kit's unrelated hues.
-        .syntax(Syntax::Keyword, t.color("violet-text"))
-        .syntax(Syntax::String, t.color("green-text"))
-        .syntax(Syntax::Number, t.color("amber-text"))
-        .syntax(Syntax::Function, t.color("blue-text"))
-        .syntax(Syntax::Parameter, t.color("text-primary"))
-        .syntax(Syntax::Comment, t.color("text-muted"))
-        .syntax(Syntax::Punctuation, t.color("text-muted"))
-        .syntax(Syntax::Inserted, t.color("green-text"))
-        .syntax(Syntax::Deleted, t.color("red-text"))
-        .syntax(Syntax::Property, t.color("text-secondary"))
-        .syntax(Syntax::Type, t.color("violet-text"))
         .body_font(type_::prose(reply_size))
         .emphasis_weight(REPLY_EMPHASIS_WEIGHT)
         // Colin, 23 Dec: long cells wrap, as Claude and ChatGPT draw them; Electron keeps each on one line (shell.css:19070).

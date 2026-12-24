@@ -6,7 +6,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -46,10 +46,20 @@ struct Batch {
     checked: bool,
 }
 
+#[derive(Default)]
+struct Batches {
+    map: Mutex<HashMap<String, Batch>>,
+    wake: Condvar,
+    #[cfg(test)]
+    settled_wakes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    check_wakes: std::sync::atomic::AtomicUsize,
+}
+
 pub struct CompareReruns {
     store: CompareStore,
     host: Arc<dyn CompareRerunsHost>,
-    batches: Arc<Mutex<HashMap<String, Batch>>>,
+    batches: Arc<Batches>,
 }
 
 impl CompareReruns {
@@ -57,12 +67,12 @@ impl CompareReruns {
         Self {
             store,
             host,
-            batches: Arc::new(Mutex::new(HashMap::new())),
+            batches: Arc::new(Batches::default()),
         }
     }
 
     pub fn progress(&self) -> Vec<RerunProgress> {
-        let guard = self.batches.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.batches.map.lock().unwrap_or_else(|e| e.into_inner());
         guard.values().map(|b| b.progress.clone()).collect()
     }
 
@@ -90,15 +100,16 @@ impl CompareReruns {
             return Err(why.to_owned());
         }
         struct BatchGuard {
-            batches: Arc<Mutex<HashMap<String, Batch>>>,
+            batches: Arc<Batches>,
             host: Arc<dyn CompareRerunsHost>,
             origin_id: String,
         }
         impl Drop for BatchGuard {
             fn drop(&mut self) {
                 let progress = {
-                    let mut guard = self.batches.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut guard = self.batches.map.lock().unwrap_or_else(|e| e.into_inner());
                     guard.remove(&self.origin_id);
+                    self.batches.wake.notify_all();
                     guard.values().map(|b| b.progress.clone()).collect()
                 };
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -107,7 +118,7 @@ impl CompareReruns {
             }
         }
         {
-            let mut guard = self.batches.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.batches.map.lock().unwrap_or_else(|e| e.into_inner());
             if guard.contains_key(&origin.compare_id) {
                 return Err(
                     "It is running again already. Stop it, or wait for it to finish.".into(),
@@ -144,6 +155,7 @@ impl CompareReruns {
             let _guard = batch_guard;
             for run in 1..=times {
                 let stopped = batches
+                    .map
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .get(&origin_clone.compare_id)
@@ -167,7 +179,7 @@ impl CompareReruns {
     }
 
     pub fn checked(&self, origin_id: &str, compare_id: &str) -> bool {
-        let mut guard = self.batches.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.batches.map.lock().unwrap_or_else(|e| e.into_inner());
         let Some(batch) = guard.get_mut(origin_id) else {
             return false;
         };
@@ -179,19 +191,21 @@ impl CompareReruns {
             return false;
         }
         batch.checked = true;
+        self.batches.wake.notify_all();
         true
     }
 
     pub fn stop(&self, origin_id: &str) {
-        let mut guard = self.batches.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.batches.map.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(batch) = guard.get_mut(origin_id) {
             batch.stopped = true;
+            self.batches.wake.notify_all();
         }
     }
 
     pub fn settle_leftover(&self) {
         let running: std::collections::HashSet<String> = {
-            let guard = self.batches.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = self.batches.map.lock().unwrap_or_else(|e| e.into_inner());
             guard
                 .values()
                 .filter_map(|b| b.progress.compare_id.clone())
@@ -225,8 +239,9 @@ impl CompareReruns {
     }
 }
 
-fn current_progress(batches: &Arc<Mutex<HashMap<String, Batch>>>) -> Vec<RerunProgress> {
+fn current_progress(batches: &Arc<Batches>) -> Vec<RerunProgress> {
     batches
+        .map
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .values()
@@ -234,17 +249,63 @@ fn current_progress(batches: &Arc<Mutex<HashMap<String, Batch>>>) -> Vec<RerunPr
         .collect()
 }
 
-fn is_stopped(batches: &Arc<Mutex<HashMap<String, Batch>>>, origin_id: &str) -> bool {
+fn is_stopped(batches: &Arc<Batches>, origin_id: &str) -> bool {
     batches
+        .map
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(origin_id)
         .is_none_or(|b| b.stopped)
 }
 
+fn wait_settled_step(batches: &Batches, origin_id: &str, poll: Duration, deadline: Instant) {
+    let step_end = (Instant::now() + poll).min(deadline);
+    let mut guard = batches.map.lock().unwrap_or_else(|e| e.into_inner());
+    while guard.get(origin_id).is_some_and(|b| !b.stopped) {
+        let Some(rem) = step_end.checked_duration_since(Instant::now()) else {
+            return;
+        };
+        if rem.is_zero() {
+            return;
+        }
+        #[cfg(test)]
+        batches.settled_wakes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (next, _) = batches
+            .wake
+            .wait_timeout(guard, rem)
+            .unwrap_or_else(|e| e.into_inner());
+        guard = next;
+    }
+}
+
+fn wait_for_checks_done(batches: &Batches, origin_id: &str, deadline: Instant) -> bool {
+    let mut guard = batches.map.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let (is_checked, stopped) = guard
+            .get(origin_id)
+            .map_or((false, true), |b| (b.checked, b.stopped));
+        if is_checked || stopped || Instant::now() > deadline {
+            return is_checked && !stopped && Instant::now() <= deadline;
+        }
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        if rem.is_zero() {
+            return false;
+        }
+        #[cfg(test)]
+        batches.check_wakes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (next, _) = batches
+            .wake
+            .wait_timeout(guard, rem)
+            .unwrap_or_else(|e| e.into_inner());
+        guard = next;
+    }
+}
+
 fn settled(
     host: &dyn CompareRerunsHost,
-    batches: &Arc<Mutex<HashMap<String, Batch>>>,
+    batches: &Arc<Batches>,
     origin_id: &str,
     ids: impl Fn() -> Vec<String>,
     deadline: Instant,
@@ -261,14 +322,14 @@ fn settled(
             }
             return false;
         }
-        thread::sleep(poll);
+        wait_settled_step(batches, origin_id, poll, deadline);
     }
 }
 
 fn run_once(
     store: &CompareStore,
     host: &dyn CompareRerunsHost,
-    batches: &Arc<Mutex<HashMap<String, Batch>>>,
+    batches: &Arc<Batches>,
     origin: &Compare,
     run: usize,
     times: usize,
@@ -289,7 +350,7 @@ fn run_once(
         .add_rerun(&origin.compare_id, &rerun.compare_id)
         .unwrap_or_else(|_| origin.clone());
     let wait_for_checks = {
-        let mut guard = batches.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = batches.map.lock().unwrap_or_else(|e| e.into_inner());
         let Some(batch) = guard.get_mut(&origin.compare_id) else {
             return;
         };
@@ -346,29 +407,14 @@ fn run_once(
 
     if answered && !is_stopped(batches, &origin.compare_id) && wait_for_checks {
         {
-            let mut guard = batches.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = batches.map.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(batch) = guard.get_mut(&origin.compare_id) {
                 batch.checked = false;
                 batch.progress.step = RerunStep::Checking;
             }
         }
         host.tell(vec![current()], current_progress(batches));
-        let poll = Duration::from_millis(host.poll_ms().max(1));
-        loop {
-            let (is_checked, stopped) = {
-                let guard = batches.lock().unwrap_or_else(|e| e.into_inner());
-                guard
-                    .get(&origin.compare_id)
-                    .map_or((false, true), |b| (b.checked, b.stopped))
-            };
-            if is_checked || stopped || Instant::now() > deadline {
-                if !is_checked || stopped || Instant::now() > deadline {
-                    answered = false;
-                }
-                break;
-            }
-            thread::sleep(poll);
-        }
+        answered = wait_for_checks_done(batches, &origin.compare_id, deadline);
     }
 
     if answered
@@ -376,7 +422,7 @@ fn run_once(
         && let Some(judge) = &origin.judge
     {
         {
-            let mut guard = batches.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = batches.map.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(batch) = guard.get_mut(&origin.compare_id) {
                 batch.progress.step = RerunStep::Judging;
             }
@@ -1159,6 +1205,143 @@ mod tests {
         reruns.start(&s.origin.compare_id, 1, false).unwrap();
         done_rx.recv_timeout(Duration::from_secs(3)).expect("later rerun should finish cleanly");
         assert_eq!(begins.load(Ordering::SeqCst), 1, "later rerun should have run after Drop recovered");
+    }
+
+    struct WaitTestHost {
+        inner: Arc<FakeHost>,
+        poll: u64,
+        done_tx: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    }
+
+    impl CompareRerunsHost for WaitTestHost {
+        fn begin(&self, compare: &Compare) {
+            self.inner.begin(compare);
+        }
+        fn judge(
+            &self,
+            compare: &Compare,
+            route: &CompareRoute,
+            criteria: Option<&str>,
+            panel: &[CompareRoute],
+        ) -> Option<String> {
+            self.inner.judge(compare, route, criteria, panel)
+        }
+        fn live(&self, mission_id: &str) -> bool {
+            self.inner.live(mission_id)
+        }
+        fn phase_of(&self, mission_id: &str) -> Option<String> {
+            self.inner.phase_of(mission_id)
+        }
+        fn retry(&self, compare: &Compare, slot: CompareSlotId) -> Option<String> {
+            self.inner.retry(compare, slot)
+        }
+        fn stop_mission(&self, mission_id: &str) {
+            self.inner.stop_mission(mission_id);
+        }
+        fn tidy(&self, compare: &Compare) {
+            self.inner.tidy(compare);
+        }
+        fn tell(&self, compares: Vec<Compare>, progress: Vec<RerunProgress>) {
+            let empty = progress.is_empty();
+            self.inner.tell(compares, progress);
+            if empty {
+                if let Some(tx) = self.done_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        fn poll_ms(&self) -> u64 {
+            self.poll
+        }
+    }
+
+    #[test]
+    fn settled_wait_wakes_at_once_on_stop_without_extra_wakeups() {
+        use std::sync::atomic::Ordering;
+
+        let s = Setup::new(false, None, true, false, Vec::new(), false);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let host = Arc::new(WaitTestHost {
+            inner: Arc::clone(&s.host),
+            poll: 5_000,
+            done_tx: Mutex::new(Some(done_tx)),
+        });
+        let reruns = CompareReruns::new(s.store.clone(), host);
+        reruns.start(&s.origin.compare_id, 1, false).unwrap();
+
+        // Wait until settled() has entered its wait so zero wake-ups cannot pass.
+        let wait_start = Instant::now();
+        while reruns.batches.settled_wakes.load(Ordering::SeqCst) == 0
+            && wait_start.elapsed() < Duration::from_secs(2)
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let entered = reruns.batches.settled_wakes.load(Ordering::SeqCst);
+        assert!(entered >= 1, "expected settled() to enter its wait, got {entered} wakes");
+
+        thread::sleep(Duration::from_millis(120));
+        let before_stop = reruns.batches.settled_wakes.load(Ordering::SeqCst);
+        assert!(before_stop <= 2, "expected no extra wake-ups during poll interval, got {before_stop}");
+
+        reruns.stop(&s.origin.compare_id);
+        done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("stop() must wake settled() at once instead of waiting out poll_ms");
+    }
+
+    #[test]
+    fn checks_wait_does_not_poll_and_wakes_immediately_on_checked_and_stop() {
+        use std::sync::atomic::Ordering;
+
+        let s = Setup::new(false, None, false, false, Vec::new(), false);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let host = Arc::new(WaitTestHost {
+            inner: Arc::clone(&s.host),
+            poll: 10,
+            done_tx: Mutex::new(Some(done_tx)),
+        });
+        let reruns = CompareReruns::new(s.store.clone(), host.clone());
+        reruns.start(&s.origin.compare_id, 1, true).unwrap();
+
+        // Wait until the checking wait has really begun so zero wake-ups cannot pass.
+        let wait_start = Instant::now();
+        while reruns.batches.check_wakes.load(Ordering::SeqCst) == 0
+            && wait_start.elapsed() < Duration::from_secs(2)
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let entered = reruns.batches.check_wakes.load(Ordering::SeqCst);
+        assert!(entered >= 1, "expected checking wait to enter, got {entered} wakes");
+
+        thread::sleep(Duration::from_millis(150));
+        let before_release = reruns.batches.check_wakes.load(Ordering::SeqCst);
+        assert!(
+            before_release <= 2,
+            "expected checking wait to sleep instead of polling every 10 ms, got {before_release} wakes"
+        );
+
+        let cid = reruns.progress()[0].compare_id.clone().unwrap();
+        assert!(reruns.checked(&s.origin.compare_id, &cid));
+        done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("checked() must wake the checking wait at once");
+
+        // Stopping while waiting for checks must also wake immediately.
+        let (done_tx2, done_rx2) = std::sync::mpsc::channel();
+        *host.done_tx.lock().unwrap() = Some(done_tx2);
+        let baseline = reruns.batches.check_wakes.load(Ordering::SeqCst);
+        reruns.start(&s.origin.compare_id, 1, true).unwrap();
+        let wait_start2 = Instant::now();
+        while reruns.batches.check_wakes.load(Ordering::SeqCst) == baseline
+            && wait_start2.elapsed() < Duration::from_secs(2)
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(reruns.batches.check_wakes.load(Ordering::SeqCst) > baseline);
+        reruns.stop(&s.origin.compare_id);
+        done_rx2
+            .recv_timeout(Duration::from_secs(2))
+            .expect("stop() must wake the checking wait at once");
     }
 }
 

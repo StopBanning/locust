@@ -26,6 +26,15 @@ fn ink(key: &str, dark: bool) -> Color {
     token(key, dark)
 }
 
+/// KNOWN-DIFFERENCES, 23 Dec: the two colours that are not Electron's.
+fn constant(dark: bool) -> Color {
+    color(if dark { "#74d3cf" } else { "#075f5d" })
+}
+
+fn type_ink(dark: bool) -> Color {
+    color(if dark { "#f0a875" } else { "#8f3f0c" })
+}
+
 fn code<'a>(els: &'a [ElementInfo], key: &str) -> impl Iterator<Item = &'a ElementInfo> {
     let row = els.iter().position(|el| el.key.as_deref() == Some(key)).unwrap();
     let cell = els.iter().position(|el| el.parent == Some(row) && el.key.as_deref() == Some("diff-code")).unwrap();
@@ -44,7 +53,8 @@ fn diff_keeps_the_removed_words_over_the_syntax_ink_and_whole_comment() {
     for dark in [true, false] {
         let els = draw(EDIT, dark, 820.0, false).elements();
         let removed: Vec<_> = code(&els, "diff-row-0-2").collect();
-        let marked = token("diff-del-word", dark);
+        // KNOWN-DIFFERENCES, 23 Dec: a stronger ground than Electron's in the dark, Electron's own in the light.
+        let marked = if dark { color("#5c2c2f") } else { token("diff-del-word", false) };
         let texts = |only_marked: bool| removed.iter().filter(|e| !only_marked || e.fill == marked)
             .map(|e| e.text.as_deref().unwrap()).collect::<String>();
         assert_eq!(texts(false), "export const total = (items: number[]) => sum(items) * 2");
@@ -53,6 +63,24 @@ fn diff_keeps_the_removed_words_over_the_syntax_ink_and_whole_comment() {
             && e.text_color == Some(ink("keyword", dark))));
         expect_paint(code(&els, "diff-row-0-1").filter_map(|el| el.text_color), ink("comment", dark));
     }
+}
+
+/// A changed word in several colours is one mark: rounded at its two outer ends and whole in between.
+#[test]
+fn a_changed_word_in_several_colours_has_no_notches_between_them() {
+    let rt = draw(EDIT, true, 820.0, false);
+    let els = rt.elements();
+    let marked = color("#5c2c2f");
+    let pieces: Vec<_> = code(&els, "diff-row-0-2").filter(|e| e.fill == marked).collect();
+    assert!(pieces.len() > 1, "the mark is drawn in pieces: {pieces:?}");
+    let radii = |piece: &ElementInfo| rt.instances.iter()
+        .find(|i| (0..4).all(|k| (i.rect[k] - piece.rect[k]).abs() <= 1.0) && i.radii.iter().any(|r| *r > 0.0))
+        .map(|i| i.radii);
+    let corner = crate::look::shape::DIFF_VIEW_CODE_ROW_CORNER;
+    let (first, last) = (radii(pieces[0]).expect("the start is rounded"), radii(pieces[pieces.len() - 1]).expect("the end is rounded"));
+    assert_eq!(first, [corner, 0.0, 0.0, corner], "the start: its left two");
+    assert_eq!(last, [0.0, corner, corner, 0.0], "the end: its right two");
+    assert!(pieces[1..pieces.len() - 1].iter().all(|piece| radii(piece).is_none()), "nothing between is rounded");
 }
 
 // Electron pins the colored keyword and plain unknown grammar at a-change-is-coloured.test.tsx:55–63.
@@ -64,11 +92,12 @@ fn diff_paints_the_css_token_inks_and_keeps_the_two_plain_row_inks() {
         let removed = || code(&els, "diff-row-0-2");
         let unchanged = || code(&els, "diff-row-0-4");
         for (word, css) in [
-            ("export", "keyword"), ("sum", "function"), ("2", "constant"),
+            ("export", "keyword"), ("sum", "function"),
         ] {
             expect_paint(removed().filter(|el| el.text.as_deref() == Some(word)).filter_map(|el| el.text_color),
                 ink(css, dark));
         }
+        expect_paint(removed().filter(|el| el.text.as_deref() == Some("2")).filter_map(|el| el.text_color), constant(dark));
         expect_paint(unchanged().filter(|el| el.text.as_deref() == Some("\"done\"")).filter_map(|el| el.text_color),
             ink("string", dark));
         let plain = draw(&EDIT.replace(".ts", ".txt"), dark, 820.0, false).elements();
@@ -104,9 +133,10 @@ fn diff_colors_at_the_electron_boundary_counting_surrogate_pairs_twice() {
     }
 }
 
-// case: codeColors.ts:26–27,140–143 and shell.css:1552: Shiki's TypeScript built-ins use constant ink
+// KNOWN-DIFFERENCES, 23 Dec: every type is orange, a TypeScript built-in too (codeColors.ts:26–27 scopes those as
+// constants).
 #[test]
-fn diff_typescript_builtin_types_take_the_constant_ink_on_both_sides() {
+fn diff_typescript_builtin_types_take_the_type_ink_on_both_sides() {
     let types = ["any", "bigint", "boolean", "never", "number", "object", "string", "symbol", "unknown"];
     let names = types.join(" | ");
     let patch = format!("--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-type Before = {names}\n+type After = {names}\n");
@@ -115,7 +145,7 @@ fn diff_typescript_builtin_types_take_the_constant_ink_on_both_sides() {
         for key in ["diff-row-0-0", "diff-row-0-1"] {
             for word in types {
                 expect_paint(code(&els, key).filter(|el| el.text.as_deref() == Some(word))
-                    .filter_map(|el| el.text_color), ink("constant", dark));
+                    .filter_map(|el| el.text_color), type_ink(dark));
             }
         }
     }
@@ -123,13 +153,82 @@ fn diff_typescript_builtin_types_take_the_constant_ink_on_both_sides() {
 
 // case: codeColors.ts:59–63,118–125: .mts and .cts use the same grammar as .ts
 #[test]
-fn diff_typescript_module_extensions_keep_the_constant_ink() {
+fn diff_typescript_module_extensions_colour_their_types() {
     for ext in ["mts", "cts"] {
         let patch = EDIT.replace(".ts", &format!(".{ext}"));
         for dark in [true, false] {
             let els = draw(&patch, dark, 820.0, false).elements();
             expect_paint(code(&els, "diff-row-0-2").filter(|el| el.text.as_deref() == Some("number"))
-                .filter_map(|el| el.text_color), ink("constant", dark));
+                .filter_map(|el| el.text_color), type_ink(dark));
         }
     }
+}
+
+/// The row's own cell with this key.
+fn cell<'a>(els: &'a [ElementInfo], row: &str, key: &str) -> Option<&'a ElementInfo> {
+    let row = els.iter().position(|el| el.key.as_deref() == Some(row)).unwrap();
+    els.iter().find(|el| el.parent == Some(row) && el.key.as_deref() == Some(key))
+}
+
+// KNOWN-DIFFERENCES, 23 Dec: Claude Code's bar down a changed line, whole when added and hatched when removed.
+#[test]
+fn a_changed_line_wears_its_edge_from_top_to_foot_and_an_unchanged_one_none() {
+    let long = "word ".repeat(60);
+    let patch = format!("--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n same\n-old {long}\n+new {long}\n");
+    for dark in [true, false] {
+        let els = draw(&patch, dark, 520.0, false).elements();
+        assert!(cell(&els, "diff-row-0-0", "diff-edge").is_none());
+        for (key, whole) in [("diff-row-0-1", false), ("diff-row-0-2", true)] {
+            let line = els.iter().find(|el| el.key.as_deref() == Some(key)).unwrap();
+            let edge = cell(&els, key, "diff-edge").unwrap();
+            assert!(line.rect[3] > 40.0, "the line wraps: {:?}", line.rect);
+            assert_eq!((edge.rect[0], edge.rect[1], edge.rect[2]), (line.rect[0], line.rect[1], 4.0));
+            assert!((edge.rect[3] - line.rect[3]).abs() < 0.5, "{:?} vs {:?}", edge.rect, line.rect);
+            // Told apart without colour: only the added line's bar is one unbroken fill.
+            assert_eq!(edge.fill == token("diff-add-mark", dark), whole);
+            assert_eq!(edge.fill == Color::TRANSPARENT, !whole);
+        }
+    }
+}
+
+// The sheet a removed line's hatch is drawn on is cut at the row, so it never runs into the line below.
+#[test]
+fn a_removed_lines_hatch_stays_inside_its_own_row() {
+    let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1 @@\n-one short line, then nothing\n same\n";
+    let rt = draw(patch, true, 820.0, false);
+    let els = rt.elements();
+    let (edge, line) = (cell(&els, "diff-row-0-0", "diff-edge").unwrap(), cell(&els, "diff-row-0-1", "diff-code").unwrap());
+    assert!(edge.rect[1] + edge.rect[3] <= line.rect[1] + 0.5);
+}
+
+#[test]
+fn changed_lines_stand_off_the_panel_in_the_dark_and_keep_electrons_grounds_in_the_light() {
+    let ground = |dark, key| draw(EDIT, dark, 820.0, false).elements().into_iter()
+        .find(|el| el.key.as_deref() == Some(key)).unwrap().fill;
+    assert_eq!(ground(true, "diff-row-0-2"), color("#402121"));
+    assert_eq!(ground(true, "diff-row-0-3"), color("#1f3524"));
+    assert_eq!(ground(true, "diff-row-0-4"), token("diff-surface", true));
+    assert_eq!(ground(false, "diff-row-0-2"), token("diff-del-bg", false));
+    assert_eq!(ground(false, "diff-row-0-3"), token("diff-add-bg", false));
+}
+
+// The quiet inks lift with the dark grounds, and only there.
+#[test]
+fn line_numbers_and_punctuation_stay_readable_on_the_stronger_grounds() {
+    let number = |els: &[ElementInfo], row: &str, key: &str| {
+        let at = els.iter().position(|el| el.key.as_deref() == Some(row)).unwrap();
+        let gutter = els.iter().position(|el| el.parent == Some(at) && el.key.as_deref() == Some(key)).unwrap();
+        els.iter().find(|el| el.parent == Some(gutter)).unwrap().text_color.unwrap()
+    };
+    let equals = |els: &[ElementInfo], row: &str| code(els, row).find(|el| el.text.as_deref() == Some("=")).unwrap()
+        .text_color.unwrap();
+    let dark = draw(EDIT, true, 820.0, false).elements();
+    let light = draw(EDIT, false, 820.0, false).elements();
+    let lifted = color("#a3a5a2");
+    assert_eq!((number(&dark, "diff-row-0-2", "diff-old"), equals(&dark, "diff-row-0-2")), (lifted, lifted));
+    assert_eq!((number(&dark, "diff-row-0-3", "diff-new"), equals(&dark, "diff-row-0-3")), (lifted, lifted));
+    assert_eq!((number(&dark, "diff-row-0-4", "diff-old"), equals(&dark, "diff-row-0-4")),
+        (token("diff-gutter", true), token("text-muted", true)));
+    assert_eq!((number(&light, "diff-row-0-2", "diff-old"), equals(&light, "diff-row-0-2")),
+        (token("diff-gutter", false), token("text-muted", false)));
 }

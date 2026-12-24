@@ -77,7 +77,7 @@ fn pump(rt: &mut rune::Runtime<State>, what: &str, done: impl Fn(&State) -> bool
     while !done(&rt.state) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         rt.update(|s, tx| {
-            crate::turn_undo::poll(s);
+            crate::turn_undo::poll(s, 0.0, tx);
             crate::changes_panel::poll(s, tx);
         });
         rt.frame(0.05);

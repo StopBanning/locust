@@ -17,6 +17,8 @@ pub(super) struct RunDialogState {
     pub inputs: Vec<locust_core::routine_inputs::RoutineInput>,
     pub values: Vec<TextEdit>,
     pub error: String,
+    /// Identity of the request that owns this particular open dialog.
+    pending: Option<std::sync::Arc<()>>,
 }
 
 pub(super) struct ImportPreviewState {
@@ -69,6 +71,9 @@ pub(super) struct Panel {
     pub io: locust_core::routine_io::RoutineIO,
     pub input_rows: Vec<InputDraft>,
     pub run_dialog: Option<RunDialogState>,
+    pending_input_runs: usize,
+    #[cfg(test)]
+    run_inputs_stand_in: Option<std::sync::Arc<dyn Fn(&str, &Value) -> Result<(), String> + Send + Sync>>,
     pub import_preview: Option<ImportPreviewState>,
     pub export_dialog: Option<ExportDialogState>,
     pub templates_open: bool,
@@ -121,6 +126,7 @@ impl Default for Cadence {
 enum Answer {
     Said(String),
     Refused(String),
+    RunInputs { request: std::sync::Arc<()>, result: Result<(), String> },
     Recovery { key: (String, String), error: Option<String> },
 }
 pub(super) struct Engine {
@@ -161,6 +167,9 @@ impl Default for Panel {
             io: locust_core::routine_io::RoutineIO::new(),
             input_rows: Vec::new(),
             run_dialog: None,
+            pending_input_runs: 0,
+            #[cfg(test)]
+            run_inputs_stand_in: None,
             import_preview: None,
             export_dialog: None,
             templates_open: false,
@@ -2362,6 +2371,7 @@ fn start_run(s: &mut State, id: &str) {
                 inputs,
                 values,
                 error: String::new(),
+                pending: None,
             });
             return;
         }
@@ -2430,11 +2440,14 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     let cadence = s.routines.cadence;
+    // The runner may hold its own lock throughout a start. Do not ask following()
+    // on the window thread before the held start has answered.
+    let input_run_pending = s.routines.pending_input_runs != 0;
     let Some(engine) = engine(s) else { return changed };
     // The schedule, the watched folders and the ends of the steps it follows: one piece of work at a time.
     let now = std::time::Instant::now();
     let due = |last: Option<std::time::Instant>, every: Duration| last.is_none_or(|l| now.duration_since(l) >= every);
-    if !engine.busy.load(std::sync::atomic::Ordering::SeqCst) {
+    if !input_run_pending && !engine.busy.load(std::sync::atomic::Ordering::SeqCst) {
         let tick = due(engine.last_tick, cadence.tick);
         let watch = due(engine.last_watch, cadence.watch);
         let ended = engine.runner.following() && due(engine.last_ended, cadence.ended);
@@ -2504,6 +2517,26 @@ pub(super) fn poll(s: &mut State) -> bool {
             Answer::Said(said) if !said.is_empty() => s.routines.said = said,
             Answer::Said(_) => {}
             Answer::Refused(refused) => s.routines.error = refused,
+            Answer::RunInputs { request, result } => {
+                s.routines.pending_input_runs -= 1;
+                let matches = s.routines.run_dialog.as_ref()
+                    .and_then(|dlg| dlg.pending.as_ref())
+                    .is_some_and(|current| std::sync::Arc::ptr_eq(current, &request));
+                if matches {
+                    match result {
+                        Ok(()) => close_run(s),
+                        Err(why) => {
+                            let dlg = s.routines.run_dialog.as_mut().unwrap();
+                            dlg.pending = None;
+                            dlg.error = why;
+                        }
+                    }
+                } else if let Err(why) = result {
+                    // Cancel only closes the dialog; it does not cancel an admitted start.
+                    // A later refusal must not close or overwrite a different dialog.
+                    s.routines.error = why;
+                }
+            }
             Answer::Recovery { key, error } => complete_recovery(s, key, error),
         }
     }
@@ -2747,7 +2780,10 @@ fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
                 row()
                     .gap(8.0)
                     .child(text(display.to_owned()).font(type_::LABEL).color(p.text).grow(1.0))
-                    .child(button(&format!("Choose {}", inp.label), p).role("button").key(format!("routine-run-folder-{i}")).on_press_tx(move |_s: &mut State, tx: &mut Tx| {
+                    .child(button(&format!("Choose {}", inp.label), p).role("button").key(format!("routine-run-folder-{i}"))
+                        // RoutineInputs.tsx:56 disables the folder picker while the run request is out.
+                        .disabled(dlg.pending.is_some()).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                        if s.routines.run_dialog.as_ref().is_none_or(|dlg| dlg.pending.is_some()) { return; }
                         let options = rune::FileDialogOptions { title: "Choose folder".into(), ..Default::default() };
                         tx.open_folder(options, move |s: &mut State, answer, _tx| {
                             let Ok(Some(path)) = answer else { return };
@@ -2793,14 +2829,17 @@ fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
     if let Err(missing) = &settled {
         box_el = box_el.child(text(missing.clone()).key("routine-run-unsettled").font(type_::BODY.lh(type_::BODY.size * 1.5)).color(l.c("text-muted")).wrap());
     }
-    let run = routine_primary(&l, "Run routine", settled.is_err())
-        .key("routine-run-submit").disabled(settled.is_err());
+    // RoutineInputs.tsx:69–72 holds the actual submit until onRun answers.
+    let busy = dlg.pending.is_some();
+    let disabled = busy || settled.is_err();
+    let run = routine_primary(&l, if busy { "Starting…" } else { "Run routine" }, disabled)
+        .key("routine-run-submit").disabled(disabled);
     routine_frame(&l, RoutineDialogKind::Run, &format!("Run {}", dlg.routine_name), "Run routine", box_el, Some(
         dialog_actions()
             .child(crate::look::controls::ghost_button(&l, "Cancel").key("routine-run-cancel").on_press(close_run))
             .child(run
                 .on_press(|s: &mut State| {
-                    let Some(dlg) = s.routines.run_dialog.as_ref() else { return };
+                    let Some(dlg) = s.routines.run_dialog.as_ref().filter(|dlg| dlg.pending.is_none()) else { return };
                     let mut given = serde_json::Map::new();
                     for (i, inp) in dlg.inputs.iter().enumerate() {
                         if let Some(v) = dlg.values.get(i) {
@@ -2817,13 +2856,33 @@ fn run_dialog_view(s: &State, dlg: &RunDialogState, p: &Palette) -> El {
                     {
                         Ok(_) => {
                             let chosen = s.routines.io.chosen_folders();
-                            close_run(s);
+                            if engine(s).is_none() {
+                                s.routines.run_dialog.as_mut().unwrap().error =
+                                    "Open a project folder before running routines.".into();
+                                return;
+                            }
+                            let request = std::sync::Arc::new(());
+                            let dlg = s.routines.run_dialog.as_mut().unwrap();
+                            dlg.pending = Some(request.clone());
+                            dlg.error.clear();
+                            s.routines.pending_input_runs += 1;
+                            #[cfg(test)]
+                            let stand_in = s.routines.run_inputs_stand_in.clone();
                             background(s, move |e| {
                                 let check = |p: &str| chosen.contains(p);
-                                match e.runner.run_with_inputs(&id, None, Some(&given_val), Some(&check)) {
-                                    Ok(Ok(_)) => Answer::Said(String::new()),
-                                    Ok(Err(refused)) | Err(refused) => Answer::Refused(refused),
-                                }
+                                // The schedule waits for this answer (`pending_input_runs`), so a fault answers too.
+                                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    #[cfg(test)]
+                                    if let Some(stand_in) = stand_in {
+                                        return stand_in(&id, &given_val);
+                                    }
+                                    match e.runner.run_with_inputs(&id, None, Some(&given_val), Some(&check)) {
+                                        Ok(Ok(_)) => Ok(()),
+                                        Ok(Err(refused)) | Err(refused) => Err(refused),
+                                    }
+                                }))
+                                .unwrap_or_else(|_| Err("The routine could not be started.".into()));
+                                Answer::RunInputs { request, result }
                             });
                         }
                         Err(err) => {

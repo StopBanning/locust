@@ -910,3 +910,43 @@ fn dispose_cancels_all_active_runs_after_a_panicking_cancel() {
         "dispose should cancel every remaining active run after the first cancel panics"
     );
 }
+
+#[test]
+fn sweeper_sleeps_when_no_sessions_exist_and_wakes_on_first_session_or_dispose() {
+    let (host, started_rx, cancel_rx) = GuardCliHost::new(false);
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let now = clock.clone();
+    let sessions = CliSessions::live_with(
+        host.clone(),
+        CliOptions {
+            now: Arc::new(move || now.load(Ordering::SeqCst)),
+            lease_ms: 15,
+            start_timeout_ms: START_TIMEOUT_MS,
+        },
+    );
+    let (done_tx, done_rx) = channel();
+    *lock(&sessions.shared.sweeper_done) = Some(done_tx);
+
+    // No sessions open: must enter wait and stay asleep across 250 ms without waking every 15 ms.
+    assert!(done_rx.recv_timeout(Duration::from_millis(250)).is_err(), "sweeper must stay alive until disposed");
+    let idle_wakes = sessions.shared.sweeper.wakes.load(Ordering::Relaxed);
+    assert!(idle_wakes >= 1, "sweeper must have entered its wait before checking wake-ups");
+    assert!(
+        idle_wakes <= 2,
+        "cli_sessions sweeper woke {idle_wakes} times in 250 ms with no sessions open"
+    );
+
+    // Opening the first session wakes the sweeper and expires the run once its lease passes.
+    open_and_start_run(&sessions, "r1", &started_rx);
+    clock.fetch_add(20, Ordering::SeqCst);
+    let cancelled = cancel_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("opening the first session must wake the sweeper to expire it");
+    assert_eq!(cancelled, "run-1");
+
+    // Disposing wakes and ends the sweeper thread immediately.
+    sessions.dispose();
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("dispose must end cli_sessions sweeper immediately");
+}

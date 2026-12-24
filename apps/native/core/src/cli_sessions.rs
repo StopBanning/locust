@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 pub const LEASE_MS: u64 = 30_000;
@@ -203,11 +203,42 @@ struct Session {
     state: Mutex<SessionState>,
 }
 
+#[derive(Default)]
+struct WakeState {
+    active: bool,
+    stopped: bool,
+}
+
+#[derive(Default)]
+struct SweeperWake {
+    state: Mutex<WakeState>,
+    wake: Condvar,
+    #[cfg(test)]
+    wakes: std::sync::atomic::AtomicUsize,
+}
+
+impl SweeperWake {
+    fn mark_active(&self) {
+        let mut st = lock(&self.state);
+        st.active = true;
+        self.wake.notify_all();
+    }
+
+    fn stop(&self) {
+        let mut st = lock(&self.state);
+        st.stopped = true;
+        self.wake.notify_all();
+    }
+}
+
 struct Shared {
     host: Arc<dyn CliHost>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     disposed: AtomicBool,
     options: CliOptions,
+    sweeper: Arc<SweeperWake>,
+    #[cfg(test)]
+    sweeper_done: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -245,10 +276,71 @@ pub struct CliSessions {
     shared: Arc<Shared>,
 }
 
+impl Drop for CliSessions {
+    fn drop(&mut self) {
+        self.shared.sweeper.stop();
+    }
+}
+
+fn sweep_loop(weak: Weak<Shared>, sweeper: Arc<SweeperWake>, every: Duration) {
+    loop {
+        let active = {
+            let Some(shared) = weak.upgrade() else { return };
+            if shared.disposed.load(Ordering::SeqCst) {
+                return;
+            }
+            let sessions = lock(&shared.sessions);
+            let mut st = lock(&sweeper.state);
+            if st.stopped {
+                return;
+            }
+            st.active = !sessions.is_empty();
+            st.active
+        };
+        // Hold only `sweeper.state` (never `shared` or `sessions`) while sleeping.
+        {
+            let mut st = lock(&sweeper.state);
+            #[cfg(test)]
+            sweeper.wakes.fetch_add(1, Ordering::Relaxed);
+            if st.stopped {
+                return;
+            }
+            if !active && !st.active {
+                st = sweeper.wake.wait(st).unwrap_or_else(|e| e.into_inner());
+                if st.stopped {
+                    return;
+                }
+                continue;
+            }
+            st = sweeper.wake.wait_timeout(st, every).unwrap_or_else(|e| e.into_inner()).0;
+            if st.stopped {
+                return;
+            }
+        }
+        let Some(shared) = weak.upgrade() else { return };
+        if shared.disposed.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            expire(&shared);
+        }));
+    }
+}
+
 impl CliSessions {
     /// Sessions under the given clock and timers, with no sweeper: the tests call [`CliSessions::sweep`].
     pub fn new(host: Arc<dyn CliHost>, options: CliOptions) -> Self {
-        Self { shared: Arc::new(Shared { host, sessions: Mutex::new(HashMap::new()), disposed: AtomicBool::new(false), options }) }
+        Self {
+            shared: Arc::new(Shared {
+                host,
+                sessions: Mutex::new(HashMap::new()),
+                disposed: AtomicBool::new(false),
+                options,
+                sweeper: Arc::new(SweeperWake::default()),
+                #[cfg(test)]
+                sweeper_done: Mutex::new(None),
+            }),
+        }
     }
 
     /// The live sessions: real time, and a sweeper that ends an abandoned editor's turn.
@@ -259,17 +351,17 @@ impl CliSessions {
     fn live_with(host: Arc<dyn CliHost>, options: CliOptions) -> Self {
         let sessions = Self::new(host, options);
         let weak: Weak<Shared> = Arc::downgrade(&sessions.shared);
+        let sweeper = sessions.shared.sweeper.clone();
         let every = Duration::from_millis(sessions.shared.options.lease_ms.clamp(1, 1_000));
         let _ = std::thread::Builder::new().name("locust-editor-sessions".into()).spawn(move || {
-            loop {
-                std::thread::sleep(every);
-                let Some(shared) = weak.upgrade() else { return };
-                if shared.disposed.load(Ordering::SeqCst) {
-                    return;
-                }
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    expire(&shared);
-                }));
+            #[cfg(test)]
+            let done_weak = weak.clone();
+            sweep_loop(weak, sweeper, every);
+            #[cfg(test)]
+            if let Some(shared) = done_weak.upgrade()
+                && let Some(tx) = lock(&shared.sweeper_done).take()
+            {
+                let _ = tx.send(());
             }
         });
         sessions
@@ -283,7 +375,12 @@ impl CliSessions {
     /// Locust is closing: every session closes, and only their own work is stopped, a late start included.
     pub fn dispose(&self) {
         self.shared.disposed.store(true, Ordering::SeqCst);
-        let all: Vec<Arc<Session>> = lock(&self.shared.sessions).drain().map(|(_, s)| s).collect();
+        let all: Vec<Arc<Session>> = {
+            let mut sessions = lock(&self.shared.sessions);
+            let all = sessions.drain().map(|(_, s)| s).collect();
+            self.shared.sweeper.stop();
+            all
+        };
         let cancels: Vec<String> = all.iter().filter_map(|s| close(s)).collect();
         for run in cancels {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -389,6 +486,7 @@ impl CliSessions {
                 return ToolResult::refused("Too many editor sessions are open. Close a session and try again.");
             }
             sessions.insert(id.clone(), session.clone());
+            shared.sweeper.mark_active();
         }
         shared.host.opened();
         ok_json(json!({"sessionId": id, "key": key, "teammate": session.teammate.to_json(), "workspace": workspace}))

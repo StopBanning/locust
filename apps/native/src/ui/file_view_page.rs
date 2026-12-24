@@ -389,14 +389,9 @@ pub(super) fn source_body(l: &Look, source: &str) -> El {
         highlights.iter().filter_map(|(range, paint)| {
             let ink = match paint {
                 Paint::Color(color) => *color,
-                Paint::Kind(Syntax::String | Syntax::Inserted) => l.c("green-text"),
-                Paint::Kind(Syntax::Keyword | Syntax::Type) => l.c("violet-text"),
-                Paint::Kind(Syntax::Function) => l.c("blue-text"),
-                Paint::Kind(Syntax::Number) => l.c("amber-text"),
-                Paint::Kind(Syntax::Comment) => l.c("text-muted"),
-                Paint::Kind(Syntax::Deleted) => l.c("red-text"),
-                Paint::Kind(Syntax::Parameter) => l.c("text-primary"),
-                _ => return None,
+                // The pinned HTML grammar leaves its brackets in the code's own ink.
+                Paint::Kind(Syntax::Punctuation) => return None,
+                Paint::Kind(kind) => crate::look::code_ink::code_ink(l.dark, *kind)?,
             };
             Some(rune::Span::new(range.start, range.end).color(ink))
         }).collect()
