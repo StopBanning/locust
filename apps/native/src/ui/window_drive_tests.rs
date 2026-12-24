@@ -773,6 +773,9 @@ fn seed_two_turn_ledger_conversation(dirs: &Dirs, store: &Store, rt: &mut Runtim
     secret
 }
 
+// case: writes only where a native save dialog titled "Save the record" says, and uploads and opens nothing
+// case: takes a turn and a tick from the window, and builds the text itself from the ledger
+// case: is an item in a conversation's right-click menu and in the command palette
 #[test]
 fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
     let (dirs, store, mut rt) = window();

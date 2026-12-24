@@ -13,6 +13,7 @@ later-platform (Windows or Linux behaviour, ported when those platforms move off
 (not ported yet). A file is carried only where its note plainly says so.
 """
 
+import re
 import os
 import sys
 from pathlib import Path
@@ -21,6 +22,7 @@ HERE = Path(__file__).resolve().parent.parent
 LEDGER = HERE / "parity" / "tests.tsv"
 FIELDS = ["file", "round", "status", "rust", "note"]
 STATUSES = ("carried", "partial", "does-not-apply", "later-platform", "waiting")
+STILL_TO_DO = re.compile(r"\bunported\b|\bremains?\b|not (?:yet )?ported|until \w+ is implemented", re.I)
 SKIP = {"node_modules", "dist", "out"}
 SUFFIXES = (".test.ts", ".test.tsx", ".test.mjs")
 
@@ -58,6 +60,9 @@ def read_ledger():
             bad.append(f"tests.tsv:{n}: status must be one of {', '.join(STATUSES)}")
         if row["status"] == "does-not-apply" and not row["note"]:
             bad.append(f"tests.tsv:{n}: say why {row['file']} does not apply")
+        # 25 files sat here, uncounted, under notes that said they were still to be ported (24 Dec 2026).
+        if row["status"] == "does-not-apply" and STILL_TO_DO.search(row["note"]):
+            bad.append(f"tests.tsv:{n}: the note says {row['file']} is still to do, so it applies: partial or waiting")
         if row["status"] == "later-platform" and not row["note"]:
             bad.append(f"tests.tsv:{n}: say which platform {row['file']} waits for")
         if row["status"] == "carried" and not row["rust"]:

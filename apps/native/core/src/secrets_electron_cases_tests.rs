@@ -24,6 +24,7 @@ fn key(broken: &str) -> String {
 // case: replaces a value after a name
 // case: replaces a value after a JSON name
 // case: replaces a passphrase
+// case: replaces ${name}
 #[test]
 fn a_scrub_replaces_each_shape_once() {
     for (name, broken) in [

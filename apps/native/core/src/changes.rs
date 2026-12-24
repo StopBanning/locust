@@ -827,6 +827,8 @@ mod tests {
         )
         .unwrap();
     }
+    // case: says no for a plain folder and yes for a repository
+    // case: says no for a folder inside a repository that is not its top, as the panel itself does
     #[test]
     fn a_folder_without_git_offers_no_changes() {
         let t = Temp::new();

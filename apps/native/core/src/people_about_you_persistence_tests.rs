@@ -40,6 +40,7 @@ fn assert_suggestion_after_reopening(store: &Store, expected: &str) {
 }
 
 // case: puts the line to the person, names who suggested it, and keeps the memory as the mode says
+// case: reads `about you ::` as a suggestion for the note, not a memory
 #[test]
 fn about_you_suggestion_waits_but_auto_memory_is_kept_after_reopening() {
     with_store("auto", |store, folder, open| {

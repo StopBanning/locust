@@ -60,6 +60,12 @@ apps/desktop/src/main/a-branch-lands-as-one-commit.test.ts	drafts one ask plainl
 apps/desktop/src/main/a-brief-between-teammates-arrives-whole.test.ts	of a real brief's length is delivered as written	yes
 apps/desktop/src/main/a-brief-between-teammates-arrives-whole.test.ts	is cut only past 6,000 characters, and says so with a mark	yes
 apps/desktop/src/main/a-brief-between-teammates-arrives-whole.test.ts	fits what the store keeps and what a teammate is sent	yes
+apps/desktop/src/main/a-browser-changes-only-what-grants-nothing.test.ts	is a call a browser may make, where the whole write is not	yes
+apps/desktop/src/main/a-browser-changes-only-what-grants-nothing.test.ts	keeps Plans, the look and what teammates remember	yes
+apps/desktop/src/main/a-browser-changes-only-what-grants-nothing.test.ts	sets none of Auto, reach, relay or the check command, nor a swarm it no longer has	yes
+apps/desktop/src/main/a-browser-changes-only-what-grants-nothing.test.ts	is not undone by the window: each of the window's writes sends only the key it changes	yes
+apps/desktop/src/main/a-browser-changes-only-what-grants-nothing.test.ts	is shown by the window the next time it is looked at	yes
+apps/desktop/src/main/a-browser-changes-only-what-grants-nothing.test.ts	is laid over what is stored inside the store's own lock, not over a copy read before it	yes
 apps/desktop/src/main/a-browser-signs-in-with-github-and-opens-locust.test.ts	lets in a browser with a ticket and the account’s own token, with the full window	yes
 apps/desktop/src/main/a-browser-signs-in-with-github-and-opens-locust.test.ts	refuses another account or a token GitHub does not know, and pairs nothing	yes
 apps/desktop/src/main/a-browser-signs-in-with-github-and-opens-locust.test.ts	signing out lets the account go: the relay forgets it and gives no more tickets	yes
@@ -274,6 +280,9 @@ apps/desktop/src/main/a-column-can-be-tried-again.test.ts	puts the new answer in
 apps/desktop/src/main/a-column-can-be-tried-again.test.ts	gives a column that could not start its first turn, and drops the refusal	yes
 apps/desktop/src/main/a-column-can-be-tried-again.test.ts	goes, copies and all, only when every answer it held is gone for good (0.445)	yes
 apps/desktop/src/main/a-column-can-be-tried-again.test.ts	says so for a column the comparison does not have	yes
+apps/desktop/src/main/a-command-with-a-key-is-never-saved-as-a-rule.test.ts	is offered no "always allow" rule on its card	yes
+apps/desktop/src/main/a-command-with-a-key-is-never-saved-as-a-rule.test.ts	still offers one for an ordinary command (the control)	yes
+apps/desktop/src/main/a-command-with-a-key-is-never-saved-as-a-rule.test.ts	is refused by the store, in words, and nothing is written	yes
 apps/desktop/src/main/a-commit-message-is-written-from-the-changes.test.ts	is the diff, the files, the asks and the recent messages, with the shape to answer in	yes
 apps/desktop/src/main/a-commit-message-is-written-from-the-changes.test.ts	is the subject and the body, and nothing said around them	yes
 apps/desktop/src/main/a-commit-message-is-written-from-the-changes.test.ts	cuts a long subject, and is nothing when the answer is not in the shape asked for	yes
@@ -450,6 +459,7 @@ apps/desktop/src/main/a-cursor-teammate-gets-its-skills.test.ts	gives Cursor a d
 apps/desktop/src/main/a-cursor-turn-does-not-wait-for-its-connector-list.test.ts	answers from an old reading at once, and reads a new one behind it	yes
 apps/desktop/src/main/a-cursor-turn-does-not-wait-for-its-connector-list.test.ts	reads once, however many turns ask while it is reading	yes
 apps/desktop/src/main/a-cursor-turn-does-not-wait-for-its-connector-list.test.ts	is read when Cursor is found, so the first turn finds it read	yes
+apps/desktop/src/main/a-daily-routine-keeps-its-time.test.ts	still runs at 09:00 the next day (%s, New York)	yes
 apps/desktop/src/main/a-declined-call-is-not-a-failure.test.ts	is said as declined when it fails, and nothing else changes	yes
 apps/desktop/src/main/a-declined-call-is-not-a-failure.test.ts	is left alone when there is nothing declined	yes
 apps/desktop/src/main/a-declined-call-is-not-a-failure.test.ts	remembers the items the person declined in a run -- and only those, and only while the run lasts	yes
@@ -534,6 +544,10 @@ apps/desktop/src/main/a-folder-too-big-to-keep-is-not-relisted-every-turn.test.t
 apps/desktop/src/main/a-folder-too-big-to-keep-is-not-relisted-every-turn.test.ts	is remembered for that folder only	yes
 apps/desktop/src/main/a-folder-with-only-dot-files-holds-nothing-yet.test.ts	is one with nothing, or nothing but dot files, in it	yes
 apps/desktop/src/main/a-folder-with-only-dot-files-holds-nothing-yet.test.ts	is never a folder that cannot be read	yes
+apps/desktop/src/main/a-folder-without-git-offers-no-changes-panel.test.ts	says no for a plain folder and yes for a repository	yes
+apps/desktop/src/main/a-folder-without-git-offers-no-changes-panel.test.ts	says no for a folder inside a repository that is not its top, as the panel itself does	yes
+apps/desktop/src/main/a-folder-without-git-offers-no-changes-panel.test.ts	says no on a computer with no git at all	yes
+apps/desktop/src/main/a-folder-without-git-offers-no-changes-panel.test.ts	cannot say when git fails another way, so the button stays	yes
 apps/desktop/src/main/a-forget-with-nothing-remembered-says-nothing.test.ts	is answered as nothing remembered, by the store	yes
 apps/desktop/src/main/a-forget-with-nothing-remembered-says-nothing.test.ts	says nothing in the thread	yes
 apps/desktop/src/main/a-forget-with-nothing-remembered-says-nothing.test.ts	still says a miss when something is remembered, opening with a capital	yes
@@ -548,6 +562,9 @@ apps/desktop/src/main/a-forgotten-memory-can-come-back.test.ts	comes back withou
 apps/desktop/src/main/a-forgotten-memory-can-come-back.test.ts	is refused, and stays held, when memory is full	yes
 apps/desktop/src/main/a-forgotten-memory-can-come-back.test.ts	from before 0.316 reads as nothing forgotten; a torn entry is dropped; one holding a proposal is dropped	yes
 apps/desktop/src/main/a-forgotten-memory-can-come-back.test.ts	with Recently forgotten that is not a list is unreadable, and nothing is written over it	yes
+apps/desktop/src/main/a-full-rule-store-keeps-every-rule.test.ts	refuses the 201st rule with the reason and keeps the first rule and the file intact	yes
+apps/desktop/src/main/a-full-rule-store-keeps-every-rule.test.ts	returns the existing rule for a duplicate even when the store is full	yes
+apps/desktop/src/main/a-full-rule-store-keeps-every-rule.test.ts	reads all 201 rules already on disk without dropping the first one	yes
 apps/desktop/src/main/a-half-made-worktree-is-finished-not-trusted.test.ts	is finished, keeping what is in it, rather than handed out half-made	yes
 apps/desktop/src/main/a-half-made-worktree-is-finished-not-trusted.test.ts	leaves a finished tree exactly as it is	yes
 apps/desktop/src/main/a-half-made-worktree-is-finished-not-trusted.test.ts	does nothing to a .git file that points outside the repository	yes
@@ -598,6 +615,9 @@ apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts	accepts the s
 apps/desktop/src/main/a-kept-page-forgets-its-removed-copy.test.ts	serves the kept page from the folder when the recorded tool path names a removed copy	yes
 apps/desktop/src/main/a-kept-setup-is-not-proof-its-edit-helped.test.ts	judges each edit from the runs, never from which setup the person kept	yes
 apps/desktop/src/main/a-kept-setup-is-not-proof-its-edit-helped.test.ts	writes a lesson only when it would change work on a different ask, and no lesson is a normal outcome	yes
+apps/desktop/src/main/a-key-is-never-about-you.test.ts	keeps personal details: names, places, family, an email, a phone number	yes
+apps/desktop/src/main/a-key-is-never-about-you.test.ts	refuses a key or a password, whoever sends it, and the note is left as it was	yes
+apps/desktop/src/main/a-key-is-never-about-you.test.ts	says why in plain words, without repeating the key	yes
 apps/desktop/src/main/a-kilo-follow-up-finds-its-session.test.ts	runs every turn of a conversation in its first turn's Kilo folder, and the follow-ups load its session	yes
 apps/desktop/src/main/a-kilo-follow-up-finds-its-session.test.ts	finds the first turn after Locust was reopened, from the record	yes
 apps/desktop/src/main/a-kilo-follow-up-finds-its-session.test.ts	gives two conversations two folders	yes
@@ -1072,8 +1092,13 @@ apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	re
 apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	flags paths before opening a save dialog, then writes only the converted export	yes
 apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	previews connector presence without creating or running; imports only once, unscheduled and read-only	yes
 apps/desktop/src/main/a-routine-asks-for-inputs-and-travels-as-a-file.test.ts	refuses a preview from a different folder, removed teammates and fabricated tokens	yes
+apps/desktop/src/main/a-routine-at-the-monthly-limit-says-so.test.ts	step 1: nothing is held and nothing is recorded; the refusal is the answer	yes
+apps/desktop/src/main/a-routine-at-the-monthly-limit-says-so.test.ts	a later step: held as NOT STARTED, with the limit in its own words, and able to go on	yes
 apps/desktop/src/main/a-routine-awaiting-review-is-not-removed.test.ts	is refused while its last attempt is ${status}, and the routine stays	yes
 apps/desktop/src/main/a-routine-awaiting-review-is-not-removed.test.ts	goes once the attempt is abandoned, or when there never was one	yes
+apps/desktop/src/main/a-routine-due-while-closed-is-missed.test.ts	is missed and not started, and one that comes due while Locust is open still starts	yes
+apps/desktop/src/main/a-routine-due-while-closed-is-missed.test.ts	records one miss for several missed hours, and does not start on the next tick	yes
+apps/desktop/src/main/a-routine-due-while-closed-is-missed.test.ts	keeps the miss in the routine file, and a later read still has it	yes
 apps/desktop/src/main/a-routine-hands-off-to-the-next-teammate.test.ts	refuses before any step runs when a later step's teammate was removed, naming the step	yes
 apps/desktop/src/main/a-routine-hands-off-to-the-next-teammate.test.ts	gives each step to its teammate, on that teammate's route, with the answer of the step before	yes
 apps/desktop/src/main/a-routine-hands-off-to-the-next-teammate.test.ts	does not count a run the checker did not approve, and a restart does not count it either	yes
@@ -1106,6 +1131,8 @@ apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	a run
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	a last failure reads back from the file, and one that does not read is dropped (0.536)	yes
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	finishes at once when the check passes the first time, and says so	yes
 apps/desktop/src/main/a-routine-keeps-going-until-its-check-passes.test.ts	keeps 1 to 5 fixes, and drops a goal that does not read rather than the routine	yes
+apps/desktop/src/main/a-routine-runs-on-the-route-its-teammate-runs-on.test.ts	takes the mode the conversation actually ran in, not a guess	yes
+apps/desktop/src/main/a-routine-runs-on-the-route-its-teammate-runs-on.test.ts	saves the route of the teammate the person named in the dialog	yes
 apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	step 1: its progress clears, nothing is held, the refusal is the answer	yes
 apps/desktop/src/main/a-routine-step-on-a-held-session-never-started.test.ts	a follow-up step: held as NOT STARTED in its own words, never uncertain, and able to go on	yes
 apps/desktop/src/main/a-routine-step-too-long-is-refused-before-it-starts.test.ts	refuses a step longer than a run can send, naming the step and the room	yes
@@ -1119,6 +1146,10 @@ apps/desktop/src/main/a-routine-step-waits-for-your-ok.test.ts	is kept by the st
 apps/desktop/src/main/a-routine-step-waits-for-your-ok.test.ts	travels in the routine file, as Markdown, and step 1 asking is refused on the way in	yes
 apps/desktop/src/main/a-routine-step-waits-for-your-ok.test.ts	still waits after an import, a starter, a team card, and is listed to other apps	yes
 apps/desktop/src/main/a-routine-step-waits-for-your-ok.test.ts	buzzes the phone as pressing, naming who but never the routine or the step's words	yes
+apps/desktop/src/main/a-routine-time-passed-while-it-ran-is-missed.test.ts	is the daily time between the start and the end, and nothing when the run began at or after it	yes
+apps/desktop/src/main/a-routine-time-passed-while-it-ran-is-missed.test.ts	is a weekly time on its day, and never an interval or a file	yes
+apps/desktop/src/main/a-routine-time-passed-while-it-ran-is-missed.test.ts	says Missed for the time that passed, counts the run, and keeps it in the history	yes
+apps/desktop/src/main/a-routine-time-passed-while-it-ran-is-missed.test.ts	records nothing missed for a run that ended before its next time	yes
 apps/desktop/src/main/a-routine-works-in-a-copy.test.ts	is the folder as it is; Keep writes its changes in, and remembers where from after a restart	yes
 apps/desktop/src/main/a-routine-works-in-a-copy.test.ts	refuses to Keep over a file the person changed since, and Discard leaves no copy behind	yes
 apps/desktop/src/main/a-routine-works-in-a-copy.test.ts	links the folder's dependencies, so a check can run in it, and discarding never reaches through the link (0.534)	yes
@@ -1160,11 +1191,71 @@ apps/desktop/src/main/a-saved-record-keeps-keys-out.test.ts	says none found when
 apps/desktop/src/main/a-saved-record-keeps-keys-out.test.ts	replaces a key in the words said with a card answer and in an edit check new lines	yes
 apps/desktop/src/main/a-saved-record-keeps-output-as-recorded.test.ts	are squeezed between sections, and kept inside a fence	yes
 apps/desktop/src/main/a-saved-record-keeps-output-as-recorded.test.ts	reads a longer fence as one fence, whatever it holds	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	reads exactly as the golden file: every turn, every declined call, every command, every diff, how each ended	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	is the same file when it is written twice from the same ledger	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	brings every turn before it, oldest first	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	from the middle turn, brings its parent and not the turn that came after	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	names a parent the ledger no longer holds instead of skipping it	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says there is nothing to record rather than writing an empty report, when no turn is found	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	stops at a cycle instead of spinning	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	in a turn written before cards were recorded, lists a declined call as declined and does not say whether a click or a rule answered	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	lists a denial whose recorded words name a saved rule as that, and quotes the rule's sentence	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	lists a call the mode refused as refused, with no answer from a person claimed	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	in turns written before cards were recorded, says in every one that an allowed approval and who answered are not in the ledger	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says a turn with no declined or refused call has none recorded, instead of leaving the section out	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	lists each card answered: what it asked, the answer, and who gave it	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	points a declined call at the answer above instead of saying it cannot tell	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says what it records and what it still does not, and never that an allowed approval is missing	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says a turn that records cards had none answered, rather than leaving the section out	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	counts an answer the host could not write down, and does not claim every answer is there (0.587)	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	gives a command as recorded, with its exit code, how long it took and its output	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	gives a diff as the ledger holds it, with its counts	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says a diff the ledger kept short is too large to keep whole, and what the runtime reported for all of it	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	quotes the ledger's own words where a result was too large to keep and no diff exists	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	never turns a missing diff into an empty one	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	keeps a code fence in a command from closing the fence around it	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	names the runtime and model of every turn, and gives a switch to another runtime a line of its own	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says a mode was not recorded when it was not, rather than naming a default	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	records the hand-off with its checkpoint, and what the brief left out, and holds back the brief itself	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	records a message between teammates by what the ledger holds, and says the text lives elsewhere	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says how each turn ended: finished, failed with the runtime's words, and the check the person ran	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says no ending is recorded for a turn that stops without one, and does not call it finished	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	does not present a prompt the host wrote as the person's words	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says a hand-off nobody typed for carried the work on its own, and quotes nothing as the person's	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	marks an edited turn as an edit and says the earlier version is not in the file	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says "record readable" for a clean ledger, and that this is not tamper evidence	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	says "record incomplete" and lists each problem when a ledger file was torn	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	uses the words the app already says for the same two states	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	names the teammate, the folder as it is now, when it started and ended, the Locust version, and what is not recorded	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	does not put the dialog's warning in the file: that is said once, where the person decides	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	quotes what was said so a heading in a reply cannot become part of the file's own outline	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	holds the events exactly as the ledger holds them	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	is Locust record - teammate - date.md	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	carries nothing a file name cannot hold, and has a word when the teammate is unknown	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	answers only Locust's own window, on the first line	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	writes only where a native save dialog titled "Save the record" says, and uploads and opens nothing	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	takes a turn and a tick from the window, and builds the text itself from the ledger	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	is one channel, named once, and reaches the window through the bridge	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	is an item in a conversation's right-click menu and in the command palette	yes
+apps/desktop/src/main/a-saved-record-says-only-what-the-ledger-holds.test.ts	has a dialog that says what the file holds once, and offers the raw record as a tick that starts unticked	yes
 apps/desktop/src/main/a-scout-file-it-cannot-read-is-never-overwritten.test.ts	missing, is a first start, and the first save writes it	yes
 apps/desktop/src/main/a-scout-file-it-cannot-read-is-never-overwritten.test.ts	that does not parse, is kept beside it, and Scout starts fresh	yes
 apps/desktop/src/main/a-scout-file-it-cannot-read-is-never-overwritten.test.ts	that cannot be read at all, is left as it is: Scout works from memory and writes nothing over it	yes
+apps/desktop/src/main/a-scrub-replaces-what-is-shaped-like-a-key.test.ts	replaces ${name}	yes
+apps/desktop/src/main/a-scrub-replaces-what-is-shaped-like-a-key.test.ts	replaces a whole private key, header to footer	yes
+apps/desktop/src/main/a-scrub-replaces-what-is-shaped-like-a-key.test.ts	replaces a private key whose footer was cut off with the diff	yes
+apps/desktop/src/main/a-scrub-replaces-what-is-shaped-like-a-key.test.ts	replaces the value of a spoken password and a card number	yes
+apps/desktop/src/main/a-scrub-replaces-what-is-shaped-like-a-key.test.ts	counts every piece, across lines and kinds	yes
+apps/desktop/src/main/a-scrub-replaces-what-is-shaped-like-a-key.test.ts	leaves ordinary text alone: a UUID, a git sha, a long path, a version, a line that names a setting	yes
+apps/desktop/src/main/a-scrub-replaces-what-is-shaped-like-a-key.test.ts	is stable: scrubbed text scrubs to itself with nothing replaced	yes
 apps/desktop/src/main/a-second-edit-to-a-changed-file-is-seen.test.ts	is seen as changed when it was written again	yes
 apps/desktop/src/main/a-second-edit-to-a-changed-file-is-seen.test.ts	is not seen as changed when nothing touched it	yes
+apps/desktop/src/main/a-secret-is-never-remembered.test.ts	%s is recognised	yes
+apps/desktop/src/main/a-secret-is-never-remembered.test.ts	an ordinary note is not taken for one: %s	yes
+apps/desktop/src/main/a-secret-is-never-remembered.test.ts	%s is recognised when said in words: %s	yes
+apps/desktop/src/main/a-secret-is-never-remembered.test.ts	an ordinary note is still kept: %s	yes
+apps/desktop/src/main/a-secret-is-never-remembered.test.ts	refuses a memory holding a key, saying why, and writes nothing	yes
+apps/desktop/src/main/a-secret-is-never-remembered.test.ts	refuses an edit that would put one in, and a tidy pass that would write one	yes
 apps/desktop/src/main/a-session-is-resumed-by-one-locust-at-a-time.test.ts	refuses a follow-up while the other app runs its session: nothing recorded, spawned or queued	yes
 apps/desktop/src/main/a-session-is-resumed-by-one-locust-at-a-time.test.ts	takes the lock for its own run, and lets it go when the run ends	yes
 apps/desktop/src/main/a-session-is-resumed-by-one-locust-at-a-time.test.ts	takes over a lock the other app left when it quit, and starts	yes
@@ -1251,6 +1342,12 @@ apps/desktop/src/main/a-team-travels-as-a-picture.test.ts	never brings a teammat
 apps/desktop/src/main/a-team-travels-as-a-picture.test.ts	is refused when it is not a Locust team card	yes
 apps/desktop/src/main/a-team-travels-as-a-picture.test.ts	never takes more than twelve teammates from one card	yes
 apps/desktop/src/main/a-team-travels-as-a-picture.test.ts	gives a teammate whose name is taken the next free one	yes
+apps/desktop/src/main/a-teammate-browses-and-asks-before-it-acts.test.ts	uses an isolated persistent Chromium partition apart from the person’s Chrome	yes
+apps/desktop/src/main/a-teammate-browses-and-asks-before-it-acts.test.ts	allows http, https, localhost, and file URLs inside the conversation’s folder, and refuses paths or symlinks outside it	yes
+apps/desktop/src/main/a-teammate-browses-and-asks-before-it-acts.test.ts	asks first before credentials, form submission, purchases, sends, downloads, and leaving for an unopened site	yes
+apps/desktop/src/main/a-teammate-browses-and-asks-before-it-acts.test.ts	formats bounded accessibility snapshots with @eN references for teammate read calls	yes
+apps/desktop/src/main/a-teammate-browses-and-asks-before-it-acts.test.ts	wires per-run browser MCP config into Claude, OpenCode, and Copilot commands and names runtimes that lack per-run MCP	yes
+apps/desktop/src/main/a-teammate-browses-and-asks-before-it-acts.test.ts	honors organization policy browser: false	yes
 apps/desktop/src/main/a-teammate-can-be-tagged-from-any-conversation.test.ts	is the message first -- so their conversation is titled by it -- then where it came from and the latest answer there	yes
 apps/desktop/src/main/a-teammate-can-be-tagged-from-any-conversation.test.ts	says only where it came from when that conversation has no answer yet	yes
 apps/desktop/src/main/a-teammate-can-be-tagged-from-any-conversation.test.ts	is the message alone when it was sent from nobody's conversation	yes
@@ -1263,6 +1360,10 @@ apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts	ha
 apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts	stopped by the person is said so	yes
 apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts	is still said to have finished without writing back	yes
 apps/desktop/src/main/a-teammate-cut-off-is-not-said-to-have-finished.test.ts	still has its answer brought back	yes
+apps/desktop/src/main/a-teammate-has-its-own-instructions.test.ts	are made with the teammate, trimmed, and read back after a restart	yes
+apps/desktop/src/main/a-teammate-has-its-own-instructions.test.ts	are carried by an edit that does not mention them, changed by one that does, and cleared by null or an empty box	yes
+apps/desktop/src/main/a-teammate-has-its-own-instructions.test.ts	refuses instructions past the cap or not text, and changes nothing	yes
+apps/desktop/src/main/a-teammate-has-its-own-instructions.test.ts	are quoted whole in the brief, named as the teammate's own	yes
 apps/desktop/src/main/a-teammate-hears-its-turn-was-undone.test.ts	names what was put back, and what was left and why	yes
 apps/desktop/src/main/a-teammate-hears-its-turn-was-undone.test.ts	says nothing when Undo put nothing back	yes
 apps/desktop/src/main/a-teammate-hears-its-turn-was-undone.test.ts	names a long list by count past its limit	yes
@@ -1283,6 +1384,23 @@ apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	is off
 apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	is found beside the main bundle, outside the archive in an installed app, and only on a Mac	yes
 apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	is asked once a launch, and says why the model is not there in its row	yes
 apps/desktop/src/main/a-teammate-on-apple-intelligence-only-talks.test.ts	has no row where there is no helper, or it cannot say	yes
+apps/desktop/src/main/a-teammate-signs-in-apart-in-the-browser.test.ts	opens a tab as the teammate in a partition of its own, colored as it, beside the shared one	yes
+apps/desktop/src/main/a-teammate-signs-in-apart-in-the-browser.test.ts	opens nothing as a teammate that does not have its own sign-ins	yes
+apps/desktop/src/main/a-teammate-signs-in-apart-in-the-browser.test.ts	lets each run see and use only the tabs in its own sign-ins	yes
+apps/desktop/src/main/a-teammate-signs-in-apart-in-the-browser.test.ts	makes a run its own tab in its own sign-ins when it opens one	yes
+apps/desktop/src/main/a-teammate-signs-in-apart-in-the-browser.test.ts	forgets them: the teammate’s tabs close and its partition is cleared, the shared tab stays	yes
+apps/desktop/src/main/a-teammate-signs-in-apart-in-the-browser.test.ts	is kept on the teammate’s record, only as a literal true, and an edit of its name keeps it	yes
+apps/desktop/src/main/a-teammate-signs-in-apart-in-the-browser.test.ts	is a switch in the teammate dialog, cleared when turned off or the teammate is removed	yes
+apps/desktop/src/main/a-teammate-suggests-a-line-for-about-you.test.ts	reads `about you ::` as a suggestion for the note, not a memory	yes
+apps/desktop/src/main/a-teammate-suggests-a-line-for-about-you.test.ts	is taught in the note’s own paragraph and in memory’s rules	yes
+apps/desktop/src/main/a-teammate-suggests-a-line-for-about-you.test.ts	puts the line to the person, names who suggested it, and keeps the memory as the mode says	yes
+apps/desktop/src/main/a-teammate-suggests-a-line-for-about-you.test.ts	with memory OFF, still puts the line to the person, and keeps no memory	yes
+apps/desktop/src/main/a-teammate-suggests-a-line-for-about-you.test.ts	tells the window about a suggestion that came alone, with memory off	yes
+apps/desktop/src/main/a-teammate-suggests-a-line-for-about-you.test.ts	with memory off and no suggestion, does nothing at all	yes
+apps/desktop/src/main/a-teammate-suggests-a-line-for-about-you.test.ts	keep only well-formed entries, the newest ten	yes
+apps/desktop/src/main/a-teammate-suggests-a-line-for-about-you.test.ts	add a line at the end of the note, or make it the note	yes
+apps/desktop/src/main/a-teammate-suggests-a-line-for-about-you.test.ts	never waits for the person, and the notice says why	yes
+apps/desktop/src/main/a-teammate-suggests-a-line-for-about-you.test.ts	while a personal detail is put to the person as before	yes
 apps/desktop/src/main/a-teammates-key-reaches-only-its-runs.test.ts	is in its own teammate’s run, under its name, beside what the launch had	yes
 apps/desktop/src/main/a-teammates-key-reaches-only-its-runs.test.ts	is never in what Locust keeps of the run, whatever printed it	yes
 apps/desktop/src/main/a-teammates-key-reaches-only-its-runs.test.ts	is in no other run: another teammate’s, one with no teammate, a sealed one, or one on Codex	yes
@@ -1363,6 +1481,19 @@ apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	is none at a
 apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	reads each setup's record over every run, and how to weigh it	yes
 apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	is as it was for a tune run once	yes
 apps/desktop/src/main/a-tune-is-measured-before-one-is-kept.test.ts	is told it reads one model's setups, not different models	yes
+apps/desktop/src/main/a-turn-can-be-undone-without-git.test.ts	is kept and undone, byte for byte, without git	yes
+apps/desktop/src/main/a-turn-can-be-undone-without-git.test.ts	leaves alone a file changed since the turn, and names it	yes
+apps/desktop/src/main/a-turn-can-be-undone-without-git.test.ts	names a file too large to keep, and keeps the rest	yes
+apps/desktop/src/main/a-turn-can-be-undone-without-git.test.ts	gives the same folder the same name, and reads back no binary as text	yes
+apps/desktop/src/main/a-turn-can-be-undone-without-git.test.ts	is undone through the turn record, as a turn with git is	yes
+apps/desktop/src/main/a-turn-can-be-undone-without-git.test.ts	is git wherever git runs, exactly as before	yes
+apps/desktop/src/main/a-turn-can-be-undone.test.ts	names what the turn changed, and nothing git ignores	yes
+apps/desktop/src/main/a-turn-can-be-undone.test.ts	puts every file back, byte for byte: the edit, the new file, the removed one	yes
+apps/desktop/src/main/a-turn-can-be-undone.test.ts	leaves alone a file changed since the turn, and says so	yes
+apps/desktop/src/main/a-turn-can-be-undone.test.ts	keeps nothing of the person's repository: the store is under its own root	yes
+apps/desktop/src/main/a-turn-can-be-undone.test.ts	names a file too large to keep instead of keeping it	yes
+apps/desktop/src/main/a-turn-can-be-undone.test.ts	is ready with its count, then undone once, and says what it did	yes
+apps/desktop/src/main/a-turn-can-be-undone.test.ts	a turn that shared its folder with another run is not offered	yes
 apps/desktop/src/main/a-turn-is-committed-on-its-own-branch.test.ts	commits nothing when the turn changed nothing	yes
 apps/desktop/src/main/a-turn-is-committed-on-its-own-branch.test.ts	commits every change, new files too, as the teammate, past a hook that would refuse, and leaves the person's branch alone	yes
 apps/desktop/src/main/a-turn-is-committed-on-its-own-branch.test.ts	refuses a teammate with no tree of its own	yes
@@ -1461,6 +1592,10 @@ apps/desktop/src/main/a-worktree-survives-only-a-finished-checkout.test.ts	keeps
 apps/desktop/src/main/a-worktree-survives-only-a-finished-checkout.test.ts	does not fail an otherwise usable tree if the diagnostics callback fails	yes
 apps/desktop/src/main/a-worktree-survives-only-a-finished-checkout.test.ts	uses longpaths only on add commands without changing core.longpaths config	yes
 apps/desktop/src/main/a-worktree-survives-only-a-finished-checkout.test.ts	adds the longpaths flag only for Windows (%s), on both branch forms	yes
+apps/desktop/src/main/about-you-is-read-by-every-teammate.test.ts	is trimmed, capped, and absent when empty or malformed	yes
+apps/desktop/src/main/about-you-is-read-by-every-teammate.test.ts	is briefed as the person’s own words, with protocol tags disarmed	yes
+apps/desktop/src/main/about-you-is-read-by-every-teammate.test.ts	keeps the note across writes that do not name it, and removes it on an empty save	yes
+apps/desktop/src/main/about-you-is-read-by-every-teammate.test.ts	says an edited note replaces the one given earlier in the conversation	yes
 apps/desktop/src/main/an-account-sign-in-belongs-to-its-agent.test.ts	runs each documented login command hidden with its home and discards all process output	yes
 apps/desktop/src/main/an-account-sign-in-belongs-to-its-agent.test.ts	reports failure once without returning the process error or any token	yes
 apps/desktop/src/main/an-added-account-has-only-its-own-home.test.ts	preserves the exact launch and environment when no account is selected	yes
@@ -2170,6 +2305,8 @@ apps/desktop/src/main/every-folder-is-kept-by-its-path.test.ts	puts the window's
 apps/desktop/src/main/every-folder-is-kept-by-its-path.test.ts	is one section when there is one folder, so it draws as it always did	yes
 apps/desktop/src/main/every-folder-is-kept-by-its-path.test.ts	keeps the window's folder even with nothing in it yet: a folder just switched to	yes
 apps/desktop/src/main/every-folder-is-kept-by-its-path.test.ts	are told apart by the folder above each; a name nobody shares stays bare	yes
+apps/desktop/src/main/every-saved-rule-can-go-at-once.test.ts	leaves zero rules, a readable file, and room for the next one	yes
+apps/desktop/src/main/every-saved-rule-can-go-at-once.test.ts	is nothing to do on an empty store (control)	yes
 apps/desktop/src/main/every-settings-switch-says-what-it-is.test.ts	are named for what they control	yes
 apps/desktop/src/main/every-settings-switch-says-what-it-is.test.ts	show an off knob you can see: the lifted knob on the track, not a raised surface (0.419)	yes
 apps/desktop/src/main/every-settings-switch-says-what-it-is.test.ts	and the two between teammates say their name before their state	yes
@@ -3893,6 +4030,10 @@ apps/desktop/src/renderer/src/a-change-can-be-copied.test.tsx	gives the code as 
 apps/desktop/src/renderer/src/a-change-can-be-copied.test.tsx	gives a new file whole, and nothing for a deleted one	yes
 apps/desktop/src/renderer/src/a-change-can-be-copied.test.tsx	offers Copy at the foot of an opened change	yes
 apps/desktop/src/renderer/src/a-change-can-be-copied.test.tsx	offers Copy on a changed file's row, beside Open and Show	yes
+apps/desktop/src/renderer/src/a-change-is-coloured.test.tsx	is coloured as its two sides read, each a whole piece of code	yes
+apps/desktop/src/renderer/src/a-change-is-coloured.test.tsx	keeps every character, the changed words marked over the colours	yes
+apps/desktop/src/renderer/src/a-change-is-coloured.test.tsx	is drawn plain when the colours do not spell the row	yes
+apps/desktop/src/renderer/src/a-change-is-coloured.test.tsx	shows in the diff once its grammar has coloured it	yes
 apps/desktop/src/renderer/src/a-change-is-performed-in-order.test.ts	is one blink: the eyes shut, the new ones come in under the shut lids, they open, and only then does its state begin	yes
 apps/desktop/src/renderer/src/a-change-is-performed-in-order.test.ts	blinks once for a change of what it is doing, its eyes and their colour the same; and not at all with no change	yes
 apps/desktop/src/renderer/src/a-change-is-performed-in-order.test.ts	asked for again mid-change, goes on from where its lids are: never springing open to shut again	yes
@@ -4085,6 +4226,10 @@ apps/desktop/src/renderer/src/a-conversation-with-nobody-wears-its-model.test.ts
 apps/desktop/src/renderer/src/a-conversation-with-nobody-wears-its-model.test.tsx	keeps the empty place for a model of your own, or a runtime not yet known	yes
 apps/desktop/src/renderer/src/a-copy-says-the-installed-locust-updates.test.ts	says the installed Locust does, and that a development build never updates	yes
 apps/desktop/src/renderer/src/a-copy-says-the-installed-locust-updates.test.ts	never says a Mac cannot update itself (the old sentence, pinned away)	yes
+apps/desktop/src/renderer/src/a-count-says-only-what-changed.test.tsx	says only the added lines of a new file, with no red zero	yes
+apps/desktop/src/renderer/src/a-count-says-only-what-changed.test.tsx	says only the removed lines of a deletion	yes
+apps/desktop/src/renderer/src/a-count-says-only-what-changed.test.tsx	says both sides of an edit, a space between them	yes
+apps/desktop/src/renderer/src/a-count-says-only-what-changed.test.tsx	draws nothing for a change of neither (a rename)	yes
 apps/desktop/src/renderer/src/a-damaged-record-says-so-in-the-thread.test.tsx	says what is missing and that the file is kept	yes
 apps/desktop/src/renderer/src/a-damaged-record-says-so-in-the-thread.test.tsx	says nothing of the kind when the record read whole	yes
 apps/desktop/src/renderer/src/a-decision-is-answered-by-number.test.tsx	numbers its options with the keys that choose them	yes
@@ -4154,6 +4299,7 @@ apps/desktop/src/renderer/src/a-failed-column-cannot-be-kept.test.tsx	shows its 
 apps/desktop/src/renderer/src/a-failed-column-cannot-be-kept.test.tsx	is offered on a finished answer and refused on a failed one, saying why	yes
 apps/desktop/src/renderer/src/a-file-git-shows-without-lines-is-listed.test.ts	lists every one, with or without text lines, as git said it changed	yes
 apps/desktop/src/renderer/src/a-file-git-shows-without-lines-is-listed.test.ts	still reads a file with lines after one without, and a diff of one header alone	yes
+apps/desktop/src/renderer/src/a-file-opens-on-itself.test.ts	starts afresh for each file, and each version	yes
 apps/desktop/src/renderer/src/a-file-row-says-a-word.test.ts	says Codex's change as a word	yes
 apps/desktop/src/renderer/src/a-file-row-says-a-word.test.ts	says a read, a search, a listing and a fetch in Claude Code's words, whoever ran it (0.545)	yes
 apps/desktop/src/renderer/src/a-file-row-says-a-word.test.ts	says Antigravity's write and edit in Claude Code's words (0.596)	yes
@@ -6557,6 +6703,11 @@ apps/desktop/src/renderer/src/the-boot-screen.test.ts	counts only the runtimes i
 apps/desktop/src/renderer/src/the-boot-screen.test.ts	keeps antigravity, which is checked by the host rather than by a CLI	yes
 apps/desktop/src/renderer/src/the-changes-panel-lists-every-file.test.tsx	counts each file’s added and removed lines	yes
 apps/desktop/src/renderer/src/the-changes-panel-lists-every-file.test.tsx	groups them by folder, each folder’s own files under it	yes
+apps/desktop/src/renderer/src/the-changes-panel-shows-its-files-with-cmd-on-a-mac.test.ts	on a Mac is Cmd+Shift+Y, and Ctrl+Shift+Y is not it	yes
+apps/desktop/src/renderer/src/the-changes-panel-shows-its-files-with-cmd-on-a-mac.test.ts	on Windows and Linux stays Ctrl+Shift+Y, as it always was	yes
+apps/desktop/src/renderer/src/the-changes-panel-shows-its-files-with-cmd-on-a-mac.test.ts	wants Shift and Y, and no Alt, everywhere	yes
+apps/desktop/src/renderer/src/the-changes-panel-shows-its-files-with-cmd-on-a-mac.test.ts	the button's title names the chord this machine takes	yes
+apps/desktop/src/renderer/src/the-changes-panel-shows-its-files-with-cmd-on-a-mac.test.ts	is what the panel listens for and what its button says	yes
 apps/desktop/src/renderer/src/the-chip-keeps-free.test.ts	splits a trailing Free off the name	yes
 apps/desktop/src/renderer/src/the-chip-keeps-free.test.ts	leaves every other name whole	yes
 apps/desktop/src/renderer/src/the-chip-names-only-an-added-account.test.tsx	names nothing extra while the computer's own sign-in is the only account	yes
