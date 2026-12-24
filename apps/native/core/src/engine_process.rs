@@ -828,18 +828,7 @@ fn only_reads(request: &Value) -> bool {
 
 /// What the window reads many times a second (running turns, their checks, the waiting cards), as the engine last said
 /// it, with the answer it came from to tell a change by.
-struct Reads {
-    running: Vec<String>,
-    /// The running turns that take a message at their next step (mid_turn.rs).
-    mid_turn: Vec<String>,
-    checks: Vec<(String, String)>,
-    waiting: Vec<Request>,
-    chat_changes: u64,
-    acp_capabilities: serde_json::Map<String, Value>,
-    start_labels: std::collections::BTreeMap<String, String>,
-    fingerprint: u64,
-    end_attention: Option<(Vec<String>, Vec<String>)>,
-}
+type Reads = crate::engine_api::PresentationReads;
 
 #[cfg(test)]
 thread_local! {
@@ -863,6 +852,10 @@ impl Clone for Reads {
 #[cfg(test)]
 #[path = "engine_cached_fields_tests.rs"]
 mod cached_fields_tests;
+
+#[cfg(test)]
+#[path = "engine_presentation_tests.rs"]
+mod presentation_tests;
 
 /// How often a client's reader asks the engine again: one round trip on the kept connection, slow and cheap.
 const READ_EVERY: Duration = Duration::from_millis(500);
@@ -918,7 +911,7 @@ fn memory_changes_from(v: &Value) -> Vec<crate::people::MemoryChanged> {
 }
 
 /// The engine's answer to `reads`: what the window reads, and the room notices it hands over once.
-fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
+fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     // Told apart by content, not order: a list the engine builds from a map may come back in another order unchanged.
     let sorted = |list: &Value| {
         let mut items: Vec<String> = list.as_array().into_iter().flatten().map(Value::to_string).collect();
@@ -948,16 +941,29 @@ fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         mid_turn: strings(&v["mid_turn"]),
         checks: checks_from(&v["running_checks"]),
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {
-            let card = card_from(wire).ok()?;
-            // Display words belong to the engine's card. Do not accept them when
-            // card_from is used for a window's save-rule-and-decide request.
-            crate::approval::receive_card_words(&card.approval_id, wire["toolUseId"].as_str(), wire["askedAgain"].as_str());
-            Some(card)
+            card_from(wire).ok()
         }).collect(),
         chat_changes, fingerprint, acp_capabilities, start_labels,
         end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))
+}
+
+// Display words belong only to accepted engine replies, never a request from
+// a window, nor an answer from before the current generation.
+fn receive_words(v: &Value, reads: &Reads) {
+    for wire in v["waiting"].as_array().into_iter().flatten() {
+        if let Some(id) = wire["approvalId"].as_str().filter(|id| reads.waiting.iter().any(|card| card.approval_id == *id)) {
+            crate::approval::receive_card_words(id, wire["toolUseId"].as_str(), wire["askedAgain"].as_str());
+        }
+    }
+}
+
+#[cfg(test)]
+fn reads_from(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
+    let decoded = decode_reads(v);
+    receive_words(v, &decoded.0);
+    decoded
 }
 
 /// The connection side of a [`Client`], shared with its reader thread.
@@ -981,6 +987,7 @@ struct Inner {
     notices: std::sync::Mutex<Vec<crate::room_tasks::RoomNotice>>,
     memory_changes: std::sync::Mutex<Vec<crate::people::MemoryChanged>>,
     reader: AtomicBool,
+    presenting: AtomicBool,
     /// Set once the window asked the engine to shut down: from then on nothing starts it again and the reader stops.
     shut: AtomicBool,
     /// Counts this client's changes, so a reader's answer asked before one is never kept after it.
@@ -1035,6 +1042,7 @@ impl Client {
                 notices: std::sync::Mutex::new(Vec::new()),
                 memory_changes: std::sync::Mutex::new(Vec::new()),
                 reader: AtomicBool::new(false),
+                presenting: AtomicBool::new(false),
                 shut: AtomicBool::new(false),
                 changes: std::sync::atomic::AtomicU64::new(0),
                 every,
@@ -1076,22 +1084,13 @@ impl Client {
         }
         let asked_after = self.inner.changes.load(Ordering::Relaxed);
         let said = self.inner.fetch().ok()?;
-        let (reads, notices) = reads_from(&said);
-        let reads = Arc::new(reads);
-        crate::invariants::lock(&self.inner.notices).extend(notices);
-        crate::invariants::lock(&self.inner.memory_changes).extend(memory_changes_from(&said["memory_changes"]));
-        let mut held = crate::invariants::lock(&self.inner.reads);
-        // Kept only if no change was asked meanwhile (on another thread); either way this caller gets what it asked.
-        if self.inner.changes.load(Ordering::Relaxed) == asked_after {
-            *held = Some(reads.clone());
-        }
-        drop(held);
-        self.start_reader(said["watch_conversation_starts"] == true);
+        let reads = self.inner.accept_answer(asked_after, &said, self.inner.presenting.load(Ordering::Relaxed));
+        self.start_reader(false, said["watch_conversation_starts"] == true);
         Some(reads)
     }
 
     /// The thread that keeps the reads up to date. It holds the client weakly and ends with it.
-    fn start_reader(&self, announces_starts: bool) {
+    fn start_reader(&self, initial_fetch: bool, announces_starts: bool) {
         if self.inner.reader.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -1104,8 +1103,10 @@ impl Client {
             if announces_starts && let Some(inner) = weak.upgrade() {
                 inner.watch_conversation_starts();
             }
+            let mut first = initial_fetch;
             loop {
-                std::thread::sleep(every);
+                if !first { std::thread::sleep(every); }
+                first = false;
                 let Some(inner) = weak.upgrade() else { return };
                 if inner.shut.load(Ordering::Relaxed) {
                     return;
@@ -1122,8 +1123,11 @@ impl Client {
     fn changing<T>(&self, asked: T) -> T {
         let mut reads = crate::invariants::lock(&self.inner.reads);
         self.inner.changes.fetch_add(1, Ordering::Relaxed);
-        *reads = None;
+        let unknown = reads.take().is_some();
         drop(reads);
+        if unknown && self.inner.presenting.load(Ordering::Relaxed) {
+            self.inner.wake_window();
+        }
         asked
     }
 
@@ -1222,7 +1226,7 @@ impl Inner {
             2 => request["chatAway"] = json!(true),
             _ => {}
         }
-        match self.call(request) {
+        let said = match self.call(request) {
             Err(e) if e.contains("does not know the request reads") => Ok(json!({
                 "running": self.call(json!({"op": "running"}))?,
                 "running_checks": self.call(json!({"op": "running_checks"}))?,
@@ -1230,7 +1234,11 @@ impl Inner {
                 "room_notices": self.call(json!({"op": "room-notices"}))?,
             })),
             other => other,
+        }?;
+        if ["running", "running_checks", "waiting"].iter().any(|field| !said[*field].is_array()) {
+            return Err("Unreadable engine reads reply.".into());
         }
+        Ok(said)
     }
 
     /// The reader's turn: ask again, keep the answer, and wake the window only if it changed. An engine that is gone
@@ -1238,7 +1246,7 @@ impl Inner {
     fn refresh(self: &Arc<Self>) {
         let asked_after = self.changes.load(Ordering::Relaxed);
         let Ok(said) = self.fetch() else {
-            *crate::invariants::lock(&self.reads) = None;
+            self.failed_read(asked_after);
             return;
         };
         #[cfg(unix)]
@@ -1284,33 +1292,55 @@ impl Inner {
         }
     }
 
+    fn wake_window(&self) {
+        let wake = crate::invariants::lock(&self.wake).clone();
+        match wake {
+            Some(wake) => wake(),
+            None => crate::engine_api::changed(),
+        }
+    }
+
+    fn failed_read(&self, asked_after: u64) {
+        let unknown = {
+            let mut held = crate::invariants::lock(&self.reads);
+            self.changes.load(Ordering::Relaxed) == asked_after && held.take().is_some()
+        };
+        if unknown && self.presenting.load(Ordering::Relaxed) {
+            self.wake_window();
+        }
+    }
+
     fn accept_reads(&self, asked_after: u64, said: &Value) {
-        let (reads, notices) = reads_from(said);
-        // Notices are handed over once by the engine, so they are kept whatever happens to the rest of the answer.
+        self.accept_answer(asked_after, said, true);
+    }
+
+    fn accept_answer(&self, asked_after: u64, said: &Value, wake_changes: bool) -> Arc<Reads> {
+        let (reads, notices) = decode_reads(said);
+        let reads = Arc::new(reads);
+        // Notices are handed over once by the engine, even in a stale generation.
         let memory = memory_changes_from(&said["memory_changes"]);
         let heard = !notices.is_empty() || !memory.is_empty();
         crate::invariants::lock(&self.memory_changes).extend(memory);
         crate::invariants::lock(&self.notices).extend(notices);
         let changed = {
             let mut held = crate::invariants::lock(&self.reads);
-            // This client changed something while the answer was on its way: it may be out of date, so the next read
-            // asks the engine itself.
             if self.changes.load(Ordering::Relaxed) != asked_after {
-                *held = None;
+                // Do not replace (or erase) a newer answer with an old one.
                 false
             } else {
-                let changed = held.as_ref().is_none_or(|was| was.fingerprint != reads.fingerprint);
-                *held = Some(Arc::new(reads));
+                let changed = held.as_ref().is_none_or(|was| was.fingerprint != reads.fingerprint
+                    || (self.presenting.load(Ordering::Relaxed) && was.mid_turn != reads.mid_turn));
+                receive_words(said, &reads);
+                *held = Some(Arc::clone(&reads));
                 changed
             }
         };
-        if changed || heard {
-            match crate::invariants::lock(&self.wake).clone() {
-                Some(wake) => wake(),
-                None => crate::engine_api::changed(),
-            }
+        if (changed && wake_changes) || heard {
+            self.wake_window();
         }
+        reads
     }
+
 }
 
 #[cfg(any(unix, test))]
@@ -1365,6 +1395,23 @@ pub(crate) fn local_handoff_request(route: native::live_handoff::Request) -> Res
 }
 
 impl EngineApi for Client {
+    fn presentation_snapshot(&self) -> Option<Arc<Reads>> {
+        self.inner.presenting.store(true, Ordering::Relaxed);
+        let answer = crate::invariants::lock(&self.inner.reads).clone();
+        // A cold window starts the same reader that owns later refreshes.
+        // Repeated paints while its first reply is held never start a second.
+        if !self.inner.shut.load(Ordering::Relaxed) {
+            self.start_reader(true, false);
+        }
+        answer
+    }
+
+    fn presentation_room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
+        // The reader collects notices even from superseded read generations.
+        let _ = self.presentation_snapshot();
+        std::mem::take(&mut *crate::invariants::lock(&self.inner.notices))
+    }
+
     fn start_label(&self, id: &str) -> Option<String> {
         // The live headline is drawn from the reader's existing answer;
         // painting or clicking a starting row must never open a socket.
