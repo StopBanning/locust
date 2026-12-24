@@ -334,7 +334,10 @@ fn act(s: &mut State, name: &str, what: Act) {
     }
     let request = match what {
         Act::Allow | Act::Terminal => {
-            let Some(folder) = folder(s).or_else(|| std::env::var_os("HOME").map(PathBuf::from)) else {
+            // The terminal opens from the window's workspace (index.ts:6223,6296),
+            // not a hidden teammate's run-folder resolver on the UI thread.
+            let Some(folder) = s.home.folder_path.as_ref().filter(|p| !p.is_empty()).map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(PathBuf::from)) else {
                 s.cloud_computer.said = Some("That terminal could not be opened.".into());
                 return;
             };
@@ -703,7 +706,7 @@ pub(crate) fn press(s: &mut State, action: crate::cloud_setup::Action) {
             }
         }
         // :11771: GitHub's permission is asked in the person's own terminal,
-        // not by a code read from an agent's output (main/index.ts:6305–6313).
+        // not by a code read from an agent's output (main/index.ts:6292–6299).
         Action::Allow => {
             if waiting || setup.phase != Phase::Permission { return; }
             let Some(folder) = setup.folder.clone() else { return };
@@ -1167,7 +1170,7 @@ fn sign_in_words(agent: CloudAgent, step: CloudSignInStep) -> String {
     }
 }
 
-// CloudComputers.tsx:201 and CloudTurn.tsx:232 share the control treatment.
+// CloudComputers.tsx:240–242 and CloudTurn.tsx:232 share the control treatment.
 pub(crate) fn cloud_icon_button(l: &Look, icon: &'static rune::Icon, label: &str, disabled: bool) -> El {
     let ink = l.c("text-secondary");
     let mut e = row()

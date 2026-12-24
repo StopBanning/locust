@@ -802,7 +802,7 @@ impl Inner {
             return Err(other(CLOSED));
         }
         // GitHub permission is a separate, explicit terminal action, never
-        // setup (index.ts:6305–6313). It must work even before a receipt exists.
+        // setup (index.ts:6292–6299). It must work even before a receipt exists.
         if let Request::Allow { folder } = &request {
             if let Some(message) = crate::org_policy::feature_refusal(Some(&crate::org_policy::current()), "cloud") {
                 return Err(other(message));
@@ -923,7 +923,7 @@ impl Inner {
             } => Ok(Reply::PullRequest(
                 turns.pull_request(&mission_id, &message),
             )),
-            // index.ts:6233–6242: a person's interactive shell, with github's
+            // index.ts:6218–6226: a person's interactive shell, with github's
             // sign-in, is not an agent command. Require Locust's own receipt.
             Request::Terminal { name, folder } => {
                 host.reload_receipts().map_err(other)?;

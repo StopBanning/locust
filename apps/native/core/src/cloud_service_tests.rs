@@ -745,7 +745,7 @@ fn job212_d1_only_new_progress_and_the_final_answer_wake() {
 }
 
 #[test]
-// Electron main/index.ts:6305–6313: permission is a terminal command, not setup.
+// Electron main/index.ts:6292–6299: permission is a terminal command, not setup.
 fn job212_d2_allow_opens_only_the_persons_auth_refresh_and_joins_a_held_press() {
     let f = Fixture::new("broken import must not hide the permission action");
     let (entered, started) = sync_channel(1);
@@ -772,7 +772,7 @@ fn job212_d2_allow_opens_only_the_persons_auth_refresh_and_joins_a_held_press() 
 }
 
 #[test]
-// Electron main/index.ts:6233–6242: the person's ssh, never an agent command.
+// Electron main/index.ts:6218–6226: the person's ssh, never an agent command.
 // Native's creation receipts restrict the destination to Locust's own computer.
 fn job212_d3_terminal_for_an_owned_computer_only_names_that_computer() {
     let f = Fixture::new(EMPTY);
