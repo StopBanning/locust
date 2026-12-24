@@ -899,9 +899,11 @@ fn a_second_send_joins_the_running_receipt_but_never_replays_it_afterward() {
         CloudServiceHooks { dispatch: Some(reopened_runtime.clone()), ..Default::default() },
         ports.clone(),
     );
+    let looked = ports.looks.load(Ordering::Relaxed);
     assert!(matches!(completed(reopened.request(dispatch(&files)).unwrap()),
-        Ok(Reply::Dispatch(Err(CloudDispatchError::RuntimeStartFailed { message })))
+        Err(CloudComputerError::Other(message))
             if message == crate::cloud_turns::ALREADY_ADMITTED));
+    assert_eq!(ports.looks.load(Ordering::Relaxed), looked, "already admitted must never reach the provider");
     assert!(reopened_runtime.notes.lock().unwrap().is_empty());
     assert_eq!(ports.counts.load(Ordering::Relaxed), 1);
 }

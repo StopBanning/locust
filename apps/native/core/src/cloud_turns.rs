@@ -709,6 +709,12 @@ fn read_for_admission(file: &Path) -> Result<CloudStore, String> {
     Ok(parsed)
 }
 
+/// Only an admitted receipt is proof a previously sent mission cannot be
+/// replayed. Corrupt records do not prove it is new.
+pub(crate) fn recorded_admission(file: &Path, mission: &str) -> Result<bool, String> {
+    read_for_admission(file).map(|store| store.turns.contains_key(mission))
+}
+
 fn read_store_at(file: &Path) -> CloudStore {
     let Ok(text) = fs::read_to_string(file) else {
         return CloudStore::default();

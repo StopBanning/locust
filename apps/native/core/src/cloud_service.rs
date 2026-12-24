@@ -613,6 +613,14 @@ impl Inner {
             },
             None => None,
         };
+        if let Request::Dispatch(input) = &request
+            && crate::cloud_turns::recorded_admission(&self.paths.native_turns, &input.mission_id)
+                .map_err(other)?
+        {
+            // The prior admission may have run; this is not a typed
+            // start refusal that invites returning the draft to Send.
+            return Err(other(crate::cloud_turns::ALREADY_ADMITTED));
+        }
         let target = match &request {
             Request::Prepare(req) => req.follows.as_deref().or(mission),
             Request::Dispatch(input) => input.follows.as_deref().or(mission),
