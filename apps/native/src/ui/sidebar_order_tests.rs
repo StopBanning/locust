@@ -27,8 +27,8 @@ fn state(teammates: Vec<Teammate>, recent: Vec<ConversationRow>) -> State {
     s
 }
 
-fn draw(s: State) -> Runtime<State> {
-    let mut rt = Runtime::new(s, |s, _| sidebar(s, &Palette::new(true)), (crate::window_glass::SIDEBAR_WIDTH, 8000.0), Env::new(true, 1.0));
+fn draw(s: State) -> Box<Runtime<State>> {
+    let mut rt = Box::new(Runtime::new(s, |s, _| sidebar(s, &Palette::new(true)), (crate::window_glass::SIDEBAR_WIDTH, 8000.0), Env::new(true, 1.0)));
     rt.frame(0.0);
     rt
 }
@@ -200,7 +200,7 @@ fn job216_sidebar_keeps_the_landed_owner_face_until_a_new_roster_receipt() {
     let first = crate::recent_owner_answer(Some(&store), Default::default());
     assert_eq!(first.1.get("m_held_owner").map(String::as_str), Some("Wren"));
     s.mission_owners = first.0.clone();
-    let mut rt = Box::new(draw(s));
+    let mut rt = draw(s);
     assert!(rt.find("conversation-owner-m_held_owner").is_some());
     std::fs::write(store.root().join("teammates.json"), b"not json").unwrap();
     let previous = first.clone();
@@ -236,7 +236,7 @@ fn job216_routine_step_words_use_the_landed_owner_instead_of_the_profile_file() 
         running:true,started_by_kind:Some("routine".into()),started_by_routine:Some("rt_held".into()),
         started_by_step:Some(2),..Default::default() });
     std::fs::write(store.root().join("teammates.json"), b"not json").unwrap();
-    let rt = Box::new(draw(s));
+    let rt = draw(s);
     let text = rt.elements().into_iter().find(|e| e.key.as_deref()==Some("conversation-age-m_step_held")).and_then(|e|e.text);
     assert_eq!(text.as_deref(), Some("step 2 of 3"),
         "Sidebar.tsx runningStep reads the renderer's roster, not a second file read");

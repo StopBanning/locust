@@ -13,17 +13,17 @@ impl Drop for Scratch {
     }
 }
 
-fn window(current: Option<&str>) -> (Scratch, Runtime<State>) {
+fn window(current: Option<&str>) -> (Scratch, Box<Runtime<State>>) {
     window_with(current, crate::view)
 }
 
-fn window_with(current: Option<&str>, view: fn(&State, &mut Cx<State>) -> El) -> (Scratch, Runtime<State>) {
+fn window_with(current: Option<&str>, view: fn(&State, &mut Cx<State>) -> El) -> (Scratch, Box<Runtime<State>>) {
     window_with_editor(current, view, true)
 }
 
 fn window_with_editor(
     current: Option<&str>, view: fn(&State, &mut Cx<State>) -> El, prime_editor: bool,
-) -> (Scratch, Runtime<State>) {
+) -> (Scratch, Box<Runtime<State>>) {
     let root = std::env::temp_dir().join(format!(
         "locust-instructions-card-{}-{}", std::process::id(), locust_core::invariants::unique_nanos()
     ));
@@ -51,7 +51,7 @@ fn window_with_editor(
         ("Ada".into(), format!("Thanks, that is enough.\n\n<locust-instructions>\n{WRITTEN}\n</locust-instructions>")),
     ];
     if prime_editor { sync_state(&mut s); }
-    let mut rt = Runtime::new(s, view, (1280.0, 1200.0), Env::new(true, 1.0));
+    let mut rt = Box::new(Runtime::new(s, view, (1280.0, 1200.0), Env::new(true, 1.0)));
     frame(&mut rt);
     (Scratch(root), rt)
 }
@@ -460,7 +460,7 @@ fn the_saved_interview_note_keeps_electrons_status_and_pretty_wrapping() {
 #[test]
 fn job216_interview_keeps_its_landed_instructions_while_the_profile_is_unknown() {
     let (_root, rt) = window(Some(PRIOR));
-    let mut rt = Box::new(rt);
+    let mut rt = rt;
     assert!(said(&rt, "They take the place of the instructions Ada has now."));
     let store = rt.state.data.as_ref().unwrap().clone();
     std::fs::write(store.root().join("teammates.json"), b"{not a profile").unwrap();
@@ -478,7 +478,7 @@ fn job216_interview_keeps_its_landed_instructions_while_the_profile_is_unknown()
 #[test]
 fn job216_a_cold_interview_does_not_claim_an_unknown_profile_has_no_instructions() {
     let (_root, rt) = window(Some(PRIOR));
-    let mut rt = Box::new(rt);
+    let mut rt = rt;
     let last = rt.state.people_panel.team.clone();
     rt.update(|s,_| {
         s.instructions_card = Default::default();
@@ -497,7 +497,7 @@ fn job216_a_cold_interview_does_not_claim_an_unknown_profile_has_no_instructions
 #[test]
 fn job216_roster_receipt_lands_the_profile_read_on_its_worker() {
     let (_root, rt) = window(Some(PRIOR));
-    let mut rt = Box::new(rt);
+    let mut rt = rt;
     rt.state.engine = Some(Kind::Native);
     rt.state.browser.initialized = true;
     let store = rt.state.data.as_ref().unwrap().clone();
@@ -540,7 +540,7 @@ fn job216_roster_receipt_lands_the_profile_read_on_its_worker() {
 #[test]
 fn job216_an_unread_profile_in_a_roster_reply_does_not_replace_the_last_one() {
     let (_root, rt) = window(Some(PRIOR));
-    let mut rt = Box::new(rt);
+    let mut rt = rt;
     let store = rt.state.data.as_ref().unwrap().clone();
     let mut other = rt.state.people_panel.team.clone();
     other["teammates"][0]["instructions"] = json!("An unasked later disk write.");
