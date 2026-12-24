@@ -1418,6 +1418,31 @@ mod tests {
         assert!(unexpected.try_recv().is_err());
     }
 
+
+    #[test]
+    fn job216_a_faulted_scout_look_restores_both_settings_controls() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool { scout_cards::poll(s) }
+        let mut s = State::default();
+        s.scout.state = Some(on_state(|_| {}, |_| {}));
+        s.scout.look_work_for_test = Some(Arc::new(|| panic!("stand-in look fault")));
+        let mut rt = Box::new(render_state(s, draw_no_cmd));
+        rt.poll = Some(poll);
+        click_key(&mut rt, "scout-setting-look-now");
+        let end = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.setting_busy {
+            rt.frame(0.0);
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        rt.frame(0.0);
+        for key in ["scout-setting-look-now", "scout-notes-input"] {
+            let node = rt.accessibility_tree().nodes.into_iter().find(|(_, n)| n.author_id()==Some(key)).unwrap().1;
+            assert!(!node.is_disabled(), "fault releases the real control: {key}");
+        }
+    }
+
     // case: offer the folder’s check only once the folder has a check command, and say which
     #[test]
     fn offers_the_folders_check_only_once_folder_has_check_command() {

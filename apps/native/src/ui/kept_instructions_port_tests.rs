@@ -1080,3 +1080,22 @@ fn job216_a_lesson_removed_after_leaving_its_strip_is_not_offered_again() {
     assert!(keyed_opt(&rt, "tune-saved-lesson").is_none());
     assert!(keyed(&rt, "tune-note-lesson").focusable);
 }
+
+#[test]
+fn job216_a_stale_compare_strip_cannot_save_after_the_active_comparison_changes() {
+    let (_dir, store) = wren("opencode", "opencode/example-free");
+    let mut rt = Box::new(strip_of(&store, noting_tune(), rune::FontSmoothing::default()));
+    let old_press = press(&rt, "tune-use-instructions");
+    // The actual pointer release is addressed to the previously drawn
+    // comparison, before a different selection is painted.
+    rt.state.compare.active_id = Some("a_different_comparison".into());
+    old_press(&mut rt);
+    settle(&mut rt);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {
+        rt.update_if(|s, _| poll_kept_sources(s));
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(saved_words(&store), "Be concise.");
+}
