@@ -488,9 +488,9 @@ fn job213_b_cloud_send_uses_the_normal_start_worker_and_returns_its_packet_once(
     assert!(received.try_recv().is_err());
     release.send(()).unwrap();
     landed.recv_timeout(Duration::from_secs(30)).expect("the admission wakes the window");
-    crate::poll(&mut rt.state, 0.0, &mut crate::Tx::default());
+    rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
     settle(&mut rt);
-    assert!(rt.find("cloud-setup-SetUp").is_some());
+    assert!(rt.find("cloud-setup-SetUp").is_some(), "the mounted receipt did not show Set up: {:?}", words(&rt));
     assert_eq!(rt.state.draft.text, "A cloud answer\n\nMore words");
     assert_eq!(rt.state.attached, [".locust/attachments/report.txt"]);
     assert_eq!(world.sends.load(Ordering::SeqCst), 0);
