@@ -431,10 +431,10 @@ fn decide_live(s: &mut State, mission: &str, id: &str, decision: Decision) {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
+    let mut changed = poll_stops(s);
     let engine = api();
     #[cfg(test)]
     let engine = s.side_question_engine.as_deref().unwrap_or(engine);
-    let mut changed = poll_stops(s);
     let Some(side) = s.side_chat.as_mut() else {
         return changed;
     };
