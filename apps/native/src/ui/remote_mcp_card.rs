@@ -428,13 +428,22 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 
+#[cfg(test)]
+fn wait_for_test(what: &str, mut ready: impl FnMut() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !ready() {
+        assert!(std::time::Instant::now() < until, "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 // Old witnesses asserted the result of a synchronous poll. Wait for the
 // actual worker's receipt now, keeping all their old state/paint assertions.
 #[cfg(test)]
 fn poll_landed(s: &mut State) -> bool {
     let changed=poll(s);
     if changed && !s.remote_mcp_read.job.is_pending() { return true; }
-    locust_core::load_waits::wait_for("the remote MCP look",|| !s.remote_mcp_read.job.is_pending());
+    wait_for_test("the remote MCP look",|| !s.remote_mcp_read.job.is_pending());
     changed | poll(s)
 }
 
@@ -792,7 +801,7 @@ mod tests {
             })
         };
         let mut s = State::default();
-        locust_core::load_waits::wait_for("the actual pending remote sign-in", || {
+        wait_for_test("the actual pending remote sign-in", || {
             poll_landed(&mut s);
             s.remote_mcp.as_ref().is_some_and(|m| !m.asking.is_empty())
         });
@@ -1310,7 +1319,7 @@ mod worker_tests {
         // next read. A wake from the *existing* poll cannot feed a new loop.
         while woke.try_recv().is_ok() {}
         rt.update_if(|s,_|poll(s));
-        locust_core::load_waits::wait_for("the unchanged MCP look",||!rt.state.remote_mcp_read.job.is_pending());
+        wait_for_test("the unchanged MCP look",||!rt.state.remote_mcp_read.job.is_pending());
         assert!(!poll(&mut rt.state));
         assert!(!rt.state.remote_mcp_read.job.is_pending());
     }
