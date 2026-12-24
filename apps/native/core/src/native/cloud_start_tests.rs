@@ -277,7 +277,7 @@ for line in sys.stdin:
             };
             assert_eq!(card.mission_id,id);
             assert_eq!(card.cwd.as_deref(),Some("/workspaces/.locust/t_abcdef"));
-            assert!(card.summary.contains("echo fixture") || card.detail.as_deref().is_some_and(|d| d.contains("echo fixture")));
+            assert!(card.summary.contains("echo fixture") || card.detail.contains("echo fixture"));
             decide_approval(&card.approval_id,Decision::ApproveOnce,None).unwrap();
         }
         while TURN_THREADS.load(Ordering::SeqCst) > 0 {
