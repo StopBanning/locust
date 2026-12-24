@@ -227,6 +227,12 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
             ended == DriveEnd::DurableTerminal && runtime.close_cloud_connection() == crate::runtime::codex::CloudEnd::Confirmed
         }));
         release_and_flush_approvals(&mut writer, &channel, &mission);
+        if result.is_err() && !CLOSING.load(Ordering::Acquire) {
+            // Unlike a confirmed remote end, a host panic cannot certify
+            // whether the child kept going. Keep the cloud Working receipt.
+            record_failure(&mut writer, false, &io::Error::other(
+                "This turn stopped unexpectedly before it finished; its outcome is unknown."));
+        }
         let ended = result.unwrap_or(false);
         // The service must mark the task scope Settling before the native
         // slot can accept a follow-up, so a slow count cannot be mistaken

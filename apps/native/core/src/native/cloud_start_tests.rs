@@ -248,7 +248,7 @@ for line in sys.stdin:
                 std::thread::yield_now();
             }
             if which == "stop" { stop("mission_prior").unwrap(); }
-            else { shutdown_in_background_for(Duration::from_secs(8)); wait_for_shutdown(); }
+            else { shutdown_in_background_for(Duration::from_secs(8)); wait_for_shutdown(); assert!(shutdown_receipt().is_ok()); }
         }
         while TURN_THREADS.load(Ordering::SeqCst) > 0 {
             assert!(Instant::now() < deadline, "The fake native cloud turn never ended");
