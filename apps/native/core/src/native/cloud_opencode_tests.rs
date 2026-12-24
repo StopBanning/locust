@@ -136,7 +136,8 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         assert_eq!(card.mission_id,id);
         assert_eq!(card.cwd.as_deref(),Some("/workspaces/.locust/t_abcdef"));
         let label=format!("{} {}",card.summary,card.detail);
-        assert!(label.contains("echo") && label.contains("[redacted]"),"{label}");
+        assert!(label.contains("echo fixture"),"{label}");
+        assert!(remote.join("credential-refused").exists(),"an action containing the ephemeral credential must be refused before ordinary approval");
         for word in fs::read_to_string(remote.join("secret")).unwrap().lines() { assert!(!label.contains(word)); }
         if scenario=="approval" {
             decide_approval(&card.approval_id,Decision::ApproveOnce,None).unwrap();
@@ -187,7 +188,10 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
             assert!(remote.join("abort").exists() && record().contains("run.cancelled"));
         } else {
             assert!(record().contains("answer from the cloud") && record().contains("run.completed"));
-            if approval { assert!(remote.join("approval").exists()); }
+            if approval {
+                assert!(remote.join("approval").exists());
+                assert!(record().contains("Locust refused an OpenCode request that contained its cloud connection credential."));
+            }
             let duplicate=crate::engine_process::cloud_send_loopback(make_job(),origin());
             assert!(matches!(duplicate,Err(CloudDispatchError::AdmissionUncertain{..})));
             assert_eq!(begins.load(Ordering::SeqCst),1);

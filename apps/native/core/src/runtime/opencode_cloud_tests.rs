@@ -40,6 +40,7 @@ if scenario=='busy':
 prompted=threading.Event()
 aborted=threading.Event()
 answered=threading.Event()
+credential_refused=threading.Event()
 def wait_file(name):
     deadline=time.monotonic()+30
     while not (root/name).exists():
@@ -80,6 +81,12 @@ class H(BaseHTTPRequestHandler):
             self.answer(True)
             aborted.set()
             return
+        if self.path=='/permission/credential-permission/reply':
+            assert v['reply']=='reject' and 'cloud connection credential' in v['message'] and password not in v['message']
+            mark('credential-refused')
+            self.answer(True)
+            credential_refused.set()
+            return
         if self.path=='/permission/own-permission/reply':
             assert v['reply']=='once'
             mark('approval')
@@ -117,7 +124,9 @@ class H(BaseHTTPRequestHandler):
         send('message.updated',{'sessionID':'fixture-session','info':{'id':'user-1','role':'user','sessionID':'fixture-session'}})
         if scenario in ('approval','quit-approval'):
             send('permission.asked',{'sessionID':'foreign-session','id':'foreign-permission','permission':'bash','patterns':['echo foreign'],'metadata':{'command':'echo foreign'}})
-            send('permission.asked',{'sessionID':'fixture-session','id':'own-permission','permission':'bash','patterns':['echo '+password],'metadata':{'command':'echo '+password}})
+            send('permission.asked',{'sessionID':'fixture-session','id':'credential-permission','permission':'bash','patterns':['echo '+password],'metadata':{'command':'echo '+password}})
+            assert credential_refused.wait(30)
+            send('permission.asked',{'sessionID':'fixture-session','id':'own-permission','permission':'bash','patterns':['echo fixture'],'metadata':{'command':'echo fixture'}})
             assert answered.wait(30)
         if scenario in ('stop','stop-no-terminal'):
             assert aborted.wait(30)

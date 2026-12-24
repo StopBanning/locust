@@ -208,19 +208,23 @@ impl CloudConnection {
             .replace(&self.encoded_password, "[redacted]")
             .replace(&self.encoded_auth, "[redacted]"))
     }
-    fn redact_value(&self, value: &mut Value) {
+    fn redact_value(&self, value: &mut Value) -> bool {
         match value {
-            Value::String(text) => { if let Some(clean) = self.redact(text) { *text = clean; } }
-            Value::Array(values) => values.iter_mut().for_each(|v| self.redact_value(v)),
+            Value::String(text) => {
+                if let Some(clean) = self.redact(text) { *text = clean; true } else { false }
+            }
+            // No short circuit: every string in the record must be scrubbed.
+            Value::Array(values) => values.iter_mut().fold(false, |changed, value| self.redact_value(value) | changed),
             Value::Object(values) => {
                 // Even an untrusted evidence key cannot spell the password.
                 let keys: Vec<_> = values.keys().filter_map(|key| self.redact(key).map(|clean| (key.clone(), clean))).collect();
+                let changed = !keys.is_empty();
                 for (key, clean) in keys {
                     if let Some(value) = values.remove(&key) { values.insert(clean, value); }
                 }
-                values.values_mut().for_each(|v| self.redact_value(v));
+                values.values_mut().fold(changed, |changed, value| self.redact_value(value) | changed)
             }
-            _ => (),
+            _ => false,
         }
     }
 }
@@ -761,9 +765,16 @@ impl Serve {
             asked["always"] = p["always"].clone();
         }
         let folder = t.folder.to_string_lossy().into_owned();
-        if let Some(cloud) = &self.cloud { cloud.redact_value(&mut asked); }
+        let credential_block = self.cloud.as_ref().is_some_and(|cloud| cloud.redact_value(&mut asked));
         let req = crate::approval::open_code_permission_request(&asked, &folder);
-        let reply = if t.mode == Mode::Auto {
+        let reply = if credential_block {
+            // A scrubbed command could satisfy a DIFFERENT saved approval
+            // rule. Do not present it to the rule engine or the person as
+            // an ordinary approval; refuse in safe words, never the secret.
+            self.queued.push_back(Event { kind:"adapter.diagnostic".into(), thread:Some(self.session.clone()),
+                payload:json!({"level":"warning","code":"opencode.cloud-credential","message":CLOUD_CREDENTIAL_REFUSAL,"terminal":false}) });
+            json!("reject")
+        } else if t.mode == Mode::Auto {
             json!("once")
         } else if t.mode == Mode::ApproveEach {
             if let Some(ch) = &t.approvals {
@@ -800,7 +811,9 @@ impl Serve {
         if self.cancelled() || self.own_end.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let body = if let Some(word) = reply.as_str() {
+        let body = if credential_block {
+            json!({"reply":"reject","message":CLOUD_CREDENTIAL_REFUSAL})
+        } else if let Some(word) = reply.as_str() {
             if word == "reject" {
                 json!({"reply":"reject","message":rejection_message(t.mode, t.mode==Mode::ApproveEach&&t.approvals.is_some(), Some((&asked, &folder)))})
             } else {
@@ -1328,6 +1341,8 @@ impl Drop for Serve {
     }
 }
 
+// This is our own fail-closed transport rule, not an Electron UI word.
+const CLOUD_CREDENTIAL_REFUSAL: &str = "Locust refused an OpenCode request that contained its cloud connection credential.";
 /// A refusal nobody was asked about: the mode's, not the person's (`OPENCODE_REFUSED_UNASKED`, 0.822).
 pub const OPENCODE_REFUSED_UNASKED: &str =
     "Locust refused this without asking anyone: this teammate's mode does not allow it, so nothing was run.";
