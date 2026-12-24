@@ -277,6 +277,13 @@ fn job216_a_missing_import_is_empty_but_an_unreadable_import_is_unknown() {
         assert!(!known);
         assert_eq!(answer,merged);
     }
+    let mut oversized = br#"{"schemaVersion":1,"teammates":[],"missionOwners":{}}"#.to_vec();
+    oversized.resize(2 * 1024 * 1024 + 1,b' ');
+    std::fs::write(&path,oversized).unwrap();
+    assert_eq!(crate::recent_owner_answer(Some(&store),merged.clone()),(merged.clone(),false));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(crate::recent_owner_answer(Some(&store),merged.clone()),(merged.clone(),false));
     let mut s=state(vec![mate("tm_else","Else")],vec![conv("m_imported","completed",None,"")]);
     s.data=Some(store);
     s.mission_owners=held.0;
