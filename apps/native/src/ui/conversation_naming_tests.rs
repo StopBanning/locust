@@ -224,6 +224,11 @@ fn never_applies_ownership_from_a_roster_read_without_applying_titles_too() {
     let mut s = State::default();
     s.data = Some(store);
     s.org = load_org(s.data.as_ref().unwrap());
+    // The list's own read brings the owners; a row no longer opens the file itself.
+    let ((owners, _), read) = crate::recent_owner_answer(s.data.as_ref(), Default::default());
+    assert!(read, "the saved team file is readable");
+    s.mission_owners = owners;
+    s.mission_owners_known = true;
     s.recent.push(row());
     let rows = sidebar::recent_as_missions(&s);
     assert_eq!(sidebar::row_owner(&s, &rows[0]).as_deref(), Some("tm_ash"));
