@@ -2484,6 +2484,7 @@ mod tests {
         link: impl FnOnce(&mut PhoneAnywhereLink),
     ) -> rune::Runtime<State> {
         let mut s = State::default();
+        s.browser.initialized = true;
         s.engine = Some(Kind::Native);
         s.settings_panel.phone = Some(off_wifi());
         s.data = Some(store);
