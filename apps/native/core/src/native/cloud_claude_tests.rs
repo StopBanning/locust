@@ -64,7 +64,9 @@ print('fixture transport stdout secret',flush=True)
 v=json.loads(sys.stdin.readline())
 assert v['type']=='user'
 prompt=v['message']['content']
-assert 'Do work on the cloud computer' in prompt and '/workspaces/.locust/t_abcdef' in prompt
+assert 'Do work on the cloud computer' in prompt
+# workspace-brief.ts:185 names the own-copy rule, not its absolute path.
+assert 'Your missions run in your own copy of this project, so work only inside the folder you were started in.' in prompt
 assert str((root/'work').resolve()) not in prompt
 assert ('earlier words' in prompt)==(scenario=='cold')
 def emit(v): print(json.dumps(v),flush=True)
