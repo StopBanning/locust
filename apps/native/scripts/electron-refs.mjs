@@ -43,6 +43,46 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { KEYED, REGISTER_PATH, compareFolder, deadRowWarnings, readRegister } from './parity-compare.mjs'
 import { GEMINI_REFEREE, GEMINI_SCENES } from './electron-gemini-referee.mjs'
 
+// CSSOM serializes generated text as a CSS string, which can still contain CSS escapes.
+export function parsePseudoContent(content) {
+  const quoted = /^("(?:[^"\\\n\r\f]|\\[^\n\r\f])*"|'(?:[^'\\\n\r\f]|\\[^\n\r\f])*')$/.exec(content)
+  if (!quoted) return undefined
+  const text = content.slice(1, -1).replace(/\\(?:([\da-f]{1,6})(?:\r\n|[\t\n\r\f ])?|([^\n\r\f]))/gi, (_, hex, char) => {
+    if (!hex) return char
+    const code = parseInt(hex, 16)
+    return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? '\ufffd' : String.fromCodePoint(code)
+  })
+  return /[^\p{White_Space}\p{Cc}\p{Cf}]/u.test(text) ? text : undefined
+}
+
+export function placePseudoText({ kind, box, width, height, sides = {}, neighbor, before, gap, matrix, origin }) {
+  if (!(width > 0 && height > 0) || ![width, height].every(Number.isFinite)) return undefined
+  let x, y
+  if (kind === 'absolute') {
+    // CSS Positioned Layout: the positioned host's padding box supplies the insets.
+    x = Number.isFinite(sides.left) ? box.left + sides.left : box.right - sides.right - width
+    y = Number.isFinite(sides.top) ? box.top + sides.top : box.bottom - sides.bottom - height
+  } else if (kind === 'flex' && neighbor && Number.isFinite(gap)) {
+    // Flexbox puts ::before/::after at the corresponding end of the row.
+    x = before ? neighbor.left - gap - width : neighbor.right + gap
+    y = box.top + (box.bottom - box.top - height) / 2
+    if (x < box.left - 0.5 || x + width > box.right + 0.5) return undefined
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined
+  if (!matrix) return { x, y, width, height }
+  // CSS Transforms maps the corners about transform-origin.
+  const [a, b, c, d, e, f] = matrix
+  const [ox, oy] = origin
+  const points = [[0, 0], [0, height], [width, 0], [width, height]].map(([u, v]) => [
+    x + ox + a * (u - ox) + c * (v - oy) + e,
+    y + oy + b * (u - ox) + d * (v - oy) + f,
+  ])
+  const xs = points.map(([u]) => u), ys = points.map(([, v]) => v)
+  const left = Math.min(...xs), top = Math.min(...ys)
+  return { x: left, y: top, width: Math.max(...xs) - left, height: Math.max(...ys) - top }
+}
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
 const here = dirname(fileURLToPath(import.meta.url))
 const NATIVE = resolve(here, '..')
 const WORKTREE = resolve(NATIVE, '..', '..')
@@ -964,6 +1004,8 @@ const visibleText = () => {
  *    the selected face's focus edge). Form fields are left out: their words are a placeholder or a value.
  * Every colour is #rrggbbaa in sRGB, read back through a canvas, as the Rust tree writes its colours.
  */
+const parsePseudoContent = ${parsePseudoContent.toString()}
+const placePseudoText = ${placePseudoText.toString()}
 const domElements = (KEYED, themeGround) => {
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 1
@@ -1057,6 +1099,100 @@ const domElements = (KEYED, themeGround) => {
       align: ['center', '-webkit-center'].includes(css.textAlign) ? 'center' : ['right', 'end', '-webkit-right'].includes(css.textAlign) ? 'right' : 'left',
       where: where(holder) })
   }
+  const pseudoTextNotPlaced = []
+  const px = (value) => /^-?(?:\\d+\\.?\\d*|\\.\\d+)px$/.test(value) ? parseFloat(value) : NaN
+  const place = (el, css, before, otherHasBox) => {
+    const host = getComputedStyle(el)
+    const bounds = el.getBoundingClientRect()
+    // Client boxes have transformed coordinates; only the pseudo's own 2D transform is handled here.
+    for (let at = el; at; at = at.parentElement) {
+      const style = getComputedStyle(at)
+      if (style.transform !== 'none' || style.rotate !== 'none' || style.scale !== 'none'
+        || style.translate !== 'none' || Number(style.zoom) !== 1) return undefined
+    }
+    if (css.writingMode !== 'horizontal-tb' || css.direction !== 'ltr'
+      || ['Top', 'Right', 'Bottom', 'Left'].some(side => px(css['margin' + side]) !== 0
+        || px(css['border' + side + 'Width']) !== 0 || px(css['padding' + side]) !== 0)) return undefined
+    const metrics = { width: px(css.width), height: px(css.height) }
+    if (css.transform !== 'none') {
+      const matrix = new DOMMatrixReadOnly(css.transform)
+      const origin = css.transformOrigin.split(' ').map(px)
+      if (!matrix.is2D || !origin.slice(0, 2).every(Number.isFinite)) return undefined
+      metrics.matrix = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
+      metrics.origin = origin
+    }
+    if (css.position === 'absolute' && host.position !== 'static' && el.getClientRects().length === 1
+      && host.display !== 'inline' && el.scrollLeft === 0 && el.scrollTop === 0) {
+      const box = { left: bounds.left + px(host.borderLeftWidth), top: bounds.top + px(host.borderTopWidth),
+        right: bounds.right - px(host.borderRightWidth), bottom: bounds.bottom - px(host.borderBottomWidth) }
+      return placePseudoText({ kind: 'absolute', box, ...metrics,
+        sides: { top: px(css.top), bottom: px(css.bottom), left: px(css.left), right: px(css.right) } })
+    }
+    if (!['flex', 'inline-flex'].includes(host.display) || host.flexDirection !== 'row'
+      || host.flexWrap !== 'nowrap' || host.direction !== 'ltr' || host.writingMode !== 'horizontal-tb'
+      || host.alignItems !== 'center' || !['auto', 'center'].includes(css.alignSelf)
+      || !['normal', 'start', 'flex-start', 'center', 'end', 'flex-end'].includes(host.justifyContent)
+      || css.position !== 'static' || css.order !== '0' || otherHasBox) return undefined
+    const gap = host.columnGap === 'normal' ? 0 : px(host.columnGap)
+    const children = [...el.childNodes].filter(node => node.nodeType === Node.ELEMENT_NODE || node.nodeType === Node.TEXT_NODE && node.data.trim())
+    if (children.some(node => node.nodeType === Node.ELEMENT_NODE && (
+      Number(getComputedStyle(node).order) !== 0 || getComputedStyle(node).display === 'contents'
+    ))) return undefined
+    const candidates = before ? children : children.reverse()
+    let neighbor
+    for (const node of candidates) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const style = getComputedStyle(node)
+        if (style.display === 'none' || ['absolute', 'fixed'].includes(style.position)) continue
+        if (style.position !== 'static' || style.transform !== 'none'
+          || px(style.marginLeft) !== 0 || px(style.marginRight) !== 0) return undefined
+        neighbor = node.getBoundingClientRect()
+      } else {
+        // A single text run supplies the adjacent anonymous flex item's edge.
+        if (/\\s/.test(node.data[0]) || /\\s/.test(node.data.at(-1)) || host.textIndent !== '0px'
+          || !['start', 'left'].includes(host.textAlign) || host.whiteSpace !== 'normal') return undefined
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        const rects = range.getClientRects()
+        if (rects.length !== 1) return undefined
+        neighbor = rects[0]
+      }
+      break
+    }
+    const box = {
+      left: bounds.left + px(host.borderLeftWidth) + px(host.paddingLeft),
+      right: bounds.right - px(host.borderRightWidth) - px(host.paddingRight),
+      top: bounds.top + px(host.borderTopWidth) + px(host.paddingTop),
+      bottom: bounds.bottom - px(host.borderBottomWidth) - px(host.paddingBottom),
+    }
+    return placePseudoText({ kind: 'flex', box, ...metrics, neighbor, gap, before })
+  }
+  for (const el of [document.body, ...document.body.querySelectorAll('*')]) {
+    if (el.closest('script,style,svg,template') || !visibleIn(el, [...el.getClientRects()])) continue
+    const pseudos = ['::before', '::after'].map(pseudo => [pseudo, getComputedStyle(el, pseudo)])
+    for (const [pseudo, css] of pseudos) {
+      const parsed = parsePseudoContent(css.content)
+      if (!parsed || css.display === 'none' || css.visibility !== 'visible' || Number(css.opacity) === 0
+        || rgba(css.color)[3] === 0) continue
+      const text = transform(parsed, css.textTransform).replace(/\\s+/g, ' ').trim()
+      if (!text) continue
+      const other = pseudos[pseudo === '::before' ? 1 : 0][1]
+      const otherHasBox = !['none', 'normal'].includes(other.content)
+        && other.display !== 'none' && !['absolute', 'fixed'].includes(other.position)
+      const rect = place(el, css, pseudo === '::before', otherHasBox)
+      const at = where(el)
+      if (!rect) {
+        pseudoTextNotPlaced.push({ text, pseudo, where: at })
+        continue
+      }
+      const visible = visibleIn(el, [DOMRect.fromRect(rect)])
+      if (!visible) continue
+      items.push({ kind: 'text', text, rect: box(visible), color: hex(rgba(css.color)), ...groundOf(el),
+        font: parseFloat(css.fontSize), align: css.textAlign === 'center' ? 'center'
+          : ['right', 'end'].includes(css.textAlign) ? 'right' : 'left',
+        where: at ? at + ' > ' + pseudo : pseudo })
+    }
+  }
   for (const [key, { selector }] of Object.entries(KEYED)) {
     const el = [...document.querySelectorAll(selector)].find((one) => visibleIn(one, [one.getBoundingClientRect()]))
     if (!el) continue
@@ -1087,7 +1223,7 @@ const domElements = (KEYED, themeGround) => {
     const ring = ringOf(css)
     items.push({ kind: 'labelled', label, rect: box([r]), fill: hex(rgba(css.backgroundColor)), ...groundOf(el), ...(ring ? { ring } : {}), where: where(el) })
   }
-  return { viewport: [innerWidth, innerHeight], elements: items }
+  return { viewport: [innerWidth, innerHeight], elements: items, pseudoTextNotPlaced }
 }
 
 /* Rust | Electron | difference, side by side; the difference is red where a channel differs by more than 8. */
@@ -1253,7 +1389,7 @@ async function main() {
     }
     if (ELEMENTS_DIR && !scene.crop) {
       const ground = JSON.stringify(scene.theme === 'light' ? '#f3f2ee' : '#090a0c')
-      const dump = await win.webContents.executeJavaScript('(' + domElements.toString() + ')(' + JSON.stringify(KEYED) + ', ' + ground + ')')
+      const dump = await win.webContents.executeJavaScript('(() => { const parsePseudoContent = ' + parsePseudoContent.toString() + '; const placePseudoText = ' + placePseudoText.toString() + '; return (' + domElements.toString() + ')(' + JSON.stringify(KEYED) + ', ' + ground + ') })()')
       writeFileSync(join(ELEMENTS_DIR, name + '.dom.json'), JSON.stringify({ scene: name, referee: ${JSON.stringify(sourceCommit)}, ...dump }, null, 1))
     }
     if (scene.command) {
@@ -1323,3 +1459,4 @@ if (code === 0 && sheets && !geminiReply) {
 if (!args.includes('--keep')) await rm(work, { recursive: true, force: true })
 else console.log(`kept ${work}`)
 process.exit(code ?? 1)
+}
