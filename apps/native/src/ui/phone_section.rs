@@ -4202,6 +4202,12 @@ mod tests {
         assert_eq!(code.url, urls[0]);
         let text = all_text(&rt.elements());
         assert!(text.contains("Opening Locust in this computer\u{2019}s browser."), "{text}");
+        // The old plain QR can retire on its own exit frame after the
+        // asynchronous desk receipt. Keep the original no-QR assertion.
+        for _ in 0..60 {
+            if by_key(&rt.elements(), "phone-code").is_none() { break; }
+            rt.frame(1.0 / 60.0);
+        }
         assert!(by_key(&rt.elements(), "phone-code").is_none());
 
         // Turn off, turn on normally (plain pairing code), then click "Open in your browser" in the ON state.

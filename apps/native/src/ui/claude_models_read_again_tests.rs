@@ -233,9 +233,14 @@ fn job210_leaving_the_composer_cancels_its_retry_and_a_new_view_keeps_the_budget
         || rt.wake_deadline().is_some_and(|due| due <= 25.02);
     assert!(ready(&rt), "reopening the composer asks for a first data look");
     for _ in 0..4 { if ready(&rt) { rt.frame(0.0); } }
-    assert!(rt.wake_deadline().is_some_and(|due| (due - 30.001).abs() < 0.03),
-        "the remounted composer owns its real five-second deadline");
-    rt.frame(4.99);
+    // The window's minimum wake may also be a layout/paint wake. Read this
+    // effect's actual deadline and drive the real host request across it.
+    let due = rt.state.runtime_commands.model_retry.as_ref().map(|(_, due)| *due)
+        .expect("the remounted composer owns a catalogue deadline");
+    let remaining = due - rt.state.frame_clock;
+    assert!((remaining - 5.0).abs() < 0.03, "catalogue remaining {remaining}, next window wake {:?}", rt.wake_deadline());
+    assert!(rt.wake_deadline().is_some_and(|wake| wake <= due + 0.001));
+    rt.frame(remaining - 0.01);
     assert_eq!(host.calls(), 1);
     rt.frame(0.02);
     host.answer(&mut rt);

@@ -169,6 +169,12 @@ fn retry_mount_needed(s: &State) -> Option<String> {
     })
 }
 
+/// Selecting a teammate is an actual composer mount. Arm the data look
+/// directly on the press as well as the general layout path below.
+pub(super) fn wake_model_retry_mount(s: &State, tx: &mut Tx) {
+    if retry_mount_needed(s).is_some() { tx.wake_after(Duration::ZERO); }
+}
+
 /// Rune polls before handling queued input. Opening the composer can be
 /// the final event in a reduced-motion window, so its first mounted frame
 /// asks for one data look, only until a deadline owns it.

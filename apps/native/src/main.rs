@@ -742,6 +742,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
             switch_recent_draft(s, previous_key);
             s.diff_notes.switch(conversation_draft_key(s));
             tx.scroll_to_bottom("messages");
+            runtime_commands_ui::wake_model_retry_mount(s, tx);
             return;
         }
     }
@@ -750,6 +751,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     // Reset status when switching from a ledger to a teammate without a ledger.
     set_status(s, id, "Ready", StatusTone::Muted);
     tx.scroll_to_bottom("messages");
+    runtime_commands_ui::wake_model_retry_mount(s, tx);
 }
 
 #[cfg(test)]
