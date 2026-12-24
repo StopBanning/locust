@@ -279,6 +279,8 @@ fn job218_memory_notice_during_a_month_read_keeps_the_new_spending_answer() {
     team["teammates"][0]["monthlyLimitUsd"] = json!(10.0);
     store.save_json("teammates.json", &team).unwrap();
     store.save_json("memories.json", &memory("First memory")).unwrap();
+    let ledger_dir = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger_dir).unwrap();
     let write_spend = |usd: f64| {
         let at = chrono::Local::now().to_rfc3339();
         let rows = [
@@ -287,7 +289,7 @@ fn job218_memory_notice_during_a_month_read_keeps_the_new_spending_answer() {
             json!({"schemaVersion":27,"recordType":"mission.event","event":{
                 "sequence":1,"occurredAt":at,"type":"run.completed","payload":{"usage":{"usd":usd}}}}),
         ];
-        std::fs::write(store.ledger_dir().unwrap().join("m_month.jsonl"),
+        std::fs::write(ledger_dir.join("m_month.jsonl"),
             rows.iter().map(|row|format!("{row}\n")).collect::<String>()).unwrap();
     };
     write_spend(1.25);
