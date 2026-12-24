@@ -291,9 +291,12 @@ fn job211_side_answer_waits_off_window_and_retains_choices_on_refusal() {
     assert_eq!(entering.recv_timeout(Duration::from_secs(30)).unwrap(), "ask-side");
     assert!(!rt.elements().into_iter().find(|e| e.key.as_deref() == Some("send-answers")).unwrap().focusable);
     press(&mut rt, "send-answers");
-    press(&mut rt, "side-chat-draft");
+    press(&mut rt, "side-chat-input");
     rt.paste("another thought");
     rt.frame(0.0);
+    let input = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("side-chat-input")).expect("the mounted side textarea");
+    assert!(input.focused, "the side textarea receives the real keyboard while the answer is held");
+    assert_eq!(rt.state.side_chat.as_ref().unwrap().draft.text, "another thought");
     assert!(words(&rt, "Which database?"));
     assert_eq!(engine.answers.lock().unwrap().len(), 1);
     release.send(Err("refused".into())).unwrap();
@@ -307,7 +310,11 @@ fn job211_side_answer_waits_off_window_and_retains_choices_on_refusal() {
     release.send(Ok(())).unwrap();
     landed.recv_timeout(Duration::from_secs(30)).unwrap();
     rt.update(|s, _| { poll_replies(s); });
+    // The card's receipt removes it immediately; let the real exit animation
+    // finish before asserting the old words are no longer drawn at all.
     rt.frame(0.0);
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("send-answers")), "the answered card cannot be used again");
+    for _ in 0..10 { rt.frame(0.05); }
     assert!(!words(&rt, "Which database?"));
     let answers = engine.answers.lock().unwrap();
     assert_eq!(answers.len(), 2);

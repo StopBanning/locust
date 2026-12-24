@@ -160,7 +160,7 @@ fn the_drawn_side_chat_uses_electrons_head_foot_and_button_geometry() {
     assert_eq!(close.label.as_deref(), Some("Close"));
     near(item(&rt, "side-chat-close-seat").rect[2], 19.0); // shell.css:21267–21271, preserved visual seat.
     let form = item(&rt, "side-chat-form");
-    let input = item(&rt, "side-chat-draft");
+    let input = item(&rt, "side-chat-input");
     let ask = item(&rt, "side-chat-send");
     assert_eq!(input.label.as_deref(), Some("Ask about this conversation"));
     near(input.rect[1] - form.rect[1], 9.0);
@@ -586,14 +586,14 @@ fn close_picks_up_a_press_outside_the_original_nineteen_point_seat() {
 fn a_side_ask_refusal_and_its_retry_keep_the_mounted_draft_and_caret() {
     let mut rt = window(tests::sample_side("completed", Vec::new()), Arc::new(Recording::default()));
     rt.state.side_question_engine = None;
-    press(&mut rt, "side-chat-draft");
+    press(&mut rt, "side-chat-input");
     rt.paste("ab");
     rt.frame(0.016);
     rt.key(Key::Left.into());
     rt.frame(0.016);
-    let before = item(&rt, "side-chat-draft").path;
+    let before = item(&rt, "side-chat-input").path;
     let check = |rt: &Runtime<State>, words: &str, caret: usize| {
-        let input = item(rt, "side-chat-draft");
+        let input = item(rt, "side-chat-input");
         assert_eq!(input.path, before, "the refusal must not replace the textarea's mounted identity");
         assert!(input.focused, "the retained draft still has the keyboard");
         let draft = &rt.state.side_chat.as_ref().unwrap().draft;
@@ -640,10 +640,10 @@ fn job210_side_stop_does_not_hold_the_window_and_a_refusal_reopens_the_button() 
     assert!(!item(&rt, "side-chat-stop").focusable, "the real Stop button is unavailable while cancelling");
     let disabled = rt.accessibility_tree().nodes.into_iter().find(|(_, n)| n.author_id() == Some("side-chat-stop")).unwrap().1.is_disabled();
     assert!(disabled);
-    press(&mut rt, "side-chat-draft");
+    press(&mut rt, "side-chat-input");
     rt.key(Key::Text("Keep this question".into()).into());
     rt.frame(0.0);
-    assert_eq!(item(&rt, "side-chat-draft").text.as_deref(), Some("Keep this question"));
+    assert_eq!(item(&rt, "side-chat-input").text.as_deref(), Some("Keep this question"));
     let xy = rt.find("side-chat-stop").unwrap();
     queue(&mut rt, xy);
     rt.frame(0.0);
@@ -654,7 +654,7 @@ fn job210_side_stop_does_not_hold_the_window_and_a_refusal_reopens_the_button() 
     rt.frame(0.3);
     assert!(item(&rt, "side-chat-stop").focusable, "a refusal restores Stop for this live answer");
     assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("The stop was refused.")));
-    assert_eq!(item(&rt, "side-chat-draft").text.as_deref(), Some("Keep this question"));
+    assert_eq!(item(&rt, "side-chat-input").text.as_deref(), Some("Keep this question"));
 }
 
 // App.tsx:11337–11344: Close sends Stop to its live answers and unmounts,
@@ -679,16 +679,16 @@ fn job210_side_close_unmounts_while_stop_is_held_and_drops_the_old_refusal() {
     assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "mission_side");
     rt.update(|s, _| s.side_chat = Some(tests::sample_side("completed", Vec::new())));
     rt.frame(0.3);
-    press(&mut rt, "side-chat-draft");
+    press(&mut rt, "side-chat-input");
     rt.key(Key::Text("New panel".into()).into());
     rt.frame(0.0);
-    assert_eq!(item(&rt, "side-chat-draft").text.as_deref(), Some("New panel"));
+    assert_eq!(item(&rt, "side-chat-input").text.as_deref(), Some("New panel"));
     release.send(Err("Old panel Stop was refused.".into())).unwrap();
     landed.recv_timeout(Duration::from_secs(30)).expect("the old Stop reply");
     rt.update(|s, _| { let _ = poll(s); });
     rt.frame(0.3);
     assert!(rt.find("side-chat-send").is_some());
-    assert_eq!(item(&rt, "side-chat-draft").text.as_deref(), Some("New panel"));
+    assert_eq!(item(&rt, "side-chat-input").text.as_deref(), Some("New panel"));
     assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("Old panel Stop was refused.")));
     assert_eq!(*engine.stops.lock().unwrap(), ["mission_side"], "no ended or replacement run is stopped");
 }
@@ -737,9 +737,10 @@ fn job211_side_decisions_hold_only_the_card_and_retry_a_refusal() {
             press(&mut rt, button);
         }
         assert_eq!(engine.decisions.lock().unwrap().len(), 1);
-        press(&mut rt, "side-chat-draft");
+        press(&mut rt, "side-chat-input");
         rt.paste("still typing");
         rt.frame(0.0);
+        assert!(item(&rt, "side-chat-input").focused, "the side textarea receives the real keyboard while the answer is held");
         assert_eq!(rt.state.side_chat.as_ref().unwrap().draft.text, "still typing");
         release.send(Err("refused".into())).unwrap();
         hear_reply(&mut rt, landed);
@@ -765,4 +766,29 @@ fn job211_side_decisions_hold_only_the_card_and_retry_a_refusal() {
         rt.frame(0.0);
         assert!(rt.find(key).is_some(), "only a known absence releases suppression");
     }
+}
+
+
+// App.tsx:4084–4101 decidingIds belongs to the approval ID, not a pane.
+#[test]
+fn job211_reopened_side_card_cannot_answer_twice_during_delivery() {
+    let (entered, entering) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let engine = Arc::new(Recording { hold_reply: Some(HeldStop {
+        window: std::thread::current().id(), entered, release: Mutex::new(released)
+    }), ..Default::default() });
+    let side = || tests::sample_side("running", vec![tests::card_for("mission_side")]);
+    let mut rt = window(side(), engine.clone());
+    let landed = reply_landing(&rt);
+    press(&mut rt, "side-approve-ap_mission_side");
+    entering.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s, _| { hide(s); s.side_chat = Some(side()); });
+    rt.frame(0.3);
+    assert!(!item(&rt, "side-deny-ap_mission_side").focusable);
+    press(&mut rt, "side-deny-ap_mission_side");
+    assert_eq!(engine.decisions.lock().unwrap().len(), 1);
+    release.send(Ok(())).unwrap();
+    hear_reply(&mut rt, landed);
+    assert!(rt.find("side-approve-ap_mission_side").is_none());
+    assert!(rt.find("side-deny-ap_mission_side").is_none());
 }

@@ -419,8 +419,7 @@ pub(super) struct ReplyJob {
 }
 
 pub(super) fn reply_pending(s: &State, mission: &str, id: &str) -> bool {
-    s.side_chat.as_ref().is_some_and(|side| s.side_reply_jobs.iter().any(|job|
-        Arc::ptr_eq(&job.mount, &side.mount) && job.mission == mission && job.id == id))
+    s.side_reply_jobs.iter().any(|job| job.mission == mission && job.id == id)
 }
 
 fn request_reply(
@@ -448,7 +447,11 @@ fn poll_replies(s: &mut State) -> bool {
     });
     let mut changed = false;
     for (mount, mission, id, result) in landed {
-        let Some(side) = s.side_chat.as_mut().filter(|side| Arc::ptr_eq(&side.mount, &mount)) else { continue };
+        let Some(side) = s.side_chat.as_mut().filter(|side| Arc::ptr_eq(&side.mount, &mount)
+            || side.turns.iter().any(|turn| turn.mission_id == mission)) else { continue };
+        // The exact run+approval id stays the same if this side panel was
+        // hidden and reopened during delivery. Nothing in a different run
+        // or a different card can be retired by the late answer.
         changed = true; // re-enable on failure, even if nothing else changed
         if matches!(result, Some(Ok(()))) {
             side.approvals.retain(|card| card.mission_id != mission || card.approval_id != id);
