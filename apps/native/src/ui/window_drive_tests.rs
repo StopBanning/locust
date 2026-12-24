@@ -82,6 +82,10 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key} on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    if key.starts_with("org-delete-") { crate::sidebar::wait_for_delete_test(rt); }
+    if key.starts_with("own-copy-remove-") || key.starts_with("own-copy-delete-") {
+        rt.update(|s, _| crate::own_copies::wait_for_remove_test(s));
+    }
     settle(rt);
 }
 
@@ -3578,11 +3582,13 @@ fn quitting_with_a_turn_running_says_so_first() {
     // A real turn, running in the engine: the guard asks the engine, not a teammate's busy mark.
     let _hook = native::hooks::install(store.clone(), fake("m1-app-server.py", "interrupt"));
     rt.update(|s, tx| crate::quit_guard_dialog::request_close(s, tx));
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     assert!(!rt.state.quit_guard.open && rt.state.quit_guard.quit_requested, "nothing running: it quits without asking");
     rt.update(|s, _| s.quit_guard = Default::default());
     type_and_send(&mut rt, "Synthetic prompt");
     pump(&mut rt, "the turn running", |s| can_stop(s));
     rt.update(|s, tx| crate::quit_guard_dialog::request_close(s, tx));
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     settle(&mut rt);
 
     assert!(rt.state.quit_guard.open);
@@ -3599,6 +3605,7 @@ fn quitting_with_a_turn_running_says_so_first() {
     rt.update(|s, tx| {
         crate::quit_guard_dialog::request_close(s, tx);
     });
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     settle(&mut rt);
     click(&mut rt, "quit-guard-quit");
     assert!(!rt.state.quit_guard.open);
@@ -3676,6 +3683,7 @@ fn quitting_asks_about_a_turn_started_outside_the_window() {
         }
         crate::quit_guard_dialog::request_close(s, tx);
     });
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     settle(&mut rt);
     assert!(rt.state.quit_guard.open, "quit without asking while a turn ran");
     assert!(!rt.state.quit_guard.quit_requested);

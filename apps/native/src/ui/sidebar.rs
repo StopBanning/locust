@@ -1133,15 +1133,12 @@ fn org_menu(s: &State, p: &Palette, mission_id: &str) -> El {
     for (label, action) in actions {
         let id = id.clone();
         let action = action.to_owned();
-        menu = menu.child(
-            text(label.to_owned())
-                .key(format!("org-{action}-{id}"))
-                .font(type_::LABEL)
-                .color(p.secondary)
-                .on_press(move |s: &mut State| {
-                    apply_org_action(s, &id, &action);
-                }),
-        );
+        let disabled = action == "delete" && s.conversation_delete_waiting;
+        let item = text(label.to_owned()).key(format!("org-{action}-{id}")).font(type_::LABEL)
+            .color(if disabled { p.muted } else { p.secondary });
+        menu = menu.child(if disabled { item.hit().disabled(true) } else {
+            item.on_press(move |s: &mut State| { apply_org_action(s, &id, &action); })
+        });
     }
     menu = menu.child(text("Snooze").font(type_::LABEL).color(p.muted));
     for choice in settled::snooze_choices(chrono::Local::now()) {
@@ -1263,11 +1260,8 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
             // Every turn of the conversation goes, as Electron's App deletes each of the row's `memberIds`: an earlier
             // turn left behind would bring the conversation back as that turn.
             let keys = row.as_ref().map(conversation_keys).unwrap_or_else(|| vec![mission_id.into()]);
-            let deleted = delete_conversation(s, &store, &keys);
-            if deleted.is_ok() {
-                after_deleting(s);
-            }
-            deleted
+            begin_delete(s, store, vec![(None, keys)]);
+            Ok(())
         }
         action if action.starts_with("snooze:") => org::settle_mission(
             &store,
@@ -1317,42 +1311,113 @@ pub(super) fn apply_org_action(s: &mut State, mission_id: &str, action: &str) {
 
 /// Delete one conversation, every turn of it (`keys`): the one path the row menu's Delete and the Conversations
 /// screen's bar both take. Refused whole while any turn runs; a conversation only in Electron's record is said so.
-pub(super) fn delete_conversation(s: &mut State, store: &crate::store::Store, keys: &[String]) -> Result<(), String> {
-    let running = locust_core::engine_api::api().running();
-    let dir = store.ledger_dir().map_err(|e| e.to_string())?;
+pub(super) struct DeleteReceipt {
+    store: crate::store::Store,
+    rows: Vec<(Option<String>, Vec<String>, Result<(), String>)>,
+}
+
+fn delete_files(store: &crate::store::Store, keys: &[String], running: &[String]) -> (Vec<String>, Result<(), String>) {
     if keys.iter().any(|k| running.contains(k)) {
-        return Err(locust_core::trash::STILL_RUNNING.to_owned());
+        return (Vec::new(), Err(locust_core::trash::STILL_RUNNING.to_owned()));
     }
+    let dir = match store.ledger_dir() {
+        Ok(dir) => dir,
+        Err(why) => return (Vec::new(), Err(why.to_string())),
+    };
     let mut deleted = Vec::new();
     let mut trash_error = None;
     for key in keys {
-        match locust_core::trash::delete_mission(&dir, key, &running) {
+        match locust_core::trash::delete_mission(&dir, key, running) {
             Ok(true) => {
                 locust_core::diagnostic_log::this_session().deleted(store.root(), key);
-                deleted.push(key.as_str());
+                deleted.push(key.clone());
             }
             Ok(false) => {}
             Err(error) => { trash_error = Some(error); break; }
         }
     }
     if deleted.is_empty() {
-        // Not in this app's record: Electron's conversations are read here, never changed.
-        return Err(trash_error.unwrap_or_else(|| locust_core::trash::ELECTRON_ONLY.to_owned()));
+        return (deleted, Err(trash_error.unwrap_or_else(|| locust_core::trash::ELECTRON_ONLY.to_owned())));
     }
-    let cleared = org::clear_org_for_deleted(store, &mut s.org, &deleted);
-    let shown = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
-    if shown.is_some_and(|id| keys.contains(&id)) {
-        s.ledger = None;
+    (deleted, trash_error.map_or(Ok(()), Err))
+}
+
+/// App.tsx's Delete uses the live set at the action, never a stale picture.
+/// One worker accepts the exact captured conversation members. A lost read
+/// refuses every selected row; it is never a list with no live turns.
+pub(super) fn begin_delete(s: &mut State, store: crate::store::Store, groups: Vec<(Option<String>, Vec<String>)>) {
+    if s.conversation_delete_waiting || groups.is_empty() { return; }
+    s.conversation_delete_waiting = true;
+    s.conversation_delete.request((store, groups), |(store, groups)| {
+        let running = locust_core::engine_api::api().running_now();
+        let rows = groups.into_iter().map(|(key, members)| {
+            let (deleted, result) = match &running {
+                Ok(running) => delete_files(&store, &members, running),
+                Err(why) => (Vec::new(), Err(why.clone())),
+            };
+            (key, deleted, result)
+        }).collect();
+        DeleteReceipt { store, rows }
+    });
+}
+
+fn apply_deleted(s: &mut State, store: &crate::store::Store, deleted: &[String]) -> Result<(), String> {
+    if deleted.is_empty() { return Ok(()); }
+    let ids: Vec<_> = deleted.iter().map(String::as_str).collect();
+    // The small pin/settled settings write uses the window's CURRENT
+    // organisation, not a snapshot which can overwrite a later rename.
+    let cleared = org::clear_org_for_deleted(store, &mut s.org, &ids);
+    let shown = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_ref());
+    if shown.is_some_and(|id| deleted.contains(id)) { s.ledger = None; }
+    s.parked_ledgers.retain(|kept| !kept.conversation.conversation_id.as_ref().is_some_and(|id| deleted.contains(id)));
+    cleared.map_err(|why| format!("Moved to Trash, but its pins and put-away marks could not be cleared: {why}"))
+}
+
+pub(super) fn poll_deleting(s: &mut State) -> bool {
+    let Some(receipt) = s.conversation_delete.take() else {
+        if s.conversation_delete_waiting && !s.conversation_delete.is_pending() {
+            s.conversation_delete_waiting = false;
+            s.status = "The deletion did not answer. Read the conversation list again.".into();
+            s.conversation_delete_error = Some(s.status.clone());
+            s.status_tone = StatusTone::Amber;
+            refresh_recent(s);
+            return true;
+        }
+        return false;
+    };
+    s.conversation_delete_waiting = false;
+    let mut any = false;
+    let mut refusal = None;
+    for (key, deleted, result) in receipt.rows {
+        if !deleted.is_empty() {
+            any = true;
+            if let Err(why) = apply_deleted(s, &receipt.store, &deleted) { refusal.get_or_insert(why); }
+            s.recent.retain(|row| !deleted.contains(&row.id));
+            if let Some(key) = key { s.missions.picked.remove(&key); }
+        }
+        if let Err(why) = result { refusal.get_or_insert(why); }
     }
-    s.parked_ledgers
-        .retain(|kept| !kept.conversation.conversation_id.as_ref().is_some_and(|id| keys.contains(id)));
-    if let Err(error) = cleared {
-        return Err(format!("Moved to Trash, but its pins and put-away marks could not be cleared: {error}"));
-    }
-    match trash_error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    if any { after_deleting(s); }
+    s.conversation_delete_error = refusal.clone();
+    if let Some(why) = refusal { s.status = why; s.status_tone = StatusTone::Amber; }
+    true
+}
+
+// App.tsx:10733–10745 shows this refusal in the main pane, even when the
+// deleted conversation was never open. Reuse the same .lc-diagnostic rule.
+pub(super) fn delete_error_view(s: &State, p: &Palette) -> Option<El> {
+    s.conversation_delete_error.as_deref().map(|why|
+        crate::failed_turn_cards::diagnostic("error", why, p).key("conversation-delete-error").role("alert"))
+}
+
+// Direct fixture helpers keep checking the same deletion body and receipt;
+// production presses use begin_delete and poll_deleting above.
+#[cfg(test)]
+pub(super) fn delete_conversation(s: &mut State, store: &crate::store::Store, keys: &[String]) -> Result<(), String> {
+    let running = locust_core::engine_api::api().running_now()?;
+    let (deleted, result) = delete_files(store, keys, &running);
+    apply_deleted(s, store, &deleted)?;
+    result
 }
 
 /// What follows a delete, once however many conversations went: the trash and storage lines, and the list read again.
@@ -3206,3 +3271,13 @@ mod sidebar_first_send_refresh_tests;
 #[cfg(test)]
 #[path = "job165_roster_tests.rs"]
 mod job165_roster_tests;
+
+#[cfg(test)]
+pub(crate) fn wait_for_delete_test(rt: &mut rune::Runtime<State>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.conversation_delete_waiting {
+        rt.update_if(|s, _| poll_deleting(s));
+        assert!(std::time::Instant::now() < deadline, "delete did not answer");
+        std::thread::yield_now();
+    }
+}

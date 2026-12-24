@@ -34,10 +34,12 @@ fn home() -> Option<PathBuf> {
 
 /// Scan, and fill the card when something is missing. True when the card has rows.
 pub(super) fn show(s: &mut State) -> bool {
+    if s.restore_applying { return true; }
     home().is_some_and(|home| show_in(s, &home))
 }
 
 pub(super) fn show_in(s: &mut State, home: &Path) -> bool {
+    if s.restore_applying { return !s.restore_folders.matches.is_empty(); }
     let Some(store) = s.data.clone() else { return false };
     let matches = restored_folders::check(&store, home);
     s.restore_folders = Finding {
@@ -78,6 +80,7 @@ fn toggle(s: &mut State, id: &str) {
 
 /// A folder the person picked for a row. Never one a teammate should not work in (index.ts `folderCaution`).
 pub(super) fn picked(s: &mut State, id: &str, path: &Path) {
+    if s.restore_applying { return; }
     let path = path.to_string_lossy().into_owned();
     if locust_core::thread_view::folder_caution(&path, s.restore_folders.home.as_deref(), cfg!(windows), None).is_some() {
         return;
@@ -98,54 +101,89 @@ fn pick(id: String, tx: &mut Tx) {
 
 /// Apply folders: every choice checked first, nothing moved while a conversation runs, then each folder moved and the
 /// open folder followed when it was one of them.
-pub(super) fn apply(s: &mut State, running: bool) {
-    let Some(store) = s.data.clone() else { return };
-    let finding = &s.restore_folders;
-    let chosen: Vec<(String, String)> =
-        finding.matches.iter().filter_map(|m| Some((m.id.clone(), finding.choices.get(&m.id)?.clone()))).collect();
-    let moves: Vec<FolderMove> = match restored_folders::moves_for(&store, &chosen, &finding.offers, finding.home.as_deref()) {
-        Ok(moves) => moves,
-        Err(said) => {
-            s.restore_folders.message = said.unwrap_or(NOT_APPLIED).to_owned();
-            return;
+pub(super) struct ApplyReceipt {
+    store: locust_core::store::Store,
+    applied: Vec<FolderMove>,
+    result: Result<(), String>,
+}
+
+fn apply_on_disk(store: locust_core::store::Store, finding: Finding, running: Result<bool, String>) -> ApplyReceipt {
+    let chosen: Vec<(String, String)> = finding.matches.iter().filter_map(|m|
+        Some((m.id.clone(), finding.choices.get(&m.id)?.clone()))).collect();
+    let mut applied = Vec::new();
+    let result = (|| {
+        let moves = restored_folders::moves_for(&store, &chosen, &finding.offers, finding.home.as_deref())
+            .map_err(|said| said.unwrap_or(NOT_APPLIED).to_owned())?;
+        if running? { return Err(restored_folders::WAIT_FOR_RUNS.to_owned()); }
+        // Only our records. The same admitted list covers all of these moves.
+        let ledgers: Vec<PathBuf> = store.ledger_dir().ok().into_iter().collect();
+        for one in moves {
+            restored_folders::apply_move(&store, &ledgers, &one)
+                .map_err(|_| restored_folders::NOT_SAVED.to_owned())?;
+            applied.push(one);
         }
-    };
-    if running {
-        s.restore_folders.message = restored_folders::WAIT_FOR_RUNS.to_owned();
-        return;
-    }
-    // Locust's own records only: Electron's ledger folder is only ever read (native.rs `electron_ledger_dir`).
-    let ledgers: Vec<PathBuf> = store.ledger_dir().ok().into_iter().collect();
-    for one in &moves {
-        if restored_folders::apply_move(&store, &ledgers, one).is_err() {
-            s.restore_folders.message = restored_folders::NOT_SAVED.to_owned();
-            return;
-        }
+        Ok(())
+    })();
+    ApplyReceipt { store, applied, result }
+}
+
+fn land_apply(s: &mut State, receipt: ApplyReceipt) {
+    for one in &receipt.applied {
         if s.home.folder_path.is_none() || s.home.folder_path.as_deref() == Some(one.old_path.as_str()) {
             let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-            if let Ok(entry) = locust_core::folders::use_folder(&store, Path::new(&one.path), &now) {
-                let _ = native::set_open_folder(&store, Path::new(&entry.path));
+            if let Ok(entry) = locust_core::folders::use_folder(&receipt.store, Path::new(&one.path), &now) {
+                let _ = native::set_open_folder(&receipt.store, Path::new(&entry.path));
                 s.home.folder_path = Some(entry.path);
                 s.home.folder_invented = false;
             }
         }
     }
-    s.restore_folders = Finding::default();
-    // App.tsx `refreshForFolder`: the team and the conversations read again for the folders they are in now. Not in a
-    // test, where it would ask the real engines.
-    if !cfg!(test) {
-        load_team(s);
+    match receipt.result {
+        Ok(()) => {
+            s.restore_folders = Finding::default();
+            if !cfg!(test) { load_team(s); }
+        }
+        Err(why) => s.restore_folders.message = why,
     }
 }
 
-/// Whether any conversation is running (engine_api, as Settings' backup does). Never in a test: the engine's turns there
-/// are other tests', so the wait is tested through `apply` itself.
-fn conversations_running() -> bool {
-    !cfg!(test) && !locust_core::engine_api::api().running().is_empty()
+// Existing direct validation tests exercise the same disk work and receipt.
+#[cfg(test)]
+pub(super) fn apply(s: &mut State, running: bool) {
+    if let Some(store) = s.data.clone() {
+        let receipt = apply_on_disk(store, s.restore_folders.clone(), Ok(running));
+        land_apply(s, receipt);
+    }
+}
+
+fn start_apply(s: &mut State) {
+    if s.restore_applying || s.restore_folders.choices.is_empty() { return; }
+    let Some(store) = s.data.clone() else { return };
+    s.restore_applying = true;
+    s.restore_apply.request((store, s.restore_folders.clone()), |(store, finding)| {
+        // App.tsx:10769–10783, main/index.ts applyRestoredFolders: the
+        // whole group waits for this fresh check, never a painted idle list.
+        let running = locust_core::engine_api::api().running_now().map(|ids| !ids.is_empty());
+        apply_on_disk(store, finding, running)
+    });
+}
+pub(super) fn poll_apply(s: &mut State) -> bool {
+    let Some(receipt) = s.restore_apply.take() else {
+        if s.restore_applying && !s.restore_apply.is_pending() {
+            s.restore_applying = false;
+            s.restore_folders.message = NOT_APPLIED.into();
+            return true;
+        }
+        return false;
+    };
+    s.restore_applying = false;
+    land_apply(s, receipt);
+    true
 }
 
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let finding = &s.restore_folders;
+    let working = s.restore_applying;
     if finding.matches.is_empty() {
         return None;
     }
@@ -172,41 +210,29 @@ pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
         if let Some(shown) = chosen.or(m.candidate.as_ref()) {
             let id = m.id.clone();
             let label = format!("Use {shown}{}", if chosen.is_some() { " ✓" } else { "" });
-            line = line.child(
-                crate::look::controls::ghost_button(&l, &label)
-                    .key(format!("restore-folders-use-{index}"))
-                    .on_press(move |s: &mut State| toggle(s, &id)),
-            );
+            let use_it = crate::look::controls::ghost_button(&l, &label).key(format!("restore-folders-use-{index}"));
+            line = line.child(if working { use_it.disabled(true).cursor(rune::Cursor::Default).hit() } else {
+                use_it.on_press(move |s: &mut State| { if !s.restore_applying { toggle(s, &id); } })
+            });
         }
         let id = m.id.clone();
-        line = line.child(
-            crate::look::controls::ghost_button(&l, "Choose…")
-                .key(format!("restore-folders-choose-{index}"))
-                .on_press_tx(move |_s: &mut State, tx: &mut Tx| pick(id.clone(), tx)),
-        );
+        let choose = crate::look::controls::ghost_button(&l, "Choose…").key(format!("restore-folders-choose-{index}"));
+        line = line.child(if working { choose.disabled(true).cursor(rune::Cursor::Default).hit() } else {
+            choose.on_press_tx(move |s: &mut State, tx: &mut Tx| { if !s.restore_applying { pick(id.clone(), tx); } })
+        });
         body = body.child(line);
     }
     let message = if finding.message.is_empty() { LATER_NOTE } else { finding.message.as_str() };
-    let none_chosen = finding.choices.is_empty();
+    let blocked = finding.choices.is_empty() || working;
+    let apply = crate::look::controls::button(&l, "Apply folders", crate::look::controls::Tone::Neutral, blocked)
+        .key("restore-folders-apply");
+    let apply = if blocked { apply.hit() } else { apply.on_press(start_apply) };
+    let later = crate::look::controls::ghost_button(&l, "Later").key("restore-folders-later");
+    let later = if working { later.disabled(true).cursor(rune::Cursor::Default).hit() } else {
+        later.on_press(|s: &mut State| { if !s.restore_applying { s.restore_folders = Finding::default(); } })
+    };
     Some(body.child(text(message.to_owned()).key("restore-folders-said").font(l.ty.body).color(l.c("text-secondary")).wrap())
-        .child(
-            row()
-                .gap(8.0)
-                .child(
-                    crate::look::controls::button(&l, "Apply folders", crate::look::controls::Tone::Neutral, none_chosen)
-                        .key("restore-folders-apply")
-                        .on_press(move |s: &mut State| {
-                            if !none_chosen {
-                                apply(s, conversations_running());
-                            }
-                        }),
-                )
-                .child(
-                    crate::look::controls::ghost_button(&l, "Later")
-                        .key("restore-folders-later")
-                        .on_press(|s: &mut State| s.restore_folders = Finding::default()),
-                ),
-        ))
+        .child(row().gap(8.0).child(apply).child(later)))
 }
 
 #[cfg(test)]

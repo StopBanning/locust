@@ -18,6 +18,7 @@ fn closing_window(working: bool, keep_running: bool, quitting: bool) -> Runtime<
     s.quit_guard.quit_requested = quitting;
     let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));
     rt.update(request_close);
+    wait_for_close_test(&mut rt);
     rt.frame(0.0);
     rt
 }

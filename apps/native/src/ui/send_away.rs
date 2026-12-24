@@ -478,6 +478,7 @@ fn stop_away(s: &mut State, started: &Started) {
 /// conversation switch and leave a fresh slot for the next conversation.
 pub(super) fn park_stop(s: &mut State) {
     let Some(turn) = s.stopping_turn.take() else { return };
+    s.stopping_receipt_pending = false;
     let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
     let on_screen_answer = std::mem::replace(&mut s.stopping, fresh);
     let acknowledged = s.stop_acknowledged.as_deref().is_some_and(|id| {

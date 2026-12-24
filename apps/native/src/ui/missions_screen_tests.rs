@@ -92,6 +92,7 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key} on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    if key == "missions-delete" { crate::sidebar::wait_for_delete_test(rt); }
     settle(rt);
 }
 

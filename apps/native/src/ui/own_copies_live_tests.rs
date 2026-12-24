@@ -66,6 +66,7 @@ impl Fixture {
         assert_eq!(self.rt.element_at(x, y).and_then(|hit| hit.key().map(str::to_owned)).as_deref(), Some(key.as_str()), "the pointer is over the actual button");
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);
+        self.rt.update(|s, _| wait_for_remove_test(s));
         // Only the render's virtual clock advances, as in the window driver's click helper.
         for _ in 0..40 {
             self.rt.frame(0.05);

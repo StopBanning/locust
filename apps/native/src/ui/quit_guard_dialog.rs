@@ -16,30 +16,62 @@ pub(super) struct Panel {
     pub confirmed: bool,
     pub kept_in_background: bool,
     pub quit_requested: bool,
+    pub(crate) close_waiting: bool,
+    pub(crate) close_read: rune::Latest<(bool, Result<(usize, Vec<String>), String>)>,
     #[cfg(any(test, target_os = "macos"))]
     pub(crate) tray: Option<crate::menu_bar::window::WindowTray>,
 }
 
 /// The turns running now, from the engine itself: a turn the door, Quick Ask or a routine started runs there too,
 /// and a teammate's busy mark can lag. Each is named by its owner, as Electron's question names them.
-fn live_runs_and_names(s: &State) -> (usize, Vec<String>) {
-    let running = locust_core::engine_api::api().running();
-    let mut names: Vec<String> = Vec::new();
+fn live_runs_and_names(store: Option<locust_core::store::Store>, roster: Vec<(String, String)>)
+    -> Result<(usize, Vec<String>), String>
+{
+    let running = locust_core::engine_api::api().running_now()?;
+    let mut names = Vec::new();
     for mission in &running {
-        let owner = s.data.as_ref().and_then(|store| locust_core::people::owner_of(store, mission));
-        let name = owner
-            .and_then(|id| s.teammates.iter().find(|t| t.id == id).map(|t| t.name.clone()))
+        let owner = store.as_ref().and_then(|store| locust_core::people::owner_of(store, mission));
+        let name = owner.and_then(|id| roster.iter().find(|(key, _)| key == &id).map(|(_, name)| name.clone()))
             .unwrap_or_else(|| "A teammate".into());
-        if !names.contains(&name) {
-            names.push(name);
+        if !names.contains(&name) { names.push(name); }
+    }
+    Ok((running.len(), names))
+}
+
+pub(super) fn poll_close(s: &mut State, tx: &mut Tx) -> bool {
+    let Some((window_only, answer)) = s.quit_guard.close_read.take() else {
+        if s.quit_guard.close_waiting && !s.quit_guard.close_read.is_pending() {
+            s.quit_guard.close_waiting = false;
+            show_close_refusal(s, "Locust's engine did not answer.".into());
+            return true;
+        }
+        return false;
+    };
+    s.quit_guard.close_waiting = false;
+    match answer {
+        Ok((mut live, mut names)) => {
+            // A send still on its way may have joined after the press.
+            if live == 0 && s.flight.is_some() {
+                names.push(s.teammates.get(s.selected).map(|t| t.name.clone()).unwrap_or_else(|| "A teammate".into()));
+                live = 1;
+            }
+            close_with(s, tx, window_only, live, names);
+        }
+        Err(why) => {
+            // An unavailable engine is not an idle one. Leave the window open
+            // and show the refusal, rather than silently skipping the question.
+            show_close_refusal(s, why);
         }
     }
-    // A send still on its way has no turn in the engine yet.
-    if running.is_empty() && s.flight.is_some() {
-        names.push(s.teammates.get(s.selected).map(|t| t.name.clone()).unwrap_or_else(|| "A teammate".into()));
-        return (1, names);
-    }
-    (running.len(), names)
+    true
+}
+
+fn show_close_refusal(s: &mut State, why: String) {
+    s.status = why.clone();
+    s.status_tone = crate::StatusTone::Amber;
+    s.quit_guard.message = why;
+    s.quit_guard.detail = "Locust could not check whether a teammate is still working. The window will stay open unless you choose to quit anyway.".into();
+    s.quit_guard.open = true;
 }
 
 /// Quit, asked first when somebody is working.
@@ -54,7 +86,35 @@ pub(super) fn request_window_close(s: &mut State, tx: &mut Tx) {
 }
 
 fn close(s: &mut State, tx: &mut Tx, window_only: bool) {
-    let (live_runs, names) = live_runs_and_names(s);
+    // An updater/app quit already under way must not be held behind an
+    // obsolete question. Cancel only the read; it has no side effects.
+    if s.quit_guard.quit_requested || s.quit_guard.confirmed {
+        s.quit_guard.close_read.cancel();
+        s.quit_guard.close_waiting = false;
+        s.quit_guard.open = false;
+        close_with(s, tx, window_only, 0, Vec::new());
+        return;
+    }
+    if s.quit_guard.open || s.quit_guard.close_waiting { return; }
+    let moment = CloseMoment {
+        app_quitting: s.quit_guard.quit_requested,
+        confirmed: s.quit_guard.confirmed,
+        ..Default::default()
+    };
+    // These routes never end work or ask a question, regardless of the list.
+    if moment.app_quitting || moment.confirmed || quit_guard::hide_to_tray_on_close(&moment, s.settings_panel.keep_running) {
+        close_with(s, tx, window_only, 0, Vec::new());
+        return;
+    }
+    let store = s.data.clone();
+    let roster = s.teammates.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
+    s.quit_guard.close_waiting = true;
+    s.quit_guard.close_read.request((store, roster, window_only), |(store, roster, window_only)| {
+        (window_only, live_runs_and_names(store, roster))
+    });
+}
+
+fn close_with(s: &mut State, tx: &mut Tx, window_only: bool, live_runs: usize, names: Vec<String>) {
     let moment = CloseMoment {
         live_runs,
         // A quit already under way (the updater installing, Quit anyway, the tray's Quit) is never stood in the way of.
@@ -99,6 +159,11 @@ fn keep_working(s: &mut State, tx: &mut Tx) {
 /// The question's own keys (Electron's `defaultId: 0`): Return answers with its first button, keeping the work going.
 /// Escape, its Cancel, is the window's (`on_key`).
 pub(super) fn handle_key(s: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if s.quit_guard.close_waiting && event.key == rune::Key::Escape {
+        s.quit_guard.close_waiting = false;
+        s.quit_guard.close_read.cancel();
+        return true;
+    }
     if !s.quit_guard.open || event.key != rune::Key::Enter || event.mods.shift || event.mods.alt {
         return false;
     }
@@ -277,3 +342,13 @@ mod quit_guard_parity_sweep_tests;
 #[cfg(test)]
 #[path = "startup_settings_port_tests.rs"]
 mod startup_settings_port_tests;
+
+#[cfg(test)]
+pub(crate) fn wait_for_close_test(rt: &mut rune::Runtime<State>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.quit_guard.close_waiting {
+        rt.update_if(poll_close);
+        assert!(std::time::Instant::now() < deadline, "quit guard did not answer");
+        std::thread::yield_now();
+    }
+}

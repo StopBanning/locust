@@ -1283,8 +1283,7 @@ mod blockers1_pdf_attach_tests;
 #[path = "restored_queue_window_persistence_tests.rs"]
 mod restored_queue_window_persistence_tests;
 
-/// How often the window looks again for a Send now's answer, or at what apps queued while a turn works.
-const STEER_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+/// How often the window looks again at what apps queued while a turn works.
 const APP_QUEUE_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The turn on screen, when it takes a message at its next step now: the mission to give it to (App.tsx@3dd0bca:
@@ -1295,7 +1294,7 @@ pub(super) fn steerable_now(s: &State) -> Option<String> {
         return None;
     }
     let tip = pane.snapshot.tip.as_str();
-    locust_core::engine_api::api().takes_mid_turn(tip).then(|| tip.to_owned())
+    crate::drawn_engine_presentation(s).is_some_and(|known| known.takes_mid_turn(tip)).then(|| tip.to_owned())
 }
 
 /// Send now on the queued card (App.tsx@3dd0bca:11202-11216): off the queue FIRST, so the run ending meanwhile cannot
@@ -1325,6 +1324,9 @@ pub(super) fn steer_queued_now(s: &mut State) -> bool {
     }
     let message_id = format!("steer_{}", composer::new_queue_id());
     s.steering.request((mission, going.text, message_id, went), |(mission, text, message_id, went): (String, String, String, Vec<composer::QueuedRow>)| {
+        // The receiver validates the live mission and current steer capability
+        // in the same request (mid_turn::steer_message). The painted snapshot
+        // is not admission, and a refusal restores the exact queue rows.
         let given = locust_core::engine_api::api().steer_message(&mission, &text, "person", &message_id);
         (went, given)
     });

@@ -1249,7 +1249,11 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.agents_install_job.set_waker(waker.clone());
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
+    s.steering.set_waker(waker.clone());
+    s.quit_guard.close_read.set_waker(waker.clone());
     s.exchange_stop_job.set_waker(waker.clone());
+    s.conversation_delete.set_waker(waker.clone());
+    s.restore_apply.set_waker(waker.clone());
     header_menu::set_folder_open_waker(s, waker.clone());
     s.handoff_job.set_waker(waker.clone());
     s.handoff_preview_clock.set_waker(waker.clone());
@@ -1909,17 +1913,15 @@ fn request_models(s: &mut State, id: String) {
 /// Native: the turn this window may stop, from the process's own registry. It survives leaving the view and
 /// reopening the turn from Recent, because ownership is the registry and not `own_turn` (cleared on every view change).
 fn native_stop_key(s: &State) -> Option<String> {
-    if s.engine != Some(Kind::Native) {
-        return None;
-    }
+    if s.engine != Some(Kind::Native) { return None; }
+    let known = drawn_engine_presentation(s)?;
     match &s.ledger {
-        Some(p) if p.snapshot.running => locust_core::engine_api::api().owned_key(
-            Some(&p.snapshot.tip),
-            p.conversation.conversation_id.as_deref(),
-        ),
+        Some(p) if p.snapshot.running => [Some(p.snapshot.tip.as_str()), p.conversation.conversation_id.as_deref()]
+            .into_iter().flatten().find(|id| !id.is_empty() && known.owns(id)).map(str::to_owned),
         Some(_) => None,
         None => selected_conversation(s)
-            .and_then(|(_, c)| locust_core::engine_api::api().owned_key(None, c.conversation_id.as_deref())),
+            .and_then(|(_, c)| c.conversation_id.as_deref())
+            .filter(|id| known.owns(id)).map(str::to_owned),
     }
 }
 
@@ -1967,7 +1969,7 @@ fn stop(s: &mut State) {
     if stop_press_ui::remembered(s) {
         return;
     }
-    if !can_stop(s) || s.stopping.is_pending() {
+    if !can_stop(s) || s.stopping.is_pending() || s.stopping_receipt_pending {
         return;
     }
     send_away::stop_pressed_again(s);
@@ -1976,14 +1978,18 @@ fn stop(s: &mut State) {
     s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
     if let Some(key) = native_stop_key(s) {
         s.stopping_turn = stop_turn.or_else(|| Some(key.clone()));
+        s.stopping_receipt_pending = true;
         s.stopping.request(key, |id| {
-            let result = locust_core::engine_api::api().stop(&id);
+            // The painted key is only an offer. The existing Stop road
+            // makes a fresh ownership check and addresses that exact run.
+            let result = stop_press_ui::stop_by_id(true, &id);
             (id, result)
         });
         return;
     }
     if let Some(own) = &s.own_turn {
         s.stopping_turn = stop_turn.or_else(|| Some(own.conversation.clone()));
+        s.stopping_receipt_pending = true;
         s.stopping.request(own.conversation.clone(), |id| {
             let result = stop_press_ui::stop_by_id(false, &id);
             (id, result)
@@ -3198,8 +3204,12 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
     let rail_flash = prompt_rail::poll(s, now, tx);
     let exchange_stopped = exchange_strip::poll(s);
     let folder_opened = header_menu::poll_folder_open(s);
+    let deleted = sidebar::poll_deleting(s);
+    let closing = quit_guard_dialog::poll_close(s, tx);
+    let copy_removed = own_copies::poll_remove(s);
+    let folders_applied = restored_folders_card::poll_apply(s);
     let approval_answered = approval_card::poll_replies(s);
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | approval_answered;
+    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | approval_answered | deleted | closing | copy_removed | folders_applied;
     if s.demo {
         return seen;
     }
@@ -3407,6 +3417,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
         }
     }
     if let Some((id, result)) = s.stopping.take() {
+        s.stopping_receipt_pending = false;
         changed = true;
         match result {
             Ok(_) => {
@@ -3433,6 +3444,11 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
             }
             Err(error) => send_away::stop_failed(s, &id, error),
         }
+    } else if s.stopping_receipt_pending && !s.stopping.is_pending() {
+        s.stopping_receipt_pending = false;
+        let id = s.stopping_turn.clone().unwrap_or_default();
+        send_away::stop_failed(s, &id, "Locust's engine did not answer.".into());
+        changed = true;
     }
 
     if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, model_request()) {
@@ -4107,6 +4123,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // and goes. App.tsx:10758 adds a sibling, not a new parent of the screen.
     let mut thread = col().grow(1.0).h_full()
         .min_w(if changes_shown || reserve_two_panes || file_viewer_shown { 0.0 } else { 380.0 })
+        // The permanent zero-height lane holds the conditional diagnostic
+        // without renaming the screen's scroll and input seats.
+        .child(col().key("conversation-delete-error-lane").children(sidebar::delete_error_view(s, &p)))
         .child(if pane_note || pane_receipts.is_some() { thread.grow(1.0).min_h(0.0) } else { thread })
         .children(pane_receipts)
         .children(crate::keychain_note::view(pane_note, p.dark).map(|note| note.shrink_weight(0.0)));
@@ -5529,3 +5548,7 @@ mod changes_slot_tests;
 #[cfg(test)]
 #[path = "ui/fresh_route_171_tests.rs"]
 mod fresh_route_171_tests;
+
+#[cfg(test)]
+#[path = "ui/engine_action_window_tests.rs"]
+mod engine_action_window_tests;

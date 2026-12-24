@@ -1139,7 +1139,10 @@ fn keep_files(
     // folder or writing Keep. In Native the engine's running IDs include
     // the actual mission ID as well as aliases: match only the recorded IDs.
     let engine = locust_core::engine_api::api();
-    let active = engine.running_now().unwrap_or_else(|_| engine.running());
+    // An unanswered ownership read is not evidence that there is nobody
+    // writing in these copies. A definite Stop refusal below still does not
+    // block Keep, as Electron does.
+    let active = engine.running_now()?;
     for column in cmp.slots.iter().filter(|column| column.slot != slot) {
         for id in active.iter().filter(|id| !id.starts_with("pending:") && column.mission_ids.contains(id)) {
             let _ = engine.stop(id);
