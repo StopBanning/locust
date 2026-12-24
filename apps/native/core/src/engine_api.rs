@@ -235,8 +235,9 @@ pub trait EngineApi: std::marker::Send + Sync {
         let _ = change;
         Err("This engine serves no door.".into())
     }
-    /// Live relay notices & starting indicator for a set of mission ids in the visible conversation.
+    /// The turns whose record could not be written, each with what is said about it. None when the engine cannot say.
     fn ledger_failures(&self) -> Option<std::collections::BTreeMap<String, String>> { None }
+    /// Live relay notices & starting indicator for a set of mission ids in the visible conversation.
     fn relay_live_state(&self, mission_ids: &[String]) -> native::RelayLiveState {
         let _ = mission_ids;
         native::RelayLiveState::default()

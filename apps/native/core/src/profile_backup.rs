@@ -1662,8 +1662,7 @@ mod tests {
                     }
                 } else if p.extension().is_some_and(|e| e == "rs") {
                     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    // window_fixture.rs is only compiled with the test-hooks feature: the app keeps nothing it names.
-                    if name.ends_with("_tests.rs") || name == "tests.rs" || name == "window_fixture.rs" {
+                    if name.ends_with("_tests.rs") || name == "tests.rs" {
                         continue;
                     }
                     // This mounted-window fixture is compiled ONLY with

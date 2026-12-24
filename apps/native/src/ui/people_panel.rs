@@ -2458,13 +2458,6 @@ fn remove_on_disk(store:&crate::store::Store,id:&str,demo:bool)->Result<bool,Str
     Ok(own)
 }
 
-/// Compatibility for the protected context-menu caller until its one-line
-/// substitution with request_remove. Both roads use the same transaction.
-pub(crate) fn remove_and_stop(s:&State,id:&str)->Result<(),String> {
-    let store=s.data.as_ref().ok_or("No native data folder")?;
-    if remove_on_disk(store,id,s.demo)? {crate::browser_panel::forget_sign_ins(s,id);}
-    Ok(())
-}
 struct RemoveAction {
     id:String,
     scope:ReadScope,
@@ -2483,7 +2476,7 @@ struct RemoveAnswer {
 /// profile reload on the same worker after the once-accepted removal.
 pub(crate) fn request_remove(s:&mut State,id:&str) {
     if s.people_panel.remove_action.is_some() || !s.teammates.iter().any(|mate|mate.id==id) {return;}
-    let (Some(store),Some(scope))=(s.data.clone(),ReadScope::current(s)) else {s.people_panel.error="No native data folder".into();return;};
+    let (Some(store),Some(scope))=(s.data.clone(),ReadScope::current(s)) else {remove_refused(s,team_is_shown(s),"No native data folder".into());return;};
     let team_revision=s.people_panel.team_revision;
     let routine_revision=s.routines.read_revision;
     let rule_revision=s.people_panel.rule_removals.revision;
@@ -2534,11 +2527,24 @@ fn poll_remove(s:&mut State)->bool {
             }
         }
         Err(words)=>{
-            if pending.from_team {s.people_panel.error=words;}
-            else {s.status=words;s.status_tone=StatusTone::Amber;}
+            remove_refused(s,pending.from_team,words);
         }
     }
     true
+}
+/// A removal that was refused says why where it was asked: on the Team page, else in the status line.
+fn remove_refused(s:&mut State,from_team:bool,words:String) {
+    if from_team {s.people_panel.error=words;}
+    else {s.status=words;s.status_tone=StatusTone::Amber;}
+}
+#[cfg(test)]
+pub(super) fn wait_for_remove_test(s:&mut State) {
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while s.people_panel.remove_action.is_some() {
+        poll_remove(s);
+        assert!(std::time::Instant::now()<until,"the removal never answered");
+        std::thread::yield_now();
+    }
 }
 fn forget_drawn_teammate(s:&mut State,id:&str) {
     let mut loaded=s.people_panel.team.clone();

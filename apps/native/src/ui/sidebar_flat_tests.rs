@@ -639,6 +639,12 @@ fn job207_teammate_menu_window(layout: &str, busy: bool) -> (crate::org::tests::
     (dir,store,rt)
 }
 
+/// The removal is written away from the window's thread: waits for its answer, then draws it.
+fn land_removal(rt: &mut Runtime<State>) {
+    rt.update(|s,_| crate::people_panel::wait_for_remove_test(s));
+    for _ in 0..8 { rt.frame(0.05); }
+}
+
 fn job207_open_teammate_menu(rt: &mut Runtime<State>, key: &str) {
     let (x,y) = rt.find(key).expect(key);
     rt.secondary_down(x,y); rt.secondary_up(x,y);
@@ -661,6 +667,7 @@ fn job207_teammate_menu_on_roster_and_rail_arms_then_removes_only_the_idle_teamm
         assert_eq!(locust_core::people::team(&store).unwrap()["teammates"].as_array().unwrap().len(),2);
         for _ in 0..16 { rt.frame(0.05); }
         press(&mut rt,"row-menu-item-remove-teammate");
+        land_removal(&mut rt);
         let kept = locust_core::people::team(&store).unwrap();
         assert_eq!(kept["teammates"].as_array().unwrap().len(),1);
         assert_eq!(kept["teammates"][0]["teammateId"],"tm_sage");
@@ -715,6 +722,7 @@ fn a_teammate_removed_while_working_has_their_own_run_stopped_and_is_gone() {
     rt.update(|s, _| s.demo = false);
     for _ in 0..16 { rt.frame(0.05); }
     press(&mut rt, "row-menu-item-remove-teammate");
+    land_removal(&mut rt);
     let kept = locust_core::people::team(&store).unwrap();
     assert_eq!(kept["teammates"].as_array().unwrap().iter().map(|t| t["teammateId"].as_str().unwrap()).collect::<Vec<_>>(), ["tm_sage"]);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -764,6 +772,7 @@ fn a_double_click_on_remove_only_arms_it() {
     assert!(layout(&rt, "row-menu-item-remove-teammate-label").is_some(), "the armed choice still stands");
     for _ in 0..16 { rt.frame(0.05); }
     press(&mut rt, "row-menu-item-remove-teammate");
+    land_removal(&mut rt);
     assert_eq!(kept(&store), 1, "a press of its own is the answer");
 }
 
