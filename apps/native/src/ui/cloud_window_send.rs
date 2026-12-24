@@ -102,6 +102,8 @@ pub(crate) fn queue_admission(s: &State, row: &composer::QueuedRow) -> Result<Op
     };
     if !s.cloud_computer.switch { return Err(UNAVAILABLE.into()); }
     if row.cloud_after.is_none() { return Err(CHOICE_UNKNOWN.into()); }
+    // A send of its own that nobody can vouch for may be running on this same copy.
+    if pending_here(s) || uncertain_here(s).is_some() { return Err(UNCERTAIN.into()); }
     let agent = offered_agent(s).filter(|a| a.map_or("opencode", CloudAgent::as_str) == runtime)
         .ok_or(UNAVAILABLE)?;
     if crate::composer_target(s).and_then(|t| t.conversation_id()) != Some(row.key.as_str()) { return Err(CHOICE_UNKNOWN.into()); }

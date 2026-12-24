@@ -372,12 +372,73 @@ fn a_late_edit_removal_leaves_the_replacement_draft_or_route_alone() {
         release.send(()).unwrap();
         land(&mut rt, &ready);
         assert_eq!(pairs(&disk.rows()), [("run_other", "Keep these.")]);
-        assert_eq!(pairs(&rt.state.queue_rows), [("run_other", "Keep these.")]);
+        // The words went to no box, so they go back where they were queued: held, never lost and never sent alone.
+        writing.recv_timeout(WAIT).expect("the words are put back");
+        release.send(()).unwrap();
+        land(&mut rt, &ready);
+        let both = [("run_one", "Old queued words."), ("run_other", "Keep these.")];
+        assert_eq!(pairs(&disk.rows()), both);
+        assert_eq!(pairs(&rt.state.queue_rows), both);
+        assert_eq!(rt.state.queue_rows[0].attachments, ["old.txt"]);
+        assert_eq!(rt.state.queue_rows[0].held.as_deref(), Some(QUEUED_SEND_NOT_ACKNOWLEDGED));
+        assert!(rt.state.queue_rows[1].held.is_none());
         let (words, attachment) = if change_route { ("Working draft.", "working.txt") } else { ("My newer draft.", "new.txt") };
         assert_eq!(rt.state.draft.text, words, "late Edit must not replace a newer draft or route");
         assert_eq!(rt.state.attached, [attachment]);
         assert!(!rt.state.off_the_queue, "the replacement draft was never taken off the queue");
     }
+}
+
+fn press_edit(rt: &mut Runtime<State>) {
+    let [x, y, w, h] = rt.elements().iter().find(|e| !e.exiting
+        && e.text.as_deref() == Some(composer::EDIT_LABEL) && e.path.contains("/queued"))
+        .expect("the rendered queue's Edit").rect;
+    rt.pointer_down(x + w / 2., y + h / 2.);
+    rt.pointer_up(x + w / 2., y + h / 2.);
+    rt.frame(0.016);
+}
+
+/// The put-back is a second write. When it fails, the window still holds every row, so the next one saves them all.
+#[test]
+fn words_put_back_by_a_failed_write_are_still_there_for_the_next_one() {
+    let disk = Disk::new(json!([
+        {"id":"one","key":"run_one","text":"Old queued words."},
+        {"id":"other","key":"run_other","text":"Keep these."}
+    ]));
+    let mut s = disk.state();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let count = writes.clone();
+    s.queue_io.write_hook = Some(Arc::new(move |store, rows| {
+        if count.fetch_add(1, Ordering::SeqCst) == 1 { return Err("Fixture disk is full".into()); }
+        composer::write_queue(store, rows).map(|_| ())
+    }));
+    let (mut rt, ready) = window(s);
+    land(&mut rt, &ready);
+    press_edit(&mut rt);
+    rt.update(|s, _| { s.draft.replace_text("My newer draft."); });
+    land(&mut rt, &ready);
+    land(&mut rt, &ready);
+    assert_eq!(writes.load(Ordering::SeqCst), 2);
+    let both = [("run_one", "Old queued words."), ("run_other", "Keep these.")];
+    assert_eq!(pairs(&rt.state.queue_rows), both);
+    assert!(rt.state.queue_error.as_deref().is_some_and(|e| e.contains("still here")));
+    assert_eq!(pairs(&disk.rows()), [("run_other", "Keep these.")]);
+    rt.update(|s, _| { assert!(add(s, "One more.".into(), vec![])); });
+    land(&mut rt, &ready);
+    let mut saved = pairs(&disk.rows()).into_iter().map(|(k, t)| (k.to_owned(), t.to_owned())).collect::<Vec<_>>();
+    assert_eq!(saved.pop().unwrap().1, "One more.");
+    assert_eq!(saved, both.map(|(k, t)| (k.to_owned(), t.to_owned())));
+}
+
+/// Quitting while Edit's removal is being saved: the box is closing, so the words stay in the saved queue.
+#[test]
+fn quitting_during_an_edit_keeps_the_words_in_the_saved_queue() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"Old queued words."}]));
+    let (mut rt, ready) = window(disk.state());
+    land(&mut rt, &ready);
+    press_edit(&mut rt);
+    rt.update(|s, tx| assert!(flush_queue_for_quit(s, tx).is_ok()));
+    assert_eq!(pairs(&disk.rows()), [("run_one", "Old queued words.")]);
 }
 
 // case: a-restored-queue-waits-for-send.test.ts:82–87; conversationQueue.ts:20–34 — an unreadable

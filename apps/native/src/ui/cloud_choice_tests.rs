@@ -685,3 +685,70 @@ fn job214_d4_a_pending_cloud_conversion_has_its_own_queue_address_until_the_rece
     assert_eq!(rows[0].key,"older");
     assert_eq!(rows[0].cloud_after.as_deref(),Some("first_cloud"));
 }
+
+/// A box on the cloud with its queue read from disk, in a conversation whose last turn ran on this computer.
+fn cloud_box_with_queue(rows: serde_json::Value) -> (World, Runtime<State>, std::sync::mpsc::Receiver<()>) {
+    let (world, mut rt) = cloud_send_box("codex");
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        s.cloud_computer.test_admission = Some(Arc::new(|_, _| panic!("nothing is sent to the cloud")));
+        let path = crate::composer::queue_store::queue_path(s.data.as_ref().unwrap()).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::json!({"schemaVersion":1,"rows":rows}).to_string()).unwrap();
+        s.queue_io.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        crate::composer_wiring::begin_queue_for_test(s);
+    });
+    landed.recv_timeout(std::time::Duration::from_secs(30)).expect("initial disk read");
+    rt.update_if(|s, tx| crate::composer_wiring::poll_queue_io(s, tx));
+    (world, rt, landed)
+}
+
+/// A saved row with no cloud turn before it could be neither sent nor handed on. The words stay in the box, and it says why.
+#[test]
+fn a_cloud_message_behind_a_local_turn_stays_in_the_box_and_says_why() {
+    let (world, mut rt, _landed) = cloud_box_with_queue(serde_json::json!([]));
+    rt.update(|s, _| {
+        s.conversations.get_mut("codec").unwrap().turns = vec![
+            ("You".into(), "A local turn".into()), ("Codec".into(), "Working here".into())];
+        s.flight = Some(crate::Flight { teammate_id:"codec".into(), conversation_id:Some("older".into()),
+            header:Some(s.teammates[0].clone()), after_tip:None, message:None });
+    });
+    press(&mut rt, "composer");
+    rt.paste("Then do this there");
+    settle(&mut rt);
+    press(&mut rt, "send");
+    assert!(!rt.state.queue_io.writing(), "nothing is saved that could never be sent");
+    assert!(rt.state.queue_rows.is_empty());
+    assert_eq!(rt.state.draft.text, "Then do this there");
+    assert!(rt.state.composer_note.as_deref().is_some_and(|n| n.contains("still working")), "{:?}", rt.state.composer_note);
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+}
+
+/// A send nobody can vouch for may be running on the same copy, so nothing queued follows it there.
+#[test]
+fn a_queued_cloud_message_waits_while_an_earlier_send_is_unconfirmed() {
+    let (world, mut rt, _landed) = cloud_box_with_queue(serde_json::json!([
+        {"id":"q","key":"older","text":"Follow up there","cloudRuntime":"codex","cloudAfter":"cloud_turn"}]));
+    let row = rt.state.queue_rows[0].clone();
+    assert!(super::queue_admission(&rt.state, &row).is_ok(), "the row could go before the unconfirmed send");
+    rt.update(|s, _| {
+        let key = super::composer_key(s).unwrap();
+        s.cloud_computer.uncertain_sends.insert(key, crate::composer::BoxDraft { words:"Sent, maybe".into(), files:vec![], why:None });
+    });
+    assert!(super::queue_admission(&rt.state, &row).err().is_some_and(|why| why.contains("may already have been sent")));
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+}
+
+/// A row whose cloud copy was never confirmed cannot be sent, so Edit has to give its words back.
+#[test]
+fn edit_gives_back_the_words_of_an_unconfirmed_cloud_row_and_says_to_check_where_they_go() {
+    let (_world, mut rt, landed) = cloud_box_with_queue(serde_json::json!([
+        {"id":"q","key":"older","text":"Follow up there","cloudRuntime":"codex"}]));
+    rt.update(|s, _| { assert!(crate::composer_wiring::unqueue(s, true)); });
+    landed.recv_timeout(std::time::Duration::from_secs(30)).expect("the removal lands");
+    rt.update_if(|s, tx| crate::composer_wiring::poll_queue_io(s, tx));
+    assert_eq!(rt.state.draft.text, "Follow up there");
+    assert!(rt.state.queue_rows.is_empty());
+    assert!(rt.state.composer_note.as_deref().is_some_and(|n| n.contains("Check where it goes")), "{:?}", rt.state.composer_note);
+}

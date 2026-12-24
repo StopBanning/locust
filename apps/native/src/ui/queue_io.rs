@@ -55,6 +55,8 @@ impl QueueIo {
     }
 }
 
+const CLOUD_WAITS_FOR_THE_TEAMMATE: &str = "Not sent: this teammate is still working. Send this to the cloud computer when that turn has finished.";
+
 #[derive(PartialEq)]
 struct DraftAtPress {
     key: Option<String>,
@@ -137,7 +139,9 @@ pub(super) fn begin(s: &mut State, store: store::Store) {
 fn row(s: &State, text: String, attachments: Vec<String>) -> Option<composer::QueuedRow> {
     let (key, wait_for) = queue_route(s);
     let (cloud_runtime, cloud_after) = crate::cloud_window::queue_route_for_cloud(s);
-    if cloud_runtime.is_some() && key != queue_key_now(s) || cloud_runtime.is_none() && cloud_after.is_some() { return None; }
+    // Without a cloud turn before it, or one starting now, a saved row could never be sent: keep it in the box.
+    let nowhere = cloud_after.is_none() && crate::send_away::cloud_queue_waiting(s).is_none();
+    if cloud_runtime.is_some() && (nowhere || key != queue_key_now(s)) || cloud_runtime.is_none() && cloud_after.is_some() { return None; }
     Some(composer::QueuedRow {
         id: composer::new_queue_id(), key: key?, wait_for, text, origin: composer::Origin::Person,
         attachments, issue: None, restored: false, held: None, retry_at: None, tries: None, cloud_runtime, cloud_after,
@@ -169,7 +173,12 @@ pub(super) fn add(s: &mut State, text: String, attachments: Vec<String>) -> bool
 
 pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typed: String, running: bool, send_now: bool) {
     if !crate::send_away::claim_queue(s) { return; }
-    let Some(mut row) = row(s, text, attachments) else { return; };
+    let Some(mut row) = row(s, text, attachments) else {
+        if crate::cloud_window::selected_agent(s).is_some() {
+            s.composer_note = Some(CLOUD_WAITS_FOR_THE_TEAMMATE.into());
+        }
+        return;
+    };
     row.issue = crate::issue_list::staged_for(s, &typed).map(|issue| issue.to_json());
     let draft = DraftAtPress::capture(s);
     let repeats = s.queue_io.deferred.iter().chain(s.queue_io.writing.iter()).any(|intent|
@@ -209,7 +218,7 @@ fn start_edit(s: &mut State) {
                 row.attachments = own.iter().flat_map(|r| r.attachments.iter().cloned()).collect();
                 *originals = own.iter().map(|r| (**r).clone()).collect();
                 let ids: std::collections::HashSet<_> = own.iter().map(|r| &r.id).collect();
-                s.queue_rows.iter().filter(|r| !ids.contains(&r.id)).cloned().collect()
+                s.queue_rows.iter().filter(|r| r.key != row.key || !ids.contains(&r.id)).cloned().collect()
             }
             Intent::FinishReceipt => unreachable!("Receipt cleanup writes immediately"),
             Intent::ClosingRestore => unreachable!("Closing restore writes immediately"),
@@ -353,14 +362,22 @@ pub(super) fn finish_known_refusal(s: &mut State, ids: Vec<String>) {
     finish_proven_receipts(s);
 }
 
+/// Put words that left the saved queue but reached no box or turn back at the front, held. They are in the window's
+/// list before the write, so a write that fails leaves them, and every other row, for the next one.
+fn put_back(s: &mut State, mut originals: Rows) {
+    for original in &mut originals { original.held.get_or_insert_with(|| QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
+    originals.append(&mut s.queue_rows);
+    s.queue_rows = originals.clone();
+    write(s, originals, Intent::ClosingRestore);
+}
+
 fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
     if s.queue_io.closing {
         // A Send whose removal has just landed must not start a turn during shutdown.
         // Put the original rows back through the same bounded background write.
-        if let Intent::Send { mut originals, .. } = intent {
-            for original in &mut originals { original.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into()); }
-            originals.append(&mut s.queue_rows);
-            write(s, originals, Intent::ClosingRestore);
+        // Words taken out for Edit would go to a box that is about to close.
+        if let Intent::Send { originals, .. } | Intent::Remove { edit: true, originals, .. } = intent {
+            put_back(s, originals);
         }
         return;
     }
@@ -387,13 +404,9 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
             }
             s.off_the_queue = edit;
         }
-        Intent::Remove { row, edit: true, mut originals, .. } if row.cloud_runtime.is_some() => {
-            // The user moved or changed routes while the removal was being
-            // saved. Keep the original words at their recorded cloud address.
-            for original in &mut originals { original.restored = true; }
-            originals.append(&mut s.queue_rows);
-            write(s, originals, Intent::ClosingRestore);
-        }
+        // The box moved, was typed in or changed routes while the removal was being saved. Electron's Edit always
+        // hands the words back (App.tsx); here they go back where they were queued.
+        Intent::Remove { edit: true, originals, .. } => put_back(s, originals),
         Intent::Send { row, originals, draft } => {
             let ids = originals.iter().map(|original| original.id.clone()).collect();
             s.queue_originals = originals;

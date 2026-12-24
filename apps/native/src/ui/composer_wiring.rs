@@ -1,5 +1,6 @@
 use super::*;
 
+const EDITED_FROM_THE_CLOUD_QUEUE: &str = "This was waiting for your cloud computer. Check where it goes before you press Send.";
 const QUEUED_SEND_NOT_ACKNOWLEDGED: &str = "not sent — press Send to try again";
 
 #[path = "queue_io.rs"]
@@ -501,20 +502,19 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
         return false;
     };
     if edit && front.cloud_runtime.is_some() {
-        // The draft has no pinned previous mission. Only an unchanged,
-        // confirmed cloud address can safely be returned to it.
+        // The box has no pinned previous mission. The words always come back, as Electron's Edit gives them back, and
+        // when the box would no longer send them to the same cloud copy it says so before the person presses Send.
         let (runtime, mission) = crate::cloud_window::queue_route_for_cloud(s);
         if !s.cloud_computer.switch || mission.is_none() || mission != front.cloud_after
             || runtime != front.cloud_runtime || crate::cloud_window::selected_agent(s).is_none() {
-            s.composer_note = Some("This queued message belongs to a different or unconfirmed cloud copy. Send it from the queue, or discard it.".into());
-            return false;
+            s.composer_note = Some(EDITED_FROM_THE_CLOUD_QUEUE.into());
         }
     }
     if s.queue_io.managed() { return queue_io::remove(s, front, edit); }
     let before = s.queue_rows.clone();
     let own = composer::queued_in(&s.queue_rows, Some(&front.key));
     let ids: std::collections::HashSet<_> = composer::queue::displayed_queue(&own).into_iter().map(|r| r.id.clone()).collect();
-    s.queue_rows.retain(|row| !ids.contains(&row.id));
+    s.queue_rows.retain(|row| row.key != front.key || !ids.contains(&row.id));
     if !persist_queue(s) {
         s.queue_rows = before;
         return false;
