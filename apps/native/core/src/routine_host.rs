@@ -260,6 +260,16 @@ impl Host for LiveHost {
         self.updates.lock().unwrap_or_else(|e| e.into_inner()).push(update);
     }
 
+    fn asks_first(&self,name:Option<&str>,routine:&str,step:u64,mission:&str){
+        self.notify(Update::AskFirst{name:name.map(str::to_owned),routine:routine.to_owned(),step});
+        crate::engine_api::changed();
+        // Routine runner's worker, never the window. An uncertain alert
+        // is not an uncertain run admission and is never attempted again.
+        let _=crate::engine_api::api().alert_event(crate::phone_alert_owner::Event::RoutineOk{
+            mission:mission.to_owned(),step,name:name.map(str::to_owned)});
+    }
+
+
     fn copies(&self) -> Option<&RoutineCopies> {
         Some(&self.copies)
     }

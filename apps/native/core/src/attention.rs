@@ -36,6 +36,17 @@ pub fn decision_text(teammate: Option<&str>, question: &str, conversation: Optio
     (title, format!("{} · the run waits for your answer.", clip(question, 140)))
 }
 
+/// main/index.ts:4433 and attention.ts:188–192.
+pub fn routine_question(name:Option<&str>,routine:&str,step:u64)->(String,String){
+    decision_text(name,&format!("Routine \"{routine}\": step {step} waits for your OK. Go ahead under Routines."),None)
+}
+
+/// main/attention.ts:193–197.
+pub fn connect_text(name:&str)->(String,String){
+    (format!("{} wants to use your Locust team",name.chars().take(60).collect::<String>()),
+     "Allow or deny it in Locust’s window. Nothing is connected until you do.".to_owned())
+}
+
 /// conversationAttentionTitle (index.ts): the conversation's name as the sidebar's titles keep it, the turn's own or,
 /// walking back through what each turn continued (500 at most, a loop stopped), the oldest one titled; else the first
 /// turn's words; else "Conversation". One line, 100 characters at most. `metadata_of` reads a turn's record.

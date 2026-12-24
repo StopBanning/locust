@@ -2628,6 +2628,10 @@ pub(super) fn poll(s: &mut State) -> bool {
                     s.status = message;
                 }
             }
+            Update::AskFirst{name,routine,step}=>{
+                let (title,body)=locust_core::attention::routine_question(name.as_deref(),&routine,step);
+                crate::attention_watch::desktop(s,&title,&body);
+            }
             Update::RecoveryChanged => reload_now = true,
             Update::Blocked { name, message, retry_at, .. } => {
                 let at = local_time(&json!(retry_at));

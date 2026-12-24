@@ -53,6 +53,24 @@ pub(super) fn set_waker(s: &State, wake: Waker) {
     s.attention_reads.job.set_waker(wake);
 }
 
+/// Other window-owned attention producers use exactly the same focus and
+/// platform check as turn notifications (main/attention.ts).
+#[cfg(test)]
+pub(super) fn capture_desktop_test(s:&mut State,notify:Notifier){
+    s.attention_reads.test_notify=Some(notify);
+}
+
+pub(super) fn desktop(s:&State,title:&str,body:&str){
+    #[cfg(test)]
+    let supported=crate::notify::supported()||s.attention_reads.test_notify.is_some();
+    #[cfg(not(test))]
+    let supported=crate::notify::supported();
+    if !attention::should_notify(s.window_focused,supported){return;}
+    #[cfg(test)]
+    if let Some(show)=&s.attention_reads.test_notify {show(title,body,None);return;}
+    crate::notify::show(title,body,None);
+}
+
 /// Checks the native engine once per poll. Returns whether anything changed on screen (nothing does: a notification
 /// is the system's).
 pub(super) fn poll(s: &mut State) -> bool {

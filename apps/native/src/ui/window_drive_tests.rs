@@ -2855,6 +2855,14 @@ fn a_step_that_waits_for_your_ok_shows_its_card_and_go_ahead_runs_the_next_step(
         "handOffs": [{}, {"askFirst": true}]}));
     let _g = native::hooks::install(store.clone(), fake("m1-app-server.py", "cards-routine"));
     open_routines(&mut rt);
+    let notices=std::sync::Arc::new(std::sync::Mutex::new(Vec::<(String,String)>::new()));
+    let capture=notices.clone();
+    rt.update(|s,_|{
+        s.window_focused=false;
+        crate::attention_watch::capture_desktop_test(s,std::sync::Arc::new(move|title,body,_|{
+            capture.lock().unwrap().push((title.to_owned(),body.to_owned()));
+        }));
+    });
     click(&mut rt, &format!("routine-run-{id}"));
     pump(&mut rt, "the wait for an OK", |s| s.routines.file["routines"][0]["execution"]["waitsForOk"] == true);
     settle(&mut rt);
@@ -2870,6 +2878,9 @@ fn a_step_that_waits_for_your_ok_shows_its_card_and_go_ahead_runs_the_next_step(
     ] {
         assert!(card.contains(said), "{said}\n---\n{card}");
     }
+    let expected="Routine \"Ship the fix\": step 2 waits for your OK. Go ahead under Routines. · the run waits for your answer.";
+    pump(&mut rt,"the routine's actual desktop notification",|_|notices.lock().unwrap().iter().any(|(_,body)|body==expected));
+    assert_eq!(notices.lock().unwrap().iter().filter(|(_,body)|body==expected).count(),1);
     assert_eq!(routine_turns(&store).len(), 1, "step 2 waits");
     click(&mut rt, &format!("routine-go-ahead-{id}"));
     pump(&mut rt, "the run to finish", |s| s.routines.file["routines"][0]["runs"] == 1);

@@ -24,6 +24,7 @@ thread_local! {
 struct ReadSignal {
     revision: AtomicU64,
     wake: Mutex<Option<Waker>>,
+    asked: Mutex<Vec<String>>,
 }
 impl ReadSignal {
     fn changed(&self) {
@@ -295,6 +296,15 @@ fn owner_for(slot: &Mutex<Option<Owner>>, store: locust_core::store::Store, rela
         let event=signal.clone();
         let still=active.clone();
         options.changed=Arc::new(move |_| { if still.load(Ordering::Acquire) { event.changed(); } });
+        let event=signal.clone();
+        let still=active.clone();
+        options.asked=Arc::new(move|name|{
+            if still.load(Ordering::Acquire){
+                event.asked.lock().unwrap_or_else(|e|e.into_inner()).push(name.to_owned());
+                event.changed();
+            }
+        });
+
         let remote=Arc::new(RemoteMcp::new(options));
         remote.load();
         if !active.load(Ordering::Acquire) { remote.dispose(); return None; }
@@ -345,6 +355,15 @@ pub(super) fn dispose() {
     }
 }
 
+fn show_asked(s:&State,owner:&Owner){
+    if !owner.active.load(Ordering::Acquire){return;}
+    let asked=std::mem::take(&mut *owner.signal.asked.lock().unwrap_or_else(|e|e.into_inner()));
+    for name in asked {
+        let(title,body)=locust_core::attention::connect_text(&name);
+        crate::attention_watch::desktop(s,&title,&body);
+    }
+}
+
 /// What the pairing shows. Each ordinary window look may ask for one
 /// background look (which keeps tick's due write). Its completion wakes the
 /// window once. Consuming an unchanged answer does not start another read:
@@ -365,6 +384,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.remote_mcp_read.scope=wanted.clone();
         s.remote_mcp_read.active=wanted.as_ref().map(|_|Arc::new(AtomicBool::new(true)));
     }
+    if let Some(owner)=&s.remote_mcp_read.owner {show_asked(s,owner);}
     if let Some(job) = &s.phone_anywhere_link.remote_mcp_change {
         match job.try_recv() {
             Ok(now) => {
@@ -394,6 +414,7 @@ pub(super) fn poll(s: &mut State) -> bool {
             changed=true;
         }
         let read_again=answer.owner.signal.revision.load(Ordering::Acquire)!=answer.revision;
+        show_asked(s,&answer.owner);
         s.remote_mcp_read.owner=Some(answer.owner);
         if !read_again { return changed; }
     }
@@ -1326,6 +1347,51 @@ mod worker_tests {
         wait_for_test("the unchanged MCP look",||!rt.state.remote_mcp_read.job.is_pending());
         assert!(!poll(&mut rt.state));
         assert!(!rt.state.remote_mcp_read.job.is_pending());
+    }
+
+    #[test]
+    fn job218_remote_app_asking_raises_one_desktop_notice_only_while_away(){
+        use locust_core::remote_mcp::{RemoteMcpAsk,AskKind};
+        let profile=Profile::new();
+        let relay=HeldRelay::new("https://fixture.invalid/mcp");
+        let (mut rt,woke)=mounted(&profile,relay);
+        let shown=Arc::new(Mutex::new(Vec::<(String,String)>::new()));
+        let notices=shown.clone();
+        rt.update(|s,_|{
+            s.window_focused=false;
+            crate::attention_watch::capture_desktop_test(s,Arc::new(move|title,body,_|{
+                notices.lock().unwrap().push((title.to_owned(),body.to_owned()));
+            }));
+        });
+        rt.update_if(|s,_|poll(s));
+        landed(&mut rt,&woke,"https://fixture.invalid/mcp");
+        let remote=rt.state.remote_mcp_read.owner.as_ref().unwrap().remote.clone();
+        let worker=remote.clone();
+        let ask=std::thread::spawn(move||worker.answer(&RemoteMcpAsk{
+            ask:"fixture-connect".into(),kind:AskKind::Connect,auth:None,
+            body:json!({"client_id":"fixture-app","client":"Fixture app","redirect":"https://fixture.test/return","challenge":"a".repeat(43),"match":"123456"}).to_string()
+        }));
+        let until=Instant::now()+Duration::from_secs(30);
+        while shown.lock().unwrap().is_empty(){
+            woke.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the actual app request wakes the window");
+            rt.update_if(|s,_|poll(s));
+        }
+        assert_eq!(*shown.lock().unwrap(),[("Fixture app wants to use your Locust team".into(),"Allow or deny it in Locust’s window. Nothing is connected until you do.".into())]);
+        rt.update_if(|s,_|poll(s));
+        assert_eq!(shown.lock().unwrap().len(),1,"a repeated look is not another desktop notification");
+        remote.dispose();ask.join().unwrap();
+        rt.update(|s,_|s.window_focused=true);
+        let worker=remote.clone();
+        let next=std::thread::spawn(move||worker.answer(&RemoteMcpAsk{
+            ask:"fixture-connect-two".into(),kind:AskKind::Connect,auth:None,
+            body:json!({"client_id":"fixture-app-two","client":"Other fixture","redirect":"https://fixture.test/return","challenge":"b".repeat(43),"match":"123456"}).to_string()
+        }));
+        wait_for_test("the second app's real asked callback",||{
+            rt.state.remote_mcp_read.owner.as_ref().unwrap().signal.asked.lock().unwrap().len()==1
+        });
+        rt.update_if(|s,_|poll(s));
+        assert_eq!(shown.lock().unwrap().len(),1,"focused does not notify");
+        remote.dispose();next.join().unwrap();
     }
 
     #[test]
