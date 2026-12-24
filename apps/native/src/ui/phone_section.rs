@@ -383,6 +383,22 @@ impl PhoneAnywhereLink {
         self.live.is_some()
     }
 
+    /// The same live phone owner used by Settings > Your account (Electron index.ts:10869).
+    /// The closure is handed to a worker; it never puts the room token in window state.
+    pub(crate) fn account_link_source(&self) -> Arc<dyn Fn() -> Option<locust_core::your_account::AccountLink> + Send + Sync> {
+        let shared = self.shared.clone();
+        Arc::new(move || shared.live().and_then(|link| link.account_link()))
+    }
+
+    /// Outer None is an unread/held phone setting, not a signed-out account.
+    /// A definite identity change retires the preceding account's receipts.
+    pub(crate) fn account_scope(&self, phone: Option<&PhoneAnywhereSettings>) -> Option<Option<(String, u64)>> {
+        let phone = phone?;
+        if self.phone_busy() { return None; }
+        if phone.github_login.is_none() { return Some(None); }
+        self.shared.live()?.account_identity().map(Some)
+    }
+
     /// Other apps' relay: this window's one phone link.
     pub(crate) fn mcp_relay(&self) -> Arc<dyn McpRelay> {
         Arc::new(self.shared.clone())

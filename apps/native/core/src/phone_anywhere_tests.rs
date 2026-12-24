@@ -3095,7 +3095,7 @@ fn job217_account_link_is_the_real_signed_in_room_and_never_exposes_a_debug_toke
     assert_eq!(link.login, "octo");
     assert_eq!(link.room, room);
     assert_eq!(pc.account_identity(), Some((room, 42)));
-    let held: Value = serde_json::from_slice(&fs::read(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap()).unwrap();
+    let held: Value = serde_json::from_slice(&std::fs::read(dir.path().join(PHONE_ANYWHERE_FILE)).unwrap()).unwrap();
     assert!(held["token"].as_str().is_some_and(|token| !token.is_empty() && token == link.token),
         "uses the existing authenticated room token");
     assert!(!format!("{link:?}").contains(&link.token), "account credentials are redacted");

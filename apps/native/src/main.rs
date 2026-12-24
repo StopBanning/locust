@@ -1370,6 +1370,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.rooms.load_job.set_waker(waker.clone());
     scout_cards::setup_wakers(s, &waker);
     phone_section::setup(s, waker.clone());
+    your_account_section::setup(s, waker.clone());
     s.rooms.change_job.set_waker(waker.clone());
     s.rooms.action_job.set_waker(waker);
     if !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && !s.demo && s.session_places.is_none() {
@@ -3461,6 +3462,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= remote_control_card::poll(s, now, tx);
     changed |= remote_mcp_card::poll(s);
     changed |= phone_section::poll_window(s, now, tx);
+    changed |= your_account_section::poll(s, now, tx);
     changed |= settings_panel::sync_code_font(s, tx);
     let account_changed = agent_accounts_card::poll(s);
     changed |= account_changed;
@@ -4063,6 +4065,7 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
     // Claude Code's Remote Control server ends with Locust, waited for.
     remote_control_card::dispose();
     remote_mcp_card::dispose();
+    your_account_section::dispose(s);
     phone_section::dispose(s);
     // A test's window quitting must not stop the turns of the other tests running beside it in this process (a
     // window test's on_quit stopped another's queued run seconds after it started); each test stops its own.
@@ -4127,6 +4130,7 @@ fn on_close(s: &mut State, tx: &mut Tx) {
     }
     flush_local_receipts_before_exit(s, tx);
     clear_closing_window(s, true);
+    your_account_section::dispose(s);
     phone_section::dispose(s);
     save_window_bounds();
     // Native turns live in this process: ask each to stop now and let a background thread watch them write their
@@ -4913,7 +4917,6 @@ fn open_door() {}
 fn open_phone() {
     if !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
         phone_section::open();
-        your_account_section::open();
     }
 }
 
