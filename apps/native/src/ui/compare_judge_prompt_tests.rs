@@ -103,15 +103,35 @@ fn compare_judge_explains_blind_models_without_the_setup_note() {
 
 // Records the app's actual judge requests. A fake engine here means no tools, account or network is used.
 #[derive(Default)]
-struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool);
+struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool, Mutex<Option<AdmissionGate>>);
+struct AdmissionGate {
+    window: std::thread::ThreadId,
+    entered: std::sync::mpsc::Sender<std::thread::ThreadId>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
 impl EngineApi for FakeEngine {
     fn send(&self, job: native::Send, origin: Origin) -> Result<locust_core::engine::Started, String> {
-        let mut calls = self.0.lock().unwrap();
-        calls.push((job, origin));
+        let count = {
+            let mut calls = self.0.lock().unwrap();
+            calls.push((job, origin));
+            calls.len()
+        };
+        if let Some(gate) = self.2.lock().unwrap().take() {
+            let here = std::thread::current().id();
+            gate.entered.send(here).unwrap();
+            // The synchronous base fails the thread identity assertion without
+            // keeping the test window frozen until a timeout.
+            if here == gate.window {
+                return Err("The fixture reached the host on the window thread.".into());
+            }
+            gate.release.recv_timeout(std::time::Duration::from_secs(30))
+                .expect("The window answers while this host request waits.");
+        }
         if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err("The fixture judge refused the draft.".into());
         }
-        Ok(locust_core::engine::Started { conversation_id: format!("fixture_judge_{}", calls.len()), mode: "ask".into(), turn: None })
+        Ok(locust_core::engine::Started { conversation_id: format!("fixture_judge_{count}"), mode: "ask".into(), turn: None })
     }
     fn stop(&self, _: &str) -> Result<String, String> { Err("no live run".into()) }
     fn owns(&self, _: &str) -> bool { false }
@@ -473,4 +493,87 @@ fn a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again() {
     assert!(rt.find("compare-draft-problem").is_none());
     assert!(words(&rt).contains("Explains the cause."), "valid points are actually drawn");
     assert_eq!(rt.state.compare.criteria.get(&id).map(|edit| edit.text.as_str()), Some("Explains the cause."));
+}
+
+
+/// App.tsx:5245-5265 awaits the host with judgingCompare true, and
+/// CompareView.tsx:750-761 leaves its criteria field usable while the button
+/// says Asking…. The draft path has its own pending state (:720-733,782-795).
+fn held_judge_or_draft(test: &str, draft: bool) {
+    const CHILD: &str = "LOCUST_JOB210_JUDGE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::{test}", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    let window_thread = std::thread::current().id();
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: window_thread, entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = window(false);
+    rt.state.browser.initialized = true;
+    rt.state.compare.loaded = true;
+    let id = rt.state.compare.active_id.clone().unwrap();
+    let (wake, woken) = mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    let key = if draft { "compare-draft-points" } else { "compare-ask-judge" };
+    let (x, y) = rt.find(key).expect("real Compare control");
+    press(&mut rt, key);
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).expect("the press reaches its host"), window_thread,
+        "the mounted Compare press never waits for an engine admission");
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    assert!(woken.try_recv().is_err(), "no receipt while the engine is held");
+    let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("compare-ask-judge")).unwrap();
+    assert!(!button.focusable, "the real Judge is disabled throughout the outstanding request");
+    if draft {
+        assert!(words(&rt).contains("is drafting the points from your question…"));
+        assert!(rt.find("compare-draft-points").is_none(), "only the draft's progress line remains");
+    } else {
+        assert!(words(&rt).contains("Asking…"));
+    }
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(engine.0.lock().unwrap().len(), 1, "the same control cannot start twice");
+    press(&mut rt, "compare-judge-criteria");
+    rt.key(rune::Key::Text("I can still type".into()).into());
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-judge-criteria") && e.focused));
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("I can still type"));
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    release.send(()).unwrap();
+
+    // The actual setup waker receives the answer. Just the poll due to that
+    // wake, not another mouse/key event or a repeating timer.
+    woken.recv_timeout(Duration::from_secs(30)).expect("the answer wakes the idle comparison");
+    rt.update(|s, _| { poll(s); });
+    settle(&mut rt);
+    let got = store.get(&id).unwrap().unwrap();
+    if draft {
+        assert_eq!(got.point_drafts, vec!["fixture_judge_1"]);
+        assert_eq!(rt.state.compare.draft_mission_id.as_deref(), Some("fixture_judge_1"));
+    } else {
+        assert_eq!(got.judge.unwrap().mission_ids, vec!["fixture_judge_1"]);
+        let shown = rt.state.compare.compares.iter().find(|cmp| cmp.compare_id == id).unwrap();
+        assert!(shown.judge.is_some(), "the compare's admitted judge is visible without another action");
+    }
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("I can still type"), "the answer does not replace typed points");
+}
+
+#[test]
+fn job210_judge_admission_does_not_hold_the_window() {
+    held_judge_or_draft("job210_judge_admission_does_not_hold_the_window", false);
+}
+
+#[test]
+fn job210_draft_points_admission_does_not_hold_the_window() {
+    held_judge_or_draft("job210_draft_points_admission_does_not_hold_the_window", true);
 }
