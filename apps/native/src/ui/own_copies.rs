@@ -102,9 +102,12 @@ fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
 
 pub(super) fn poll_remove(s: &mut State) -> bool {
     let answers: Vec<_> = s.own_copy_removals.iter().filter_map(|(key, job)| {
-        let answer = job.take().or_else(|| (!job.is_pending()).then(|| Err(Answer {
+        // Check settlement before taking the answer. A worker can land
+        // between separate take() and is_pending() calls; it is not a refusal.
+        if job.is_pending() { return None; }
+        let answer = job.take().unwrap_or_else(|| Err(Answer {
             message: "That worktree could not be removed.".into(), changes: None,
-        })))?;
+        }));
         Some((key.clone(), answer))
     }).collect();
     let changed = !answers.is_empty();

@@ -168,8 +168,9 @@ fn start_apply(s: &mut State) {
     });
 }
 pub(super) fn poll_apply(s: &mut State) -> bool {
+    if s.restore_apply.is_pending() { return false; }
     let Some(receipt) = s.restore_apply.take() else {
-        if s.restore_applying && !s.restore_apply.is_pending() {
+        if s.restore_applying {
             s.restore_applying = false;
             s.restore_folders.message = NOT_APPLIED.into();
             return true;

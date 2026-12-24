@@ -39,8 +39,9 @@ fn live_runs_and_names(store: Option<locust_core::store::Store>, roster: Vec<(St
 }
 
 pub(super) fn poll_close(s: &mut State, tx: &mut Tx) -> bool {
+    if s.quit_guard.close_read.is_pending() { return false; }
     let Some((window_only, answer)) = s.quit_guard.close_read.take() else {
-        if s.quit_guard.close_waiting && !s.quit_guard.close_read.is_pending() {
+        if s.quit_guard.close_waiting {
             s.quit_guard.close_waiting = false;
             show_close_refusal(s, "Locust's engine did not answer.".into());
             return true;

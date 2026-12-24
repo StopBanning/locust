@@ -1374,8 +1374,9 @@ fn apply_deleted(s: &mut State, store: &crate::store::Store, deleted: &[String])
 }
 
 pub(super) fn poll_deleting(s: &mut State) -> bool {
+    if s.conversation_delete.is_pending() { return false; }
     let Some(receipt) = s.conversation_delete.take() else {
-        if s.conversation_delete_waiting && !s.conversation_delete.is_pending() {
+        if s.conversation_delete_waiting {
             s.conversation_delete_waiting = false;
             s.status = "The deletion did not answer. Read the conversation list again.".into();
             s.conversation_delete_error = Some(s.status.clone());

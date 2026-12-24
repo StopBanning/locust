@@ -3416,7 +3416,8 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
             }
         }
     }
-    if let Some((id, result)) = s.stopping.take() {
+    let stop_settled = !s.stopping.is_pending();
+    if let Some((id, result)) = stop_settled.then(|| s.stopping.take()).flatten() {
         s.stopping_receipt_pending = false;
         changed = true;
         match result {
@@ -3444,7 +3445,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
             }
             Err(error) => send_away::stop_failed(s, &id, error),
         }
-    } else if s.stopping_receipt_pending && !s.stopping.is_pending() {
+    } else if s.stopping_receipt_pending && stop_settled {
         s.stopping_receipt_pending = false;
         let id = s.stopping_turn.clone().unwrap_or_default();
         send_away::stop_failed(s, &id, "Locust's engine did not answer.".into());
