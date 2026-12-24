@@ -1353,3 +1353,26 @@ fn watch_loop_wakes_at_once_on_stop_without_extra_wakeups() {
     link.dispose();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Letting go of the host ends its card watch now, not at the end of the watch's interval.
+#[test]
+fn letting_go_of_the_host_stops_its_card_watch_at_once() {
+    let root = guard_temp_dir("host-dispose");
+    let h = Arc::new(ChatHost {
+        discord: process_link(&root, false, "discord"),
+        slack: process_link(&root, false, "slack"),
+        telegram: process_link(&root, false, "telegram"),
+        stop_watch: WatchStop::new(), watcher: Mutex::new(None), _lease: None,
+    });
+    let stop = h.stop_watch.clone();
+    let (waiting_tx, waiting) = std::sync::mpsc::channel();
+    *h.watcher.lock().unwrap() = Some(std::thread::spawn(move || {
+        waiting_tx.send(()).unwrap();
+        while !stop.is_stopped() { stop.wait(Duration::from_secs(600)); }
+    }));
+    waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+    let (done_tx, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { h.dispose(); let _ = done_tx.send(()); });
+    done.recv_timeout(Duration::from_secs(30)).expect("the watch was told to stop");
+    let _ = std::fs::remove_dir_all(&root);
+}

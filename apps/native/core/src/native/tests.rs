@@ -4866,3 +4866,14 @@ fn turn_deadline_watcher_does_not_poll_and_wakes_immediately_on_finish() {
     let short_wakes = short.wakes.load(Ordering::SeqCst);
     assert!((1..=2).contains(&short_wakes), "expected 1..=2 wakes for deadline expiry, got {short_wakes}");
 }
+
+/// A panel's short run ("Write it from the changes") answers when it ends, not when its three minutes are up.
+#[test]
+fn a_panel_run_answers_as_soon_as_it_ends() {
+    let t = Temp::new();
+    let _hook = hooks::install(t.store(), fake("success"));
+    let from = Instant::now();
+    let answer = run_once(&codex(&t), &t.0, "Synthetic prompt");
+    assert!(answer.is_ok(), "{answer:?}");
+    assert!(from.elapsed() < Duration::from_secs(120), "it waited for its deadline: {:?}", from.elapsed());
+}

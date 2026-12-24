@@ -1097,3 +1097,29 @@ fn beater_sleeps_when_no_lock_is_held_and_wakes_on_first_lock_or_stop() {
         .expect("stop must end session_lock beater immediately");
     worker.join().unwrap();
 }
+
+/// The app's own beater sleeps once no lock is held. The next turn's lock must wake it: a lock never beaten looks
+/// abandoned, and another Locust could then take a conversation that is still running.
+#[test]
+fn a_turn_that_starts_after_a_quiet_spell_has_its_lock_beaten() {
+    use std::time::{Duration, Instant};
+    let r = root();
+    let now = Arc::new(AtomicI64::new(T0));
+    let s = clock(&Seams { app: App::Native, ..seams(&r.0) }, &now);
+    let start = |mission: &str| {
+        let Start::Go { held: Some(h), .. } = at_start(&s, RUNTIME, Some(SESSION), false, mission) else { panic!("not held") };
+        h
+    };
+    start("mission_a").release();
+    // The beater looks once a second: by now it has seen that nothing is held.
+    std::thread::sleep(Duration::from_millis(2500));
+    let second = start("mission_b");
+    now.store(T0 + BEAT_MS, Ordering::SeqCst);
+    let want = iso(T0 + BEAT_MS);
+    let until = Instant::now() + Duration::from_secs(30);
+    while std::fs::read_to_string(second.path()).ok().as_deref().and_then(parse).and_then(|b| b.beat_at).as_deref() != Some(want.as_str()) {
+        assert!(Instant::now() < until, "the second turn's lock was never beaten");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    second.release();
+}
