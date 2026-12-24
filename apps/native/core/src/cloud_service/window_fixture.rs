@@ -106,6 +106,13 @@ impl Ports for Fixture {
     }
     fn git(&self, req: GitRequest<'_>) -> CommandAnswer {
         assert_eq!(req.folder, self.folder, "git must stay in the fixture checkout");
+        // Permit only the known local git operations. Even a product mutation
+        // cannot turn this witness into a remote transfer.
+        assert!(matches!(req.args.first().map(String::as_str), Some(
+            "remote" | "rev-parse" | "rev-list" | "status" | "read-tree" | "add" |
+            "write-tree" | "-c" | "reflog" | "symbolic-ref" | "update-ref" | "bundle" | "apply"
+        )), "unexpected fixture git operation");
+        assert!(!req.args.iter().any(|a| a == "fetch" || a == "push"));
         if req.args.first().is_some_and(|a| a == "apply") {
             self.operations.lock().unwrap().push(if req.args.contains(&"--check".to_owned()) { "apply-check" } else { "apply" }.into());
         }
@@ -198,6 +205,10 @@ pub fn install(store: &crate::store::Store, folder: &Path, signed_in: bool) -> A
         "tasks": {"t_abcdef": {"taskId":"t_abcdef","codespace":COMPUTER,"repo":REPOSITORY,
             "folder":folder,"base":"a".repeat(40),"createdAt":"2026-01-01T00:00:00Z" }},
         "turns":{}
+    }).to_string()).unwrap();
+    let sign = if signed_in { "signed-in" } else { "signed-out" };
+    fs::write(&paths.native_turns, serde_json::json!({
+        "tasks": {}, "turns": {}, "agents": {(COMPUTER): {"codex":sign, "claude":sign}}
     }).to_string()).unwrap();
     let state = Arc::new(Fixture {
         root, folder: folder.to_path_buf(), operations: Mutex::new(vec![]), carried: Mutex::new(vec![]),

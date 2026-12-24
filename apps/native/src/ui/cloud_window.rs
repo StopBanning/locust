@@ -1319,3 +1319,7 @@ pub(crate) fn setup_light_scene(s: &mut State) {
 #[cfg(test)]
 #[path = "cloud_choice_tests.rs"]
 mod cloud_choice_tests;
+
+#[cfg(all(test, unix))]
+#[path = "cloud_window_continuous_tests.rs"]
+mod continuous_tests;
