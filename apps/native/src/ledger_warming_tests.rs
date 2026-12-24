@@ -98,8 +98,13 @@ fn waker(s: &State) -> mpsc::Receiver<()> {
 }
 
 fn land(s: &mut State, ready: mpsc::Receiver<()>) {
-    ready.recv_timeout(Duration::from_secs(60)).expect("the history warmer did not finish");
-    assert!(take(s), "the warm readers' answer lands");
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    // The warm read replies first; its adoption stamp check then replies on
+    // the same slot. The old assertions still concern the admitted pane.
+    loop {
+        if take(s) { break; }
+        ready.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the history warmer did not finish");
+    }
 }
 
 fn warming(s: &State) -> bool {
@@ -143,8 +148,12 @@ fn a_first_sidebar_press_draws_the_unopened_conversation_without_loading() {
     listed.recv_timeout(Duration::from_secs(60)).expect("the listing did not finish");
     history_poll(&mut f.state, 0.0, &mut Tx::default());
     assert_eq!(f.state.recent.first().map(|row| row.id.as_str()), Some("m_first"), "the list shows before its warm readers");
-    ready.recv_timeout(Duration::from_secs(60)).expect("warming did not finish");
-    history_poll(&mut f.state, 0.0, &mut Tx::default());
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while warming(&f.state) {
+        history_poll(&mut f.state, 0.0, &mut Tx::default());
+        if !warming(&f.state) { break; }
+        ready.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("warming did not finish");
+    }
     assert!(f.state.ledger.is_none());
     assert_eq!(f.state.recent[0].id, "m_first");
     let s = std::mem::take(&mut f.state);
@@ -240,7 +249,87 @@ fn deleted_and_moved_records_do_not_come_back_from_a_late_reader() {
     ready.recv_timeout(Duration::from_secs(60)).expect("the worker did not finish");
     std::fs::remove_file(f.dir.join("m_deleted.jsonl")).unwrap();
     std::fs::rename(f.dir.join("m_moved.jsonl"), f.root.join("m_moved.jsonl")).unwrap();
+    assert!(!take(&mut f.state), "the adoption check has been requested");
+    ready.recv_timeout(Duration::from_secs(60)).expect("the validation did not finish");
     assert!(take(&mut f.state));
+    assert!(f.state.parked_ledgers.is_empty());
+}
+
+// Electron mission-history.ts:897–916,930–943: reading a whole warm
+// history answer is never renderer I/O. Native's late stamp validation
+// likewise belongs on its worker; a sidebar press still opens while held.
+#[test]
+fn job216_a_held_warm_stamp_check_leaves_the_sidebar_pressable_and_wakes_on_release() {
+    if !in_test_process("job216_a_held_warm_stamp_check_leaves_the_sidebar_pressable_and_wakes_on_release") { return; }
+    let mut f = Fixture::new();
+    f.write("m_first");
+    f.write("m_other");
+    let ready = waker(&f.state);
+    let (started, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let window = std::thread::current().id();
+    f.state.recents.warmer.validate_once = Some(Box::new(move |stamp| {
+        let worker = std::thread::current().id();
+        started.send(worker).unwrap();
+        if worker == window { return false; }
+        held.recv_timeout(Duration::from_secs(30)).expect("release the held stamp");
+        stamp.holds()
+    }));
+    let listed = stage(&mut f.state, batch(["m_first", "m_other"]));
+    f.state.recent = listed.rows;
+    f.state.ledger_summaries = listed.summaries.into();
+    ready.recv_timeout(Duration::from_secs(60)).expect("the read did not finish");
+    let mut rt = Box::new(rune::Runtime::new(std::mem::take(&mut f.state), thread,
+        (1215., 800.), rune::Env::new(true, 1.)));
+    rt.update_if(|s,tx| history_poll(s, 0.0, tx));
+    let worker = entered.recv_timeout(Duration::from_secs(30)).expect("validation starts");
+    assert_ne!(worker, window, "adoption validation is worker I/O");
+    rt.frame(0.0);
+    assert!(rt.state.parked_ledgers.is_empty(), "unvalidated history is not yet a ready pane");
+    let (x,y) = rt.find("conversation-open-m_other").expect("the real sidebar row remains");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(), Some("m_other"),
+        "a sidebar press does not wait for a held validation");
+    // The second entry's stamp may follow the first in the same batch.
+    release.send(()).unwrap();
+    release.send(()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while warming(&rt.state) {
+        rt.update_if(|s,tx| history_poll(s, 0.0, tx));
+        if !warming(&rt.state) { break; }
+        ready.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("validation wakes the window");
+    }
+    assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(), Some("m_other"));
+    assert_eq!(rt.state.parked_ledgers.len(), 1, "only the unopened, validated pane is parked");
+    assert!(already_has_pane(&rt.state, "m_first"));
+}
+
+// A project change between the read and its stamp receipt must not park
+// that project's history in another project's window.
+#[test]
+fn job216_a_stamp_receipt_cannot_adopt_a_pane_after_the_project_changed() {
+    if !in_test_process("job216_a_stamp_receipt_cannot_adopt_a_pane_after_the_project_changed") { return; }
+    let mut f = Fixture::new();
+    f.write("m_first");
+    let ready = waker(&f.state);
+    let (started, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    f.state.home.folder_path = Some("project_a".into());
+    f.state.recents.warmer.validate_once = Some(Box::new(move |stamp| {
+        started.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+        stamp.holds()
+    }));
+    let _ = stage(&mut f.state, batch(["m_first"]));
+    ready.recv_timeout(Duration::from_secs(60)).expect("read completes");
+    assert!(!take(&mut f.state), "adoption must await validation");
+    entered.recv_timeout(Duration::from_secs(30)).expect("validation begins");
+    f.state.home.folder_path = Some("project_b".into());
+    release.send(()).unwrap();
+    ready.recv_timeout(Duration::from_secs(60)).expect("validation completes");
+    assert!(!take(&mut f.state));
     assert!(f.state.parked_ledgers.is_empty());
 }
 
