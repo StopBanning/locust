@@ -119,11 +119,11 @@ pub(super) fn set_named_project(s:&mut State, moved:Option<crate::named_project_
     s.send_start.named_project=moved;
 }
 pub(super) fn named_project_admitted(s:&mut State){
-    if let Some(moved)=s.send_start.named_project.take(){crate::named_project_send::land_move(s,&moved);}
+    if let Some(moved)=s.send_start.named_project.take(){crate::named_project_send::land_move(s,&moved,None);}
 }
 pub(super) fn named_project_refused(s:&mut State, origin:&Origin,error:&str){
     if let Some(moved)=s.send_start.named_project.take(){
-        crate::named_project_send::land_move(s,&moved);
+        crate::named_project_send::land_move(s,&moved,Some(error));
         if unconfirmed(error){crate::named_project_send::hold_unknown(s,moved,origin);}
     }
 }
@@ -418,7 +418,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
         match result {
             Ok(started) => {
-                if let Some(moved)=send.start.named_project.take(){crate::named_project_send::land_move(s,&moved);}
+                if let Some(moved)=send.start.named_project.take(){crate::named_project_send::land_move(s,&moved,None);}
                 let cloud_mission = send.start.cloud.is_some().then(|| started.turn.as_deref()).flatten();
                 if let Some(cloud) = send.start.cloud.take() {
                     crate::cloud_window::admitted(s, &send.origin.draft_key, &cloud, &started.conversation_id, started.turn.as_deref());
@@ -450,7 +450,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                 let named_project=send.start.named_project.take();
                 let was_named_project=named_project.is_some();
                 if let Some(moved)=named_project {
-                    crate::named_project_send::land_move(s,&moved);
+                    crate::named_project_send::land_move(s,&moved,Some(&error));
                     if unconfirmed {crate::named_project_send::hold_unknown(s,moved,&send.origin);}
                 }
                 let held = send.queued.take().is_some_and(|row| {

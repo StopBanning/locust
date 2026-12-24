@@ -43,6 +43,7 @@ impl Scope {
 #[derive(Clone)]
 pub(super) struct Move {
     id:u128,
+    key:String,
     store:store::Store,
     pub(super) from:PathBuf,
     pub(super) to:PathBuf,
@@ -148,7 +149,7 @@ fn read(scope:&Scope,store:store::Store,home:Option<String>)->Option<Move>{
     let to=locust_core::folders::same_as(&store,&to).ok().map(PathBuf::from)
         .filter(|known|same_folder(known,&to)).unwrap_or(to);
     let before=native::open_folder_receipt(&store);
-    Some(Move{id:locust_core::invariants::unique_nanos(),store,from:scope.folder.clone(),to,before,
+    Some(Move{id:locust_core::invariants::unique_nanos(),key:scope.key.clone(),store,from:scope.folder.clone(),to,before,
         from_invented:scope.invented,selection:Default::default(),
         #[cfg(test)] switch_gate:None})
 }
@@ -239,11 +240,12 @@ fn poll_selection(s:&mut State)->bool{
     refresh_recent(s);
     true
 }
-pub(super) fn land_move(s:&mut State,moved:&Move){
+pub(super) fn land_move(s:&mut State,moved:&Move,refusal:Option<&str>){
     if !s.named_project.active.as_ref().is_some_and(|active|active.id==moved.id){return;}
     poll_selection(s);
     if let Selection::RollbackFailed(error)=&*invariants::lock(&moved.selection){
-        s.composer_note=Some(format!("The conversation did not start, but Locust could not restore its previous folder. ({error})"));
+        let reason=refusal.unwrap_or("The conversation did not start.");
+        s.send_refusals.insert(moved.key.clone(),format!("{reason} Locust could not restore its previous folder. ({error})"));
     }
     s.named_project.active=None;
 }

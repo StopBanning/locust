@@ -412,3 +412,27 @@ fn job218_named_project_newer_original_folder_choice_invalidates_the_visible_swi
     assert_eq!(rt.state.home.folder_path.as_deref(),w.settings.to_str());
     assert_eq!(locust_core::workspace_launch::read_remembered_workspace(&w.store.root().join("workspace.json")).as_deref(),w.settings.to_str());
 }
+
+// index.ts:10304–05 compensates a definite refusal. If the local write
+// cannot complete, say both the refusal and what could not be restored
+// in that original box, instead of hiding the second answer.
+#[test]
+fn job218_named_project_failed_rollback_says_both_reasons_in_the_original_box(){
+    let w=world();let mut rt=window(&w,&w.settings);
+    let (entered,seen)=mpsc::channel();let(release,wait)=mpsc::channel();let wait=Mutex::new(wait);
+    rt.state.test_send=Some(Arc::new(move|_,_|{
+        entered.send(()).unwrap();wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Err("Fixture: definitely refused.".into())
+    }));
+    let text=words(&w);
+    enter(&mut rt,&text);read_until(&mut rt);
+    seen.recv_timeout(Duration::from_secs(30)).unwrap();look(&mut rt);
+    // A failed/interrupted other writer left no usable revision; don't
+    // risk replacing that folder. This is entirely our local fixture.
+    std::fs::write(w.store.root().join("workspace.json.lock"),b"unfinished").unwrap();
+    release.send(()).unwrap();
+    pump(&mut rt,|rt|rt.state.flight.is_none()&&rt.state.draft.text==text);
+    assert!(shown(&rt,"Fixture: definitely refused."));
+    assert!(shown(&rt,"Locust could not restore its previous folder."));
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.tree.to_str());
+}
