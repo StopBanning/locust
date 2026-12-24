@@ -135,6 +135,15 @@ pub fn saved_queued_messages(value: &serde_json::Value) -> Result<Vec<QueuedRow>
                     !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'))
                 }).map(str::to_owned),
                 tries: None,
+                cloud_runtime: match row.get("cloudRuntime") {
+                    None => None,
+                    Some(v) => Some(v.as_str().filter(|r| matches!(*r, "codex" | "claude" | "opencode")).ok_or("Invalid queued cloud runtime")?.to_owned()),
+                },
+                cloud_after: match row.get("cloudAfter") {
+                    None => None,
+                    Some(v) if row.contains_key("cloudRuntime") => Some(v.as_str().filter(|id| locust_core::ledger::safe_id(id)).ok_or("Invalid queued cloud mission")?.to_owned()),
+                    _ => return Err("Invalid queued cloud mission".into()),
+                },
             })
         })
         .collect()
@@ -153,6 +162,8 @@ pub fn serialize_queued(rows: &[QueuedRow]) -> Result<String, String> {
             if r.held.as_deref() == Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE) {
                 obj["uncertainStart"] = serde_json::json!(true);
             }
+            if let Some(runtime) = &r.cloud_runtime { obj["cloudRuntime"] = serde_json::json!(runtime); }
+            if let Some(after) = &r.cloud_after { obj["cloudAfter"] = serde_json::json!(after); }
             if let Some(wait_for) = &r.wait_for {
                 obj["waitFor"] = serde_json::json!(wait_for);
             }
@@ -337,7 +348,7 @@ mod tests {
             restored: false,
             held: None,
             retry_at: None,
-            wait_for: None, tries: None,
+            wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
         }];
         let text = serialize_queued(&rows).unwrap();
         let parsed = parse_queued_file(&text).unwrap();
@@ -411,7 +422,7 @@ mod tests {
             restored: false,
             held: None,
             retry_at: None,
-            wait_for: None, tries: None,
+            wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
         }];
         write_queue(&store, &rows).unwrap();
         let back = read_queue(&store).unwrap();

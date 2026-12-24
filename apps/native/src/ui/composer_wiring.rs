@@ -5,6 +5,11 @@ const QUEUED_SEND_NOT_ACKNOWLEDGED: &str = "not sent — press Send to try again
 #[path = "queue_io.rs"]
 mod queue_io;
 pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit};
+#[cfg(test)]
+pub(crate) fn begin_queue_for_test(s: &mut State) {
+    queue_io::begin(s, s.data.clone().expect("fixture store"));
+}
+
 
 fn keep_unacknowledged_queue_row(s: &mut State, row: composer::QueuedRow) {
     let originals = std::mem::take(&mut s.queue_originals);
@@ -344,7 +349,7 @@ fn enqueue_follow_up_with_issue(s: &mut State, text: String, attachments: Vec<St
         held: None,
         retry_at: None,
         wait_for,
-        tries: None,
+        tries: None, cloud_runtime: None, cloud_after: None,
     });
     if !persist_queue(s) {
         s.queue_rows.pop();
@@ -1123,7 +1128,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     }
     let here_is_running = queue_on_screen_running(s);
     if composer_queue_waiting(s) {
-        if crate::cloud_window::selected_agent(s).is_some() {
+        if crate::cloud_window::selected_agent(s).is_some() && !s.queue_io.managed() {
             s.composer_note = Some("Wait until this cloud turn has finished before sending again.".into());
             return;
         }
@@ -1236,11 +1241,6 @@ pub(super) fn queue_phase(s: &State) -> &'static str {
 }
 
 pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, stop_now: bool) {
-    if crate::cloud_window::selected_agent(s).is_some() || crate::cloud_window::choice_unknown(s)
-        || crate::cloud_window::pending_here(s) {
-        s.composer_note = Some("Not sent: Cloud is not available in this window.".into());
-        return;
-    }
     if s.queue_io.blocked() || s.queue_in_flight.is_some()
         || !crate::send_away::owns_queue(s)
         || queue_key_now(s).as_deref() != Some(key)
@@ -1254,15 +1254,12 @@ pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, 
         s.composer_note = Some("The message before this one has not been answered yet. This one waits for it.".into());
         return;
     }
+    if let Some(front) = queue_front(s) && let Err(why) = crate::cloud_window::queue_admission(s, &front) { s.composer_note = Some(why); return; }
     s.queue_send_now = Some(key.to_owned());
     if stop_now { stop(s); } else { drain_queue_after_turn(s, tx); }
 }
 
 pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
-    // Existing queue receipts belong to the local admission road. Do not
-    // consume them or arm an automatic resend on an unsupported cloud route.
-    if crate::cloud_window::selected_agent(s).is_some() || crate::cloud_window::choice_unknown(s)
-        || crate::cloud_window::pending_here(s) { return; }
     read_app_queue(s);
     if s.queue_io.blocked() || s.queue_in_flight.is_some() { return; }
     // A Send now still out: its rows are off the queue until the run answers, and nothing behind them goes first.
@@ -1289,6 +1286,8 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
         tx.wake_after(std::time::Duration::from_millis(wait));
         return;
     }
+    if crate::cloud_window::queue_admission(s, &front).is_err() { return; }
+    if front.cloud_runtime.is_some() && !s.queue_io.managed() { return; }
     let (going, rest) = composer::take_next(&s.queue_rows, &key);
     let Some(mut going) = going else {
         return;
@@ -1375,6 +1374,7 @@ const APP_QUEUE_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 /// The turn on screen, when it takes a message at its next step now: the mission to give it to (App.tsx@3dd0bca:
 /// 7396-7405 `steerableKey`, and :11199, `queueKey === steerableKey && queueKey === liveOnScreen`).
 pub(super) fn steerable_now(s: &State) -> Option<String> {
+    if crate::cloud_window::selected_agent(s).is_some() || queue_front(s).is_some_and(|r| r.cloud_runtime.is_some()) { return None; }
     let pane = s.ledger.as_ref().filter(|pane| pane.snapshot.running)?;
     if pane.conversation.conversation_id.is_none() || pane.conversation.conversation_id != queue_key_now(s) {
         return None;

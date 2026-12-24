@@ -2727,6 +2727,8 @@ pub struct Origin {
     pub room_history: Option<crate::room_history::RoomHistory>,
     /// Picking up a turn Locust closed under (0.882): not live in this process, so its fresh ledger mtime does not block.
     pub allow_cut_off: bool,
+    pub cloud_queue: bool,
+    pub cloud_after: Option<String>,
     /// The turn is an edited earlier message, started again from the turn before it.
     pub rewind: Option<Rewind>,
 }

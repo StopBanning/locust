@@ -1733,6 +1733,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     s.stop_when_named = None;
     s.edit.receipt = Arc::default();
     let receipt = s.edit.receipt.clone();
+    let cloud_queue = s.queue_in_flight.as_ref().is_some_and(|row| row.cloud_runtime.is_some());
+    let cloud_after = s.queue_in_flight.as_ref().and_then(|row| row.cloud_after.clone());
     #[cfg(test)]
     let test_send = s.test_send.clone();
     #[cfg(test)]
@@ -1779,6 +1781,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         left_out_by_you,
                         rewind,
                         folder: cloud.as_ref().map(|c| c.folder()),
+                        cloud_queue, cloud_after,
                         ..Default::default()
                     };
                 if let Some(cloud) = cloud {

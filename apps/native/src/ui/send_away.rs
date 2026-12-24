@@ -132,7 +132,7 @@ pub(super) fn cloud_refused_on_screen(s: &mut State, origin: &Origin, error: &st
 
 pub(super) fn cloud_admitted_on_screen(s: &mut State, origin: &Origin, started: &Started) {
     if let Some(cloud) = s.send_start.cloud.take() {
-        crate::cloud_window::admitted(s, &origin.draft_key, &cloud, &started.conversation_id);
+        crate::cloud_window::admitted(s, &origin.draft_key, &cloud, &started.conversation_id, started.turn.as_deref());
     }
 }
 
@@ -367,7 +367,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         match result {
             Ok(started) => {
                 if let Some(cloud) = send.start.cloud.take() {
-                    crate::cloud_window::admitted(s, &send.origin.draft_key, &cloud, &started.conversation_id);
+                    crate::cloud_window::admitted(s, &send.origin.draft_key, &cloud, &started.conversation_id, started.turn.as_deref());
                 }
                 if send.queued.is_some() {
                     s.queue_io.admitted(send.start.attempt, &send.originals);

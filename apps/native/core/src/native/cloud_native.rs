@@ -124,6 +124,14 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
             sent = crate::carry_on::compose_cold_follow_up(&cold_earlier(tip, &job.prompt), &job.prompt, false);
         }
     }
+    if origin.cloud_queue || origin.cloud_after.is_some() {
+        let words = || refused("The queued message's cloud copy is not confirmed. Nothing was started.");
+        if !origin.cloud_queue || prior_copy.is_none() { return Err(words()); }
+        if let Some(after) = origin.cloud_after.as_deref() {
+            if !crate::cloud_turns::recorded_admission(&native_receipts, after).map_err(refused)?
+                || crate::cloud_turns::checked_recorded_of(&native_receipts, &electron_receipts, after).map_err(refused)? != prior_copy { return Err(words()); }
+        }
+    }
     let recorded = previous.as_deref().and_then(turn_records).and_then(|t| t.metadata["workspaceId"].as_str().map(str::to_owned));
     let source = match run_folder_choice(&store, store.electron(), &job.teammate, origin.folder.clone(), recorded.as_deref()).map_err(refused)? {
         RunFolder::Here(folder) => folder,

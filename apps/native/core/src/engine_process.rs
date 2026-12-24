@@ -155,6 +155,8 @@ pub(crate) fn origin_json(o: &Origin) -> Value {
 /// overlook on an ordinary Send. Preserve even the uncommon Origin fields.
 fn cloud_origin_json(origin: &Origin) -> Value {
     let mut json = origin_json(origin);
+    if origin.cloud_queue { json["cloudQueue"] = Value::Bool(true); }
+    if let Some(after) = &origin.cloud_after { json["cloudAfter"] = Value::String(after.clone()); }
     if origin.allow_cut_off { json["allowCutOff"] = Value::Bool(true); }
     if let Some(skill) = origin.slot.as_ref().and_then(|slot| slot.skill.as_ref()) {
         json["slot"]["skill"] = skill.to_json();
@@ -164,6 +166,10 @@ fn cloud_origin_json(origin: &Origin) -> Value {
 
 fn cloud_origin_from(value: &Value) -> Result<Origin, String> {
     let mut origin = origin_from(value)?;
+    origin.cloud_queue = value["cloudQueue"] == true;
+    if let Some(after) = value.get("cloudAfter") {
+        origin.cloud_after = Some(after.as_str().filter(|id| crate::ledger::safe_id(id) && origin.cloud_queue).ok_or("Invalid queued cloud mission")?.to_owned());
+    }
     if let Some(skill) = value["slot"].get("skill") {
         let slot = origin.slot.as_mut().ok_or("Unreadable cloud slot.")?;
         slot.skill = Some(crate::tune::TuneSkill {
@@ -300,6 +306,8 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         room_history: v.get("roomHistory").and_then(room_history_from),
         rewind,
         allow_cut_off: v["allowCutOff"] == true,
+        cloud_queue: false,
+        cloud_after: None,
         as_runtime_command: v["asRuntimeCommand"] == true,
     })
 }

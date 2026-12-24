@@ -554,3 +554,68 @@ fn job214_d2_cloud_phases_reach_the_provisional_thread_live_line() {
     }
     release.send(()).unwrap();
 }
+
+#[test]
+fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
+    use locust_core::cloud_turn_dispatch::CloudDispatchError;
+    use std::{sync::{mpsc, Mutex}, time::Duration};
+    let (world, mut rt) = cloud_send_box("codex");
+    let (wake, landed) = mpsc::channel();
+    let (sent, received) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let (finished, admitted) = mpsc::channel();
+    let wait = Duration::from_secs(30);
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        s.cloud_computer.test_admission = Some(Arc::new(move |job, origin| {
+            sent.send((job.conversation, job.prompt, origin.cloud_queue, origin.cloud_after)).unwrap();
+            held.lock().unwrap().recv_timeout(wait).unwrap();
+            Err(CloudDispatchError::AdmissionUncertain { message: "fixture lost receipt".into() })
+        }));
+        s.sending.set_waker(Arc::new(move || { let _ = finished.send(()); }));
+        s.queue_io.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        crate::composer_wiring::begin_queue_for_test(s);
+    });
+    landed.recv_timeout(wait).expect("initial disk read");
+    rt.update_if(|s, tx| crate::composer_wiring::poll_queue_io(s, tx));
+    assert!(!rt.state.queue_io.blocked(), "{:?}", words(&rt));
+    rt.update(|s, _| {
+        s.conversations.get_mut("codec").unwrap().turns = vec![
+            ("You".into(), "A cloud turn".into()), ("Codec".into(), "Working there".into())];
+        s.flight = Some(crate::Flight { teammate_id:"codec".into(), conversation_id:Some("older".into()),
+            header:Some(s.teammates[0].clone()), after_tip:None, message:None });
+    });
+    press(&mut rt,"composer");
+    rt.paste("Follow up there");
+    settle(&mut rt);
+    assert!(crate::can_queue(&rt.state));
+    assert_eq!(row(&rt,"send").help.as_deref(),Some(crate::composer::QUEUE_SEND_TITLE));
+    press(&mut rt,"send");
+    assert!(rt.state.queue_io.writing(), "real Queue press must start an Add write: note {:?}, words {:?}", rt.state.composer_note, words(&rt));
+    landed.recv_timeout(wait).expect("the Add write wakes the window");
+    rt.update_if(|s, tx| crate::composer_wiring::poll_queue_io(s,tx));
+    settle(&mut rt);
+    let saved = crate::composer::read_queue(rt.state.data.as_ref().unwrap()).unwrap();
+    assert_eq!(saved.len(),1);
+    assert_eq!(saved[0].key,"older");
+    assert_eq!(saved[0].cloud_runtime.as_deref(),Some("codex"));
+    assert!(rt.find("queued").is_some());
+    assert!(rt.find("queued-steer-now").is_none());
+    assert!(received.try_recv().is_err());
+    rt.update(|s,_| s.flight = None);
+    press(&mut rt,"compare-mode-chip");
+    press(&mut rt,"compare-mode-direct");
+    rt.update(|s,tx| crate::composer_wiring::drain_queue_after_turn(s,tx));
+    landed.recv_timeout(wait).expect("the dispatch reservation wakes the window");
+    rt.update_if(|s,tx| crate::composer_wiring::poll_queue_io(s,tx));
+    assert_eq!(received.recv_timeout(wait).unwrap(),(Some("older".into()),"Follow up there".into(),true,None));
+    assert_eq!(world.sends.load(Ordering::SeqCst),0);
+    release.send(()).unwrap();
+    admitted.recv_timeout(wait).unwrap();
+    rt.update_if(|s,tx| crate::poll_data(s,0.0,tx));
+    settle(&mut rt);
+    assert!(rt.find("queued").is_some());
+    assert!(received.try_recv().is_err());
+    assert_eq!(world.sends.load(Ordering::SeqCst),0);
+}

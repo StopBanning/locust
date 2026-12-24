@@ -169,6 +169,7 @@ pub(crate) struct CloudWindow {
     /// App.tsx:4322–4365: the chat kind is held per conversation and per new-chat box.
     /// An entry of None is an explicit local/other kind, not a conversation we have yet to read.
     choices: std::collections::HashMap<String, Option<ChatChoice>>,
+    cloud_missions: std::collections::HashSet<String>,
     restore_checked: std::collections::HashMap<String, String>,
     restore_failed: std::collections::HashMap<String, String>,
     restore_wait: Option<(String, String, Arc<dyn Answer>)>,
@@ -612,6 +613,7 @@ fn poll_chat_choice(s: &mut State) -> bool {
         cw.restore_wait = None;
         match answer {
             Ok(Reply::Of(Some(_))) => {
+                cw.cloud_missions.insert(mission.clone());
                 cw.restore_checked.insert(key.clone(), mission);
                 // Keep the cloud identity even if the current picker cannot
                 // offer the route. Changing a model is not consent to run here.
@@ -1219,7 +1221,7 @@ pub(crate) fn use_stand_in(s: &mut State, make: Make) {
 
 #[path = "cloud_window_send.rs"]
 mod send;
-pub(crate) use send::{Admission, admission, admitted, refused, use_old_stand_in, pending_here, phase_words, submit, uncertain_here};
+pub(crate) use send::{queue_route_for_cloud, queue_admission, queued_runtime, Admission, admission, admitted, refused, use_old_stand_in, pending_here, phase_words, submit, uncertain_here};
 
 #[cfg(test)]
 #[path = "cloud_window_stand_in.rs"]

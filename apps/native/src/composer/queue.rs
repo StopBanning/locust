@@ -27,6 +27,8 @@ pub struct QueuedRow {
     pub retry_at: Option<u64>,
     /// How many times the host has refused it as busy.
     pub tries: Option<u32>,
+    pub cloud_runtime: Option<String>,
+    pub cloud_after: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +123,8 @@ pub fn combine_queued(rows: &[QueuedRow]) -> Vec<QueuedRow> {
         let next = &rows[taken];
         if next.key != front.key
             || next.wait_for != front.wait_for
+            || next.cloud_runtime != front.cloud_runtime
+            || next.cloud_after != front.cloud_after
             || next.restored != front.restored
             || next.held != front.held
             || !can_merge_follower(next)
@@ -236,7 +240,7 @@ mod tests {
             restored: false,
             held: None,
             retry_at: None,
-            wait_for: None, tries: None,
+            wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
         }
     }
 
@@ -301,7 +305,7 @@ mod renderer_conversation_tests {
     use super::*;
     fn row(id: &str, key: &str) -> QueuedRow {
         QueuedRow { id: id.into(), key: key.into(), text: format!("{key}: {id}"), origin: Origin::Person,
-            attachments: vec![], issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None }
+            attachments: vec![], issue: None, restored: false, held: None, retry_at: None, wait_for: None, tries: None, cloud_runtime: None, cloud_after: None }
     }
     fn said(id: &str, key: &str, text: &str) -> QueuedRow { QueuedRow { text: text.into(), ..row(id, key) } }
     fn ids(rows: &[QueuedRow]) -> Vec<&str> { rows.iter().map(|r| r.id.as_str()).collect() }

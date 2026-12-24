@@ -133,9 +133,11 @@ pub(super) fn begin(s: &mut State, store: store::Store) {
 
 fn row(s: &State, text: String, attachments: Vec<String>) -> Option<composer::QueuedRow> {
     let (key, wait_for) = queue_route(s);
+    let (cloud_runtime, cloud_after) = crate::cloud_window::queue_route_for_cloud(s);
+    if cloud_runtime.is_some() && key != queue_key_now(s) { return None; }
     Some(composer::QueuedRow {
         id: composer::new_queue_id(), key: key?, wait_for, text, origin: composer::Origin::Person,
-        attachments, issue: None, restored: false, held: None, retry_at: None, tries: None,
+        attachments, issue: None, restored: false, held: None, retry_at: None, tries: None, cloud_runtime, cloud_after,
     })
 }
 

@@ -49,13 +49,41 @@ pub(crate) fn use_old_stand_in(s: &State) -> bool {
 
 /// Preflight is only a local refusal; the engine still checks all authority
 /// and spending on its own worker. In particular, named accounts never go.
+pub(crate) fn queued_runtime(s: &State) -> Option<String> {
+    selected_agent(s).map(|agent| agent.map_or("opencode", CloudAgent::as_str).to_owned())
+}
+pub(crate) fn queue_route_for_cloud(s: &State) -> (Option<String>, Option<String>) {
+    let runtime = queued_runtime(s);
+    let tip = if runtime.is_some() {
+        let conversation = crate::composer_target(s).and_then(|t| t.conversation_id()) ;
+        conversation.and_then(|id| crate::send_away::turn_on_screen(s,id))
+            .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()))
+            .filter(|id| s.cloud_computer.cloud_missions.contains(id))
+    } else { None };
+    (runtime, tip)
+}
+pub(crate) fn queue_admission(s: &State, row: &composer::QueuedRow) -> Result<Option<Admission>, String> {
+    let Some(runtime) = &row.cloud_runtime else {
+        if selected_agent(s).is_some() || choice_unknown(s) || pending_here(s) { return Err(CHOICE_UNKNOWN.into()); }
+        return Ok(None);
+    };
+    if !s.cloud_computer.switch { return Err(UNAVAILABLE.into()); }
+    let agent = offered_agent(s).filter(|a| a.map_or("opencode", CloudAgent::as_str) == runtime)
+        .ok_or(UNAVAILABLE)?;
+    if crate::composer_target(s).and_then(|t| t.conversation_id()) != Some(row.key.as_str()) { return Err(CHOICE_UNKNOWN.into()); }
+    admit(s, agent).map(Some)
+}
 pub(crate) fn admission(s: &State) -> Result<Option<Admission>, String> {
+    if let Some(row) = &s.queue_in_flight { return queue_admission(s, row); }
     if !s.cloud_computer.switch { return Ok(None); }
     if choice_unknown(s) { return Err(CHOICE_UNKNOWN.into()); }
     if pending_here(s) || uncertain_here(s).is_some() {
         return Err(UNCERTAIN.into());
     }
     let Some(agent) = selected_agent(s) else { return Ok(None); };
+    admit(s, agent).map(Some)
+}
+fn admit(s: &State, agent: Option<CloudAgent>) -> Result<Admission, String> {
     if use_old_stand_in(s) || s.engine != Some(crate::Kind::Native) {
         return Err(format!("Not sent: {UNAVAILABLE}"));
     }
@@ -80,10 +108,11 @@ pub(crate) fn admission(s: &State) -> Result<Option<Admission>, String> {
         return Err("Not sent: OpenCode 2 runs on this computer through ACP. Turn Cloud off for this conversation, or choose an OpenCode 1 installation for the cloud route.".into());
     }
     let folder = folder(s).ok_or_else(|| "Choose the folder your teammates work in first.".to_owned())?;
-    Ok(Some(Admission { folder, agent, teammate: target.teammate.name.clone(), answer: Arc::default() }))
+    Ok(Admission { folder, agent, teammate: target.teammate.name.clone(), answer: Arc::default() })
 }
 
-pub(crate) fn admitted(s: &mut State, key: &str, cloud: &Admission, conversation: &str) {
+pub(crate) fn admitted(s: &mut State, key: &str, cloud: &Admission, conversation: &str, mission: Option<&str>) {
+    if let Some(mission) = mission { s.cloud_computer.cloud_missions.insert(mission.to_owned()); }
     // A detached start cannot remove the choice a newer draft made meanwhile.
     if key != conversation {
         s.cloud_computer.choices.insert(conversation.to_owned(),

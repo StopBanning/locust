@@ -62,7 +62,7 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bo
             text: text.into(), origin: composer::queue::Origin::Person,
             attachments: Vec::new(), issue: None, restored: false,
             held: Some("not sent — press Send to try again".into()),
-            retry_at: None, tries: None,
+            retry_at: None, tries: None, cloud_runtime: None, cloud_after: None,
         };
         rt.state.queue_in_flight = Some(row("merged", WORDS));
         rt.state.queue_originals = vec![row("first", "First held message"), row("second", "Second held message")];
@@ -583,7 +583,7 @@ fn queued_for(key: &str) -> composer::QueuedRow {
     composer::QueuedRow {
         id: "follow-up".into(), key: key.into(), wait_for: None, text: "and the footer".into(),
         origin: composer::queue::Origin::Person, attachments: Vec::new(), issue: None, restored: false,
-        held: None, retry_at: None, tries: None,
+        held: None, retry_at: None, tries: None, cloud_runtime: None, cloud_after: None,
     }
 }
 

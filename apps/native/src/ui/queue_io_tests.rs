@@ -254,7 +254,7 @@ fn fresh_waiting(s: &mut State) {
     s.queue_rows = vec![composer::QueuedRow {
         id: "queued".into(), key: "run_one".into(), text: "Now add tests.".into(),
         origin: composer::Origin::Person, attachments: vec![], issue: None,
-        restored: false, held: None, retry_at: None, tries: None, wait_for: Some("run_other".into()),
+        restored: false, held: None, retry_at: None, tries: None, cloud_runtime: None, cloud_after: None, wait_for: Some("run_other".into()),
     }];
     composer::write_queue(s.data.as_ref().unwrap(), &s.queue_rows).unwrap();
 }

@@ -55,7 +55,7 @@ fn row(key: &str) -> composer::QueuedRow {
         restored: false,
         held: None,
         retry_at: None,
-        wait_for: None, tries: None,
+        wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
     }
 }
 

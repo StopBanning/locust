@@ -178,7 +178,7 @@ fn job211_send_now_waits_for_the_actual_runs_answer_and_restores_a_refusal() {
     s.data = Some(store);
     rig.setup(&mut s);
     s.queue_rows.push(composer::QueuedRow { id:"queue_fixture".into(), key:ID.into(), wait_for:None, text:"Queued words".into(),
-        origin:composer::Origin::Person, attachments:vec![], issue:None, restored:false, held:None, retry_at:None, tries:None });
+        origin:composer::Origin::Person, attachments:vec![], issue:None, restored:false, held:None, retry_at:None, tries: None, cloud_runtime: None, cloud_after: None });
     let mut rt = rune::Runtime::new(s, crate::view,(1440., 1000.), rune::Env::new(true, 1.));
     settle(&mut rt);
     press(&mut rt, "queued-steer-now");
