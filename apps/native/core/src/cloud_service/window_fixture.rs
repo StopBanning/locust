@@ -197,7 +197,7 @@ pub fn install(store: &crate::store::Store, folder: &Path, signed_in: bool) -> A
     fs::write(folder.join(".git/info/exclude"), ".locust/\n").unwrap();
     fs::write(folder.join("hello.txt"), "old\n").unwrap();
     git(&["add", "hello.txt"]);
-    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost.invalid", "commit", "-qm", "fixture"]);
+    git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost.invalid", "commit", "-qm", "fixture"]); // public-guard: allow (invented fixture author)
     git(&["remote", "add", "origin", "https://github.com/example/fixture.git"]); // public-guard: allow
     let path = root.join("fixture-gh");
     fs::write(&path, include_str!("window_fixture_codex.py")).unwrap();
