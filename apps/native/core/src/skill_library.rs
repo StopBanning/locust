@@ -473,12 +473,20 @@ impl SkillLibrary {
 
     /// What is kept, by repository.
     pub fn list(&self) -> Vec<KeptSource> {
-        let Ok(text) = std::fs::read_to_string(self.record_file()) else { return Vec::new() };
-        let Ok(record) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
-        record["sources"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        self.list_checked().unwrap_or_default()
+    }
+
+    /// A missing record is a new library. An unreadable record is not
+    /// evidence that every kept skill was removed.
+    pub fn list_checked(&self) -> Result<Vec<KeptSource>, String> {
+        const UNREAD: &str = "Locust could not read the kept skills.";
+        let text = match std::fs::read_to_string(self.record_file()) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(UNREAD.into()),
+        };
+        let record = serde_json::from_str::<Value>(&text).map_err(|_| UNREAD.to_owned())?;
+        Ok(record["sources"].as_array().ok_or(UNREAD)?.iter()
             .filter_map(|s| {
                 Some(KeptSource {
                     source: s["source"].as_str()?.into(),
@@ -499,7 +507,7 @@ impl SkillLibrary {
                         .collect(),
                 })
             })
-            .collect()
+            .collect())
     }
     fn write_record(&self, sources: &[KeptSource]) -> Result<(), String> {
         let record = json!({"version": 1, "sources": sources.iter().map(|s| json!({
@@ -648,9 +656,23 @@ impl SkillLibrary {
 
     /// Remove a repository's kept skills (their folders, never anything else) and its record.
     pub fn remove(&self, source: &str) -> Result<Vec<KeptSource>, String> {
+        self.remove_recorded(source, None)
+    }
+
+    /// A confirmation is for the pack the person saw, not another pack that
+    /// a worker might find in its place. Read the record inside the same gate
+    /// as the removal; a late confirmation must leave a replacement intact.
+    pub fn remove_kept(&self, expected: &KeptSource) -> Result<Vec<KeptSource>, String> {
+        self.remove_recorded(&expected.source, Some(expected))
+    }
+
+    fn remove_recorded(&self, source: &str, expected: Option<&KeptSource>) -> Result<Vec<KeptSource>, String> {
         let _one = self.write_guard();
-        let record = self.list();
+        let record = self.list_checked().map_err(|_| "Nothing was removed. Try again.".to_owned())?;
         let Some(gone) = record.iter().find(|k| k.source.eq_ignore_ascii_case(source)) else { return Ok(record) };
+        if expected.is_some_and(|seen| seen != gone) {
+            return Err("Nothing was removed. Try again.".into());
+        }
         for s in gone.skills.iter().filter(|s| skill_name_ok(&s.name)) {
             let _ = std::fs::remove_dir_all(self.skills_folder().join(&s.name));
         }
