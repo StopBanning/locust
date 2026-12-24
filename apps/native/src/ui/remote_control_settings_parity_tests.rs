@@ -216,8 +216,12 @@ fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
     for _ in 0..4 {
         if ready(&rt, 0.0) { rt.frame(0.0); }
     }
-    let due = rt.wake_deadline().expect("mounted card's status deadline");
+    let due = rt.state.remote_control_read.due.expect("mounted card's status deadline");
     assert!((due - 1.0).abs() < 0.001, "one second: {due}");
+    // The window may owe an earlier frame to something else it draws: another test of the same process can leave work
+    // running that this window shows. It must wake by the card's deadline.
+    let wake = rt.wake_deadline().expect("the card asks for its next frame");
+    assert!(wake <= due + 0.001, "the window sleeps past the card's read: {wake}");
     woken.recv_timeout(Duration::from_secs(30)).expect("initial status read wakes the window");
     rt.frame(0.0);
     let words = |rt: &Runtime<State>| get(&rt.elements(), "remote-control-lede").text.clone().unwrap();
