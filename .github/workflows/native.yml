@@ -47,6 +47,8 @@ jobs:
         run: python3 scripts/recount.py --check
       - name: Every TypeScript test file has a line in parity/tests.tsv
         run: python3 scripts/test-ledger.py --check
+      - name: The planted-fault runner reads its answers right
+        run: python3 scripts/test-planted-faults.py
       - name: The icons and marks match Electron's drawings
         run: python3 scripts/marks.py --check
 

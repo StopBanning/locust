@@ -1,0 +1,65 @@
+# Plants faults in the Rust port and says which tests notice (apps/native/scripts/planted-faults.py). A suite is only
+# evidence if it could have failed. These runs held the one Mac that also builds the app; here they do not.
+#
+# It runs only when a branch named faults/<something> is pushed. That branch is the code under test plus one file,
+# apps/native/planted-faults.entries. It is never merged, and is deleted once its answers are read.
+# Four machines at most, each building once. A report, not a gate: a missed fault does not fail the run. No secrets.
+
+name: planted-faults
+
+on:
+  push:
+    branches: ['faults/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: planted-faults
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: apps/native
+
+jobs:
+  plant:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check every fault, and this machine's share
+        id: plan
+        run: python3 scripts/planted-faults.py planted-faults.entries --plan --shard ${{ matrix.machine }}/4
+      # The rest is what native.yml's linux-tests job sets up: node for the phone pages' check, and a software GPU.
+      - uses: actions/setup-node@v4
+        if: steps.plan.outputs.groups != '0'
+        with:
+          node-version: 24
+      - name: Rust
+        if: steps.plan.outputs.groups != '0'
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Linux system libraries
+        if: steps.plan.outputs.groups != '0'
+        run: |
+          for try in 1 2 3; do
+            sudo timeout -k 10 240 sh -c 'dpkg --configure -a; apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 update &&
+              apt-get -o Acquire::http::Timeout=20 -o Acquire::Retries=2 install -y libasound2-dev libxkbcommon-dev sqlite3 mesa-vulkan-drivers libvulkan1' && exit 0
+            echo "::warning::system libraries: try $try did not finish"
+          done
+          exit 1
+      - name: Plant them
+        if: steps.plan.outputs.groups != '0'
+        run: python3 scripts/planted-faults.py planted-faults.entries --shard ${{ matrix.machine }}/4 --logs "$RUNNER_TEMP/logs"
+      - name: Keep the logs
+        if: always() && steps.plan.outputs.groups != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: planted-faults-${{ matrix.machine }}
+          path: ${{ runner.temp }}/logs
+          if-no-files-found: ignore
+          retention-days: 7
