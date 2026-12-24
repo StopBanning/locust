@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     let Ok(scenario) = std::env::var("LOCUST_TEST_CLOUD_CONTINUOUS") else {
-        for scenario in ["attached", "none", "absolute-before-cloud"] {
+        for scenario in ["attached", "none", "absolute-before-cloud", "off-copy"] {
             child(&format!("{}::job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch",
                 module_path!().split_once("::").unwrap().1), scenario);
         }
@@ -24,6 +24,18 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     // An earlier message has an attachment, but this message did not pick it.
     assert_eq!(locust_core::attachments_for_run::take_text_attachment(&w.folder, &other_source, true).unwrap(),
         ".locust/attachments/unpicked.txt");
+    if scenario == "off-copy" {
+        // The switch-off attachment path stays the ordinary local one even
+        // if a previously selected cloud choice remains in window memory.
+        choose(&mut w.rt);
+        w.rt.update(|s, _| s.cloud_computer.switch = false);
+        press(&mut w.rt, "composer");
+        w.rt.update(|s, _| crate::composer_wiring::attach_dropped_paths(s, &[second_source.clone()]));
+        assert_eq!(w.rt.state.attached, [second_source.to_string_lossy().into_owned()]);
+        assert!(!w.folder.join(second).exists());
+        assert!(w.fixture.protocol().is_empty());
+        return;
+    }
     if scenario == "absolute-before-cloud" {
         // This attachment was picked BEFORE the cloud choice, through the
         // ordinary non-text intake, so it still names this computer.
