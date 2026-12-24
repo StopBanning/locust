@@ -284,10 +284,12 @@ fn a_handed_file_that_copies_says_copied_on_its_own_button() {
     let (x, y) = rt.find("handed-file-copy-r1-0").expect("Copy beside the file");
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
-    // Thread.tsx:177–186 awaits the host's Copy answer. Poll the existing
-    // worker receipt before the unchanged clipboard/button assertions.
+    // Thread.tsx:177–186 awaits the host's Copy answer. The pointer-up
+    // is dispatched in a frame; then await both the file worker and the
+    // clipboard's own receipt before the unchanged assertions.
+    rt.frame(0.016);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !rt.state.handed_file_actions.is_empty() {
+    while rt.state.copy_feedback.is_none() || !rt.state.handed_file_actions.is_empty() {
         rt.update_if(|s, tx| super::poll_copies(s, tx));
         rt.frame(0.016);
         assert!(std::time::Instant::now() < until, "the file copy never answered");
