@@ -63,7 +63,8 @@ class H(BaseHTTPRequestHandler):
             mark('new-session')
             return self.answer({'id':'fixture-session'})
         if self.path=='/session/fixture-session/prompt_async':
-            assert 'fixture prompt' in v['parts'][0]['text'] and str(root.parent) not in v['parts'][0]['text']
+            assert 'fixture prompt' in v['parts'][0]['text'] and str((root.parent/'work').resolve()) not in v['parts'][0]['text']
+            if (root.parent/'native').is_dir(): assert 'Your missions run in your own copy of this project, so work only inside the folder you were started in.' in v['parts'][0]['text']
             if scenario=='switched-protocol': assert 'earlier words' in v['parts'][0]['text']
             assert v['model']=={'providerID':'fixture','modelID':'model'}
             assert v['variant']=='high'

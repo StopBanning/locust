@@ -191,16 +191,26 @@ impl CloudConnection {
     // A server can include its own password in an error, a tool result or
     // a text part. Scrub the exact per-run credential as well as the shared
     // normalizer's ordinary provider-key patterns, before any event is written.
-    fn redact(&self, text: &str) -> String {
-        text.replace(&self.password, "[redacted]")
+    fn redact(&self, text: &str) -> Option<String> {
+        if !(text.contains(&self.password) || text.contains(&self.encoded_password) || text.contains(&self.encoded_auth)) {
+            return None;
+        }
+        Some(text.replace(&self.password, "[redacted]")
             .replace(&self.encoded_password, "[redacted]")
-            .replace(&self.encoded_auth, "[redacted]")
+            .replace(&self.encoded_auth, "[redacted]"))
     }
     fn redact_value(&self, value: &mut Value) {
         match value {
-            Value::String(text) => *text = self.redact(text),
+            Value::String(text) => { if let Some(clean) = self.redact(text) { *text = clean; } }
             Value::Array(values) => values.iter_mut().for_each(|v| self.redact_value(v)),
-            Value::Object(values) => values.values_mut().for_each(|v| self.redact_value(v)),
+            Value::Object(values) => {
+                // Even an untrusted evidence key cannot spell the password.
+                let keys: Vec<_> = values.keys().filter_map(|key| self.redact(key).map(|clean| (key.clone(), clean))).collect();
+                for (key, clean) in keys {
+                    if let Some(value) = values.remove(&key) { values.insert(clean, value); }
+                }
+                values.values_mut().for_each(|v| self.redact_value(v));
+            }
             _ => (),
         }
     }
