@@ -137,8 +137,45 @@ pub(super) fn send_and_card(w: &mut World, prompt: &str) -> String {
 }
 
 pub(super) fn child(test: &str, mode: &str) {
+    // An isolated process is also isolated from the machine's installed
+    // providers and real profile. Only git (local fixture checkout) and
+    // Python (guarded protocol fixture) are permitted on this PATH.
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let path = std::env::temp_dir().join(format!("locust-cloud-home-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap()));
+    let bin = path.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let _private = Root(path.clone());
+    let original_path = std::env::var_os("PATH").unwrap();
+    for name in ["git", "python3"] {
+        let executable = std::env::split_paths(&original_path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| panic!("local fixture needs {name}"));
+        symlink(executable, bin.join(name)).unwrap();
+    }
+    // A gh stub on PATH is essential: Mac discovery otherwise falls back to
+    // Homebrew's absolute path. None of these commands can reach a provider.
+    for name in ["gh", "codex", "claude", "opencode", "kilo", "cursor", "gemini", "npm", "node", "xdg-open", "open"] {
+        let stub = bin.join(name);
+        fs::write(&stub, "#!/bin/sh\nexit 99\n").unwrap();
+        fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
+        .env("HOME", &path)
+        .env("XDG_CONFIG_HOME", path.join("config"))
+        .env("XDG_DATA_HOME", path.join("data"))
+        .env("XDG_CACHE_HOME", path.join("cache"))
+        .env("PATH", &bin)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GITHUB_CODESPACE_TOKEN")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("SSH_AUTH_SOCK")
+        .env_remove("LOCUST_NATIVE_SELF_UPDATE")
         .env("LOCUST_NATIVE_CLOUD", "1")
         .env_remove("LOCUST_FREE_ONLY")
         .env("LOCUST_TEST_CLOUD_CONTINUOUS", mode)
