@@ -84,6 +84,9 @@ pub struct SideChatState {
     // A Stop refusal belongs to the run (App.tsx:6373), not the draft.
     stop_refusal: Option<(String, String)>,
     pub approvals: Vec<Request>,
+    // A delivered card stays gone while the last known engine snapshot still
+    // contains it. Only a newer, known absence releases this suppression.
+    delivered_replies: std::collections::HashSet<(String, String)>,
     pub asking: bool,
     // A drawn form owns one request even if it fails before the next frame.
     ask_generation: u64,
@@ -183,6 +186,7 @@ pub(super) fn open_from_state(s: &mut State) {
         problem: None,
         stop_refusal: None,
         approvals: Vec::new(),
+        delivered_replies: Default::default(),
         asking: false,
         ask_generation: 0,
         ask_job: s.sending.sibling(),
@@ -448,6 +452,7 @@ fn poll_replies(s: &mut State) -> bool {
         changed = true; // re-enable on failure, even if nothing else changed
         if matches!(result, Some(Ok(()))) {
             side.approvals.retain(|card| card.mission_id != mission || card.approval_id != id);
+            side.delivered_replies.insert((mission.clone(), id.clone()));
             s.side_question_answers.remove(&(mission, id));
         }
     }
@@ -566,7 +571,12 @@ pub(super) fn answer_question(s: &mut State, card: &Request, answers: Vec<(Strin
     request_reply(s, &card.mission_id, &card.approval_id, move |engine, id| engine.answer(id, answers));
 }
 
-fn apply_waiting_approvals(side: &mut SideChatState, raw_waiting: Vec<Request>) -> bool {
+fn apply_waiting_approvals(side: &mut SideChatState, mut raw_waiting: Vec<Request>) -> bool {
+    // Called only for a known waiting snapshot. No snapshot is not an
+    // empty set, and must not clear the answered-card suppression.
+    side.delivered_replies.retain(|(mission, id)| raw_waiting.iter()
+        .any(|card| &card.mission_id == mission && &card.approval_id == id));
+    raw_waiting.retain(|card| !side.delivered_replies.contains(&(card.mission_id.clone(), card.approval_id.clone())));
     let runs: HashMap<String, RunLike> = side
         .turns
         .iter()
@@ -993,6 +1003,7 @@ mod tests {
             problem: None,
             stop_refusal: None,
             approvals,
+            delivered_replies: Default::default(),
             asking: false,
             ask_generation: 0,
             ask_job: rune::Latest::default(),

@@ -16,6 +16,7 @@ struct Recording {
     stopped: Option<mpsc::Sender<String>>,
     hold_stop: Option<HeldStop>,
     hold_reply: Option<HeldStop>,
+    waiting_cards: Mutex<Vec<Request>>,
 }
 
 struct HeldAsk {
@@ -67,7 +68,7 @@ impl EngineApi for Recording {
     }
     fn owns(&self, _: &str) -> bool { true }
     fn running(&self) -> Vec<String> { Vec::new() }
-    fn waiting(&self) -> Vec<Request> { Vec::new() }
+    fn waiting(&self) -> Vec<Request> { self.waiting_cards.lock().unwrap().clone() }
     fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
     fn save_rule_and_decide(&self, _: &Request, _: RuleEffect) -> Result<(), String> {
         panic!("side chat does not offer to save a rule")
@@ -750,5 +751,18 @@ fn job211_side_decisions_hold_only_the_card_and_retry_a_refusal() {
         hear_reply(&mut rt, landed);
         assert!(rt.find(key).is_none());
         assert_eq!(engine.decisions.lock().unwrap().len(), 2);
+        // The previous presentation may still contain the delivered card.
+        // It cannot reappear until a known presentation has omitted it.
+        *engine.waiting_cards.lock().unwrap() = vec![tests::card_for("mission_side")];
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.0);
+        assert!(rt.find(key).is_none(), "a stale waiting snapshot cannot remount the delivered card");
+        engine.waiting_cards.lock().unwrap().clear();
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.0);
+        *engine.waiting_cards.lock().unwrap() = vec![tests::card_for("mission_side")];
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.0);
+        assert!(rt.find(key).is_some(), "only a known absence releases suppression");
     }
 }
