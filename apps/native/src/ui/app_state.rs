@@ -727,6 +727,7 @@ pub(super) struct State {
     pub(super) next_steps_gone: std::collections::HashSet<String>,
     /// Last handed-file reveal refusal, keyed by message scope.
     pub(super) handed_file_refusal: Option<(String, String)>,
+    pub(super) handed_file_actions: Vec<crate::handed_files::FileActionJob>,
     pub(super) handed_copy_jobs: Vec<crate::handed_files::CopyJob>,
     pub(super) handed_copy_checks: Vec<crate::handed_files::CopyCheckJob>,
     /// Post-edit checks currently running on the engine: `mission_id -> command`.
@@ -1150,6 +1151,7 @@ impl Default for State {
             folder_empty_seen: std::cell::RefCell::new(None),
             next_steps_gone: std::collections::HashSet::new(),
             handed_file_refusal: None,
+            handed_file_actions: Vec::new(),
             handed_copy_jobs: Vec::new(),
             handed_copy_checks: Vec::new(),
             running_checks: HashMap::new(),

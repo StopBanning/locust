@@ -1248,12 +1248,14 @@ fn a_reply_hands_over_files_and_half_written_tags_never_show_while_streaming() {
     assert_eq!(named("handed-file-save-").as_deref(), Some("Save a copy of docs/report.md"));
     let copy_key = rt.elements().into_iter().filter_map(|e| e.key).find(|k| k.contains("handed-file-copy-")).expect("a Copy beside the file");
     click(&mut rt, &copy_key);
+    rt.update(crate::handed_files::wait_for_file_actions_test);
     assert!(rt.state.handed_file_refusal.as_ref().is_some_and(|(_, why)| why == "That file is not there. The teammate named it but did not write it."), "{:?}", rt.state.handed_file_refusal);
     // Written, it copies.
     let folder = rt.state.teammates[0].folder.clone().unwrap();
     std::fs::create_dir_all(Path::new(&folder).join("docs")).unwrap();
     std::fs::write(Path::new(&folder).join("docs/report.md"), "# Rollup\n").unwrap();
     click(&mut rt, &copy_key);
+    rt.update(crate::handed_files::wait_for_file_actions_test);
     assert_eq!(rt.state.handed_file_refusal, None);
     drop(_g);
 

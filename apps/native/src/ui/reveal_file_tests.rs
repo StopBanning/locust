@@ -78,6 +78,8 @@ fn press_copy(folder: Option<&Path>, references: &[&Path], path: &str) -> Option
     for _ in 0..6 {
         rt.frame(0.016);
     }
+    rt.update(wait_for_file_actions_test);
+    rt.frame(0.016);
     rt.state.handed_file_refusal.as_ref().map(|(scope, why)| {
         assert_eq!(scope, "r1");
         why.clone()
