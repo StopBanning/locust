@@ -91,7 +91,14 @@ impl AgentTransport {
         let (Some(port), Some(password)) = (self.open_code_port, self.open_code_password) else {
             return Err("That is not an OpenCode connection.".into());
         };
-        let mut command = runner::gh_command(gh, &self.argv);
+        let mut argv = self.argv;
+        // A released "free" port can be claimed by another process before
+        // ssh binds it. Fail the forward rather than connect to that other
+        // process with this computer's authentication header and prompt.
+        // Keep the Electron argv builder itself unchanged; this is the
+        // actual host-side transport's extra fail-closed SSH option.
+        argv.splice(7..7, ["-o".to_owned(), "ExitOnForwardFailure=yes".to_owned()]);
+        let mut command = runner::gh_command(gh, &argv);
         command.env_remove("OPENCODE_CONFIG_CONTENT").env_remove("OPENCODE_SERVER_PASSWORD");
         Ok(runtime::opencode_serve::Serve::new_cloud(
             command, port, password, self.target.dir.into(),

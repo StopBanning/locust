@@ -18,7 +18,8 @@ with (root/'launches').open('a') as f: f.write('launch\n')
 assert sys.argv[1:7] == ['codespace','ssh','-c','owned-space','--','-L']
 port=int(sys.argv[7].split(':')[0])
 assert sys.argv[7]==f'{port}:127.0.0.1:{port}'
-line=sys.argv[8]
+assert sys.argv[8:10] == ['-o','ExitOnForwardFailure=yes']
+line=sys.argv[10]
 assert line.startswith("cd '/workspaces/.locust/t_abcdef' && ")
 assert "'serve' '--port' '%d' '--hostname' '127.0.0.1'" % port in line
 assert 'GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=' in line
