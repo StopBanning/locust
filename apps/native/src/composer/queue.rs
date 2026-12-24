@@ -196,6 +196,10 @@ pub fn requeued_rows(rows: &[QueuedRow], from_key: &str, to_key: &str) -> Vec<Qu
 /// unrelated start consumes its old origin address. Never send it on a guess.
 pub(crate) fn rekey_start_rows(rows: &mut [QueuedRow], from: &str, to: &str, hold: bool) {
     for row in rows.iter_mut().filter(|row| row.key == from) {
+        if !hold && row.cloud_runtime.is_some() && row.cloud_after.is_none()
+            && from.starts_with("pending:") && locust_core::ledger::safe_id(to) {
+            row.cloud_after = Some(to.to_owned());
+        }
         row.key = to.to_owned();
         row.restored |= hold;
     }

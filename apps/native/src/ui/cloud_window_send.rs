@@ -21,6 +21,7 @@ pub(crate) struct Admission {
     folder: PathBuf,
     agent: Option<CloudAgent>,
     teammate: String,
+    queued: bool,
     answer: Arc<std::sync::Mutex<Option<CloudDispatchError>>>,
 }
 
@@ -71,7 +72,7 @@ pub(crate) fn queue_admission(s: &State, row: &composer::QueuedRow) -> Result<Op
     let agent = offered_agent(s).filter(|a| a.map_or("opencode", CloudAgent::as_str) == runtime)
         .ok_or(UNAVAILABLE)?;
     if crate::composer_target(s).and_then(|t| t.conversation_id()) != Some(row.key.as_str()) { return Err(CHOICE_UNKNOWN.into()); }
-    admit(s, agent).map(Some)
+    admit(s, agent).map(|mut a| { a.queued = true; Some(a) })
 }
 pub(crate) fn admission(s: &State) -> Result<Option<Admission>, String> {
     if let Some(row) = &s.queue_in_flight { return queue_admission(s, row); }
@@ -108,7 +109,7 @@ fn admit(s: &State, agent: Option<CloudAgent>) -> Result<Admission, String> {
         return Err("Not sent: OpenCode 2 runs on this computer through ACP. Turn Cloud off for this conversation, or choose an OpenCode 1 installation for the cloud route.".into());
     }
     let folder = folder(s).ok_or_else(|| "Choose the folder your teammates work in first.".to_owned())?;
-    Ok(Admission { folder, agent, teammate: target.teammate.name.clone(), answer: Arc::default() })
+    Ok(Admission { folder, agent, teammate: target.teammate.name.clone(), queued: false, answer: Arc::default() })
 }
 
 pub(crate) fn admitted(s: &mut State, key: &str, cloud: &Admission, conversation: &str, mission: Option<&str>) {
@@ -125,7 +126,7 @@ pub(crate) fn admitted(s: &mut State, key: &str, cloud: &Admission, conversation
 pub(crate) fn refused(s: &mut State, cloud: &Admission, key: &str, original: crate::composer::BoxDraft, error: &str) {
     use crate::cloud_setup::Phase;
     if crate::send_away::unconfirmed(error) {
-        s.cloud_computer.uncertain_sends.insert(key.to_owned(), original);
+        if !cloud.queued { s.cloud_computer.uncertain_sends.insert(key.to_owned(), original); }
         return;
     }
     let answer = locust_core::invariants::lock(&cloud.answer).take();
