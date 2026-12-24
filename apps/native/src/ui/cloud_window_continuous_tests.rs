@@ -17,6 +17,7 @@ pub(super) struct World {
     pub(super) store: Store,
     pub(super) folder: PathBuf,
     pub(super) fixture: Arc<Fixture>,
+    pub(super) wakes: Arc<std::sync::atomic::AtomicUsize>,
     _engine: native::hooks::Guard,
     _free_routes: locust_core::model_lists::HeldForTest,
     _root: Root,
@@ -34,6 +35,12 @@ pub(super) fn world(agent: &str, signed_in: bool) -> World {
     let root = root.canonicalize().unwrap();
     let folder = root.join("folder");
     let store = Store::new(root.join("native"), root.join("electron")).unwrap();
+    store.save_json("teammates.json", &serde_json::json!({
+        "schemaVersion": 1,
+        "teammates": [{"teammateId":"codec","name":"Codec","role":"Custom","folder":folder,
+            "route":{"runtime":agent,"model":"synthetic-model","mode":"ask"}}],
+        "missionOwners": {}, "settings": {}
+    })).unwrap();
     let engine = native::hooks::install(store.clone(), Some(("/bin/false".into(), vec![])));
     let free_routes = locust_core::model_lists::hold_free_routes_for_test(false);
     let fixture = window_fixture::install(&store, &folder, signed_in);
@@ -55,14 +62,23 @@ pub(super) fn world(agent: &str, signed_in: bool) -> World {
     s.data = Some(store.clone());
     s.recent.clear();
     s.reduced_motion.set(true);
-    setup_with(&mut s, Arc::new(|| {}), Some(std::ffi::OsStr::new("1")));
+    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = wakes.clone();
+    let wake: rune::Waker = Arc::new(move || { counter.fetch_add(1, Ordering::SeqCst); });
+    setup_with(&mut s, wake.clone(), Some(std::ffi::OsStr::new("1")));
+    // Only these jobs use this fixture's wake; no other owner or discovery
+    // routine is started. The full polling road remains the real window's.
+    s.sending.set_waker(wake.clone());
+    s.send_waker = Some(wake.clone());
+    s.opening.set_waker(wake.clone());
+    s.ledger_job.set_waker(wake);
     let mut rt = Box::new(Runtime::new(s, crate::view, (1219.0, 1100.0), Env::new(true, 1.0)));
     rt.frame(0.0);
     // The ordinary poll builds EnginePort, not a test send or card host.
     frame_drawn();
     rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
     settle(&mut rt);
-    World { rt, store, folder, fixture, _engine: engine, _free_routes: free_routes, _root: Root(root) }
+    World { rt, store, folder, fixture, wakes, _engine: engine, _free_routes: free_routes, _root: Root(root) }
 }
 
 pub(super) fn settle(rt: &mut Runtime<State>) {
@@ -240,8 +256,16 @@ fn job215_d3_mounted_both_agents_sign_in_and_stop_through_the_engine_owner() {
     press(&mut w.rt, "cloud-setup-SignIn");
     pump(&mut w.rt, "the explicitly retried sign in", |rt| words(rt).contains("Finish in your browser, then come back here."));
     assert_eq!(w.fixture.opened.load(Ordering::SeqCst), 2);
+    let before = w.wakes.load(Ordering::SeqCst);
     w.fixture.release_sign_in.store(true, Ordering::Release);
     let signed = format!("{} is signed in on your cloud computer.", agent.display_name());
+    // No press after the fake callback. Either it lands in the asking look,
+    // or the owner wakes this window for the late answer.
+    let until = Instant::now() + Duration::from_secs(30);
+    while w.wakes.load(Ordering::SeqCst) == before && !words(&w.rt).contains(&signed) {
+        assert!(Instant::now() < until, "sign-in reply did not wake the window");
+        std::thread::yield_now();
+    }
     pump(&mut w.rt, "completed and recorded sign in", |rt| words(rt).contains(&signed));
     assert!(w.fixture.is_signed_in(agent));
     assert_eq!(locust_core::cloud_turns::recorded_agent_states(&w.store.root().join("cloud-turns.json"), "owned-space").get(agent.as_str()),
