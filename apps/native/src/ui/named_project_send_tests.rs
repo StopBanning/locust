@@ -351,6 +351,12 @@ fn job218_named_project_newer_choice_before_switch_keeps_its_durable_folder(){
     }));
     enter(&mut rt,&words(&w));read_until(&mut rt);
     seen.recv_timeout(Duration::from_secs(30)).unwrap();
+    // A second fresh Send would read the old disk choice while the new
+    // named-project switch is still held. Keep its words unsent instead.
+    let home=if rt.find("sidebar-home-button").is_some(){"sidebar-home-button"}else{"rail-home-button"};
+    press(&mut rt,home);
+    press(&mut rt,"composer");rt.paste("Another independent draft");frames(&mut rt);press(&mut rt,"send");
+    assert!(arrived.try_recv().is_err(),"the second Send must not escape while the workspace switch is held");
     choose_folder(&mut rt,w.other.clone());
     release.send(()).unwrap();
     arrived.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -377,4 +383,32 @@ fn job218_named_project_same_path_choose_during_read_invalidates_the_preflight()
     assert_eq!(calls.load(Ordering::SeqCst),0);
     assert_eq!(rt.state.draft.text,text);
     assert_eq!(rt.state.home.folder_path.as_deref(),w.settings.to_str());
+}
+
+
+// A chooser of the original folder can win before the named request
+// answers. While that answer is still held, an older switch phase must
+// not paint the candidate over the person's new selection.
+#[test]
+fn job218_named_project_newer_original_folder_choice_invalidates_the_visible_switch(){
+    let w=world();let mut rt=window(&w,&w.settings);
+    let (entered,seen)=mpsc::channel();let(release,wait)=mpsc::channel();let wait=Mutex::new(wait);
+    rt.state.test_send=Some(Arc::new(move|_,_|{
+        entered.send(()).unwrap();wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Err("Fixture refusal.".into())
+    }));
+    enter(&mut rt,&words(&w));read_until(&mut rt);
+    seen.recv_timeout(Duration::from_secs(30)).unwrap();look(&mut rt);
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.tree.to_str());
+    choose_folder(&mut rt,w.settings.clone());
+    look(&mut rt);
+    let visible=rt.state.home.folder_path.clone();
+    release.send(()).unwrap();
+    let end=Instant::now()+Duration::from_secs(30);
+    while !rt.state.detached_sends.is_empty(){
+        rt.update(|s,_|{crate::send_away::poll(s);});assert!(Instant::now()<end);std::thread::yield_now();
+    }
+    assert_eq!(visible.as_deref(),w.settings.to_str(),"a late switch phase must not undo the chooser");
+    assert_eq!(rt.state.home.folder_path.as_deref(),w.settings.to_str());
+    assert_eq!(locust_core::workspace_launch::read_remembered_workspace(&w.store.root().join("workspace.json")).as_deref(),w.settings.to_str());
 }
