@@ -644,6 +644,10 @@ pub(crate) fn held_alerts(since:i64)->Vec<crate::scout::log::ScoutHeldAlert> {
 pub(crate) fn phone_receipt(token:&str,night:bool)->Vec<crate::phone_alert_owner::Delivery> {
     host().map_or_else(Vec::new,|h|h.alert_inputs.read_phone(token,night))
 }
+pub(crate) fn phone_retire(token:&str){
+    if let Some(h)=host(){h.alert_inputs.retire(token);}
+}
+
 
 
 /// Quit joins any initializing host before it leaves its lease. Nothing can

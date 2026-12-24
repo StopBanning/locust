@@ -598,6 +598,11 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let since=request["since"].as_i64().ok_or("Unreadable alert date.")?;
             Ok(json!(engine.alert_held_since(since).iter().map(|r|r.to_json()).collect::<Vec<_>>()))
         }
+        "phone-alert-retire" => {
+            let token=needed(request,"receipt")?;
+            engine.phone_alert_retire(&token);
+            Ok(Value::Null)
+        }
         "phone-alert-receipt" => {
             let token=needed(request,"receipt")?;
             let night=request["nightApprovals"].as_bool().ok_or("Unreadable night approvals.")?;
@@ -1706,6 +1711,9 @@ impl EngineApi for Client {
     }
     fn alert_held_since(&self,since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{
         self.call(json!({"op":"alert-held-since","since":since})).ok().map_or_else(Vec::new,|v|crate::phone_alert_owner::held_from(&v))
+    }
+    fn phone_alert_retire(&self,token:&str){
+        let _=self.call(json!({"op":"phone-alert-retire","receipt":token}));
     }
     fn phone_alert_receipt(&self,token:&str,night:bool)->Result<Vec<crate::phone_alert_owner::Delivery>,String>{
         // This consumes a queue, not a retryable read.

@@ -1363,6 +1363,7 @@ struct PhoneAlertLane {
     epoch: Arc<AtomicU64>,
     root: Option<std::path::PathBuf>,
     lease: Option<Arc<locust_core::phone_alert_owner::Recipient>>,
+    retired: Vec<Arc<locust_core::phone_alert_owner::Recipient>>,
     requested: Option<(u64,u64,bool,bool)>,
     job: Option<rune::Latest<Option<Arc<locust_core::phone_alert_owner::Recipient>>>>,
     #[cfg(test)]
@@ -1389,7 +1390,7 @@ fn poll_phone_alerts(s:&mut State){
     if lane.root!=root{
         lane.epoch.fetch_add(1,Ordering::AcqRel);
         lane.root=root.clone();
-        lane.lease=None;
+        if let Some(lease)=lane.lease.take(){lane.retired.push(lease);}
         lane.requested=None;
     }
     if let Some(job)=&lane.job{
@@ -1398,29 +1399,39 @@ fn poll_phone_alerts(s:&mut State){
         lane.job=None;
         if lane.requested.as_ref().is_some_and(|(epoch,_,_,_)|*epoch==lane.epoch.load(Ordering::Acquire)){
             lane.lease=answer;
-        }
+        }else if let Some(lease)=answer {lane.retired.push(lease);}
     }
     let epoch=lane.epoch.load(Ordering::Acquire);
     // A different live link needs its own lease receipt, even in the same
     // profile. Off can retire the old receipt without delivering any alerts.
     if enabled && lane.requested.as_ref().is_some_and(|(old,_,_,_)|*old!=epoch) {
-        lane.lease=None;
+        if let Some(lease)=lane.lease.take(){lane.retired.push(lease);}
     }
     let request=(epoch,revision,enabled,night);
     if lane.requested==Some(request){return;}
     lane.requested=Some(request);
     // An off link with no previously offered lease has no phone to alert.
-    if !enabled&&lane.lease.is_none(){return;}
+    if !enabled&&lane.lease.is_none()&&lane.retired.is_empty(){return;}
     let Some(root)=root else{return;};
     let before=lane.lease.take();
+    let retired=std::mem::take(&mut lane.retired);
     let still=lane.epoch.clone();
     let job=rune::Latest::default().own_workers();
     if let Some(wake)=s.phone_anywhere_link.waker.clone(){job.set_waker(wake);}
     #[cfg(test)]
     let test=lane.test_receipt.clone();
     job.request((),move|()|{
-        let lease=before.or_else(||enabled.then(||Recipient::acquire(&root).ok().map(Arc::new)).flatten())?;
-        if still.load(Ordering::Acquire)!=epoch{return None;}
+        #[cfg(test)]
+        let retire=|_:&str|{};
+        #[cfg(not(test))]
+        let retire=|token:&str|locust_core::engine_api::api().phone_alert_retire(token);
+        for lease in retired{retire(lease.token());}
+        if !enabled{
+            if let Some(lease)=before {retire(lease.token());}
+            return None;
+        }
+        let lease=before.or_else(||Recipient::acquire(&root).ok().map(Arc::new))?;
+        if still.load(Ordering::Acquire)!=epoch{retire(lease.token());return None;}
         // The engine consumes these once. If the response is unknown, do
         // not request it again; a later revision may have *new* alerts.
         #[cfg(test)]
@@ -1435,7 +1446,8 @@ fn poll_phone_alerts(s:&mut State){
                 }
             }
         }
-        enabled.then_some(lease)
+        if still.load(Ordering::Acquire)!=epoch{retire(lease.token());return None;}
+        Some(lease)
     });
     lane.job=Some(job);
 }

@@ -125,6 +125,16 @@ impl AlertInputs {
         state.night=night;
         state.waiting.drain(..).collect()
     }
+    /// Link Off and replacement explicitly retire only this receipt. An
+    /// earlier worker may finish late, but it cannot clear the new owner's
+    /// quiet-hours override or discard its alerts.
+    pub(crate) fn retire(&self,token:&str) {
+        let mut state=crate::invariants::lock(&self.state);
+        if state.recipient.as_deref()!=Some(token){return;}
+        state.recipient=None;
+        state.waiting.clear();
+        state.night=false;
+    }
     pub(crate) fn state(&self,quiet:Option<[u32;2]>,cards:Vec<String>) {
         let mut state=crate::invariants::lock(&self.state);
         state.quiet=quiet.filter(|[from,to]|*from<24 && *to<24).map(|[from,to]|ScoutQuietHours{from,to});
@@ -168,10 +178,15 @@ mod tests {
         drop(first);
         let second=Recipient::acquire(&root).unwrap();
         assert!(io.read_phone(&old,true).is_empty(),"stale recipient cannot claim the old queue after replacement");
-        assert!(io.read_phone(second.token(),false).is_empty(),"old queue cannot be delivered to replacement");
-        assert!(!io.night());
+        assert!(io.read_phone(second.token(),true).is_empty(),"old queue cannot be delivered to replacement");
+        io.retire(&old);
+        assert!(io.night(),"late old retire cannot clear the new recipient's night setting");
         io.queue(&approval_alert(None,AskKind::Question,None));
-        assert_eq!(io.read_phone(second.token(),false).len(),1);
+        assert_eq!(io.read_phone(second.token(),true).len(),1);
+        io.queue(&approval_alert(None,AskKind::Question,None));
+        io.retire(second.token());
+        assert!(!io.night());
+        assert!(io.read_phone(second.token(),false).is_empty(),"retirement consumed no later phone alerts");
         drop(second);
         let _=std::fs::remove_dir_all(root);
     }
