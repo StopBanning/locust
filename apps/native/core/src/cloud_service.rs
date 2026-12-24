@@ -1417,3 +1417,10 @@ pub(crate) use native_bridge::begin_on_native as test_begin_native_driver;
 pub(crate) use live_tests::{native_fixture_service, native_fixture_missing_service, native_fixture_claude_service, native_fixture_open_code_service};
 #[cfg(all(unix,test))]
 pub(crate) use native_bridge::begin_on as test_begin_native_codex;
+
+#[cfg(all(unix, feature = "test-hooks"))]
+#[path = "cloud_service/window_fixture.rs"]
+pub mod window_fixture;
+
+#[cfg(all(unix, feature = "test-hooks"))]
+pub(crate) fn test_fixture_active() -> bool { window_fixture::active() }
