@@ -225,7 +225,7 @@ fn job215_c_forwarded_legacy_server_uses_guarded_password_and_own_terminal() {
     serve.start(&turn()).unwrap();
     let (end,text) = terminal(&mut serve);
     assert_eq!(end.kind, "run.completed", "{:?}", end.payload);
-    assert!(text.contains("answer from the cloud") && text.contains("[redacted]"), "{text}");
+    assert!(text.contains("answer from the cloud") && text.contains("[redacted]"), "the normalized reply was not shown with its credential masked");
     for word in fs::read_to_string(f.0.join("secret")).unwrap().lines() {
         assert!(!text.contains(word),"the forwarded credential reached an event");
     }

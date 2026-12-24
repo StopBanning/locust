@@ -136,7 +136,7 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         assert_eq!(card.mission_id,id);
         assert_eq!(card.cwd.as_deref(),Some("/workspaces/.locust/t_abcdef"));
         let label=format!("{} {}",card.summary,card.detail);
-        assert!(label.contains("echo fixture"),"{label}");
+        assert!(label.contains("echo fixture"),"the ordinary approval was not shown after the credential refusal");
         assert!(remote.join("credential-refused").exists(),"an action containing the ephemeral credential must be refused before ordinary approval");
         for word in fs::read_to_string(remote.join("secret")).unwrap().lines() { assert!(!label.contains(word)); }
         if scenario=="approval" {
