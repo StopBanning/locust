@@ -130,7 +130,7 @@ impl<'a> CloudComputerHost<'a> {
         Ok(())
     }
 
-    fn require_owned(&self, name: &str, repo: Option<&str>) -> Result<(), String> {
+    pub(crate) fn require_owned(&self, name: &str, repo: Option<&str>) -> Result<(), String> {
         if valid_name(name)
             && self
                 .receipts

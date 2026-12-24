@@ -151,6 +151,8 @@ pub enum Request {
     },
     Stop(String),
     Remove(String),
+    Allow { folder: PathBuf },
+    Terminal { name: String, folder: PathBuf },
     Prepare(CloudPrepareRequest),
     Carry {
         mission_id: String,
@@ -202,6 +204,11 @@ trait Ports: Send + Sync {
     fn gh(&self, exe: &Path, req: GhRequest<'_>) -> CommandAnswer;
     fn git(&self, req: GitRequest<'_>) -> CommandAnswer;
     fn sign_in(&self, exe: &Path) -> Box<dyn SignInIo>;
+    // The person's own terminal, never the agent's transport. The default
+    // refuses so an older/test port cannot launch a real program.
+    fn terminal(&self, _paths: &CloudServicePaths, _exe: &Path, _args: &[String], _folder: &Path) -> Result<(), String> {
+        Err("That terminal could not be opened.".into())
+    }
 }
 
 struct Local;
@@ -228,6 +235,22 @@ impl Ports for Local {
     }
     fn sign_in(&self, exe: &Path) -> Box<dyn SignInIo> {
         Box::new(LocalSignIn::new(exe.to_path_buf()))
+    }
+    fn terminal(&self, paths: &CloudServicePaths, exe: &Path, args: &[String], folder: &Path) -> Result<(), String> {
+        // Use the same checked, self-deleting Terminal script as opening an
+        // ordinary conversation in its own terminal. Never capture its output:
+        // GitHub may show a one-time code directly to the person there.
+        if !cfg!(target_os = "macos") {
+            return Err("That terminal could not be opened.".into());
+        }
+        let store = crate::store::Store::new(
+            paths.receipt_file.parent().ok_or("That terminal could not be opened.")?.to_owned(),
+            paths.electron_turns.parent().ok_or("That terminal could not be opened.")?.to_owned(),
+        ).map_err(|_| "That terminal could not be opened.")?;
+        let directory = store.attachments_dir().map_err(|_| "That terminal could not be opened.")?;
+        let script = directory.join(format!("cloud-terminal-{}.command", crate::native::uuid_v4().map_err(|_| "That terminal could not be opened.")?));
+        crate::runtime_terminal::open(exe, args, folder, &script, &store)
+            .map_err(|_| "That terminal could not be opened.".into())
     }
 }
 
@@ -256,10 +279,43 @@ impl Ports for Local {
     }
 }
 
+/// A request's completion/progress observer. The worker calls it after releasing
+/// the job lock; no observer thread or repeating look is needed.
+pub type AnswerWaker = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct JobState {
+    answer: Option<Result<Reply, CloudComputerError>>,
+    progress: Option<Progress>,
+    wakers: Vec<AnswerWaker>,
+}
+
 struct Job {
-    answer: Mutex<Option<Result<Reply, CloudComputerError>>>,
-    progress: Mutex<Option<Progress>>,
+    state: Mutex<JobState>,
     cancelled: AtomicBool,
+}
+
+impl Job {
+    fn progress(&self, progress: Progress) {
+        let wakers = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.progress == Some(progress) || state.answer.is_some() {
+                return;
+            }
+            state.progress = Some(progress);
+            state.wakers.clone()
+        };
+        for wake in wakers { wake(); }
+    }
+
+    fn finish(&self, answer: Result<Reply, CloudComputerError>) {
+        let wakers = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.answer = Some(answer);
+            std::mem::take(&mut state.wakers)
+        };
+        for wake in wakers { wake(); }
+    }
 }
 
 /// Shared completion: polling either joined ticket sees the same answer.
@@ -268,11 +324,24 @@ struct Job {
 pub struct Ticket(Arc<Job>);
 impl Ticket {
     pub fn poll(&self) -> Option<Result<Reply, CloudComputerError>> {
-        self.0.answer.try_lock().ok()?.clone()
+        self.0.state.try_lock().ok()?.answer.clone()
     }
 
     pub fn progress(&self) -> Option<Progress> {
-        *self.0.progress.try_lock().ok()?
+        self.0.state.try_lock().ok()?.progress
+    }
+
+    /// Wake for each new phase and the final answer, including an answer that
+    /// landed before this registration. The callback must not block.
+    pub fn on_answer(&self, wake: AnswerWaker) {
+        let already = {
+            let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.answer.is_none() {
+                state.wakers.push(wake.clone());
+            }
+            state.answer.is_some() || state.progress.is_some()
+        };
+        if already { wake(); }
     }
 
     pub fn cancel(&self) {
@@ -467,7 +536,7 @@ impl CloudService {
         }
         jobs.retain(|(_, old)| {
             old.upgrade()
-                .is_some_and(|j| j.answer.lock().unwrap_or_else(|e| e.into_inner()).is_none())
+                .is_some_and(|j| j.state.lock().unwrap_or_else(|e| e.into_inner()).answer.is_none())
         });
         for (prior, job) in &*jobs {
             if joins(prior, &request)
@@ -480,8 +549,7 @@ impl CloudService {
             return Err("Too many cloud requests are already waiting.".into());
         }
         let job = Arc::new(Job {
-            answer: Mutex::new(None),
-            progress: Mutex::new(None),
+            state: Mutex::new(JobState::default()),
             cancelled: AtomicBool::new(false),
         });
         let run = Arc::clone(inner);
@@ -494,7 +562,7 @@ impl CloudService {
                     run.run(request, &working)
                 }))
                 .unwrap_or_else(|_| Err(other("The cloud worker stopped before it finished.")));
-                *working.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                working.finish(result);
             })
             .map_err(|_| "Locust could not start the cloud worker.")?;
         Ok(Ticket(job))
@@ -526,7 +594,7 @@ impl CloudService {
                 .iter()
                 .filter(|(_, j)| {
                     j.upgrade().is_some_and(|j| {
-                        j.answer.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+                        j.state.lock().unwrap_or_else(|e| e.into_inner()).answer.is_none()
                     })
                 })
                 .count()
@@ -602,8 +670,7 @@ impl Inner {
                     || crate::cloud_turns::recorded_of(&self.paths.native_turns, mission_id).is_none() => return Ok(Reply::Done),
             _ => {}
         }
-        let progress =
-            |stage| *job.progress.lock().unwrap_or_else(|e| e.into_inner()) = Some(stage);
+        let progress = |stage| job.progress(stage);
         // Mission first, then its stable task key: even a request queued
         // before an admission resolves the newly written receipt.
         let mission = match &request {
@@ -726,6 +793,23 @@ impl Inner {
         if cancelled() {
             return Err(other(CLOSED));
         }
+        // GitHub permission is a separate, explicit terminal action, never
+        // setup (index.ts:6305–6313). It must work even before a receipt exists.
+        if let Request::Allow { folder } = &request {
+            if let Some(message) = crate::org_policy::feature_refusal(Some(&crate::org_policy::current()), "cloud") {
+                return Err(other(message));
+            }
+            let exe = self.ports.gh_path().ok_or_else(|| other(MISSING_GH))?;
+            if cancelled() { return Err(other(CLOSED)); }
+            let args = ["auth", "refresh", "-h", "github.com", "-s", "codespace"].map(str::to_owned);
+            return self.ports.terminal(&self.paths, &exe, &args, folder)
+                .map(|_| Reply::Done).map_err(other);
+        }
+        if matches!(request, Request::Terminal { .. })
+            && let Some(message) = crate::org_policy::cloud_terminal_refusal(Some(&crate::org_policy::current()))
+        {
+            return Err(other(message));
+        }
         // Reading attribution needs no gh binary and must not import receipts.
         let local = matches!(request, Request::Of(_) | Request::Turns(_));
         let gh_exe = if local {
@@ -831,6 +915,17 @@ impl Inner {
             } => Ok(Reply::PullRequest(
                 turns.pull_request(&mission_id, &message),
             )),
+            // index.ts:6233–6242: a person's interactive shell, with github's
+            // sign-in, is not an agent command. Require Locust's own receipt.
+            Request::Terminal { name, folder } => {
+                host.reload_receipts().map_err(other)?;
+                host.require_owned(&name, None).map_err(other)?;
+                if cancelled() { return Err(other(CLOSED)); }
+                let args = vec!["codespace".into(), "ssh".into(), "-c".into(), name];
+                self.ports.terminal(&self.paths, &gh_exe, &args, &folder)
+                    .map(|_| Reply::Done).map_err(other)
+            }
+            Request::Allow { .. } => unreachable!("permission has no receipt dependency"),
             Request::Stop(name) => turns
                 .stop_computer(&name, CloudComputerHost::stop)
                 .map(|()| Reply::Done),

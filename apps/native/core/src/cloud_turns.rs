@@ -552,7 +552,7 @@ fn hours(spans: &[UsageSpan], now: DateTime<Utc>) -> f64 {
     counted as f64 / 3_600_000.0
 }
 
-fn hours_words(hours: f64) -> String {
+pub fn hours_words(hours: f64) -> String {
     if hours < 0.1 {
         "a few minutes".into()
     } else if hours < 1.0 {

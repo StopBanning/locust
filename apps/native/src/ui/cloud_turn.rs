@@ -326,7 +326,7 @@ fn count_els(l: &Look, added: u64, removed: u64) -> Vec<El> {
 }
 
 /// `.lc-button` with an icon before its words (`<Icon size={13} />`), drawn as `controls::button` draws one.
-fn icon_button(l: &Look, icon: &'static rune::Icon, label: &str, disabled: bool) -> El {
+pub(super) fn icon_button(l: &Look, icon: &'static rune::Icon, label: &str, disabled: bool) -> El {
     let ink = l.c("text-secondary");
     let mut e = row()
         .h(30.0)

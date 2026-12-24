@@ -66,6 +66,8 @@ struct FakePorts {
     blocked_first_list: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
     blocked_second_list: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
     blocked_make: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
+    blocked_terminal: Option<(SyncSender<()>, Mutex<Receiver<()>>)>,
+    terminals: Mutex<Vec<(PathBuf, Vec<String>, PathBuf)>>,
 }
 
 impl Ports for FakePorts {
@@ -149,6 +151,15 @@ impl Ports for FakePorts {
     fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> {
         panic!("test must not start a sign-in process")
     }
+
+    fn terminal(&self, _: &CloudServicePaths, exe: &Path, args: &[String], folder: &Path) -> Result<(), String> {
+        self.terminals.lock().unwrap().push((exe.to_owned(), args.to_vec(), folder.to_owned()));
+        if let Some((entered, release)) = &self.blocked_terminal {
+            let _ = entered.try_send(());
+            let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        }
+        Ok(())
+    }
 }
 
 fn wait(ticket: Ticket) -> Result<Reply, String> {
@@ -211,6 +222,8 @@ fn disabled_service_rejects_every_entry_before_looking_up_gh_or_touching_disk() 
         },
         Request::Stop("test-cloud".into()),
         Request::Remove("test-cloud".into()),
+        Request::Allow { folder: f.root.clone() },
+        Request::Terminal { name: "test-cloud".into(), folder: f.root.clone() },
         Request::Carry {
             mission_id: "m_test".into(),
             folder: f.root.clone(),
@@ -245,6 +258,7 @@ fn disabled_service_rejects_every_entry_before_looking_up_gh_or_touching_disk() 
     assert_eq!(ports.lookups.load(Ordering::SeqCst), 0);
     assert_eq!(ports.gh_calls.load(Ordering::SeqCst), 0);
     assert_eq!(ports.git_calls.load(Ordering::SeqCst), 0);
+    assert!(ports.terminals.lock().unwrap().is_empty());
     assert!(!f.paths.receipt_file.exists());
     assert!(!f.paths.native_turns.exists());
     assert_eq!(fs::read_dir(f.root.join("native")).unwrap().count(), 0);
@@ -675,4 +689,105 @@ fn a_held_policy_or_spend_refusal_never_reaches_cloud_prepare() {
         assert!(!f.paths.receipt_file.exists());
         assert!(!f.paths.native_turns.exists());
     }
+}
+
+#[test]
+fn job212_d1_the_worker_wakes_for_the_held_answer_and_a_late_registration() {
+    let f = Fixture::new(EMPTY);
+    let (entered, started) = sync_channel(1);
+    let (release, wait_for_release) = sync_channel(1);
+    let ports = Arc::new(FakePorts {
+        blocked_first_list: Some((entered, Mutex::new(wait_for_release))),
+        ..Default::default()
+    });
+    let service = CloudService::with_ports(true, f.paths(), Default::default(), ports);
+    let ticket = service.request(Request::Computers).unwrap();
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let count = woken.clone();
+    let (notice, wake) = sync_channel(1);
+    let observed = ticket.clone();
+    ticket.on_answer(Arc::new(move || {
+        assert!(observed.poll().is_some(), "the callback sees the answer without waiting for a lock");
+        count.fetch_add(1, Ordering::SeqCst);
+        let _ = notice.try_send(());
+    }));
+    assert!(ticket.poll().is_none());
+    assert_eq!(woken.load(Ordering::SeqCst), 0);
+    release.send(()).unwrap();
+    wake.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(matches!(ticket.poll(), Some(Ok(Reply::Computers(_)))));
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    let count = woken.clone();
+    ticket.on_answer(Arc::new(move || { count.fetch_add(1, Ordering::SeqCst); }));
+    assert_eq!(woken.load(Ordering::SeqCst), 2, "an answer that won the race is not lost");
+}
+
+#[test]
+fn job212_d1_only_new_progress_and_the_final_answer_wake() {
+    let job = Arc::new(Job { state: Mutex::new(JobState::default()), cancelled: AtomicBool::new(false) });
+    let ticket = Ticket(job.clone());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let observed = ticket.clone();
+    ticket.on_answer(Arc::new(move || {
+        record.lock().unwrap().push((observed.progress(), observed.poll().is_some()));
+    }));
+    job.progress(Progress::SignIn(CloudSignInStep::Waking));
+    job.progress(Progress::SignIn(CloudSignInStep::Waking));
+    job.progress(Progress::SignIn(CloudSignInStep::Waiting));
+    job.finish(Ok(Reply::Done));
+    assert_eq!(*seen.lock().unwrap(), vec![
+        (Some(Progress::SignIn(CloudSignInStep::Waking)), false),
+        (Some(Progress::SignIn(CloudSignInStep::Waiting)), false),
+        (Some(Progress::SignIn(CloudSignInStep::Waiting)), true),
+    ]);
+}
+
+#[test]
+// Electron main/index.ts:6305–6313: permission is a terminal command, not setup.
+fn job212_d2_allow_opens_only_the_persons_auth_refresh_and_joins_a_held_press() {
+    let f = Fixture::new("broken import must not hide the permission action");
+    let (entered, started) = sync_channel(1);
+    let (release, wait_for_release) = sync_channel(1);
+    let ports = Arc::new(FakePorts {
+        blocked_terminal: Some((entered, Mutex::new(wait_for_release))),
+        ..Default::default()
+    });
+    let service = CloudService::with_ports(true, f.paths(), Default::default(), ports.clone());
+    let request = Request::Allow { folder: f.root.clone() };
+    let first = service.request(request.clone()).unwrap();
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    let second = service.request(request).unwrap();
+    assert!(first.joins(&second));
+    assert!(first.poll().is_none());
+    assert_eq!(ports.terminals.lock().unwrap().as_slice(), &[
+        (PathBuf::from("/fake/gh-that-must-never-execute"), ["auth", "refresh", "-h", "github.com", "-s", "codespace"].map(str::to_owned).to_vec(), f.root.clone()),
+    ]);
+    assert_eq!(ports.gh_calls.load(Ordering::SeqCst), 0, "no captured provider process");
+    assert!(!f.paths.receipt_file.exists());
+    release.send(()).unwrap();
+    assert!(matches!(wait(first), Ok(Reply::Done)));
+    assert!(matches!(second.poll(), Some(Ok(Reply::Done))));
+}
+
+#[test]
+// Electron main/index.ts:6233–6242: the person's ssh, never an agent command.
+// Native's creation receipts restrict the destination to Locust's own computer.
+fn job212_d3_terminal_for_an_owned_computer_only_names_that_computer() {
+    let f = Fixture::new(EMPTY);
+    fs::write(&f.paths.receipt_file, r#"{"version":1,"pending":false,"owned":{"owned-space":"acme/hearth"}}"#).unwrap();
+    let ports = Arc::new(FakePorts::default());
+    let service = CloudService::with_ports(true, f.paths(), Default::default(), ports.clone());
+    let request = |name: &str| Request::Terminal { name: name.into(), folder: f.root.clone() };
+    for name in ["--help", "unknown-space"] {
+        assert!(result(&service, request(name)).is_err());
+    }
+    assert!(ports.terminals.lock().unwrap().is_empty());
+    assert!(matches!(result(&service, request("owned-space")), Ok(Reply::Done)));
+    assert_eq!(ports.terminals.lock().unwrap().as_slice(), &[
+        (PathBuf::from("/fake/gh-that-must-never-execute"), ["codespace", "ssh", "-c", "owned-space"].map(str::to_owned).to_vec(), f.root.clone()),
+    ]);
+    assert_eq!(ports.gh_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 0);
 }

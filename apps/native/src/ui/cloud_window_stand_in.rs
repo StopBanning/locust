@@ -8,27 +8,54 @@ use std::sync::{Arc, Mutex};
 
 /// One request's answer, held until the test gives it.
 #[derive(Default)]
+struct HeldState {
+    answer: Option<Result<Reply, CloudComputerError>>,
+    progress: Option<Progress>,
+    wakers: Vec<rune::Waker>,
+}
+
+#[derive(Default)]
 pub(crate) struct Held {
-    answer: Mutex<Option<Result<Reply, CloudComputerError>>>,
-    progress: Mutex<Option<Progress>>,
+    state: Mutex<HeldState>,
     pub(crate) cancelled: AtomicBool,
 }
 
 impl Held {
     pub(crate) fn answer(&self, answer: Result<Reply, CloudComputerError>) {
-        *self.answer.lock().unwrap() = Some(answer);
+        let wakers = {
+            let mut state = self.state.lock().unwrap();
+            state.answer = Some(answer);
+            std::mem::take(&mut state.wakers)
+        };
+        for wake in wakers { wake(); }
     }
     pub(crate) fn step(&self, progress: Progress) {
-        *self.progress.lock().unwrap() = Some(progress);
+        let wakers = {
+            let mut state = self.state.lock().unwrap();
+            if state.progress == Some(progress) || state.answer.is_some() {
+                return;
+            }
+            state.progress = Some(progress);
+            state.wakers.clone()
+        };
+        for wake in wakers { wake(); }
     }
 }
 
 impl Answer for Held {
     fn poll(&self) -> Option<Result<Reply, CloudComputerError>> {
-        self.answer.lock().unwrap().clone()
+        self.state.lock().unwrap().answer.clone()
     }
     fn progress(&self) -> Option<Progress> {
-        *self.progress.lock().unwrap()
+        self.state.lock().unwrap().progress
+    }
+    fn on_answer(&self, waker: rune::Waker) {
+        let already = {
+            let mut state = self.state.lock().unwrap();
+            if state.answer.is_none() { state.wakers.push(waker.clone()); }
+            state.answer.is_some() || state.progress.is_some()
+        };
+        if already { waker(); }
     }
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
