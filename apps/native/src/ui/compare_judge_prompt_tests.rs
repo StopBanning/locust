@@ -398,6 +398,7 @@ fn a_benchmark_run_that_started_but_could_not_be_written_down_is_named() {
         progress: Arc::clone(&kept.state.compare.rerun_progress),
         dirty: Arc::clone(&kept.state.compare.rerun_dirty),
         receipt_problems: Arc::clone(&kept.state.compare.rerun_receipt_problems),
+        recovery_live: None,
     };
     let named = |rt: &mut Runtime<State>| {
         rt.update(|s, _| { s.compare.problem = None; poll(s); });
