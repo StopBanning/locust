@@ -1,9 +1,19 @@
 //! Cancellable kept greetings for the New/Edit teammate and Talk voice pickers.
 use super::*;
+use std::path::PathBuf;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+enum Sample {
+    Missing,
+    Failed,
+    Ready(Box<dyn locust_core::voice_audio::Playback>),
+}
 
 #[derive(Default)]
 pub(crate) struct Preview {
-    sample: Latest<Option<Vec<u8>>>,
+    sample: Latest<Sample>,
+    cancel: Option<Arc<AtomicBool>>,
+    profile: Option<PathBuf>,
     voice: Option<&'static str>,
     playing: Option<Box<dyn locust_core::voice_audio::Playback>>,
     message: Option<String>,
@@ -16,7 +26,9 @@ impl Preview {
 
     pub(super) fn reset(&mut self) -> bool {
         let changed = self.voice.take().is_some() | self.message.take().is_some();
+        if let Some(cancel) = self.cancel.take() { cancel.store(true, Ordering::Release); }
         self.sample.cancel();
+        self.profile = None;
         self.playing = None;
         changed
     }
@@ -97,19 +109,32 @@ fn press(picker: Picker, s: &mut State, tx: &mut Tx) {
     if !picker.supported(s) || !picker.on_screen(s) {
         return;
     }
-    if picker.preview(s).voice.is_some() {
+    let selected = picker.selected(s);
+    if let Some(previous) = picker.preview(s).voice {
+        let same = selected == Some(previous)
+            && picker.preview(s).profile.as_deref() == s.data.as_ref().map(|store| store.root());
         picker.preview_mut(s).reset();
-        return;
+        if same { return; }
     }
-    let Some(voice) = picker.selected(s) else { return };
-    let Some(store) = s.data.clone() else { return };
+    let (Some(voice), Some(store), Some(audio)) = (selected, s.data.clone(), s.voice.audio.clone()) else { return };
     // VoicePlay.tsx:20–21 aborts the previous screen's playback on unmount.
     // Do not overlap leases if a different picker is pressed before that poll.
     picker.other().preview_mut(s).reset();
     let preview = picker.preview_mut(s);
     preview.message = None;
     preview.voice = Some(voice);
-    preview.sample.request(store, move |store| locust_core::voice_preview::saved_for_desktop(&store, voice));
+    preview.profile = Some(store.root().to_path_buf());
+    let cancel = Arc::new(AtomicBool::new(false));
+    preview.cancel = Some(cancel.clone());
+    preview.sample.request(store, move |store| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(sample) = locust_core::voice_preview::saved_for_desktop(&store, voice) else { return Sample::Missing };
+            match audio.prepare_play(&sample, cancel) {
+                Ok(lease) => Sample::Ready(lease),
+                Err(_) => Sample::Failed,
+            }
+        })).unwrap_or(Sample::Failed)
+    });
     tx.wake_after(std::time::Duration::ZERO);
 }
 
@@ -120,26 +145,23 @@ pub(super) fn poll(picker: Picker, s: &mut State, tx: &mut Tx) -> bool {
         return if preview.voice.is_some() || preview.message.is_some() { preview.reset() } else { false };
     }
     let Some(voice) = picker.preview(s).voice else { return false };
-    let audio = s.voice.audio.as_ref().cloned();
+    let same = picker.selected(s) == Some(voice)
+        && picker.preview(s).profile.as_deref() == s.data.as_ref().map(|store| store.root());
     let preview = picker.preview_mut(s);
-    // A worker can only read bytes. It cannot briefly start sound after Stop,
-    // or land the previous voice's reply into a newly opened dialog.
+    if !same { return preview.reset(); }
     let mut changed = false;
     if let Some(sample) = preview.sample.take() {
         match sample {
-            Some(sample) => {
-                match audio.as_ref().and_then(|audio| audio.play(&sample).ok()) {
-                    Some(play) => preview.playing = Some(play),
-                    None => {
-                        preview.voice = None;
-                        preview.message = Some("The kept greeting could not play.".into());
-                    }
-                }
+            Sample::Ready(lease) => {
+                lease.enable();
+                preview.playing = Some(lease);
             }
-            None => {
-                preview.voice = None;
-                // voicePreview.ts:69. Native has no microphone-free transport that
-                // can make, keep and replay the first greeting yet.
+            Sample::Failed => {
+                preview.reset();
+                preview.message = Some("The kept greeting could not play.".into());
+            }
+            Sample::Missing => {
+                preview.reset();
                 preview.message = Some(format!("{} cannot be played here.", name(voice)));
             }
         }

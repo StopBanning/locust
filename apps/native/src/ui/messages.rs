@@ -1161,7 +1161,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
         // PRESSING STOP SAYS SO AT ONCE (REVIEW-ui-changes-2026-11-26.md change 7, Colin's yes 26 Nov). Electron only dims
         // the Stop button (Composer.tsx:2315-2333) and its live line goes on saying what it was doing, orb turning, until
         // the agent answers, which can take seconds; here the line says "Stopping…" and stands still until it does.
-        let stopping = s.stopping.is_pending();
+        let stopping = s.stopping.is_pending() || s.stopping_receipt_pending;
         let words = if stopping { "Stopping\u{2026}".to_owned() } else { match (&live.action, live.register.as_str()) {
             // What the step under way is doing, in words: "Running npm test", the plan's "Step 2" (live-step `action`).
             (Some(action), _) => action.clone(),
@@ -1690,7 +1690,7 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 /// projection without copying the words or plan on each poll.
 fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
     let provisional = || {
-        let label = send_away::phase_id(s).and_then(|id| locust_core::engine_api::api().start_label(id));
+        let label = send_away::phase_id(s).and_then(|id| send_away::shown_start_label(s, id));
         locust_core::thread_view::live_line_starting(
             &[], true, &chrono::Utc::now().to_rfc3339(), false, label.as_deref(),
         ).map(Cow::Owned)
@@ -1712,7 +1712,7 @@ fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLi
         Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => {
             let live = pane.snapshot.live.as_ref()?;
             if live.register == "starting"
-                && let Some(label) = locust_core::engine_api::api().start_label(&pane.snapshot.tip)
+                && let Some(label) = send_away::shown_start_label(s, &pane.snapshot.tip)
                 && label != live.label
             {
                 let mut shown = live.clone();

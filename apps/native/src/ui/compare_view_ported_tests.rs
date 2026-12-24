@@ -789,6 +789,7 @@ fn another_comparisons_keep_also_holds_the_visible_retry() {
     rt.frame(0.0);
     assert!(!in_state(&rt, "compare-retry-b", "disabled"));
     press(&mut rt, "compare-retry-b");
+    rt.update(|s, _| await_admissions(s));
     assert_eq!(rt.state.compare.problem.as_deref(), Some("You kept one already; this conversation carries on with it."));
     drop(rt);
     let _ = std::fs::remove_dir_all(root);

@@ -51,7 +51,7 @@ impl Audio for MediaFixture {
 
     fn can_call(&self) -> bool { true }
 
-    fn play(&self, _: &[u8]) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
+    fn prepare_play(&self, _: &[u8], _: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> {
         panic!("Talk must use the call peer, not a sample player");
     }
 }

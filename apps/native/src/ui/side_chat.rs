@@ -81,7 +81,12 @@ pub struct SideChatState {
     pub turns: Vec<SideTurn>,
     pub draft: TextEdit,
     pub problem: Option<String>,
+    // A Stop refusal belongs to the run (App.tsx:6373), not the draft.
+    stop_refusal: Option<(String, String)>,
     pub approvals: Vec<Request>,
+    // A delivered card stays gone while the last known engine snapshot still
+    // contains it. Only a newer, known absence releases this suppression.
+    delivered_replies: std::collections::HashSet<(String, String)>,
     pub asking: bool,
     // A drawn form owns one request even if it fails before the next frame.
     ask_generation: u64,
@@ -179,21 +184,14 @@ pub(super) fn open_from_state(s: &mut State) {
         turns: Vec::new(),
         draft,
         problem: None,
+        stop_refusal: None,
         approvals: Vec::new(),
+        delivered_replies: Default::default(),
         asking: false,
         ask_generation: 0,
         ask_job: s.sending.sibling(),
         mount: Arc::new(()),
     });
-}
-
-fn side_engine(s: &State) -> &dyn locust_core::engine_api::EngineApi {
-    #[cfg(test)]
-    if let Some(engine) = s.side_question_engine.as_deref() {
-        return engine;
-    }
-    let _ = s;
-    api()
 }
 
 /// App.tsx:2109 hides the panel without invoking SideChat's explicit Close and Stop (:11443–11449).
@@ -207,9 +205,11 @@ pub(super) fn close(s: &mut State) {
     let Some(side) = s.side_chat.take() else {
         return;
     };
+    // App.tsx:11337–11344 starts the Stop requests, then closes without
+    // waiting. These slots are owned by the window, not the discarded panel.
     for turn in &side.turns {
         if is_going(&turn.phase) {
-            let _ = side_engine(s).stop(&turn.mission_id);
+            request_stop(s, side.mount.clone(), turn.mission_id.clone());
         }
     }
 }
@@ -340,24 +340,65 @@ fn hear_ask(side: &mut SideChatState, store: Option<&locust_core::store::Store>)
     true
 }
 
+pub(super) struct StopJob {
+    mount: Arc<()>,
+    mission: String,
+    answer: Latest<Option<Result<String, String>>>,
+}
+
+fn request_stop(s: &mut State, mount: Arc<()>, mission: String) {
+    let engine = AskEngine::from_state(s).unwrap_or(AskEngine(None));
+    // A sibling inherits the send worker's own pool and the window waker.
+    // The slot stays alive even when Hide discards its panel before dispatch.
+    let answer = s.sending.sibling();
+    answer.request(mission.clone(), move |id| {
+        // Electron's rejected Promise is silent. A panic never escapes the
+        // worker or retries an operation whose outcome is unknown.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.get().stop(&id))).ok()
+    });
+    s.side_stop_jobs.push(StopJob { mount, mission, answer });
+}
+
 pub(super) fn stop_latest(s: &mut State) {
-    let Some(latest) = s.side_chat.as_ref().and_then(|side| side.turns.last()) else {
-        return;
-    };
+    let Some(side) = s.side_chat.as_mut() else { return };
+    let Some(latest) = side.turns.last_mut() else { return };
     if !is_going(&latest.phase) || latest.phase == "cancelling" {
         return;
     }
+    // App.tsx:6367–6374 marks cancelling before asking the host.
+    latest.phase = "cancelling".into();
+    latest.error = None;
+    side.stop_refusal = None;
+    let mount = side.mount.clone();
     let mission = latest.mission_id.clone();
-    let result = side_engine(s).stop(&mission);
-    let Some(side) = s.side_chat.as_mut() else { return };
-    match result {
-        Ok(_) => {
-            if let Some(turn) = side.turns.last_mut().filter(|turn| turn.mission_id == mission) {
-                turn.phase = "cancelling".into();
+    request_stop(s, mount, mission);
+}
+
+fn poll_stops(s: &mut State) -> bool {
+    let mut landed = Vec::new();
+    s.side_stop_jobs.retain(|job| {
+        if job.answer.is_pending() {
+            true
+        } else {
+            if let Some(answer) = job.answer.take() {
+                landed.push((job.mount.clone(), job.mission.clone(), answer));
             }
+            false
         }
-        Err(why) => side.problem = Some(why),
+    });
+    let mut changed = false;
+    for (mount, mission, answer) in landed {
+        let Some(Err(why)) = answer else { continue };
+        let Some(side) = s.side_chat.as_mut().filter(|side| Arc::ptr_eq(&side.mount, &mount)) else { continue };
+        // A completed run cannot be brought back by a late Stop refusal,
+        // and a new mount for the same conversation owns none of this reply.
+        if let Some(turn) = side.turns.iter_mut().find(|turn| turn.mission_id == mission && is_going(&turn.phase)) {
+            turn.phase = "running".into();
+            side.stop_refusal = Some((mission, why));
+            changed = true;
+        }
     }
+    changed
 }
 
 fn showing(s: &State, mount: &Arc<()>) -> bool {
@@ -368,6 +409,59 @@ fn showing_ask(s: &State, mount: &Arc<()>, generation: u64) -> bool {
     showing(s, mount) && s.side_chat.as_ref().is_some_and(|chat| chat.ask_generation == generation)
 }
 
+/// App.tsx:4084–4105,4142: only the answered card is busy until its
+/// answer is delivered; a refusal (or a rejected call) keeps it clickable.
+pub(super) struct ReplyJob {
+    mount: Arc<()>,
+    mission: String,
+    id: String,
+    answer: Latest<Option<Result<(), String>>>,
+}
+
+pub(super) fn reply_pending(s: &State, mission: &str, id: &str) -> bool {
+    s.side_reply_jobs.iter().any(|job| job.mission == mission && job.id == id)
+}
+
+fn request_reply(
+    s: &mut State, mission: &str, id: &str,
+    call: impl FnOnce(&dyn locust_core::engine_api::EngineApi, &str) -> Result<(), String> + std::marker::Send + 'static,
+) {
+    if reply_pending(s, mission, id) { return; }
+    let Some(side) = s.side_chat.as_ref() else { return };
+    let mount = side.mount.clone();
+    let engine = AskEngine::from_state(s).unwrap_or(AskEngine(None));
+    let answer = s.sending.sibling();
+    answer.request(id.to_owned(), move |id|
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(engine.get(), &id))).ok());
+    s.side_reply_jobs.push(ReplyJob { mount, mission: mission.to_owned(), id: id.to_owned(), answer });
+}
+
+fn poll_replies(s: &mut State) -> bool {
+    let mut landed = Vec::new();
+    s.side_reply_jobs.retain(|job| {
+        if job.answer.is_pending() { return true; }
+        if let Some(result) = job.answer.take() {
+            landed.push((job.mount.clone(), job.mission.clone(), job.id.clone(), result));
+        }
+        false
+    });
+    let mut changed = false;
+    for (mount, mission, id, result) in landed {
+        let Some(side) = s.side_chat.as_mut().filter(|side| Arc::ptr_eq(&side.mount, &mount)
+            || side.turns.iter().any(|turn| turn.mission_id == mission)) else { continue };
+        // The exact run+approval id stays the same if this side panel was
+        // hidden and reopened during delivery. Nothing in a different run
+        // or a different card can be retired by the late answer.
+        changed = true; // re-enable on failure, even if nothing else changed
+        if matches!(result, Some(Ok(()))) {
+            side.approvals.retain(|card| card.mission_id != mission || card.approval_id != id);
+            side.delivered_replies.insert((mission.clone(), id.clone()));
+            s.side_question_answers.remove(&(mission, id));
+        }
+    }
+    changed
+}
+
 fn decide_live(s: &mut State, mission: &str, id: &str, decision: Decision) {
     let Some(side) = s.side_chat.as_ref() else { return };
     if !side.turns.iter().any(|turn| turn.mission_id == mission && is_going(&turn.phase) && turn.phase != "cancelling")
@@ -376,22 +470,24 @@ fn decide_live(s: &mut State, mission: &str, id: &str, decision: Decision) {
     {
         return;
     }
-    let result = side_engine(s).decide(id, decision, None);
-    let Some(side) = s.side_chat.as_mut() else { return };
-    match result {
-        Ok(()) => side.approvals.retain(|card| card.mission_id != mission || card.approval_id != id),
-        Err(why) => side.problem = Some(why),
-    }
+    request_reply(s, mission, id, move |engine, id| engine.decide(id, decision, None));
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let engine = api();
+    let mut changed = poll_stops(s);
+    // Drain a delivered reply even after its mount closes. A waiting list
+    // is applied first, but only when the presentation reader knows it.
+    if s.side_chat.is_none() { return changed | poll_replies(s); }
+    // SideChat.tsx:115–128 maps the waiting requests for this panel's own
+    // turns. No separate per-turn engine read, and no withdrawal from None.
     #[cfg(test)]
-    let engine = s.side_question_engine.as_deref().unwrap_or(engine);
-    let Some(side) = s.side_chat.as_mut() else {
-        return false;
-    };
-    let mut changed = hear_ask(side, s.data.as_ref());
+    let reads = if let Some(engine) = s.side_question_engine.as_deref() {
+        engine.presentation_snapshot()
+    } else { crate::read_engine_presentation(s) };
+    #[cfg(not(test))]
+    let reads = crate::read_engine_presentation(s);
+    let Some(side) = s.side_chat.as_mut() else { return changed };
+    changed |= hear_ask(side, s.data.as_ref());
     for turn in &mut side.turns {
         if let Some(session) = turn.session.as_mut()
             && let Ok(snap) = session.poll()
@@ -416,7 +512,9 @@ pub(super) fn poll(s: &mut State) -> bool {
             let stopped = matches!(snap.run_end, Some(ledger::RunEnd::Cancelled)) || turn.items.iter().any(|item| {
                 matches!(item, ledger::Item::Note { text, .. } if text == "Stopped")
             });
-            let next_phase = if snap.running {
+            let next_phase = if reads.is_none() && is_going(&turn.phase) {
+                turn.phase.as_str()
+            } else if snap.running {
                 if turn.phase == "cancelling" {
                     "cancelling"
                 } else {
@@ -435,18 +533,22 @@ pub(super) fn poll(s: &mut State) -> bool {
             }
         }
     }
-    let raw_waiting: Vec<Request> = side
-        .turns
-        .iter()
-        .flat_map(|t| engine.waiting_for(&t.mission_id))
-        .collect();
-    if apply_waiting_approvals(side, raw_waiting) {
+    if side.stop_refusal.as_ref().is_some_and(|(mission, _)| !side.turns.iter().any(|turn| {
+        turn.mission_id == *mission && is_going(&turn.phase)
+    })) {
+        side.stop_refusal = None;
         changed = true;
     }
-    s.side_question_answers.retain(|(mission, id), _| {
-        live_question_on(side, mission, id).is_some_and(|request| request.answer_in.is_none())
-    });
-    changed
+    if let Some(reads) = &reads {
+        let raw_waiting: Vec<Request> = reads.waiting.iter()
+            .filter(|card| side.turns.iter().any(|t| t.mission_id == card.mission_id))
+            .cloned().collect();
+        if apply_waiting_approvals(side, raw_waiting) { changed = true; }
+        s.side_question_answers.retain(|(mission, id), _| {
+            live_question_on(side, mission, id).is_some_and(|request| request.answer_in.is_none())
+        });
+    }
+    changed | poll_replies(s)
 }
 
 fn live_question_on<'a>(side: &'a SideChatState, mission: &str, id: &str) -> Option<&'a Request> {
@@ -469,23 +571,15 @@ pub(super) fn answer_question(s: &mut State, card: &Request, answers: Vec<(Strin
     if !live_question(s, &card.mission_id, &card.approval_id).is_some_and(|current| current.answer_in.is_none()) {
         return;
     }
-    let engine = api();
-    #[cfg(test)]
-    let engine = s.side_question_engine.as_deref().unwrap_or(engine);
-    let answer = engine.answer(&card.approval_id, answers);
-    let Some(side) = s.side_chat.as_mut() else { return };
-    match answer {
-        Ok(()) => {
-            side.approvals
-                .retain(|request| request.approval_id != card.approval_id || request.mission_id != card.mission_id);
-            s.side_question_answers.remove(&(card.mission_id.clone(), card.approval_id.clone()));
-            side.problem = None;
-        }
-        Err(why) => side.problem = Some(why),
-    }
+    request_reply(s, &card.mission_id, &card.approval_id, move |engine, id| engine.answer(id, answers));
 }
 
-fn apply_waiting_approvals(side: &mut SideChatState, raw_waiting: Vec<Request>) -> bool {
+fn apply_waiting_approvals(side: &mut SideChatState, mut raw_waiting: Vec<Request>) -> bool {
+    // Called only for a known waiting snapshot. No snapshot is not an
+    // empty set, and must not clear the answered-card suppression.
+    side.delivered_replies.retain(|(mission, id)| raw_waiting.iter()
+        .any(|card| &card.mission_id == mission && &card.approval_id == id));
+    raw_waiting.retain(|card| !side.delivered_replies.contains(&(card.mission_id.clone(), card.approval_id.clone())));
     let runs: HashMap<String, RunLike> = side
         .turns
         .iter()
@@ -505,7 +599,8 @@ fn apply_waiting_approvals(side: &mut SideChatState, raw_waiting: Vec<Request>) 
             .iter()
             .zip(side.approvals.iter())
             .all(|(a, b)| a.approval_id == b.approval_id && a.mission_id == b.mission_id && a.kind == b.kind
-                && a.questions == b.questions && a.skippable == b.skippable && a.answer_in == b.answer_in);
+                && a.questions == b.questions && a.skippable == b.skippable && a.answer_in == b.answer_in
+                && a.detail == b.detail && a.summary == b.summary);
     if !same_approvals {
         side.approvals = waiting;
         return true;
@@ -677,7 +772,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
             );
             continue;
         }
-        let disabled = !side.turns.iter().any(|turn| turn.mission_id == req.mission_id
+        let disabled = reply_pending(s, &req.mission_id, &req.approval_id) || !side.turns.iter().any(|turn| turn.mission_id == req.mission_id
             && is_going(&turn.phase) && turn.phase != "cancelling");
         let action = |label: &str, prefix: &str, decision: Decision, tone| {
             let mount = side.mount.clone();
@@ -706,7 +801,10 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
             let summary = locust_core::cancellation::summary(&latest.items, &side.runtime, side.teammate.folder.as_deref());
             thread = thread.child(crate::cancellation_card::card(&summary, false, stopped_at.as_deref(), p));
         }
-        if let Some(error) = latest.error.as_deref()
+        let stop_error = side.stop_refusal.as_ref()
+            .filter(|(mission, _)| *mission == latest.mission_id)
+            .map(|(_, why)| why.as_str());
+        if let Some(error) = latest.error.as_deref().or(stop_error)
             && !locust_core::thread_view::error_already_shown(&latest.items, error)
         {
             let red = l.c("red-text");
@@ -906,7 +1004,9 @@ mod tests {
             }],
             draft: TextEdit::new(""),
             problem: None,
+            stop_refusal: None,
             approvals,
+            delivered_replies: Default::default(),
             asking: false,
             ask_generation: 0,
             ask_job: rune::Latest::default(),
@@ -1080,3 +1180,11 @@ mod tests {
 #[cfg(test)]
 #[path = "side_chat_port_tests.rs"]
 mod side_chat_port_tests;
+
+
+#[cfg(test)]
+pub(crate) fn presentation_side_fixture(mission: &str) -> SideChatState {
+    let mut side = tests::sample_side("running", vec![]);
+    side.turns[0].mission_id = mission.into();
+    side
+}

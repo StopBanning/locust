@@ -81,6 +81,8 @@ impl Rig {
         s.teammates[0].name = "Wren".into();
         s.teammates[1].name = "Sable".into();
         s.data = Some(store);
+        // The scene is a demo, which asks no engine: this one has answered that nothing runs.
+        s.engine_presentation = Some(std::sync::Arc::default());
         s.settings_panel.keep_running = keep_running;
         s.quit_guard.tray = Some(tray);
         s.flight = working.then(|| crate::Flight {
@@ -96,6 +98,7 @@ impl Rig {
 
     fn close(&mut self) {
         self.rt.update(|s, tx| assert!(close_requested(s, tx), "the native close request was handled"));
+        crate::quit_guard_dialog::wait_for_close_test(&mut self.rt);
     }
 
     fn pick(&mut self, id: &str, now: f64) {
@@ -175,7 +178,7 @@ fn closing_a_quiet_window_leaves_locust_in_the_dock_and_only_a_quit_ends_it() {
         let mut rig = Rig::new(false, false, false);
         let mark = |rig: &Rig| std::fs::read_to_string(rig.rt.state.data.as_ref().unwrap().root().join(locust_core::away::AWAY_FILE)).unwrap();
         let before = mark(&rig);
-        if by_key { rig.rt.key(command('w')); rig.rt.frame(0.0); } else { rig.close(); }
+        if by_key { rig.rt.key(command('w')); crate::quit_guard_dialog::wait_for_close_test(&mut rig.rt); rig.rt.frame(0.0); } else { rig.close(); }
         assert!(!rig.seen.visible.get(), "the window goes, by_key={by_key}");
         assert_eq!(*rig.seen.doors.borrow(), ["hide"], "hidden, not quit");
         assert_eq!(rig.seen.mounts.get(), 0, "Keep running is off: no menu bar icon");
@@ -188,6 +191,7 @@ fn closing_a_quiet_window_leaves_locust_in_the_dock_and_only_a_quit_ends_it() {
     }
     let mut rig = Rig::new(false, false, false);
     rig.rt.key(command('q'));
+    crate::quit_guard_dialog::wait_for_close_test(&mut rig.rt);
     rig.rt.frame(0.0);
     assert!(rig.rt.state.quit_guard.quit_requested, "Command-Q quits");
     let mut rig = Rig::new(false, false, false);

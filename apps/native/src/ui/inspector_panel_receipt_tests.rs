@@ -128,6 +128,7 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::create_dir_all(&current).unwrap();
     std::fs::write(folder.join("made.txt"), "column's file").unwrap();
+    std::fs::create_dir(folder.join("a-folder")).unwrap();
     std::fs::write(current.join("made.txt"), "not the column's file").unwrap();
     let workspace = locust_core::people::workspace_id(&current);
     locust_core::folders::save(&store, &[locust_core::folders::KnownFolder {
@@ -155,14 +156,15 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
     })];
     for (i, path) in ["made.txt".to_owned(), "missing.txt".to_owned(),
         "../outside.txt".to_owned(), "linked.txt".to_owned(),
-        outside_copy.to_string_lossy().into_owned(), outside_all.to_string_lossy().into_owned()]
+        outside_copy.to_string_lossy().into_owned(), outside_all.to_string_lossy().into_owned(),
+        "a-folder".to_owned(), "../never-made.txt".to_owned()]
         .into_iter().enumerate() {
         let item = format!("tool_{i}");
         let payload = json!({"itemId":item,"toolKind":"file_change","name":"edit","command":path});
         records.push(event(i as u64 * 2 + 1, "tool.started", payload.clone()));
         records.push(event(i as u64 * 2 + 2, "tool.completed", payload));
     }
-    records.push(event(13, "run.completed", json!({})));
+    records.push(event(17, "run.completed", json!({})));
     temp.write(id, &records);
     // A normal older-format receipt with a workspace id but no cwd is
     // still resolvable from the stored folder. It is not a new selection.
@@ -239,4 +241,19 @@ fn job209_inspector_reveals_the_recorded_copy_and_refuses_gone_or_outside_files(
         show(&mut rt, &outside.to_string_lossy());
         said(&rt, "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.");
     }
+    // A name that leads out of the folder is refused as that, whether or not anything is there to find.
+    show(&mut rt, "../never-made.txt");
+    said(&rt, "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.");
+    show(&mut rt, "a-folder");
+    said(&rt, "That file is not there. The teammate named it but did not write it.");
+
+    // A turn whose changes stayed on the cloud computer: a file of the same name here is not the one it wrote.
+    let electron = rt.state.data.as_ref().unwrap().electron().to_path_buf();
+    std::fs::write(electron.join("cloud-turns.json"), json!({
+        "tasks": {"t_ab12cd34ef56": {"taskId":"t_ab12cd34ef56", "codespace":"locust-hearth-x7q9",
+            "repo":"acme/hearth", "branch":"main"}},
+        "turns": {(id): {"missionId":id, "taskId":"t_ab12cd34ef56", "state":"working"}}
+    }).to_string()).unwrap();
+    show(&mut rt, "made.txt");
+    said(&rt, "That file is not there. The teammate named it but did not write it.");
 }

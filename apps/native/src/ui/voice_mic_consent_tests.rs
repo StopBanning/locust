@@ -40,7 +40,7 @@ impl Audio for Recorder {
     fn call(&self, _: &AtomicBool) -> Result<Box<dyn AudioPeer>, String> {
         unreachable!()
     }
-    fn play(&self, _: &[u8]) -> Result<Box<dyn Playback>, String> {
+    fn prepare_play(&self, _: &[u8], _: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn Playback>, String> {
         unreachable!()
     }
 }

@@ -34,7 +34,7 @@ pub(super) fn acknowledged_here(s: &State) -> bool {
 }
 
 pub(super) fn cancelling(s: &State) -> bool {
-    s.stopping.is_pending()
+    s.stopping.is_pending() || s.stopping_receipt_pending
         || s.stop_when_named.as_ref().is_some_and(|key| shown_key(s).as_ref() == Some(key))
         || acknowledged_here(s)
 }
@@ -82,6 +82,7 @@ pub(super) fn named(s: &mut State) -> bool {
     // an ordinary Stop is: `acknowledged_here` looks for it, and a reply's differs from its conversation's.
     let turn = send_away::turn_on_screen(s, &conversation).unwrap_or(conversation);
     s.stopping_turn = Some(turn.clone());
+    s.stopping_receipt_pending = true;
     s.stopping.request(turn, |id| {
         let result = stop_by_id(true, &id);
         (id, result)
@@ -98,8 +99,9 @@ pub(super) fn stop_by_id(native: bool, id: &str) -> Result<String, String> {
     // A turn this process runs stops through the runtime (turn/interrupt, recorded as cancelled); any other goes
     // through Locust's door.
     let api = locust_core::engine_api::api();
-    if let Some(key) = api.owned_key(None, Some(id)) {
-        return api.stop(&key);
+    let running = api.running_now()?;
+    if running.iter().any(|run| run == id) {
+        return api.stop(id);
     }
     if native {
         return Err(ALREADY_ENDED.to_owned());

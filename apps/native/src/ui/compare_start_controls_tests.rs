@@ -916,6 +916,7 @@ fn the_message_box_under_a_comparison_asks_every_column_of_it() {
 
     let _hooks = answers_on(&store, hooks);
     type_and_send(&mut rt, "Synthetic follow-up");
+    pump(&mut rt, "the columns to be asked", |s| !crate::compare_view::file_work_busy(s));
     let again = CompareStore::from_store(&store).unwrap().get(&first.compare_id).unwrap().unwrap();
     assert_eq!(asked_twice(&again), [2, 2], "each column got it, in its own conversation");
     assert_eq!(CompareStore::from_store(&store).unwrap().list().unwrap().len(), 1, "and no second comparison began");
@@ -933,6 +934,7 @@ fn words_no_column_would_take_come_back_with_the_reason() {
     pump(&mut rt, "both columns to answer", all_slots_answered);
     CompareStore::from_store(&store).unwrap().remove(&first.compare_id).unwrap();
     type_and_send(&mut rt, "And why?");
+    pump(&mut rt, "the refusal", |s| !crate::compare_view::file_work_busy(s));
     assert_eq!(rt.state.draft.text, "And why?", "nothing was lost");
     assert_eq!(rt.state.composer_note.as_deref(), Some("That comparison is no longer here."), "{}", first.compare_id);
 }

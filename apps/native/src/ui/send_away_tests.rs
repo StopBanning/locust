@@ -984,6 +984,9 @@ struct Turns {
 }
 
 impl locust_core::engine_api::EngineApi for Turns {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, _: native::Send, _: native::Origin) -> Result<Started, String> { unreachable!() }
     fn stop(&self, id: &str) -> Result<String, String> {
         self.stops.lock().unwrap().push(id.to_owned());

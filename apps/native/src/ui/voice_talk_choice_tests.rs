@@ -100,7 +100,7 @@ impl Audio for CallAudio {
     fn record(&self, _: &AtomicBool) -> Result<Box<dyn Recording>, String> { Err("No microphone in this fixture.".into()) }
     fn call(&self, _: &AtomicBool) -> Result<Box<dyn AudioPeer>, String> { Err("No peer in this fixture.".into()) }
     fn can_call(&self) -> bool { true }
-    fn play(&self, _: &[u8]) -> Result<Box<dyn voice_audio::Playback>, String> { Err("No speaker in this fixture.".into()) }
+    fn prepare_play(&self, _: &[u8], _: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn voice_audio::Playback>, String> { Err("No speaker in this fixture.".into()) }
 }
 
 fn composer_uses_voice(profile: &Profile, expected: &str) {

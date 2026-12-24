@@ -127,11 +127,14 @@ pub(super) fn phase_id(s: &State) -> Option<&str> {
 /// reopened from Recent). A data wake that changes just this word must still
 /// invalidate the mounted view, not merely animate its previous glyphs.
 pub(super) fn visible_phase(s: &State) -> Option<String> {
-    let engine = locust_core::engine_api::api();
-    if let Some(id) = phase_id(s) { return engine.start_label(id); }
+    if let Some(id) = phase_id(s) { return shown_start_label(s, id); }
     let pane = s.ledger.as_ref()?;
     if pane.snapshot.live.as_ref()?.register != "starting" { return None; }
-    engine.start_label(&pane.snapshot.tip)
+    shown_start_label(s, &pane.snapshot.tip)
+}
+
+pub(super) fn shown_start_label(s: &State, id: &str) -> Option<String> {
+    crate::drawn_engine_presentation(s)?.start_label(id).map(str::to_owned)
 }
 
 pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
@@ -320,6 +323,9 @@ pub(super) fn unconfirmed_note(error: &str) -> String {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
+    // The full data pass already captured its generation. A standalone
+    // mounted poll (including the local owner) must read its new answer too.
+    let _ = crate::read_engine_presentation(s);
     let before_admitted = s.send_admitted_rows.len();
     s.send_admitted_rows.retain(|row| !row.listed_in(&s.recent));
     let phase = visible_phase(s);
@@ -472,6 +478,7 @@ fn stop_away(s: &mut State, started: &Started) {
 /// conversation switch and leave a fresh slot for the next conversation.
 pub(super) fn park_stop(s: &mut State) {
     let Some(turn) = s.stopping_turn.take() else { return };
+    s.stopping_receipt_pending = false;
     let fresh = s.send_waker.clone().map(Latest::new).unwrap_or_default().own_workers();
     let on_screen_answer = std::mem::replace(&mut s.stopping, fresh);
     let acknowledged = s.stop_acknowledged.as_deref().is_some_and(|id| {

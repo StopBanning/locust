@@ -370,3 +370,94 @@ fn a_refused_attach_picker_says_so_and_a_cancel_keeps_the_box_silent() {
         assert!(rt.find("plus-attach").is_some(), "the re-enabled + opens its real satellite");
     }
 }
+
+// PlusMenu.tsx:124–134,137–155 and shell.css:21968–21969,22105–22133:
+// the actual main droplet, not its button's state or the next control, rides
+// the 5-point dip after a close, settles at 700ms, and never dips in Reduce
+// Motion. Escape, another press and choosing a satellite share that close.
+fn anticipation_window(reduced: bool) -> Rt {
+    let mut s = State::default();
+    composer_base_scene(&mut s, false);
+    s.plus_menu = true;
+    s.settings_panel.settings.metal = "off".into();
+    s.reduced_motion.set(reduced);
+    let mut rt = rune::Runtime::new(s, |s, cx| {
+        s.reduced_motion.set(cx.is_reduced_motion());
+        thread_view(s, &Palette::new(true))
+    }, (1200.0, 1000.0), rune::Env::new(true, 1.0));
+    rt.set_system_reduced_motion(reduced);
+    rt.poll = Some(crate::poll);
+    rt.on_key = Some(crate::on_key);
+    for _ in 0..10 { rt.frame(0.016); }
+    rt
+}
+
+fn center_y(rt: &Rt, key: &str) -> f32 {
+    let r = plus_info(rt, key).rect;
+    r[1] + r[3] / 2.0
+}
+
+fn anticipation_number(token: &str, unit: &str) -> f64 {
+    SHELL_CSS.split_once(token).unwrap().1.split_once(unit).unwrap().0.trim().parse().unwrap()
+}
+
+#[test]
+fn job210_plus_closing_dips_the_mounted_droplet_then_settles_without_moving_the_box() {
+    let dip = anticipation_number("--lc-plusmenu-anticip:", "px") as f32;
+    let duration = anticipation_number("--lc-plusmenu-anticip-dur:", "ms") / 1_000.0;
+    for close in ["plus", "escape", "send", "plus-attach"] {
+        let mut rt = anticipation_window(false);
+        let rest = center_y(&rt, "plus");
+        let box_y = center_y(&rt, "composer");
+        assert!(rt.find("plus-attach").is_some());
+        if close == "escape" {
+            rt.key(rune::Key::Escape.into());
+            rt.frame(0.016);
+        } else if close == "send" {
+            // Disabled Send owns its hit but is not an activating button.
+            let (x, y) = rt.find("send").expect("the real empty Send");
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.016);
+        } else {
+            click_plus_control(&mut rt, close, |_| {});
+        }
+        rt.frame(0.0);
+        rt.frame(0.0);
+        assert!(rt.find("plus-attach").is_none(), "{close}: the menu closed");
+        rt.frame(duration * 0.30);
+        near(center_y(&rt, "plus") - rest, dip, &format!("{close}: the drawn peak at 30%"));
+        near(center_y(&rt, "composer"), box_y, "the message box is not moved");
+        rt.frame(duration * 0.35);
+        let returning = center_y(&rt, "plus") - rest;
+        assert!(returning >= -0.1 && returning < dip, "{close}: returning to the seat: {returning}");
+        rt.frame(duration * 0.36);
+        near(center_y(&rt, "plus"), rest, "settled after the authored duration");
+        rt.frame(1.0);
+        near(center_y(&rt, "plus"), rest, "stays there at rest");
+        if close == "plus-attach" {
+            assert!(rt.file_dialog().is_some(), "choosing the actual satellite still asks for files");
+            rt.resolve_file_dialog(None).unwrap();
+        }
+    }
+}
+
+#[test]
+fn job210_plus_has_no_dip_when_motion_is_reduced_or_a_turn_disables_the_menu() {
+    for forced in [false, true] {
+        let mut rt = anticipation_window(!forced);
+        let rest = center_y(&rt, "plus");
+        if forced {
+            rt.update(|s, _| s.opening_teammate = Some("fixture-started".into()));
+        } else {
+            click_plus_control(&mut rt, "plus", |_| {});
+        }
+        rt.frame(0.016);
+        rt.frame(0.016);
+        assert!(rt.find("plus-attach").is_none());
+        for _ in 0..50 {
+            rt.frame(0.016);
+            near(center_y(&rt, "plus"), rest, "the droplet never dips");
+        }
+    }
+}

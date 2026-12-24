@@ -11,9 +11,16 @@ type Service = UpdateService<Box<dyn UpdaterLike>>;
 
 #[derive(Default)]
 pub(super) struct UpdateJobs {
+    waker: Option<rune::Waker>,
     check: Option<Receiver<()>>,
     lane: Option<Receiver<()>>,
     next_lane: Option<bool>,
+}
+
+impl super::Panel {
+    pub(crate) fn set_update_waker(&mut self, waker: rune::Waker) {
+        self.update_jobs.waker = Some(waker);
+    }
 }
 
 impl UpdateJobs {
@@ -27,7 +34,7 @@ pub(super) fn check_disabled(update: &AppUpdateState, busy: bool) -> bool {
     busy || matches!(update.phase, AppUpdatePhase::Unsupported | AppUpdatePhase::Checking)
 }
 
-pub(super) fn check(s: &mut State, tx: &mut Tx) {
+pub(super) fn check(s: &mut State, _: &mut Tx) {
     if !showing(s) { return; }
     let p = &mut s.settings_panel;
     if p.update_jobs.checking() || p.update_installing {
@@ -38,7 +45,7 @@ pub(super) fn check(s: &mut State, tx: &mut Tx) {
     p.update_refusal = None;
     // A stale hit can run again before the next frame. The in-flight slot is the press guard,
     // not the next frame's disabled button. The host is authoritative about the final state.
-    p.update_jobs.check = Some(work(service, |svc| { let _ = svc.check(); }));
+    p.update_jobs.check = Some(work(service, p.update_jobs.waker.clone(), |svc| { let _ = svc.check(); }));
     p.update = AppUpdateState {
         phase: AppUpdatePhase::Checking,
         current_version: p.update.current_version.clone(),
@@ -46,7 +53,6 @@ pub(super) fn check(s: &mut State, tx: &mut Tx) {
         held_back: None,
         ..AppUpdateState::default()
     };
-    tx.wake_after(Duration::from_millis(16));
 }
 
 /// Where this copy keeps its chosen lane; None with no data folder, when a choice lasts until the window closes.
@@ -56,8 +62,8 @@ pub(super) fn lane_file(data: Option<&Store>) -> Option<PathBuf> {
 
 /// Beta builds, on or off, as main/index.ts:9719-9727 does it: kept for the next launch (a write that fails is let go),
 /// taken by the updater, and the new lane looked at once, so the switch says what it did.
-fn take_lane(service: Service, file: Option<PathBuf>, every_build: bool) -> Receiver<()> {
-    work(service, move |svc| {
+fn take_lane(service: Service, file: Option<PathBuf>, every_build: bool, wake: Option<rune::Waker>) -> Receiver<()> {
+    work(service, wake, move |svc| {
         if let Some(file) = file {
             let _ = write_update_lane(&file, UpdateLane { every_build });
         }
@@ -68,7 +74,7 @@ fn take_lane(service: Service, file: Option<PathBuf>, every_build: bool) -> Rece
 
 /// Beta builds remains selectable (Screens.tsx:3663–3675); don't block the frame on the updater's
 /// lock while a check owns it. Replacing a previously queued lane keeps the latest desired value.
-pub(super) fn choose_lane(s: &mut State, tx: &mut Tx) {
+pub(super) fn choose_lane(s: &mut State, _: &mut Tx) {
     if !showing(s) { return; }
     let p = &mut s.settings_panel;
     if p.update_installing || p.update.phase == AppUpdatePhase::Unsupported {
@@ -82,9 +88,8 @@ pub(super) fn choose_lane(s: &mut State, tx: &mut Tx) {
     if p.update_jobs.checking() || p.update_jobs.lane.is_some() {
         p.update_jobs.next_lane = Some(next);
     } else {
-        p.update_jobs.lane = Some(take_lane(service, lane_file(s.data.as_ref()), next));
+        p.update_jobs.lane = Some(take_lane(service, lane_file(s.data.as_ref()), next, p.update_jobs.waker.clone()));
     }
-    tx.wake_after(Duration::from_millis(16));
 }
 
 /// Download hands a Linux package URL to the OS, not to the built-in updater (Screens.tsx:1341–53).
@@ -104,9 +109,11 @@ fn showing(s: &State) -> bool {
     crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::App)
 }
 
-fn work(service: Service, run: impl FnOnce(Service) + Send + 'static) -> Receiver<()> {
+fn work(service: Service, wake: Option<rune::Waker>, run: impl FnOnce(Service) + Send + 'static) -> Receiver<()> {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
+        let _wake = crate::agent_accounts_card::CompletionWake(wake);
+        let send = send;
         run(service);
         let _ = send.send(());
     });
@@ -144,12 +151,10 @@ pub(super) fn tick(s: &mut State, tx: &mut Tx) -> bool {
         if jobs.check.is_none() && jobs.lane.is_none()
             && let Some(next) = jobs.next_lane.take()
         {
-            jobs.lane = Some(take_lane(svc.clone(), lane_file(s.data.as_ref()), next));
+            jobs.lane = Some(take_lane(svc.clone(), lane_file(s.data.as_ref()), next, jobs.waker.clone()));
         }
     }
-    if jobs.check.is_some() || jobs.lane.is_some() {
-        tx.wake_after(Duration::from_millis(16));
-    } else if on_general && (p.update.phase == AppUpdatePhase::Downloading
+    if jobs.check.is_none() && jobs.lane.is_none() && on_general && (p.update.phase == AppUpdatePhase::Downloading
         || (p.update.phase == AppUpdatePhase::Available && p.update.download_url.is_none()))
     {
         tx.wake_after(Duration::from_millis(100));

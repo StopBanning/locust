@@ -49,6 +49,74 @@ pub fn latest_setup_notes<'a>(runs: impl IntoIterator<Item = Run<'a>>) -> BTreeM
     newest.into_iter().map(|(runtime, (_, notes))| (runtime, notes)).collect()
 }
 
+/// How far back a runtime's runs are looked through, newest first, and how much of each is read. A CLI makes these
+/// remarks as its run opens and on every run, so older runs and the rest of a long one are not read for them.
+const RUNS_BACK: usize = 60;
+const OPENING_BYTES: u64 = 512 * 1024;
+
+/// The setup notes in a ledger's opening records.
+fn opening_notes(path: &std::path::Path) -> std::io::Result<Vec<String>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(OPENING_BYTES).read_to_end(&mut bytes)?;
+    // A line cut off by the limit, or still being written, is not JSON and is passed over.
+    let events: Vec<Value> = bytes.split(|b| *b == b'\n')
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .filter(|line| line.contains("adapter.diagnostic"))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .map(|mut record| record["event"].take())
+        .collect();
+    Ok(setup_notes_of(&events))
+}
+
+/// Cached extraction from the files in the existing recent-history index.
+#[derive(Default)]
+pub struct LedgerNotes {
+    files: BTreeMap<std::path::PathBuf, (std::fs::Metadata, Vec<String>)>,
+}
+
+impl LedgerNotes {
+    pub fn read(
+        &mut self,
+        store: &crate::store::Store,
+        mut runs: Vec<(String, String, String)>,
+    ) -> BTreeMap<String, Vec<String>> {
+        let dirs = [store.root().join("mission-ledger"), store.electron().join("mission-ledger")];
+        self.files.retain(|path, _| dirs.iter().any(|dir| path.parent() == Some(dir.as_path())));
+        runs.sort_unstable_by(|first, second| second.2.cmp(&first.2).then_with(|| first.0.cmp(&second.0)));
+        let mut found = BTreeMap::new();
+        let mut looked: BTreeMap<String, usize> = BTreeMap::new();
+        for (id, runtime, _) in runs {
+            if found.contains_key(&runtime) || !crate::ledger::safe_id(&id) {
+                continue;
+            }
+            let looked = looked.entry(runtime.clone()).or_default();
+            if *looked >= RUNS_BACK {
+                continue;
+            }
+            *looked += 1;
+            let file = format!("{id}.jsonl");
+            let Some((path, stamp)) = dirs.iter().find_map(|dir| {
+                let path = dir.join(&file);
+                let stamp = std::fs::metadata(&path).ok()?;
+                stamp.is_file().then_some((path, stamp))
+            }) else { continue };
+            if self.files.get(&path).is_none_or(|(old, _)| {
+                old.len() != stamp.len() || old.modified().ok() != stamp.modified().ok()
+            }) {
+                let Ok(notes) = opening_notes(&path) else { continue };
+                self.files.insert(path.clone(), (stamp, notes));
+            }
+            let notes = &self.files[&path].1;
+            if !notes.is_empty() {
+                // This is the newest candidate for this runtime that said anything.
+                found.insert(runtime, notes.clone());
+            }
+        }
+        found
+    }
+}
+
 /// The words a runtime's row says, at most three (Screens.tsx: "<name> says: <note>").
 pub fn row_lines(display_name: &str, notes: &[String]) -> Vec<String> {
     notes.iter().take(3).map(|note| format!("{display_name} says: {note}")).collect()

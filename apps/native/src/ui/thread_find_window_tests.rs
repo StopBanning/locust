@@ -98,8 +98,7 @@ fn only_the_conversations_own_words_are_looked_in() {
 fn every_layer_between_the_page_and_the_conversations_scroller_is_keyed() {
     let rt = window(said(1, "A plain answer.").to_vec());
     let path = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("messages")).unwrap().path;
-    // The page pane's one child is always the same column.
-    let inside = path.split_once("page-pane-Conversation-0/#0/").unwrap_or_else(|| panic!("{path}")).1;
+    let inside = path.split_once("page-pane-Conversation-0/").unwrap_or_else(|| panic!("{path}")).1;
     assert!(!inside.contains('#'), "{path}");
 }
 

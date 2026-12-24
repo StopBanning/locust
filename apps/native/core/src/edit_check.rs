@@ -723,7 +723,7 @@ impl CheckFixState {
     fn mark_sent(&mut self, mission_id: &str) {
         if self.sent.insert(mission_id.to_owned()) {
             self.sent_order.push_back(mission_id.to_owned());
-            while self.sent_order.len() > REMEMBERED {
+            while self.sent.len() > REMEMBERED {
                 if let Some(oldest) = self.sent_order.pop_front() {
                     self.sent.remove(&oldest);
                 }
@@ -732,7 +732,9 @@ impl CheckFixState {
     }
 
     fn unmark_sent(&mut self, mission_id: &str) {
-        self.sent.remove(mission_id);
+        if self.sent.remove(mission_id) {
+            self.sent_order.retain(|id| id != mission_id);
+        }
     }
 
     fn insert_chain(&mut self, mission_id: String, chain: Chain) {
@@ -745,6 +747,14 @@ impl CheckFixState {
                 self.chains.remove(&oldest);
             }
         }
+    }
+
+    fn remove_chain(&mut self, mission_id: &str) -> Option<Chain> {
+        let removed = self.chains.remove(mission_id);
+        if removed.is_some() {
+            self.chain_order.retain(|id| id != mission_id);
+        }
+        removed
     }
 }
 
@@ -804,13 +814,8 @@ impl CheckFix {
 
         let chain = {
             let mut guard = self.state.lock().unwrap();
-            let c = if done == 0 {
-                None
-            } else {
-                guard.chains.get(&turn.mission_id).cloned()
-            };
-            guard.chains.remove(&turn.mission_id);
-            c
+            let removed = guard.remove_chain(&turn.mission_id);
+            if done == 0 { None } else { removed }
         };
 
         if let CheckFixResultOrNoEdits::Result(r) = &result

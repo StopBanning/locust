@@ -13,7 +13,7 @@ use locust_core::claude_cloud::{
 };
 use crate::look::{controls::{Look, Tone, button, glyph}, icons};
 use locust_core::cloud_watch::{cloud_updated_label, CloudWatch, WatchStep, WatchStop};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use locust_core::store::Store;
 use std::sync::Mutex;
 
@@ -141,6 +141,10 @@ pub(crate) struct Row {
     opening_terminal: bool,
     /// What it did is shown.
     pub(crate) expanded: bool,
+    // CloudTasks.tsx:350–355: each expanded row owns its minute clock.
+    age_due: Option<f64>,
+    age_mount_wake: bool,
+    age_ms: Option<i64>,
     /// The row's watch while Watch is on; None once it stops.
     pub(crate) watch: Option<CloudWatch>,
     /// The read under way was asked for by the watch, which takes what it brings.
@@ -261,7 +265,7 @@ pub(super) fn choose(s: &mut State, on: bool) {
 }
 
 /// What came back from off the window's thread, and Cloud set back once the conversation or the agent changes.
-pub(super) fn poll(s: &mut State, now: f64) -> bool {
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     let now_ms = (now.max(0.0) * 1000.0) as u64;
     s.cloud.now_ms = now_ms;
@@ -348,6 +352,41 @@ pub(super) fn poll(s: &mut State, now: f64) -> bool {
         changed = true;
     }
     changed |= crate::cloud_tasks::poll(s, now);
+    changed |= tick_age(s, now, tx);
+    changed
+}
+
+/// The same mount as the window's beside slot (main.rs:3968–3969,4029).
+/// A row hidden by the background panel or the file viewer is not a live
+/// minute clock, even though the state can still remember its reading.
+fn tick_age(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    const EVERY: f64 = 60.0;
+    let file_viewer_shown = (crate::pages::is(s, crate::pages::Page::Conversation) && s.compare.file_column.is_none()
+        || crate::compare_view::column_viewer_shown(s)) && crate::reply_actions::viewer_in_slot(s);
+    let visible = tx.shown() && s.cloud.open && !s.background_runs.open && !file_viewer_shown;
+    let drawn: HashSet<_> = if visible {
+        s.cloud.panel.claude.as_ref().map(|side| side.sessions.iter().map(|session| session.id.as_str()).collect()).unwrap_or_default()
+    } else {
+        HashSet::new()
+    };
+    let mut changed = false;
+    for (id, row) in &mut s.cloud.rows {
+        if !row.expanded || !drawn.contains(id.as_str()) {
+            row.age_due = None;
+            row.age_mount_wake = false;
+            row.age_ms = None;
+            continue;
+        }
+        let next = match row.age_due {
+            Some(due) if now < due - 1e-6 => continue,
+            Some(due) => due + (1.0 + ((now - due) / EVERY).max(0.0).floor()) * EVERY,
+            None => now + EVERY,
+        };
+        let stamp = (crate::label_wall_seconds(now) * 1000.0).round() as i64;
+        changed |= row.age_ms.replace(stamp) != Some(stamp);
+        row.age_due = Some(next);
+        tx.wake_after(Duration::from_secs_f64((next - now).max(0.0)));
+    }
     changed
 }
 
@@ -550,6 +589,9 @@ pub(super) fn toggle_watch(s: &mut State, id: &str) {
 fn hide(s: &mut State, id: &str) {
     let row = s.cloud.rows.entry(id.to_owned()).or_default();
     row.expanded = false;
+    row.age_due = None;
+    row.age_mount_wake = false;
+    row.age_ms = None;
     row.watch = None;
 }
 
@@ -682,7 +724,8 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
     let key = |what: &str| format!("cloud-session-{what}-{id}");
     let note = |words: String| cloud_note(l, words);
     let known = session.session_id.is_some();
-    let ago = locust_core::home_team_state::ago_label(&session.started_at, chrono::Utc::now()).unwrap_or_else(|| "just now".into());
+    let clock = state.age_ms.and_then(chrono::DateTime::from_timestamp_millis).unwrap_or_else(chrono::Utc::now);
+    let ago = locust_core::home_team_state::ago_label(&session.started_at, clock).unwrap_or_else(|| "just now".into());
     let read = match &state.reading {
         Some(ClaudeCloudReading::Ok { exchanges, checked_at, diff, change_too_big, note }) => {
             Some((exchanges, checked_at, diff, *change_too_big, note))
@@ -691,6 +734,22 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
     };
     let mut el = task_shell(l, session.title.as_deref().unwrap_or(&session.prompt))
         .key(format!("cloud-session-{id}"));
+    // CloudTasks.tsx:350–355 mounts this effect after the row expands.
+    // A Check/Watch press can be the last event the idle window receives.
+    // First layout asks only for this row's initial data frame.
+    if state.expanded && state.age_due.is_none() && !state.age_mount_wake {
+        let one = id.clone();
+        el = el.on_layout_tx(move |s: &mut State, _, tx| {
+            if tx.shown() && s.cloud.open && !s.background_runs.open
+                && let Some(row) = s.cloud.rows.get_mut(&one)
+                && row.expanded && row.age_due.is_none() && !row.age_mount_wake
+            {
+                row.age_mount_wake = true;
+                tx.wake_after(Duration::ZERO);
+            }
+            tx.live_only();
+        });
+    }
     let mut prompt = task_prompt(l, session.prompt.clone()).key(key("prompt"));
     if let Some(title) = &session.title {
         // .lc-cloudtask__title and its following prompt, shell.css:23273–23279.
@@ -781,13 +840,13 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
     if let (true, Some((exchanges, checked_at, diff, too_big, read_note))) = (state.expanded, read) {
         // .lc-cloudtask__read, shell.css:23299–23303.
         let mut shown = col().key(key("read")).w_full().pt(l.t.px("space-3")).gap(l.t.px("space-3"));
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        shown = shown.child(note(cloud_updated_label(checked_at, now_ms)).role("status"));
+        let now_ms = clock.timestamp_millis();
+        shown = shown.child(note(cloud_updated_label(checked_at, now_ms)).key(key("updated")).role("status"));
         if !exchanges.is_empty() || read_note.is_none() {
             shown = shown.child(note(if exchanges.is_empty() {
                 "Claude Code brought it in, but it has no finished reply yet.".into()
             } else {
-                let at = locust_core::home_team_state::ago_label(checked_at, chrono::Utc::now()).unwrap_or_else(|| "just now".into());
+                let at = locust_core::home_team_state::ago_label(checked_at, clock).unwrap_or_else(|| "just now".into());
                 format!("What it said, as of {at}:")
             }));
         }
@@ -867,8 +926,16 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
             .grow(1.0)
             .h(30.0)
             .border(1.0, p.hairline)
-            .on_edit(move |s: &mut State| &mut s.cloud.rows.entry(one.clone()).or_default().draft)
-            .on_submit(move |s: &mut State, _: &mut Tx| tell_more(s, &sent));
+            // CloudTasks.tsx:508: while its own send is waiting, this field
+            // is disabled, not just the Send button. An edit binding itself
+            // can grant focus in Rune, so remove it for that interval.
+            .disabled(state.sending)
+            .read_only(state.sending)
+            .focusable(!state.sending);
+        let more = if state.sending { more } else {
+            more.on_edit(move |s: &mut State| &mut s.cloud.rows.entry(one.clone()).or_default().draft)
+                .on_submit(move |s: &mut State, _: &mut Tx| tell_more(s, &sent))
+        };
         let one = id.clone();
         let busy = state.sending || state.draft.text.trim().is_empty();
         el = el.child(

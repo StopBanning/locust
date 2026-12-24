@@ -26,6 +26,9 @@ struct HeldElsewhere {
 }
 
 impl locust_core::engine_api::EngineApi for HeldElsewhere {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, job: native::Send, _: native::Origin) -> Result<Started, String> {
         self.prompts.lock().unwrap().push(job.prompt);
         Err(locust_core::session_lock::held_by(locust_core::session_lock::App::Electron).into())

@@ -85,3 +85,171 @@ fn window_asks_for_claudes_picker_when_discovery_finishes_after_the_first_read()
     assert!(heard.recv_timeout(Duration::from_secs(5)).unwrap());
     let _ = std::fs::remove_dir_all(folder);
 }
+
+// App.tsx:2749–2766: the first catalogue may arrive before the usable
+// runtime's names. Clock, worker answer and the drawn picker all matter.
+thread_local! {
+    static RETRY_READS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RETRY_COMPLETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RETRY_REFUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct RetryHost {
+    prior: Option<fn(&mut State, String)>,
+    heard: std::sync::mpsc::Receiver<()>,
+}
+
+impl RetryHost {
+    fn fixture(complete: bool, refuse: bool) -> (Self, Box<rune::Runtime<State>>) {
+        use locust_core::agents::{Auth, Found, Probe};
+        RETRY_READS.with(|calls| calls.borrow_mut().clear());
+        RETRY_COMPLETE.with(|flag| flag.set(complete));
+        RETRY_REFUSE.with(|flag| flag.set(refuse));
+        let prior = crate::MODEL_REQUEST.with(|hook| hook.replace(Some(|s, id| {
+            RETRY_READS.with(|calls| calls.borrow_mut().push(id.clone()));
+            let complete = RETRY_COMPLETE.with(std::cell::Cell::get);
+            let refuse = RETRY_REFUSE.with(std::cell::Cell::get);
+            s.model_job.request(id, move |id| {
+                let result = if refuse {
+                    Err("catalogue temporarily unavailable".into())
+                } else {
+                    let mut rows = listing("codex", "fixture-codex", "Early Codex");
+                    if complete {
+                        rows.extend(listing("cursor", "fixture-cursor", "Late Cursor"));
+                    }
+                    Ok(rows)
+                };
+                (id, result)
+            });
+        })));
+        let mut s = State::default();
+        s.engine = Some(Kind::Native);
+        s.selected = 0;
+        s.teammates.push(Teammate {
+            id: "fixture".into(), name: "Fixture".into(), role: "Build".into(),
+            runtime: Some("codex".into()), model: Some("fixture-codex".into()),
+            account: None, busy: false, runs_in: "ask".into(), folder: None,
+        });
+        s.conversations.insert("fixture".into(), Conversation::default());
+        s.settings_panel.agents = Some(["codex", "cursor"].into_iter().map(|id| Found {
+            id: id.into(), display_name: id.into(), installed: true, version: None, auth: Auth::Authenticated,
+            ready: true, status: Probe::Ready, unsupported_note: None, through_cli: false, checking: false,
+        }).collect());
+        s.models.insert("fixture".into(), listing("codex", "fixture-codex", "Early Codex"));
+        s.model_menu = Some("fixture".into());
+        s.settings_panel.settings.metal = "off".into();
+        s.layout_pref = "wide".into();
+        s.reduced_motion.set(true);
+        // No data folder and no real host/probe/agent. The actual window
+        // poll takes only the fixture's catalogue worker's answer.
+        s.browser.initialized = true;
+        crate::pages::show_without_draft(&mut s, crate::pages::Page::Conversation);
+        let (wake, heard) = std::sync::mpsc::channel();
+        s.model_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        let mut rt = Box::new(rune::Runtime::new(s, crate::view,
+            (1219.0, 800.0), rune::Env::new(true, 1.0)));
+        rt.set_system_reduced_motion(true);
+        rt.poll = Some(crate::poll);
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        (Self { prior, heard }, rt)
+    }
+
+    fn calls(&self) -> usize {
+        RETRY_READS.with(|calls| calls.borrow().len())
+    }
+
+    fn answer(&self, rt: &mut rune::Runtime<State>) {
+        self.heard.recv_timeout(Duration::from_secs(30)).expect("the fake catalogue worker wakes the window");
+        rt.frame(0.0);
+        rt.frame(0.0);
+    }
+}
+
+impl Drop for RetryHost {
+    fn drop(&mut self) {
+        crate::MODEL_REQUEST.with(|hook| hook.set(self.prior));
+    }
+}
+
+#[test]
+fn job210_the_visible_model_picker_asks_again_at_five_seconds_and_stops_when_complete() {
+    let _own = locust_core::models::own_claude_listed_for_this_thread();
+    let (host, mut rt) = RetryHost::fixture(true, false);
+    let existing = "model-codex-fixture-codex";
+    let late = "model-cursor-fixture-cursor";
+    assert!(rt.find(existing).is_some(), "the earlier catalogue is drawn");
+    assert!(rt.find(late).is_none(), "usable Cursor has not listed its model");
+    assert_eq!(host.calls(), 0);
+    let deadline = rt.wake_deadline().expect("an idle picker asks for the missing catalogue at its own deadline");
+    assert!((deadline - 5.0).abs() < 0.001, "App.tsx:2761–2764, 5000ms: {deadline}");
+    rt.frame(4.999);
+    assert_eq!(host.calls(), 0);
+    rt.frame(0.002);
+    assert_eq!(host.calls(), 1);
+    // No click, no new message, only the clock and the fake job's wake.
+    host.answer(&mut rt);
+    assert!(rt.find(existing).is_some());
+    assert!(rt.find(late).is_some(), "the real picker receives the late name");
+    rt.frame(75.0);
+    assert_eq!(host.calls(), 1, "nothing missing means no later retry");
+}
+
+#[test]
+fn job210_model_retries_keep_the_previous_picker_on_refusal_and_spend_only_twelve_tries() {
+    let _own = locust_core::models::own_claude_listed_for_this_thread();
+    let (host, mut rt) = RetryHost::fixture(false, true);
+    for n in 1..=12 {
+        rt.frame(5.001);
+        assert_eq!(host.calls(), n, "only one request at this deadline");
+        host.answer(&mut rt);
+        assert!(rt.find("model-codex-fixture-codex").is_some(), "a refusal leaves the previous drawn menu");
+        assert!(rt.find("model-cursor-fixture-cursor").is_none());
+    }
+    rt.frame(20.0);
+    assert_eq!(host.calls(), 12, "no thirteenth retry for an unrepresented runtime");
+}
+
+#[test]
+fn job210_leaving_the_composer_cancels_its_retry_and_a_new_view_keeps_the_budget() {
+    let _own = locust_core::models::own_claude_listed_for_this_thread();
+    let (host, mut rt) = RetryHost::fixture(false, false);
+    rt.frame(5.001);
+    host.answer(&mut rt);
+    assert_eq!(host.calls(), 1);
+    rt.update(|s, _| crate::pages::show_without_draft(s, crate::pages::Page::Board));
+    rt.frame(0.0);
+    rt.frame(20.0);
+    assert_eq!(host.calls(), 1, "the hidden composer does not read on a repeating clock");
+    // The actual sidebar face opens the conversation. Its mount owns the
+    // first look even when that press was the last input of the session.
+    let (x, y) = rt.find("teammate-fixture").expect("the real sidebar face");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(rt.find("model-chip").is_some(), "the conversation's real composer is back");
+    let ready = |rt: &rune::Runtime<State>| rt.has_pending_input()
+        || rt.wake_deadline().is_some_and(|due| due <= 25.02);
+    assert!(ready(&rt), "reopening the composer asks for a first data look");
+    for _ in 0..4 { if ready(&rt) { rt.frame(0.0); } }
+    // The window's minimum wake may also be a layout/paint wake. Read this
+    // effect's actual deadline and drive the real host request across it.
+    let due = rt.state.runtime_commands.model_retry.as_ref().map(|(_, due)| *due)
+        .expect("the remounted composer owns a catalogue deadline");
+    let remaining = due - rt.state.frame_clock;
+    assert!((remaining - 5.0).abs() < 0.03, "catalogue remaining {remaining}, next window wake {:?}", rt.wake_deadline());
+    assert!(rt.wake_deadline().is_some_and(|wake| wake <= due + 0.001));
+    rt.frame(remaining - 0.01);
+    assert_eq!(host.calls(), 1);
+    rt.frame(0.02);
+    host.answer(&mut rt);
+    assert_eq!(host.calls(), 2, "a visible composer gets a new five-second deadline");
+    for n in 3..=12 {
+        rt.frame(5.001);
+        host.answer(&mut rt);
+        assert_eq!(host.calls(), n);
+    }
+    rt.frame(15.0);
+    assert_eq!(host.calls(), 12, "showing the composer again does not reset the window's budget");
+}

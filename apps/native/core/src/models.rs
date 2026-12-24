@@ -1049,7 +1049,14 @@ pub(crate) fn catalog_usage_windows_in(
 
 /// `read_listed`, and whether a ready runtime listed nothing, so the answer is not kept. OpenCode 2 lists its models in
 /// an ACP session started in parallel with the other probes; a failed V2 advertisement marks the catalog incomplete.
+///
+/// A test build starts no agent of this machine (their servers and updaters outlive the test: 23 Dec, a `git` Codex had
+/// started was still running 50 minutes later); only a run asked for by a `LOCUST_REAL_` name does.
 pub fn read_listed_checked() -> (Listed, bool) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if !std::env::vars_os().any(|(name, _)| name.to_string_lossy().starts_with("LOCUST_REAL_")) {
+        return (Listed::default(), true);
+    }
     read_after_discovery(crate::agents::held_answer, || read_listed_from(&CatalogSources::machine()))
 }
 

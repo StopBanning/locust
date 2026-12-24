@@ -59,6 +59,12 @@ pub(super) struct Panel {
     pub error: String,
     /// Locust's door, as its switches stand (None when this window has no door).
     pub door: Option<locust_core::door::State>,
+    pub door_job: Latest<Result<locust_core::door::State, String>>,
+    door_change: Option<(locust_core::engine_api::DoorChange, u64)>,
+    door_failure: String,
+    door_mount: u64,
+    /// A remounted page reads after an accepted change, not a snapshot from before it.
+    door_read_after_press: bool,
     /// "When an agent cannot go on": the person's pick, and the agents that can carry work on here.
     pub plan_runs_out: Option<locust_core::carry_on::PlanRunsOut>,
     pub carry_choices: Vec<String>,
@@ -144,6 +150,7 @@ pub(super) fn read_login_item(s: &mut State) {
 }
 
 pub(super) fn open(s: &mut State) {
+    leave_door(s);
     crate::pages::show(s, crate::pages::Page::Settings);
     s.settings_panel.needs_unmount = true;
     s.settings_panel.select = Default::default();
@@ -277,7 +284,6 @@ fn reload(s: &mut State) {
                 }
                 Err(e) => s.settings_panel.error = e,
             }
-            s.settings_panel.door = crate::door_now(locust_core::engine_api::DoorChange::Read);
             s.settings_panel.plan_runs_out = locust_core::people::team(store)
                 .ok()
                 .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
@@ -298,6 +304,7 @@ fn reload(s: &mut State) {
             crate::voice_settings::read(s);
         }
     }
+    request_door_read(s);
     crate::agents_section::request(s);
     crate::github_section::request(s);
     crate::skills_from_github::reload(s);
@@ -359,6 +366,7 @@ fn forget_closed_settings(s: &mut State) -> bool {
         return false;
     }
     s.settings_panel.landed = (None, None);
+    leave_door(s);
     forget_forms(s);
     s.settings_panel.select = Default::default();
     true
@@ -569,7 +577,10 @@ fn door_line(l: &crate::look::controls::Look, key: &str, sub: bool, words: El, c
 fn setting_line(s: &State, l: &crate::look::controls::Look, heading: &str, lede: &str, fold: &str, more: &[&str], on: bool, sub: bool, press: fn(&mut State)) -> El {
     let words = components::line_words(l, heading, lede).child(switch_more(s, l, fold, more));
     let key = format!("settings-line-{}", heading.to_lowercase().replace(' ', "-"));
-    door_line(l, &key, sub, words, crate::look::controls::switch(l, on, heading, false).on_press(press))
+    let busy = door_switch_busy(s);
+    let mut knob = crate::look::controls::switch(l, on, heading, busy);
+    if !busy { knob = knob.on_press(press); }
+    door_line(l, &key, sub, words, knob)
 }
 
 #[derive(Clone, Copy)]
@@ -634,40 +645,131 @@ fn door_managed() -> bool {
     locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "otherApps").is_some()
 }
 
+const DOOR_READ_FAILED: &str = "The server setting could not be read. Its previous choice is unchanged.";
+const DOOR_CHANGE_FAILED: &str = "The server setting could not be changed. Its previous choice is unchanged.";
+
+/// LocustMcpSettings.tsx:24–48: one busy state for changes to the server and to the Claude app. Its independent
+/// initial read does not forbid a Claude action; cancel that read before the action can change server state.
+pub(super) fn door_mutating(s: &State) -> bool {
+    use locust_core::engine_api::DoorChange;
+    s.settings_panel.door_change.is_some_and(|(change, _)| change != DoorChange::Read)
+}
+
+fn door_switch_busy(s: &State) -> bool {
+    s.settings_panel.door_change.is_some() || s.claude_app.busy
+}
+
+fn door_section_shown(s: &State) -> bool {
+    crate::pages::is(s, crate::pages::Page::Settings) && shown_page(s) == Some(SettingsPageId::App)
+}
+
+pub(super) fn door_confirmed_by_claude(s: &mut State, door: locust_core::door::State) {
+    s.settings_panel.door = Some(door);
+    s.settings_panel.door_read_after_press = false;
+}
+
+pub(super) fn before_claude_door_press(s: &mut State) {
+    use locust_core::engine_api::DoorChange;
+    if s.settings_panel.door_change.is_some_and(|(change, _)| change == DoorChange::Read) {
+        s.settings_panel.door_job.cancel();
+        s.settings_panel.door_change = None;
+        s.settings_panel.door_read_after_press = true;
+    }
+}
+
+fn leave_door(s: &mut State) {
+    s.settings_panel.door_mount = s.settings_panel.door_mount.wrapping_add(1);
+    before_claude_door_press(s);
+    s.settings_panel.door_read_after_press = false;
+    s.settings_panel.door_failure.clear();
+}
+
+fn request_door_read(s: &mut State) {
+    use locust_core::engine_api::DoorChange;
+    if door_mutating(s) || s.claude_app.busy {
+        s.settings_panel.door_read_after_press = true;
+        return;
+    }
+    if s.settings_panel.door_change.is_some() { return; }
+    if crate::door_request().is_none() {
+        return; // Electron's missing optional bridge does not answer.
+    }
+    request_door(s, DoorChange::Read);
+}
+
+fn request_door(s: &mut State, change: locust_core::engine_api::DoorChange) {
+    use locust_core::engine_api::DoorChange;
+    if door_switch_busy(s) { return; }
+    let read = change == DoorChange::Read;
+    if !read { s.settings_panel.door_failure.clear(); }
+    let Some(host) = crate::door_request() else {
+        if !read { s.settings_panel.door_failure = DOOR_CHANGE_FAILED.into(); }
+        return;
+    };
+    s.settings_panel.door_change = Some((change, s.settings_panel.door_mount));
+    s.settings_panel.door_job.request((host, change), |(host, change)| {
+        // A fault still answers the one pending press; never leave a disabled switch forever.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host(change)))
+            .unwrap_or_else(|_| Err(String::new()))
+    });
+}
+
+/// LocustMcpSettings.tsx:18–29: a failed call does not manufacture new switch values. A late read of an unmounted
+/// section is dropped; an accepted mutation still completes and its real state is kept, never started a second time.
+pub(super) fn poll_door(s: &mut State) -> bool {
+    use locust_core::engine_api::DoorChange;
+    let mounted = door_section_shown(s);
+    if !mounted && s.settings_panel.door_change.is_some_and(|(change, _)| change == DoorChange::Read) {
+        before_claude_door_press(s);
+        s.settings_panel.door_read_after_press = false;
+    }
+    let mut changed = false;
+    if let Some(answer) = s.settings_panel.door_job.take() {
+        if let Some((change, mount)) = s.settings_panel.door_change.take() {
+            match answer {
+                Ok(state) => s.settings_panel.door = Some(state),
+                Err(_) if mounted && mount == s.settings_panel.door_mount => {
+                    s.settings_panel.door_failure = if change == DoorChange::Read { DOOR_READ_FAILED } else { DOOR_CHANGE_FAILED }.into();
+                }
+                Err(_) => {}
+            }
+            changed = true;
+        }
+    }
+    if mounted && s.settings_panel.door_read_after_press && !door_switch_busy(s) {
+        s.settings_panel.door_read_after_press = false;
+        request_door_read(s);
+        changed = true;
+    }
+    changed
+}
+
 fn door_option_available(s: &State) -> bool {
-    s.settings_panel.door.as_ref().is_some_and(|door| door.settings.enabled) && !door_managed()
+    door_section_shown(s) && !door_switch_busy(s) && s.settings_panel.door.as_ref().is_some_and(|door| door.settings.enabled) && !door_managed()
 }
 
 fn toggle_door(s: &mut State) {
-    if s.settings_panel.door.is_none() || door_managed() { return; }
+    if !door_section_shown(s) || door_switch_busy(s) || s.settings_panel.door.is_none() || door_managed() { return; }
     let on = s.settings_panel.door.as_ref().is_some_and(|d| d.settings.enabled);
-    if let Some(state) = crate::door_now(locust_core::engine_api::DoorChange::Enabled(!on)) {
-        s.settings_panel.door = Some(state);
-    }
+    request_door(s, locust_core::engine_api::DoorChange::Enabled(!on));
 }
 
 fn toggle_own_mode(s: &mut State) {
     if !door_option_available(s) { return; }
     let on = s.settings_panel.door.as_ref().is_some_and(|d| d.settings.own_mode);
-    if let Some(state) = crate::door_now(locust_core::engine_api::DoorChange::OwnMode(!on)) {
-        s.settings_panel.door = Some(state);
-    }
+    request_door(s, locust_core::engine_api::DoorChange::OwnMode(!on));
 }
 
 fn toggle_editor_answers(s: &mut State) {
     if !door_option_available(s) { return; }
     let on = s.settings_panel.door.as_ref().is_some_and(|d| d.settings.editor_answers);
-    if let Some(state) = crate::door_now(locust_core::engine_api::DoorChange::EditorAnswers(!on)) {
-        s.settings_panel.door = Some(state);
-    }
+    request_door(s, locust_core::engine_api::DoorChange::EditorAnswers(!on));
 }
 
 fn toggle_conversations(s: &mut State) {
     if !door_option_available(s) { return; }
     let on = s.settings_panel.door.as_ref().is_some_and(|d| d.settings.conversations);
-    if let Some(state) = crate::door_now(locust_core::engine_api::DoorChange::Conversations(!on)) {
-        s.settings_panel.door = Some(state);
-    }
+    request_door(s, locust_core::engine_api::DoorChange::Conversations(!on));
 }
 
 /// Screens.tsx "Auto mode": one setting line, the switch named for what it controls. Off unless picked; the
@@ -801,6 +903,9 @@ fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
         {
             section = section.child(card.transition(rune::Transition::none()));
         }
+        if !s.settings_panel.door_failure.is_empty() {
+            section = section.child(door_status(&l, &s.settings_panel.door_failure));
+        }
         return section.key("door-card");
     }
     let door = current.expect("the ready door was checked above");
@@ -812,8 +917,10 @@ fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
         ));
     } else {
         let words = components::line_words(&l, DOOR_HEADING, DOOR_OFF);
-        section = section.child(door_line(&l, "settings-line-let-your-other-ai-apps-use-locust", false, words,
-            crate::look::controls::switch(&l, false, DOOR_HEADING, false).on_press(toggle_door)));
+        let busy = door_switch_busy(s);
+        let mut knob = crate::look::controls::switch(&l, false, DOOR_HEADING, busy);
+        if !busy { knob = knob.on_press(toggle_door); }
+        section = section.child(door_line(&l, "settings-line-let-your-other-ai-apps-use-locust", false, words, knob));
     }
     if set.enabled {
         section = section
@@ -862,13 +969,19 @@ fn door_section_at(s: &State, p: &Palette, _first: bool) -> El {
     if set.enabled {
         section = section.child(by_hand_fold(s, &l, door));
     }
-    if let Some(message) = &door.message {
-        // LocustMcpSettings.tsx:149–150: one status, not a duplicate policy note.
-        section = section.child(components::setting_lede(&l, "door-status", message.clone())
-            .role("status").live_region(rune::LiveRegion::Polite));
+    if !s.settings_panel.door_failure.is_empty() {
+        section = section.child(door_status(&l, &s.settings_panel.door_failure));
+    } else if let Some(message) = &door.message {
+        section = section.child(door_status(&l, message));
     }
     // One block of lines on the pane with hairlines between, as Electron's CSS draws them (pinned by settings_read_like_claudes_tests).
     section.key("door-card")
+}
+
+/// LocustMcpSettings.tsx:149–150: one status, not a duplicate policy note.
+fn door_status(l: &crate::look::controls::Look, message: &str) -> El {
+    components::setting_lede(l, "door-status", message.to_owned())
+        .role("status").live_region(rune::LiveRegion::Polite)
 }
 
 /// The key under which `settings_panel.folds` keeps whether "by hand" is open.
@@ -933,12 +1046,14 @@ fn by_hand_fold(s: &State, l: &crate::look::controls::Look, door: &locust_core::
     by_hand.child(instructions)
 }
 
-fn set_plan(s: &mut State, plan: Option<locust_core::carry_on::PlanRunsOut>) {
+pub(super) fn set_plan(s: &mut State, plan: Option<locust_core::carry_on::PlanRunsOut>) {
     let Some(store) = s.data.clone() else { return };
     match locust_core::people::set_plan_runs_out(&store, plan.as_ref()) {
         Ok(()) => {
             s.settings_panel.plan_runs_out = plan;
             s.settings_panel.error.clear();
+            // App.tsx:6561: the open conversation's carry-on card follows the choice at once.
+            crate::refresh_carry_offer(s);
         }
         Err(e) => s.settings_panel.error = e,
     }
@@ -1321,10 +1436,12 @@ pub(super) fn land(s: &mut State, tx: &mut Tx) {
     }
     if before != now.0 {
         if before == Some(SettingsPageId::App) {
+            leave_door(s);
             chat_apps_lifecycle::forget_forms(s);
             crate::your_account_section::reset_confirmations(s);
         }
         if now.0 == Some(SettingsPageId::App) {
+            request_door_read(s);
             crate::chat_apps_section::reload(s);
         }
     }

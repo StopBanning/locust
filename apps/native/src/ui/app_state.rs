@@ -198,6 +198,14 @@ impl std::ops::Deref for ModelCatalogues {
 }
 
 impl ModelCatalogues {
+    /// The catalogue as the runtime listed it, before hiding retired free models.
+    /// App.tsx:2749–2754 tests the catalogue itself, not the filtered picker.
+    pub(super) fn listed_runtime_has_models(&self, id: &str, runtime: &str) -> bool {
+        self.listed.get(id).is_some_and(|rows| rows.iter().any(|row| {
+            row.runtime == runtime && !row.models.is_empty()
+        }))
+    }
+
     pub(super) fn insert(&mut self, id: String, models: Vec<engine::Models>) {
         self.scout_route.take();
         self.visible.insert(id.clone(), self.visible_models(models.clone()));
@@ -284,6 +292,9 @@ pub(super) struct State {
     pub(super) changes_repo: Option<(std::path::PathBuf, bool)>,
     pub(super) pr: crate::pull_request_chip::PrState,
     pub(super) side_chat: Option<crate::side_chat::SideChatState>,
+    // Stops outlive an unmounted side panel, but its reply does not.
+    pub(super) side_stop_jobs: Vec<crate::side_chat::StopJob>,
+    pub(super) side_reply_jobs: Vec<crate::side_chat::ReplyJob>,
     pub(super) review: Option<crate::review_changes::Review>,
     pub(super) chat_apps: crate::chat_apps_section::ChatAppsState,
     pub(super) github: crate::github_section::Card,
@@ -295,6 +306,7 @@ pub(super) struct State {
     pub(super) folder_line_tried: Option<std::path::PathBuf>,
     /// Claude Code's Remote Control server, as last read while Settings was open.
     pub(super) remote_control: Option<locust_core::remote_control::RemoteControlState>,
+    pub(super) remote_control_read: crate::remote_control_card::ServerRead,
     /// Other apps from anywhere (Electron remote-mcp.ts): the switch, the apps with keys, a sign-in waiting on its card.
     pub(super) remote_mcp: Option<locust_core::remote_mcp::RemoteMcpState>,
     pub(super) agent_accounts: crate::agent_accounts_card::Card,
@@ -343,6 +355,7 @@ pub(super) struct State {
     pub(super) agents_sign_in_rows: HashMap<String, crate::agents_section::SignInRow>,
     /// The agent being installed from its row, npm's latest line, and how the last install ended.
     pub(super) agents_install: crate::agents_section::Installing,
+    pub(super) agent_setup_notes: crate::agents_section::SetupNotesJob,
     pub(super) agents_install_job: Latest<crate::agents_section::InstallAnswer>,
     /// Teammates' key names, the key card's boxes, and the change in flight (teammate_keys).
     pub(super) keys: crate::key_card::Keys,
@@ -388,6 +401,7 @@ pub(super) struct State {
     pub(super) usage_panel: crate::usage_panel::Panel,
     pub(super) keyboard_sheet: crate::keyboard_sheet::Panel,
     pub(super) save_record: crate::save_record::Panel,
+    pub(super) record_writes: Vec<crate::save_record::RecordWrite>,
     pub(super) import_dialog: crate::import_dialog::Panel,
     pub(super) feedback_dialog: crate::feedback_dialog::Panel,
     /// The cloud computer in the window, off unless LOCUST_NATIVE_CLOUD=1 (cloud_window.rs).
@@ -442,6 +456,7 @@ pub(super) struct State {
     pub(super) cover_input_seen: Option<rune::time::Instant>,
     pub(super) told_cards: std::collections::HashSet<String>,
     pub(super) live_turns: std::collections::HashSet<String>,
+    pub(super) attention_reads: crate::attention_watch::EndReads,
     pub(super) finishes: Vec<(String, String)>,
     /// Each room's changes, held two minutes from its first and then said as one toast (attention.ts `roomChanged`).
     pub(super) room_toasts: locust_core::attention::RoomToasts,
@@ -454,6 +469,11 @@ pub(super) struct State {
     /// The turns running or waiting in this process at the last look: when the set changes (a turn another app started
     /// through the door, one ending), the recent list is read again so the sidebar and Board show it.
     pub(super) seen_live: Vec<String>,
+    /// The engine's last *known* presentation answer. Invalidating a read
+    /// never invalidates the drawing or counts as a turn ending.
+    pub(crate) engine_presentation: Option<std::sync::Arc<locust_core::engine_api::PresentationReads>>,
+    pub(crate) engine_presentation_known: bool,
+    pub(crate) engine_presentation_poll: bool,
     /// The window's clock at its last poll, in seconds (the `now` Rune hands poll), taken to the start of its step
     /// (`working_shimmer::on_step`): where a working row's band and the live word's sweep stand.
     pub(crate) frame_clock: f64,
@@ -479,8 +499,10 @@ pub(super) struct State {
     pub(super) mode_menu: bool,
     /// The message box's + menu (Attach files, Choose a folder).
     pub(super) plus_menu: bool,
+    pub(super) plus_dip: crate::thread_view::PlusDip,
     /// The Attach files picker still owns its answer (including cancellation).
     pub(super) attaching: bool,
+    pub(super) text_attachment_jobs: Vec<crate::composer_wiring::TextAttachmentJob>,
     pub(super) layout_pref: String,
     pub(super) layout_compact: std::cell::Cell<bool>,
     pub(super) rail_open: Option<String>,
@@ -493,6 +515,7 @@ pub(super) struct State {
     pub(super) model_job: Latest<(String, Result<Vec<engine::Models>, String>)>,
     pub(super) own_turn: Option<OwnTurn>,
     pub(super) stopping: Latest<(String, Result<String, String>)>,
+    pub(super) stopping_receipt_pending: bool,
     // Stop's accepted transport reply does not finish the run. Keep its exact run key until the record settles.
     pub(super) stop_acknowledged: Option<String>,
     pub(super) status: String,
@@ -702,6 +725,8 @@ pub(super) struct State {
     pub(super) next_steps_gone: std::collections::HashSet<String>,
     /// Last handed-file reveal refusal, keyed by message scope.
     pub(super) handed_file_refusal: Option<(String, String)>,
+    pub(super) handed_copy_jobs: Vec<crate::handed_files::CopyJob>,
+    pub(super) handed_copy_checks: Vec<crate::handed_files::CopyCheckJob>,
     /// Post-edit checks currently running on the engine: `mission_id -> command`.
     pub(super) running_checks: HashMap<String, String>,
     /// Expanded "What Locust sent" disclosures on `CheckFixLine` items.
@@ -709,6 +734,8 @@ pub(super) struct State {
     pub(super) last_restore: Option<locust_core::profile_backup::RestoreOutcome>,
     /// "Find your folders on this computer": the restored folders missing here, and what was chosen for each.
     pub(super) restore_folders: crate::restored_folders_card::Finding,
+    pub(super) restore_apply: Latest<crate::restored_folders_card::ApplyReceipt>,
+    pub(super) restore_applying: bool,
     pub(super) inspector_open: bool,
     pub(super) inspector_tab: crate::inspector_panel::Tab,
     pub(super) inspector_turn: Option<usize>,
@@ -720,6 +747,11 @@ pub(super) struct State {
     pub(super) setup_card_job: Latest<crate::setup_card::SetupAnswer>,
     pub(super) instructions_card: crate::instructions_card::InstructionsCardState,
     pub(super) tune_card: Option<crate::tune_teammate::TuneCardState>,
+    pub(super) tune_preparing: Option<(u128, Latest<Option<crate::tune_teammate::Prepared>>)>,
+    pub(super) tune_admissions: Vec<crate::tune_teammate::Admission>,
+    pub(super) tune_stops: Vec<Latest<()>>,
+    #[cfg(test)]
+    pub(super) tune_test_engine: Option<std::sync::Arc<dyn locust_core::engine_api::EngineApi>>,
     pub(super) compare: crate::compare_view::CompareState,
     pub(super) rooms: crate::room_screen::RoomsState,
     pub(super) workroom_messages: HashMap<String, locust_core::workroom::Message>,
@@ -746,6 +778,12 @@ pub(super) struct State {
     pub(super) edit: crate::edit_message::Panel,
     pub(super) exchange_open: Option<String>,
     pub(super) exchange_stopping: bool,
+    pub(super) exchange_stop_job: Latest<()>,
+    pub(super) conversation_delete: Latest<crate::sidebar::DeleteReceipt>,
+    pub(super) conversation_delete_waiting: bool,
+    pub(super) conversation_delete_error: Option<String>,
+    pub(super) own_copy_removals: HashMap<(String, String), Latest<Result<(), crate::own_copies::Answer>>>,
+    pub(super) folder_open: crate::header_menu::FolderOpen,
     pub(super) earlier_turn_budgets: HashMap<String, usize>,
     pub(super) peer_thread_open: HashMap<String, bool>,
     /// A Stop pressed while the run was still starting, remembered against its key until the start names it.
@@ -794,6 +832,7 @@ impl Default for State {
             usage_panel: crate::usage_panel::Panel::default(),
             keyboard_sheet: crate::keyboard_sheet::Panel::default(),
             save_record: crate::save_record::Panel::default(),
+            record_writes: Vec::new(),
             import_dialog: crate::import_dialog::Panel::default(),
             feedback_dialog: crate::feedback_dialog::Panel::default(),
             cloud_computer: crate::cloud_window::CloudWindow::default(),
@@ -821,6 +860,8 @@ impl Default for State {
             changes_repo: None,
             pr: crate::pull_request_chip::PrState::default(),
             side_chat: None,
+            side_stop_jobs: Vec::new(),
+            side_reply_jobs: Vec::new(),
             review: None,
             github: Default::default(),
             claude_app: Default::default(),
@@ -828,6 +869,7 @@ impl Default for State {
             pending_link: None,
             folder_line_tried: None,
             remote_control: None,
+            remote_control_read: Default::default(),
             remote_mcp: None,
             agent_accounts: Default::default(),
             link_refusal: None,
@@ -857,6 +899,7 @@ impl Default for State {
             agents_signed_in: Vec::new(),
             agents_sign_in_rows: HashMap::new(),
             agents_install: Default::default(),
+            agent_setup_notes: Default::default(),
             agents_install_job: Latest::default(),
             keys: Default::default(),
             keys_job: Latest::default(),
@@ -913,12 +956,16 @@ impl Default for State {
             cover_input_seen: None,
             told_cards: std::collections::HashSet::new(),
             live_turns: std::collections::HashSet::new(),
+            attention_reads: Default::default(),
             finishes: Vec::new(),
             room_toasts: Default::default(),
             finish_ids: Vec::new(),
             open_when_listed: None,
             finishes_due: None,
             seen_live: Vec::new(),
+            engine_presentation: None,
+            engine_presentation_known: false,
+            engine_presentation_poll: false,
             frame_clock: 0.0,
             scene_live_now_ms: None,
             band_wake: None,
@@ -932,7 +979,9 @@ impl Default for State {
             composer_mode: None,
             mode_menu: false,
             plus_menu: false,
+            plus_dip: Default::default(),
             attaching: false,
+            text_attachment_jobs: Vec::new(),
             layout_pref: "auto".into(),
             layout_compact: std::cell::Cell::new(false),
             rail_open: None,
@@ -945,6 +994,7 @@ impl Default for State {
             model_job: Latest::default(),
             own_turn: None,
             stopping: Latest::default().own_workers(),
+            stopping_receipt_pending: false,
             stop_acknowledged: None,
             status: "Loading teammates…".into(),
             status_tone: StatusTone::Muted,
@@ -1096,10 +1146,14 @@ impl Default for State {
             folder_empty_seen: std::cell::RefCell::new(None),
             next_steps_gone: std::collections::HashSet::new(),
             handed_file_refusal: None,
+            handed_copy_jobs: Vec::new(),
+            handed_copy_checks: Vec::new(),
             running_checks: HashMap::new(),
             open_check_fix_prompts: std::collections::HashSet::new(),
             last_restore: None,
             restore_folders: Default::default(),
+            restore_apply: Latest::default().own_workers(),
+            restore_applying: false,
             inspector_open: false,
             inspector_tab: crate::inspector_panel::Tab::Activity,
             inspector_turn: None,
@@ -1111,6 +1165,11 @@ impl Default for State {
             setup_card_job: Latest::default(),
             instructions_card: crate::instructions_card::InstructionsCardState::default(),
             tune_card: None,
+            tune_preparing: None,
+            tune_admissions: Vec::new(),
+            tune_stops: Vec::new(),
+            #[cfg(test)]
+            tune_test_engine: None,
             compare: crate::compare_view::CompareState::default(),
             rooms: crate::room_screen::RoomsState::new(),
             workroom_messages: HashMap::new(),
@@ -1130,6 +1189,12 @@ impl Default for State {
             edit: crate::edit_message::Panel::default(),
             exchange_open: None,
             exchange_stopping: false,
+            exchange_stop_job: Latest::default(),
+            conversation_delete: Latest::default().own_workers(),
+            conversation_delete_waiting: false,
+            conversation_delete_error: None,
+            own_copy_removals: HashMap::new(),
+            folder_open: Default::default(),
             earlier_turn_budgets: HashMap::new(),
             peer_thread_open: HashMap::new(),
             scout: crate::scout_cards::Panel::default(),

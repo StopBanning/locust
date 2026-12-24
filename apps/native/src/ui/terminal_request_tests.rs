@@ -37,6 +37,7 @@ fn conversation(tip: &str, running: bool) -> State {
 fn opening_a_running_conversation_in_a_terminal_is_refused_and_says_why() {
     let mut s = conversation("mission_running", true);
     open_in_terminal(&mut s, &mut Tx::default());
+    wait_resume(&mut s);
     assert_eq!(
         s.row_notices.terminal_error(),
         Some("This conversation is still running. Open it in a terminal once the run finishes: two programs on one session at once would talk over each other.")
@@ -47,7 +48,17 @@ fn opening_a_running_conversation_in_a_terminal_is_refused_and_says_why() {
 fn opening_a_conversation_the_ledger_does_not_hold_is_refused_as_one() {
     let mut s = conversation("mission_nowhere_0000", false);
     open_in_terminal(&mut s, &mut Tx::default());
+    wait_resume(&mut s);
     assert_eq!(s.row_notices.terminal_error(), Some("That conversation is not in the ledger."));
+}
+
+fn wait_resume(s: &mut State) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !s.terminal.resume_jobs.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the resume did not answer");
+        poll_resume(s, &mut Tx::default());
+        std::thread::yield_now();
+    }
 }
 
 fn notice_window() -> rune::Runtime<State> {
@@ -75,6 +86,13 @@ fn open_terminal_offer(rt: &mut rune::Runtime<State>, answer: Result<(), String>
     rt.frame(0.1);
     let offer = rt.elements().into_iter().find(|e| e.role == "menuitem" && e.label.as_deref().is_some_and(|label| label.starts_with("Open in terminal"))).expect("the real header offers its terminal");
     press_notice(rt, &offer.key.unwrap());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !rt.state.terminal.resume_jobs.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the resume did not answer");
+        rt.update_if(|s, tx| poll_resume(s, tx));
+        rt.frame(0.0);
+        std::thread::yield_now();
+    }
     rt.frame(0.0);
 }
 
@@ -170,4 +188,103 @@ fn job209_assignment_notice_expires_without_erasing_a_terminal_refusal() {
     assert!(has_notice(&rt, REFUSED), "the green notice's deadline cannot clear the amber one");
     rt.frame(3.0);
     assert!(!has_notice(&rt, REFUSED));
+}
+
+// App.tsx:8059–8069: the native terminal launcher answers asynchronously;
+// its refusal is drawn by App, not stuck on the workroom's event handler.
+#[test]
+fn job211_resume_is_off_window_and_wakes_its_own_notice() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let _isolate = native::hooks::no_saved_rules();
+    let here = std::thread::current().id();
+    let (started, observed) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let (wake, woke) = mpsc::channel();
+    let mut rt = notice_window();
+    rt.state.demo = true;
+    rt.state.browser.initialized = true;
+    rt.state.review_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    rt.state.terminal.test_resume_work = Some(Arc::new(move |id| {
+        let thread = std::thread::current().id();
+        started.send((id.to_owned(), thread)).unwrap();
+        if thread == here { return Err("It waited on the window.".into()); }
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Err("That conversation is not in the ledger.".into())
+    }));
+    let offer = |rt: &mut rune::Runtime<State>| {
+        press_notice(rt, "thread-header-more");
+        rt.frame(0.1);
+        let offer = rt.elements().into_iter().find(|e| e.role == "menuitem" && e.label.as_deref().is_some_and(|label| label.starts_with("Open in terminal"))).unwrap();
+        press_notice(rt, &offer.key.unwrap());
+    };
+    offer(&mut rt);
+    let (id, worker) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(id, "mission_notice");
+    assert_ne!(worker, here);
+    offer(&mut rt);
+    assert!(observed.try_recv().is_err(), "same mission has one outstanding opener");
+    press_notice(&mut rt, "composer");
+    rt.key(rune::Key::Text("still typing".into()).into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "still typing");
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the terminal answer wakes the window");
+    rt.update_if(|s, tx| crate::poll_data(s, 0.3, tx));
+    rt.frame(0.02);
+    assert!(has_notice(&rt, "That conversation is not in the ledger."));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("terminal-open-error") && e.role == "alert"));
+}
+
+// App.tsx:8477–8504: the command row appears before the host answers;
+// the actual composer can type while the host decides. A refusal belongs to
+// that command's output and must not erase words typed meanwhile.
+#[test]
+fn job211_bang_start_keeps_the_box_alive_and_wakes_the_command_result() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let _isolate = native::hooks::no_saved_rules();
+    let here = std::thread::current().id();
+    let (started, observed) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let (wake, woke) = mpsc::channel();
+    let mut rt = notice_window();
+    rt.state.demo = false;
+    rt.state.browser.initialized = true;
+    rt.state.review_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    rt.state.terminal.test_bang = Some(Arc::new(move |command, context| {
+        let thread = std::thread::current().id();
+        started.send((command.to_owned(), context.mission_id.clone(), thread)).unwrap();
+        if thread == here { return Err("It waited on the window.".into()); }
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Err("That command could not be started. Nothing was run.".into())
+    }));
+    press_notice(&mut rt, "composer");
+    rt.paste("!echo fixture");
+    rt.frame(0.02);
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.02);
+    let (words, mission, worker) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(words, "echo fixture");
+    assert_eq!(mission.as_deref(), Some("mission_notice"));
+    assert_ne!(worker, here);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("command-status-0") && e.text.as_deref() == Some("Running")));
+    assert!(rt.state.draft.text.is_empty());
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.02);
+    assert!(observed.try_recv().is_err());
+    press_notice(&mut rt, "composer");
+    rt.key(rune::Key::Text("still typing".into()).into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "still typing");
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the command answer wakes the window");
+    rt.state.demo = true; // the command has already been admitted; avoid unrelated host discovery.
+    rt.update_if(|s, tx| crate::poll_data(s, 0.3, tx));
+    rt.frame(0.02);
+    assert!(has_notice(&rt, "That command could not be started. Nothing was run."));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("command-status-0") && e.text.as_deref() == Some("Exit 1")));
+    assert_eq!(rt.state.draft.text, "still typing");
 }

@@ -299,6 +299,9 @@ fn the_receipt_line_opens_the_rest_of_the_record() {
 struct CarryAccountEngine(std::sync::mpsc::Sender<(String, String, Option<String>)>);
 
 impl locust_core::engine_api::EngineApi for CarryAccountEngine {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, _: native::Send, _: native::Origin) -> Result<engine::Started, String> { unreachable!() }
     fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
     fn owns(&self, _: &str) -> bool { false }
@@ -367,4 +370,77 @@ fn the_limit_card_offers_the_other_signed_in_account_first() {
     assert!(rt.state.flight.is_some(), "the button pressed the real carry action");
     assert_eq!(received.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
         ("mission_8f3a91c2d4".into(), "claude".into(), Some(WORK.into())));
+}
+
+/// App.tsx:6543–6568 derives the offer from the discovery and settings the window already holds.
+/// A finished ledger answer mounts the real carry-on button without reading the roster or probing installed tools.
+#[test]
+fn job210_carry_card_reads_the_held_plan_and_only_the_ready_cli_agents_when_the_ledger_lands() {
+    use locust_core::agents::{Found, Auth, Probe};
+    let ready = |id: &str, ready: bool, through_cli: bool| Found {
+        id: id.into(), display_name: id.into(), installed: true, version: None,
+        auth: if ready { Auth::Authenticated } else { Auth::Unauthenticated },
+        ready, status: if ready { Probe::Ready } else { Probe::AuthRequired },
+        unsupported_note: None, through_cli, checking: false,
+    };
+    let mut rt = window(limited_items(), |snapshot, s| {
+        // This is a rendered ledger answer on stand-ins only: no real engine or roster discovery.
+        s.demo = true;
+        crate::take_team_connectors(s, serde_json::json!({"settings":{"planRunsOut":{
+            "runtime":"cursor","model":"sample-model","automatic":false
+        }}}));
+        s.settings_panel.agents = Some(vec![
+            ready("codex", false, true), ready("antigravity", true, false), ready("cursor", true, true)
+        ]);
+        snapshot.items = limited_items();
+    });
+    // The real answer is already here; there is no next read to ask for.
+    rt.state.ledger.as_mut().unwrap().due = f64::INFINITY;
+    let snapshot = rt.state.ledger.as_ref().unwrap().snapshot.clone();
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.ledger_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    rt.state.ledger_job.request(snapshot, |snapshot| Ok((
+        ledger::Session::new(std::path::PathBuf::new(), snapshot.tip.clone()),
+        snapshot, false, Vec::new()
+    )));
+    landed.recv_timeout(std::time::Duration::from_secs(30)).expect("the ledger answer wakes the window");
+    rt.update(|s, tx| { crate::ledger_tick(s, 0.0, tx); });
+    rt.frame(0.0);
+    assert!(words(&rt.elements()).iter().any(|w| w == "Carry on with sample-model"), "{:?}", words(&rt.elements()));
+    // The agent signs out, the other agent was never ready, and Antigravity does not have its CLI.
+    // The old actionable offer must disappear even though the ledger has not changed.
+    rt.update(|s, _| {
+        s.settings_panel.agents.as_mut().unwrap()[2] = ready("cursor", false, true);
+        crate::refresh_carry_offer(s);
+    });
+    rt.frame(0.0);
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("carry-on-button")));
+}
+
+/// App.tsx:6561 works the offer out from the setting on every render: a new choice in Settings changes the card.
+#[test]
+fn a_new_choice_in_settings_changes_the_open_carry_on_card() {
+    use locust_core::agents::{Auth, Found, Probe};
+    use locust_core::carry_on::PlanRunsOut;
+    let dir = std::env::temp_dir().join(format!("locust-carry-card-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = locust_core::store::Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    let ready = |id: &str| Found {
+        id: id.into(), display_name: id.into(), installed: true, version: None, auth: Auth::Authenticated, ready: true,
+        status: Probe::Ready, unsupported_note: None, through_cli: true, checking: false,
+    };
+    let mut rt = window(limited_items(), |snapshot, s| {
+        s.data = Some(store);
+        s.settings_panel.agents = Some(vec![ready("codex"), ready("cursor")]);
+        snapshot.items = limited_items();
+    });
+    rt.update(|s, _| {
+        crate::refresh_carry_offer(s);
+    });
+    rt.frame(0.0);
+    assert!(words(&rt.elements()).iter().any(|w| w == "Carry on with Codex CLI"), "{:?}", words(&rt.elements()));
+    rt.update(|s, _| crate::settings_panel::set_plan(s, Some(PlanRunsOut { runtime: "cursor".into(), model: None, automatic: false })));
+    rt.frame(0.0);
+    assert!(words(&rt.elements()).iter().any(|w| w == "Carry on with Cursor Agent"), "{:?}", words(&rt.elements()));
+    let _ = std::fs::remove_dir_all(&dir);
 }

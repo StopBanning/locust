@@ -492,6 +492,8 @@ fn is_offered_beside_note_what_this_tune_showed_when_there_are_two_edits_to_comb
     assert!(combine.rect[0] > note.rect[0], "beside it");
     assert!(rt.state.compare.tune_combine_compare_id.is_none() && rt.state.compare.tune_combine_mission_id.is_none(), "nothing runs on render");
     click(&mut rt, "tune-combine-edits");
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     // The press asked for the side turn; this teammate's account is not the tune's, so it refused before any agent.
     assert_eq!(rt.state.compare.tune_combine_compare_id.as_deref(), Some("cmp_tune"));
     assert!(rt.state.compare.tune_combine_mission_id.is_none(), "nothing was started");

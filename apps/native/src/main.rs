@@ -742,6 +742,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
             switch_recent_draft(s, previous_key);
             s.diff_notes.switch(conversation_draft_key(s));
             tx.scroll_to_bottom("messages");
+            runtime_commands_ui::wake_model_retry_mount(s, tx);
             return;
         }
     }
@@ -750,6 +751,7 @@ fn select_teammate(s: &mut State, id: &str, tx: &mut Tx) {
     // Reset status when switching from a ledger to a teammate without a ledger.
     set_status(s, id, "Ready", StatusTone::Muted);
     tx.scroll_to_bottom("messages");
+    runtime_commands_ui::wake_model_retry_mount(s, tx);
 }
 
 #[cfg(test)]
@@ -775,13 +777,59 @@ fn label_wall_seconds(now: f64) -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+// Only these optional answers may be used to draw the engine's state.
+// A missing answer cannot drive an ending or authorize an action.
+fn read_engine_presentation(s: &mut State) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+    if s.engine_presentation_poll {
+        return s.engine_presentation_known.then(|| s.engine_presentation.as_ref().expect("known presentation").clone());
+    }
+    let answer = locust_core::engine_api::api().presentation_snapshot();
+    s.engine_presentation_known = answer.is_some();
+    if let Some(known) = &answer {
+        s.engine_presentation = Some(known.clone());
+    }
+    answer
+}
+
+/// The engine answered before and does not now. Its next answer is a recovery, unlike the first one after launch, which
+/// finds the list and the open conversation already being read.
+fn engine_was_lost(s: &State) -> bool {
+    s.engine_presentation.is_some() && !s.engine_presentation_known
+}
+
+fn drawn_engine_presentation(s: &State) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+    if s.engine_presentation_poll {
+        s.engine_presentation.clone()
+    } else if locust_core::engine_api::shared() {
+        // Do not draw a newer generation before the same poll has applied it
+        // to the cards, ledger and Board.
+        s.engine_presentation.clone()
+    } else {
+        // The local owner also needs just one copy per data pass. A newly
+        // constructed fixture can read its short memory register before setup.
+        s.engine_presentation.clone().or_else(|| locust_core::engine_api::api().presentation_snapshot())
+    }
+}
+
 fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let lost = engine_was_lost(s);
+    let engine = read_engine_presentation(s);
+    if lost && engine.is_some() && s.engine == Some(Kind::Native) {
+        // A terminal ledger may have landed while the engine's answer was
+        // unknown. Re-read once on recovery, even without another ledger write.
+        if let Some(pane) = s.ledger.as_mut() { pane.due = now; }
+    }
     if let Some(result) = s.ledger_job.take() {
         match result {
             Ok((worker, mut snapshot, cold, calls)) => {
                 // The ledger terminal event precedes native checkpoint/memory persistence.
-                if s.engine == Some(Kind::Native) && locust_core::engine_api::api().owns(worker.anchor()) {
+                let was_live = s.ledger.as_ref().is_some_and(|pane|
+                    pane.conversation.conversation_id.as_deref() == Some(worker.anchor()) && pane.snapshot.running);
+                let held_live = engine.as_ref().map_or_else(
+                    || was_live || s.engine_presentation.as_ref().is_some_and(|last| last.owns(worker.anchor()) || last.owns(&snapshot.tip)),
+                    |known| known.owns(worker.anchor()) || known.owns(&snapshot.tip));
+                if s.engine == Some(Kind::Native) && held_live {
                     snapshot.running = true;
                     if !snapshot.tip.is_empty() {
                         snapshot.turn_edits.insert(snapshot.tip.clone(), None);
@@ -813,6 +861,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     // Bound after_tip waiting to 30 s, then show "No new reply yet" and unlock Send.
                     let mut timed_out = false;
                     if pane.after_tip.is_some() && pane.after_tip_deadline.is_some_and(|d| now >= d)
+                        && (s.engine != Some(Kind::Native) || engine.is_some())
                     {
                         pane.after_tip = None;
                         pane.after_tip_deadline = None;
@@ -977,18 +1026,18 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    let checks: HashMap<String, String> = locust_core::engine_api::api()
-        .running_checks()
-        .into_iter()
-        .collect();
-    let check_just_finished = s.ledger.as_ref().is_some_and(|pane| {
-        !pane.snapshot.tip.is_empty()
-            && s.running_checks.contains_key(&pane.snapshot.tip)
-            && !checks.contains_key(&pane.snapshot.tip)
-    });
-    if s.running_checks != checks {
-        s.running_checks = checks;
-        changed = true;
+    let mut check_just_finished = false;
+    if let Some(answer) = &engine {
+        let checks: HashMap<String, String> = answer.checks.iter().cloned().collect();
+        check_just_finished = s.ledger.as_ref().is_some_and(|pane| {
+            !pane.snapshot.tip.is_empty()
+                && s.running_checks.contains_key(&pane.snapshot.tip)
+                && !checks.contains_key(&pane.snapshot.tip)
+        });
+        if s.running_checks != checks {
+            s.running_checks = checks;
+            changed = true;
+        }
     }
 
     if !s.sending.is_pending()
@@ -1007,7 +1056,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 .conversation
                 .conversation_id
                 .as_deref()
-                .is_some_and(|id| locust_core::engine_api::api().owns(id));
+                .is_some_and(|id| engine.as_ref().or(s.engine_presentation.as_ref()).is_some_and(|answer| answer.owns(id)));
         if engine_owns && pane.due == f64::INFINITY {
             pane.due = now;
         }
@@ -1152,6 +1201,9 @@ fn setup(s: &mut State, waker: Waker) {
 /// Wire jobs and reread the profile. Recovering only the view must not repeat startup-only host work.
 fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.window_fallback.set_waker(waker.clone());
+    attention_watch::set_waker(s, waker.clone());
+    home_panel::set_away_waker(s, waker.clone());
+    remote_control_card::set_waker(s, waker.clone());
     backup_section::set_waker(s, waker.clone());
     #[cfg(target_os = "macos")]
     {
@@ -1189,16 +1241,31 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.model_job.set_waker(waker.clone());
     s.picker_usage_job.set_waker(waker.clone());
     s.settings_panel.agents_job.set_waker(waker.clone());
+    s.settings_panel.door_job.set_waker(waker.clone());
+    s.claude_app_job.set_waker(waker.clone());
     s.own_models.set_waker(waker.clone());
     s.runtime_commands_job.set_waker(waker.clone());
     s.setup_card_job.set_waker(waker.clone());
     s.own_commands_job.set_waker(waker.clone());
+    s.own_commands.set_settings_commands_waker(waker.clone());
+    s.settings_panel.set_update_waker(waker.clone());
+    s.agent_accounts.set_waker(waker.clone());
     s.own_commands_expand_job.set_waker(waker.clone());
     s.runtime_commands.breakdown_job.set_waker(waker.clone());
     s.runtime_commands.compact_choice_job.set_waker(waker.clone());
     s.settings_panel.agents_recheck.set_waker(waker.clone());
+    s.agents_install.set_waker(waker.clone());
+    s.agent_setup_notes.set_waker(waker.clone());
+    s.agents_install_job.set_waker(waker.clone());
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
+    s.steering.set_waker(waker.clone());
+    s.quit_guard.close_read.set_waker(waker.clone());
+    s.exchange_stop_job.set_waker(waker.clone());
+    s.conversation_delete.set_waker(waker.clone());
+    s.restore_apply.set_waker(waker.clone());
+    header_menu::set_folder_open_waker(s, waker.clone());
+    save_record::set_waker(s, waker.clone());
     s.handoff_job.set_waker(waker.clone());
     s.handoff_preview_clock.set_waker(waker.clone());
     s.import_dialog.list_job.set_waker(waker.clone());
@@ -1708,10 +1775,23 @@ fn carry_offer_for(s: &State, snapshot: &ledger::Snapshot) -> Option<(String, Op
     })?;
     let spent_account = snapshot.turn_metas.iter().find(|m| m.mission_id == snapshot.tip)
         .and_then(|m| locust_core::agent_accounts::account_from_route(&m.resolved_route_id));
-    let chosen = s.data.as_ref().and_then(|store| locust_core::people::team(store).ok())
-        .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
-    let ready = locust_core::carry_on::installed_runtimes();
-    carry_offer_route(s, from, spent_account, chosen.as_ref(), &ready)
+    // App.tsx:6543–6568: use the held discovery and saved plan, never discover or read the roster on a ledger paint.
+    let ready: Vec<String> = s.settings_panel.agents.as_deref().unwrap_or(&[]).iter()
+        .filter(|found| locust_core::agents::connected(found)
+            && locust_core::route_at_start::is_mission_runtime(&found.id)
+            && (found.id != "antigravity" || found.through_cli))
+        .map(|found| found.id.clone()).collect();
+    carry_offer_route(s, from, spent_account, s.settings_panel.plan_runs_out.as_ref(), &ready)
+}
+
+/// Discovery, the added accounts and limit reads can land after the finished ledger. The same card then gets its
+/// new offer; do not wait for a second ledger read or offer a route based on an older answer.
+fn refresh_carry_offer(s: &mut State) -> bool {
+    let Some(pane) = s.ledger.as_ref().filter(|pane| !pane.loading) else { return false };
+    let offer = carry_offer_for(s, &pane.snapshot);
+    if offer == s.carry_offer { return false }
+    s.carry_offer = offer;
+    true
 }
 
 /// App.tsx `carryOnReady` and `carryOnOffer`: an agent at its own limit is no one to hand work to, and another signed-in
@@ -1819,6 +1899,7 @@ fn request_native_thread_models(s: &mut State, request: impl FnOnce(&mut State, 
 fn request_models(s: &mut State, id: String) {
     // On the native engine the list is this computer's own (models.rs), in the door's words, read off the UI thread.
     let native_list = s.engine == Some(Kind::Native);
+    runtime_commands_ui::model_retry_superseded(s);
     s.model_job.request(id, move |id| {
         let teammate = if id == LEDGER_TARGET || id == CARRY_TARGET { None } else { Some(id.as_str()) };
         let result = if native_list {
@@ -1843,17 +1924,15 @@ fn request_models(s: &mut State, id: String) {
 /// Native: the turn this window may stop, from the process's own registry. It survives leaving the view and
 /// reopening the turn from Recent, because ownership is the registry and not `own_turn` (cleared on every view change).
 fn native_stop_key(s: &State) -> Option<String> {
-    if s.engine != Some(Kind::Native) {
-        return None;
-    }
+    if s.engine != Some(Kind::Native) { return None; }
+    let known = drawn_engine_presentation(s)?;
     match &s.ledger {
-        Some(p) if p.snapshot.running => locust_core::engine_api::api().owned_key(
-            Some(&p.snapshot.tip),
-            p.conversation.conversation_id.as_deref(),
-        ),
+        Some(p) if p.snapshot.running => [Some(p.snapshot.tip.as_str()), p.conversation.conversation_id.as_deref()]
+            .into_iter().flatten().find(|id| !id.is_empty() && known.owns(id)).map(str::to_owned),
         Some(_) => None,
         None => selected_conversation(s)
-            .and_then(|(_, c)| locust_core::engine_api::api().owned_key(None, c.conversation_id.as_deref())),
+            .and_then(|(_, c)| c.conversation_id.as_deref())
+            .filter(|id| known.owns(id)).map(str::to_owned),
     }
 }
 
@@ -1901,7 +1980,7 @@ fn stop(s: &mut State) {
     if stop_press_ui::remembered(s) {
         return;
     }
-    if !can_stop(s) || s.stopping.is_pending() {
+    if !can_stop(s) || s.stopping.is_pending() || s.stopping_receipt_pending {
         return;
     }
     send_away::stop_pressed_again(s);
@@ -1910,14 +1989,18 @@ fn stop(s: &mut State) {
     s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
     if let Some(key) = native_stop_key(s) {
         s.stopping_turn = stop_turn.or_else(|| Some(key.clone()));
+        s.stopping_receipt_pending = true;
         s.stopping.request(key, |id| {
-            let result = locust_core::engine_api::api().stop(&id);
+            // The painted key is only an offer. The existing Stop road
+            // makes a fresh ownership check and addresses that exact run.
+            let result = stop_press_ui::stop_by_id(true, &id);
             (id, result)
         });
         return;
     }
     if let Some(own) = &s.own_turn {
         s.stopping_turn = stop_turn.or_else(|| Some(own.conversation.clone()));
+        s.stopping_receipt_pending = true;
         s.stopping.request(own.conversation.clone(), |id| {
             let result = stop_press_ui::stop_by_id(false, &id);
             (id, result)
@@ -2096,7 +2179,6 @@ fn detach(s: &mut State) {
     side_chat::close(s);
     s.selection_ask = None;
     s.left_out_by_you.clear();
-    s.exchange_stopping = false;
     send_away::park_stop(s);
     let awaiting_host = send_away::detach(s);
     if !awaiting_host { s.sending.cancel(); }
@@ -2212,6 +2294,9 @@ fn read_saved_home_setup(team: &serde_json::Value) -> Option<(TurnPick, String)>
 
 fn take_team_connectors(s: &mut State, team: serde_json::Value) {
     s.saved_home_setup = read_saved_home_setup(&team);
+    s.settings_panel.plan_runs_out =
+        locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]);
+    refresh_carry_offer(s);
     let mut map = HashMap::new();
     for entry in team["teammates"].as_array().into_iter().flatten() {
         if let Some(id) = entry["teammateId"].as_str() {
@@ -2647,7 +2732,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(id) = selected_conversation(s).map(|(t, _)| t.id.clone()) else { return };
         s.mode_menu = false;
         s.reference_menu = false;
-        s.plus_menu = false;
+        thread_view::close_plus(s);
         if s.model_menu.as_ref() != Some(&id) {
             live_handoff::model_chip_pressed(s, id);
         }
@@ -2957,13 +3042,21 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
         // The core's first read of the data folder has reached the window (`--startup-times`' first poll).
         startup_mark!(startup_times::FIRST_POLL);
         match result {
-            Ok(batch) => {
+            Ok(mut batch) => {
+                if s.engine == Some(Kind::Native) && !s.engine_presentation_known {
+                    for row in &mut batch.rows {
+                        if s.recent.iter().any(|old| old.id == row.id && old.state == "running") {
+                            row.state = "running".into();
+                        }
+                    }
+                }
                 home_panel::record_finishes(s, &batch.rows);
                 teammate_faces::note_finished(s, &batch.rows, &batch.mission_owners, now);
                 s.recent = batch.rows;
                 s.resolved_model_names = locust_core::model_alias::resolved_model_names(batch.summaries.values());
                 s.recent_route_keys = locust_core::recent_routes::recently_used_routes(&batch.summaries.values().cloned().collect::<Vec<_>>());
                 s.ledger_summaries = batch.summaries.into();
+                s.agent_setup_notes.history = s.agent_setup_notes.history.wrapping_add(1);
                 let model_runs: Vec<_> = s.ledger_summaries.values()
                     .filter_map(locust_core::connectors_off::RetiredMission::from_summary)
                     .collect();
@@ -3030,6 +3123,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= rail::poll(s, now, tx);
     changed |= messages::poll_plan_peek(s, now, tx);
     changed |= activity_drawers::poll_shell_output_copies(s, now, tx);
+    thread_view::poll_plus_dip(s, now, tx);
     changed |= row_notices::poll(s, now, tx);
     if data {
         // Read the updated org (including Snooze and Bring back) before
@@ -3091,8 +3185,25 @@ fn live_word_moving(s: &State) -> bool {
 }
 
 fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let before_known = s.engine_presentation_known;
+    let before = s.engine_presentation.clone();
+    let lost = engine_was_lost(s);
+    let answer = if !s.demo { read_engine_presentation(s) } else { None };
+    let presentation_changed = before_known != s.engine_presentation_known;
+    let visible_changed = answer.as_ref().is_some_and(|answer|
+        before.as_ref().is_none_or(|before| !answer.same_presentation(before)));
+    // All consumers of this data pass see exactly the same generation. A
+    // reply arriving during it owns the next data wake, not half this frame.
+    s.engine_presentation_poll = true;
+    let changed = poll_data_in_generation(s, now, tx, lost && answer.is_some()) | presentation_changed | visible_changed;
+    s.engine_presentation_poll = false;
+    changed
+}
+
+fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back: bool) -> bool {
     #[cfg(test)]
     DATA_POLLS.with(|count| count.set(count.get() + 1));
+    let engine = read_engine_presentation(s);
     #[cfg(any(test, target_os = "macos"))]
     let tray_changed = menu_bar::window::poll(s, now, tx);
     #[cfg(not(any(test, target_os = "macos")))]
@@ -3103,7 +3214,18 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // Busy until this returns: work that runs on too long is written down as the window not answering.
     let _answering = locust_core::diagnostic_log::answering();
     let rail_flash = prompt_rail::poll(s, now, tx);
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash;
+    let exchange_stopped = exchange_strip::poll(s);
+    let folder_opened = header_menu::poll_folder_open(s);
+    let terminal_resumed = terminal_panel::poll_resume(s, tx) | terminal_panel::poll_workers(s);
+    let deleted = sidebar::poll_deleting(s);
+    let closing = quit_guard_dialog::poll_close(s, tx);
+    let copy_removed = own_copies::poll_remove(s);
+    let folders_applied = restored_folders_card::poll_apply(s);
+    let approval_answered = approval_card::poll_replies(s);
+    let record_saved = save_record::poll(s, tx);
+    let copies_saved = handed_files::poll_copies(s, tx);
+    let text_attached = composer_wiring::poll_text_attachments(s);
+    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | terminal_resumed | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached;
     if s.demo {
         return seen;
     }
@@ -3117,24 +3239,30 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= reference_chips::poll(s);
-    changed |= agents_section::poll(s);
+    let agent_changed = agents_section::poll(s);
+    changed |= agent_changed;
     changed |= github_section::poll(s);
     changed |= skills_from_github::poll(s);
     changed |= claude_app_card::poll(s);
+    changed |= settings_panel::poll_door(s);
     changed |= link_open::poll(s);
     changed |= folder_line_pick::poll(s, tx);
-    changed |= remote_control_card::poll(s);
+    changed |= remote_control_card::poll(s, now, tx);
     changed |= remote_mcp_card::poll(s);
-    changed |= phone_section::poll(s);
+    changed |= phone_section::poll_window(s, now, tx);
     changed |= settings_panel::sync_code_font(s, tx);
-    changed |= agent_accounts_card::poll(s);
+    let account_changed = agent_accounts_card::poll(s);
+    changed |= account_changed;
     changed |= home_panel::update_whats_new(s, tx);
     changed |= usage_line::poll(s);
     changed |= usage_panel::poll(s);
     changed |= backup_section::poll(s);
     changed |= agent_card_ui::poll(s);
-    changed |= take_limits(s);
-    changed |= picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
+    let limit_changed = take_limits(s) | picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
+    changed |= limit_changed;
+    if agent_changed || account_changed || limit_changed {
+        changed |= refresh_carry_offer(s);
+    }
     changed |= people_panel::poll(s);
     changed |= people_panel::poll_voice_preview(s, tx);
     changed |= own_models_card::poll(s);
@@ -3143,13 +3271,15 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     failed_turn_cards::note_live(s);
     changed |= own_commands_ui::poll(s, tx);
     // The Mac stays awake while a turn runs, or always when the person asked it to (powerSaveBlocker).
-    os_hosts::keep_awake(locust_core::engine_api::api().running().len(), s.settings_panel.stay_awake);
+    // Preserve the last count across loss of the engine's read connection.
+    os_hosts::keep_awake(s.engine_presentation.as_ref().map_or(0, |answer| answer.running.len()), s.settings_panel.stay_awake);
     changed |= connectors_section::poll(s);
     changed |= issue_list::poll(s);
     changed |= attention_watch::poll(s);
+    changed |= home_panel::poll_away(s);
     changed |= scout_cards::poll(s);
     changed |= background_runs::poll(s, now, tx);
-    changed |= claude_cloud_panel::poll(s, now);
+    changed |= claude_cloud_panel::poll(s, now, tx);
     changed |= tag_send::poll(s);
     changed |= next_steps::poll(s, tx);
     changed |= open_pressed_notification(s, tx, notify::take_clicked());
@@ -3197,24 +3327,40 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= sync_approvals(s);
     changed |= home_panel::sync_board_asks(s);
     // A turn started or ended outside this window's own send (the door, a carry-on): read the list again.
-    let mut live = locust_core::engine_api::api().running();
-    live.extend(locust_core::engine_api::api().waiting().into_iter().map(|card| card.mission_id));
-    live.sort();
-    live.dedup();
-    let live_changed = live != s.seen_live;
+    let live = engine.as_ref().map(|answer| {
+        let mut live = answer.running.clone();
+        live.extend(answer.waiting.iter().map(|card| card.mission_id.clone()));
+        live.sort();
+        live.dedup();
+        live
+    });
+    let live_changed = live.as_ref().is_some_and(|live| live != &s.seen_live);
     let started = locust_core::engine_api::take_conversation_starts();
     if started || live_changed {
-        s.seen_live = live;
+        if let Some(live) = live { s.seen_live = live; }
         refresh_recent(s);
-        if live_changed {
+        if live_changed || engine_is_back {
             wake_ledger_pane(s, now, tx);
             room_screen::refresh(s);
         }
         changed = true;
-    } else if s.unlisted_runs.read_again(&s.seen_live, &s.mission_owners, s.recents.is_pending(), now) {
-        // A live run the last read was too early to know (live_list.rs): read the list again.
+    } else if engine.is_some() && s.unlisted_runs.read_again(&s.seen_live, &s.mission_owners, s.recents.is_pending(), now) {
         refresh_recent(s);
         changed = true;
+    }
+    if let Some(answer) = &engine
+        && crate::pages::is(s, crate::pages::Page::Missions)
+    {
+        let running: std::collections::HashSet<_> = answer.running.iter().cloned().collect();
+        if s.missions.running != running { s.missions.running = running; changed = true; }
+    }
+    if engine_is_back {
+        // Recovery can have the same names but a settled ledger or new check.
+        if !started && !live_changed { refresh_recent(s); }
+        wake_ledger_pane(s, now, tx);
+        if crate::pages::is(s, crate::pages::Page::Missions) {
+            missions_screen::refresh_running(s);
+        }
     }
     let mut watched_ids: Vec<String> = s.seen_live.clone();
     if let Some(pane) = &s.ledger {
@@ -3264,6 +3410,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some((id, result)) = s.model_job.take() {
         changed = true;
+        let retry = runtime_commands_ui::model_retry_answered(s, &id);
         match result {
             Ok(models) => {
                 s.models.insert(id, models);
@@ -3274,6 +3421,9 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
+            // App.tsx:2724–2727: a refused background catalogue read
+            // keeps the old list and the account-default route available.
+            Err(_) if retry => {}
             Err(error) => {
                 s.models.insert(id.clone(), Vec::new());
                 if s.model_menu.as_ref() == Some(&id) {
@@ -3284,7 +3434,9 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if let Some((id, result)) = s.stopping.take() {
+    let stop_settled = !s.stopping.is_pending();
+    if let Some((id, result)) = stop_settled.then(|| s.stopping.take()).flatten() {
+        s.stopping_receipt_pending = false;
         changed = true;
         match result {
             Ok(_) => {
@@ -3311,6 +3463,11 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             }
             Err(error) => send_away::stop_failed(s, &id, error),
         }
+    } else if s.stopping_receipt_pending && stop_settled {
+        s.stopping_receipt_pending = false;
+        let id = s.stopping_turn.clone().unwrap_or_default();
+        send_away::stop_failed(s, &id, "Locust's engine did not answer.".into());
+        changed = true;
     }
 
     if !s.model_job.is_pending() && s.load_error.is_none() && !request_native_thread_models(s, model_request()) {
@@ -3320,6 +3477,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             if s.engine.is_some() && !s.demo && free_offer::failed_free_model(s).is_some() {
                 request_models(s, id);
             } else if id != LEDGER_TARGET && s.engine != Some(Kind::Native) {
+                runtime_commands_ui::model_retry_superseded(s);
                 s.model_job.request(id, |id| {
                     let result = Engine::local().and_then(|e| e.list_models(Some(&id)));
                     (id, result)
@@ -3585,6 +3743,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::composer_wiring::poll_queue_io(s, tx);
     drain_queue_after_turn(s, tx);
     changed |= handoff_divider::refresh_preview(s, now, tx);
+    changed |= runtime_commands_ui::poll_model_retries(s, now, tx);
     // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
     // band's rebuilds while anything worked. They keep that, once a minute, only while a band or sweep is drawn: a
     // window at rest still asks for no wakes, and its labels were never live at rest.
@@ -3952,6 +4111,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // The same column with the bar open or closed: a new one would be a new scroller, and opening Find would throw a
         // reader who had scrolled up back to the bottom.
         thread = col()
+            .key("conversation-column")
             .grow(1.0)
             .h_full()
             .min_w(0.0)
@@ -3983,6 +4143,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // and goes. App.tsx:10758 adds a sibling, not a new parent of the screen.
     let mut thread = col().grow(1.0).h_full()
         .min_w(if changes_shown || reserve_two_panes || file_viewer_shown { 0.0 } else { 380.0 })
+        // The permanent zero-height lane holds the conditional diagnostic
+        // without renaming the screen's scroll and input seats.
+        .child(col().key("conversation-delete-error-lane").children(sidebar::delete_error_view(s, &p)))
         .child(if pane_note || pane_receipts.is_some() { thread.grow(1.0).min_h(0.0) } else { thread })
         .children(pane_receipts)
         .children(crate::keychain_note::view(pane_note, p.dark).map(|note| note.shrink_weight(0.0)));
@@ -4056,7 +4219,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(backup_section::restore_notice_banner(s, &p))
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
-        .child(body);
+        .child(body)
+        .children(runtime_commands_ui::model_retry_mount(s));
     if !compact {
         // The sidebar's Conversation source list, open (sidebar.rs `source_menu_layer`).
         app = app.children(sidebar::source_menu_layer(s, &p));
@@ -4490,36 +4654,37 @@ static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Set when the window was started with `--scene`: it draws a made-up scene, never the computer it runs on.
 static SCENE_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The host for a door request, captured on the window thread before dispatch. Transport errors must not
+/// masquerade as a successful reply with all switches off (LocustMcpSettings.tsx:18–29).
+pub(crate) type DoorRequest = Arc<dyn Fn(locust_core::engine_api::DoorChange) -> Result<locust_core::door::State, String> + Send + Sync>;
+
 #[cfg(test)]
 thread_local! {
-    /// A test's own door, on its thread only: it hears each change a press asks for and answers as the host would.
-    pub(crate) static TEST_DOOR: std::cell::RefCell<Option<Box<dyn FnMut(locust_core::engine_api::DoorChange) -> locust_core::door::State>>> =
-        std::cell::RefCell::new(None);
+    /// A test's own door. Capture its worker-safe host on the test thread; never touch the real door in these tests.
+    pub(crate) static TEST_DOOR: std::cell::RefCell<Option<DoorRequest>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The door for other apps, wherever it is served: by the shared engine, which runs the door's turns (E4), else by
-/// this window. None when there is no door at all.
-pub(crate) fn door_now(change: locust_core::engine_api::DoorChange) -> Option<locust_core::door::State> {
+#[cfg(test)]
+pub(crate) fn door_request() -> Option<DoorRequest> {
+    TEST_DOOR.with_borrow(Clone::clone)
+}
+
+#[cfg(not(test))]
+pub(crate) fn door_request() -> Option<DoorRequest> {
     use locust_core::engine_api::DoorChange;
-    #[cfg(test)]
-    if let Some(state) = TEST_DOOR.with(|d| d.borrow_mut().as_mut().map(|answer| answer(change.clone()))) {
-        return Some(state);
-    }
     if locust_core::engine_api::shared() {
-        return match locust_core::engine_api::api().door(change) {
-            Ok(state) => Some(state),
-            Err(why) => Some(locust_core::door::State { message: Some(why), ..Default::default() }),
-        };
+        Some(Arc::new(|change| locust_core::engine_api::api().door(change)))
+    } else {
+        let door = DOOR.get()?;
+        Some(Arc::new(move |change| Ok(match change {
+            DoorChange::Load => door.load(),
+            DoorChange::Read => door.state(None),
+            DoorChange::Enabled(on) => door.set_enabled(on),
+            DoorChange::OwnMode(on) => door.set_own_mode(on),
+            DoorChange::Conversations(on) => door.set_conversations(on),
+            DoorChange::EditorAnswers(on) => door.set_editor_answers(on),
+        })))
     }
-    let door = DOOR.get()?;
-    Some(match change {
-        DoorChange::Load => door.load(),
-        DoorChange::Read => door.state(None),
-        DoorChange::Enabled(on) => door.set_enabled(on),
-        DoorChange::OwnMode(on) => door.set_own_mode(on),
-        DoorChange::Conversations(on) => door.set_conversations(on),
-        DoorChange::EditorAnswers(on) => door.set_editor_answers(on),
-    })
 }
 
 /// Open the door as the person left it, once the window is on the native engine: the shared engine serves it, or,
@@ -4535,8 +4700,13 @@ fn open_door() {
             let _ = DOOR.set(door);
         }
     }
-    if let Some(why) = door_now(locust_core::engine_api::DoorChange::Load).and_then(|d| d.message) {
-        eprintln!("Locust's door: {why}");
+    if let Some(request) = door_request() {
+        if let Some(why) = match request(locust_core::engine_api::DoorChange::Load) {
+            Ok(state) => state.message,
+            Err(why) => Some(why),
+        } {
+            eprintln!("Locust's door: {why}");
+        }
     }
 }
 
@@ -5271,6 +5441,10 @@ mod a_conversation_opens_at_once_tests;
 #[path = "ui/native_window_tests.rs"]
 mod native_window_tests;
 #[cfg(test)]
+#[path = "ui/engine_presentation_window_tests.rs"]
+mod engine_presentation_window_tests;
+
+#[cfg(test)]
 #[path = "ui/window_drive_tests.rs"]
 mod window_drive_tests;
 
@@ -5400,3 +5574,7 @@ mod changes_slot_tests;
 #[cfg(test)]
 #[path = "ui/fresh_route_171_tests.rs"]
 mod fresh_route_171_tests;
+
+#[cfg(test)]
+#[path = "ui/engine_action_window_tests.rs"]
+mod engine_action_window_tests;

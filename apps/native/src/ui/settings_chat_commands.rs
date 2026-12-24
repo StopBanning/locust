@@ -27,6 +27,12 @@ pub(super) struct SettingsCommands {
     open_for_test: Option<fn(&Path) -> Result<(), String>>,
 }
 
+impl Own {
+    pub(crate) fn set_settings_commands_waker(&mut self, waker: rune::Waker) {
+        self.settings.read.set_waker(waker);
+    }
+}
+
 fn scope(s: &State) -> Option<FolderScope> {
     if !crate::pages::is(s, crate::pages::Page::Settings) || shown_page(s) != Some(SettingsPageId::Chat) {
         return None;
@@ -38,7 +44,7 @@ fn scope(s: &State) -> Option<FolderScope> {
     Some(FolderScope { profile, project })
 }
 
-pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+pub(super) fn poll(s: &mut State, _: &mut Tx) -> bool {
     let current = scope(s);
     let chat = &mut s.own_commands.settings;
     let mut changed = false;
@@ -68,11 +74,6 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         }
         false
     });
-    if reading || !chat.opening.is_empty() {
-        // setup_presentation in main.rs is keep-clear. While these workers are pending, wake the frame
-        // to take the answer. There is no host I/O on the drawing or press thread.
-        tx.wake_after(Duration::from_millis(16));
-    }
     changed
 }
 
@@ -88,7 +89,7 @@ fn press_open(s: &mut State, tx: &mut Tx, shown: Option<&FolderScope>, which: So
     }
     #[cfg(test)]
     let open_for_test = s.own_commands.settings.open_for_test;
-    let job = Latest::default();
+    let job = s.own_commands.settings.read.sibling();
     job.request(current, move |scope| {
         #[cfg(test)]
         if let Some(open) = open_for_test {
@@ -98,7 +99,6 @@ fn press_open(s: &mut State, tx: &mut Tx, shown: Option<&FolderScope>, which: So
     });
     let chat = &mut s.own_commands.settings;
     chat.opening.push((chat.generation, job));
-    tx.wake_after(Duration::from_millis(16));
 }
 
 fn list_row(l: &Look, row_id: &'static str, where_: &str, entries: &[StoredCommand], which: Source, presented: Option<FolderScope>) -> El {

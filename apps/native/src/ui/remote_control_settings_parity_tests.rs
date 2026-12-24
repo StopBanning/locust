@@ -152,7 +152,7 @@ fn remote_control_press_uses_current_workspace_and_holds_the_switch_until_return
         fn drop(&mut self) { TEST_SERVICE.with(|slot| slot.replace(self.0.take())); }
     }
     let _reset = Reset(TEST_SERVICE.with(|slot| slot.replace(Some(Service {
-        control, folder, pending: Arc::new(AtomicU8::new(0)),
+        control, folder, pending: Arc::new(AtomicU8::new(0)), answer: Arc::new(Mutex::new(None)),
     }))));
     let mut rt = settings(true, Some(RemoteControlState::default()));
     rt.update(|s, _| s.home.folder_path = Some("/new-project".into()));
@@ -163,7 +163,174 @@ fn remote_control_press_uses_current_workspace_and_holds_the_switch_until_return
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!get(&rt.elements(), "remote-control-switch").focusable);
     let service = held_service().unwrap();
-    assert!(!start_request(service, PathBuf::from("/stale-project"), false), "a press still pending must not launch twice");
+    assert!(!start_request(service, PathBuf::from("/stale-project"), false, None), "a press still pending must not launch twice");
     resume.send(()).unwrap();
     assert_eq!(launched.recv_timeout(Duration::from_secs(5)).unwrap(), PathBuf::from("/new-project"));
+}
+
+/// The frame a landed answer asks its host for: a data frame, even while an animation has its own repaints due (a plain
+/// `frame` is then a repaint, and reads nothing). An update's wake is scheduled by the next frame and due on the one after.
+fn woken_frame(rt: &mut Runtime<State>) {
+    rt.update_if(|_, tx| { tx.wake_after(Duration::ZERO); false });
+    rt.frame(0.0);
+    rt.frame(0.0);
+}
+
+/// RemoteControlSetting.tsx:13–24. A mounted AI agents card reads at once and
+/// at the one-second deadline, not when an unrelated window frame is drawn.
+#[test]
+fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
+    use locust_core::remote_control::{Events, Launcher, Owned};
+    use std::sync::mpsc;
+    struct NoProcess;
+    impl Launcher for NoProcess {
+        fn discover(&self) -> Result<Option<PathBuf>, String> { Err("fixture server ended".into()) }
+        fn spawn(&self, _: &std::path::Path, _: &[&str], _: &std::path::Path, _: Events) -> Result<Box<dyn Owned>, String> {
+            panic!("the fixture never launches Claude")
+        }
+        fn open_setup(&self, _: &std::path::Path, _: &std::path::Path) -> Result<(), String> {
+            panic!("the fixture never opens a terminal")
+        }
+    }
+    struct Reset(Option<Service>);
+    impl Drop for Reset {
+        fn drop(&mut self) { TEST_SERVICE.with(|slot| slot.replace(self.0.take())); }
+    }
+    let control = RemoteControl::new(Arc::new(NoProcess), Box::new(PathBuf::new));
+    let _reset = Reset(TEST_SERVICE.with(|slot| slot.replace(Some(Service {
+        control: control.clone(), folder: Arc::new(Mutex::new(PathBuf::new())), pending: Arc::new(AtomicU8::new(0)), answer: Arc::new(Mutex::new(None)),
+    }))));
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(SettingsPageId::Appearance);
+    s.settings_panel.agents = Some(vec![found_claude(true)]);
+    s.window_focused = false;
+    s.browser.initialized = true;
+    let (wake, woken) = mpsc::channel();
+    set_waker(&mut s, Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = Runtime::new(s, crate::view, (1219.0, 1400.0), Env::new(true, 1.0));
+    rt.set_system_reduced_motion(true);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.0);
+    assert!(rt.find("remote-control-switch").is_none());
+    assert!(rt.accessibility_action("settings-nav-runtimes", rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
+    assert!(rt.find("remote-control-switch").is_some());
+    // Rune may queue the layout callback for the following frame rather
+    // than run it inside the frame that mounted the card. Its host treats
+    // that queue precisely like a wake request.
+    let ready = |rt: &Runtime<State>, now: f64| rt.has_pending_input() || rt.wake_deadline().is_some_and(|due| due <= now + 1e-6);
+    assert!(ready(&rt, 0.0), "the card's actual first layout asks for a frame after navigation");
+    for _ in 0..4 {
+        if ready(&rt, 0.0) { rt.frame(0.0); }
+    }
+    let due = rt.state.remote_control_read.due.expect("mounted card's status deadline");
+    assert!((due - 1.0).abs() < 0.001, "one second: {due}");
+    // The window may owe an earlier frame to something else it draws: another test of the same process can leave work
+    // running that this window shows. It must wake by the card's deadline.
+    let wake = rt.wake_deadline().expect("the card asks for its next frame");
+    assert!(wake <= due + 0.001, "the window sleeps past the card's read: {wake}");
+    // Something else in the window is moving, so its next frame is only a repaint.
+    rt.update_if(|_, tx| { tx.paint_after(Duration::from_millis(33)); false });
+    rt.frame(0.0);
+    woken.recv_timeout(Duration::from_secs(30)).expect("initial status read wakes the window");
+    woken_frame(&mut rt);
+    let words = |rt: &Runtime<State>| get(&rt.elements(), "remote-control-lede").text.clone().unwrap();
+    assert!(words(&rt).starts_with("Off."));
+    // The server changes between intervals. A frame, including an unrelated
+    // user event, is not permission to resample it.
+    assert_eq!(control.set_enabled(true).phase, Phase::Error);
+    rt.frame(0.999);
+    assert!(words(&rt).starts_with("Off."));
+    assert!(woken.try_recv().is_err());
+    rt.frame(0.002);
+    woken.recv_timeout(Duration::from_secs(30)).expect("the one-second read lands with no input");
+    woken_frame(&mut rt);
+    assert!(words(&rt).starts_with("Claude Code reported a problem"));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("fixture server ended")));
+    assert!(rt.accessibility_action("settings-nav-appearance", rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
+    assert!(rt.find("remote-control-switch").is_none());
+    assert_eq!(control.set_enabled(false).phase, Phase::Off);
+    rt.frame(1.0); // let the already-armed deadline pass once
+    assert!(woken.try_recv().is_err(), "a card that went away no longer asks the server");
+    assert!(rt.accessibility_action("settings-nav-runtimes", rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
+    assert!(ready(&rt, 2.001), "remount requests a fresh data frame at once");
+    for _ in 0..4 {
+        if ready(&rt, 2.001) { rt.frame(0.0); }
+    }
+    woken.recv_timeout(Duration::from_secs(30)).expect("the remounted card reads at once");
+    woken_frame(&mut rt);
+    assert!(words(&rt).starts_with("Off."));
+}
+
+/// The status interval of RemoteControlSetting.tsx:13–24 awaits the host.
+/// A real server launch may hold the host's snapshot lock. While it does,
+/// the window must still draw and let the Settings search accept input.
+#[test]
+fn job210_remote_status_read_does_not_freeze_the_window_behind_a_held_launch() {
+    use locust_core::remote_control::{Events, Launcher, Owned};
+    use std::sync::mpsc;
+    struct Held {
+        arrive: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Launcher for Held {
+        fn discover(&self) -> Result<Option<PathBuf>, String> { Ok(Some(PathBuf::from("fixture-claude"))) }
+        fn spawn(&self, _: &std::path::Path, _: &[&str], _: &std::path::Path, _: Events) -> Result<Box<dyn Owned>, String> {
+            self.arrive.send(()).unwrap();
+            self.release.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("fixture launch release");
+            Err("fixture ended".into())
+        }
+        fn open_setup(&self, _: &std::path::Path, _: &std::path::Path) -> Result<(), String> { panic!("no real terminal") }
+    }
+    struct Reset(Option<Service>);
+    impl Drop for Reset {
+        fn drop(&mut self) { TEST_SERVICE.with(|slot| slot.replace(self.0.take())); }
+    }
+    let (arrive, entered) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let control = RemoteControl::new(Arc::new(Held { arrive, release: Mutex::new(gate) }), Box::new(PathBuf::new));
+    let _reset = Reset(TEST_SERVICE.with(|slot| slot.replace(Some(Service {
+        control, folder: Arc::new(Mutex::new(PathBuf::new())), pending: Arc::new(AtomicU8::new(0)), answer: Arc::new(Mutex::new(None)),
+    }))));
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(SettingsPageId::Runtimes);
+    s.settings_panel.agents = Some(vec![found_claude(true)]);
+    s.window_focused = false;
+    s.browser.initialized = true;
+    let (wake, woken) = mpsc::channel();
+    set_waker(&mut s, Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = Runtime::new(s, crate::view, (1219.0, 1400.0), Env::new(true, 1.0));
+    rt.set_system_reduced_motion(true);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.0);
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(rt.accessibility_action("remote-control-switch", rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
+    entered.recv_timeout(Duration::from_secs(30)).expect("real toggle reached the stand-in launcher");
+    // The launcher owns the snapshot lock for this entire interval. The UI
+    // cannot demand a synchronous snapshot; the read must wait off-thread.
+    rt.frame(1.001);
+    assert!(!get(&rt.elements(), "remote-control-switch").focusable);
+    let (x, y) = rt.find("settings-search").expect("search is still drawn");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.paste("Claude");
+    rt.frame(0.0);
+    assert_eq!(rt.state.settings_panel.search.text, "Claude");
+    assert!(rt.find("remote-control-switch").is_some(), "search still shows the AI agents section");
+    release.send(()).expect("the launcher was still held as input was accepted");
+    // Either the held status read or the direct toggle receipt can wake first.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        woken.recv_timeout(left).expect("the worker wakes a window that received no new input");
+        rt.frame(0.0);
+        if rt.elements().iter().any(|e| e.text.as_deref() == Some("fixture ended"))
+            && get(&rt.elements(), "remote-control-switch").focusable { break; }
+    }
 }

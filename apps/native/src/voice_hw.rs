@@ -462,8 +462,8 @@ impl Audio for NativeAudio {
         self.peer.is_some()
     }
 
-    fn play(&self, audio: &[u8]) -> Result<Box<dyn Playback>, String> {
-        crate::voice_hw_play::play_audio(audio)
+    fn prepare_play(&self, audio: &[u8], cancel: Arc<AtomicBool>) -> Result<Box<dyn Playback>, String> {
+        crate::voice_hw_play::play_audio(audio, cancel)
     }
 }
 

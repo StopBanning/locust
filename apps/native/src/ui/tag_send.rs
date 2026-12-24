@@ -5,9 +5,20 @@
 use super::*;
 
 /// Start the tagged teammates' runs off the window's thread. The composer clears its tags after this, as it did.
+pub(super) struct CapturedTags {
+    tagged: Vec<Teammate>,
+    message: String,
+    from_name: Option<String>,
+    answer: Option<String>,
+}
+
 pub(super) fn send_tags(s: &mut State, message: &str) {
+    if let Some(tags) = capture(s, message) { dispatch(s, tags); }
+}
+
+pub(super) fn capture(s: &State, message: &str) -> Option<CapturedTags> {
     if s.tagged.is_empty() || message.trim().is_empty() || s.engine != Some(Kind::Native) {
-        return;
+        return None;
     }
     let on_screen = selected_conversation(s).map(|(t, _)| t.clone()).filter(|t| !locust_core::native::is_nobody(t));
     let tagged: Vec<Teammate> = s
@@ -17,7 +28,7 @@ pub(super) fn send_tags(s: &mut State, message: &str) {
         .filter_map(|id| s.teammates.iter().find(|t| &t.id == id).cloned())
         .collect();
     if tagged.is_empty() {
-        return;
+        return None;
     }
     let from_name = on_screen.map(|t| t.name);
     // That conversation's latest answer, for context: the newest final reply on screen.
@@ -27,7 +38,11 @@ pub(super) fn send_tags(s: &mut State, message: &str) {
             _ => None,
         })
     });
-    let message = message.to_owned();
+    Some(CapturedTags { tagged, message: message.to_owned(), from_name, answer })
+}
+
+pub(super) fn dispatch(s: &mut State, tags: CapturedTags) {
+    let CapturedTags { tagged, message, from_name, answer } = tags;
     s.tag_job.request((tagged, message, from_name, answer), |(tagged, message, from, answer)| {
         locust_core::tagging::send_tagged(tagged, &message, from.as_deref(), answer.as_deref(), |job, origin| {
             locust_core::engine_api::api().send(job, origin)

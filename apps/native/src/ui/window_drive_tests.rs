@@ -82,6 +82,11 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key} on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    if key.starts_with("org-delete-") { crate::sidebar::wait_for_delete_test(rt); }
+    if key.starts_with("own-copy-remove-") || key.starts_with("own-copy-delete-") {
+        rt.frame(0.0);
+        rt.update(|s, _| crate::own_copies::wait_for_remove_test(s));
+    }
     settle(rt);
 }
 
@@ -781,6 +786,7 @@ fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
 
     // Save Markdown only.
     click(&mut rt, "save-record-submit");
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| rt.file_dialog().is_some());
     let (kind, options) = rt.file_dialog().expect("system save dialog opens");
     assert_eq!(kind, rune::FileDialogKind::Save);
     assert_eq!(options.title, "Save the record");
@@ -795,6 +801,7 @@ fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
     std::fs::create_dir_all(&out_dir).unwrap();
     let target = out_dir.join("saved-record.md");
     rt.resolve_file_dialog(Some(target.clone())).unwrap();
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| !rt.state.save_record.busy);
     settle(&mut rt);
 
     let written = std::fs::read_to_string(&target).expect("markdown saved on disk");
@@ -828,9 +835,11 @@ fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
     // Toggle raw JSON on and save beside a second path without overwriting Markdown.
     click(&mut rt, "save-record-include-raw");
     click(&mut rt, "save-record-submit");
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| rt.file_dialog().is_some());
     let _ = rt.file_dialog().expect("second save dialog opens");
     let target2 = out_dir.join("with-raw.md");
     rt.resolve_file_dialog(Some(target2.clone())).unwrap();
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| !rt.state.save_record.busy);
     settle(&mut rt);
 
     let raw_path = out_dir.join("with-raw.json");
@@ -863,6 +872,7 @@ fn save_the_record_cancel_writes_nothing_and_command_palette_opens_it() {
     assert!(rt.state.save_record.open);
 
     click(&mut rt, "save-record-submit");
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| rt.file_dialog().is_some());
     let (kind, _) = rt.file_dialog().expect("system save dialog opens");
     assert_eq!(kind, rune::FileDialogKind::Save);
     rt.resolve_file_dialog(None).unwrap();
@@ -3578,11 +3588,13 @@ fn quitting_with_a_turn_running_says_so_first() {
     // A real turn, running in the engine: the guard asks the engine, not a teammate's busy mark.
     let _hook = native::hooks::install(store.clone(), fake("m1-app-server.py", "interrupt"));
     rt.update(|s, tx| crate::quit_guard_dialog::request_close(s, tx));
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     assert!(!rt.state.quit_guard.open && rt.state.quit_guard.quit_requested, "nothing running: it quits without asking");
     rt.update(|s, _| s.quit_guard = Default::default());
     type_and_send(&mut rt, "Synthetic prompt");
     pump(&mut rt, "the turn running", |s| can_stop(s));
     rt.update(|s, tx| crate::quit_guard_dialog::request_close(s, tx));
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     settle(&mut rt);
 
     assert!(rt.state.quit_guard.open);
@@ -3599,6 +3611,7 @@ fn quitting_with_a_turn_running_says_so_first() {
     rt.update(|s, tx| {
         crate::quit_guard_dialog::request_close(s, tx);
     });
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     settle(&mut rt);
     click(&mut rt, "quit-guard-quit");
     assert!(!rt.state.quit_guard.open);
@@ -3676,6 +3689,7 @@ fn quitting_asks_about_a_turn_started_outside_the_window() {
         }
         crate::quit_guard_dialog::request_close(s, tx);
     });
+    crate::quit_guard_dialog::wait_for_close_test(&mut rt);
     settle(&mut rt);
     assert!(rt.state.quit_guard.open, "quit without asking while a turn ran");
     assert!(!rt.state.quit_guard.quit_requested);
@@ -5089,6 +5103,7 @@ fn install_runs_the_rows_line_and_says_how_it_ended() {
         through_cli: false,
         checking: false,
     };
+    let still_missing = missing.clone();
     rt.update(move |s, _| {
         crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("runtimes");
@@ -5107,6 +5122,18 @@ fn install_runs_the_rows_line_and_says_how_it_ended() {
     pump(&mut rt, "the second install ends", |s| !s.agents_install_job.is_pending() && s.agents_install.outcome.as_ref().is_some_and(|(_, o)| o.is_ok()));
     assert!(rt.state.settings_panel.agents_job.is_pending() || rt.state.settings_panel.agents.is_some(), "looks again");
     assert!(!text_in(&rt, "agents-section").join(" ").contains("could not write"), "the failure is gone");
+    // An install that faults (the stand-in has no answer left) still ends, says so, and can be pressed again.
+    rt.update(move |s, _| {
+        s.settings_panel.agents_job.cancel();
+        s.settings_panel.agents = Some(vec![still_missing]);
+    });
+    settle(&mut rt);
+    click(&mut rt, "agents-install-opencode");
+    pump(&mut rt, "the faulted install ends", |s| !s.agents_install_job.is_pending() && s.agents_install.outcome.as_ref().is_some_and(|(_, o)| o.is_err()));
+    settle(&mut rt);
+    assert!(text_in(&rt, "agents-section").join("\n").contains("OpenCode was not installed."), "the fault is said");
+    let again = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("agents-install-opencode")).expect("Install is back");
+    assert!(again.focusable && again.label.as_deref() != Some("Installing\u{2026}"), "{again:?}");
     on_quit(&mut rt.state, &mut Tx::default());
 }
 

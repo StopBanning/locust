@@ -26,6 +26,9 @@ struct Host {
     release: Mutex<Receiver<()>>,
 }
 impl EngineApi for Host {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, job: native::Send, origin: native::Origin) -> Result<engine::Started, String> {
         assert_eq!(job.conversation.as_deref(), Some(ANCHOR));
         assert_eq!(job.prompt, WORDS);

@@ -157,6 +157,7 @@ fn reshown_terminal_stays_empty_after_the_last_tab_is_closed() {
     assert!(rt.accessibility_action("terminal-close-0", rune::accesskit::Action::Click, None),
         "the drawn Close button exposes its real press");
     rt.frame(0.016);
+    receive(&mut rt, &ready);
     assert!(rt.state.terminal.tabs.is_empty(), "Close ends the last tab");
     press(&mut rt, "terminal-hide");
     assert!(rt.find("terminal-panel").is_none());
@@ -174,7 +175,7 @@ fn refused_selection_copy_announces_the_error_and_leaves_the_shell_alone() {
     s.terminal.open = true;
     let term = fixture_shell();
     let screen = term.screen.clone();
-    s.terminal.tabs.push(term);
+    s.terminal.tabs.push(term.into());
     let mut rt = render(s);
     let board = rune::clipboard::memory();
     board.set_text("held");
@@ -279,7 +280,7 @@ mod keyboard_handoff {
         let mut s = State::default();
         crate::composer_base_scene(&mut s, false);
         s.terminal.open = true;
-        s.terminal.tabs = vec![shell(&first), shell(&second)];
+        s.terminal.tabs = vec![shell(&first).into(), shell(&second).into()];
         let mut rt = window(s);
         until(|| rt.state.terminal.tabs.iter().all(|t| crate::invariants::lock(&t.screen).screen().contents().contains("ready")),
             "both shell inputs are ready");
@@ -311,4 +312,53 @@ mod keyboard_handoff {
         assert_eq!(rt.state.draft.text, "c");
         assert_eq!(std::fs::read(second.join("typed")).unwrap(), b"b");
     }
+}
+
+// TerminalPanel.tsx:88–94: the tab stays mounted until the host has ended
+// its shell. Ending the shell never waits in the close button's handler.
+#[cfg(unix)]
+#[test]
+fn job211_close_tab_keeps_the_window_alive_and_retires_after_the_worker_answers() {
+    use std::sync::Mutex;
+    let here = std::thread::current().id();
+    let (started, observed) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    s.terminal.open = true;
+    s.terminal.tabs.push(fixture_shell().into());
+    s.terminal.test_close = Some(Arc::new(move || {
+        let thread = std::thread::current().id();
+        started.send(thread).unwrap();
+        if thread == here { return; }
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    let woke = set_waker(&mut s);
+    let mut rt = rune::Runtime::new(s, |s, _| {
+        row().w_full().h_full()
+            .child(view_in(s, &Palette::new(true), Some(1000.0)))
+            .child(rune::text_input(&s.draft, type_::BODY).key("close-tab-draft").w(320.0).on_edit(|s: &mut State| &mut s.draft))
+    }, (1200.0, 800.0), rune::Env::new(true, 1.0));
+    for _ in 0..6 { rt.frame(0.05); }
+    assert!(rt.accessibility_action("terminal-close-0", rune::accesskit::Action::Click, None));
+    rt.frame(0.02);
+    assert_ne!(observed.recv_timeout(Duration::from_secs(30)).unwrap(), here);
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("terminal-tab-0")));
+    assert!(rt.accessibility_action("terminal-close-0", rune::accesskit::Action::Click, None));
+    rt.frame(0.02);
+    assert!(observed.try_recv().is_err());
+    press(&mut rt, "close-tab-draft");
+    rt.key(rune::Key::Text("still typing".into()).into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "still typing");
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the shell's end wakes the window");
+    rt.update_if(|s, tx| crate::poll_data(s, 0.3, tx));
+    for _ in 0..6 { rt.frame(0.05); }
+    assert!(rt.find("terminal-tab-0").is_none());
+    assert!(says(&rt, "Open a terminal with +. New tabs use the conversation’s folder."));
+    assert_eq!(rt.state.draft.text, "still typing");
 }

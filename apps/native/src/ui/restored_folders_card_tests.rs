@@ -8,6 +8,7 @@ use serde_json::json;
 const OLD: &str = "C:\\work\\demo";
 
 struct Setup {
+    _engine: locust_core::native::hooks::NoSavedRules,
     _dir: crate::org::tests::Temp,
     home: PathBuf,
     local: PathBuf,
@@ -16,6 +17,7 @@ struct Setup {
 }
 
 fn setup(open_folder: Option<&str>) -> Setup {
+    let engine = locust_core::native::hooks::no_saved_rules();
     let (dir, store) = crate::org::tests::temp_store();
     let home = store.root().parent().unwrap().join("home");
     let local = home.join("work").join("demo");
@@ -49,7 +51,7 @@ fn setup(open_folder: Option<&str>) -> Setup {
         rune::Env::new(true, 1.0),
     );
     rt.frame(0.0);
-    Setup { _dir: dir, home, local, ledger, rt }
+    Setup { _engine: engine, _dir: dir, home, local, ledger, rt }
 }
 
 fn press(rt: &mut rune::Runtime<State>, key: &str) {
@@ -57,6 +59,13 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key} on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.restore_applying {
+        rt.update_if(|s, _| poll_apply(s));
+        assert!(std::time::Instant::now() < deadline, "restore did not answer");
+        std::thread::yield_now();
+    }
     for _ in 0..40 {
         rt.frame(0.016);
     }

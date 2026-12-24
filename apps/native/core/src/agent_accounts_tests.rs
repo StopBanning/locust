@@ -976,3 +976,20 @@ mod engine_accounts;
 
 #[path = "agent_accounts_detached_witnesses.rs"]
 mod detached_witnesses;
+
+/// A program being started holds a copy of every open file until it is running. The copy must not keep an account busy
+/// after its run or its sign-in let go of it.
+#[test]
+fn an_account_let_go_is_free_while_a_program_being_started_still_holds_the_file() {
+    let scratch = scratch();
+    let (accounts, _) = accounts(&scratch.0);
+    let account = accounts.add("claude", "Fixture").unwrap();
+    let change = accounts.change_lease(&account.id, BUSY_LOGIN).unwrap();
+    let _copy = change.0.try_clone().unwrap();
+    assert!(accounts.lease_for_launch("claude", Some(&account.id)).is_err(), "held while the change is going on");
+    drop(change);
+    let run = accounts.lease_for_launch("claude", Some(&account.id)).expect("the change let go").unwrap();
+    let _copy = run.0.try_clone().unwrap();
+    drop(run);
+    assert!(accounts.change_lease(&account.id, BUSY_LOGIN).is_ok(), "the run let go");
+}

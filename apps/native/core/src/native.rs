@@ -1685,7 +1685,7 @@ pub(crate) fn account_use_lease(
     store: &Store,
     runtime: &str,
     account: Option<&str>,
-) -> Result<Option<std::fs::File>, String> {
+) -> Result<Option<crate::agent_accounts::Lease>, String> {
     if account.is_none() { return Ok(None); }
     if crate::agent_accounts::Agent::parse(runtime).is_none() {
         return Err(crate::agent_accounts::NOT_SUPPORTED.into());
@@ -5763,7 +5763,7 @@ impl NativeBackgroundHost {
 }
 
 impl crate::claude_background::BackgroundHost for NativeBackgroundHost {
-    fn account_use_lease(&self, account: Option<&str>) -> Result<Option<std::fs::File>, String> {
+    fn account_use_lease(&self, account: Option<&str>) -> Result<Option<crate::agent_accounts::Lease>, String> {
         account_use_lease(&self.store, "claude", account)
     }
 

@@ -285,3 +285,27 @@ fn check_now_is_disabled_while_a_manual_check_runs_even_when_a_download_is_shown
 
 #[path = "settings_mac_download_tests.rs"]
 mod mac_download;
+
+#[test]
+fn update_completion_wakes_the_window_after_leaving_app_settings() {
+    let (svc, host) = fake(true, false);
+    let mut rt = window(svc);
+    let (wake, woke) = mpsc::channel();
+    rt.state.settings_panel.set_update_waker(Arc::new(move || { let _ = wake.send(()); }));
+    rt.settle_all();
+    rt.frame(0.0);
+    press(&mut rt, "settings-update-check");
+    let timeout = Duration::from_secs(5);
+    rt.pointer_move(0.0, 0.0); // off the button: its "Checking now." hint asks for a frame half a second on
+    frame(&mut rt); // the press is delivered on the next frame
+    host.active.recv_timeout(timeout).unwrap();
+    assert_eq!(rt.wake_deadline(), None, "a check under way asks for no frames of its own");
+    rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::Chat));
+    host.finish.send(()).unwrap();
+    woke.recv_timeout(timeout).unwrap();
+    frame(&mut rt);
+    assert!(!rt.state.settings_panel.update_jobs.checking());
+    rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::App));
+    rt.frame(0.0);
+    assert_eq!(words(&rt), "The update check could not complete.");
+}

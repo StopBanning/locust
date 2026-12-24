@@ -254,6 +254,8 @@ fn read_words(
 }
 
 pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.quit_guard.tray.is_none() { return false; }
+    let engine = crate::drawn_engine_presentation(s);
     let Some(tray) = &mut s.quit_guard.tray else { return false };
     let Some(mounted) = &mut tray.mounted else { return false };
     if let Ok(id) = mounted.picks.try_recv() {
@@ -289,7 +291,8 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if now >= mounted.next_beat {
         mounted.next_beat = now + BEAT.as_secs_f64();
         let store = s.data.clone();
-        let running = locust_core::engine_api::api().running();
+        let Some(answer) = engine else { tx.wake_after(BEAT); return false };
+        let running = answer.running.clone();
         let flight = s.flight.as_ref().map(|flight| flight.teammate_id.clone());
         let roster = s.teammates.iter().map(|t| (t.id.clone(), t.name.clone())).collect();
         let away = locust_core::away::away_line(s.home.away.as_ref().map(locust_core::away::away_counts));

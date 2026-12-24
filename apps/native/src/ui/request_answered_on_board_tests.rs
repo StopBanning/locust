@@ -77,3 +77,125 @@ fn a_conversation_without_a_request_is_the_card_it_was() {
     assert!(words.iter().any(|w| w == "Run the price tests") && words.iter().any(|w| w == "Fix the cart total"));
     assert!(!words.iter().any(|w| w == "Allow once" || w == "Review" || w == "Answer"));
 }
+
+// App.tsx:4082–4105 and BoardScreen.tsx:165–174: the answer goes to the
+// host asynchronously, and a refusal keeps the exact card usable.
+#[test]
+fn job210_board_answer_waits_away_from_the_window_and_keeps_a_refused_card() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    use locust_core::engine_api::EngineApi;
+
+    struct HeldAnswer {
+        window: std::thread::ThreadId,
+        seen: mpsc::Sender<(String, approval::Decision, std::thread::ThreadId)>,
+        release: Mutex<mpsc::Receiver<Result<(), String>>>,
+        waiting: Mutex<Vec<approval::Request>>,
+    }
+    impl EngineApi for HeldAnswer {
+        fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+            Some(locust_core::engine_api::PresentationReads::from_local(self))
+        }
+        fn send(&self, _: native::Send, _: native::Origin) -> Result<locust_core::engine::Started, String> { unreachable!() }
+        fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
+        fn owns(&self, _: &str) -> bool { false }
+        fn running(&self) -> Vec<String> { vec![] }
+        fn waiting(&self) -> Vec<approval::Request> { self.waiting.lock().unwrap().clone() }
+        fn decide(&self, id: &str, decision: approval::Decision, _: Option<String>) -> Result<(), String> {
+            let here = std::thread::current().id();
+            self.seen.send((id.to_owned(), decision, here)).unwrap();
+            // The old path fails promptly instead of hanging the test harness.
+            if here == self.window { return Err("Asked on the window thread.".into()); }
+            let result = self.release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            if result.is_ok() { self.waiting.lock().unwrap().retain(|card| card.approval_id != id); }
+            result
+        }
+        fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+        fn save_rule_and_decide(&self, _: &approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+        fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+        fn shut_down(&self) {}
+        fn wait_for_shutdown(&self) {}
+        fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+    }
+
+    const CHILD: &str = "LOCUST_BOARD_ANSWER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::job210_board_answer_waits_away_from_the_window_and_keeps_a_refused_card", module_path!());
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+
+    let (asked, observed) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let (wake, woke) = mpsc::channel();
+    let here = std::thread::current().id();
+    let mut s = State::default();
+    board_scene(&mut s);
+    s.home.asks.get_mut("m_ask").unwrap().shown -= Duration::from_secs(1);
+    // The test mounts only the Board and a text field. No other agent jobs,
+    // but the same setup and data-wake receipt road as an actual window.
+    s.demo = true;
+    s.engine = Some(Kind::Native);
+    s.browser.initialized = true;
+    let host = Arc::new(HeldAnswer {
+        window: here, seen: asked, release: Mutex::new(held),
+        waiting: Mutex::new(s.pending_approvals.clone()),
+    });
+    locust_core::engine_api::install(host).unwrap();
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    let mut rt = rune::Runtime::new(s, |s, _| {
+        col().w_full().child(rune::text_input(&s.draft, type_::BODY).key("held-board-draft").w(320.0)
+            .on_edit(|s: &mut State| &mut s.draft))
+            .child(board_view(s, &Palette::new(true)))
+    }, (1100.0, 1400.0), rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    let press = |rt: &mut rune::Runtime<State>, key: &str| {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key} on the Board"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..5 { rt.frame(0.05); }
+    };
+    let enabled = |rt: &rune::Runtime<State>, key: &str| {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap().focusable
+    };
+    const ALLOW: &str = "board-allow-m_ask";
+    const REFUSE: &str = "board-deny-m_ask";
+    while woke.try_recv().is_ok() {}
+    press(&mut rt, ALLOW);
+    let (id, answer, thread) = observed.recv_timeout(Duration::from_secs(30)).expect("the real Allow button sends a request");
+    assert_eq!((id.as_str(), answer), ("ask_demo", approval::Decision::ApproveOnce));
+    assert_ne!(thread, here, "the answer waits on the worker, not in the window");
+    assert!(!enabled(&rt, ALLOW) && !enabled(&rt, REFUSE), "both choices of this card wait");
+    press(&mut rt, REFUSE);
+    press(&mut rt, ALLOW);
+    assert!(observed.try_recv().is_err(), "neither press sends a second answer");
+    press(&mut rt, "held-board-draft");
+    rt.key(rune::Key::Text("still typing".into()).into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "still typing");
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("still typing")));
+    while woke.try_recv().is_ok() {}
+    release.send(Err("The answer was refused.".into())).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the refused answer wakes the window");
+    rt.update_if(|s, tx| crate::poll_data(s, 0.2, tx));
+    rt.frame(0.05);
+    assert!(rt.find("board-request-ask_demo").is_some());
+    assert!(enabled(&rt, ALLOW) && enabled(&rt, REFUSE), "refusal leaves the very same card answerable again");
+    assert_eq!(rt.state.approval_notice.as_deref(), Some("The answer was refused."));
+    press(&mut rt, REFUSE);
+    let (id, answer, thread) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!((id.as_str(), answer), ("ask_demo", approval::Decision::Deny));
+    assert_ne!(thread, here);
+    while woke.try_recv().is_ok() {}
+    release.send(Ok(())).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the accepted answer wakes the window");
+    rt.update_if(|s, tx| crate::poll_data(s, 0.3, tx));
+    for _ in 0..5 { rt.frame(0.05); }
+    assert!(rt.find("board-request-ask_demo").is_none(), "only a delivered answer retires its card");
+    assert!(rt.find("board-card-m_live").is_some(), "an unrelated conversation is not removed");
+    assert!(observed.try_recv().is_err());
+}

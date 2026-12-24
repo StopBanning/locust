@@ -528,6 +528,10 @@ fn a_column_run_again_answers_again() {
     assert!(foot_b.contains("Try again"), "expected Try again button on failed column B: {foot_b}");
 
     click(&mut rt, "compare-retry-b");
+    pump(&mut rt, "retried column B admission", |s| {
+        s.compare.compares.iter().find(|c| c.compare_id == cmp.compare_id)
+            .and_then(|c| c.slots.get(1)).is_some_and(|col| col.mission_ids.last().map(String::as_str) != Some("m_fail_b"))
+    });
     let after_click_b = rt.state.compare.compares.iter().find(|c| c.compare_id == cmp.compare_id).unwrap().slots[1].clone();
     assert!(
         after_click_b.mission_ids.last().map(String::as_str) != Some("m_fail_b"),
@@ -1547,6 +1551,9 @@ fn a_judge_is_asked_on_the_model_its_choices_offer_first() {
     type_and_send(&mut rt, "Synthetic prompt");
     pump(&mut rt, "both columns to answer", all_slots_answered);
     click(&mut rt, "compare-ask-judge");
+    pump(&mut rt, "the judge admission receipt", |s| {
+        compare_view::on_screen(s).is_some_and(|compare| compare.judge.is_some())
+    });
 
     let cid = rt.state.compare.active_id.clone().unwrap();
     let cmp = locust_core::compare::CompareStore::from_store(&store).unwrap().get(&cid).unwrap().unwrap();
@@ -1876,15 +1883,27 @@ struct KeepStopEngine {
     copies: Vec<PathBuf>,
     store: Store,
     compare_id: String,
+    read_refuse: Option<(std::sync::mpsc::Sender<std::thread::ThreadId>, std::sync::Mutex<std::sync::mpsc::Receiver<()>>)>,
 }
 
 impl locust_core::engine_api::EngineApi for KeepStopEngine {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, _: native::Send, _: native::Origin) -> Result<locust_core::engine::Started, String> {
         panic!("Keep never starts a run")
     }
     fn running(&self) -> Vec<String> {
         ["other-conversation", "kept-a", "losing-older", "pending:losing", "kept-b"]
             .into_iter().map(str::to_owned).collect()
+    }
+    fn running_now(&self) -> Result<Vec<String>, String> {
+        if let Some((seen, release)) = &self.read_refuse {
+            seen.send(std::thread::current().id()).unwrap();
+            release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            return Err("The engine did not answer the live list.".into());
+        }
+        Ok(self.running())
     }
     fn owns(&self, id: &str) -> bool { self.running().iter().any(|run| run == id) }
     fn stop(&self, id: &str) -> Result<String, String> {
@@ -1944,7 +1963,7 @@ fn keep_stop_witness(test: &str, refuse: bool) {
     let (release, released) = std::sync::mpsc::channel();
     let engine = std::sync::Arc::new(KeepStopEngine {
         seen, released: std::sync::Mutex::new(released), refuse,
-        folder: workspace.clone(), copies: copies.clone(), store: store.clone(), compare_id: id.clone(),
+        folder: workspace.clone(), copies: copies.clone(), store: store.clone(), compare_id: id.clone(), read_refuse: None,
     });
     locust_core::engine_api::install(engine).unwrap();
     let window_thread = std::thread::current().id();
@@ -1985,4 +2004,49 @@ fn job209_keep_awaits_only_the_other_columns_active_named_stops_and_holds_a_seco
 #[test]
 fn job209_keep_still_brings_in_and_keeps_when_one_stop_is_refused() {
     keep_stop_witness("job209_keep_still_brings_in_and_keeps_when_one_stop_is_refused", true);
+}
+
+
+// Keep can accept a refused Stop, but cannot touch copies after a lost live-list
+// answer. App.tsx:5190–5196 queries the other columns' actual live runs.
+#[test]
+fn job211_keep_does_not_touch_the_copies_when_the_live_list_is_unknown() {
+    const CHILD: &str = "LOCUST_KEEP_UNKNOWN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name=format!("{}::job211_keep_does_not_touch_the_copies_when_the_live_list_is_unknown",module_path!());
+        let out=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",name.split_once("::").unwrap().1,"--nocapture","--test-threads=1"])
+            .env(CHILD,"1").output().unwrap();
+        let stdout=String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"),"{stdout}\n{}",String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    use locust_core::compare::{CompareSlotId,CompareStore};
+    let (dirs,store,mut rt,id)=compare_two_changed_copies();
+    let workspace=dirs.0.join("work");
+    let copy_root=locust_core::compare_copies::compare_root(&store);
+    let copies=[CompareSlotId::A,CompareSlotId::B].into_iter().map(|slot|
+        locust_core::compare_copies::make_compare_copy(&workspace,&id,slot,&copy_root,None).unwrap()).collect::<Vec<_>>();
+    let (seen,observe)=std::sync::mpsc::channel();
+    let (_unused,released)=std::sync::mpsc::channel();
+    let (read,reading)=std::sync::mpsc::channel();
+    let (release,hold)=std::sync::mpsc::channel();
+    locust_core::engine_api::install(std::sync::Arc::new(KeepStopEngine {
+        seen,released:std::sync::Mutex::new(released),refuse:false,
+        folder:workspace.clone(),copies:copies.clone(),store:store.clone(),compare_id:id.clone(),
+        read_refuse:Some((read,std::sync::Mutex::new(hold))),
+    })).unwrap();
+    click(&mut rt,"compare-keep-a");
+    assert_ne!(reading.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+    assert!(rt.find("compare-keep-a").is_some());
+    click(&mut rt,"compare-keep-a");
+    assert!(reading.try_recv().is_err());
+    assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),"before\n");
+    release.send(()).unwrap();
+    wait_for_compare_file_work(&mut rt);
+    assert!(observe.try_recv().is_err(),"no Stop based on an unknown list");
+    assert_eq!(std::fs::read_to_string(workspace.join("notes.txt")).unwrap(),"before\n");
+    assert!(copies.iter().all(|copy| copy.is_dir()));
+    assert!(CompareStore::from_store(&store).unwrap().get(&id).unwrap().unwrap().kept.is_none());
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|words| words.contains("The engine did not answer the live list."))));
 }

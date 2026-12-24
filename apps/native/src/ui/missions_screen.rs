@@ -175,7 +175,9 @@ fn can_delete(s: &State) -> bool {
 }
 
 pub(crate) fn refresh_running(s: &mut State) {
-    s.missions.running = locust_core::engine_api::api().running().into_iter().collect();
+    if let Some(answer) = crate::read_engine_presentation(s) {
+        s.missions.running = answer.running.iter().cloned().collect();
+    }
 }
 
 /// Ctrl 1 and the palette's Conversations: everyone's, or the teammate it was last narrowed to.
@@ -207,41 +209,17 @@ fn toggle(s: &mut State, key: &str) {
 /// the sidebar's own delete. A pick the filter hides stays picked; the first refusal is said in its own words.
 fn delete_picked(s: &mut State) {
     s.missions.armed = false;
-    let mut running = s.missions.running.clone();
-    running.extend(locust_core::engine_api::api().running());
-    s.missions.running = running.clone();
+    if s.conversation_delete_waiting { return; }
     let entries = conversations(s);
-    let going: Vec<Entry> = deletable(&shown(s, &entries, &running), &running)
-        .into_iter()
-        .filter(|entry| s.missions.picked.contains(&entry.key))
-        .collect();
+    let going: Vec<_> = deletable(&shown(s, &entries, &s.missions.running), &s.missions.running)
+        .into_iter().filter(|entry| s.missions.picked.contains(&entry.key))
+        .map(|entry| (Some(entry.key), entry.members)).collect();
     let Some(store) = s.data.clone() else {
         s.status = "No native data folder for conversation organization.".into();
         s.status_tone = StatusTone::Amber;
         return;
     };
-    let mut refused = None;
-    let mut any = false;
-    for entry in &going {
-        match crate::sidebar::delete_conversation(s, &store, &entry.members) {
-            Ok(()) => any = true,
-            Err(words) => {
-                refused.get_or_insert(words);
-            }
-        }
-        s.missions.picked.remove(&entry.key);
-    }
-    if any {
-        crate::sidebar::after_deleting(s);
-        // The list on screen loses what went now, not when the listing is read again.
-        let gone: HashSet<&String> = going.iter().flat_map(|e| e.members.iter()).collect();
-        let kept: Vec<ConversationRow> = s.recent.iter().filter(|r| !gone.contains(&r.id)).cloned().collect();
-        s.recent = kept;
-    }
-    if let Some(words) = refused {
-        s.status = words;
-        s.status_tone = StatusTone::Amber;
-    }
+    crate::sidebar::begin_delete(s, store, going);
 }
 
 /// The header's one line (`ScreenHeader` meta): how many, the records' damage, what was priced, and how much is listed.
@@ -419,6 +397,20 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
         let delete_words = if armed { format!("Delete {count} for good?") } else { format!("Delete {count}") };
         let select_words = if all_picked { "Select none".to_owned() } else { format!("Select all {}", deletable.len()) };
         let every: Vec<String> = deletable.iter().map(|e| e.key.clone()).collect();
+        let delete = row().key("missions-delete")
+            .px(l.t.px("space-4")).py(4.0).radius(l.t.px("radius-control"))
+            .border(1.0, l.c("red-border"))
+            .fill(if armed { l.c("red-tint") } else { Color::TRANSPARENT })
+            .role("button").label(delete_words.clone())
+            .child(text(delete_words).font(caption).color(l.c("red-text")));
+        let delete = if s.conversation_delete_waiting {
+            delete.disabled(true).cursor(rune::Cursor::Default).hit()
+        } else {
+            delete.hover(l.c("red-tint")).on_press(|s: &mut State| {
+                if s.conversation_delete_waiting { return; }
+                if s.missions.armed { delete_picked(s); } else { s.missions.armed = true; }
+            })
+        };
         body = body.child(
             // shell.css:20333 `.lc-pickbar`.
             row()
@@ -466,26 +458,7 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
                 )
                 // Pushed to the far end, away from Clear: not under the pointer that just did something harmless.
                 .child(row().grow(1.0))
-                .child(
-                    row()
-                        .key("missions-delete")
-                        .px(l.t.px("space-4"))
-                        .py(4.0)
-                        .radius(l.t.px("radius-control"))
-                        .border(1.0, l.c("red-border"))
-                        .fill(if armed { l.c("red-tint") } else { Color::TRANSPARENT })
-                        .hover(l.c("red-tint"))
-                        .role("button")
-                        .label(delete_words.clone())
-                        .child(text(delete_words).font(caption).color(l.c("red-text")))
-                        .on_press(|s: &mut State| {
-                            if s.missions.armed {
-                                delete_picked(s);
-                            } else {
-                                s.missions.armed = true;
-                            }
-                        }),
-                ),
+                .child(delete),
         );
     }
 

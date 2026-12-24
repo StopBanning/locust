@@ -103,15 +103,38 @@ fn compare_judge_explains_blind_models_without_the_setup_note() {
 
 // Records the app's actual judge requests. A fake engine here means no tools, account or network is used.
 #[derive(Default)]
-struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool);
+struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool, Mutex<Option<AdmissionGate>>, std::sync::atomic::AtomicBool);
+struct AdmissionGate {
+    window: std::thread::ThreadId,
+    entered: std::sync::mpsc::Sender<std::thread::ThreadId>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
 impl EngineApi for FakeEngine {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, job: native::Send, origin: Origin) -> Result<locust_core::engine::Started, String> {
-        let mut calls = self.0.lock().unwrap();
-        calls.push((job, origin));
-        if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let count = {
+            let mut calls = self.0.lock().unwrap();
+            calls.push((job, origin));
+            calls.len()
+        };
+        if let Some(gate) = self.2.lock().unwrap().take() {
+            let here = std::thread::current().id();
+            gate.entered.send(here).unwrap();
+            // The synchronous base fails the thread identity assertion without
+            // keeping the test window frozen until a timeout.
+            if here == gate.window {
+                return Err("The fixture reached the host on the window thread.".into());
+            }
+            gate.release.recv_timeout(std::time::Duration::from_secs(30))
+                .expect("The window answers while this host request waits.");
+        }
+        if self.3.load(std::sync::atomic::Ordering::SeqCst) || self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err("The fixture judge refused the draft.".into());
         }
-        Ok(locust_core::engine::Started { conversation_id: format!("fixture_judge_{}", calls.len()), mode: "ask".into(), turn: None })
+        Ok(locust_core::engine::Started { conversation_id: format!("fixture_judge_{count}"), mode: "ask".into(), turn: None })
     }
     fn stop(&self, _: &str) -> Result<String, String> { Err("no live run".into()) }
     fn owns(&self, _: &str) -> bool { false }
@@ -185,6 +208,10 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     settle(&mut rt);
 
     press(&mut rt, "compare-ask-judge");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     let captured = engine.0.lock().unwrap();
     assert_eq!(captured.len(), 3, "the real Ask press sends to all three distinct judges");
     let names: HashSet<_> = captured.iter().map(|(job, _)| job.model.as_deref().unwrap()).collect();
@@ -205,6 +232,10 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     rt.update(|s, _| s.compare.active_id = Some(other.clone()));
     settle(&mut rt);
     press(&mut rt, "compare-draft-points");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     let draft = rt.state.compare.draft_mission_id.clone().expect("Draft the points asked the engine");
     let ledger_dir = rt.state.data.as_ref().unwrap().ledger_dir().unwrap();
     std::fs::create_dir_all(&ledger_dir).unwrap();
@@ -246,6 +277,10 @@ fn the_compare_judge_picker_writes_the_selected_route_and_uses_it() {
     assert_eq!(rt.state.compare.judge_picks[0].as_deref(), Some("opencode:opencode/judge-two"));
     assert!(engine.0.lock().unwrap().is_empty(), "picking a model does not ask it");
     press(&mut rt, "compare-ask-judge");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     let captured = engine.0.lock().unwrap();
     assert_eq!(captured.len(), 1);
     assert_eq!(captured[0].0.model.as_deref(), Some("opencode/judge-two"));
@@ -280,6 +315,8 @@ fn asking_another_model_after_keeping_preserves_the_kept_slot() {
     press(&mut rt, "compare-judge-option-3-opencode:opencode/judge-two");
     assert!(engine.0.lock().unwrap().is_empty(), "selecting never sends");
     press(&mut rt, "compare-add-model");
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     let saved = store.get(&id).unwrap().unwrap();
     assert_eq!(saved.kept.unwrap().slot, CompareSlotId::A);
     assert_eq!(saved.slots[2].route.model, "opencode/judge-two");
@@ -397,6 +434,10 @@ fn a_refused_rubric_draft_says_why_in_the_judges_section() {
     let (_dir, _store, mut rt) = window(false);
     rt.state.browser.initialized = true;
     press(&mut rt, "compare-draft-points");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     assert_eq!(engine.0.lock().unwrap().len(), 1, "one actual press, one request");
     let elements = rt.elements();
     let note = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("compare-draft-problem"))
@@ -417,6 +458,10 @@ fn a_refused_rubric_draft_says_why_in_the_judges_section() {
     rt.frame(0.0);
     assert!(rt.state.compare.criteria.get(&id).is_none_or(|e| e.text.is_empty()));
     press(&mut rt, "compare-draft-points");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     assert_eq!(engine.0.lock().unwrap().len(), 2, "the real retry can be pressed");
     assert!(rt.find("compare-draft-problem").is_none(), "retry clears the refusal");
 }
@@ -456,6 +501,10 @@ fn a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again() {
         settle(rt);
     };
     press(&mut rt, "compare-draft-points");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     assert_eq!(engine.0.lock().unwrap().len(), 1);
     complete(&mut rt, "I have no rubric to offer.");
     let elements = rt.elements();
@@ -467,10 +516,567 @@ fn a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again() {
     assert!(note.rect[1] >= draft.rect[1] + draft.rect[3] - 0.5);
     assert!(rt.state.compare.criteria.get(&id).is_none_or(|edit| edit.text.is_empty()));
     press(&mut rt, "compare-draft-points");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     assert_eq!(engine.0.lock().unwrap().len(), 2);
     assert!(rt.find("compare-draft-problem").is_none());
     complete(&mut rt, "POINT 1: Explains the cause.");
     assert!(rt.find("compare-draft-problem").is_none());
     assert!(words(&rt).contains("Explains the cause."), "valid points are actually drawn");
     assert_eq!(rt.state.compare.criteria.get(&id).map(|edit| edit.text.as_str()), Some("Explains the cause."));
+}
+
+
+/// App.tsx:5245-5265 awaits the host with judgingCompare true, and
+/// CompareView.tsx:750-761 leaves its criteria field usable while the button
+/// says Asking…. The draft path has its own pending state (:720-733,782-795).
+fn held_judge_or_draft(test: &str, draft: bool, leave_with_refusal: bool) {
+    const CHILD: &str = "LOCUST_JOB210_JUDGE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::{test}", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    let window_thread = std::thread::current().id();
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: window_thread, entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = window(false);
+    rt.state.browser.initialized = true;
+    rt.state.compare.loaded = true;
+    let id = rt.state.compare.active_id.clone().unwrap();
+    let (wake, woken) = mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    let key = if draft { "compare-draft-points" } else { "compare-ask-judge" };
+    let (x, y) = rt.find(key).expect("real Compare control");
+    press(&mut rt, key);
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).expect("the press reaches its host"), window_thread,
+        "the mounted Compare press never waits for an engine admission");
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    assert!(woken.try_recv().is_err(), "no receipt while the engine is held");
+    let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("compare-ask-judge")).unwrap();
+    assert!(!button.focusable, "the real Judge is disabled throughout the outstanding request");
+    if draft {
+        assert!(words(&rt).contains("is drafting the points from your question…"));
+        assert!(rt.find("compare-draft-points").is_none(), "only the draft's progress line remains");
+    } else {
+        assert!(words(&rt).contains("Asking…"));
+    }
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(engine.0.lock().unwrap().len(), 1, "the same control cannot start twice");
+    press(&mut rt, "compare-judge-criteria");
+    rt.key(rune::Key::Text("I can still type".into()).into());
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-judge-criteria") && e.focused));
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("I can still type"));
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    if leave_with_refusal {
+        engine.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        press(&mut rt, "sidebar-home-button");
+        assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+    }
+    release.send(()).unwrap();
+
+    // The actual setup waker receives the answer. Just the poll due to that
+    // wake, not another mouse/key event or a repeating timer.
+    woken.recv_timeout(Duration::from_secs(30)).expect("the answer wakes the idle comparison");
+    rt.update(|s, _| { poll(s); });
+    settle(&mut rt);
+    let got = store.get(&id).unwrap().unwrap();
+    if leave_with_refusal {
+        assert!(got.judge.is_none());
+        // The original comparison still exists; the global problem is drawn
+        // on returning, exactly as Electron's compareProblem prop.
+        rt.update(|s, _| {
+            crate::pages::show(s, crate::pages::Page::Compare);
+            s.compare.active_id = Some(id.clone());
+        });
+        settle(&mut rt);
+        assert!(words(&rt).contains("The fixture judge refused the draft."));
+        return;
+    }
+    if draft {
+        assert_eq!(got.point_drafts, vec!["fixture_judge_1"]);
+        assert_eq!(rt.state.compare.draft_mission_id.as_deref(), Some("fixture_judge_1"));
+    } else {
+        assert_eq!(got.judge.unwrap().mission_ids, vec!["fixture_judge_1"]);
+        let shown = rt.state.compare.compares.iter().find(|cmp| cmp.compare_id == id).unwrap();
+        assert!(shown.judge.is_some(), "the compare's admitted judge is visible without another action");
+    }
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("I can still type"), "the answer does not replace typed points");
+}
+
+#[test]
+fn job210_judge_admission_does_not_hold_the_window() {
+    held_judge_or_draft("job210_judge_admission_does_not_hold_the_window", false, false);
+}
+
+#[test]
+fn job210_draft_points_admission_does_not_hold_the_window() {
+    held_judge_or_draft("job210_draft_points_admission_does_not_hold_the_window", true, false);
+}
+
+// App.tsx:5258,9892: a judge refusal stays in the global comparison problem.
+#[test]
+fn job210_late_judge_refusal_is_still_said_when_the_person_returns() {
+    held_judge_or_draft("job210_late_judge_refusal_is_still_said_when_the_person_returns", false, true);
+}
+
+/// App.tsx:5267–5301; CompareView.tsx:595–605,954–956. The actual
+/// retry or add-model button awaits the host, never the window.
+fn held_column_admission(test: &str, add: bool) {
+    const CHILD: &str = "LOCUST_JOB211_COLUMN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::{test}", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    let window_thread = std::thread::current().id();
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: window_thread, entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = window(false);
+    rt.state.browser.initialized = true;
+    let mut id = String::new();
+    rt.update(|s, _| {
+        id = add_compare_of_count(&store, s, false, if add { 2 } else { 3 });
+        s.compare.active_id = Some(id.clone());
+        s.compare.loaded = true;
+        if !add {
+            s.compare.snapshots.get_mut(&format!("{id}_b")).unwrap().failed = true;
+        }
+    });
+    settle(&mut rt);
+    let key = if add { "compare-add-model" } else { "compare-retry-b" };
+    let (x, y) = rt.find(key).expect("real column control");
+    let (wake, woken) = mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    press(&mut rt, key);
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), window_thread,
+        "the real column admission never waits on the window thread");
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    assert!(woken.try_recv().is_err());
+    let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+    assert!(!button.focusable);
+    assert!(words(&rt).contains(if add { "Asking…" } else { "Starting…" }));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    press(&mut rt, "compare-judge-criteria");
+    rt.key(rune::Key::Text("Still typing".into()).into());
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-judge-criteria") && e.focused));
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("Still typing"));
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the host receipt wakes the idle window");
+    // The ordinary comparison poll lands the answer, without another press.
+    rt.update(|s, _| { poll(s); });
+    settle(&mut rt);
+    let slot = if add { CompareSlotId::C } else { CompareSlotId::B };
+    let saved = store.get(&id).unwrap().unwrap();
+    assert_eq!(saved.slots.iter().find(|c| c.slot == slot).unwrap().mission_ids.last().map(String::as_str), Some("fixture_judge_1"));
+    let shown = rt.state.compare.compares.iter().find(|c| c.compare_id == id).unwrap();
+    assert_eq!(shown.slots, saved.slots, "the shown columns receive the exact host receipt");
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("Still typing"));
+}
+
+#[test]
+fn job211_retry_column_does_not_hold_the_window() {
+    held_column_admission("job211_retry_column_does_not_hold_the_window", false);
+}
+
+#[test]
+fn job211_ask_another_model_does_not_hold_the_window() {
+    held_column_admission("job211_ask_another_model_does_not_hold_the_window", true);
+}
+
+/// App.tsx:4273–4300: opening/changing the settled columns requests counts
+/// asynchronously. The real Compare poll must leave the window usable.
+#[test]
+fn job211_count_changes_does_not_hold_the_window() {
+    const CHILD: &str = "LOCUST_JOB211_COUNTS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::job211_count_changes_does_not_hold_the_window");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    locust_core::engine_api::install(Arc::new(FakeEngine::default())).unwrap();
+    let (dirs, store, mut rt) = window(false);
+    let folder = dirs.0.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.txt"), "before\n").unwrap();
+    let cmp = store.create(CreateCompareInput {
+        teammate_id: None, prompt: "Change notes.".into(), routes: routes(false).into_iter().take(2).collect(),
+        changes: true, changes_in: Some(ChangesIn::Copy), blind: false, base: None, rerun_of: None,
+    }).unwrap();
+    let copy_root = compare_root(rt.state.data.as_ref().unwrap());
+    let copy = make_compare_copy(&folder, &cmp.compare_id, CompareSlotId::A, &copy_root, None).unwrap();
+    std::fs::write(copy.join("notes.txt"), "after\n").unwrap();
+    let (f,a,r) = copy_line_changes(&folder, &cmp.compare_id, CompareSlotId::A, &copy_root).unwrap();
+    let expected = changes_line(f,a,r);
+    let id = cmp.compare_id.clone();
+    for (slot, suffix) in [(CompareSlotId::A, "a"), (CompareSlotId::B, "b")] {
+        let mid = format!("{id}_{suffix}");
+        store.add_turn(&id, slot, &mid).unwrap();
+        let ledger = rt.state.data.as_ref().unwrap().ledger_dir().unwrap();
+        std::fs::create_dir_all(&ledger).unwrap();
+        let rows = [
+            serde_json::json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":mid,"runtime":"opencode","model":"opencode/example-free","prompt":"Change notes.","createdAt":"2026-10-21T12:00:00Z"}}),
+            serde_json::json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-10-21T12:00:01Z","type":"message.delta","payload":{"itemId":"answer","text":"Done.","operation":"replace","final":true}}}),
+            serde_json::json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
+        ];
+        std::fs::write(ledger.join(format!("{mid}.jsonl")), rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+    }
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let (wake, woken) = mpsc::channel();
+    let window_thread = std::thread::current().id();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    rt.update(|s, _| {
+        s.browser.initialized = true;
+        s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+        s.compare.active_id = Some(id.clone());
+        s.compare.compares.push(store.get(&id).unwrap().unwrap());
+        s.compare.loaded = true;
+        for suffix in ["a", "b"] {
+            let mid = format!("{id}_{suffix}");
+            s.compare.snapshots.insert(mid.clone(), ledger::Snapshot {
+                tip: mid, items: vec![ledger::Item::Assistant {item_id:"answer".into(),text:"Done.".into(),r#final:true}], ..Default::default()
+            });
+        }
+        s.compare.count_test_gate = Some(Box::new(move || {
+            let here = std::thread::current().id();
+            enter.send(here).unwrap();
+            if here != window_thread { released.recv_timeout(Duration::from_secs(30)).unwrap(); }
+        }));
+        poll(s);
+    });
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), window_thread);
+    settle(&mut rt);
+    assert!(!words(&rt).contains(&expected), "a held count has no invented number");
+    press(&mut rt, "compare-judge-criteria");
+    rt.key(rune::Key::Text("Still typing".into()).into());
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-judge-criteria") && e.focused));
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("Still typing"));
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the finished count wakes the window");
+    rt.update(|s, _| { poll(s); });
+    settle(&mut rt);
+    assert!(words(&rt).contains(&expected), "count actually drawn: {expected}");
+}
+
+fn held_ask_every_column(test: &str, refused: bool) {
+    const CHILD: &str = "LOCUST_JOB211_ASK_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::{test}", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    engine.3.store(refused, std::sync::atomic::Ordering::SeqCst);
+    let window_thread = std::thread::current().id();
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: window_thread, entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = window(false);
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Native);
+        s.browser.initialized = true;
+        let tm = synthetic_teammate(s, None, &routes(false)[0]);
+        s.teammates = vec![tm];
+        s.selected = 0;
+        s.compare.loaded = true;
+        // window(false) already opened the comparison. Re-showing the
+        // page clears active_id (pages::show_without_draft), even when
+        // the page itself has not changed. Keep that real comparison and
+        // mount its composer now that it has a teammate.
+        crate::composer_wiring::sync_draft_key(s);
+    });
+    let id = rt.state.compare.active_id.clone().unwrap();
+    settle(&mut rt);
+    press(&mut rt, "composer");
+    rt.paste("Follow up");
+    settle(&mut rt);
+    let (wake, woken) = mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    press(&mut rt, "send");
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), window_thread);
+    assert_eq!(engine.0.lock().unwrap().len(), 1, "first column alone has reached its held engine");
+    assert!(rt.state.draft.text.is_empty(), "the sent words leave the actual box immediately");
+    press(&mut rt, "composer");
+    rt.paste("Later words");
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused));
+    press(&mut rt, "send");
+    assert_eq!(engine.0.lock().unwrap().len(), 1, "a second press cannot ask again while the first waits");
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the last column's receipt wakes the window");
+    rt.update(|s, _| { poll_file_work(s); });
+    settle(&mut rt);
+    let calls = engine.0.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|(send,_)| send.prompt == "Follow up"));
+    let saved = store.get(&id).unwrap().unwrap();
+    let shown = rt.state.compare.compares.iter().find(|c| c.compare_id == id).unwrap();
+    assert_eq!(shown.slots, saved.slots);
+    if refused {
+        assert!(rt.state.draft.text.contains("Follow up") && rt.state.draft.text.contains("Later words"));
+        assert!(words(&rt).contains("The fixture judge refused the draft."));
+    } else {
+        assert_eq!(rt.state.draft.text, "Later words");
+        assert!(saved.slots.iter().all(|col| col.mission_ids.len() == 2));
+    }
+}
+
+#[test]
+fn job211_ask_every_column_does_not_hold_the_box() {
+    held_ask_every_column("job211_ask_every_column_does_not_hold_the_box", false);
+}
+
+#[test]
+fn job211_all_columns_refuse_and_the_words_return_to_the_box() {
+    held_ask_every_column("job211_all_columns_refuse_and_the_words_return_to_the_box", true);
+}
+
+fn in_a_child(test: &str, flag: &str) -> bool {
+    if std::env::var_os(flag).is_some() { return true }
+    let name = format!("{}::{test}", module_path!());
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+        .env(flag, "1").output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    false
+}
+
+fn point_at(s: &mut State, id: &str) {
+    let raw = serde_json::json!({
+        "selector": format!("button#{id}"), "html": format!("<button id=\"{id}\">Go</button>"), "htmlLength": 28,
+        "rect": {"x": 4, "y": 8, "width": 180, "height": 40}, "viewport": {"width": 800, "height": 600}, "styles": {"width": "180px"}
+    });
+    let point = locust_core::browser_point::read_browser_point(&raw, "http://127.0.0.1:9786/").unwrap().point;
+    crate::page_points_ui::take_answer(s, locust_core::browser_point::PointAnswer::Picked { point, png: None });
+}
+
+/// App.tsx:5127–5160: the teammates tagged in the box get the question as well, and only the page parts that went with
+/// it leave the box. One picked while the columns were being asked waits for the next message.
+#[test]
+fn a_question_to_every_column_goes_to_its_tags_and_takes_only_its_own_page_parts() {
+    if !in_a_child("a_question_to_every_column_goes_to_its_tags_and_takes_only_its_own_page_parts", "LOCUST_COMPARE_TAGS_CHILD") { return }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: std::thread::current().id(), entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, _store, mut rt) = window(false);
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Native);
+        s.browser.initialized = true;
+        let mut asked = synthetic_teammate(s, None, &routes(false)[0]);
+        asked.id = "tm_asked".into();
+        let mut tagged = asked.clone();
+        tagged.id = "tm_tagged".into();
+        tagged.name = "Booty".into();
+        s.teammates = vec![asked, tagged];
+        s.selected = 0;
+        s.compare.loaded = true;
+        crate::composer_wiring::sync_draft_key(s);
+        s.tagged = vec!["tm_tagged".into()];
+        point_at(s, "sent");
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.page_points.chips.len(), 1);
+    press(&mut rt, "composer");
+    rt.paste("Follow up");
+    settle(&mut rt);
+    let (wake, woken) = mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    let (tag_wake, tag_woken) = mpsc::channel();
+    rt.state.tag_job.set_waker(Arc::new(move || { let _ = tag_wake.send(()); }));
+    press(&mut rt, "send");
+    entered.recv_timeout(Duration::from_secs(30)).expect("the first column reaches the engine");
+    rt.update(|s, _| point_at(s, "later"));
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the last column's receipt wakes the window");
+    rt.update(|s, _| { assert!(poll_file_work(s)); });
+    let left: Vec<_> = rt.state.page_points.chips.iter().map(|chip| chip.point.selector().to_owned()).collect();
+    assert_eq!(left, ["button#later"], "only the part that was sent has gone");
+    tag_woken.recv_timeout(Duration::from_secs(30)).expect("the tagged teammate is asked too");
+    let calls = engine.0.lock().unwrap();
+    assert_eq!(calls.len(), 4, "three columns and one tag");
+    let (send, origin) = &calls[3];
+    assert_eq!(send.teammate.id, "tm_tagged");
+    assert!(send.prompt.contains("Follow up"), "{}", send.prompt);
+    assert_eq!(origin.started_by, Some(serde_json::json!({ "kind": "tag" })));
+}
+
+/// CompareView.tsx:529: a judge is not offered while a column is still writing. One that waited for a check can still
+/// be asked while a column answers a later question, and what that column has said so far is not an answer.
+#[test]
+fn a_judge_does_not_read_an_answer_still_being_written() {
+    if !in_a_child("a_judge_does_not_read_an_answer_still_being_written", "LOCUST_COMPARE_HALF_ANSWER_CHILD") { return }
+    let engine = Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, _store, mut rt) = window(false);
+    let id = rt.state.compare.active_id.clone().unwrap();
+    rt.update(|s, _| {
+        s.browser.initialized = true;
+        s.compare.loaded = true;
+        for (suffix, text, running) in [("a", "The whole first answer.", false), ("b", "The whole second answer.", false), ("c", "Half of a thi", true)] {
+            let snap = s.compare.snapshots.get_mut(&format!("{id}_{suffix}")).unwrap();
+            snap.items = vec![ledger::Item::Assistant { item_id: "answer".into(), text: text.into(), r#final: !running }];
+            snap.running = running;
+        }
+    });
+    settle(&mut rt);
+    assert!(rt.find("compare-ask-judge").is_none(), "no judge is offered while a column is writing");
+    rt.update(|s, _| {
+        s.compare.judge_waiting = Some(id.clone());
+        assert!(ask_waiting_judge(s), "no check is running, so the judge that waited is asked");
+        await_admissions(s);
+    });
+    let calls = engine.0.lock().unwrap();
+    assert_eq!(calls.len(), 1, "{:?}", rt.state.compare.problem);
+    let brief = &calls[0].0.prompt;
+    assert!(brief.contains("The whole first answer.") && brief.contains("The whole second answer."), "{brief}");
+    assert!(!brief.contains("Half of a thi"), "{brief}");
+}
+
+/// CompareView.tsx: a kept comparison's other copies are gone, so there is nothing left to count in them.
+#[test]
+fn a_kept_comparisons_changes_are_not_counted_again() {
+    let (dir, store, mut rt) = window(false);
+    let folder = dir.0.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let cmp = store.create(CreateCompareInput {
+        teammate_id: None, prompt: "Change notes.".into(), routes: routes(false).into_iter().take(2).collect(),
+        changes: true, changes_in: Some(ChangesIn::Copy), blind: false, base: None, rerun_of: None,
+    }).unwrap();
+    let id = cmp.compare_id.clone();
+    for (slot, suffix) in [(CompareSlotId::A, "a"), (CompareSlotId::B, "b")] {
+        store.add_turn(&id, slot, &format!("{id}_{suffix}")).unwrap();
+    }
+    rt.update(|s, _| {
+        s.browser.initialized = true;
+        s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+        s.compare.active_id = Some(id.clone());
+        s.compare.loaded = true;
+        s.compare.compares.push(store.get(&id).unwrap().unwrap());
+        assert!(count_key(s).is_some(), "an open comparison's copies are counted");
+        store.keep(&id, CompareSlotId::B, None).unwrap();
+        *s.compare.compares.last_mut().unwrap() = store.get(&id).unwrap().unwrap();
+        assert!(count_key(s).is_none(), "a kept one's are not");
+    });
+}
+
+/// KeptInstructions.tsx:120–143,277–303 and App.tsx:5003–5026:
+/// while the side turn is being admitted, both actions stay held.
+fn held_tune_side(test: &str, combine: bool) {
+    const CHILD: &str = "LOCUST_JOB211_TUNE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::{test}", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    engine.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    let window_thread = std::thread::current().id();
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: window_thread, entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = window(true);
+    let id = rt.state.compare.active_id.clone().unwrap();
+    rt.state.data.as_ref().unwrap().save_json("teammates.json", &serde_json::json!({
+        "schemaVersion": 1, "teammates": [{"teammateId":"tm_wren","name":"Fixture","role":"Review",
+            "instructions":"Be concise.","route":{"runtime":"opencode","model":"opencode/example-free","mode":"accept-edits"}}],
+        "missionOwners":{},"settings":{}
+    })).unwrap();
+    store.keep(&id, CompareSlotId::B, None).unwrap();
+    rt.update(|s, _| {
+        s.browser.initialized = true;
+        s.compare.compares = vec![store.get(&id).unwrap().unwrap()];
+        s.compare.loaded = true;
+        poll_kept_sources(s);
+    });
+    settle(&mut rt);
+    let key = if combine { "tune-combine-edits" } else { "tune-note-lesson" };
+    let (wake, woken) = mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    press(&mut rt, key);
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), window_thread);
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    assert!(woken.try_recv().is_err());
+    for key in ["tune-combine-edits", "tune-note-lesson"] {
+        let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+        assert!(!button.focusable);
+        press(&mut rt, key);
+    }
+    assert!(words(&rt).contains(if combine { "Combining the two edits…" } else { "Noting what this tune showed…" }));
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    press(&mut rt, "compare-judge-criteria");
+    rt.key(rune::Key::Text("Still typing".into()).into());
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-judge-criteria") && e.focused));
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the refused host answer wakes the window");
+    rt.update(|s, _| { poll(s); });
+    settle(&mut rt);
+    assert!(words(&rt).contains("The fixture judge refused the draft."));
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("Still typing"));
+    let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+    assert!(button.focusable, "the actual control is usable again after refusal");
+}
+
+#[test]
+fn job211_combine_both_edits_does_not_hold_the_window() {
+    held_tune_side("job211_combine_both_edits_does_not_hold_the_window", true);
+}
+
+#[test]
+fn job211_note_what_this_tune_showed_does_not_hold_the_window() {
+    held_tune_side("job211_note_what_this_tune_showed_does_not_hold_the_window", false);
 }

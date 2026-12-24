@@ -241,3 +241,26 @@ fn job209_plan_peek_hover_follows_the_clock_and_its_own_card() {
     rt.frame(0.05); // consume the zero-delay wake, after both hover callbacks
     assert!(rt.find("live-plan-card").is_none(), "leaving the plan closes it");
 }
+
+// A press decides: a plan opened and closed by hand inside the hover's 250ms does not open again when they are up.
+#[test]
+fn a_plan_closed_by_hand_is_not_opened_again_by_the_hover_that_began_it() {
+    let mut rt = window(true);
+    rt.state.demo = true;
+    crate::pages::show(&mut rt.state, crate::pages::Page::Conversation);
+    rt.poll = Some(crate::poll);
+    let (x, y) = rt.find("live-step-peek").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(0.02);
+    for open in [true, false] {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.frame(0.02);
+        assert_eq!(expanded(&rt), open);
+    }
+    rt.frame(0.30);
+    rt.frame(0.02);
+    assert!(!expanded(&rt), "the pointer has not left, and nothing was pressed");
+}

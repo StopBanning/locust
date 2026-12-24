@@ -246,6 +246,7 @@ fn another_failure_on_a_copy_with_changes_is_shown_as_itself() {
     reload(&mut s, Some(work.to_string_lossy().into()));
     s.settings_panel.own_copies.as_mut().unwrap().live_fixture = Some(std::sync::Arc::new(std::sync::Mutex::new(vec![])));
     remove(&mut s, "tm_codec", Some(changes));
+    wait_for_remove_test(&mut s);
     let answer = s.settings_panel.own_copies.as_ref().unwrap().answers.get("tm_codec").cloned().expect("an answer");
     assert!(answer.changes.is_none(), "not the question about changes: {answer:?}");
     assert_ne!(answer.message, locust_core::worktrees::has_changes_message(&["draft.txt".to_owned()]));

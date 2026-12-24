@@ -7,6 +7,8 @@ const CLIPBOARD_LIMIT: u64 = 24 * 1024 * 1024; // Electron shared/attachments.ts
 fn drop_into_composer(rt: &mut Runtime<State>, path: PathBuf) {
     click(rt, "composer");
     rt.drop_files(vec![path], rt.find("composer"));
+    rt.frame(0.0); // the drop or paste is delivered on the next frame
+    pump(rt, "attachment copy settles", |s| !s.attaching);
     settle(rt);
 }
 
@@ -15,6 +17,7 @@ fn pick_in_composer(rt: &mut Runtime<State>, path: PathBuf) {
     click(rt, "plus-attach");
     assert_eq!(rt.file_dialog().unwrap().0, rune::FileDialogKind::Open);
     rt.resolve_file_dialog(Some(path)).unwrap();
+    pump(rt, "attachment copy settles", |s| !s.attaching);
     settle(rt);
 }
 
@@ -85,6 +88,8 @@ fn text_attachment_from_clipboard_over_the_limit_is_refused_without_changing_the
     rt.paste("Keep this draft.");
     settle(&mut rt);
     rt.paste_content(rune::ClipboardContent::new("The clipboard path is not a typed message").with_files([outside]));
+    rt.frame(0.0); // the drop or paste is delivered on the next frame
+    pump(&mut rt, "attachment copy settles", |s| !s.attaching);
     settle(&mut rt);
     assert_eq!(rt.state.draft.text, "Keep this draft.");
     assert!(rt.state.attached.is_empty());
@@ -130,6 +135,8 @@ fn text_attachment_from_clipboard_at_the_limit_is_copied_as_bytes() {
     std::fs::File::create(&outside).unwrap().set_len(CLIPBOARD_LIMIT).unwrap();
     click(&mut rt, "composer");
     rt.paste_content(rune::ClipboardContent::new("Not typed").with_files([outside]));
+    rt.frame(0.0); // the drop or paste is delivered on the next frame
+    pump(&mut rt, "attachment copy settles", |s| !s.attaching);
     settle(&mut rt);
     assert!(rt.state.draft.text.is_empty());
     assert_eq!(rt.state.attached, [".locust/attachments/limit.txt"]);
@@ -161,6 +168,8 @@ fn file_paste_in_the_running_box_leaves_the_clipboard_text_alone() {
         click(&mut rt, "composer");
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused));
         rt.paste_content(rune::ClipboardContent::new("clipboard words").with_files([outside]));
+        rt.frame(0.0); // the drop or paste is delivered on the next frame
+        pump(&mut rt, "attachment copy settles", |s| !s.attaching);
         settle(&mut rt);
         let copied = dirs.0.join("work/.locust/attachments/paste.txt");
         if running {
@@ -173,4 +182,110 @@ fn file_paste_in_the_running_box_leaves_the_clipboard_text_alone() {
             assert!(rt.state.draft.text.is_empty(), "the file press consumes the paste, not its text alias");
         }
     }
+}
+
+// Composer.tsx:1733–1773, 2274: the + is held while the copy goes on,
+// not the text input. The host's reply wakes the window without another key.
+#[test]
+fn job211_text_attachment_copy_is_off_window_and_lands_on_its_draft() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let (dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    let source = dirs.0.join("held.txt");
+    std::fs::write(&source, TEXT).unwrap();
+    let here = std::thread::current().id();
+    let (started, observed) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    crate::composer_wiring::TEST_TEXT_ATTACHMENT.with(|slot| *slot.borrow_mut() = Some(Arc::new(move |folder, source, pasted| {
+        let thread = std::thread::current().id();
+        started.send((folder.to_owned(), source.to_owned(), pasted, thread)).unwrap();
+        if thread == here { return Err("It waited on the window."); }
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        locust_core::attachments_for_run::take_text_attachment(folder, source, pasted)
+    })));
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { crate::composer_wiring::TEST_TEXT_ATTACHMENT.with(|slot| slot.borrow_mut().take()); } }
+    let _reset = Reset;
+    let (wake, woke) = mpsc::channel();
+    rt.state.waiting.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    click(&mut rt, "plus");
+    click(&mut rt, "plus-attach");
+    rt.resolve_file_dialog(Some(source.clone())).unwrap();
+    rt.frame(0.016); // the dialog answer is queued for the next frame
+    let (folder, path, pasted, worker) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(folder.canonicalize().unwrap(), dirs.0.join("work").canonicalize().unwrap());
+    assert_eq!(path, source);
+    assert!(!pasted);
+    assert_ne!(worker, here);
+    settle(&mut rt);
+    click(&mut rt, "plus");
+    assert!(rt.find("plus-attach").is_none());
+    click(&mut rt, "composer");
+    rt.key(rune::Key::Text("still typing".into()).into());
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "still typing");
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("copy wakes the window");
+    rt.update_if(|s, _| crate::composer_wiring::poll_text_attachments(s));
+    settle(&mut rt);
+    assert_eq!(rt.state.attached, [".locust/attachments/held.txt"]);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("held.txt")));
+    assert_eq!(rt.state.draft.text, "still typing");
+}
+
+/// A held copy, a person who moves to a teammate working elsewhere, then the copy landing.
+/// The files belong to the message they were picked for (Composer.tsx:1741–1773), and never to the one on screen.
+fn moved_away_while_copying(replace_the_project: bool) -> (Dirs, Runtime<State>, Vec<String>) {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    let root = dirs.0.clone();
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let pip = Teammate {
+        id: "tm_pip".into(), name: "Pip".into(), folder: Some(elsewhere.to_string_lossy().into()), ..teammate(&root, "ask")
+    };
+    rt.update(|s, _| apply_team(s, vec![teammate(&root, "ask"), pip]));
+    rt.update(|s, tx| select_teammate(s, "tm_codec", tx));
+    settle(&mut rt);
+    let (text, sheet) = (root.join("kept.txt"), root.join("chart.png"));
+    std::fs::write(&text, TEXT).unwrap();
+    std::fs::write(&sheet, b"not opened here").unwrap();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let stand_in: crate::composer_wiring::TestTextAttachment = Arc::new(move |folder, source, pasted| {
+        held.lock().unwrap().recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        locust_core::attachments_for_run::take_text_attachment(folder, source, pasted)
+    });
+    crate::composer_wiring::TEST_TEXT_ATTACHMENT.with(|slot| *slot.borrow_mut() = Some(stand_in));
+    rt.update(|s, _| crate::composer_wiring::attach_dropped_paths(s, &[text.clone(), sheet.clone()]));
+    crate::composer_wiring::TEST_TEXT_ATTACHMENT.with(|slot| slot.borrow_mut().take());
+    rt.update(|s, tx| select_teammate(s, "tm_pip", tx));
+    settle(&mut rt);
+    if replace_the_project {
+        rt.update(|s, _| s.home.folder_path = Some(elsewhere.to_string_lossy().into_owned()));
+    }
+    release.send(()).unwrap();
+    pump(&mut rt, "the held copy lands", |s| !s.attaching);
+    settle(&mut rt);
+    assert!(rt.state.attached.is_empty(), "nothing joins the message of the teammate on screen: {:?}", rt.state.attached);
+    rt.update(|s, tx| select_teammate(s, "tm_codec", tx));
+    settle(&mut rt);
+    let whole = vec![".locust/attachments/kept.txt".to_owned(), sheet.to_string_lossy().into_owned()];
+    (dirs, rt, whole)
+}
+
+#[test]
+fn files_copied_while_another_teammate_is_on_screen_wait_with_their_own_message() {
+    let (_dirs, rt, whole) = moved_away_while_copying(false);
+    assert_eq!(rt.state.attached, whole);
+    assert_eq!(rt.state.draft_return_note, None);
+}
+
+#[test]
+fn a_relative_file_is_left_out_and_said_when_the_project_was_replaced_meanwhile() {
+    let (_dirs, rt, whole) = moved_away_while_copying(true);
+    assert_eq!(rt.state.attached, whole[1..], "a whole path still names the same file");
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some("Those files could not be attached. Your message is untouched."));
 }

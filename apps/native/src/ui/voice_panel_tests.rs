@@ -58,7 +58,7 @@ impl Audio for AudioFixture {
         Err("No peer in this fixture.".into())
     }
     fn can_call(&self) -> bool { true }
-    fn play(&self, _: &[u8]) -> Result<Box<dyn Playback>, String> {
+    fn prepare_play(&self, _: &[u8], _: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn Playback>, String> {
         Err("No speaker in this fixture.".into())
     }
 }

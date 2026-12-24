@@ -22,6 +22,7 @@ fn settle(rt: &mut Runtime<State>) {
 
 fn close(rt: &mut Runtime<State>) {
     rt.update(|s, tx| request_close(s, tx));
+    wait_for_close_test(rt);
     settle(rt);
 }
 

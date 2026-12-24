@@ -58,6 +58,13 @@ enum Target {
 }
 
 impl Target {
+    fn busy(&self, s: &State) -> bool {
+        match self {
+            Self::Main { approval_id, .. } => s.approval_replies.contains_key(approval_id),
+            Self::Side { mission, approval_id } => crate::side_chat::reply_pending(s, mission, approval_id),
+        }
+    }
+
     fn current<'s>(&self, s: &'s State) -> Option<&'s approval::Request> {
         match self {
             Self::Main { mission, approval_id } => crate::approval_card::active_for(s, approval_id, mission),
@@ -150,7 +157,7 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
     let l = crate::look::controls::Look::of(p);
     let blank = Answers::default();
     let inputs = target.inputs(s).unwrap_or(&blank);
-    let busy = matches!(target, Target::Main { .. }) && s.approval_replies.contains_key(&card.approval_id);
+    let busy = target.busy(s);
     let first = !busy && matches!(target, Target::Main { .. })
         && crate::approval_card::active_approvals(s)
             .find(|card| !card.questions.is_empty() && card.answer_in.is_none())
@@ -187,7 +194,7 @@ fn question_fields(s: &State, card: &approval::Request, p: &Palette, target: Tar
                     .disabled(busy)
                     .label(option.label.clone())
                     .on_press(move |s: &mut State| {
-                        if pick.current(s).is_some() && !matches!(&pick, Target::Main { approval_id, .. } if s.approval_replies.contains_key(approval_id)) {
+                        if pick.current(s).is_some() && !pick.busy(s) {
                             let inputs = pick.inputs_mut(s);
                             inputs.chosen.insert(qid.clone(), label.clone());
                         }

@@ -2,7 +2,7 @@
 use super::*;
 use locust_core::{claude_app::Connection, door, engine_api::DoorChange};
 use rune::{ElementInfo, Env, Runtime};
-use std::{cell::RefCell, rc::Rc};
+use std::sync::{Arc, Mutex};
 
 fn state(dark: bool) -> State {
     let mut s = State::default();
@@ -68,14 +68,20 @@ impl Drop for Policy {
     fn drop(&mut self) { locust_core::org_policy::use_policy_on_this_thread(None); }
 }
 
-struct DoorLog(Rc<RefCell<Vec<DoorChange>>>);
+struct DoorLog(Arc<Mutex<Vec<DoorChange>>>);
 impl DoorLog {
     fn new() -> Self {
-        let log: Rc<RefCell<Vec<_>>> = Default::default();
+        let log: Arc<Mutex<Vec<_>>> = Default::default();
         let calls = log.clone();
-        crate::TEST_DOOR.with(|host| *host.borrow_mut() = Some(Box::new(move |change| {
-            calls.borrow_mut().push(change);
-            state(true).settings_panel.door.unwrap()
+        crate::TEST_DOOR.with(|host| *host.borrow_mut() = Some(Arc::new(move |change| {
+            calls.lock().unwrap().push(change);
+            Ok(door::State {
+                settings: door::Settings { enabled: true, editor_seen: true, ..Default::default() },
+                claude_command: Some("claude mcp add fixture".into()),
+                codex_config: Some("[mcp_servers.fixture]".into()),
+                openclaw_command: Some("openclaw mcp list".into()),
+                message: None,
+            })
         })));
         Self(log)
     }
@@ -120,7 +126,7 @@ fn the_four_switches_refuse_old_frame_presses_after_policy_changes() {
         let old_control = labelled(&rt, label);
         let _policy = Policy::deny_other_apps();
         press(&mut rt, old_control);
-        assert!(calls.0.borrow().is_empty(), "{label} reached the door from its old frame");
+        assert!(calls.0.lock().unwrap().is_empty(), "{label} reached the door from its old frame");
     }
 }
 
@@ -132,9 +138,13 @@ fn the_conversation_scope_press_names_the_folder_and_keeps_the_right_command() {
     s.settings_panel.folds.toggle("more-door-conversations");
     let mut rt = window(s, rune::FontSmoothing::Off, false);
     assert!(said(&rt).contains("your conversations in this folder, with a teammate or without one, answer a question one asks you with choices"));
+    let (wake, heard) = std::sync::mpsc::channel();
+    rt.state.settings_panel.door_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
     let e = labelled(&rt, "Let apps see your conversations");
     press(&mut rt, e);
-    assert_eq!(calls.0.borrow().as_slice(), [DoorChange::Conversations(false)]);
+    heard.recv_timeout(std::time::Duration::from_secs(30)).expect("the worker returned");
+    rt.update(|s, _| assert!(poll_door(s)));
+    assert_eq!(calls.0.lock().unwrap().as_slice(), [DoorChange::Conversations(false)]);
 }
 
 #[test]
@@ -234,4 +244,145 @@ fn the_late_claude_app_row_never_overlaps_the_settings_rows_around_it() {
             assert!(lede[1] + lede[3] <= manual[1] + 0.5, "the description clears the following hairline");
         }
     }
+}
+
+/// A stand-in for the actual host request: a test decides when the worker is allowed to answer. Recording which
+/// thread reached it catches the synchronous road without any artificial timing assumption.
+struct HeldDoor {
+    calls: std::sync::mpsc::Receiver<(DoorChange, std::sync::mpsc::Sender<Result<door::State, String>>)>,
+    wake: std::sync::mpsc::Receiver<()>,
+}
+
+impl HeldDoor {
+    fn mounted() -> (Self, Runtime<State>) {
+        locust_core::org_policy::use_policy_on_this_thread(Some(locust_core::org_policy::PolicyState {
+            path: "/fixture/policy.json".into(), present: false, policy: Default::default(), error: None,
+        }));
+        let (calls, heard) = std::sync::mpsc::channel();
+        let window_thread = std::thread::current().id();
+        crate::TEST_DOOR.with(|host| *host.borrow_mut() = Some(Arc::new(move |change| {
+            assert_ne!(std::thread::current().id(), window_thread, "the window cannot wait on the door");
+            let (answer, result) = std::sync::mpsc::channel();
+            calls.send((change, answer)).unwrap();
+            result.recv_timeout(std::time::Duration::from_secs(30)).expect("the test lets the held host answer")
+        })));
+        let mut s = state(true);
+        s.browser.initialized = true; // no process-wide browser host in a test's poll
+        s.settings_panel.landed = (Some(SettingsPageId::App), None);
+        let (wake, woke) = std::sync::mpsc::channel();
+        s.settings_panel.door_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        // A stand-in connection presents the other action that shares the busy state.
+        s.claude_app.connection = Some(Connection::NotAdded { restart: false });
+        let mut rt = window(s, rune::FontSmoothing::Off, true);
+        rt.poll = Some(crate::poll);
+        (Self { calls: heard, wake: woke }, rt)
+    }
+
+    fn called(&self, expected: DoorChange) -> std::sync::mpsc::Sender<Result<door::State, String>> {
+        let (actual, answer) = self.calls.recv_timeout(std::time::Duration::from_secs(30)).expect("the real press reaches the worker");
+        assert_eq!(actual, expected);
+        answer
+    }
+
+    fn landed(&self, rt: &mut Runtime<State>) {
+        self.wake.recv_timeout(std::time::Duration::from_secs(30)).expect("the worker wakes the window without input");
+        rt.frame(0.0);
+        rt.frame(1.0);
+    }
+}
+
+impl Drop for HeldDoor {
+    fn drop(&mut self) {
+        crate::TEST_DOOR.with(|host| *host.borrow_mut() = None);
+        locust_core::org_policy::use_policy_on_this_thread(None);
+    }
+}
+
+fn door_on_screen(rt: &Runtime<State>, label: &str) -> bool {
+    let e = labelled(rt, label);
+    crate::look::controls::switch_track_is_on(&rt.elements(), &e, &crate::look::controls::Look::new(true))
+}
+
+// LocustMcpSettings.tsx:24–34,59–90,116–119: no second action while one has not answered; the control keeps its
+// last value. Key input to the still-working Settings screen and the job's own wake land the real changed switch.
+#[test]
+fn job211_a_held_door_switch_leaves_the_window_live_and_every_mutation_disabled() {
+    let (host, mut rt) = HeldDoor::mounted();
+    const OWN: &str = "Use each teammate's own mode";
+    let control = labelled(&rt, OWN);
+    press(&mut rt, control);
+    let answer = host.called(DoorChange::OwnMode(true));
+    rt.frame(1.0);
+    assert!(!door_on_screen(&rt, OWN), "the previous value stays while the host works");
+    for label in [
+        DOOR_HEADING, OWN, "Let editors answer cards for their own turns",
+        "Let apps see your conversations", "Add to the Claude app",
+    ] {
+        let e = labelled(&rt, label);
+        assert!(!e.focusable, "{label} is disabled while another door action runs");
+        press(&mut rt, e);
+    }
+    let field = keyed(&rt, "settings-search");
+    press(&mut rt, field);
+    rt.key(rune::Key::Text("App".into()).into());
+    rt.frame(0.0);
+    assert!(keyed(&rt, "settings-search").focused);
+    assert_eq!(rt.state.settings_panel.search.text, "App", "the actual field takes keyboard input");
+    assert!(host.calls.try_recv().is_err(), "no disabled action started a second request");
+    // No more input: the job's own waker lands the confirmed value.
+    let mut next = state(true).settings_panel.door.unwrap();
+    next.settings.own_mode = true;
+    answer.send(Ok(next)).unwrap();
+    host.landed(&mut rt);
+    assert!(door_on_screen(&rt, OWN));
+    assert!(labelled(&rt, OWN).focusable);
+}
+
+// LocustMcpSettings.tsx:18–29,149–150: both read and mutation refusals preserve the real value and say the reason once.
+#[test]
+fn job211_refused_door_read_and_change_keep_the_last_value_and_show_the_component_words() {
+    let (host, mut rt) = HeldDoor::mounted();
+    let elsewhere = keyed(&rt, "settings-nav-appearance");
+    press(&mut rt, elsewhere);
+    let app = keyed(&rt, "settings-nav-app");
+    press(&mut rt, app);
+    let read = host.called(DoorChange::Read);
+    assert!(door_on_screen(&rt, DOOR_HEADING));
+    read.send(Err("private transport detail".into())).unwrap();
+    host.landed(&mut rt);
+    assert!(door_on_screen(&rt, DOOR_HEADING));
+    assert_eq!(keyed(&rt, "door-status").role, "status");
+    assert!(said(&rt).contains(DOOR_READ_FAILED));
+    assert!(!said(&rt).contains("private transport detail"));
+    let toggle = labelled(&rt, DOOR_HEADING);
+    press(&mut rt, toggle);
+    let change = host.called(DoorChange::Enabled(false));
+    assert!(!said(&rt).contains(DOOR_READ_FAILED), "a new press clears the old failure");
+    change.send(Err("another private transport detail".into())).unwrap();
+    host.landed(&mut rt);
+    assert!(door_on_screen(&rt, DOOR_HEADING));
+    assert!(labelled(&rt, DOOR_HEADING).focusable);
+    assert!(said(&rt).contains(DOOR_CHANGE_FAILED));
+    assert!(!said(&rt).contains("another private transport detail"));
+}
+
+// LocustMcpSettings.tsx:18–22: leaving the section makes the previous read's answer ineligible, even if another
+// copy of the row is mounted before it gets home.
+#[test]
+fn job211_a_late_read_cannot_replace_the_remounted_door_section() {
+    let (host, mut rt) = HeldDoor::mounted();
+    let click = |rt: &mut Runtime<State>, name: &str| { let e = keyed(rt, name); press(rt, e); };
+    click(&mut rt, "settings-nav-appearance");
+    click(&mut rt, "settings-nav-app");
+    let first = host.called(DoorChange::Read);
+    click(&mut rt, "settings-nav-appearance");
+    click(&mut rt, "settings-nav-app");
+    first.send(Ok(door::State::default())).unwrap(); // obsolete, falsely saying Off
+    let second = host.called(DoorChange::Read);
+    rt.frame(1.0);
+    assert!(door_on_screen(&rt, DOOR_HEADING), "an obsolete Off did not replace the last known On");
+    second.send(Ok(state(true).settings_panel.door.unwrap())).unwrap();
+    host.landed(&mut rt);
+    assert!(door_on_screen(&rt, DOOR_HEADING));
+    assert!(labelled(&rt, DOOR_HEADING).focusable);
 }

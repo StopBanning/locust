@@ -175,6 +175,7 @@ pub(super) const SWEEPS_BEFORE_GIVING_UP: u8 = 4;
 fn check_again(s: &mut State) {
     s.settings_panel.agent_sweeps = 0;
     s.settings_panel.agents_gave_up = false;
+    s.settings_panel.agents_recheck.cancel();
     invalidate();
     request(s);
 }
@@ -197,8 +198,25 @@ fn after_a_sweep(s: &mut State) {
         p.agents_gave_up = true;
         return;
     }
+    arm_recheck(s);
+}
+
+#[cfg(test)]
+thread_local! {
+    static RECHECK_CLOCK: std::cell::RefCell<Option<Box<dyn FnOnce(std::time::Duration) + Send>>> =
+        std::cell::RefCell::new(None);
+}
+
+fn arm_recheck(s: &mut State) {
+    if s.settings_panel.agents_gave_up || s.settings_panel.agents_recheck.is_pending() {
+        return;
+    }
     #[cfg(not(test))]
-    p.agents_recheck.request((), |()| std::thread::sleep(RECHECK));
+    s.settings_panel.agents_recheck.request((), |()| std::thread::sleep(RECHECK));
+    #[cfg(test)]
+    if let Some(clock) = RECHECK_CLOCK.with(|clock| clock.borrow_mut().take()) {
+        s.settings_panel.agents_recheck.request(RECHECK, clock);
+    }
 }
 
 /// The background check's answer, when it lands; and an install's latest line and its end.
@@ -218,6 +236,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         Some(Err(_)) => {
             // Keep prior readings and never pass internal error details to the box (Composer.tsx:1181–1182).
             s.settings_panel.agents_discovery_error = true;
+            arm_recheck(s);
             true
         }
         None => false,
@@ -231,6 +250,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.settings_panel.artifacts = found;
         changed = true;
     }
+    changed |= poll_setup_notes(s);
     read_setup(s);
     if let Some(setup) = s.settings_panel.setup_job.take() {
         s.settings_panel.setup = setup;
@@ -242,9 +262,19 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
     changed |= poll_updates(s);
+    if s.agents_install.clock.take().is_some()
+        && let Some(started) = s.agents_install.started
+        && s.agents_install_job.is_pending()
+    {
+        s.agents_install.elapsed = started.elapsed().as_secs();
+        s.agents_install.arm_clock();
+        changed = true;
+    }
     if let Some((id, outcome)) = s.agents_install_job.take() {
         // An install finishing is the one moment npm's answer can have changed: the next sweep asks it again.
         forget_npm();
+        s.agents_install.clock.cancel();
+        s.agents_install.started = None;
         let installed = outcome.is_ok();
         s.agents_install.outcome = Some((id, outcome));
         // Installed: discovery looks again, and the row moves on to Sign in or ready.
@@ -292,6 +322,59 @@ fn read_artifacts(s: &mut State) {
         let installed: Vec<&str> = listed.iter().map(String::as_str).collect();
         locust_core::runtime_artifacts::read_runtime_artifacts(&installed, &home)
     });
+}
+
+type SetupNotes = std::collections::BTreeMap<String, Vec<String>>;
+type SetupNotesKey = (std::path::PathBuf, std::path::PathBuf, u64);
+
+#[derive(Default)]
+pub(super) struct SetupNotesJob {
+    pub(super) history: u64,
+    job: Latest<(SetupNotesKey, SetupNotes)>,
+    requested: Option<SetupNotesKey>,
+    notes: SetupNotes,
+    cache: std::sync::Arc<std::sync::Mutex<locust_core::setup_notes::LedgerNotes>>,
+}
+
+impl SetupNotesJob {
+    pub(super) fn set_waker(&self, waker: rune::Waker) {
+        self.job.set_waker(waker);
+    }
+}
+
+fn poll_setup_notes(s: &mut State) -> bool {
+    let current = s.data.as_ref().map(|store| (
+        store.root().to_path_buf(), store.electron().to_path_buf(), s.agent_setup_notes.history,
+    ));
+    let showing = crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Runtimes)
+        && crate::pages::is(s, crate::pages::Page::Settings);
+    let notes = &mut s.agent_setup_notes;
+    let mut changed = false;
+    if notes.requested.as_ref().map(|key| (&key.0, &key.1)) != current.as_ref().map(|key| (&key.0, &key.1)) {
+        changed = !notes.notes.is_empty();
+        notes.notes.clear();
+    }
+    if let Some((key, answer)) = notes.job.take()
+        && Some(&key) == current.as_ref()
+    {
+        changed |= notes.notes != answer;
+        notes.notes = answer;
+    }
+    if let (Some(key), Some(store)) = (current, s.data.as_ref())
+        && notes.requested.as_ref() != Some(&key)
+        && showing
+    {
+        let runs: Vec<_> = s.ledger_summaries.values()
+            .map(|run| (run.mission_id.clone(), run.runtime.clone(), run.created_at.clone()))
+            .collect();
+        notes.requested = Some(key.clone());
+        let cache = notes.cache.clone();
+        notes.job.request((key, store.clone(), runs), move |(key, store, runs)| {
+            let answer = locust_core::invariants::lock(&cache).read(&store, runs);
+            (key, answer)
+        });
+    }
+    changed
 }
 
 /// What each agent has set up for itself (App.tsx's `readRuntimeSetup`, with the project folder when one is chosen):
@@ -593,6 +676,9 @@ pub(super) struct Installing {
     pub line: std::sync::Arc<std::sync::Mutex<String>>,
     /// The line as last drawn.
     pub shown: String,
+    started: Option<std::time::Instant>,
+    elapsed: u64,
+    clock: Latest<()>,
     pub outcome: Option<InstallAnswer>,
     vendor_visit: VendorVisit,
     /// Independent results keep one agent's pending sign-in from replacing another's.
@@ -600,6 +686,21 @@ pub(super) struct Installing {
     sign_in_threads: std::collections::HashMap<String, String>,
     #[cfg(test)]
     sign_in_fixture: Option<SignInFixture>,
+}
+
+impl Installing {
+    fn arm_clock(&self) {
+        self.clock.request((), |()| std::thread::sleep(std::time::Duration::from_secs(1)));
+    }
+
+    pub(super) fn set_waker(&self, waker: rune::Waker) {
+        self.clock.set_waker(waker);
+    }
+
+    fn progress(&self) -> String {
+        let line = if self.shown.is_empty() { "checking for npm…" } else { &self.shown };
+        format!("{}s · {line}", self.elapsed)
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -623,7 +724,7 @@ pub(super) fn use_installer(installer: &'static locust_core::agent_install::Inst
 /// tests never run npm: without a stand-in of their own, nothing is installed.
 fn install(s: &mut State, id: String, name: String) {
     // A greyed button still takes a press: while npm cannot be run, Install starts nothing.
-    if s.agents_install_job.is_pending() || npm_missing() {
+    if s.agents_install.started.is_some() || s.agents_install_job.is_pending() || npm_missing() {
         return;
     }
     let stand_in = *STAND_IN.lock().unwrap_or_else(|e| e.into_inner());
@@ -636,12 +737,24 @@ fn install(s: &mut State, id: String, name: String) {
     s.agents_install.id = Some(id.clone());
     s.agents_install.line = line.clone();
     s.agents_install.shown.clear();
+    s.agents_install.started = Some(std::time::Instant::now());
+    s.agents_install.elapsed = 0;
+    s.agents_install.arm_clock();
     s.agents_install.outcome = None;
     s.agents_install_job.request((id, name, line, installer), |(id, name, line, installer)| {
         let Some(installer) = installer else {
             return (id, Err(locust_core::agent_install::Failure { what: "No install runs in a test.".into(), next: "Nothing was changed.".into(), restart: false, command: None }));
         };
-        let outcome = installer.install(&id, &name, None, &mut |said| *line.lock().unwrap_or_else(|e| e.into_inner()) = said.to_owned());
+        // A fault is an answer too: without one the row would say Installing for good.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            installer.install(&id, &name, None, &mut |said| *line.lock().unwrap_or_else(|e| e.into_inner()) = said.to_owned())
+        }))
+        .unwrap_or_else(|_| Err(locust_core::agent_install::Failure {
+            what: format!("{name} was not installed."),
+            next: "The install stopped on a fault in Locust. Try again.".into(),
+            restart: false,
+            command: None,
+        }));
         (id, outcome)
     });
 }
@@ -731,19 +844,18 @@ fn forget_npm() {
 
 /// What a NOT INSTALLED row npm installs offers: Install, npm's latest line while it runs, and how it ended. While npm
 /// cannot be run, Install is off and the row says why; its line stays there to run by hand.
-fn install_part(s: &State, l: &crate::look::controls::Look, f: &Found, command: String, for_home: bool) -> El {
+fn install_action(s: &State, l: &crate::look::controls::Look, f: &Found, for_home: bool) -> El {
     let mine = s.agents_install.id.as_deref() == Some(f.id.as_str());
-    let running = s.agents_install_job.is_pending();
+    let running = s.agents_install.started.is_some() || s.agents_install_job.is_pending();
     let npm_missing = npm_missing();
-    let mut part = col().gap(6.0);
     let (id, name) = (f.id.clone(), f.display_name.clone());
     let label = if running && mine { "Installing\u{2026}" } else { "Install" };
     let key = format!("agents-install-{}", f.id);
     let disabled = running || npm_missing;
     if for_home && running && mine {
         // FirstLaunch.tsx:786–787 gives the active install a plain status in the cell.
-        return part.child(text(label).key(key).font(type_::RUNTIME_INSTALL_TAG)
-            .color(l.c("text-muted")).single_line().role("status"));
+        return text(label).key(key).font(type_::RUNTIME_INSTALL_TAG)
+            .color(l.c("text-muted")).single_line().role("status");
     }
     let recommended = for_home && f.id == agents::FREE_START_RUNTIME;
     let mut button = if for_home && !recommended {
@@ -759,15 +871,22 @@ fn install_part(s: &State, l: &crate::look::controls::Look, f: &Found, command: 
     } else if for_home && !running {
         button = button.help(agents::install_sentence(&f.id, &f.display_name));
     }
-    part = part.child(button.on_press(move |s: &mut State| install(s, id.clone(), name.clone())));
+    button.on_press(move |s: &mut State| install(s, id.clone(), name.clone()))
+}
+
+fn install_detail(s: &State, l: &crate::look::controls::Look, f: &Found, command: String, for_home: bool) -> El {
+    let mine = s.agents_install.id.as_deref() == Some(f.id.as_str());
+    let running = s.agents_install.started.is_some() || s.agents_install_job.is_pending();
+    let npm_missing = npm_missing();
+    let mut part = col().gap(6.0);
     if npm_missing {
         part = part.child(text(locust_core::npm_check::NPM_MISSING.to_owned()).font(l.ty.body).color(l.c("amber-text")).wrap().key(format!("agents-install-npm-{}", f.id)));
     }
-    if mine && running && !s.agents_install.shown.is_empty() {
-        part = part.child(text(s.agents_install.shown.clone()).font(l.ty.mono).color(l.c("text-muted")).wrap_anywhere().key(format!("agents-install-line-{}", f.id)));
+    if mine && running {
+        part = part.child(text(s.agents_install.progress()).font(l.ty.mono).color(l.c("text-muted")).wrap_anywhere().key(format!("agents-install-line-{}", f.id)));
     }
     let failed = match &s.agents_install.outcome {
-        Some((id, Err(failure))) if mine && id == &f.id && !running => Some(failure),
+        Some((id, Err(failure))) if for_home && mine && id == &f.id && !running => Some(failure),
         _ => None,
     };
     // Screens.tsx:2434–2440: a working Install already does this. Keep the manual line
@@ -1351,6 +1470,13 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
             words = words.child(crate::agent_card_ui::settings_meters(&l, said, now)
                 .key(format!("agents-inline-usage-{}", f.id)));
         }
+        if !for_home && let Some(notes) = s.agent_setup_notes.notes.get(&f.id) {
+            // Screens.tsx:2418–2422; shell.css:8589–8607.
+            for (index, line) in locust_core::setup_notes::row_lines(&f.display_name, notes).into_iter().enumerate() {
+                words = words.child(text(line).font(type_::BODY).color(l.c("text-muted")).wrap_anywhere()
+                    .key(format!("agents-setup-note-{}-{index}", f.id)));
+            }
+        }
         // What an Agent Client Protocol agent told Locust it can do, at its last run (W12): read as the row is drawn,
         // never by asking the CLI again.
         if let Some(said) = locust_core::acp_capabilities::said_by(&f.id) {
@@ -1363,10 +1489,20 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
             }
             words = words.child(abilities);
         }
+        let mut settings_install = None;
         if status.tag == "NOT INSTALLED"
             && let Some(command) = agents::install_command(&f.id)
         {
-            words = words.child(install_part(s, &l, &f, command, for_home));
+            let action = install_action(s, &l, &f, for_home);
+            if for_home {
+                words = words.child(action);
+            } else {
+                settings_install = Some(action);
+            }
+            if for_home || npm_missing() || (s.agents_install.started.is_some() || s.agents_install_job.is_pending())
+                && s.agents_install.id.as_deref() == Some(f.id.as_str()) {
+                words = words.child(install_detail(s, &l, &f, command, for_home));
+            }
         } else if for_home && status.tag == "NOT INSTALLED"
             && let Some(agents::RuntimeInstallFacts { install: agents::RuntimeInstall::Vendor(url), .. }) =
                 agents::runtime_install_facts(&f.id)
@@ -1413,6 +1549,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
         };
         let runtime_row = row().gap(l.t.px("space-5")).w_full().child(words).children((!ready_on_home && !sign_in_on_home).then_some(tag))
             .children(sign_in.then(|| sign_in_part(s, &l, &f.id, &f.display_name, again, if for_home { SignInSurface::Home } else { SignInSurface::Settings })).flatten())
+            .children(settings_install)
             .key(format!("agents-row-{}", f.id));
         if for_home {
             // The first pair has no top stroke. Later pairs (and an odd
@@ -1443,6 +1580,15 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
         body = body.child(text(said.clone()).font(l.ty.body).color(l.c("amber-text")).wrap());
     }
     body = body.child(list);
+    if !for_home && s.agents_install.started.is_none() && !s.agents_install_job.is_pending()
+        && let Some((id, Err(failure))) = &s.agents_install.outcome
+    {
+        body = body.child(col().gap(l.t.px("space-2"))
+            .child(text(format!("{} {}", failure.what, failure.next))
+                .font(type_::BODY).color(l.c("text-primary")).wrap_anywhere()
+                .role("alert").key("agents-install-refusal"))
+            .children(failure.command.clone().map(|command| copy_line(&l, format!("agents-copy-install-{id}"), command))));
+    }
     if !deferred.is_empty() {
         let flags: Vec<bool> = deferred.iter().map(|(f, _)| agents::install_command(&f.id).is_some()).collect();
         let sentence = crate::boot_view::deferred_others_sentence(&flags);

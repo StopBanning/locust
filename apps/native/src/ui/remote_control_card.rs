@@ -5,7 +5,6 @@
 
 use super::*;
 use locust_core::remote_control::{NEEDS_SIGN_IN, ONLY_THE_START, Phase, REMOTE_CONTROL_LABEL, RemoteControl, says};
-#[cfg(test)]
 use locust_core::remote_control::RemoteControlState;
 use std::{path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicU8, Ordering}}};
 
@@ -14,6 +13,7 @@ struct Service {
     control: RemoteControl,
     folder: Arc<Mutex<PathBuf>>,
     pending: Arc<AtomicU8>,
+    answer: Arc<Mutex<Option<RemoteControlState>>>,
 }
 
 #[cfg(not(test))]
@@ -49,7 +49,7 @@ fn service(s: &State) -> Option<Service> {
         let on_launch = folder.clone();
         let control = RemoteControl::new(Arc::new(locust_core::remote_control::RealLauncher { store: s.data.clone() }),
             Box::new(move || on_launch.lock().unwrap_or_else(|e| e.into_inner()).clone()));
-        *held = Some(Service { control, folder, pending: Arc::new(AtomicU8::new(0)) });
+        *held = Some(Service { control, folder, pending: Arc::new(AtomicU8::new(0)), answer: Arc::new(Mutex::new(None)) });
     }
     held.clone()
     }
@@ -58,7 +58,7 @@ fn service(s: &State) -> Option<Service> {
 #[cfg(test)]
 pub(super) fn use_service(service: RemoteControl) {
     TEST_SERVICE.with(|slot| slot.replace(Some(Service {
-        control: service, folder: Arc::new(Mutex::new(PathBuf::new())), pending: Arc::new(AtomicU8::new(0)),
+        control: service, folder: Arc::new(Mutex::new(PathBuf::new())), pending: Arc::new(AtomicU8::new(0)), answer: Arc::new(Mutex::new(None)),
     })));
 }
 
@@ -75,19 +75,83 @@ pub(super) fn dispose() {
     }
 }
 
-/// What the server is doing, read while Settings is open (Electron reads it every second).
-pub(super) fn poll(s: &mut State) -> bool {
-    if !crate::pages::is(s, crate::pages::Page::Settings) {
+/// The RemoteControlSetting mounts on the AI agents page only (Screens.tsx:2337–2345).
+/// Its read is asynchronous and single-flight, including when the launch holds the core's
+/// state lock. Never acquire that lock from the window's poll.
+pub(crate) struct ServerRead {
+    due: Option<f64>,
+    mount_wake: bool,
+    job: Latest<RemoteControlState>,
+    wake: Option<Waker>,
+}
+
+impl Default for ServerRead {
+    fn default() -> Self {
+        Self { due: None, mount_wake: false, job: Latest::default().own_workers(), wake: None }
+    }
+}
+
+pub(super) fn set_waker(s: &mut State, wake: Waker) {
+    s.remote_control_read.job.set_waker(wake.clone());
+    s.remote_control_read.wake = Some(wake);
+}
+
+fn mounted(s: &State, tx: &Tx) -> bool {
+    tx.shown()
+        && crate::pages::is(s, crate::pages::Page::Settings)
+        && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Runtimes)
+        && s.settings_panel.agents.as_ref().is_some_and(|found|
+            found.iter().any(|agent| agent.id == "claude" && agent.installed))
+}
+
+/// RemoteControlSetting.tsx:13–24: read on mount, then once a second, with no
+/// overlapping reads. An answer from a card that has gone away never lands.
+pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    const EVERY: f64 = 1.0;
+    if !mounted(s, tx) {
+        if s.remote_control_read.due.take().is_some() {
+            s.remote_control_read.job.cancel();
+        }
+        s.remote_control_read.mount_wake = false;
         return false;
     }
     let Some(service) = service(s) else { return false };
     let finished = service.pending.compare_exchange(2, 0, Ordering::AcqRel, Ordering::Acquire).is_ok();
-    let now = service.control.snapshot();
-    if s.remote_control.as_ref() == Some(&now) {
-        return finished;
+    let read = &mut s.remote_control_read;
+    let first = read.due.is_none();
+    let due = read.due.is_none_or(|due| now >= due - 1e-6);
+    if due {
+        let next = read.due.map_or(now + EVERY, |due| due + (1.0 + ((now - due) / EVERY).max(0.0).floor()) * EVERY);
+        read.due = Some(next);
+        tx.wake_after(Duration::from_secs_f64((next - now).max(0.0)));
     }
-    s.remote_control = Some(now);
-    true
+    // The toggle's completed answer has priority over an older status read.
+    if finished {
+        read.job.cancel();
+    }
+    let mut changed = finished;
+    if first {
+        // The initial switch is unavailable until this mount has its answer.
+        changed |= s.remote_control.take().is_some();
+    }
+    let answer = if finished {
+        let answer = service.answer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // A toggle that completed after its card unmounted still affected the
+        // server, but this new mount asks afresh (React's effect in :13–24).
+        if first { None } else { answer }
+    } else {
+        read.job.take()
+    };
+    if let Some(answer) = answer {
+        if s.remote_control.as_ref() != Some(&answer) {
+            s.remote_control = Some(answer);
+            changed = true;
+        }
+    }
+    if (due || finished && s.remote_control.is_none()) && !read.job.is_pending() {
+        read.job.request(service.control, |control| control.snapshot());
+    }
+    changed
 }
 
 pub(super) fn toggle(s: &mut State) {
@@ -96,16 +160,18 @@ pub(super) fn toggle(s: &mut State) {
     if state.phase == Phase::Stopping || managed() {
         return;
     }
-    start_request(service, launch_folder(s), !state.enabled);
+    start_request(service, launch_folder(s), !state.enabled, s.remote_control_read.wake.clone());
 }
 
 // RemoteControlSetting.tsx:26–31,73: the window refuses another press until this request returns.
-fn start_request(service: Service, folder: PathBuf, on: bool) -> bool {
+fn start_request(service: Service, folder: PathBuf, on: bool, wake: Option<Waker>) -> bool {
     if service.pending.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() { return false; }
     *service.folder.lock().unwrap_or_else(|e| e.into_inner()) = folder;
     std::thread::spawn(move || {
-        service.control.set_enabled(on);
+        let answer = service.control.set_enabled(on);
+        *service.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
         service.pending.store(2, Ordering::Release);
+        if let Some(wake) = wake { wake(); }
     });
     true
 }
@@ -159,6 +225,17 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
                 .child(note(&lede).mb(l.t.px("space-4"))
                     .key("remote-control-lede").role(if state.is_some() { "status" } else { "text" })))
             .child(switch));
+    // Poll runs before the navigation press in a frame. The real card's
+    // first layout must ask for a data frame even on an otherwise idle page.
+    if s.remote_control_read.due.is_none() && !s.remote_control_read.mount_wake {
+        out = out.on_layout_tx(|s: &mut State, _, tx| {
+            if mounted(s, tx) && s.remote_control_read.due.is_none() && !s.remote_control_read.mount_wake {
+                s.remote_control_read.mount_wake = true;
+                tx.wake_after(Duration::ZERO);
+            }
+            tx.live_only();
+        });
+    }
     if let Some(state) = state
         && (!state.stdout.is_empty() || !state.stderr.is_empty() || state.error.is_some() || state.truncated)
     {

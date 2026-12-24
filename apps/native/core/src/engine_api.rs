@@ -16,8 +16,82 @@ use crate::{
 };
 use std::sync::{Arc, OnceLock};
 
+/// A coherent presentation answer, not permission to act. A missing snapshot
+/// means that the engine has not answered this generation; it does not mean
+/// that its runs, requests or checks have ended.
+#[derive(Default)]
+pub struct PresentationReads {
+    pub running: Vec<String>,
+    pub mid_turn: Vec<String>,
+    pub checks: Vec<(String, String)>,
+    pub waiting: Vec<Request>,
+    pub chat_changes: u64,
+    pub(crate) acp_capabilities: serde_json::Map<String, serde_json::Value>,
+    pub(crate) start_labels: std::collections::BTreeMap<String, String>,
+    pub end_attention: Option<(Vec<String>, Vec<String>)>,
+    pub(crate) fingerprint: u64,
+}
+
+impl PresentationReads {
+    pub fn owns(&self, conversation: &str) -> bool {
+        self.running.iter().any(|id| id == conversation)
+    }
+    pub fn may_tell_of_end(&self, mission: &str) -> Option<bool> {
+        let (unsaid, carried) = self.end_attention.as_ref()?;
+        if unsaid.iter().any(|id| id == mission) { return None; }
+        Some(!carried.iter().any(|id| id == mission))
+    }
+    pub fn start_label(&self, id: &str) -> Option<&str> {
+        self.start_labels.get(id).map(String::as_str)
+    }
+    pub fn takes_mid_turn(&self, mission: &str) -> bool {
+        !mission.is_empty() && self.mid_turn.iter().any(|id| id == mission)
+    }
+
+    /// Whether a new answer changes what a data pass paints. The wire
+    /// fingerprint includes card wording (including optional tool metadata).
+    /// Local stand-ins have no wire fingerprint, so compare their live fields.
+    pub fn same_presentation(&self, other: &Self) -> bool {
+        if self.fingerprint != 0 && other.fingerprint != 0 {
+            return self.fingerprint == other.fingerprint && self.mid_turn == other.mid_turn;
+        }
+        self.running == other.running && self.mid_turn == other.mid_turn && self.checks == other.checks
+            && self.chat_changes == other.chat_changes && self.start_labels == other.start_labels
+            && self.end_attention == other.end_attention
+            && self.waiting.len() == other.waiting.len()
+            && self.waiting.iter().zip(&other.waiting).all(|(a,b)|
+                a.approval_id == b.approval_id && a.mission_id == b.mission_id && a.kind == b.kind
+                && a.runtime == b.runtime && a.summary == b.summary && a.detail == b.detail
+                && a.cwd == b.cwd && a.requested_at == b.requested_at && a.always_covers == b.always_covers
+                && a.always_key == b.always_key && a.data_sent_says == b.data_sent_says
+                && a.reversible_says == b.reversible_says && a.patch == b.patch && a.claude_input == b.claude_input
+                && a.skippable == b.skippable && a.answer_in == b.answer_in && a.questions == b.questions)
+    }
+
+    /// Only for an in-memory engine: the local owner and explicit stand-ins
+    /// whose read methods take short memory locks, never perform transport I/O.
+    /// Not the default implementation for arbitrary EngineApi implementations.
+    pub fn from_local(engine: &dyn EngineApi) -> Arc<Self> {
+        Arc::new(Self {
+            running: engine.running(), mid_turn: engine.taking_mid_turn(),
+            checks: engine.running_checks(), waiting: engine.waiting(),
+            // ACP has its own accessor; its local store may load/save on disk.
+            chat_changes: engine.chat_changes(), acp_capabilities: Default::default(),
+            start_labels: engine.start_labels(),
+            end_attention: Some(engine.end_attention_state()),
+            fingerprint: 0,
+        })
+    }
+}
+
 /// Turns, cards and endings: what a window, Quick Ask or `--ask` asks of the engine.
 pub trait EngineApi: std::marker::Send + Sync {
+    /// Presentation only. Never call a transport, wait on a worker, or infer
+    /// that an absent answer has no runs. A stand-in must opt in explicitly.
+    fn presentation_snapshot(&self) -> Option<Arc<PresentationReads>> { None }
+    /// Drain messages already received by the presentation reader.
+    fn presentation_room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> { Vec::new() }
+
     /// Opt the window, not Quick Ask or the MCP bridge, into the engine's push feed of admitted starts.
     fn watch_conversation_starts(&self) {}
     /// Start or continue a turn. Returns once its ledger exists; the window follows the ledger file.
@@ -183,6 +257,13 @@ pub enum DoorChange {
 pub struct InProcess;
 
 impl EngineApi for InProcess {
+    fn presentation_snapshot(&self) -> Option<Arc<PresentationReads>> {
+        Some(PresentationReads::from_local(self))
+    }
+    fn presentation_room_notices(&self) -> Vec<crate::room_tasks::RoomNotice> {
+        native::take_room_notices()
+    }
+
     fn acp_capabilities(&self) -> serde_json::Map<String, serde_json::Value> {
         crate::acp_capabilities::local_snapshot()
     }

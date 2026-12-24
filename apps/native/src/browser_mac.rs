@@ -400,11 +400,17 @@ impl BrowserDelegate {
             let Some(at) = all.iter().position(|one| std::ptr::eq(&*one.download, download)) else { return };
             all.remove(at)
         };
-        if !finished {
-            let _ = std::fs::remove_file(&coming.waiting);
-        } else if let Err(why) = rules::keep_download(&coming.waiting, &coming.chosen) {
-            crate::invariants::lock(&self.ivars().host).say(format!("That file was not saved: {why}"));
-        }
+        // Only owned Rust paths and the existing notice mailbox cross this
+        // boundary. The WKDownload and its retained delegate stay on AppKit.
+        let (waiting, chosen) = (coming.waiting, coming.chosen);
+        let host = self.ivars().host.clone();
+        std::thread::spawn(move || {
+            if !finished {
+                let _ = std::fs::remove_file(&waiting);
+            } else if let Err(why) = rules::keep_download(&waiting, &chosen) {
+                crate::invariants::lock(&host).say(format!("That file was not saved: {why}"));
+            }
+        });
     }
 }
 struct Page {

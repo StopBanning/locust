@@ -785,3 +785,122 @@ fn a_routines_fix_opens_with_the_words_the_thread_reads_it_by_missionview_ts_fix
     let prompt = crate::routine_runner::goal_fix_prompt(&check, 1, 2);
     assert!(prompt.starts_with("The check `node check.js` failed after the work above (fix 1 of 2). The end of its output:"), "{prompt}");
 }
+
+#[test]
+fn check_fix_orders_stop_growing_and_keep_active_chains_and_newest_sent() {
+    let cf = CheckFix::new();
+    let passed = CheckFixResultOrNoEdits::Result(EditCheckResult {
+        command: "npm test".into(),
+        outcome: EditCheckOutcome::Passed,
+        new_lines: vec![],
+        unchanged: false,
+        first: false,
+        lines: None,
+        before: None,
+    });
+    let turn = |id: &str| CheckedTurn { mission_id: id.into(), ..person_turn() };
+
+    // Keep two active fix chains still running while 600 other fix chains finish.
+    for i in 0..2 {
+        cf.on_checked(
+            &turn(&format!("live_person_{i}")),
+            failed_check(&["FAIL live"], Some(&[])),
+            |_| Some(2),
+            |_| false,
+            |_| "Wren".into(),
+            |_| FixStartOutcome::Ok { mission_id: format!("live_fix_{i}") },
+            |_, _, _| {},
+        );
+    }
+    for i in 0..600 {
+        let fix_id = format!("done_fix_{i}");
+        cf.on_checked(
+            &turn(&format!("done_person_{i}")),
+            failed_check(&["FAIL a"], Some(&[])),
+            |_| Some(2),
+            |_| false,
+            |_| "Wren".into(),
+            |_| FixStartOutcome::Ok { mission_id: fix_id.clone() },
+            |_, _, _| {},
+        );
+        cf.on_checked(
+            &fix_turn(&fix_id, 1),
+            passed.clone(),
+            |_| Some(2),
+            |_| false,
+            |_| "Wren".into(),
+            |_| panic!("passing check must not start another fix"),
+            |_, _, _| {},
+        );
+    }
+
+    let state = cf.state.lock().unwrap();
+    assert_eq!(state.chains.len(), 2, "both still-running fix chains stay");
+    assert_eq!(state.chain_order.len(), 2, "completed chains must leave chain_order too");
+    assert!(state.chains.contains_key("live_fix_0") && state.chains.contains_key("live_fix_1"));
+    assert_eq!(state.sent.len(), REMEMBERED);
+    assert_eq!(state.sent_order.len(), REMEMBERED);
+    assert!(state.sent.contains("done_person_599"), "newest sent turn is kept");
+    assert!(!state.sent.contains("done_person_0"), "oldest sent turn was evicted");
+}
+
+#[test]
+fn a_retried_turn_is_not_evicted_early_from_sent_by_an_earlier_start_error() {
+    let cf = CheckFix::new();
+    let turn = |id: &str| CheckedTurn { mission_id: id.into(), ..person_turn() };
+
+    // First attempt fails to start -> unmark_sent removes it so it can retry.
+    cf.on_checked(
+        &turn("retried"),
+        failed_check(&["FAIL a"], Some(&[])),
+        |_| Some(2),
+        |_| false,
+        |_| "Wren".into(),
+        |_| FixStartOutcome::Error { message: "offline".into() },
+        |_, _, _| {},
+    );
+    // 499 other turns succeed.
+    for i in 0..(REMEMBERED - 1) {
+        cf.on_checked(
+            &turn(&format!("other_{i}")),
+            failed_check(&["FAIL a"], Some(&[])),
+            |_| Some(2),
+            |_| false,
+            |_| "Wren".into(),
+            |_| FixStartOutcome::Ok { mission_id: format!("other_fix_{i}") },
+            |_, _, _| {},
+        );
+    }
+    // Now `retried` retries and succeeds (500th live entry in `sent`), followed by 1 more turn
+    // (evicting `other_0`, NOT `retried`).
+    let mut started = 0usize;
+    cf.on_checked(
+        &turn("retried"),
+        failed_check(&["FAIL a"], Some(&[])),
+        |_| Some(2),
+        |_| false,
+        |_| "Wren".into(),
+        |_| { started += 1; FixStartOutcome::Ok { mission_id: "retried_fix".into() } },
+        |_, _, _| {},
+    );
+    cf.on_checked(
+        &turn("after_retry"),
+        failed_check(&["FAIL a"], Some(&[])),
+        |_| Some(2),
+        |_| false,
+        |_| "Wren".into(),
+        |_| FixStartOutcome::Ok { mission_id: "after_retry_fix".into() },
+        |_, _, _| {},
+    );
+    // A second notification for `retried` must still be suppressed because it is one of the 2 newest turns.
+    cf.on_checked(
+        &turn("retried"),
+        failed_check(&["FAIL a"], Some(&[])),
+        |_| Some(2),
+        |_| false,
+        |_| "Wren".into(),
+        |_| { started += 1; FixStartOutcome::Ok { mission_id: "duplicate_fix".into() } },
+        |_, _, _| {},
+    );
+    assert_eq!(started, 1, "a retried turn must not lose its sent guard early and start a duplicate fix");
+}

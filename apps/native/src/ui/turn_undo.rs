@@ -63,8 +63,13 @@ pub(super) struct Panel {
     undoing: bool,
     refusal: Option<(PathBuf, String, String)>,
     asked: Option<ReadScope>,
+    retries: HashMap<String, ReadRetry>,
+}
+
+#[derive(Clone, Default)]
+struct ReadRetry {
     tries: u32,
-    retry_at: Option<f64>,
+    due: Option<f64>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -85,11 +90,16 @@ fn folder(s: &State) -> Option<PathBuf> {
 }
 
 fn turns(s: &State) -> Vec<String> {
-    s.ledger.as_ref().map(|pane| pane.snapshot.turn_metas.iter().map(|m| m.mission_id.clone()).collect()).unwrap_or_default()
+    // A follow-up is one turn, not the whole conversation. The last record
+    // remains a finished card while a new send is still being admitted.
+    let Some(pane) = s.ledger.as_ref() else { return Vec::new() };
+    let active = pane.snapshot.running.then(|| pane.snapshot.tip.as_str()).filter(|id| !id.is_empty());
+    pane.snapshot.turn_metas.iter()
+        .filter(|meta| active != Some(meta.mission_id.as_str()))
+        .map(|meta| meta.mission_id.clone()).collect()
 }
 
 fn ask(s: &mut State, scope: ReadScope, ids: Vec<String>) {
-    s.turn_undo.retry_at = None;
     // setup gives the pet redraws the same window waker the other jobs use.
     if let Some(wake) = s.pet_faces.waker.borrow().clone() {
         s.turn_undo_job.set_waker(wake);
@@ -129,6 +139,7 @@ fn read_scope(s: &State) -> Option<ReadScope> {
     Some(ReadScope { folder: folder(s)?, turns: turns(s), running: turn_running(s) })
 }
 
+#[cfg(test)]
 fn awaiting_state(scope: &ReadScope, states: &HashMap<String, UndoState>) -> Vec<String> {
     scope.turns.iter().filter(|id| matches!(states.get(id.as_str()), None | Some(UndoState::None))).cloned().collect()
 }
@@ -142,17 +153,14 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let current = read_scope(s);
     match s.turn_undo_job.take() {
         Some(Answer::States(scope, states)) if current.as_ref() == Some(&scope) => {
-            s.turn_undo.tries += 1;
-            s.turn_undo.states.extend(states);
-            // TurnUndo.tsx:43–48: the delay starts when the answer arrives, not when it was requested.
-            if !scope.running && s.turn_undo.tries < 20
-                && !awaiting_state(&scope, &s.turn_undo.states).is_empty()
-                && s.turn_undo.asked.as_ref() == Some(&scope)
-            {
-                s.turn_undo.retry_at = Some(now + RETRY_SECONDS);
-                tx.wake_after(Duration::from_secs_f64(RETRY_SECONDS));
-            } else {
-                s.turn_undo.retry_at = None;
+            // TurnUndo.tsx:43–48: each card has its own twentieth-answer
+            // ceiling and its own 750ms deadline, counted from that answer.
+            for (id, state) in states {
+                let retry = s.turn_undo.retries.entry(id.clone()).or_default();
+                retry.tries += 1;
+                retry.due = (matches!(state, UndoState::None) && retry.tries < 20)
+                    .then_some(now + RETRY_SECONDS);
+                s.turn_undo.states.insert(id, state);
             }
             changed = true;
         }
@@ -170,29 +178,39 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return changed;
     }
     let Some(scope) = current else {
-        s.turn_undo.asked = None;
-        s.turn_undo.retry_at = None;
+        if s.turn_undo.asked.take().is_some() {
+            s.turn_undo.retries.clear();
+            s.turn_undo_job.cancel();
+        }
         return changed;
     };
     if s.turn_undo.asked.as_ref() != Some(&scope) {
-        // Only mounted cards retain their confirmations.
+        // Only mounted cards retain their confirmations and their retry
+        // clocks. Appending a follow-up must not restart an older card.
         s.turn_undo.asking.retain(|id| scope.turns.contains(id));
+        if s.turn_undo.asked.as_ref().is_none_or(|old| old.folder != scope.folder) {
+            s.turn_undo.retries.clear();
+        }
+        s.turn_undo.retries.retain(|id, _| scope.turns.contains(id));
+        for id in &scope.turns {
+            s.turn_undo.retries.entry(id.clone()).or_insert(ReadRetry { tries: 0, due: Some(now) });
+        }
         s.turn_undo.asked = Some(scope.clone());
-        s.turn_undo.tries = 0;
-        s.turn_undo.retry_at = None;
-        if !scope.turns.is_empty() {
-            let ids = scope.turns.clone();
-            ask(s, scope, ids);
-        }
-        return changed;
+        // A late answer for the old visible set cannot be consumed here.
+        // Read-only work may be superseded; its due cards remain due.
+        s.turn_undo_job.cancel();
     }
-    let unresolved = awaiting_state(&scope, &s.turn_undo.states);
-    if !scope.running && !unresolved.is_empty() && s.turn_undo.tries < 20 && !s.turn_undo_job.is_pending() {
-        if s.turn_undo.retry_at.is_some_and(|at| now >= at - 1e-6) {
-            ask(s, scope, unresolved);
+    if !s.turn_undo_job.is_pending() {
+        let due: Vec<_> = scope.turns.iter().filter(|id| {
+            s.turn_undo.retries.get(*id).and_then(|retry| retry.due).is_some_and(|at| now >= at - 1e-6)
+        }).cloned().collect();
+        if due.is_empty() {
+            if let Some(next) = s.turn_undo.retries.values().filter_map(|retry| retry.due).min_by(f64::total_cmp) {
+                tx.wake_after(Duration::from_secs_f64((next - now).max(0.0)));
+            }
+        } else {
+            ask(s, scope, due);
         }
-    } else {
-        s.turn_undo.retry_at = None;
     }
     changed
 }

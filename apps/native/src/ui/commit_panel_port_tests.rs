@@ -347,3 +347,21 @@ fn job209_an_old_commit_receipt_cannot_open_the_new_result() {
     press(&mut rt, "commit-pr-link");
     assert_eq!(rt.state.opened_links, ["https://github.com/example/project/pull/8"]);
 }
+
+// A refusal said under a reply's own link is not this panel's to take away, or to show.
+#[test]
+fn a_pull_request_link_leaves_another_links_refusal_where_it_was() {
+    let mut s = fixture();
+    s.commit.result = Some(CommitResult::Done {
+        sha: "1234567".into(), branch: "example".into(), files: 1, left_out: vec![],
+        new_branch: None, pushed: Some(true),
+        pull_request_url: Some("https://github.com/example/project/pull/7".into()), after: None,
+    });
+    let elsewhere = Some(("ftp://example.test/file".to_owned(), "Locust does not open that address.".to_owned()));
+    s.link_refusal = elsewhere.clone();
+    let mut rt = rendered(s);
+    press(&mut rt, "commit-pr-link");
+    assert_eq!(rt.state.opened_links, ["https://github.com/example/project/pull/7"]);
+    assert_eq!(rt.state.link_refusal, elsewhere, "the reply's refusal stays beside the reply");
+    assert!(rt.state.commit.link_refusal.is_none());
+}

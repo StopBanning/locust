@@ -672,6 +672,9 @@ fn job207_teammate_menu_on_roster_and_rail_arms_then_removes_only_the_idle_teamm
 /// An engine with two running conversations, which notes what it was asked to stop.
 struct TwoRunning(std::sync::Mutex<Vec<String>>);
 impl locust_core::engine_api::EngineApi for TwoRunning {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, _: native::Send, _: native::Origin) -> Result<engine::Started, String> { unreachable!() }
     fn stop(&self, id: &str) -> Result<String, String> { self.0.lock().unwrap().push(id.to_owned()); Ok("Stop requested".into()) }
     fn owns(&self, id: &str) -> bool { self.running().iter().any(|run| run == id) }
