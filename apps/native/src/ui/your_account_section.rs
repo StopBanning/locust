@@ -152,7 +152,7 @@ fn owner(s: &State, profile: PathBuf) -> AccountOwner {
         remote,
         now: None,
         quiet_ms: None,
-        copies_fresh_ms: None,
+        copies_fresh_ms: if cfg!(test) { Some(0) } else { None },
         ask_for_ms: None,
         changed: Some(Arc::new(move |status| {
             let identity = event_scope.lock().unwrap_or_else(|e| e.into_inner()).clone();

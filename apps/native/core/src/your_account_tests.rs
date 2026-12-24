@@ -950,3 +950,29 @@ fn job217_recovery_result_does_not_debug_the_recovery_code_or_room_token() {
     assert!(!format!("{answer:?}").contains(code), "recovery code must not enter debug output");
     assert!(!format!("{link:?}").contains(&link.token), "room token must not enter debug output");
 }
+
+#[test]
+fn job217_account_transport_never_echoes_credentials_or_turns_malformed_list_into_empty() {
+    struct Replies(Mutex<VecDeque<Result<SyncHttpReply,String>>>);
+    impl SyncHttpFetch for Replies {
+        fn send(&self,_:&str,_:&str,_:&str,_:Option<&[u8]>)->Result<SyncHttpReply,String> {
+            self.0.lock().unwrap().pop_front().unwrap()
+        }
+    }
+    let secret="fixture-token-that-must-not-be-shown";
+    let transport=Arc::new(Replies(Mutex::new(VecDeque::from([
+        Ok(SyncHttpReply{status:500,body:serde_json::to_vec(&json!({"error":secret})).unwrap()}),
+        Err(secret.into()),
+        Ok(SyncHttpReply{status:200,body:b"{not valid".to_vec()}),
+        Ok(SyncHttpReply{status:200,body:b"{\"computers\":[]}".to_vec()}),
+        Ok(SyncHttpReply{status:400,body:b"{\"error\":\"bad-file\"}".to_vec()}),
+    ]))));
+    let remote=HttpSyncRemote::new("https://relay.test",&"R".repeat(22),secret,transport);
+    for _ in 0..2 {
+        let refused=remote.copies().unwrap_err();
+        assert!(!refused.message.contains(secret),"transport refusal must not echo credential");
+    }
+    assert!(remote.copies().is_err(),"unknown list is not an empty answer");
+    assert!(remote.copies().unwrap().is_empty(),"valid empty list means nothing remains");
+    assert!(remote.copies().unwrap_err().message.contains("bad-file"),"known relay words remain");
+}

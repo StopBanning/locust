@@ -4946,6 +4946,82 @@ mod tests {
         dispose(&mut rt.state);
     }
 
+
+    #[test]
+    fn job217_account_first_user_action_queues_behind_a_real_held_read_and_approval_buttons_hold() {
+        use locust_core::your_account::AccountSyncState;
+        use locust_core::profile_sync::{ListedCopy,ask_id,new_ask_keys};
+        let (_root,store)=temp_store("account-approval");
+        let relay=FakeRelay::new();
+        let secrets=Arc::new(AccountSecrets::default());
+        let remote=Arc::new(AccountRemote::default());
+        let a="A".repeat(22);
+        let b="B".repeat(22);
+        for room in [&a,&b] {
+            remote.listed.lock().unwrap().push(ListedCopy {
+                room:room.clone(), bytes:10, at:1_793_469_600_000, ids:vec![ask_id()],
+            });
+            let keys=new_ask_keys();
+            remote.asks.lock().unwrap().insert(room.clone(),serde_json::to_vec(
+                &serde_json::json!({"v":1,"name":"Other computer","key":keys.public_key,"at":0})).unwrap());
+        }
+        let mut rt=account_window(store,&relay,secrets.clone(),remote.clone());
+        account_sign_in(&mut rt,&relay);
+
+        let (entered,release)=account_gate(&remote.copies_gate);
+        rt.update(|s,tx| {
+            crate::your_account_section::read(s);
+            crate::your_account_section::poll(s,s.frame_clock,tx);
+        });
+        assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+        press_key(&mut rt,"account-switch");
+        assert!(!account_element(&rt,"account-switch").focusable,"first action is owned even behind a held read");
+        assert_eq!(secrets.seals.load(Ordering::SeqCst),0);
+        release.send(()).unwrap();
+        account_pump(&mut rt,"queued user action eventually enters its own worker",|s|
+            crate::your_account_section::test_idle(s) && s.settings_panel.account.status.sync==AccountSyncState::On
+                && s.settings_panel.account.status.asks.len()==2);
+        assert_eq!(secrets.seals.load(Ordering::SeqCst),1);
+
+        let approve=format!("account-approve-{a}");
+        let ignore=format!("account-ignore-{b}");
+        let (put,finished)=account_gate(&remote.put_gate);
+        crate::your_account_section::test_arm_time(&mut rt.state,0);
+        press_key(&mut rt,&approve);
+        crate::your_account_section::test_arm_time(&mut rt.state,500);
+        let (x,y)=rt.find(&approve).unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);
+        // A real stale press from the previous idle frame must not ignore
+        // the second computer while approval owns the first action receipt.
+        let (x,y)=rt.find(&ignore).unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);
+        rt.frame(0.016);
+        assert_ne!(put.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+        assert!(!account_element(&rt,&ignore).focusable);
+        assert!(!account_element(&rt,"account-switch").focusable);
+        press_key(&mut rt,&ignore);
+        assert!(rt.state.settings_panel.account.status.asks.iter().any(|ask|ask.room==b));
+        finished.send(()).unwrap();
+        account_pump(&mut rt,"real grant receipt",|s|crate::your_account_section::test_idle(s));
+        assert_eq!(remote.puts.load(Ordering::SeqCst),1);
+        assert!(rt.state.settings_panel.account.status.message.as_deref().is_some_and(|m|m.starts_with("Approved.")));
+        assert!(rt.find(&approve).is_none());
+        press_key(&mut rt,&ignore);
+        account_pump(&mut rt,"own Not mine receipt",|s|crate::your_account_section::test_idle(s));
+        assert!(!rt.state.settings_panel.account.status.asks.iter().any(|ask|ask.room==b));
+        assert_eq!(remote.puts.load(Ordering::SeqCst),1);
+        press_key(&mut rt,"account-switch");
+        account_pump(&mut rt,"off receipt",|s|crate::your_account_section::test_idle(s)
+            && s.settings_panel.account.status.sync==AccountSyncState::Off);
+        assert!(rt.state.settings_panel.account.status.has_key);
+        press_key(&mut rt,"account-switch");
+        account_pump(&mut rt,"on again receipt",|s|crate::your_account_section::test_idle(s)
+            && s.settings_panel.account.status.sync==AccountSyncState::On);
+        assert_eq!(secrets.seals.load(Ordering::SeqCst),1,"on again never creates another key");
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
+    }
+
     // ---- A browser holding the window hears what the window hears (index.ts:627 `mirrorToDesk`) ----------------------
 
     /// Electron's `DESK_EVENTS` (shared/desk-calls.ts:354), word for word: every channel a browser may be told.
