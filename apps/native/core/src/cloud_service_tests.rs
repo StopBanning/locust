@@ -806,3 +806,31 @@ fn job212_d1_completion_stays_known_even_during_observer_bookkeeping() {
     let _observer = job.state.lock().unwrap();
     assert!(matches!(ticket.poll(), Some(Ok(Reply::Patch(Some(ref patch)))) if patch == "the complete change"));
 }
+
+#[test]
+fn job213_setup_and_settings_share_the_one_sign_in_controller() {
+    // Electron main/index.ts:6244–6249,6254–6268. Even if the old
+    // provider list is held before the sign-in's first page, a replacement
+    // marks it cancelled at admission. Both requests go to this one service.
+    let f = Fixture::new(EMPTY);
+    let (entered, started) = sync_channel(1);
+    let (release, held) = sync_channel(1);
+    let ports = Arc::new(FakePorts {
+        blocked_first_list: Some((entered, Mutex::new(held))),
+        ..Default::default()
+    });
+    let service = CloudService::with_ports(true, f.paths(), CloudServiceHooks::default(), ports.clone());
+    let prior = service.request(Request::SignIn {
+        name: "old-space".into(), version: Some("1.2.3".into()), agent: CloudAgent::Codex,
+    }).unwrap();
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    let replacement = service.request(Request::Setup {
+        folder: f.root.clone(), version: Some("1.2.3".into()), agent: Some(CloudAgent::Claude),
+        consent: SetupConsent::Confirmed,
+    }).unwrap();
+    assert!(prior.was_cancelled(), "Setup and Settings replace the same held sign-in");
+    release.send(()).unwrap();
+    let _ = wait(prior);
+    let _ = wait(replacement);
+    assert_eq!(ports.makes.load(Ordering::SeqCst), 1, "only the explicit Set up press may ask to create");
+}

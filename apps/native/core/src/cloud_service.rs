@@ -531,12 +531,15 @@ pub fn enabled() -> bool {
 }
 
 static OWNER: OnceLock<CloudService> = OnceLock::new();
+static OWNER_CLOSING: AtomicBool = AtomicBool::new(false);
+static OWNER_STARTED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn owner() -> Result<&'static CloudService, String> {
     if !enabled() { return Err(OFF_REASON.into()); }
-    if let Some(owner) = OWNER.get() { return Ok(owner); }
-    let store = crate::native::store().ok_or("Locust's store is not available.")?;
-    Ok(OWNER.get_or_init(|| {
+    if OWNER_CLOSING.load(Ordering::Acquire) { return Err(CLOSED.into()); }
+    let service = if let Some(owner) = OWNER.get() { owner } else {
+        let store = crate::native::store().ok_or("Locust's store is not available.")?;
+        OWNER.get_or_init(|| {
         let paths = CloudServicePaths {
             receipt_file: store.root().join("cloud-computers.json"),
             electron_turns: store.electron().join("cloud-turns.json"),
@@ -548,12 +551,23 @@ pub(crate) fn owner() -> Result<&'static CloudService, String> {
             open_sign_in: Some(Arc::new(open_sign_in_page)),
             ..CloudServiceHooks::default()
         });
-        let _ = service.startup();
         service
-    }))
+        })
+    };
+    if OWNER_CLOSING.load(Ordering::Acquire) {
+        service.close();
+        return Err(CLOSED.into());
+    }
+    // Publish the owner before starting recovery: close_owner can now
+    // always close it, even if it races this first request.
+    if !OWNER_STARTED.swap(true, Ordering::AcqRel) {
+        let _ = service.startup();
+    }
+    Ok(service)
 }
 
 pub(crate) fn close_owner() {
+    if enabled() { OWNER_CLOSING.store(true, Ordering::Release); }
     if let Some(service) = OWNER.get() { service.close(); }
 }
 
@@ -654,6 +668,17 @@ impl CloudService {
         if jobs.len() >= 32 {
             return Err("Too many cloud requests are already waiting.".into());
         }
+        // Electron main/index.ts:6244–6249,6254–6268: both Setup
+        // with an agent and Settings Sign in replace the one controller.
+        // Identical requests joined above; a different explicit sign-in
+        // cancels the earlier one without waiting on its provider.
+        if signs_in(&request) {
+            for (prior, job) in &*jobs {
+                if signs_in(prior) && let Some(job) = job.upgrade() {
+                    job.cancelled.store(true, Ordering::Release);
+                }
+            }
+        }
         let job = Arc::new(Job {
             answer: OnceLock::new(),
             state: Mutex::new(JobState::default()),
@@ -715,6 +740,10 @@ impl Drop for CloudService {
     }
 }
 
+fn signs_in(request: &Request) -> bool {
+    matches!(request, Request::SignIn { .. } | Request::Setup { agent: Some(_), .. })
+}
+
 fn joins(prior: &Request, next: &Request) -> bool {
     match (prior, next) {
         (Request::Prepare(a), Request::Prepare(b)) => a.mission_id == b.mission_id,
@@ -743,6 +772,11 @@ impl Inner {
         if cancelled() {
             return Err(other(CLOSED));
         }
+        // The engine checks managed policy too; a window's stale cached
+        // note is not permission to create a computer or start sign-in.
+        if matches!(request, Request::Setup { .. } | Request::SignIn { .. })
+            && let Some(message) = crate::org_policy::feature_refusal(Some(&crate::org_policy::current()), "cloud")
+        { return Err(other(message)); }
         if matches!(request, Request::Dispatch(_)) && self.hooks.dispatch.is_none() {
             return Err(other("Cloud runtime dispatch is not attached."));
         }
@@ -849,13 +883,11 @@ impl Inner {
             },
             None => None,
         };
-        // Electron allows replacing the sign-in controller (index.ts:6244–6249).
-        // Do not displace a confirmed setup or silently enqueue a second agent.
-        // Identical sign-ins still join at admission; the existing ticket can Stop.
+        // Replacing the controller cancels the old attempt; wait briefly
+        // for its owned computer to be released, never overlap sign-ins.
         let _computer = match &request {
             Request::SignIn { name, .. } => {
-                let held = self.scopes.try_hold(Scope::Computer(name.to_ascii_lowercase()), &cancelled)?;
-                Some(held.ok_or_else(|| other(COMPUTER_BUSY))?)
+                Some(self.scopes.hold_interactive(Scope::Computer(name.to_ascii_lowercase()), &cancelled, COMPUTER_BUSY)?)
             }
             Request::SignOut { name, .. } | Request::Stop(name) | Request::Remove(name) =>
                 Some(self.scopes.hold_interactive(Scope::Computer(name.to_ascii_lowercase()), &cancelled, COMPUTER_BUSY)?),
@@ -978,8 +1010,7 @@ impl Inner {
             });
         let open_sign_in =
             |host: &CloudComputerHost<'_>, name: &str, agent, hooks: &mut CloudSignInHooks<'_>| {
-                let _sign_in = self.scopes.try_hold(Scope::SignIn, &cancelled)?
-                    .ok_or_else(|| other(COMPUTER_BUSY))?;
+                let _sign_in = self.scopes.hold_interactive(Scope::SignIn, &cancelled, COMPUTER_BUSY)?;
                 let mut io = self.ports.sign_in(&gh_exe);
                 host.sign_in(
                     name,
