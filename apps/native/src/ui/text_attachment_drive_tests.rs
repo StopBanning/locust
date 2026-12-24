@@ -226,6 +226,6 @@ fn job211_text_attachment_copy_is_off_window_and_lands_on_its_draft() {
     rt.update_if(|s, _| crate::composer_wiring::poll_text_attachments(s));
     settle(&mut rt);
     assert_eq!(rt.state.attached, [".locust/attachments/held.txt"]);
-    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(".locust/attachments/held.txt")));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("held.txt")));
     assert_eq!(rt.state.draft.text, "still typing");
 }
