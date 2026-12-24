@@ -1100,15 +1100,15 @@ impl Serve {
         Ok(())
     }
 
-    fn abort_cloud_if_admitted(&mut self) {
+    fn abort_cloud_if_admitted(&mut self) -> bool {
         // While prompt_async is in flight it may not yet have admitted the
         // message. Do not send /abort before that receipt (or the same
         // prompt's event) or an old no-op abort can leave the new run alive.
-        if self.cloud_closing() || self.stopping.is_none() || !(self.received || self.prompt_id.is_some()) { return; }
-        let Some(cloud) = &mut self.cloud else { return; };
-        if cloud.abort_sent { return; }
-        let Some(api) = self.api.clone() else { return; };
-        if self.session.is_empty() { return; }
+        if self.cloud_closing() || self.stopping.is_none() || !(self.received || self.prompt_id.is_some()) { return false; }
+        let Some(cloud) = &mut self.cloud else { return false; };
+        if cloud.abort_sent { return false; }
+        let Some(api) = self.api.clone() else { return false; };
+        if self.session.is_empty() { return false; }
         cloud.abort_sent = true;
         let closing = cloud.closing;
         let id = encoded(&self.session);
@@ -1116,6 +1116,7 @@ impl Serve {
             if closing.is_some_and(|f| f.load(Ordering::Acquire)) { return; }
             let _ = api.request(&format!("/session/{id}/abort"), Some(&json!({})));
         });
+        true
     }
 }
 /// opencode-serve-run.ts `chronologicalParts`: OpenCode's own part ids carry their creation order; imported or

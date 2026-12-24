@@ -73,6 +73,7 @@ class H(BaseHTTPRequestHandler):
             return
         if self.path=='/session/fixture-session/abort':
             assert prompted.is_set()
+            with (root/'aborts').open('a') as f: f.write('abort\n')
             mark('abort')
             self.answer(True)
             aborted.set()
@@ -80,8 +81,19 @@ class H(BaseHTTPRequestHandler):
         raise AssertionError(self.path)
     def do_GET(self):
         assert self.headers.get('Authorization')==auth
+        if scenario=='recover':
+            if self.path=='/session/status': return self.answer({})
+            if self.path=='/session/fixture-session/message':
+                return self.answer([{'info':{'id':'assistant-1','role':'assistant','sessionID':'fixture-session','parentID':'user-1','finish':'stop','time':{'completed':1}},'parts':[
+                    {'id':'part-1','type':'step-start','sessionID':'fixture-session','messageID':'assistant-1'},
+                    {'id':'part-2','type':'text','text':'answer from recovered cloud','time':{'end':1},'sessionID':'fixture-session','messageID':'assistant-1'},
+                    {'id':'part-3','type':'step-finish','reason':'stop','tokens':{},'cost':0,'sessionID':'fixture-session','messageID':'assistant-1'}
+                ]}])
         assert self.path=='/event'
         mark('stream')
+        if scenario=='silent':
+            wait_file('release')
+            return
         self.send_response(200)
         self.send_header('Content-Type','text/event-stream')
         self.send_header('Connection','close')
@@ -97,11 +109,12 @@ class H(BaseHTTPRequestHandler):
         send('message.updated',{'sessionID':'fixture-session','info':{'id':'user-1','role':'user','sessionID':'fixture-session'}})
         if scenario=='stop':
             assert aborted.wait(30)
+            wait_file('idle')
             send('session.idle',{'sessionID':'fixture-session'})
         elif scenario=='close':
             mark('working')
             assert aborted.wait(30)
-        elif scenario=='lost':
+        elif scenario in ('lost','recover'):
             # An unconfirmed EOF does not certify a remote end.
             mark('working')
             return
@@ -227,9 +240,16 @@ fn job215_c_stop_waits_for_prompt_admission_and_remote_idle() {
     assert!(!serve.cloud.as_ref().unwrap().abort_sent);
     assert!(!f.0.join("abort").exists());
     fs::write(f.0.join("release"),"yes").unwrap();
+    let until=Instant::now()+Duration::from_secs(30);
+    while !f.0.join("abort").exists() {
+        assert!(Instant::now()<until,"the admitted prompt was never stopped");
+        assert!(serve.next_event().unwrap().is_none(),"the turn was declared ended before the server confirmed it");
+    }
+    assert!(!serve.abort_cloud_if_admitted(),"a second remote abort was queued");
+    fs::write(f.0.join("idle"),"yes").unwrap();
     let (end,_) = terminal(&mut serve);
     assert_eq!(end.kind,"run.cancelled","{:?}",end.payload);
-    assert!(f.0.join("abort").exists());
+    assert_eq!(fs::read_to_string(f.0.join("aborts")).unwrap(),"abort\n");
     assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Confirmed);
     assert_eq!(f.count(),1);
 }
@@ -256,4 +276,36 @@ fn job215_c_quit_and_lost_forward_do_not_certify_or_abort_a_remote_turn() {
     assert_eq!(end.payload["process"]["terminationUnconfirmed"],true);
     assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Unknown);
     assert!(!f.0.join("abort").exists());
+}
+
+#[test]
+fn job215_c_recovery_certifies_only_its_prompt_after_the_forwarded_stream_closes() {
+    let f=Fixture::new("recover");
+    let mut serve=f.launch();
+    serve.start(&turn()).unwrap();
+    let (end,text)=terminal(&mut serve);
+    assert_eq!(end.kind,"run.completed","{:?}",end.payload);
+    assert!(text.contains("answer from recovered cloud"),"{text}");
+    assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Confirmed);
+}
+
+#[test]
+fn job215_c_quit_does_not_wait_for_a_silent_forwarded_event_stream() {
+    static QUITTING:AtomicBool=AtomicBool::new(false);
+    let f=Fixture::new("silent");
+    let mut serve=f.launch().with_cloud_closing(&QUITTING);
+    let (send,recv)=mpsc::channel();
+    let worker=std::thread::spawn(move || {
+        serve.start(&turn()).unwrap();
+        let _=send.send(serve.close_cloud_connection());
+    });
+    f.waits("stream");
+    QUITTING.store(true,Ordering::Release);
+    let answer=recv.recv_timeout(Duration::from_secs(10));
+    // Always release the stand-in so a mutated worker does not hang the suite.
+    fs::write(f.0.join("release"),"yes").unwrap();
+    worker.join().unwrap();
+    QUITTING.store(false,Ordering::Release);
+    assert_eq!(answer.unwrap(),super::super::codex::CloudEnd::Unknown);
+    assert!(!f.0.join("prompt").exists() && !f.0.join("abort").exists());
 }

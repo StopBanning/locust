@@ -118,6 +118,8 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         stop("mission_prior").unwrap();
         assert!(!remote.join("abort").exists());
         fs::write(remote.join("release"),"yes").unwrap();
+        crate::load_waits::wait_for("the one remote abort",||remote.join("abort").exists());
+        fs::write(remote.join("idle"),"yes").unwrap();
     } else if scenario=="quit" {
         crate::load_waits::wait_for("the forwarded turn began",|| remote.join("working").exists());
         shutdown_in_background_for(Duration::from_secs(8));
@@ -147,6 +149,7 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         assert_ne!(state,Some(CloudTurnState::Working));
         assert_eq!(settlements.load(Ordering::SeqCst),1);
         if scenario=="stop" {
+            assert_eq!(fs::read_to_string(remote.join("aborts")).unwrap(),"abort\n");
             assert!(remote.join("abort").exists() && record().contains("run.cancelled"));
         } else {
             assert!(record().contains("answer from the cloud") && record().contains("run.completed"));
