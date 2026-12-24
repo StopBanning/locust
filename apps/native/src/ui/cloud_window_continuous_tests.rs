@@ -41,6 +41,7 @@ pub(super) fn world(agent: &str, signed_in: bool) -> World {
             "route":{"runtime":agent,"model":"synthetic-model","mode":"ask"}}],
         "missionOwners": {}, "settings": {}
     })).unwrap();
+    locust_core::org_policy::use_policy(None); // isolated child, never the machine policy
     let engine = native::hooks::install(store.clone(), Some(("/bin/false".into(), vec![])));
     let free_routes = locust_core::model_lists::hold_free_routes_for_test(false);
     let fixture = window_fixture::install(&store, &folder, signed_in);
@@ -139,6 +140,7 @@ pub(super) fn child(test: &str, mode: &str) {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
         .env("LOCUST_NATIVE_CLOUD", "1")
+        .env_remove("LOCUST_FREE_ONLY")
         .env("LOCUST_TEST_CLOUD_CONTINUOUS", mode)
         .output().unwrap();
     assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
@@ -202,9 +204,9 @@ fn job215_d2_real_send_updates_the_hours_drawn_in_settings() {
     choose(&mut w.rt);
     send_and_card(&mut w, "Make the fixture change");
     let path = w.store.root().join("cloud-turns.json");
-    let usage = locust_core::cloud_turns::recorded_usage(&path, chrono::Utc::now()).expect("a real send recorded its hours");
-    assert!(usage.hours > 0.);
-    assert_eq!(usage.hours, usage.by_computer["owned-space"]);
+    let before_listing = locust_core::cloud_turns::recorded_usage(&path, chrono::Utc::now()).expect("a real send recorded its hours");
+    assert!(before_listing.hours > 0.);
+    assert_eq!(before_listing.hours, before_listing.by_computer["owned-space"]);
     w.rt.update(|s, _| {
         crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(SettingsPageId::Cloud);
@@ -215,11 +217,21 @@ fn job215_d2_real_send_updates_the_hours_drawn_in_settings() {
         _ => panic!("hours without a list"),
     };
     assert_eq!(usage.hours, usage.by_computer["owned-space"]);
+    let after_listing = locust_core::cloud_turns::recorded_usage(&path, chrono::Utc::now()).unwrap();
+    // The owner's view was taken between these two reads of the same
+    // durable intervals; the elapsed, still-idle minutes may keep growing.
+    assert!(usage.hours >= before_listing.hours && usage.hours <= after_listing.hours,
+        "Settings total did not come from this send's durable interval");
     let marked = format!("About {} of the 60 GitHub includes free, or 90 with Pro", usage.words);
     assert!(words(&w.rt).contains(&marked));
     let meter = w.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("cloud-hours-meter")).unwrap();
     let fill = w.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("cloud-hours-meter-fill")).unwrap();
     let fraction = (usage.hours / 60.0).min(1.0).max(0.01) as f32;
+    fn range(node: &Value) -> Option<&Value> {
+        if node["role"] == "meter" && node["name"] == "Hours used this month" { return node.get("range"); }
+        node["children"].as_array()?.iter().find_map(range)
+    }
+    assert_eq!(range(&w.rt.accessibility_json()), Some(&serde_json::json!([(usage.hours * 10.0).round() / 10.0, 0.0, 60.0, null])));
     assert!((fill.rect[2] / meter.rect[2] - fraction).abs() < 0.01,
         "meter did not use the recorded exact total");
 }
