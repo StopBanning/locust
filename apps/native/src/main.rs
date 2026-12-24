@@ -3106,7 +3106,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let rail_flash = prompt_rail::poll(s, now, tx);
     let exchange_stopped = exchange_strip::poll(s);
     let folder_opened = header_menu::poll_folder_open(s);
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened;
+    let approval_answered = approval_card::poll_replies(s);
+    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | approval_answered;
     if s.demo {
         return seen;
     }

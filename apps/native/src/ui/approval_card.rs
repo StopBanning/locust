@@ -20,21 +20,28 @@ impl Default for Form {
     }
 }
 
+/// Take each answer once, including one that belongs to a card on the Board
+/// rather than the conversation now shown (App.tsx:4082–4105).
+pub(super) fn poll_replies(s: &mut State) -> bool {
+    let landed: Vec<_> = s.approval_replies.iter().filter_map(|(id, job)| job.take().map(|result| (id.clone(), result))).collect();
+    let changed = !landed.is_empty();
+    for (id, result) in landed {
+        s.approval_replies.remove(&id);
+        reply_finished(s, &id, result);
+    }
+    changed
+}
+
 pub(super) fn sync_approvals(s: &mut State) -> bool {
+    let mut changed = poll_replies(s);
     if s.engine != Some(Kind::Native) {
-        let changed = !s.pending_approvals.is_empty();
+        changed |= !s.pending_approvals.is_empty();
         s.pending_approvals.clear();
         s.approval_forms.clear();
         return changed;
     }
     // App.tsx:9062 selects all requests for the shown run. App.tsx:4082–4097
     // retires exactly the successfully answered request; a failed call leaves it available.
-    let landed: Vec<_> = s.approval_replies.iter().filter_map(|(id, job)| job.take().map(|result| (id.clone(), result))).collect();
-    let mut changed = !landed.is_empty();
-    for (id, result) in landed {
-        s.approval_replies.remove(&id);
-        reply_finished(s, &id, result);
-    }
     let waiting = locust_core::engine_api::api().waiting();
     s.approval_delivered.retain(|id| waiting.iter().any(|card| &card.approval_id == id));
     s.approval_forms.retain(|id, _| waiting.iter().any(|card| &card.approval_id == id));
@@ -85,6 +92,7 @@ pub(super) fn dismiss(s: &mut State, id: &str) {
 
 fn reply_finished(s: &mut State, id: &str, result: Result<(), String>) {
     let shown = active_approvals(s).any(|card| card.approval_id == id);
+    let board = crate::home_panel::board_reply_finished(s, id, &result);
     match result {
         Ok(()) => {
             dismiss(s, id);
@@ -95,7 +103,7 @@ fn reply_finished(s: &mut State, id: &str, result: Result<(), String>) {
         }
         Err(words) => {
             // Preview cards never have a host, and aren't part of the actual pending list.
-            if s.engine != Some(Kind::Native) {
+            if s.engine != Some(Kind::Native) && !board {
                 dismiss(s, id);
             } else if s.approval_forms.contains_key(id) {
                 s.approval_forms.entry(id.to_owned()).or_default().notice = Some(words.clone());
@@ -119,16 +127,30 @@ pub(super) fn reply(
         reply_finished(s, id, result);
         return;
     }
+    reply_on_worker(s, id, work);
+}
+
+/// The Board answers the real engine too. Reuse its one per-card request,
+/// including the waker inherited from the window's approval job. Do not
+/// start a second answer merely because the same card is open in another view.
+pub(super) fn reply_on_worker(
+    s: &mut State, id: &str, work: impl FnOnce(String) -> Result<(), String> + Send + 'static,
+) {
+    if s.approval_replies.contains_key(id) { return; }
     s.approval_forms.entry(id.to_owned()).or_default().notice = None;
     let job = s.waiting.sibling();
     #[cfg(test)]
     let before_reply = s.before_approval_reply.clone();
     job.request(id.to_owned(), move |id| {
-        #[cfg(test)]
-        if let Some(before) = before_reply {
-            before(&id)?;
-        }
-        work(id)
+        // A panicked host still leaves the card answerable; Latest cannot
+        // wake a request whose callback unwinds before it returns a receipt.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(before) = before_reply {
+                before(&id)?;
+            }
+            work(id)
+        })).unwrap_or_else(|_| Err("The answer could not be delivered.".into()))
     });
     s.approval_replies.insert(id.to_owned(), job);
 }

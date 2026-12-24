@@ -444,6 +444,7 @@ fn update_board_asks(s: &mut State, waiting: &[approval::Request]) -> bool {
     let old = std::mem::take(&mut s.home.asks);
     s.home.waiting_for.clear();
     for req in waiting {
+        if s.approval_delivered.contains(&req.approval_id) { continue; }
         s.home.waiting_for.insert(
             req.mission_id.clone(),
             if req.summary.is_empty() {
@@ -494,17 +495,31 @@ fn answer_board(s: &mut State, approval_id: &str, approve: bool) {
     } else {
         approval::Decision::Deny
     };
-    match locust_core::engine_api::api().decide(approval_id, decision, None) {
+    crate::approval_card::reply_on_worker(s, approval_id, move |id| {
+        let api = locust_core::engine_api::api();
+        let answer = api.decide(&id, decision, None);
+        // The original Board press immediately refreshed the waiting cards.
+        // Warm the engine's read receipt here too, not in the press after
+        // the changed call invalidates it.
+        let _ = api.waiting();
+        answer
+    });
+}
+
+/// The same delivered approval can be seen in the conversation and on the
+/// Board. A refusal retains its row, even if another card is in view.
+pub(super) fn board_reply_finished(s: &mut State, id: &str, answer: &Result<(), String>) -> bool {
+    let Some(mission) = s.home.asks.iter()
+        .find(|(_, ask)| ask.approval_id == id).map(|(mission, _)| mission.clone()) else { return false };
+    match answer {
         Ok(()) => {
-            crate::approval_card::dismiss(s, approval_id);
+            s.home.asks.remove(&mission);
+            s.home.waiting_for.remove(&mission);
             s.approval_notice = None;
-            sync_board_asks(s);
         }
-        Err(e) => {
-            sync_board_asks(s);
-            s.approval_notice = Some(e);
-        }
+        Err(words) => s.approval_notice = Some(words.clone()),
     }
+    true
 }
 
 fn workroom_visible(s: &State) -> bool {
@@ -2980,14 +2995,19 @@ fn board_card(
             said.push(conversation_board::wait_where(l, &ask.approval_id, where_));
         }
         let (allow_id, deny_id) = (ask.approval_id.clone(), ask.approval_id.clone());
-        vec![
-            crate::look::controls::primary_button(l, ALLOW_ONCE, false).label(format!("Allow {name} to run this once"))
-                .key(format!("board-allow-{mission_id}"))
-                .on_press(move |s: &mut State| answer_board(s, &allow_id, true)),
-            crate::look::controls::ghost_button(l, DENY).label(format!("Deny {name} this command"))
-                .key(format!("board-deny-{mission_id}"))
-                .on_press(move |s: &mut State| answer_board(s, &deny_id, false)),
-        ]
+        let busy = s.approval_replies.contains_key(&ask.approval_id);
+        let allow = crate::look::controls::primary_button(l, ALLOW_ONCE, busy).label(format!("Allow {name} to run this once"))
+            .key(format!("board-allow-{mission_id}"));
+        let deny = crate::look::controls::ghost_button(l, DENY).label(format!("Deny {name} this command"))
+            .key(format!("board-deny-{mission_id}"));
+        if busy {
+            // Both answers belong to the same in-flight request, not to the
+            // conversation's newer card. Their existing labels stay readable.
+            vec![allow, deny.disabled(true).focusable(false).opacity(0.5)]
+        } else {
+            vec![allow.on_press(move |s: &mut State| answer_board(s, &allow_id, true)),
+                deny.on_press(move |s: &mut State| answer_board(s, &deny_id, false))]
+        }
     } else {
         let label = if ask.kind == "question" { ANSWER } else { REVIEW };
         vec![open_from_board(conversation_board::wait_boxed(l, label).key(format!("board-review-{mission_id}")), &mission_id)]
