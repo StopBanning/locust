@@ -206,8 +206,11 @@ fn job213_cloud_send_is_a_separate_full_origin_operation_and_only_admitted_start
 fn job214_d3_cloud_receipt_revision_wakes_the_existing_presentation_only_when_on() {
     let base = json!({"running":[], "running_checks":[], "waiting":[], "start_labels":{}});
     let mut off = base.clone();
+    assert!(!crate::cloud_service::enabled(), "run the offline test with the switch off");
+    attach_cloud_revision(&mut off, InProcess.cloud_revision());
+    assert_eq!(off, base, "the switched-off owner sends no new field");
     attach_cloud_revision(&mut off, None);
-    assert_eq!(off, base, "switch off (and older engine) sends no new field");
+    assert_eq!(off, base, "an older engine also sends no new field");
     let (previous, _) = decode_reads(&base);
     let (same, _) = decode_reads(&off);
     assert!(previous.same_presentation(&same));
