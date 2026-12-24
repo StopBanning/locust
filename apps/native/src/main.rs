@@ -1433,6 +1433,9 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
         });
     }
     startup_mark!("startup_folder");
+    if startup && !s.demo && !SCENE_RUN.load(std::sync::atomic::Ordering::Relaxed) {
+        compare_view::recover_at_startup(s);
+    }
     if startup && !cfg!(test) && !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
         home_panel::begin_startup_boot(s, std::env::args().any(|arg| arg == "--background"));
     }

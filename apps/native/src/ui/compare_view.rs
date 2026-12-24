@@ -315,6 +315,8 @@ pub(super) struct CompareState {
     // CompareView.tsx:721–733,797: a refused draft belongs to its own judge box.
     draft_problem: Option<(String, String)>,
     pub(super) reruns: Option<Arc<CompareReruns>>,
+    #[cfg(test)]
+    startup_live_read: Option<Box<dyn FnOnce() -> Result<Vec<String>, String> + Send>>,
     pub(super) rerun_progress: Arc<Mutex<Vec<RerunProgress>>>,
     pub(super) rerun_dirty: Arc<AtomicBool>,
     rerun_receipt_problems: Arc<Mutex<Vec<String>>>,
@@ -2011,7 +2013,18 @@ fn compare_list_scope(s: &State) -> Option<(PathBuf, PathBuf)> {
     Some((store.root().to_owned(), store.electron().to_owned()))
 }
 
+/// Electron main/index.ts:8388 settles interrupted benchmark batches once
+/// when Locust starts. Do it on the existing comparison-list worker before
+/// publishing its first list: no second reader, timer or foreground git.
+pub(super) fn recover_at_startup(s: &mut State) {
+    request_compares(s, true);
+}
+
 pub(super) fn reload_compares(s: &mut State) {
+    request_compares(s, false);
+}
+
+fn request_compares(s: &mut State, recover: bool) {
     let Some(store) = s.data.clone() else { return };
     let scope = (store.root().to_owned(), store.electron().to_owned());
     // Latest drives this single slot serially; a fresh explicit request
@@ -2021,8 +2034,31 @@ pub(super) fn reload_compares(s: &mut State) {
     s.compare.list_again = false;
     #[cfg(test)]
     let gate = s.compare.list_test_gate.take();
+    #[cfg(test)]
+    let startup_live_read = if recover { s.compare.startup_live_read.take() } else { None };
     s.compare.list_job.request(store, move |store| {
-        let answer = locust_core::compare::CompareStore::from_store(&store).and_then(|store| store.list());
+        let answer = locust_core::compare::CompareStore::from_store(&store).and_then(|cmp_store| {
+            if recover {
+                // The ledger can still say a killed run is live. The same
+                // owner that admits turns decides whether any survived.
+                #[cfg(test)]
+                let live = startup_live_read.map_or_else(|| locust_core::engine_api::api().running_now(), |read| read());
+                #[cfg(not(test))]
+                let live = locust_core::engine_api::api().running_now();
+                if let Ok(live) = live {
+                    let host = Arc::new(NativeRerunsHost {
+                        store: store.clone(), cmp_store: cmp_store.clone(),
+                        folder: None, teammates: Vec::new(),
+                        progress: Default::default(), dirty: Default::default(),
+                        receipt_problems: Default::default(),
+                        recovery_live: Some(live.into_iter().collect()),
+                    });
+                    CompareReruns::new(cmp_store.clone(), host).settle_leftover();
+                }
+                // Unknown ownership is not permission to remove copies.
+            }
+            cmp_store.list()
+        });
         #[cfg(test)]
         if let Some(gate) = gate { gate(); }
         answer
@@ -2509,6 +2545,8 @@ struct NativeRerunsHost {
     progress: Arc<Mutex<Vec<RerunProgress>>>,
     dirty: Arc<AtomicBool>,
     receipt_problems: Arc<Mutex<Vec<String>>>,
+    // Only the startup settlement uses a fresh engine ownership receipt.
+    recovery_live: Option<HashSet<String>>,
 }
 
 impl NativeRerunsHost {
@@ -2672,6 +2710,7 @@ impl CompareRerunsHost for NativeRerunsHost {
     }
 
     fn live(&self, mission_id: &str) -> bool {
+        if let Some(live) = &self.recovery_live { return live.contains(mission_id); }
         let Ok(ledger_dir) = self.store.ledger_dir() else {
             return false;
         };
@@ -2728,11 +2767,15 @@ impl CompareRerunsHost for NativeRerunsHost {
 
     fn tidy(&self, compare: &Compare) {
         let copy_root = compare_root(&self.store);
-        if compare.changes && compare.changes_in.is_none()
-            && let Some(f) = self.folder.as_deref()
-        {
+        if compare.changes && compare.changes_in.is_none() {
             let slots: Vec<CompareSlotId> = compare.slots.iter().map(|c| c.slot).collect();
-            discard_compare_worktrees(f, &compare.compare_id, &slots, &copy_root);
+            if self.recovery_live.is_some() {
+                // A reopened window may be in another repository. Use
+                // the saved worktree's own repository, never today's folder.
+                locust_core::compare_copies::discard_compare_worktrees_of(&compare.compare_id, &slots, &copy_root);
+            } else if let Some(f) = self.folder.as_deref() {
+                discard_compare_worktrees(f, &compare.compare_id, &slots, &copy_root);
+            }
         }
         let _ = remove_compare_copies(&compare.compare_id, &copy_root);
     }
@@ -2757,6 +2800,7 @@ fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
         progress: Arc::clone(&s.compare.rerun_progress),
         dirty: Arc::clone(&s.compare.rerun_dirty),
         receipt_problems: Arc::clone(&s.compare.rerun_receipt_problems),
+        recovery_live: None,
     });
     let runner = Arc::new(CompareReruns::new(cmp_store, host));
     s.compare.reruns = Some(Arc::clone(&runner));
@@ -7335,3 +7379,103 @@ mod compare_column_files_tests;
 #[cfg(test)]
 #[path = "compare_list_job216_tests.rs"]
 mod compare_list_job216_tests;
+
+#[cfg(test)]
+mod compare_startup_recovery_job217_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    // main/index.ts:8388; compare-reruns.ts:183–196. At launch
+    // interrupted reruns settle and their copies disappear; a live
+    // engine-owned run or unknown engine ownership keeps its copy.
+    #[test]
+    fn job217_interrupted_comparison_reruns_are_recovered_by_real_startup_even_from_home() {
+        let root = std::env::temp_dir().join(format!("comparison-recovery-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let cmp_store = locust_core::compare::CompareStore::from_store(&store).unwrap();
+        let route = || CompareRoute {
+            runtime: "codex".into(), model: "account-default".into(), account: None,
+            effort: None, label: None, mode: None, instructions: None, why: None, skill: None,
+        };
+        let create = |rerun_of| cmp_store.create(CreateCompareInput {
+            teammate_id: None, prompt: "Read the fixture".into(), routes: vec![route(), route()],
+            changes: true, changes_in: Some(ChangesIn::Copy), blind: false, base: None, rerun_of,
+        }).unwrap();
+        let origin = create(None);
+        let ended = create(Some(origin.compare_id.clone()));
+        let alive = create(Some(origin.compare_id.clone()));
+        cmp_store.add_turn(&ended.compare_id, CompareSlotId::A, "m_recovery_interrupted").unwrap();
+        cmp_store.add_turn(&alive.compare_id, CompareSlotId::A, "m_recovery_alive").unwrap();
+        // The interrupted ledger has no terminal event (a kill), so ledger
+        // state alone cannot decide whether its process still exists.
+        std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
+        let made = serde_json::json!({"schemaVersion":27,"recordType":"mission.created","metadata":{
+            "missionId":"m_recovery_interrupted","runtime":"codex","model":"account-default",
+            "prompt":"Read the fixture","createdAt":"2026-01-01T00:00:00Z"}});
+        std::fs::write(store.ledger_dir().unwrap().join("m_recovery_interrupted.jsonl"), format!("{made}\n")).unwrap();
+        let copy = |cmp: &Compare| compare_root(&store).join(locust_core::compare::compare_tree_id(&cmp.compare_id, CompareSlotId::A));
+        for cmp in [&origin,&ended,&alive] {
+            std::fs::create_dir_all(copy(cmp)).unwrap();
+            std::fs::write(copy(cmp).join("retained.txt"), "fixture").unwrap();
+        }
+        let build = || {
+            let mut s = State::default();
+            s.data = Some(store.clone());
+            s.browser.initialized = true;
+            s.home.folder_path = Some(root.to_string_lossy().into_owned());
+            s.settings_panel.agents = Some(Vec::new());
+            Box::new(rune::Runtime::new(s, crate::view, (1219.0,800.0), rune::Env::new(true,1.0)))
+        };
+        // The very first startup cannot mistake a failed owner read for
+        // an authoritative empty running set.
+        let mut rt = build();
+        rt.state.compare.startup_live_read = Some(Box::new(|| Err("Engine owner unavailable".into())));
+        let (wake,woke) = mpsc::channel();
+        rt.update(|s,_| crate::setup_presentation(s, Arc::new(move || {let _=wake.send(());}), true));
+        assert_eq!(rt.state.compare.list_asked, compare_list_scope(&rt.state),
+            "the startup entry itself asks for the first list and recovery");
+        rt.update(|s,_| wait_for_compares(s));
+        assert!(copy(&ended).is_dir());
+        assert!(!cmp_store.get(&ended.compare_id).unwrap().unwrap().settled);
+        drop(rt);
+        drop(woke);
+
+        let mut rt = build();
+        let (entered,started) = mpsc::channel();
+        let (release,held) = mpsc::channel();
+        let caller = std::thread::current().id();
+        rt.state.compare.startup_live_read = Some(Box::new(move || {
+            assert_ne!(caller,std::thread::current().id());
+            entered.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(30)).unwrap();
+            Ok(vec!["m_recovery_alive".to_string()])
+        }));
+        let (wake,woke) = mpsc::channel();
+        rt.update(|s,_| crate::setup_presentation(s, Arc::new(move || {let _=wake.send(());}), true));
+        started.recv_timeout(Duration::from_secs(30)).expect("startup itself must ask the owner");
+        rt.frame(0.05);
+        assert!(rt.find("app-body").is_some(),"the window still draws while the owner is held");
+        assert!(copy(&ended).is_dir());
+        assert!(!cmp_store.get(&ended.compare_id).unwrap().unwrap().settled);
+        while woke.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        let until=Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update(|s,_| { poll_compare_list(s); });
+            if rt.state.compare.loaded { break; }
+            woke.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the complete startup receipt must wake the window");
+        }
+        assert!(cmp_store.get(&ended.compare_id).unwrap().unwrap().settled);
+        assert!(!copy(&ended).exists(),"interrupted rerun's own copy is removed");
+        assert!(!cmp_store.get(&alive.compare_id).unwrap().unwrap().settled);
+        assert!(copy(&alive).is_dir(),"a surviving owner is not tidied");
+        assert!(copy(&origin).is_dir(),"the scored origin is not a rerun");
+        assert!(rt.state.compare.compares.iter().any(|c| c.compare_id == ended.compare_id && c.settled),"first true window list contains the saved settlement");
+        drop(rt);
+        for cmp in [&origin,&ended,&alive] {
+            let _=remove_compare_copies(&cmp.compare_id,&compare_root(&store));
+        }
+        let _=std::fs::remove_dir_all(root);
+    }
+}
