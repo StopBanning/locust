@@ -82,6 +82,8 @@ pub(crate) struct PhoneAnywhereLink {
     away: Option<Arc<ScoutAway>>,
     away_status: Option<ScoutAwayStatus>,
     away_job: rune::Latest<ScoutAwayStatus>,
+    /// One PhoneSettings request at a time (PhoneSettings.tsx:76–83).
+    phone_job: Option<PhoneJob>,
     away_pulse: Arc<AtomicBool>,
     away_gone: bool,
     away_check_at: Option<std::time::Instant>,
@@ -114,6 +116,25 @@ pub(crate) struct PhoneAnywhereLink {
     /// A test's stand-in for the engine's waiting cards and running post-edit checks.
     #[cfg(test)]
     desk_engine: Option<DeskEngineHeard>,
+}
+
+struct PhoneJob {
+    answer: rune::Latest<PhoneWorkReply>,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct PhoneWorkReply {
+    settings: Option<PhoneAnywhereSettings>,
+    wifi: Option<PhoneSettings>,
+    discard_live: bool,
+    failure: Option<&'static str>,
+}
+
+impl PhoneWorkReply {
+    fn settings(settings: PhoneAnywhereSettings) -> Self {
+        Self { settings: Some(settings), ..Self::default() }
+    }
 }
 
 #[cfg(test)]
@@ -323,6 +344,15 @@ impl PhoneAnywhereLink {
         }
     }
 
+    fn phone_busy(&self) -> bool { self.phone_job.is_some() }
+
+    fn cancel_phone_job(&mut self) {
+        if let Some(job) = self.phone_job.take() {
+            job.cancelled.store(true, Ordering::Release);
+            job.answer.cancel();
+        }
+    }
+
     /// The live link, here and where the routine links reach it; the one it replaces is handed back.
     fn set_live(&mut self, next: Option<PhoneAnywhere>) -> Option<PhoneAnywhere> {
         *self.shared.live.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
@@ -355,6 +385,7 @@ impl PhoneAnywhereLink {
 
 impl Drop for PhoneAnywhereLink {
     fn drop(&mut self) {
+        self.cancel_phone_job();
         if let Some(pa) = self.set_live(None) {
             pa.dispose();
         }
@@ -1092,6 +1123,9 @@ fn start_saved(s: &mut State) {
 /// Registers the window waker and restores a saved "From anywhere" link if it was left on.
 pub(crate) fn setup(s: &mut State, waker: Waker) {
     s.phone_anywhere_link.away_job.set_waker(waker.clone());
+    if let Some(job) = &s.phone_anywhere_link.phone_job {
+        job.answer.set_waker(waker.clone());
+    }
     s.phone_anywhere_link.waker = Some(waker);
     start_saved(s);
 }
@@ -1111,15 +1145,17 @@ pub(crate) fn poll(s: &mut State) -> bool {
     if let Some(next) = latest {
         s.phone_anywhere = Some(next);
     }
+    let phone_answer = poll_phone_work(s);
     let covered = poll_desk(s);
     let phone_went_off = before.as_ref().is_some_and(|phone| phone.enabled)
         && s.phone_anywhere.as_ref().is_some_and(|phone| !phone.enabled);
     let away = poll_scout_away(s, phone_went_off);
-    s.phone_anywhere != before || covered || away
+    s.phone_anywhere != before || phone_answer || covered || away
 }
 
 /// Drops the live `PhoneAnywhere` cleanly when the window closes or quits.
 pub(crate) fn dispose(s: &mut State) {
+    s.phone_anywhere_link.cancel_phone_job();
     if let Some(pa) = s.phone_anywhere_link.set_live(None) {
         pa.dispose();
     }
@@ -1259,6 +1295,9 @@ pub(crate) fn open() {}
 
 /// What Settings shows, read when it opens.
 pub(crate) fn read(s: &mut State) {
+    // A return to Settings must not wait for the network job's serial lock.
+    // The last pushed snapshot and eventual receipt are still this same link.
+    if s.phone_anywhere_link.phone_busy() { return; }
     if let Some(host) = HOST.get() {
         s.settings_panel.phone = Some(host.settings());
         if s.phone_anywhere_link.settings_failure == Some(READ_FAILED) {
@@ -1275,6 +1314,7 @@ pub(crate) fn read(s: &mut State) {
 }
 
 fn toggle(s: &mut State) {
+    if s.phone_anywhere_link.phone_busy() { return; }
     let mode = current_mode(s);
     if mode != PhoneMode::Off {
         set_mode(s, PhoneMode::Off);
@@ -1286,12 +1326,14 @@ fn toggle(s: &mut State) {
 }
 
 fn new_code(s: &mut State) {
+    if s.phone_anywhere_link.phone_busy() { return; }
     if let Some(host) = HOST.get() {
         s.settings_panel.phone = Some(host.forget());
     }
 }
 
 fn pick_way(s: &mut State, wifi: bool) {
+    if s.phone_anywhere_link.phone_busy() { return; }
     let mode = current_mode(s);
     if mode == PhoneMode::Off {
         s.phone_picked_wifi = wifi;
@@ -1304,6 +1346,7 @@ fn pick_way(s: &mut State, wifi: bool) {
 }
 
 fn with_phone_link(s: &mut State, work: impl FnOnce(&PhoneAnywhere) -> PhoneAnywhereSettings) {
+    if s.phone_anywhere_link.phone_busy() { return; }
     if locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone").is_some()
         || !s.phone_anywhere.as_ref().is_some_and(|phone| phone.enabled)
     {
@@ -1318,7 +1361,8 @@ fn with_phone_link(s: &mut State, work: impl FnOnce(&PhoneAnywhere) -> PhoneAnyw
 }
 
 fn pair_phone(s: &mut State) {
-    with_phone_link(s, PhoneAnywhere::new_code);
+    if !s.phone_anywhere.as_ref().is_some_and(|phone| phone.enabled) { return; }
+    request_phone_work(s, |live, _| PhoneWorkReply::settings(live.new_code()));
 }
 
 fn remove_phone(s: &mut State, id: &str) {
@@ -1336,8 +1380,8 @@ fn set_night_approvals(s: &mut State) {
     with_phone_link(s, |live| live.set_night_approvals(!live.settings().night_approvals));
 }
 
-fn open_for_person(s: &State, url: &str) {
-    if let Some(open) = &s.phone_anywhere_link.open_browser {
+fn open_for_person(open: Option<&Arc<dyn Fn(&str) + Send + Sync>>, url: &str) {
+    if let Some(open) = open {
         open(url);
         return;
     }
@@ -1359,25 +1403,67 @@ fn open_for_person(s: &State, url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
-fn wait_for_relay(pa: &PhoneAnywhere) -> bool {
+// Keep the job alive across navigation: Electron's main process completes the
+// request even if PhoneSettings unmounts, and the next mount reads its settings.
+fn request_phone_work(
+    s: &mut State,
+    work: impl FnOnce(PhoneAnywhere, Arc<AtomicBool>) -> PhoneWorkReply + Send + 'static,
+) {
+    if s.phone_anywhere_link.phone_busy()
+        || locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone").is_some()
+    { return; }
+    let Some(live) = s.phone_anywhere_link.live.clone() else {
+        s.phone_anywhere_link.settings_failure = Some(CHANGE_FAILED);
+        return;
+    };
+    let answer = rune::Latest::default().own_workers();
+    if let Some(waker) = &s.phone_anywhere_link.waker { answer.set_waker(waker.clone()); }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    s.phone_anywhere_link.settings_failure = None;
+    answer.request((live, cancelled.clone()), move |(live, cancelled)| {
+        // A fault is an answer too, so it cannot leave PhoneSettings busy forever.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(live, cancelled)))
+            .unwrap_or_else(|_| PhoneWorkReply { failure: Some(CHANGE_FAILED), ..PhoneWorkReply::default() })
+    });
+    s.phone_anywhere_link.phone_job = Some(PhoneJob { answer, cancelled });
+}
+
+fn poll_phone_work(s: &mut State) -> bool {
+    let Some(reply) = s.phone_anywhere_link.phone_job.as_ref().and_then(|job| job.answer.take()) else {
+        return false;
+    };
+    s.phone_anywhere_link.phone_job = None;
+    if reply.discard_live {
+        // Any necessary disposal was done on the worker, not in this poll.
+        s.phone_anywhere_link.set_live(None);
+        s.phone_anywhere_link.rx = None;
+    }
+    if let Some(settings) = reply.settings { s.phone_anywhere = Some(settings); }
+    if let Some(wifi) = reply.wifi { s.settings_panel.phone = Some(wifi); }
+    s.phone_anywhere_link.settings_failure = reply.failure;
+    true
+}
+
+fn wait_for_relay(pa: &PhoneAnywhere, cancelled: &AtomicBool) -> bool {
     let max_ms = if cfg!(test) { 500 } else { 15_000 };
     let step = std::time::Duration::from_millis(10);
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(max_ms);
     while std::time::Instant::now() < deadline {
+        if cancelled.load(Ordering::Acquire) { return false; }
         if pa.connected() {
             return true;
         }
         std::thread::sleep(step);
     }
-    pa.connected()
+    !cancelled.load(Ordering::Acquire) && pa.connected()
 }
 
 /// "Open in your browser" (Electron `PHONE_OPEN_BROWSER_CHANNEL`, 0.838): turns on From anywhere if off,
 /// waits for the relay, asks the live `PhoneAnywhere` for `desk_code`, and opens the link in the browser.
 fn open_in_browser(s: &mut State) {
-    if locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone").is_some() {
-        return;
-    }
+    if s.phone_anywhere_link.phone_busy()
+        || locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone").is_some()
+    { return; }
     let already_anywhere = s.phone_anywhere.as_ref().is_some_and(|a| a.enabled);
     if !already_anywhere {
         if s.settings_panel.phone.as_ref().is_some_and(|p| p.enabled) {
@@ -1386,45 +1472,67 @@ fn open_in_browser(s: &mut State) {
             s.phone_anywhere = Some(next);
             return;
         }
-        set_mode(s, PhoneMode::Anywhere);
+        // The callbacks belong to this window. Construct them here, but enable,
+        // persist, connect, wait for pair-open and launch the browser off-thread.
+        if s.phone_anywhere_link.live.is_none() {
+            let Some(pa) = make_anywhere(s) else {
+                s.phone_anywhere_link.settings_failure = Some(CHANGE_FAILED);
+                return;
+            };
+            s.phone_anywhere_link.set_live(Some(pa));
+        }
     }
-    let Some(pa) = s.phone_anywhere_link.live.clone() else {
-        return;
-    };
-    if !wait_for_relay(&pa) {
-        let mut next = pa.settings();
-        next.message = Some("Locust could not reach its relay. Check this computer\u{2019}s connection, then try again.".into());
-        s.phone_anywhere = Some(next);
-        return;
-    }
-    if let Some(url) = pa.desk_code() {
-        open_for_person(s, &url);
-        s.phone_anywhere = Some(pa.settings());
-    } else {
-        let mut next = pa.settings();
-        next.message = Some("Locust\u{2019}s relay did not open a code for this browser. Try again in a moment.".into());
-        s.phone_anywhere = Some(next);
-    }
+    let wifi = s.settings_panel.phone.clone();
+    let open = s.phone_anywhere_link.open_browser.clone();
+    request_phone_work(s, move |pa, cancelled| {
+        let mut reply = PhoneWorkReply::default();
+        if !already_anywhere {
+            if let Some(host) = HOST.get() {
+                reply.wifi = Some(host.set_enabled(false));
+            } else {
+                reply.wifi = wifi.map(|mut wifi| { wifi.enabled = false; wifi.url = None; wifi });
+            }
+            let next = pa.set_enabled(true);
+            if !next.enabled && !pa.closing() {
+                pa.dispose();
+                reply.settings = Some(pa.settings());
+                reply.discard_live = true;
+                return reply;
+            }
+        }
+        if !wait_for_relay(&pa, &cancelled) {
+            let mut next = pa.settings();
+            next.message = Some("Locust could not reach its relay. Check this computer\u{2019}s connection, then try again.".into());
+            reply.settings = Some(next);
+            return reply;
+        }
+        if let Some(url) = pa.desk_code() {
+            if !cancelled.load(Ordering::Acquire) { open_for_person(open.as_ref(), &url); }
+            reply.settings = Some(pa.settings());
+        } else {
+            let mut next = pa.settings();
+            next.message = Some("Locust\u{2019}s relay did not open a code for this browser. Try again in a moment.".into());
+            reply.settings = Some(next);
+        }
+        reply
+    });
 }
 
 /// "Sign in with GitHub" (Electron `PHONE_GITHUB_IN_CHANNEL`, 0.838): asks the live `PhoneAnywhere` for
 /// `github_link` and opens the link in the browser.
 fn github_sign_in(s: &mut State) {
-    let Some(pa) = s.phone_anywhere_link.live.clone() else {
-        return;
-    };
-    if let Some(url) = pa.github_link() {
-        open_for_person(s, &url);
-    }
-    s.phone_anywhere = Some(pa.settings());
+    let open = s.phone_anywhere_link.open_browser.clone();
+    request_phone_work(s, move |pa, cancelled| {
+        if let Some(url) = pa.github_link() {
+            if !cancelled.load(Ordering::Acquire) { open_for_person(open.as_ref(), &url); }
+        }
+        PhoneWorkReply::settings(pa.settings())
+    });
 }
 
 /// "Sign out of GitHub" (Electron `PHONE_GITHUB_OUT_CHANNEL`, 0.838): calls `github_sign_out` on the live `PhoneAnywhere`.
 fn github_sign_out(s: &mut State) {
-    let Some(pa) = s.phone_anywhere_link.live.clone() else {
-        return;
-    };
-    s.phone_anywhere = Some(pa.github_sign_out());
+    request_phone_work(s, |pa, _| PhoneWorkReply::settings(pa.github_sign_out()));
 }
 
 /// The words under the heading, as PhoneSettings.tsx says them for Only on this Wi-Fi.
@@ -1555,15 +1663,16 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         words = words.child(note(&l, failure).key("phone-error").role("status"));
     }
 
-    let controls_ready = s.settings_panel.phone.is_some() && anywhere.is_some();
+    let busy = s.phone_anywhere_link.phone_busy();
+    let controls_ready = s.settings_panel.phone.is_some() && anywhere.is_some() && !busy;
     let mut switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, managed || !controls_ready)
         .key("phone-switch");
     if !managed && controls_ready {
         switch = switch.on_press(toggle);
     }
     let way_button = |label: &str, key: &str, active: bool, wifi: bool| {
-        let button = segmented_choice(&l, key, label, active).disabled(managed).focusable(!managed);
-        if managed { button } else { button.on_press(move |s: &mut State| pick_way(s, wifi)) }
+        let button = segmented_choice(&l, key, label, active).disabled(managed || busy).focusable(!managed && !busy);
+        if managed || busy { button } else { button.on_press(move |s: &mut State| pick_way(s, wifi)) }
     };
     let ways = segmented(&l, "phone-ways", "How your phone reaches Locust", [
         way_button("From anywhere", "phone-way-anywhere", shown == PhoneMode::Anywhere, false),
@@ -1590,7 +1699,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                 .flex_wrap()
                 .child(note(&l, OPEN_BROWSER_OFF).key("phone-open-browser-words").max_w(f32::MAX))
                 .child(
-                    phone_boxed(&l, "Open in your browser", anywhere.is_none()).key("phone-open-browser")
+                    phone_boxed(&l, "Open in your browser", busy || anywhere.is_none()).key("phone-open-browser")
                         .on_press(open_in_browser),
                 ),
         );
@@ -1630,7 +1739,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         } else {
             side = side.child(
                 row().child(
-                    phone_boxed(&l, "Pair a phone", false).key("phone-pair").on_press(pair_phone),
+                    phone_boxed(&l, "Pair a phone", busy).key("phone-pair").on_press(pair_phone),
                 ),
             );
         }
@@ -1642,7 +1751,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                     .center_y()
                     .child(col().grow(1.0).child(note(&l, OPEN_BROWSER_ON)))
                     .child(
-                        phone_boxed(&l, "Open in your browser", false)
+                        phone_boxed(&l, "Open in your browser", busy)
                             .key("phone-open-browser")
                             .on_press(open_in_browser),
                     ),
@@ -1688,11 +1797,11 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
                         )
                         .child(row().center_y().gap(8.0)
                             .child(text("Full window").font(l.ty.control).color(l.c("text-secondary")))
-                            .child(crate::look::controls::switch(&l, desk_on, &desk_label, false)
+                            .child(crate::look::controls::switch(&l, desk_on, &desk_label, busy)
                                 .key(format!("phone-desk-{}", device.id))
                                 .on_press(move |s: &mut State| set_full_window(s, &id))))
                         .child(crate::look::controls::button(
-                            &l, "Remove", crate::look::controls::Tone::Neutral, false,
+                            &l, "Remove", crate::look::controls::Tone::Neutral, busy,
                         ).key(format!("phone-remove-{}", device.id))
                             .on_press(move |s: &mut State| remove_phone(s, &remove_id))),
                 ).child(el().w_full().h(1.0).fill(l.c("border-hairline")));
@@ -1710,9 +1819,9 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         } else {
             (GITHUB_OFF_LEDE.to_owned(), GITHUB_OFF_NOTE, "Sign in with GitHub")
         };
-        let mut github_btn = phone_boxed(&l, github_label, !anywhere.connected)
+        let mut github_btn = phone_boxed(&l, github_label, busy || !anywhere.connected)
             .key("phone-github-btn");
-        if anywhere.connected {
+        if anywhere.connected && !busy {
             github_btn = if github_signed_in {
                 github_btn.on_press(github_sign_out)
             } else {
@@ -1728,7 +1837,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         )));
 
         if anywhere.devices.iter().any(|d| d.alerts) {
-            let night_switch = crate::look::controls::switch(&l, anywhere.night_approvals, NIGHT_APPROVALS_LABEL, false)
+            let night_switch = crate::look::controls::switch(&l, anywhere.night_approvals, NIGHT_APPROVALS_LABEL, busy)
                 .key("phone-night-approvals").on_press(set_night_approvals);
             section = section.child(col().w_full().pt(l.t.px("space-3")).child(setting_row(
                 "phone-night", col().grow(1.0).shrink().child(note(&l, NIGHT_APPROVALS_LEDE)), night_switch,
@@ -1740,7 +1849,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         let side = col().grow(1.0).min_w(0.0).gap(8.0)
             .child(note(&l, WINDOWS_ASKS))
             .child(note(&l, ANYONE))
-            .child(row().child(phone_boxed(&l, "New code", false)
+            .child(row().child(phone_boxed(&l, "New code", busy)
                 .key("phone-new-code").on_press(new_code)));
         let mut code_row = row().key("phone-pairing").w_full().gap(16.0).pt(12.0).flex_wrap().items_start();
         if let Some(code) = settings_qr(url, QR_LABEL_WIFI) {
@@ -2192,6 +2301,7 @@ mod tests {
         room_taken: Arc<std::sync::atomic::AtomicBool>,
         notes: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         away_letters: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        pair_open_hold: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     }
 
     impl locust_core::phone_anywhere::RelaySocket for FakeRelayLine {
@@ -2200,6 +2310,10 @@ mod tests {
             self.frames.lock().unwrap().push(val.clone());
             let kind = val.get("t").and_then(serde_json::Value::as_str).unwrap_or("");
             let id = val.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
+            if kind == "pair-open" && id.is_some() {
+                let held = self.pair_open_hold.lock().unwrap().clone();
+                if let Some(held) = held { held(); }
+            }
             let reply = match kind {
                 "mcp-open" if self.refuse_next_mcp_open.swap(false, std::sync::atomic::Ordering::SeqCst) => {
                     id.map(|id| serde_json::json!({ "t": "err", "id": id, "code": "refused" }))
@@ -2268,6 +2382,7 @@ mod tests {
         room_taken: Arc<std::sync::atomic::AtomicBool>,
         notes: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
         away_letters: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+        pair_open_hold: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
         /// No line can be made to it: this computer is off the network.
         out_of_reach: Arc<std::sync::atomic::AtomicBool>,
     }
@@ -2293,6 +2408,7 @@ mod tests {
                 room_taken: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 notes: Arc::new(std::sync::Mutex::new(Vec::new())),
                 away_letters: Arc::new(std::sync::Mutex::new(Vec::new())),
+                pair_open_hold: Arc::new(Mutex::new(None)),
                 out_of_reach: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }
         }
@@ -2314,6 +2430,7 @@ mod tests {
             let notes = Arc::clone(&self.notes);
             let away_letters = Arc::clone(&self.away_letters);
             let out_of_reach = Arc::clone(&self.out_of_reach);
+            let pair_open_hold = self.pair_open_hold.clone();
             Arc::new(move |_url: &str| {
                 if out_of_reach.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err("offline".to_owned());
@@ -2328,6 +2445,7 @@ mod tests {
                     room_taken: Arc::clone(&room_taken),
                     notes: Arc::clone(&notes),
                     away_letters: Arc::clone(&away_letters),
+                    pair_open_hold: pair_open_hold.clone(),
                 }) as Arc<dyn locust_core::phone_anywhere::RelaySocket>)
             })
         }
@@ -3593,6 +3711,68 @@ mod tests {
         assert_eq!(rt2.state.phone_anywhere.as_ref().map(|a| a.enabled), Some(false));
     }
 
+    // PhoneSettings.tsx:76–83,159–160: keep the button's words, hold the request,
+    // and leave the rest of Settings responsive. index.ts:10844–10859 awaits the main process.
+    #[test]
+    fn job210_open_browser_waits_for_relay_without_holding_the_window() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        let (_root, store) = temp_store("held-browser");
+        let relay = FakeRelay::new();
+        let mut rt = headless_phone_window(store, &relay);
+        let (wake, wakes) = mpsc::channel();
+        let waker = Arc::new(move || { let _ = wake.send(()); });
+        rt.update(|s, _| setup(s, waker));
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|p| p.connected));
+        let (entered, enter) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let released = Mutex::new(released);
+        let ui = std::thread::current().id();
+        *relay.pair_open_hold.lock().unwrap() = Some(Arc::new(move || {
+            let worker = std::thread::current().id();
+            let _ = entered.send(worker);
+            // The red base reaches this real relay call on the UI thread.
+            // Do not deadlock the old implementation in order to witness that.
+            if worker != ui { let _ = released.lock().unwrap().recv_timeout(Duration::from_secs(30)); }
+        }));
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let seen = opened.clone();
+        rt.state.phone_anywhere_link.set_test_open_browser(Arc::new(move |url| seen.lock().unwrap().push(url.to_owned())));
+        click_key(&mut rt, "phone-open-browser");
+        assert_ne!(enter.recv_timeout(Duration::from_secs(30)).unwrap(), ui,
+            "the actual pair-open request ran on the window thread");
+        let els = rt.elements();
+        let control = by_key(&els, "phone-open-browser").expect("Open in your browser stays drawn");
+        assert_eq!(control.label.as_deref(), Some("Open in your browser"));
+        assert!(!control.focusable, "while the relay is held, a second Open is disabled");
+        assert!(!by_key(&els, "phone-switch").unwrap().focusable, "PhoneSettings.tsx:119 holds the switch too");
+        click_key(&mut rt, "phone-open-browser");
+        assert!(enter.try_recv().is_err(), "no second pair-open command");
+        // Press a real unrelated control with the keyboard. It expands while the worker is still held.
+        rt.update(|_, tx| tx.focus_key("how-it-works-phone"));
+        rt.frame(0.05);
+        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("how-it-works-phone")));
+        rt.key(rune::Key::Text(" ".into()).into());
+        rt.frame(0.05);
+        assert!(by_key(&rt.elements(), "how-it-works-phone-text").is_some(), "the window draws the expanded help");
+        assert!(opened.lock().unwrap().is_empty(), "no browser before the relay answers");
+        while wakes.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            // No pointer or key is sent to prise open the answer; the worker must wake the window.
+            wakes.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("phone answer wakes the window");
+            rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
+            rt.frame(0.0);
+            if all_text(&rt.elements()).contains(OPENING_IN_BROWSER) { break; }
+            assert!(Instant::now() < deadline, "desk code was not painted");
+        }
+        assert_eq!(opened.lock().unwrap().len(), 1);
+        assert!(by_key(&rt.elements(), "phone-switch").unwrap().focusable);
+        assert!(enter.try_recv().is_err());
+    }
+
     #[test]
     fn open_in_browser_button_calls_desk_code_from_off_and_on() {
         let (_root, store) = temp_store("open-browser");
@@ -3606,6 +3786,7 @@ mod tests {
 
         // Pressing "Open in your browser" while off turns on From anywhere, calls desk_code, and opens the .d URL.
         click_key(&mut rt, "phone-open-browser");
+        pump_until(&mut rt, "phone request receipt", |s| !s.phone_anywhere_link.phone_busy());
         assert!(rt.state.phone_anywhere_link.is_live());
         let urls = opened.lock().unwrap().clone();
         assert_eq!(urls.len(), 1, "expected one opened browser URL, got {urls:?}");
@@ -3627,6 +3808,7 @@ mod tests {
         });
         assert!(rt.state.phone_anywhere.as_ref().and_then(|a| a.code.as_ref()).is_some_and(|c| !c.desk));
         click_key(&mut rt, "phone-open-browser");
+        pump_until(&mut rt, "phone request receipt", |s| !s.phone_anywhere_link.phone_busy());
         let urls2 = opened.lock().unwrap().clone();
         assert_eq!(urls2.len(), 2, "expected second opened browser URL, got {urls2:?}");
         assert!(urls2[1].ends_with(".d"), "second desk_code URL must end with .d: {}", urls2[1]);
@@ -3652,6 +3834,7 @@ mod tests {
 
         // Click "Sign in with GitHub": calls github_link, sends github-open, opens /v1/github/start URL.
         click_key(&mut rt, "phone-github-btn");
+        pump_until(&mut rt, "phone request receipt", |s| !s.phone_anywhere_link.phone_busy());
         let urls = opened.lock().unwrap().clone();
         assert_eq!(urls.len(), 1, "expected one github_link URL, got {urls:?}");
         assert!(urls[0].starts_with("https://relay.test/v1/github/start?room="), "unexpected URL: {}", urls[0]);
@@ -3671,6 +3854,7 @@ mod tests {
 
         // Click "Sign out of GitHub": calls github_sign_out, sends github-close, clears github_login.
         click_key(&mut rt, "phone-github-btn");
+        pump_until(&mut rt, "phone request receipt", |s| !s.phone_anywhere_link.phone_busy());
         assert!(
             relay.frames.lock().unwrap().iter().any(|f| f.get("t").and_then(serde_json::Value::as_str) == Some("github-close")),
             "expected github-close frame sent to relay"
