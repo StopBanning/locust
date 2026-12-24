@@ -1759,6 +1759,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         || (words.clone(), None), |draft| (draft.words, Some(draft.files)),
     );
     let consumes_files = files.is_some();
+    // The files a person picked for these words: the box's own, or the queued row's that is going now.
+    let picked_files = if consumes_files { s.attached.clone() }
+        else { s.queue_in_flight.as_ref().map(|row| row.attachments.clone()).unwrap_or_default() };
     send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
     send_away::set_cloud(s, cloud.clone());
     let message = if cloud.is_some() { words } else { terminal_panel::carry(s, words) };
@@ -1850,7 +1853,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         left_out_by_you,
                         rewind,
                         folder: cloud.as_ref().map(|c| c.folder()),
-                        cloud_queue, cloud_after,
+                        cloud_queue, cloud_after, picked_files,
                         ..Default::default()
                     };
                 if let Some(cloud) = cloud {

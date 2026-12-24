@@ -192,6 +192,7 @@ fn job213_cloud_send_is_a_separate_full_origin_operation_and_only_admitted_start
         rewind: Some(native::Rewind { tip:"mission_tip".into(), before:Some("mission_before".into()), set_aside:vec!["mission_set_aside".into()] }),
         allow_cut_off: true,
         as_runtime_command: true,
+        picked_files: vec!["/fixture/two words.pdf".into()],
         ..Default::default()
     };
     let request = cloud_send_request(&job, &origin);
@@ -201,6 +202,10 @@ fn job213_cloud_send_is_a_separate_full_origin_operation_and_only_admitted_start
     let round = cloud_origin_from(&request["origin"]).unwrap();
     assert_eq!(round.slot.as_ref().unwrap().skill, origin.slot.as_ref().unwrap().skill);
     assert!(round.allow_cut_off);
+    assert_eq!(round.picked_files, origin.picked_files);
+    let mut unreadable = request["origin"].clone();
+    unreadable["pickedFiles"] = json!("/fixture/two words.pdf");
+    assert!(cloud_origin_from(&unreadable).is_err(), "a list that cannot be read never becomes an empty one");
     assert_eq!(cloud_origin_json(&round), request["origin"]);
     let started = Started { conversation_id:"mission_anchor".into(), turn:Some("mission_new".into()), mode:"accept-edits".into() };
     assert_eq!(cloud_send_result(Ok(cloud_send_answer(Ok(started.clone())))), Ok(started));

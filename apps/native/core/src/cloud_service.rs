@@ -73,6 +73,9 @@ pub struct Dispatch {
     pub version: Option<String>,
     pub model: Option<String>,
     pub prompt: String,
+    /// The message's own files, already in `folder`, for the copy there.
+    #[serde(default)]
+    pub files: Vec<String>,
     pub follows: Option<String>,
     pub side: bool,
 }
@@ -1181,6 +1184,7 @@ impl Inner {
                         cli_version: input.version.as_deref(),
                         model: input.model.as_deref(),
                         prompt: &input.prompt,
+                        files: &input.files,
                         follows: input.follows.as_deref(),
                         side: input.side,
                         set_up: false,

@@ -458,7 +458,7 @@ fn job213_b_cloud_send_uses_the_normal_start_worker_and_returns_its_packet_once(
         s.engine = Some(crate::Kind::Native);
         s.cloud_computer.test_admission = Some(Arc::new(move |job, origin| {
             sent.send((job.prompt, job.conversation, job.teammate.id,
-                origin.folder, origin.window_send_id, origin.as_runtime_command)).unwrap();
+                origin.folder, origin.window_send_id, origin.as_runtime_command, origin.picked_files)).unwrap();
             held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
             Err(CloudDispatchError::CloudSetupNeeded {
                 message: "Your cloud computer for this repository is not set up yet.".into(),
@@ -471,10 +471,11 @@ fn job213_b_cloud_send_uses_the_normal_start_worker_and_returns_its_packet_once(
     rt.paste("A cloud answer");
     rt.update(|s, _| s.attached = vec![".locust/attachments/report.txt".into()]);
     press(&mut rt, "send");
-    let (prompt, conversation, teammate, folder, window_id, as_command) = received.recv_timeout(Duration::from_secs(30)).unwrap();
+    let (prompt, conversation, teammate, folder, window_id, as_command, picked) = received.recv_timeout(Duration::from_secs(30)).unwrap();
     assert!(prompt.contains("A cloud answer") && prompt.contains(".locust/attachments/report.txt"));
     assert_eq!(conversation.as_deref(), Some("older"));
     assert_eq!(teammate, "codec");
+    assert_eq!(picked, [".locust/attachments/report.txt"]);
     assert_eq!(folder, Some(world.root.join("folder")));
     assert!(window_id.is_some() && as_command);
     assert_eq!(world.sends.load(Ordering::SeqCst), 0);
@@ -570,7 +571,7 @@ fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
     rt.update(|s, _| {
         s.engine = Some(crate::Kind::Native);
         s.cloud_computer.test_admission = Some(Arc::new(move |job, origin| {
-            sent.send((job.conversation, job.prompt, origin.cloud_queue, origin.cloud_after)).unwrap();
+            sent.send((job.conversation, job.prompt, origin.cloud_queue, origin.cloud_after, origin.picked_files)).unwrap();
             held.lock().unwrap().recv_timeout(wait).unwrap();
             Err(CloudDispatchError::AdmissionUncertain { message: "fixture lost receipt".into() })
         }));
@@ -591,6 +592,9 @@ fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
     });
     press(&mut rt,"composer");
     rt.paste("Follow up there");
+    // Picked before the cloud was chosen: the row keeps whose pick it was.
+    let picked = vec!["/fixture/outside.bin".to_owned()];
+    rt.update(|s, _| s.attached = picked.clone());
     settle(&mut rt);
     assert!(crate::can_queue(&rt.state));
     assert_eq!(row(&rt,"send").help.as_deref(),Some(crate::composer::QUEUE_SEND_TITLE));
@@ -614,7 +618,8 @@ fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
     landed.recv_timeout(wait).expect("the dispatch reservation wakes the window");
     assert!(received.try_recv().is_err(), "no launch before the disk receipt is consumed");
     rt.update_if(|s,tx| crate::composer_wiring::poll_queue_io(s,tx));
-    assert_eq!(received.recv_timeout(wait).unwrap(),(Some("older".into()),"Follow up there".into(),true,Some("cloud_turn".into())));
+    assert_eq!(received.recv_timeout(wait).unwrap(),(Some("older".into()),
+        crate::composer::with_attachments("Follow up there", &picked),true,Some("cloud_turn".into()),picked));
     assert_eq!(world.sends.load(Ordering::SeqCst),0);
     release.send(()).unwrap();
     admitted.recv_timeout(wait).unwrap();
@@ -1101,6 +1106,47 @@ fn job215_a_a_full_existing_ledger_read_proves_a_non_tip_turn_without_a_recent_s
     assert!(f.rt.find("cloud-send-restore").is_none(), "the marker of a non-tip turn was read");
     assert!(f.rt.state.draft.text.is_empty());
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_conversation_left_open_behind_this_one_proves_a_cloud_send_too() {
+    let mut f = held_cloud_start();
+    let dir = f.world.root.join("ledger");
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = "2026-01-01T00:00:00Z";
+    let record = serde_json::json!({"schemaVersion":27,"recordType":"mission.created",
+        "metadata":{"missionId":"behind","runtime":"codex","model":"sample","prompt":"A turn","createdAt":at,"windowSendId":f.marker}});
+    let end = serde_json::json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":at,"type":"run.completed","payload":{}}});
+    std::fs::write(dir.join("behind.jsonl"), format!("{record}\n{end}\n")).unwrap();
+    let mut worker = locust_core::ledger::Session::new(dir.clone(), "behind".into());
+    worker.poll().unwrap();
+    f.rt.update(|s, _| {
+        s.ledger_summaries.clear();
+        s.parked_ledgers.push(LedgerPane {
+            header: s.teammates[0].clone(), conversation: Conversation { conversation_id: Some("behind".into()), turns: vec![] },
+            items: vec![], snapshot: locust_core::ledger::Snapshot::default(), dir, worker: Some(worker),
+            cold_tip: None, due: f64::MAX, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+        });
+    });
+    lose_cloud_answer(&mut f);
+    assert!(f.rt.find("cloud-send-uncertain").is_none(), "its record was already read behind the open one");
+    assert!(f.rt.state.draft.text.is_empty());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn proof_of_one_send_keeps_the_warning_for_another_from_the_same_box() {
+    let mut f = held_cloud_start();
+    let key = super::composer_key(&f.rt.state).unwrap();
+    lose_cloud_answer(&mut f);
+    f.rt.update(|s, _| super::send::keep_uncertain_for_test(s, key,
+        crate::composer::BoxDraft { words: "Second packet".into(), files: vec![], why: None }));
+    let warned = |rt: &Runtime<State>| words(rt).iter().any(|word| word.contains("Send not confirmed."));
+    assert!(warned(&f.rt), "the box says its send was not confirmed");
+    let marker = f.marker.clone();
+    read_cloud_receipt(&mut f.rt, &marker, "proved");
+    assert!(warned(&f.rt), "the second one is still unconfirmed");
+    assert!(f.rt.find("cloud-send-restore").is_some());
 }
 
 #[test]

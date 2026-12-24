@@ -22,7 +22,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("core/src/pet_gallery.rs", 1, "The pet gallery"),
     ("core/src/phone_server.rs", 1, "Your phone"),
     ("core/src/runtime/opencode_commands.rs", 1, "OpenCode's local server"),
-    ("core/src/runtime/opencode_serve.rs", 3, "OpenCode's local server"),
+    ("core/src/runtime/opencode_serve.rs", 1, "OpenCode's local server"),
     ("core/src/voice_http.rs", 1, "OpenAI voice typing"),
     ("core/src/voice_typing.rs", 1, "OpenAI voice typing"),
     ("src/ui/backup_section.rs", 1, "Every connection, listed"),

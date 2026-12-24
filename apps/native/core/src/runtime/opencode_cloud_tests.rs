@@ -453,3 +453,11 @@ fn job215_c_the_reader_bounds_remembered_user_ids_as_well_as_waiting_events() {
     read_events_inner(std::io::Cursor::new(bytes),&tx,&AtomicBool::new(false),&Mutex::new(Some("own".into())),&overflow,Some(&witness));
     assert!(overflow.load(Ordering::Relaxed));
 }
+
+#[test]
+fn a_password_used_as_a_key_is_scrubbed_and_its_value_kept() {
+    let serve=Serve::new_cloud(Command::new("/fixture/gh"),1234,"fixture-secret".into(),"/workspaces/.locust/t_abcdef".into());
+    let mut value=json!({"env fixture-secret":{"note":"said fixture-secret","kept":3}});
+    assert!(serve.cloud.as_ref().unwrap().redact_value(&mut value));
+    assert_eq!(value,json!({"env [redacted]":{"note":"said [redacted]","kept":3}}));
+}

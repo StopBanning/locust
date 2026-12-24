@@ -1662,7 +1662,8 @@ mod tests {
                     }
                 } else if p.extension().is_some_and(|e| e == "rs") {
                     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                    if name.ends_with("_tests.rs") || name == "tests.rs" {
+                    // window_fixture.rs is only compiled with the test-hooks feature: the app keeps nothing it names.
+                    if name.ends_with("_tests.rs") || name == "tests.rs" || name == "window_fixture.rs" {
                         continue;
                     }
                     let text = fs::read_to_string(&p).unwrap();

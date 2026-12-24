@@ -271,6 +271,7 @@ pub(crate) fn submit(s: &mut State, typed: &str) -> bool {
         runtime: runtime.into(),
         version,
         model,
+        files: locust_core::cloud_turn_dispatch::prompt_attachment_files(&prompt),
         prompt,
         follows,
         side: false,

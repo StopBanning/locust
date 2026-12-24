@@ -108,7 +108,7 @@ fn mission_for(origin: &Origin) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: crate::start_timing::Clock,
+pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, clock: crate::start_timing::Clock,
     effective_account: Option<String>, expected_tip: Option<&str>) -> Result<Started, CloudDispatchError> {
     let runtime = job.teammate.runtime.as_deref().unwrap_or("codex").to_owned();
     // Until the remaining cloud protocol, rewinds and helper turns are
@@ -122,11 +122,11 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     {
         return Err(refused("Cloud is not available in this window."));
     }
-    // Some native file types picked before choosing the cloud have not
-    // yet been placed in its workspace. Never read an arbitrary absolute
-    // name from a prompt or send that name to the remote agent. Refuse
-    // before prepare; the original packet can be put back and reattached.
-    if crate::cloud_turn_dispatch::has_unplaced_absolute_attachment(&job.prompt) {
+    // A file named by its place on this computer is copied below only when
+    // the person picked it in the composer. Never read such a name out of
+    // the words themselves, or send it to the remote agent: refuse before
+    // prepare; the original packet can be put back and reattached.
+    if crate::attachments_for_run::names_an_unpicked_file(&job.prompt, &origin.picked_files) {
         return Err(refused("One of this message's files is still on this computer. Attach it again with Cloud computer chosen. Nothing was started."));
     }
     let id = mission_for(&origin);
@@ -150,7 +150,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     let electron_receipts = store.electron().join("cloud-turns.json");
     let mut prior_copy = None;
     let mut resume = None;
-    let mut sent = job.prompt.clone();
+    let mut cold = None;
     if let Some(tip) = &previous {
         let prior = prior_of(tip).map_err(refused)?;
         if prior.running || owns(tip) { return Err(refused("A turn is still running in that conversation. Wait for it or stop it first.")); }
@@ -174,7 +174,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
         if resume.is_none() {
             // Electron codex-mission.ts:2209–2216: crossing from a local
             // session to its cloud copy cannot resume the local thread id.
-            sent = crate::carry_on::compose_cold_follow_up(&cold_earlier(tip, &job.prompt), &job.prompt, false);
+            cold = Some(cold_earlier(tip, &job.prompt));
         }
     }
     check_queue_copy(&origin, &native_receipts, &electron_receipts, prior_copy.as_ref())?;
@@ -210,10 +210,25 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
             return Err(refused("The conversation moved on before this reply could start. Send it again."));
         }
     }
+    // The person's picks from outside the project are its own from here, as
+    // Electron makes them at the pick. The record names the project's files;
+    // only what is SENT names where this run reads them (codex-mission.ts:2866-2874).
+    let project = workspace_folder(store.electron()).and_then(|open| open.canonicalize().ok()).unwrap_or_else(|| source.clone());
+    let copies = crate::attachments_for_run::PickedCopies::place(&job.prompt, &origin.picked_files, &project)
+        .map_err(|why| refused(format!("{why} Nothing was started.")))?;
+    job.prompt.clone_from(&copies.prompt);
+    let placed = crate::attachments_for_run::attachments_placed_for_cloud(&job.prompt, &project, &source);
+    let sent = match &cold {
+        Some(earlier) => crate::carry_on::compose_cold_follow_up(earlier, &placed.prompt, false),
+        None => placed.prompt,
+    };
     clock.track(origin.window_send_id.as_deref(), &runtime);
     let progress = clock.clone();
-    let mut prepared = begin(Dispatch { mission_id: id.clone(), folder: source.clone(), runtime: runtime.clone(),
-        version: Some(version.clone()), model: model.clone(), prompt: job.prompt.clone(), follows: previous.clone(), side: false }, flag.clone(), move |phase| progress.show_cloud(phase), mode, effort.clone(), resume.clone())?;
+    let began = begin(Dispatch { mission_id: id.clone(), folder: source.clone(), runtime: runtime.clone(),
+        version: Some(version.clone()), model: model.clone(), prompt: job.prompt.clone(), files: placed.files, follows: previous.clone(), side: false }, flag.clone(), move |phase| progress.show_cloud(phase), mode, effort.clone(), resume.clone());
+    // A start that may have happened keeps the copies its message names.
+    if matches!(&began, Ok(_) | Err(CloudDispatchError::AdmissionUncertain { .. })) { copies.keep(); }
+    let mut prepared = began?;
     // Preparation has a durable Working receipt now. Every refusal from
     // here is uncertain to the caller, never a request to send it again.
     if let Some((task, computer)) = prior_copy {
