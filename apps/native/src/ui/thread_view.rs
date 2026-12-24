@@ -2440,13 +2440,10 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
 /// Settings' Auto switch, turned on where the person chose Auto (Electron's onEnableAutoMode).
 pub(super) fn enable_auto_mode(s: &mut State) {
     let Some(store) = s.data.clone() else { return };
-    if let Ok(mut settings) = crate::workspace_settings::load(&store)
-        && !settings.auto_mode
+    if crate::workspace_settings::load(&store).is_ok_and(|settings| !settings.auto_mode)
+        && crate::workspace_settings::write_settings(&store, &serde_json::json!({"autoMode": true})).is_ok()
     {
-        settings.auto_mode = true;
-        if crate::workspace_settings::save(&store, &settings).is_ok() {
-            s.settings_panel.settings.auto_mode = true;
-        }
+        s.settings_panel.settings.auto_mode = true;
     }
 }
 

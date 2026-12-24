@@ -124,8 +124,8 @@ pub(crate) struct PhoneAnywhereLink {
     /// What this window draws, kept as a browser reads it (desk_snapshot.rs): written on the window's thread each poll,
     /// read on the line's when a browser asks.
     desk_view: Arc<Mutex<Option<DeskSnapshot>>>,
-    /// A saved code face from the browser, delivered to the window on its own thread.
-    desk_code_font: Arc<Mutex<Option<String>>>,
+    /// The settings as a paired browser's last change left them, for the window to show.
+    desk_settings: Arc<Mutex<Option<DeskSettings>>>,
     /// The cover's turns (`cover: coverWindow`), told on the line's thread and drawn on the window's.
     desk_cover: Arc<Mutex<Vec<bool>>>,
     /// What the window had heard when a browser holding it was last told (index.ts `mirrorToDesk`).
@@ -758,26 +758,37 @@ pub(crate) fn mirror_desk(s: &mut State) {
     host.flush();
 }
 
-pub(super) fn take_desk_code_font(s: &mut State) -> Option<String> {
-    s.phone_anywhere_link.desk_code_font.lock().unwrap_or_else(|e| e.into_inner()).take()
+/// The settings read back from the file: what the window models, and the file's own words for the rest.
+pub(super) type DeskSettings = (locust_core::workspace_settings::WorkspaceSettings, serde_json::Value);
+
+pub(super) fn take_desk_settings(s: &mut State) -> Option<DeskSettings> {
+    s.phone_anywhere_link.desk_settings.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
-/// The safe Appearance preference may come from the paired browser. This handler never writes any
-/// other key: in particular, an appearance change cannot grant Auto or connector access.
-fn desk_write_code_font(store: locust_core::store::Store, pending: Arc<Mutex<Option<String>>>, waker: Option<Waker>) -> DeskHandler {
+/// index.ts WORKSPACE_SETTINGS_CHANGE_CHANNEL: a paired browser changes only the settings that grant nothing, whatever
+/// else it names: no change of its turns on Auto, relay or connector access.
+fn desk_change_settings(store: locust_core::store::Store, pending: Arc<Mutex<Option<DeskSettings>>>, waker: Option<Waker>) -> DeskHandler {
     Arc::new(move |_, args| {
-        let Some(DeskValue::Json(value)) = args.first() else {
-            return Err("Choose a code font first.".into());
+        use locust_core::workspace_settings::{settings_change_kept, write_settings_read_back};
+        let change = match args.first() {
+            Some(DeskValue::Json(value)) => settings_change_kept(value),
+            _ => serde_json::json!({}),
         };
-        let font = value.get("codeFont").ok_or_else(|| "Choose a code font first.".to_owned())?;
+        // Held across the write, so two changes reach the window in the order the file took them.
         let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
-        let settings = locust_core::workspace_settings::write_settings(&store, &serde_json::json!({ "codeFont": font }))?;
-        *pending = Some(settings.code_font.clone());
+        let read_back = write_settings_read_back(&store, &change)?;
+        let mut answer = read_back.1.clone();
+        *pending = Some(read_back);
         drop(pending);
+        // What each folder checks stays on the computer (index.ts forThisFolder).
+        if let Some(answer) = answer.as_object_mut() {
+            answer.remove("checkCommands");
+            answer.remove("checkFixes");
+        }
         if let Some(waker) = &waker {
             waker();
         }
-        Ok(DeskValue::Json(serde_json::json!({ "codeFont": settings.code_font })))
+        Ok(DeskValue::Json(answer))
     })
 }
 
@@ -794,7 +805,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         DESK_DRAWN.iter().map(|&channel| (channel.to_owned(), drawn_read(view.clone(), channel))).collect();
     if let Some(store) = s.data.clone() {
         handlers.insert("workspace-settings:change".to_owned(),
-            desk_write_code_font(store, link.desk_code_font.clone(), link.waker.clone()));
+            desk_change_settings(store, link.desk_settings.clone(), link.waker.clone()));
     }
     let shared = link.shared.clone();
     let covers = link.desk_cover.clone();

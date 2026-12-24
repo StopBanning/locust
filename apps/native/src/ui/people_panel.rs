@@ -2846,11 +2846,23 @@ fn team_new(l: &crate::look::controls::Look) -> El {
         .on_press(|s: &mut State| { if team_is_shown(s) { edit(s, None); } })
 }
 
+/// The settings a paired browser changed, shown here too (App.tsx:1841 rereadSettings): the memory mode, and About you
+/// unless the person is part-way through writing it.
+pub(super) fn settings_changed_elsewhere(s: &mut State, settings: &Value) {
+    let panel = &mut s.people_panel;
+    let note = |settings: &Value| settings["aboutYou"].as_str().unwrap_or("").to_owned();
+    if panel.note.text == note(&panel.team["settings"]) {
+        panel.note = field(&note(settings));
+    }
+    panel.memory_mode = settings["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
+    if panel.team.is_object() {
+        panel.team["settings"] = settings.clone();
+    }
+}
+
 fn set_memory_mode(s: &mut State, mode: &str) {
     let result = s.data.clone().ok_or("No native data folder".to_owned()).and_then(|store| {
-        let mut settings = crate::workspace_settings::load(&store)?;
-        settings.memory_mode = mode.to_owned();
-        crate::workspace_settings::save(&store, &settings)
+        crate::workspace_settings::write_settings(&store, &json!({"memoryMode": mode})).map(drop)
     });
     memory_done(s, result);
 }
