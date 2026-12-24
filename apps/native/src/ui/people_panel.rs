@@ -391,6 +391,7 @@ fn poll_profile(s: &mut State) -> bool {
                 panel.memories = profile.memories;
                 panel.error.clear();
                 if panel.rule_removals.revision == receipt.rule_revision {
+            panel.rule_removals.revision = panel.rule_removals.revision.wrapping_add(1);
                     match profile.rules {
                         Ok(rules) => { panel.rules = rules; panel.rules_problem = None; }
                         Err(_) => panel.rules_problem = Some("The saved rules could not be read. Every card asks until they can.".into()),
