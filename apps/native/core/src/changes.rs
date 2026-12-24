@@ -380,7 +380,7 @@ pub struct CommitDetail {
     pub at: String,
 }
 pub fn read(folder: &Path, sha: Option<&str>) -> Result<Folder, String> {
-    if !repository(folder) {
+    if repository(folder) != Some(true) {
         return Err("This folder is not a git repository, so there are no changes to show.".into());
     }
     let run = |a: &[&str]| git(folder, a).unwrap_or_default();

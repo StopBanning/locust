@@ -210,6 +210,8 @@ pub const HOME_ROUTE: TextStyle = LABEL;
 pub const GROUP_LABEL: TextStyle = TextStyle::new(12.0, 600.0);
 /// `.lc-away__line.lc-mono` (shell.css:7151 at 3f8b2e0b2): the mono face at `--lc-text-mono-label` (tokens.css: 10.5px).
 pub const AWAY_LINE: TextStyle = TextStyle::new(10.5, 400.0).mono();
+/// `.lc-ledgerfail__label` (shell.css:18122 at 3f8b2e0b2): the mono label token (10.5px) and 0.14em letter spacing.
+pub const LEDGER_FAILURE_LABEL: TextStyle = TextStyle::new(10.5, 400.0).mono().tracking(10.5 * 0.14);
 /// `.lc-away__waiting` (shell.css:7165 at 3f8b2e0b2): `--lc-text-body` (tokens.css: 13.5px) on the body's line.
 pub const AWAY_WAITING: TextStyle = TextStyle::new(13.5, 400.0).lh(13.5 * LEADING);
 

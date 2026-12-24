@@ -7274,7 +7274,9 @@ fn the_decision_card_keeps_the_finished_turns_patch_evidence() {
     std::fs::write(&path, records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n").unwrap();
     rt.update(|s, _| { leave_ledger(s); s.composer_mode = Some("ask".into()); });
     click(&mut rt, "recent-m_save_2");
-    pump(&mut rt, "reopened decision ledger", |s| s.ledger.as_ref().is_some_and(|p| !p.loading && p.snapshot.tip == "m_save_2"));
+    // The parked thread shows at once; what changed on disk lands from the stamp check behind it.
+    pump(&mut rt, "reopened decision ledger", |s| s.ledger.as_ref().is_some_and(|p| !p.loading && p.snapshot.tip == "m_save_2"
+        && p.snapshot.items.iter().any(|item| format!("{item:?}").contains("Which file?"))));
     settle(&mut rt);
     let said = text_in(&rt, "decision-card").join("\n");
     assert!(said.contains("stopped here · work already done is kept"), "{said}");

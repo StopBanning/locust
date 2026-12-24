@@ -206,6 +206,8 @@ fn start_work(acct: &mut AccountPanelState, scope: Option<Identity>, work: Work)
         Work::SyncDue => Work::SyncDue,
         Work::Action(_) => Work::Action(AccountAction::Sync), // only role, never input data
     };
+    // YourAccountSettings.tsx:49 and :75: a read that breaks says so, never "That did not finish."
+    let broke = if matches!(kind, Work::Start | Work::Read { .. }) { READ_FAILED } else { CHANGE_FAILED };
     acct.running = Some(kind);
     acct.job.request((scope, work), move |(scope, work)| {
         *expected.lock().unwrap_or_else(|e| e.into_inner()) = scope.clone();
@@ -238,7 +240,7 @@ fn start_work(acct: &mut AccountPanelState, scope: Option<Identity>, work: Work)
             }
         })).unwrap_or_else(|_| {
             host.clear_failed_work();
-            Err(CHANGE_FAILED.into())
+            Err(broke.into())
         });
         Answer { scope, result }
     });

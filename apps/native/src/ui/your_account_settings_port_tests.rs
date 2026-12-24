@@ -87,8 +87,8 @@ fn the_account_box_and_its_saved_copy_note_take_their_size_and_tone_from_css() {
 #[test]
 fn account_read_and_sync_failures_show_their_different_messages_without_changing_the_copy() {
     let mut s = with_key();
-    s.engine = Some(Kind::Native);
-    read(&mut s);
+    // What a refused read leaves; phone_section.rs `job217_account_unknown_read_…` drives a real one through the worker.
+    s.settings_panel.account.failure = Some(READ_FAILED.to_owned());
     let mut rt = render(s);
     assert_eq!(element(&rt, "account-message").text.as_deref(), Some("Your account could not be read. Nothing changed."));
     let (x, y) = rt.find("account-switch").unwrap();

@@ -31,8 +31,12 @@ fn live_own_turn() -> State {
     s
 }
 
-fn draw(s: State) -> Runtime<State> {
-    let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));
+fn mounted(s: State) -> Box<Runtime<State>> {
+    Box::new(Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0)))
+}
+
+fn draw(s: State) -> Box<Runtime<State>> {
+    let mut rt = mounted(s);
     rt.frame(0.0);
     rt.frame(0.016);
     rt

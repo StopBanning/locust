@@ -334,6 +334,8 @@ fn job216_a_held_warm_stamp_check_leaves_the_sidebar_pressable_and_wakes_on_rele
     let listed = stage(&mut f.state, batch(["m_first", "m_other"]));
     f.state.recent = listed.rows;
     f.state.ledger_summaries = listed.summaries.into();
+    // The list landed with its owners read: a press asks for no second list, which would drop this batch.
+    f.state.mission_owners_known = true;
     ready.recv_timeout(Duration::from_secs(60)).expect("the read did not finish");
     let mut rt = Box::new(rune::Runtime::new(std::mem::take(&mut f.state), thread,
         (1215., 800.), rune::Env::new(true, 1.)));

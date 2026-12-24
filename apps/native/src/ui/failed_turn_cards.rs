@@ -313,9 +313,9 @@ pub(super) fn persistence_card(s: &State, p: &Palette) -> Option<El> {
         .child(text(failure.sentence.clone()).font(type_::BODY).color(l.c("text-secondary")).wrap_anywhere().mb(gap));
     // shell.css:18111–18143 and tokens.css:565–568. The grid label column
     // uses the widest label (NOT UNDONE, or AT RISK before admission).
-    let label_font = rune::TextStyle::new(10.5, 400.0).mono().tracking(10.5 * 0.14);
+    let label_font = type_::LEDGER_FAILURE_LABEL;
     let rows = locust_core::ledger_failure::rows(None, failure.nothing_written);
-    let label_width = rows.iter().map(|row| row.label.chars().count()).max().unwrap_or(0) as f32 * 10.5 * (0.6 + 0.14);
+    let label_width = rows.iter().map(|row| row.label.chars().count()).max().unwrap_or(0) as f32 * label_font.size * (0.6 + 0.14);
     let mut grid = col().w_full().gap(small).mb(gap);
     for row in rows {
         let color = l.c(if row.tone == "safe" { "green-text" } else { "red-text" });

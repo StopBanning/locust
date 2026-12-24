@@ -216,7 +216,7 @@ fn ready() -> State {
     s
 }
 
-fn metal(mut s: State, metal: &str, strength: &str, motion: &str) -> rune::Runtime<State> {
+fn metal(mut s: State, metal: &str, strength: &str, motion: &str) -> Box<rune::Runtime<State>> {
     s.demo = false;
     s.settings_panel.settings.metal = metal.into();
     s.settings_panel.settings.metal_strength = strength.into();

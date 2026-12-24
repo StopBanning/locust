@@ -459,7 +459,7 @@ fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
             let drawn = rt
                 .elements()
                 .into_iter()
-                .filter(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(NAME)))
+                .filter(|e| !e.exiting && !e.path.contains("#link-") && e.text.as_deref().is_some_and(|t| t.contains(NAME)))
                 .min_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))
                 .unwrap_or_else(|| panic!("no {message:?} drawn"));
             if message == &long_link {

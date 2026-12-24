@@ -1174,7 +1174,8 @@ mod tests {
     fn a_bare_issue_in_the_persons_message_is_a_link_as_a_pull_request_is() {
         let words = |body: &'static str| {
             let rt = render_tree(move |_| linked_words(body, type_::BODY, &Palette::new(true)));
-            let drawn: Vec<String> = rt.elements().iter().filter_map(|e| e.text.clone()).collect();
+            // A link inside a text is listed after it as a part of its own (`<text>#link-0`).
+            let drawn: Vec<String> = rt.elements().iter().filter(|e| !e.path.contains("#link-")).filter_map(|e| e.text.clone()).collect();
             (drawn, rt.find(ISSUE_URL).is_some())
         };
         // One text, so what was typed around the link stays around it.
