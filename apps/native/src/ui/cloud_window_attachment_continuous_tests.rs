@@ -48,8 +48,9 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
         w.rt.paste("Do work with the file");
         settle(&mut w.rt);
         press(&mut w.rt, "send");
-        pump(&mut w.rt, "the known refusal returns the original packet", |rt|
-            words(rt).contains("Attach it again with Cloud computer chosen."));
+        pump(&mut w.rt, "the admission answers", |rt| rt.state.send_origin.is_none());
+        assert!(words(&w.rt).contains("Attach it again with Cloud computer chosen."),
+            "the absolutely named file was not refused before prepare: {}", words(&w.rt));
         assert_eq!(w.rt.state.draft.text, "Do work with the file");
         assert_eq!(w.rt.state.attached, [absolute]);
         assert!(!w.fixture.log().iter().any(|op| op == "bring" || op == "carry"));
@@ -63,8 +64,8 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
         // resulting project-relative paths, not a hand-filled prompt.
         press(&mut w.rt, "composer");
         w.rt.update(|s, _| crate::composer_wiring::attach_pasted_paths(s, &[first_source, second_source]));
-        pump(&mut w.rt, "the attached copies reach their original box",
-            |rt| rt.state.attached == [first, second]);
+        pump(&mut w.rt, "the attachment copy worker answers", |rt| !rt.state.attaching);
+        assert_eq!(w.rt.state.attached, [first, second], "both of the actual picks are placed before Send");
     }
     assert!(fs::read_to_string(w.folder.join(".git/info/exclude")).unwrap().contains(".locust/"));
     let id = send_and_card(&mut w, "Read the report and make the fixture change");
