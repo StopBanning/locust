@@ -3,7 +3,9 @@
 use super::*;
 use rune::{Env, Runtime};
 
-fn window(running: bool) -> Runtime<State> {
+/// On the heap: a test here opens up to four windows, and in a debug build each one handed back by value keeps another whole
+/// copy of the window's state on the test's 2 MB stack (Linux ran out, 24 Dec).
+fn window(running: bool) -> Box<Runtime<State>> {
     let mut s = State::default();
     let header = Teammate { id: "tm".into(), name: "Codec".into(), role: "Custom".into(), model: None, runtime: Some("claude".into()), folder: None, runs_in: "ask".into(), account: None, busy: running };
     s.teammates.push(header.clone());
@@ -29,7 +31,7 @@ fn window(running: bool) -> Runtime<State> {
         after_tip_deadline: None,
         backoff: 0.0,
     });
-    let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0)));
     for _ in 0..10 {
         rt.frame(0.05);
     }
@@ -102,7 +104,7 @@ fn delete_conversation_is_offered_only_once_nothing_runs() {
 // ---- Save conversation as routine (Electron `renderer/src/savable-conversations.test.ts`, the header's half) --------
 
 /// A finished conversation of the person's: "Check the migration." typed, its turn ended as `phase`.
-fn finished(phase: &str, typed: &str) -> Runtime<State> {
+fn finished(phase: &str, typed: &str) -> Box<Runtime<State>> {
     let mut rt = window(false);
     {
         let s = &mut rt.state;
@@ -234,7 +236,7 @@ fn teammate(id: &str, name: &str, runtime: &str) -> Teammate {
     }
 }
 
-fn window_with_team(author_runtime: &str, others: Vec<Teammate>, running: bool) -> Runtime<State> {
+fn window_with_team(author_runtime: &str, others: Vec<Teammate>, running: bool) -> Box<Runtime<State>> {
     let mut rt = window(running);
     {
         let s = &mut rt.state;

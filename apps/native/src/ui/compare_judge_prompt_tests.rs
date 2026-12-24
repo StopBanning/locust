@@ -873,6 +873,139 @@ fn job211_all_columns_refuse_and_the_words_return_to_the_box() {
     held_ask_every_column("job211_all_columns_refuse_and_the_words_return_to_the_box", true);
 }
 
+fn in_a_child(test: &str, flag: &str) -> bool {
+    if std::env::var_os(flag).is_some() { return true }
+    let name = format!("{}::{test}", module_path!());
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+        .env(flag, "1").output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    false
+}
+
+fn point_at(s: &mut State, id: &str) {
+    let raw = serde_json::json!({
+        "selector": format!("button#{id}"), "html": format!("<button id=\"{id}\">Go</button>"), "htmlLength": 28,
+        "rect": {"x": 4, "y": 8, "width": 180, "height": 40}, "viewport": {"width": 800, "height": 600}, "styles": {"width": "180px"}
+    });
+    let point = locust_core::browser_point::read_browser_point(&raw, "http://127.0.0.1:9786/").unwrap().point;
+    crate::page_points_ui::take_answer(s, locust_core::browser_point::PointAnswer::Picked { point, png: None });
+}
+
+/// App.tsx:5127–5160: the teammates tagged in the box get the question as well, and only the page parts that went with
+/// it leave the box. One picked while the columns were being asked waits for the next message.
+#[test]
+fn a_question_to_every_column_goes_to_its_tags_and_takes_only_its_own_page_parts() {
+    if !in_a_child("a_question_to_every_column_goes_to_its_tags_and_takes_only_its_own_page_parts", "LOCUST_COMPARE_TAGS_CHILD") { return }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: std::thread::current().id(), entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, _store, mut rt) = window(false);
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Native);
+        s.browser.initialized = true;
+        let mut asked = synthetic_teammate(s, None, &routes(false)[0]);
+        asked.id = "tm_asked".into();
+        let mut tagged = asked.clone();
+        tagged.id = "tm_tagged".into();
+        tagged.name = "Booty".into();
+        s.teammates = vec![asked, tagged];
+        s.selected = 0;
+        s.compare.loaded = true;
+        crate::composer_wiring::sync_draft_key(s);
+        s.tagged = vec!["tm_tagged".into()];
+        point_at(s, "sent");
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.page_points.chips.len(), 1);
+    press(&mut rt, "composer");
+    rt.paste("Follow up");
+    settle(&mut rt);
+    let (wake, woken) = mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    let (tag_wake, tag_woken) = mpsc::channel();
+    rt.state.tag_job.set_waker(Arc::new(move || { let _ = tag_wake.send(()); }));
+    press(&mut rt, "send");
+    entered.recv_timeout(Duration::from_secs(30)).expect("the first column reaches the engine");
+    rt.update(|s, _| point_at(s, "later"));
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the last column's receipt wakes the window");
+    rt.update(|s, _| { assert!(poll_file_work(s)); });
+    let left: Vec<_> = rt.state.page_points.chips.iter().map(|chip| chip.point.selector().to_owned()).collect();
+    assert_eq!(left, ["button#later"], "only the part that was sent has gone");
+    tag_woken.recv_timeout(Duration::from_secs(30)).expect("the tagged teammate is asked too");
+    let calls = engine.0.lock().unwrap();
+    assert_eq!(calls.len(), 4, "three columns and one tag");
+    let (send, origin) = &calls[3];
+    assert_eq!(send.teammate.id, "tm_tagged");
+    assert!(send.prompt.contains("Follow up"), "{}", send.prompt);
+    assert_eq!(origin.started_by, Some(serde_json::json!({ "kind": "tag" })));
+}
+
+/// CompareView.tsx:529: a judge is not offered while a column is still writing. One that waited for a check can still
+/// be asked while a column answers a later question, and what that column has said so far is not an answer.
+#[test]
+fn a_judge_does_not_read_an_answer_still_being_written() {
+    if !in_a_child("a_judge_does_not_read_an_answer_still_being_written", "LOCUST_COMPARE_HALF_ANSWER_CHILD") { return }
+    let engine = Arc::new(FakeEngine::default());
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, _store, mut rt) = window(false);
+    let id = rt.state.compare.active_id.clone().unwrap();
+    rt.update(|s, _| {
+        s.browser.initialized = true;
+        s.compare.loaded = true;
+        for (suffix, text, running) in [("a", "The whole first answer.", false), ("b", "The whole second answer.", false), ("c", "Half of a thi", true)] {
+            let snap = s.compare.snapshots.get_mut(&format!("{id}_{suffix}")).unwrap();
+            snap.items = vec![ledger::Item::Assistant { item_id: "answer".into(), text: text.into(), r#final: !running }];
+            snap.running = running;
+        }
+    });
+    settle(&mut rt);
+    assert!(rt.find("compare-ask-judge").is_none(), "no judge is offered while a column is writing");
+    rt.update(|s, _| {
+        s.compare.judge_waiting = Some(id.clone());
+        assert!(ask_waiting_judge(s), "no check is running, so the judge that waited is asked");
+        await_admissions(s);
+    });
+    let calls = engine.0.lock().unwrap();
+    assert_eq!(calls.len(), 1, "{:?}", rt.state.compare.problem);
+    let brief = &calls[0].0.prompt;
+    assert!(brief.contains("The whole first answer.") && brief.contains("The whole second answer."), "{brief}");
+    assert!(!brief.contains("Half of a thi"), "{brief}");
+}
+
+/// CompareView.tsx: a kept comparison's other copies are gone, so there is nothing left to count in them.
+#[test]
+fn a_kept_comparisons_changes_are_not_counted_again() {
+    let (dir, store, mut rt) = window(false);
+    let folder = dir.0.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    let cmp = store.create(CreateCompareInput {
+        teammate_id: None, prompt: "Change notes.".into(), routes: routes(false).into_iter().take(2).collect(),
+        changes: true, changes_in: Some(ChangesIn::Copy), blind: false, base: None, rerun_of: None,
+    }).unwrap();
+    let id = cmp.compare_id.clone();
+    for (slot, suffix) in [(CompareSlotId::A, "a"), (CompareSlotId::B, "b")] {
+        store.add_turn(&id, slot, &format!("{id}_{suffix}")).unwrap();
+    }
+    rt.update(|s, _| {
+        s.browser.initialized = true;
+        s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+        s.compare.active_id = Some(id.clone());
+        s.compare.loaded = true;
+        s.compare.compares.push(store.get(&id).unwrap().unwrap());
+        assert!(count_key(s).is_some(), "an open comparison's copies are counted");
+        store.keep(&id, CompareSlotId::B, None).unwrap();
+        *s.compare.compares.last_mut().unwrap() = store.get(&id).unwrap().unwrap();
+        assert!(count_key(s).is_none(), "a kept one's are not");
+    });
+}
+
 /// KeptInstructions.tsx:120–143,277–303 and App.tsx:5003–5026:
 /// while the side turn is being admitted, both actions stay held.
 fn held_tune_side(test: &str, combine: bool) {
