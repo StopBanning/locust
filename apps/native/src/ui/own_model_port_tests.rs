@@ -380,15 +380,25 @@ fn job216_adding_an_own_model_holds_the_submit_while_its_save_waits() {
         held.recv_timeout(Duration::from_secs(30)).unwrap();
     }));
     let owner = std::thread::current().id();
-    press(&mut rt, "own-model-add");
+    // Queue a second real press from the old idle frame as well as one on
+    // the disabled frame. The action/receipt guard, not merely paint, owns it.
+    let (x, y) = rt.find("own-model-add").unwrap();
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    settle(&mut rt);
     assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), owner);
     let button = element(&rt, "own-model-add");
     assert!(!button.focusable);
     assert!((button.opacity - 0.38).abs() < 0.01);
     assert_eq!(button.label.as_deref(), Some("Add model"));
     press(&mut rt, "own-model-add");
+    rt.update_if(|s, _| poll(s));
+    settle(&mut rt);
     assert_eq!(store(&rt.state).unwrap().list().unwrap().len(), 1);
     assert!(rt.state.own_models.pending_add.is_some());
+    assert!(!element(&rt, "own-model-add").focusable, "a premature poll leaves the held save disabled");
     finish.send(()).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     // A fast answer can arrive in the same look as a wake. Never demand a
@@ -405,4 +415,46 @@ fn job216_adding_an_own_model_holds_the_submit_while_its_save_waits() {
     assert_eq!(rt.state.own_models.models.len(), 2);
     assert!(rt.state.own_models.name.text.is_empty());
     assert!(!element(&rt, "own-model-add").focusable, "the completed form is now empty, not still saving");
+}
+
+#[test]
+fn job216_own_model_receipt_does_not_clear_another_profiles_form() {
+    let (_dir, rt, _id, wake) = window(false);
+    let mut rt = Box::new(rt);
+    let other_root = Temp(std::env::temp_dir().join(format!("locust-second-profile-{}", locust_core::invariants::unique_nanos())));
+    let other = crate::store::Store::new(other_root.0.join("native"), other_root.0.join("electron")).unwrap();
+    rt.update(|s, _| {
+        s.own_models.address.replace_text("https://models.example.invalid/v1");
+        s.own_models.name.replace_text("One model");
+        s.own_models.model.replace_text("one");
+    });
+    settle(&mut rt);
+    let (arrived, entered) = mpsc::channel();
+    let (finish, held) = mpsc::channel();
+    rt.state.own_models.add_gate = Some(Box::new(move || {
+        arrived.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&mut rt, "own-model-add");
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s, _| {
+        s.data = Some(other.clone());
+        reload(s);
+        s.own_models.name.replace_text("New draft");
+        s.own_models.model.replace_text("new");
+        s.own_models.address.replace_text("https://models.example.invalid/v1");
+    });
+    finish.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.own_models.pending_add.is_some() {
+        rt.update_if(|s, _| poll(s));
+        if rt.state.own_models.pending_add.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            let _ = wake.recv_timeout(Duration::from_millis(20));
+        }
+    }
+    settle(&mut rt);
+    assert!(element(&rt, "own-model-add").focusable);
+    assert_eq!(rt.state.own_models.name.text, "New draft");
+    assert!(store(&rt.state).unwrap().list().unwrap().is_empty());
 }
