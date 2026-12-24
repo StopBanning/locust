@@ -567,6 +567,9 @@ fn job216_a_missing_ledger_probe_never_replaces_the_last_drawn_thread_with_nothi
     if !in_disk_probe_child("job216_a_missing_ledger_probe_never_replaces_the_last_drawn_thread_with_nothing") { return; }
     let (dirs, _hook, mut rt, woke) = probe_window();
     std::fs::remove_file(ledger_folder(&dirs).join("m_a.jsonl")).unwrap();
+    // The file is missing but the directory stamp is unchanged. A
+    // separate folder change must not hide a broken missing-file clause.
+    backdate(&ledger_folder(&dirs), 0);
     rt.update_if(|s,tx| ledger_tick(s, 1.0, tx));
     let until = std::time::Instant::now() + Duration::from_secs(30);
     loop {
@@ -577,4 +580,24 @@ fn job216_a_missing_ledger_probe_never_replaces_the_last_drawn_thread_with_nothi
         woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the read refusal wakes");
     }
     assert!(rt.state.ledger.as_ref().unwrap().worker.is_some(), "the real reader is retained for a later recovery");
+}
+
+// A follow-up can be made while no run is live and without editing the
+// previous turn. The immutable probe includes the Session's folder stamps.
+#[test]
+fn job216_a_new_follow_up_file_wakes_the_idle_finished_conversation() {
+    if !in_disk_probe_child("job216_a_new_follow_up_file_wakes_the_idle_finished_conversation") { return; }
+    let (dirs, _hook, mut rt, woke) = probe_window();
+    record(&ledger_folder(&dirs), "m_b", Some("m_a"), true);
+    backdate(&ledger_folder(&dirs), 100);
+    rt.update_if(|s,tx| ledger_tick(s, 1.0, tx));
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx| ledger_tick(s, 1.25, tx));
+        rt.frame(0.016);
+        if thread_says(&rt, "m_b's question") { break; }
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("a changed folder wakes the existing reader");
+    }
+    assert!(thread_says(&rt, "m_a's question"));
+    assert_eq!(rt.state.ledger.as_ref().unwrap().snapshot.tip, "m_b");
 }
