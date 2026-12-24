@@ -31,13 +31,13 @@ fn uncertain() -> CloudDispatchError {
 // A native test never discovers a real provider, even when an environment
 // enables clouds. A witness may explicitly supply the service bridge.
 #[cfg(test)]
-pub(super) type Begin = Box<dyn Fn(Dispatch, Arc<AtomicBool>, Box<dyn Fn(CloudStartPhase) + Send + Sync>) -> Result<PreparedNativeCloud, CloudDispatchError>>;
+pub(super) type Begin = Box<dyn Fn(Dispatch, Arc<AtomicBool>, Box<dyn Fn(CloudStartPhase) + std::marker::Send + Sync>) -> Result<PreparedNativeCloud, CloudDispatchError>>;
 #[cfg(test)]
 thread_local! {
     pub(super) static BEGIN: std::cell::RefCell<Option<Begin>> = std::cell::RefCell::new(None);
 }
 
-fn begin(input: Dispatch, stop: Arc<AtomicBool>, say: impl Fn(CloudStartPhase) + Send + Sync + 'static) -> Result<PreparedNativeCloud, CloudDispatchError> {
+fn begin(input: Dispatch, stop: Arc<AtomicBool>, say: impl Fn(CloudStartPhase) + std::marker::Send + Sync + 'static) -> Result<PreparedNativeCloud, CloudDispatchError> {
     #[cfg(test)]
     if BEGIN.with(|hook| hook.borrow().is_some()) {
         return BEGIN.with(|hook| hook.borrow().as_ref().unwrap()(input, stop, Box::new(say)));
