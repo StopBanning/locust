@@ -1120,7 +1120,7 @@ fn computer_card(s: &State, l: &Look, reading: &CloudComputerReading) -> El {
     } else {
         let refusal = terminal_refusal();
         let n = computer.name.clone();
-        let mut terminal = crate::cloud_turn::icon_button(l, &crate::look::icons::TERMINAL, "Open a terminal there", busy || refusal.is_some())
+        let mut terminal = cloud_icon_button(l, &crate::look::icons::TERMINAL, "Open a terminal there", busy || refusal.is_some())
             .key(format!("{key}-terminal")).on_press(move |s: &mut State| act(s, &n, Act::Terminal));
         if let Some(why) = refusal.as_ref() {
             terminal = terminal.help(why.clone()).description(why.clone());
@@ -1165,6 +1165,28 @@ fn sign_in_words(agent: CloudAgent, step: CloudSignInStep) -> String {
         CloudSignInStep::Opening => format!("Opening {maker}'s sign-in in your browser…"),
         CloudSignInStep::Waiting => format!("Click Authorize on {maker}'s page in your browser"),
     }
+}
+
+// CloudComputers.tsx:201 and CloudTurn.tsx:232 share the control treatment.
+pub(crate) fn cloud_icon_button(l: &Look, icon: &'static rune::Icon, label: &str, disabled: bool) -> El {
+    let ink = l.c("text-secondary");
+    let mut e = row()
+        .h(30.0)
+        .px(12.0)
+        .gap(7.0)
+        .center_y()
+        .radius(l.t.px("radius-control"))
+        .fill(l.c("bg-control"))
+        .border(1.0, l.c("border-control"))
+        .child(controls::glyph(l, icon, 13.0, Some(ink)))
+        .child(text(label.to_owned()).font(l.ty.body).color(ink));
+    if disabled {
+        e = e.opacity(0.5);
+    } else {
+        let ease = rune::Curve::tween(crate::look::motion::CLOUD_TURN_CONTROL_HOVER_SECONDS, rune::Easing::EASE);
+        e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
+    }
+    e.focusable(!disabled).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(label.to_owned()).disabled(disabled)
 }
 
 fn agent_row(l: &Look, small: rune::TextStyle, name: &str, state: &str, signed_in: bool) -> El {

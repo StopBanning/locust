@@ -326,25 +326,8 @@ fn count_els(l: &Look, added: u64, removed: u64) -> Vec<El> {
 }
 
 /// `.lc-button` with an icon before its words (`<Icon size={13} />`), drawn as `controls::button` draws one.
-pub(super) fn icon_button(l: &Look, icon: &'static rune::Icon, label: &str, disabled: bool) -> El {
-    let ink = l.c("text-secondary");
-    let mut e = row()
-        .h(30.0)
-        .px(12.0)
-        .gap(7.0)
-        .center_y()
-        .radius(l.t.px("radius-control"))
-        .fill(l.c("bg-control"))
-        .border(1.0, l.c("border-control"))
-        .child(controls::glyph(l, icon, 13.0, Some(ink)))
-        .child(text(label.to_owned()).font(l.ty.body).color(ink));
-    if disabled {
-        e = e.opacity(0.5);
-    } else {
-        let ease = rune::Curve::tween(crate::look::motion::CLOUD_TURN_CONTROL_HOVER_SECONDS, rune::Easing::EASE);
-        e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
-    }
-    e.focusable(!disabled).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(label.to_owned()).disabled(disabled)
+fn icon_button(l: &Look, icon: &'static rune::Icon, label: &str, disabled: bool) -> El {
+    crate::cloud_window::cloud_icon_button(l, icon, label, disabled)
 }
 
 /// The card for one ended cloud turn, or None where Electron draws nothing (`carried`, :73).
