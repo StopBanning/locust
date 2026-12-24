@@ -46,6 +46,8 @@ impl Wire {
         thread::spawn(move || loop {
             match listener.accept() {
                 Ok((mut socket, _)) => {
+                    // On a Mac an accepted socket takes the listener's non-blocking mode with it.
+                    socket.set_nonblocking(false).unwrap();
                     socket.set_read_timeout(Some(LIMIT)).unwrap();
                     let mut line = String::new();
                     BufReader::new(&mut socket).read_line(&mut line).unwrap();

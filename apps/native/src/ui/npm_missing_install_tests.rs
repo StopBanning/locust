@@ -229,7 +229,7 @@ fn settings_places_install_beside_status_and_reports_progress_then_refusal() {
         assert!(rt.find("agents-install-line-opencode").is_none());
         let all = rt.elements();
         let get = |key| all.iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
-        let list = get("agents-runtime-list");
+        let list = get("agents-settings-list");
         let refusal = get("agents-install-refusal");
         assert!(refusal.rect[1] >= list.rect[1] + list.rect[3]);
         assert_eq!(refusal.text.as_deref(), Some("npm could not reach the registry. Check this machine's connection and try again."));

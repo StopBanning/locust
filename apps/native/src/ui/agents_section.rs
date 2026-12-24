@@ -1579,7 +1579,7 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
     if let Some(said) = &s.agents_sign_in_said {
         body = body.child(text(said.clone()).font(l.ty.body).color(l.c("amber-text")).wrap());
     }
-    body = body.child(list.key("agents-runtime-list"));
+    body = body.child(list);
     if !for_home && s.agents_install.started.is_none() && !s.agents_install_job.is_pending()
         && let Some((id, Err(failure))) = &s.agents_install.outcome
     {

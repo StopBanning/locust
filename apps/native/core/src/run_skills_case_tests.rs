@@ -213,9 +213,9 @@ fn a_tune_names_the_teammates_own_agent_when_it_drafts_what_it_knows_as_a_skill(
     assert!(tune_draft_prompt("Be concise.", &[], true, None).contains("This teammate runs on Claude Code,"));
     // The tune window hands it the teammate's own agent: takes_skills(runtime), and that agent's name.
     let handler = include_str!("../../src/ui/tune_teammate.rs");
-    assert!(handler.contains("let skills = takes_skills(Some(&rt));"));
-    assert!(handler.contains("let rt_display = locust_core::carry_on::display_name(&rt);"));
-    assert!(handler.contains("tune_draft_prompt(&current_inst, &lessons, skills, Some(rt_display))"));
+    assert!(handler.contains("takes_skills: takes_skills(Some(&runtime)),"));
+    assert!(handler.contains("let mut card = card_of(opening, &mate, &ask, &current, rt.clone(),"), "the card's agent is the teammate's own");
+    assert!(handler.contains("tune_draft_prompt(&current, &lessons, card.takes_skills, Some(locust_core::carry_on::display_name(&rt)))"));
 }
 
 // ---- OpenCode 2 ---------------------------------------------------------------------------------------------------

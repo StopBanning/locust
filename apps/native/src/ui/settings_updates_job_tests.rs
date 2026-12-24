@@ -296,9 +296,10 @@ fn update_completion_wakes_the_window_after_leaving_app_settings() {
     rt.frame(0.0);
     press(&mut rt, "settings-update-check");
     let timeout = Duration::from_secs(5);
+    rt.pointer_move(0.0, 0.0); // off the button: its "Checking now." hint asks for a frame half a second on
+    frame(&mut rt); // the press is delivered on the next frame
     host.active.recv_timeout(timeout).unwrap();
-    frame(&mut rt);
-    assert!(rt.wake_deadline().is_none());
+    assert_eq!(rt.wake_deadline(), None, "a check under way asks for no frames of its own");
     rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::Chat));
     host.finish.send(()).unwrap();
     woke.recv_timeout(timeout).unwrap();

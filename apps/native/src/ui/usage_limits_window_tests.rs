@@ -42,6 +42,10 @@ fn usage_details_shows_the_latest_short_window_for_the_right_account() {
         format!("claude:{WORK}"): format!("5-hour window 90% used · from a run at {before}"),
         "claude": "5-hour window 12% used",
     }).to_string();
+    let login: std::sync::Arc<locust_core::agent_accounts::Login> =
+        std::sync::Arc::new(|_, _, _, _| Err(locust_core::agent_accounts::NO_SIGN_IN.into()));
+    crate::agent_accounts_card::use_accounts(locust_core::agent_accounts::Accounts::new(
+        store.root(), login, Box::new(|| None), Box::new(|_, _| false)));
     let electron_file = store.electron().join("usage-readings.json");
     fs::write(&electron_file, &held).unwrap();
 

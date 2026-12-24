@@ -1411,16 +1411,6 @@ pub(super) fn delete_error_view(s: &State, p: &Palette) -> Option<El> {
         crate::failed_turn_cards::diagnostic("error", why, p).key("conversation-delete-error").role("alert"))
 }
 
-// Direct fixture helpers keep checking the same deletion body and receipt;
-// production presses use begin_delete and poll_deleting above.
-#[cfg(test)]
-pub(super) fn delete_conversation(s: &mut State, store: &crate::store::Store, keys: &[String]) -> Result<(), String> {
-    let running = locust_core::engine_api::api().running_now()?;
-    let (deleted, result) = delete_files(store, keys, &running);
-    apply_deleted(s, store, &deleted)?;
-    result
-}
-
 /// What follows a delete, once however many conversations went: the trash and storage lines, and the list read again.
 pub(super) fn after_deleting(s: &mut State) {
     crate::backup_section::reload(s);
@@ -2632,6 +2622,16 @@ fn footer(l: &crate::look::controls::Look, found: &[locust_core::agents::Found])
                             .font(type_::SIDEBAR_SMALL).color(l.c("text-muted"))),
                 ),
         )
+}
+
+// Direct fixture helpers keep checking the same deletion body and receipt;
+// production presses use begin_delete and poll_deleting above.
+#[cfg(test)]
+pub(super) fn delete_conversation(s: &mut State, store: &crate::store::Store, keys: &[String]) -> Result<(), String> {
+    let running = locust_core::engine_api::api().running_now()?;
+    let (deleted, result) = delete_files(store, keys, &running);
+    apply_deleted(s, store, &deleted)?;
+    result
 }
 
 #[cfg(test)]

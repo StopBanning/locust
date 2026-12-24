@@ -81,6 +81,8 @@ impl Rig {
         s.teammates[0].name = "Wren".into();
         s.teammates[1].name = "Sable".into();
         s.data = Some(store);
+        // The scene is a demo, which asks no engine: this one has answered that nothing runs.
+        s.engine_presentation = Some(std::sync::Arc::default());
         s.settings_panel.keep_running = keep_running;
         s.quit_guard.tray = Some(tray);
         s.flight = working.then(|| crate::Flight {

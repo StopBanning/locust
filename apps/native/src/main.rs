@@ -791,6 +791,12 @@ fn read_engine_presentation(s: &mut State) -> Option<std::sync::Arc<locust_core:
     answer
 }
 
+/// The engine answered before and does not now. Its next answer is a recovery, unlike the first one after launch, which
+/// finds the list and the open conversation already being read.
+fn engine_was_lost(s: &State) -> bool {
+    s.engine_presentation.is_some() && !s.engine_presentation_known
+}
+
 fn drawn_engine_presentation(s: &State) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
     if s.engine_presentation_poll {
         s.engine_presentation.clone()
@@ -807,9 +813,9 @@ fn drawn_engine_presentation(s: &State) -> Option<std::sync::Arc<locust_core::en
 
 fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    let before_known = s.engine_presentation_known;
+    let lost = engine_was_lost(s);
     let engine = read_engine_presentation(s);
-    if !before_known && engine.is_some() && s.engine == Some(Kind::Native) {
+    if lost && engine.is_some() && s.engine == Some(Kind::Native) {
         // A terminal ledger may have landed while the engine's answer was
         // unknown. Re-read once on recovery, even without another ledger write.
         if let Some(pane) = s.ledger.as_mut() { pane.due = now; }
@@ -3181,6 +3187,7 @@ fn live_word_moving(s: &State) -> bool {
 fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let before_known = s.engine_presentation_known;
     let before = s.engine_presentation.clone();
+    let lost = engine_was_lost(s);
     let answer = if !s.demo { read_engine_presentation(s) } else { None };
     let presentation_changed = before_known != s.engine_presentation_known;
     let visible_changed = answer.as_ref().is_some_and(|answer|
@@ -3188,12 +3195,12 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     // All consumers of this data pass see exactly the same generation. A
     // reply arriving during it owns the next data wake, not half this frame.
     s.engine_presentation_poll = true;
-    let changed = poll_data_in_generation(s, now, tx, presentation_changed) | visible_changed;
+    let changed = poll_data_in_generation(s, now, tx, lost && answer.is_some()) | presentation_changed | visible_changed;
     s.engine_presentation_poll = false;
     changed
 }
 
-fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_changed: bool) -> bool {
+fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back: bool) -> bool {
     #[cfg(test)]
     DATA_POLLS.with(|count| count.set(count.get() + 1));
     let engine = read_engine_presentation(s);
@@ -3222,7 +3229,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
     if s.demo {
         return seen;
     }
-    let mut changed = routines_panel::poll(s) | seen | presentation_changed;
+    let mut changed = routines_panel::poll(s) | seen;
     changed |= live_handoff::poll(s, tx);
     changed |= home_panel::poll_templates(s);
     // The shared engine had stopped and was started again (E5): said once, where the window says what it is doing.
@@ -3332,7 +3339,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
     if started || live_changed {
         if let Some(live) = live { s.seen_live = live; }
         refresh_recent(s);
-        if live_changed || presentation_changed {
+        if live_changed || engine_is_back {
             wake_ledger_pane(s, now, tx);
             room_screen::refresh(s);
         }
@@ -3347,7 +3354,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
         let running: std::collections::HashSet<_> = answer.running.iter().cloned().collect();
         if s.missions.running != running { s.missions.running = running; changed = true; }
     }
-    if presentation_changed && engine.is_some() {
+    if engine_is_back {
         // Recovery can have the same names but a settled ledger or new check.
         if !started && !live_changed { refresh_recent(s); }
         wake_ledger_pane(s, now, tx);
@@ -4104,6 +4111,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         // The same column with the bar open or closed: a new one would be a new scroller, and opening Find would throw a
         // reader who had scrolled up back to the bottom.
         thread = col()
+            .key("conversation-column")
             .grow(1.0)
             .h_full()
             .min_w(0.0)
