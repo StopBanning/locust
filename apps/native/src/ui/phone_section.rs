@@ -4979,6 +4979,8 @@ mod tests {
         deletes: AtomicU64,
         copies: AtomicU64,
         manifest: Mutex<Option<Vec<u8>>>,
+        writes: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        incoming: Mutex<std::collections::HashMap<(String, String), Vec<u8>>>,
     }
     impl locust_core::profile_sync::SyncRemote for AccountRemote {
         fn put(&self, id: &str, bytes: &[u8]) -> Result<(), locust_core::profile_sync::SyncRefused> {
@@ -4988,12 +4990,17 @@ mod tests {
             }
             let gate = self.put_gate.lock().unwrap().take();
             if let Some(gate) = gate { gate(); }
+            self.writes.lock().unwrap().insert(id.to_owned(), bytes.to_vec());
             Ok(())
         }
-        fn get(&self, room: &str, _: &str) -> Result<Option<Vec<u8>>, locust_core::profile_sync::SyncRefused> {
-            Ok(self.asks.lock().unwrap().get(room).cloned())
+        fn get(&self, room: &str, id: &str) -> Result<Option<Vec<u8>>, locust_core::profile_sync::SyncRefused> {
+            Ok(self.incoming.lock().unwrap().get(&(room.to_owned(),id.to_owned())).cloned()
+                .or_else(||self.asks.lock().unwrap().get(room).cloned()))
         }
-        fn remove(&self, _: &str) -> Result<(), locust_core::profile_sync::SyncRefused> { Ok(()) }
+        fn remove(&self, id: &str) -> Result<(), locust_core::profile_sync::SyncRefused> {
+            self.writes.lock().unwrap().remove(id);
+            Ok(())
+        }
     }
     impl locust_core::profile_sync::SyncAccountRemote for AccountRemote {
         fn usage(&self) -> Result<locust_core::profile_sync::SyncUsage, locust_core::profile_sync::SyncRefused> {
@@ -5065,6 +5072,7 @@ mod tests {
             }),
             running,
             now,
+            restart: None,
         });
         let mut rt = Box::new(rune::Runtime::new(s, |s, _| {
             let p = Palette::new(true);
@@ -5327,7 +5335,7 @@ mod tests {
     }
 
     #[test]
-    fn job217_account_unknown_read_keeps_the_landed_card_and_restore_stays_explicitly_unavailable() {
+    fn job217_account_unknown_read_keeps_the_landed_card_and_other_profile_cannot_borrow_it() {
         let (_root, store) = temp_store("account-unknown");
         let relay = FakeRelay::new();
         let remote=Arc::new(AccountRemote::default());
@@ -5338,10 +5346,13 @@ mod tests {
         let mut rt=account_window(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone());
         account_sign_in(&mut rt,&relay);
         assert!(rt.state.settings_panel.account.status.elsewhere.is_some());
-        assert!(!account_element(&rt,"account-ask-button").focusable);
+        // YourAccountSettings.tsx:120–150: the mounted account now owns the
+        // shared restore road. Ask is available, but a blank code still
+        // cannot Bring; a press on that disabled control writes nothing.
+        assert!(account_element(&rt,"account-ask-button").focusable);
         assert!(!account_element(&rt,"account-bring-button").focusable);
-        assert!(rt.find("account-restore-unavailable").is_some());
-        press_key(&mut rt,"account-ask-button");
+        assert!(rt.find("account-restore-unavailable").is_none());
+        press_key(&mut rt,"account-bring-button");
         assert_eq!(remote.puts.load(Ordering::SeqCst),0);
         std::fs::write(store.root().join(locust_core::your_account::ACCOUNT_SYNC_FILE),"{not valid").unwrap();
         rt.update(|s,_|crate::your_account_section::read(s));
@@ -5442,6 +5453,204 @@ mod tests {
         account_pump(&mut rt,"on again receipt",|s|crate::your_account_section::test_idle(s)
             && s.settings_panel.account.status.sync==AccountSyncState::On);
         assert_eq!(secrets.seals.load(Ordering::SeqCst),1,"on again never creates another key");
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
+    }
+
+    // Electron YourAccountSettings.tsx:118–151; index.ts:10884–10890.
+    // The fake relay holds a real sealed profile from another authenticated
+    // computer. Only read/writes to fixture memory carry keys; no live relay.
+    fn restore_copy(remote: &AccountRemote) -> (String, [u8; 32], String) {
+        use locust_core::profile_sync::{new_profile_key, push_profile, recovery_code, sync_keys, PushOptions, SyncPushed};
+        let (_source, profile) = temp_store("account-copy-source");
+        profile.save_json("teammates.json",&serde_json::json!({"schemaVersion":1,
+            "teammates":[{"teammateId":"tm_new","name":"Other teammate","role":"Research & Briefs"}]})).unwrap();
+        let room="R".repeat(22);
+        let key=new_profile_key();
+        let keys=sync_keys(&key,42).unwrap();
+        let from=AccountRemote::default();
+        let pushed=push_profile(profile.root(),&PushOptions { keys:&keys,remote:&from,room:&room,
+            computer:"Other computer",app_version:env!("CARGO_PKG_VERSION"),now:chrono::Utc::now() });
+        assert!(matches!(pushed,SyncPushed::Ok{..}));
+        let written=from.writes.lock().unwrap();
+        let mut incoming=remote.incoming.lock().unwrap();
+        for (id,bytes) in written.iter() {
+            incoming.insert((room.clone(),id.clone()),bytes.clone());
+        }
+        remote.listed.lock().unwrap().push(locust_core::profile_sync::ListedCopy {
+            room:room.clone(),bytes:100,at:1_793_469_600_000,ids:written.keys().cloned().collect(),
+        });
+        (room,key,recovery_code(&key).unwrap())
+    }
+    fn restore_fixture(rt:&mut rune::Runtime<State>, restarts:Arc<AtomicU64>) {
+        rt.state.settings_panel.account.test_deps.as_mut().unwrap().restart=Some(Arc::new(move||{
+            restarts.fetch_add(1,Ordering::SeqCst);
+        }));
+    }
+    fn restore_tick(rt:&mut rune::Runtime<State>,at:f64) {
+        rt.update(|s,tx| { crate::your_account_section::poll(s,at,tx); });
+        rt.frame(0.016);
+    }
+    fn restore_idle(rt:&mut rune::Runtime<State>,at:f64) {
+        let end=std::time::Instant::now()+Duration::from_secs(30);
+        loop {
+            restore_tick(rt,at);
+            if crate::your_account_section::test_idle(&rt.state) { break; }
+            assert!(std::time::Instant::now()<end,"the real account worker answered");
+            std::thread::yield_now();
+        }
+    }
+    fn type_recovery(rt:&mut rune::Runtime<State>,code:&str) {
+        press_key(rt,"account-code-input");
+        rt.key(Key::Command('a').into());
+        rt.paste(code);
+        rt.frame(0.016);
+        assert!(rt.state.settings_panel.account.recovery_input.text==code,"the mounted input accepted the fixture code");
+    }
+    fn confirm_bring(rt:&mut rune::Runtime<State>) {
+        crate::your_account_section::test_arm_time(&mut rt.state,0);
+        press_key(rt,"account-bring-button");
+        crate::your_account_section::test_arm_time(&mut rt.state,500);
+        press_key(rt,"account-bring-button");
+    }
+
+    #[test]
+    fn job218_account_bring_refuses_live_unknown_and_failed_staging_then_restarts_once_after_600ms() {
+        let (_root,store)=temp_store("account-bring-restore");
+        store.save_json("teammates.json",&serde_json::json!({"schemaVersion":1,
+            "teammates":[{"teammateId":"tm_old","name":"Kept teammate","role":"Research & Briefs"}]})).unwrap();
+        let before=std::fs::read(store.root().join("teammates.json")).unwrap();
+        let relay=FakeRelay::new();
+        let remote=Arc::new(AccountRemote::default());
+        let (_room,_key,code)=restore_copy(&remote);
+        let running=Arc::new(Mutex::new(Ok(vec!["m_fixture".to_owned()])));
+        let rolls=running.clone();
+        let run_gate=Arc::new(Mutex::new(None::<Box<dyn FnOnce()+Send>>));
+        let gate=run_gate.clone();
+        let wall=Arc::new(AtomicU64::new(1_800_000_000_000));
+        let now=wall.clone();
+        let mut rt=account_window_with_clock(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone(),
+            Some(Arc::new(move||chrono::DateTime::from_timestamp_millis(now.load(Ordering::SeqCst) as i64).unwrap())),
+            Arc::new(move||{
+                let held=gate.lock().unwrap().take();
+                if let Some(held)=held { held(); }
+                rolls.lock().unwrap().clone()
+            }));
+        let restarts=Arc::new(AtomicU64::new(0));
+        restore_fixture(&mut rt,restarts.clone());
+        account_sign_in(&mut rt,&relay);
+        let pending=store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE);
+        assert!(!account_element(&rt,"account-bring-button").focusable);
+        assert!(account_element(&rt,"account-ask-button").focusable);
+        type_recovery(&mut rt,&code);
+
+        let (reading,release)=account_gate(&run_gate);
+        confirm_bring(&mut rt);
+        assert_ne!(reading.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+        assert!(!account_element(&rt,"account-bring-button").focusable);
+        press_key(&mut rt,"account-bring-button");
+        assert!(!pending.exists());
+        release.send(()).unwrap();
+        restore_idle(&mut rt,0.0);
+        assert!(all_text(&rt.elements()).contains("A run is going. Restore once it has finished or been stopped."));
+        assert!(rt.state.settings_panel.account.recovery_input.text==code && !pending.exists());
+        restore_tick(&mut rt,1.0);
+        assert_eq!(restarts.load(Ordering::SeqCst),0);
+
+        *running.lock().unwrap()=Err("unknown".into());
+        wall.fetch_add(1000,Ordering::SeqCst);
+        confirm_bring(&mut rt);
+        restore_idle(&mut rt,1.0);
+        assert!(all_text(&rt.elements()).contains("Locust could not check for running turns, so nothing was restored. Try again."));
+        assert!(rt.state.settings_panel.account.recovery_input.text==code && !pending.exists());
+
+        *running.lock().unwrap()=Ok(Vec::new());
+        // The shared staging road may fail even with no running turn.
+        std::fs::create_dir(&pending).unwrap();
+        wall.fetch_add(1000,Ordering::SeqCst);
+        confirm_bring(&mut rt);
+        restore_idle(&mut rt,1.0);
+        assert!(all_text(&rt.elements()).contains("Could not write pending restore"));
+        assert!(rt.state.settings_panel.account.recovery_input.text==code);
+        restore_tick(&mut rt,2.0);
+        assert_eq!(restarts.load(Ordering::SeqCst),0,"no restart for a failed stage");
+        std::fs::remove_dir(&pending).unwrap();
+
+        wall.fetch_add(1000,Ordering::SeqCst);
+        confirm_bring(&mut rt);
+        restore_idle(&mut rt,2.0);
+        assert!(pending.is_file(),"the real backup road wrote the pending restore");
+        assert!(rt.find("account-bringing").is_some() && all_text(&rt.elements()).contains("Other computer is ready. Restarting"));
+        assert!(rt.state.settings_panel.account.recovery_input.text.is_empty());
+        assert!(std::fs::read(store.root().join("teammates.json")).unwrap()==before,"only next startup changes the profile");
+        assert!(!account_element(&rt,"account-bring-button").focusable);
+        restore_tick(&mut rt,2.599);
+        assert_eq!(restarts.load(Ordering::SeqCst),0);
+        // The success is already a committed receipt; leaving Settings
+        // cannot cancel the existing restart.
+        rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Home));
+        restore_tick(&mut rt,2.6);
+        assert_eq!(restarts.load(Ordering::SeqCst),1);
+        restore_tick(&mut rt,3.0);
+        assert_eq!(restarts.load(Ordering::SeqCst),1);
+        assert!(locust_core::profile_backup::apply_pending_restore(store.root(),env!("CARGO_PKG_VERSION"),chrono::Local::now()).unwrap().ok);
+        assert!(std::fs::read_to_string(store.root().join("teammates.json")).unwrap().contains("Other teammate"));
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
+    }
+
+    #[test]
+    fn job218_account_ask_checks_its_real_grant_after_five_seconds_and_stop_removes_its_clock() {
+        use locust_core::profile_sync::{ask_id,grant_id_of,seal_grant};
+        let (_root,store)=temp_store("account-ask-restore");
+        let relay=FakeRelay::new();
+        let remote=Arc::new(AccountRemote::default());
+        let (source,key,_code)=restore_copy(&remote);
+        let mut rt=account_window(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone());
+        let restarts=Arc::new(AtomicU64::new(0));
+        restore_fixture(&mut rt,restarts.clone());
+        account_sign_in(&mut rt,&relay);
+        let pending=store.root().join(locust_core::profile_backup::PENDING_RESTORE_FILE);
+        press_key(&mut rt,"account-ask-button");
+        restore_idle(&mut rt,0.0);
+        assert!(rt.find("account-asking-match").is_some());
+        assert!(remote.writes.lock().unwrap().contains_key(&ask_id()));
+        press_key(&mut rt,"account-stop-asking");
+        restore_idle(&mut rt,0.0);
+        assert!(rt.find("account-ask-button").is_some());
+        assert!(!remote.writes.lock().unwrap().contains_key(&ask_id()));
+        rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Home));
+        let before=remote.copies.load(Ordering::SeqCst);
+        restore_idle(&mut rt,5.0);
+        assert_eq!(remote.copies.load(Ordering::SeqCst),before,"there is no grant clock after Stop asking");
+        rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Settings));
+        rt.frame(0.016);
+        press_key(&mut rt,"account-ask-button");
+        restore_idle(&mut rt,5.0);
+        assert!(rt.find("account-asking-match").is_some());
+        let mine=rt.state.phone_anywhere_link.shared.live().unwrap().account_identity().unwrap().0;
+        let asked:serde_json::Value=serde_json::from_slice(remote.writes.lock().unwrap().get(&ask_id()).unwrap()).unwrap();
+        let gid=grant_id_of(&mine);
+        let grant=seal_grant(&key,asked["key"].as_str().unwrap(),&source,&mine).unwrap();
+        remote.incoming.lock().unwrap().insert((source.clone(),gid.clone()),grant);
+        remote.listed.lock().unwrap().iter_mut().find(|copy|copy.room==source).unwrap().ids.push(gid);
+        // The background ask continues independently of the page's five
+        // second status reader.
+        rt.update(|s,_| crate::pages::show(s,crate::pages::Page::Home));
+        restore_idle(&mut rt,9.999);
+        assert!(!pending.exists());
+        restore_idle(&mut rt,10.0);
+        assert!(pending.is_file(),"the actual grant check staged the restore without another press");
+        assert!(!remote.writes.lock().unwrap().contains_key(&ask_id()));
+        rt.update(|s,_|crate::pages::show(s,crate::pages::Page::Settings));
+        rt.frame(0.016);
+        assert!(all_text(&rt.elements()).contains("Other computer is ready. Restarting"));
+        restore_tick(&mut rt,10.599);
+        assert_eq!(restarts.load(Ordering::SeqCst),0);
+        restore_tick(&mut rt,10.6);
+        assert_eq!(restarts.load(Ordering::SeqCst),1);
+        restore_tick(&mut rt,15.0);
+        assert_eq!(restarts.load(Ordering::SeqCst),1);
         crate::your_account_section::dispose(&mut rt.state);
         dispose(&mut rt.state);
     }
