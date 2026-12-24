@@ -516,7 +516,7 @@ fn about_you_says_what_happened_and_saves_only_a_change() {
     let mut rt = draw(s);
     assert!(info(&rt, "about-you-save").opacity < 1.0, "Save is off until something changed");
     assert_eq!(info(&rt, "about-you-status").text.as_deref(), Some(""));
-    rt.update(|s, _| s.people_panel.note = field_of(&"x".repeat(1801)));
+    rt.update(|s, _| s.people_panel.note = field_of(&"x".repeat(1301)));
     settle(&mut rt);
     assert_eq!(info(&rt, "about-you-status").text.as_deref(), Some("199 characters left"));
     rt.update(|s, _| s.people_panel.note = field_of(""));

@@ -82,6 +82,7 @@ fn budget_in_viewer(dir: &Temp, path: &str) -> rune::Runtime<State> {
 fn opened(folder: &std::path::Path, path: &str) -> rune::Runtime<State> {
     let mut s = conversation_in(folder);
     crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget { path: path.into(), start: 1, end: 1 });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     drawn(s)
 }
 

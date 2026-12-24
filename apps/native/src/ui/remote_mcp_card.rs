@@ -9,10 +9,108 @@
 
 use super::*;
 use chrono::{DateTime, Local};
-use locust_core::remote_mcp::{Options, REMOTE_MCP_FILE, RemoteMcp, RemoteMcpApp, RemoteMcpState};
-use std::sync::{Arc, Mutex};
+use locust_core::remote_mcp::{McpOpening, McpRelay, Options, REMOTE_MCP_FILE, RemoteMcp, RemoteMcpApp, RemoteMcpState};
+use std::{path::PathBuf, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}};
 
-static SERVICE: Mutex<Option<Arc<RemoteMcp>>> = Mutex::new(None);
+// Only the worker acquires this lock to build/load the process's owner.
+// The window keeps the Arc returned by its own read.
+static OWNER: Mutex<Option<Owner>> = Mutex::new(None);
+#[cfg(test)]
+thread_local! {
+    static SERVICE: std::cell::RefCell<Option<Arc<RemoteMcp>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct ReadSignal {
+    revision: AtomicU64,
+    wake: Mutex<Option<Waker>>,
+}
+impl ReadSignal {
+    fn changed(&self) {
+        self.revision.fetch_add(1, Ordering::Release);
+        let wake = self.wake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(wake) = wake { wake(); }
+    }
+    fn set(&self, wake: Option<Waker>) {
+        *self.wake.lock().unwrap_or_else(|e| e.into_inner()) = wake;
+    }
+}
+
+// This is a guard around the same phone relay, not another connection.
+// An owner retired by a profile replacement cannot open the new room or
+// publish its old keys to it.
+struct ScopedRelay {
+    inner: Arc<dyn McpRelay>,
+    active: Arc<AtomicBool>,
+}
+impl McpRelay for ScopedRelay {
+    fn address(&self) -> Option<String> {
+        self.active.load(Ordering::Acquire).then(|| self.inner.address()).flatten()
+    }
+    fn open(&self, on: bool) -> bool {
+        self.active.load(Ordering::Acquire) && self.inner.open(on)
+    }
+    fn opening(&self, on: bool) -> McpOpening {
+        if self.active.load(Ordering::Acquire) { self.inner.opening(on) } else { McpOpening::Unreachable }
+    }
+    fn occupied(&self) -> bool {
+        self.active.load(Ordering::Acquire) && self.inner.occupied()
+    }
+    fn share(&self, keys: serde_json::Value) {
+        if self.active.load(Ordering::Acquire) { self.inner.share(keys); }
+    }
+}
+
+#[derive(Clone)]
+struct Owner {
+    profile: PathBuf,
+    remote: Arc<RemoteMcp>,
+    active: Arc<AtomicBool>,
+    signal: Arc<ReadSignal>,
+}
+#[derive(Clone, PartialEq, Eq)]
+enum Scope {
+    Profile(PathBuf),
+    #[cfg(test)]
+    StandIn(usize),
+}
+struct ReadAnswer {
+    owner: Owner,
+    state: RemoteMcpState,
+    revision: u64,
+}
+pub(crate) struct PairingRead {
+    scope: Option<Scope>,
+    active: Option<Arc<AtomicBool>>,
+    owner: Option<Owner>,
+    job: Latest<ReadAnswer>,
+    wake: Option<Waker>,
+    #[cfg(test)]
+    relay: Option<Arc<dyn McpRelay>>,
+    #[cfg(test)]
+    slot: Arc<Mutex<Option<Owner>>>,
+}
+#[cfg(test)]
+impl PairingRead {
+    pub(crate) fn beside_for_test(&self) -> Latest<()> { self.job.sibling() }
+}
+impl Default for PairingRead {
+    fn default() -> Self {
+        Self {
+            scope: None, active: None, owner: None, job: Latest::default().own_workers(), wake: None,
+            #[cfg(test)]
+            relay: None,
+            #[cfg(test)]
+            slot: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+pub(super) fn set_waker(s: &mut State, wake: Waker) {
+    s.remote_mcp_read.job.set_waker(wake.clone());
+    s.remote_mcp_read.wake = Some(wake.clone());
+    if let Some(owner) = &s.remote_mcp_read.owner { owner.signal.set(Some(wake)); }
+}
 
 pub const HEADING: &str = "Use from anywhere";
 pub const LEDE_ON: &str = "On. Claude on the web, Claude Duet and other apps that take a remote MCP server can use your team through Locust\u{2019}s relay, by the same rules as an app on this computer. Each one connects only after you allow it on a card here.";
@@ -132,40 +230,85 @@ fn press_keep_it_running(s: &mut State) {
     }
 }
 
-/// This computer's pairing, made once. Tests never reach a relay: without a stand-in of their own there is none.
-fn service(s: &State) -> Option<Arc<RemoteMcp>> {
-    #[cfg(test)]
-    if let Some(remote) = grant_press_tests::scoped_service() {
-        return Some(remote);
-    }
-    let mut held = SERVICE.lock().unwrap_or_else(|e| e.into_inner());
-    held_or_made(&mut held, || if cfg!(test) { None } else { made(s) })
+// Tests capture their stand-in on the caller's thread (one of them is
+// thread-local); a worker must not discover someone else's fixture later.
+#[cfg(test)]
+fn test_service() -> Option<Arc<RemoteMcp>> {
+    grant_press_tests::scoped_service().or_else(|| SERVICE.with(|cell|cell.borrow().clone()))
 }
 
-/// The pairing held, or made now and held when none is (index.ts makes it once, at startup, and keeps it until Locust
-/// quits: `will-quit` disposes it and nothing replaces it). Nothing made is nothing held, so the next look tries again --
-/// a window whose data folder is not read yet has no pairing until it is.
-fn held_or_made(held: &mut Option<Arc<RemoteMcp>>, make: impl FnOnce() -> Option<Arc<RemoteMcp>>) -> Option<Arc<RemoteMcp>> {
-    if held.is_none() {
-        *held = make();
+fn scope(s: &State) -> Option<Scope> {
+    #[cfg(test)]
+    {
+        if s.remote_mcp_read.relay.is_none() {
+            return test_service().map(|remote| Scope::StandIn(Arc::as_ptr(&remote) as usize));
+        }
     }
+    s.data.as_ref().map(|store| Scope::Profile(store.root().to_path_buf()))
+}
+
+/// The service getter used by presses never acquires the singleton lock,
+/// initiates a load, or returns an owner belonging to a different profile.
+fn service(s: &State) -> Option<Arc<RemoteMcp>> {
+    if s.remote_mcp_read.scope != scope(s) { return None; }
+    s.remote_mcp_read.owner.as_ref().filter(|o| o.active.load(Ordering::Acquire)).map(|o| o.remote.clone())
+}
+
+fn held_or_made<T: Clone>(held: &mut Option<T>, make: impl FnOnce() -> Option<T>) -> Option<T> {
+    if held.is_none() { *held = make(); }
     held.clone()
 }
 
-/// The pairing as index.ts makes it (`createRemoteMcp`): the relay is this window's phone link, which passes each app's
-/// request here, and the tools are the ones an app on this computer gets, with the same rules -- Ask unless each
-/// teammate's own mode is on.
-pub(super) fn made(s: &State) -> Option<Arc<RemoteMcp>> {
-    let store = s.data.as_ref()?;
+fn options(store: locust_core::store::Store, relay: Arc<dyn McpRelay>) -> Options {
     let tools = locust_core::door::tools_from_anywhere(store.clone());
-    let mut options = Options::new(store.root().join(REMOTE_MCP_FILE), s.phone_anywhere_link.mcp_relay(), Arc::new(tools));
+    let mut options = Options::new(store.root().join(REMOTE_MCP_FILE), relay, Arc::new(tools));
     // index.ts createRemoteMcp: other apps' own setting first, then the phone's, whose link this rides.
     options.refusal = Arc::new(|| {
         let policy = locust_core::org_policy::current();
         locust_core::org_policy::feature_refusal(Some(&policy), "otherApps")
             .or_else(|| locust_core::org_policy::feature_refusal(Some(&policy), "phone"))
     });
-    let service = Arc::new(RemoteMcp::new(options));
+    options
+}
+
+/// A singleton chosen and loaded by the one existing presentation worker.
+/// index.ts creates this owner once; a retired profile is never reused for
+/// another profile, and the worker cannot publish a cancelled first load.
+fn owner_for(slot: &Mutex<Option<Owner>>, store: locust_core::store::Store, relay: Arc<dyn McpRelay>,
+    active: Arc<AtomicBool>, wake: Option<Waker>) -> Option<Owner> {
+    let mut held = slot.lock().unwrap_or_else(|e|e.into_inner());
+    if !active.load(Ordering::Acquire) { return None; }
+    let profile=store.root().to_path_buf();
+    if held.as_ref().is_some_and(|o| o.profile!=profile || !o.active.load(Ordering::Acquire)) {
+        if let Some(old)=held.take() {
+            old.active.store(false,Ordering::Release);
+            old.remote.dispose();
+        }
+    }
+    let owner=held_or_made(&mut held, || {
+        let signal=Arc::new(ReadSignal::default());
+        signal.set(wake.clone());
+        let mut options=options(store,Arc::new(ScopedRelay { inner:relay, active:active.clone() }));
+        let policy=options.refusal;
+        let still=active.clone();
+        options.refusal=Arc::new(move || if still.load(Ordering::Acquire) { policy() } else { Some("This Locust profile is no longer open.".into()) });
+        let event=signal.clone();
+        let still=active.clone();
+        options.changed=Arc::new(move |_| { if still.load(Ordering::Acquire) { event.changed(); } });
+        let remote=Arc::new(RemoteMcp::new(options));
+        remote.load();
+        if !active.load(Ordering::Acquire) { remote.dispose(); return None; }
+        Some(Owner {profile,remote,active,signal})
+    })?;
+    owner.signal.set(wake);
+    Some(owner)
+}
+
+/// Existing phone integration tests construct their explicit fake owner here:
+/// production construction/loading goes only through owner_for on the worker.
+#[cfg(test)]
+pub(super) fn made(s: &State) -> Option<Arc<RemoteMcp>> {
+    let service=Arc::new(RemoteMcp::new(options(s.data.clone()?,s.phone_anywhere_link.mcp_relay())));
     service.load();
     s.phone_anywhere_link.serve_mcp(&service);
     Some(service)
@@ -178,15 +321,15 @@ pub(super) fn made(s: &State) -> Option<Arc<RemoteMcp>> {
 pub(super) fn without_service() -> impl Drop {
     struct Put(Option<Arc<RemoteMcp>>, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
     impl Drop for Put {
-        fn drop(&mut self) { *SERVICE.lock().unwrap_or_else(|e| e.into_inner()) = self.0.take(); }
+        fn drop(&mut self) { SERVICE.with(|cell|cell.replace(self.0.take())); }
     }
     let turn = tests::TURN.lock().unwrap_or_else(|e| e.into_inner());
-    Put(SERVICE.lock().unwrap_or_else(|e| e.into_inner()).take(), turn)
+    Put(SERVICE.with(|cell|cell.replace(None)), turn)
 }
 
 #[cfg(test)]
 pub(super) fn use_service(service: Arc<RemoteMcp>) {
-    *SERVICE.lock().unwrap_or_else(|e| e.into_inner()) = Some(service);
+    SERVICE.with(|cell|cell.replace(Some(service)));
 }
 
 /// Locust is quitting: a card still waiting is answered No, so no app is left holding a request.
@@ -195,46 +338,127 @@ pub(super) fn dispose() {
     if cfg!(test) {
         return;
     }
-    let held = SERVICE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(service) = held {
-        service.dispose();
+    let held=OWNER.lock().unwrap_or_else(|e|e.into_inner()).take();
+    if let Some(owner)=held {
+        owner.active.store(false,Ordering::Release);
+        owner.remote.dispose();
     }
 }
 
-/// What the pairing shows, read on every turn of the window's loop: a card must appear on any screen.
+/// What the pairing shows. Each ordinary window look may ask for one
+/// background look (which keeps tick's due write). Its completion wakes the
+/// window once. Consuming an unchanged answer does not start another read:
+/// there is no self-waking loop, fresh polling timer or new relay.
 pub(super) fn poll(s: &mut State) -> bool {
     use std::sync::mpsc::TryRecvError;
+    let wanted=scope(s);
+    let mut changed=false;
+    if s.remote_mcp_read.scope!=wanted {
+        if s.remote_mcp_read.scope.is_some() {
+            if let Some(active)=s.remote_mcp_read.active.take() { active.store(false,Ordering::Release); }
+            s.remote_mcp_read.job.cancel();
+            s.remote_mcp_read.owner=None;
+            s.phone_anywhere_link.remote_mcp_change=None;
+            // A different profile's grants are not a known empty list here.
+            changed|=s.remote_mcp.take().is_some();
+        }
+        s.remote_mcp_read.scope=wanted.clone();
+        s.remote_mcp_read.active=wanted.as_ref().map(|_|Arc::new(AtomicBool::new(true)));
+    }
     if let Some(job) = &s.phone_anywhere_link.remote_mcp_change {
         match job.try_recv() {
             Ok(now) => {
                 s.phone_anywhere_link.remote_mcp_change = None;
+                s.remote_mcp_read.job.cancel();
                 s.remote_mcp = Some(now);
                 return true;
             }
-            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Empty) => return changed,
             Err(TryRecvError::Disconnected) => {
-                // RemoteMcpSettings.tsx:49–52 leaves prior settings intact after a failed request.
                 s.phone_anywhere_link.remote_mcp_change = None;
+                s.remote_mcp_read.job.cancel();
                 return true;
             }
         }
     }
-    let Some(service) = service(s) else { return false };
-    let now = service.look();
-    if s.remote_mcp.as_ref() == Some(&now) {
-        return false;
+    if let Some(answer)=s.remote_mcp_read.job.take() {
+        if !answer.owner.active.load(Ordering::Acquire) { return changed; }
+        let first=s.remote_mcp_read.owner.as_ref().is_none_or(|old|!Arc::ptr_eq(&old.remote,&answer.owner.remote));
+        if first {
+            // No stale first load ever attaches its owner to the live link.
+            s.phone_anywhere_link.serve_mcp(&answer.owner.remote);
+            s.remote_mcp_read.active=Some(answer.owner.active.clone());
+        }
+        if s.remote_mcp.as_ref()!=Some(&answer.state) {
+            s.remote_mcp=Some(answer.state);
+            changed=true;
+        }
+        let read_again=answer.owner.signal.revision.load(Ordering::Acquire)!=answer.revision;
+        s.remote_mcp_read.owner=Some(answer.owner);
+        if !read_again { return changed; }
     }
-    s.remote_mcp = Some(now);
-    true
+    if s.remote_mcp_read.job.is_pending() || wanted.is_none() { return changed; }
+    let Some(active)=s.remote_mcp_read.active.clone() else { return changed; };
+    let known=s.remote_mcp_read.owner.clone();
+    let store=s.data.clone();
+    let wake=s.remote_mcp_read.wake.clone();
+    #[cfg(not(test))]
+    let relay=s.phone_anywhere_link.mcp_relay();
+    #[cfg(test)]
+    let relay=s.remote_mcp_read.relay.clone();
+    #[cfg(test)]
+    let slot=s.remote_mcp_read.slot.clone();
+    #[cfg(test)]
+    let stand_in=test_service().filter(|remote| wanted==Some(Scope::StandIn(Arc::as_ptr(remote) as usize)));
+    let work=move |_:()| {
+        if !active.load(Ordering::Acquire) { return None; }
+        let owner=if let Some(known)=known { known } else {
+            #[cfg(test)]
+            {
+                if let Some(remote)=stand_in {
+                    Owner {profile:PathBuf::new(),remote,active:active.clone(),signal:Arc::new(ReadSignal::default())}
+                } else { owner_for(&slot,store?,relay?,active.clone(),wake)? }
+            }
+            #[cfg(not(test))]
+            { owner_for(&OWNER,store?,relay,active.clone(),wake)? }
+        };
+        if !active.load(Ordering::Acquire) || !owner.active.load(Ordering::Acquire) { return None; }
+        let revision=owner.signal.revision.load(Ordering::Acquire);
+        let state=owner.remote.look();
+        if !active.load(Ordering::Acquire) || !owner.active.load(Ordering::Acquire) { return None; }
+        Some(ReadAnswer{owner,state,revision})
+    };
+    s.remote_mcp_read.job.request_opt((),work);
+    changed
+}
+
+#[cfg(test)]
+fn wait_for_test(what: &str, mut ready: impl FnMut() -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !ready() {
+        assert!(std::time::Instant::now() < until, "timed out waiting for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+// Old witnesses asserted the result of a synchronous poll. Wait for the
+// actual worker's receipt now, keeping all their old state/paint assertions.
+#[cfg(test)]
+fn poll_landed(s: &mut State) -> bool {
+    let changed=poll(s);
+    if changed && !s.remote_mcp_read.job.is_pending() { return true; }
+    wait_for_test("the remote MCP look",|| !s.remote_mcp_read.job.is_pending());
+    changed | poll(s)
 }
 
 fn change(s: &mut State, work: impl FnOnce(&RemoteMcp) -> RemoteMcpState + Send + 'static) {
-    // Both presses are guarded here as well as in the view, for a queued press from an older frame.
     if s.phone_anywhere_link.remote_mcp_change.is_some() { return; }
     let Some(service) = service(s) else { return };
+    s.remote_mcp_read.job.cancel();
+    let wake=s.remote_mcp_read.wake.clone();
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     s.phone_anywhere_link.remote_mcp_change = Some(receive);
-    std::thread::spawn(move || { let _ = send.send(work(&service)); });
+    std::thread::spawn(move || { let _ = send.send(work(&service)); if let Some(wake)=wake { wake(); } });
 }
 
 fn toggle(s: &mut State) {
@@ -251,6 +475,7 @@ fn remove(s: &mut State, id: &str) {
 
 fn decide(s: &mut State, request: &str, allow: bool) {
     let Some(service) = service(s) else { return };
+    s.remote_mcp_read.job.cancel();
     s.remote_mcp = Some(service.answer_sign_in(request, allow));
 }
 
@@ -311,13 +536,22 @@ fn copy_address(s: &State, l: &crate::look::controls::Look, address: String) -> 
     copy.on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, address.clone()))
 }
 
+pub(super) fn available(s: &State) -> bool {
+    s.remote_mcp.is_some() || s.engine == Some(Kind::Native) || s.data.is_some()
+}
+
 fn section(s: &State, p: &Palette) -> Option<El> {
-    let state: &RemoteMcpState = s.remote_mcp.as_ref()?;
+    let state = s.remote_mcp.as_ref();
+    // RemoteMcpSettings.tsx:47–63: when the API exists but its first
+    // answer has not arrived, the row is already drawn with a disabled
+    // switch. This is not the same state as a known disabled service.
+    if !available(s) { return None; }
     let l = crate::look::controls::Look::of(p);
-    let on = state.enabled;
+    let on = state.is_some_and(|state| state.enabled);
     let busy = s.phone_anywhere_link.remote_mcp_change.is_some();
-    let switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, busy).key("remote-mcp-switch");
-    let switch = if busy { switch } else { switch.on_press(toggle) };
+    let disabled = busy || state.is_none();
+    let switch = crate::look::controls::switch(&l, on, SWITCH_LABEL, disabled).key("remote-mcp-switch");
+    let switch = if disabled { switch.hit() } else { switch.on_press(toggle) };
     let title = rune::TextStyle { weight: 500.0, ..type_::BODY };
     let mut out = col().w_full().mt(14.0).key("remote-mcp")
         .child(el().key("remote-mcp-rule").w_full().h(1.0).fill(l.c("text-primary").alpha(0.08)))
@@ -327,6 +561,7 @@ fn section(s: &State, p: &Palette) -> Option<El> {
                     .font(title).color(l.c("text-primary")))
                 .child(settings_note(&l, if on { LEDE_ON } else { LEDE_OFF }).key("remote-mcp-lede")))
             .child(switch));
+    let Some(state) = state else { return Some(out) };
     if let (true, Some(address)) = (on, &state.address) {
         let mut box_col = col()
             .w_full()
@@ -518,17 +753,17 @@ mod tests {
         let (remote, dir) = pairing("kept", None);
         use_service(remote.clone());
         let mut s = State::default();
-        assert!(poll(&mut s), "the first look draws the pairing");
+        assert!(poll_landed(&mut s), "the first look draws the pairing");
         let drawn = s.remote_mcp.clone().expect("what it drew");
         assert!(!drawn.enabled);
         // Nothing changed: what was drawn is kept, and the window is not redrawn.
-        assert!(!poll(&mut s));
+        assert!(!poll_landed(&mut s));
         assert_eq!(s.remote_mcp.as_ref(), Some(&drawn));
         // The pairing is the one held, on every look.
         assert!(service(&s).is_some_and(|held| Arc::ptr_eq(&held, &remote)));
         // The pairing changed: what was drawn is thrown away for its new state.
         remote.set_enabled(&json!(true));
-        assert!(poll(&mut s));
+        assert!(poll_landed(&mut s));
         assert_eq!(s.remote_mcp.as_ref(), Some(&remote.look()));
         assert_ne!(s.remote_mcp.as_ref(), Some(&drawn));
         assert!(service(&s).is_some_and(|held| Arc::ptr_eq(&held, &remote)));
@@ -541,12 +776,12 @@ mod tests {
         let (remote, dir) = pairing("off", None);
         use_service(remote.clone());
         let mut s = State::default();
-        assert!(poll(&mut s));
+        assert!(poll_landed(&mut s));
         let said = words(State { remote_mcp: s.remote_mcp.clone(), ..State::default() });
         assert!(said.contains(HEADING) && said.contains(LEDE_OFF), "{said}");
         assert!(!said.contains("Copy"));
         remote.set_enabled(&json!(true));
-        assert!(poll(&mut s));
+        assert!(poll_landed(&mut s));
         let said = words(State { remote_mcp: s.remote_mcp.clone(), ..State::default() });
         assert!(said.contains("Turn on From anywhere under Your phone first"), "{said}");
         let _ = std::fs::remove_dir_all(dir);
@@ -570,13 +805,10 @@ mod tests {
             })
         };
         let mut s = State::default();
-        for _ in 0..400 {
-            poll(&mut s);
-            if s.remote_mcp.as_ref().is_some_and(|m| !m.asking.is_empty()) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        wait_for_test("the actual pending remote sign-in", || {
+            poll_landed(&mut s);
+            s.remote_mcp.as_ref().is_some_and(|m| !m.asking.is_empty())
+        });
         let said = words(State { remote_mcp: s.remote_mcp.clone(), ..State::default() });
         assert!(said.contains(LEDE_ON) && said.contains("https://app.locust.lol/v1/room/r/mcp") && said.contains(ADDRESS_HELP) && said.contains(RELAY_READS) && said.contains(OPEN_WHILE_USED), "{said}");
         assert!(said.contains("Claude wants to use your Locust team"));
@@ -965,3 +1197,158 @@ mod grant_press_tests;
 #[cfg(test)]
 #[path = "remote_mcp_settings_parity_tests.rs"]
 mod settings_parity_tests;
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+    use rune::{Runtime, Env, Cx};
+    use std::{sync::{mpsc, atomic::AtomicUsize}, time::{Duration, Instant}};
+
+    struct HeldRelay {
+        address: Mutex<String>,
+        once: Mutex<Option<(mpsc::Sender<()>,mpsc::Receiver<()>)>>,
+        calls: AtomicUsize,
+        window: std::thread::ThreadId,
+    }
+    impl HeldRelay {
+        fn new(address:&str)->Arc<Self> {
+            Arc::new(Self { address:Mutex::new(address.to_owned()),once:Mutex::new(None),
+                calls:AtomicUsize::new(0),window:std::thread::current().id() })
+        }
+        fn hold(&self)->(mpsc::Receiver<()>,mpsc::Sender<()>) {
+            let (entered,waiting)=mpsc::channel();
+            let (release,held)=mpsc::channel();
+            *self.once.lock().unwrap()=Some((entered,held));
+            (waiting,release)
+        }
+    }
+    impl McpRelay for HeldRelay {
+        fn address(&self)->Option<String> {
+            assert_ne!(std::thread::current().id(),self.window,"a remote MCP look held the window itself");
+            self.calls.fetch_add(1,Ordering::SeqCst);
+            let once=self.once.lock().unwrap().take();
+            if let Some((entered,held))=once {
+                entered.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(30)).expect("the test did not release the read");
+            }
+            Some(self.address.lock().unwrap().clone())
+        }
+        fn open(&self,_:bool)->bool { panic!("a read cannot change the relay") }
+    }
+
+    struct Profile { root:PathBuf, store:locust_core::store::Store }
+    impl Profile {
+        fn new()->Self {
+            let root=std::env::temp_dir().join(format!("locust-remote-read-{}",locust_core::invariants::unique_nanos()));
+            let store=locust_core::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+            std::fs::create_dir_all(store.root()).unwrap();
+            std::fs::write(store.root().join(REMOTE_MCP_FILE),r#"{"v":1,"enabled":true,"grants":[]}"#).unwrap();
+            Self{root,store}
+        }
+    }
+    impl Drop for Profile { fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.root); } }
+
+    fn mounted(profile:&Profile,relay:Arc<dyn McpRelay>)->(Box<Runtime<State>>,mpsc::Receiver<()>) {
+        let mut s=State::default();
+        s.data=Some(profile.store.clone());
+        s.engine=Some(Kind::Native);
+        s.browser.initialized=true;
+        s.remote_mcp_read.relay=Some(relay);
+        crate::pages::show(&mut s,crate::pages::Page::Settings);
+        s.settings_panel.page=Some(crate::settings_pages::SettingsPageId::App);
+        s.reduced_motion.set(true);
+        let (send,recv)=mpsc::channel();
+        set_waker(&mut s,Arc::new(move ||{let _=send.send(());}));
+        let mut rt=Box::new(Runtime::new(s,|s,_:&mut Cx<State>|crate::settings_panel::view(s,&Palette::new(true)),
+            (1200.,2600.),Env::new(true,1.)));
+        rt.frame(0.);rt.settle_all();rt.frame(1.);
+        (rt,recv)
+    }
+    fn draw(rt:&mut Runtime<State>) { rt.frame(0.);rt.settle_all();rt.frame(1.); }
+    fn element(rt:&Runtime<State>,key:&str)->rune::ElementInfo {
+        rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"))
+    }
+    fn landed(rt:&mut Runtime<State>,woke:&mpsc::Receiver<()>,address:&str) {
+        let until=Instant::now()+Duration::from_secs(30);
+        loop {
+            if rt.state.remote_mcp.as_ref().and_then(|s|s.address.as_deref())==Some(address) { return; }
+            woke.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the pairing read did not wake");
+            rt.update_if(|s,_|poll(s));draw(rt);
+        }
+    }
+
+    // RemoteMcpSettings.tsx:44–52: the first asynchronous host answer may be
+    // held; unknown is not empty, and the rest of the window is still live.
+    #[test]
+    fn job217_remote_mcp_first_load_and_later_look_keep_the_window_live() {
+        let profile=Profile::new();
+        let relay=HeldRelay::new("https://fixture.invalid/first/mcp");
+        let (waiting,release)=relay.hold();
+        let (mut rt,woke)=mounted(&profile,relay.clone());
+        rt.update_if(|s,_|poll(s));
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        draw(&mut rt);
+        assert!(rt.state.remote_mcp.is_none());
+        assert!(!element(&rt,"remote-mcp-switch").focusable);
+        let (x,y)=rt.find("remote-mcp-switch").unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.);
+        assert!(rt.state.phone_anywhere_link.remote_mcp_change.is_none());
+        let (x,y)=rt.find("settings-search").unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);
+        rt.key(rune::Key::Text("App".into()).into());rt.frame(0.);
+        assert!(element(&rt,"settings-search").focused);
+        assert_eq!(rt.state.settings_panel.search.text,"App");
+        for _ in 0..3 { rt.update_if(|s,_|poll(s)); }
+        assert_eq!(relay.calls.load(Ordering::SeqCst),1,"the held singleton load has only one reader");
+        release.send(()).unwrap();
+        landed(&mut rt,&woke,"https://fixture.invalid/first/mcp");
+        rt.update(|s,_|s.settings_panel.search.text.clear());draw(&mut rt);
+        assert!(element(&rt,"remote-mcp-switch").focusable);
+        assert_eq!(element(&rt,"remote-mcp-address").text.as_deref(),Some("https://fixture.invalid/first/mcp"));
+
+        // The next actual look is held while the last real on/address stays.
+        let (waiting,release)=relay.hold();
+        *relay.address.lock().unwrap()="https://fixture.invalid/new/mcp".into();
+        while woke.try_recv().is_ok() {}
+        rt.update_if(|s,_|poll(s));
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        draw(&mut rt);
+        assert_eq!(element(&rt,"remote-mcp-address").text.as_deref(),Some("https://fixture.invalid/first/mcp"));
+        rt.update_if(|s,_|poll(s));
+        assert!(rt.state.remote_mcp.as_ref().unwrap().enabled);
+        release.send(()).unwrap();
+        landed(&mut rt,&woke,"https://fixture.invalid/new/mcp");
+
+        // A known unchanged answer is consumed, not used to start its own
+        // next read. A wake from the *existing* poll cannot feed a new loop.
+        while woke.try_recv().is_ok() {}
+        rt.update_if(|s,_|poll(s));
+        wait_for_test("the unchanged MCP look",||!rt.state.remote_mcp_read.job.is_pending());
+        assert!(!poll(&mut rt.state));
+        assert!(!rt.state.remote_mcp_read.job.is_pending());
+    }
+
+    #[test]
+    fn job217_remote_mcp_a_held_first_owner_cannot_land_on_another_profile() {
+        let first=Profile::new();let second=Profile::new();
+        let old=HeldRelay::new("https://fixture.invalid/old/mcp");
+        let new=HeldRelay::new("https://fixture.invalid/new/mcp");
+        let (waiting_old,release_old)=old.hold();
+        let (waiting_new,release_new)=new.hold();
+        let (mut rt,woke)=mounted(&first,old);
+        rt.update_if(|s,_|poll(s));
+        waiting_old.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.update(|s,_|{s.data=Some(second.store.clone());s.remote_mcp_read.relay=Some(new);poll(s);});
+        assert!(rt.state.remote_mcp.is_none());
+        release_old.send(()).unwrap();
+        waiting_new.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.update_if(|s,_|poll(s));draw(&mut rt);
+        assert!(rt.state.remote_mcp_read.owner.is_none());
+        assert!(rt.state.remote_mcp.is_none());
+        assert!(!element(&rt,"remote-mcp-switch").focusable);
+        release_new.send(()).unwrap();
+        landed(&mut rt,&woke,"https://fixture.invalid/new/mcp");
+        assert_eq!(element(&rt,"remote-mcp-address").text.as_deref(),Some("https://fixture.invalid/new/mcp"));
+        assert_eq!(rt.state.remote_mcp_read.owner.as_ref().unwrap().profile,second.store.root());
+    }
+}

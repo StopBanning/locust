@@ -85,6 +85,7 @@ fn a_changed_word_in_several_colours_has_no_notches_between_them() {
 
 // Electron pins the colored keyword and plain unknown grammar at a-change-is-coloured.test.tsx:55–63.
 // This measures other inks from shell.css:1544–1559,2623–2634, without duplicating that case marker.
+// case: is coloured as its two sides read, each a whole piece of code
 #[test]
 fn diff_paints_the_css_token_inks_and_keeps_the_two_plain_row_inks() {
     for dark in [true, false] {
@@ -108,6 +109,7 @@ fn diff_paints_the_css_token_inks_and_keeps_the_two_plain_row_inks() {
 
 // No Electron diff test pins the limit. DiffView.tsx:93–107 waits for both sides.
 // codeColors.ts:101,158–160 rejects a side above 60,000 JavaScript character units.
+// case: is drawn plain when the colours do not spell the row
 #[test]
 fn diff_oversized_hunk_behind_the_fold_leaves_visible_edits_plain() {
     let folded = "🪴".repeat(30_000);

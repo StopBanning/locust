@@ -29,16 +29,22 @@ pub(super) struct PictureStamp {
     identity: (u64, u64, i64, i64),
 }
 
-pub(super) fn picture_stamp(path: &Path) -> Option<PictureStamp> {
-    let m = disk(|| std::fs::symlink_metadata(path)).ok()?;
-    if !m.is_file() { return None; }
+/// A revision poll must distinguish an absent/non-file from an answer it
+/// could not read: the latter cannot withdraw an already drawn image.
+pub(super) fn checked_picture_stamp(path: &Path) -> std::io::Result<Option<PictureStamp>> {
+    let m = match disk(|| std::fs::symlink_metadata(path)) {
+        Ok(m) => m,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !m.is_file() { return Ok(None); }
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
-    Some(PictureStamp {
-        len: m.len(), modified: m.modified().ok()?,
+    Ok(Some(PictureStamp {
+        len: m.len(), modified: m.modified()?,
         #[cfg(unix)]
         identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
-    })
+    }))
 }
 
 /// The file `requested` names, when the window may draw it for a conversation in `folder`; `roots` are the folders the

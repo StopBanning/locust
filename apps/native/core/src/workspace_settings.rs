@@ -196,10 +196,7 @@ pub fn parse_settings(raw: &Value) -> WorkspaceSettings {
         claude_own_skills: raw.get("claudeOwnSkills") == Some(&Value::Bool(true)),
         check_commands: parse_check_commands(raw.get("checkCommands").unwrap_or(&Value::Null)),
         check_fixes: parse_check_fixes(raw.get("checkFixes").unwrap_or(&Value::Null)),
-        about_you: raw
-            .get("aboutYou")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        about_you: raw.get("aboutYou").and_then(crate::about_you::note),
     }
 }
 
@@ -317,9 +314,29 @@ pub fn save(store: &Store, settings: &WorkspaceSettings) -> Result<(), String> {
     store.save_json("teammates.json", &file)
 }
 
+/// ipc.ts SETTINGS_A_BROWSER_MAY_CHANGE: the settings that grant nothing. Auto, reach, relay and the check command are
+/// not among them, so no change from a browser sets one.
+const A_BROWSER_MAY_CHANGE: [&str; 16] = [
+    "keepATodoList", "replySize", "codeFont", "layout", "tube", "terminalFaces", "plush", "accountOnChip", "metal",
+    "metalStrength", "metalMotion", "metalBend", "aboutYou", "aboutYouSuggestions", "memoryMode", "newChatRoute",
+];
+
+/// What a settings change from a browser may set, whatever else it names (workspace-settings-change.ts).
+pub fn settings_change_kept(change: &Value) -> Value {
+    Value::Object(change.as_object().into_iter().flatten()
+        .filter(|(key, _)| A_BROWSER_MAY_CHANGE.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect())
+}
+
 /// Merge a partial settings patch over stored settings (Electron `writeSettings`),
 /// keeping omitted fields, re-validating every field, and preserving teammates and unmodeled keys.
 pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings, String> {
+    write_settings_read_back(store, patch).map(|(settings, _)| settings)
+}
+
+/// `write_settings`, with the settings as the file now holds them: the keys `WorkspaceSettings` does not model too.
+pub fn write_settings_read_back(store: &Store, patch: &Value) -> Result<(WorkspaceSettings, Value), String> {
     if let Some(note) = patch.get("aboutYou").and_then(Value::as_str)
         && let Some(kind) = crate::secrets::secret_in(note)
     {
@@ -338,6 +355,15 @@ pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings,
     }
     // Swarm is a retired setting, not an unknown key to copy through.
     combined.retain(|key, _| keep_settings_key(key));
+    // teammate-store.ts:1160-1168: these two are read by their own rules, so a malformed change is never kept.
+    if combined.get("newChatRoute").is_some_and(|route| !crate::people::is_teammate_route(route)) {
+        combined.remove("newChatRoute");
+    }
+    if let Some(offered) = combined.get("aboutYouSuggestions") {
+        let kept = crate::about_you::suggestions(offered);
+        if kept.is_empty() { combined.remove("aboutYouSuggestions"); }
+        else { combined.insert("aboutYouSuggestions".into(), Value::Array(kept)); }
+    }
     let combined_val = Value::Object(combined);
     let mut next = parse_settings(&combined_val);
     // teammate-store.ts:1095: where the organization does not allow Auto, it is written off, whatever was asked.
@@ -347,14 +373,15 @@ pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings,
     let mut merged = settings_to_json(&next);
     if let (Some(prev), Some(obj)) = (combined_val.as_object(), merged.as_object_mut()) {
         for (key, value) in prev {
-            if !obj.contains_key(key) && !value.is_null() {
+            // A note saved empty goes: what it held is not put back as a key we do not model.
+            if !obj.contains_key(key) && !value.is_null() && key != "aboutYou" {
                 obj.insert(key.clone(), value.clone());
             }
         }
     }
-    file["settings"] = merged;
+    file["settings"] = merged.clone();
     store.save_json("teammates.json", &file)?;
-    Ok(next)
+    Ok((next, merged))
 }
 
 pub fn workspace_id_for(path: &Path) -> String {

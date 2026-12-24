@@ -839,6 +839,35 @@ impl PhoneAnywhere {
         self.inner.settings_snapshot()
     }
 
+    /// Electron phone-anywhere.ts:825–831. The account is the authenticated
+    /// GitHub identity of this non-closing relay room, not the gh CLI's user.
+    /// The caller is a worker: like settings(), wait for the phone's queue.
+    pub fn account_link(&self) -> Option<crate::your_account::AccountLink> {
+        let _guard = crate::invariants::gate(&self.inner.serial_lock);
+        let st = self.inner.state.lock().unwrap();
+        let held = st.saved.as_ref()?;
+        if st.disposed || held.closing { return None; }
+        let (user, login) = held.github.as_ref()?;
+        Some(crate::your_account::AccountLink {
+            relay: held.relay.clone(), room: held.room.clone(),
+            token: held.token.clone(), user: *user, login: login.clone(),
+        })
+    }
+
+    /// An inexpensive stamp for window receipt ownership. No authentication
+    /// material leaves the phone owner; an action still reads account_link
+    /// afresh through its serial queue on its worker.
+    pub fn belongs_to_profile(&self, profile: &Path) -> bool {
+        self.inner.options.directory == profile
+    }
+
+    pub fn account_identity(&self) -> Option<(String, u64)> {
+        let st = self.inner.state.lock().unwrap();
+        let held = st.saved.as_ref()?;
+        if st.disposed || held.closing { return None; }
+        Some((held.room.clone(), held.github.as_ref()?.0))
+    }
+
     pub fn connected(&self) -> bool {
         self.inner.state.lock().unwrap().connected
     }

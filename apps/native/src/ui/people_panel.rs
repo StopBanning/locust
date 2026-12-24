@@ -1,19 +1,109 @@
 use super::*;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 #[path = "team_voice_preview.rs"]
 pub(crate) mod voice_preview;
 type RosterOwners = std::collections::HashMap<String, String>;
 
-pub(super) struct TeamActivity {
-    month: Result<Vec<locust_core::usage::UsageTurn>, String>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadKind { Month, Spend, Memory, Full }
+
+#[derive(Clone, PartialEq, Eq)]
+struct ReadScope {
+    root: PathBuf,
+    electron: PathBuf,
+    folder: Option<String>,
+}
+impl ReadScope {
+    fn current(s: &State) -> Option<Self> {
+        let store = s.data.as_ref()?;
+        Some(Self { root: store.root().to_owned(), electron: store.electron().to_owned(), folder: s.home.folder_path.clone() })
+    }
+}
+struct ProfileRead {
+    team: Value,
+    memories: Value,
+    changed_since: std::collections::HashMap<String, Vec<String>>,
+    routines: crate::routines_panel::TeamRoutineRead,
+    rules: Result<Vec<crate::approval_rules::ApprovalRule>, String>,
+}
+struct ReadAnswer {
+    month: Option<Result<Vec<locust_core::usage::UsageTurn>, String>>,
     roster: Option<(RosterOwners, RosterOwners)>,
+    profile: Option<Result<ProfileRead, String>>,
+    memories: Option<Result<Value, String>>,
+}
+pub(super) struct TeamActivity {
+    scope: ReadScope,
+    kind: ReadKind,
+    routine_revision: u64,
+    rule_revision: u64,
+    team_revision: u64,
+    note_at_press: String,
+    answer: Result<ReadAnswer, String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LessonScope {
+    root: PathBuf,
+    electron: PathBuf,
+    teammate: String,
+}
+type Lessons = Vec<locust_core::tune::PublicTuneLesson>;
+#[derive(Default)]
+struct ShownLessons {
+    value: Lessons,
+    #[cfg(test)]
+    reads: usize,
+}
+impl ShownLessons {
+    fn value(&self) -> &Lessons { &self.value }
+}
+#[derive(Default)]
+struct LessonWorker {
+    scope: Option<LessonScope>,
+    cache: crate::draw_cache::DiskValue<Option<Lessons>>,
+}
+pub(super) struct LessonRead {
+    scope: LessonScope,
+    value: Option<Lessons>,
+    #[cfg(test)]
+    reads: usize,
+}
+
+type SkillResult = Result<Vec<locust_core::tune::PublicTeammateSkill>, String>;
+#[derive(Default)]
+struct ShownSkills {
+    value: Option<SkillResult>,
+    #[cfg(test)]
+    body_reads: usize,
+}
+impl ShownSkills {
+    fn value(&self) -> &Option<SkillResult> { &self.value }
+}
+#[derive(Default)]
+struct SkillWorker {
+    index: crate::draw_cache::DiskValue<Option<Result<locust_core::teammate_skills::EditIndex, String>>>,
+    skills: crate::draw_cache::DiskValue<Option<SkillResult>>,
+}
+pub(super) struct SkillRead {
+    scope: LessonScope,
+    value: SkillResult,
+    #[cfg(test)]
+    body_reads: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Panel {
+    remove_action: Option<RemoveAction>,
+    #[cfg(test)]
+    remove_hold: Option<Box<dyn FnOnce()+Send>>,
     pub model_open: bool,
     pub route_changed: bool,
     pub(super) month_job: Latest<TeamActivity>,
+    read_kind: Option<ReadKind>,
+    #[cfg(test)]
+    read_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub month_turns: Vec<locust_core::usage::UsageTurn>,
     pub month_error: Option<String>,
     pub month_read: Option<std::time::Instant>,
@@ -29,12 +119,22 @@ pub(super) struct Panel {
     pub memory: TextEdit,
     pub editing: Option<String>,
     lesson_teammate: Option<String>,
-    lessons: crate::draw_cache::DiskValue<Vec<locust_core::tune::PublicTuneLesson>>,
+    lessons: ShownLessons,
+    lesson_scope: Option<LessonScope>,
+    pub(super) lesson_job: Latest<LessonRead>,
+    lesson_worker: std::sync::Arc<std::sync::Mutex<LessonWorker>>,
+    #[cfg(test)]
+    lesson_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     skill_teammate: Option<String>,
     skill_problem: Option<String>,
-    skill_index: crate::draw_cache::DiskValue<Option<Result<locust_core::teammate_skills::EditIndex, String>>>,
-    skills: crate::draw_cache::DiskValue<Option<Result<Vec<locust_core::tune::PublicTeammateSkill>, String>>>,
+    skill_scope: Option<LessonScope>,
+    pub(super) skill_job: Latest<SkillRead>,
+    skill_worker: std::sync::Arc<std::sync::Mutex<SkillWorker>>,
+    skills: ShownSkills,
+    #[cfg(test)]
+    skill_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub team: Value,
+    pub(super) team_revision: u64,
     pub memories: Value,
     pub rules: Vec<crate::approval_rules::ApprovalRule>,
     rules_problem: Option<String>,
@@ -116,7 +216,7 @@ fn field(value: &str) -> TextEdit {
 pub(super) fn open(s: &mut State) {
     s.people_panel.tried_rule = RuleTrial::default();
     crate::pages::show(s, crate::pages::Page::Team);
-    reload(s);
+    request_profile(s);
     edit(s, None);
     s.people_panel.form_open = false;
     s.people_panel.removing = None;
@@ -188,27 +288,15 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     s.people_panel.removing = None;
 }
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = poll_rule_removals(s) | poll_share_card(s);
-    if crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.form_open {
-        changed |= refresh_edit_lessons(s);
-        changed |= refresh_edit_skills(s);
-    }
+    let mut changed = poll_rule_removals(s) | poll_share_card(s) | poll_remove(s);
+    changed |= refresh_edit_lessons(s);
+    changed |= refresh_edit_skills(s);
     // What a finished reply did to memory (memory-reader.ts `memory-changed`): the newest says the Memory screen's notice.
     for update in locust_core::engine_api::api().memory_changes() {
         heard_memory_changed(s, &update);
         changed = true;
     }
-    if let Some(result) = s.people_panel.month_job.take() {
-        if let Some((owners, last_runs)) = result.roster {
-            s.people_panel.roster_owners = owners;
-            s.people_panel.last_runs = last_runs;
-        }
-        match result.month {
-            Ok(turns) => { s.people_panel.month_turns = turns; s.people_panel.month_error = None; }
-            Err(e) => { s.people_panel.month_turns.clear(); s.people_panel.month_error = Some(e); }
-        }
-        changed = true;
-    }
+    changed |= poll_profile(s);
     if crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.month_read.is_none_or(|at| at.elapsed() >= Duration::from_secs(30)) {
         request_month(s);
     }
@@ -237,41 +325,171 @@ pub(super) fn heard_memory_changed(s: &mut State, changed: &locust_core::people:
     s.people_panel.memory_notice = crate::memory_card::memory_changed_notice(&update);
     s.people_panel.memory_notice_waits = crate::memory_card::notice_waits(&update);
     // The screen reads memory again, so what changed is drawn with the notice.
-    refresh_memories(s);
     if crate::pages::is(s, crate::pages::Page::Team) {
-        reload(s);
+        request_profile(s);
+    } else {
+        refresh_memories(s);
     }
 }
 /// The thread reads saved memories even when the Memory screen has never been opened.
 pub(super) fn refresh_memories(s: &mut State) {
-    if let Some(store) = &s.data {
-        match people::memories(store) {
-            Ok(memories) => s.people_panel.memories = memories,
-            Err(_) => s.people_panel.memories = Value::Null,
-        }
+    request_read(s, ReadKind::Memory);
+}
+
+fn request_profile(s: &mut State) {
+    // App.tsx:3915–3941,3958–3968,4656–4695: refreshes only
+    // adopt a successful answer, without blocking the renderer or losing its last list.
+    if s.data.is_none() {
+        s.people_panel.error = "Native data folder could not be determined.".into();
+        return;
     }
+    request_read(s, ReadKind::Full);
 }
 fn request_month(s: &mut State) {
-    if s.people_panel.month_job.is_pending() { return; }
-    if let Some(store) = s.data.clone() {
-        s.people_panel.month_job.request(store, |store| {
-            let roster = people::team(&store).ok().map(|team| roster_activity(&store, &team));
-            TeamActivity { roster, month: locust_core::usage_ledger::usage_turns(&store) }
-        });
-        s.people_panel.month_read = Some(std::time::Instant::now());
+    if s.people_panel.read_kind.is_none() { request_read(s, ReadKind::Month); }
+}
+fn request_read(s: &mut State, kind: ReadKind) {
+    let (Some(store), Some(scope)) = (s.data.clone(), ReadScope::current(s)) else { return };
+    let panel = &mut s.people_panel;
+    // One Latest drives all the reads serially. A newer memory change
+    // while the Team read is pending must refresh that whole profile, not
+    // replace it with a memory-only response and strand the open page.
+    let kind = match (panel.read_kind, kind) {
+        (Some(ReadKind::Full), _) | (_, ReadKind::Full) => ReadKind::Full,
+        (Some(ReadKind::Month | ReadKind::Spend), ReadKind::Memory) => ReadKind::Full,
+        (_, next) => next,
+    };
+    panel.read_kind = Some(kind);
+    if kind != ReadKind::Memory { panel.month_read = Some(std::time::Instant::now()); }
+    let routine_revision = s.routines.read_revision;
+    let rule_revision = panel.rule_removals.revision;
+    let team_revision = panel.team_revision;
+    let note_at_press = panel.note.text.clone();
+    #[cfg(test)]
+    let gate = panel.read_gate.clone();
+    panel.month_job.request((store, scope), move |(store, scope)| {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let answer = read_profile(&store, kind, scope.folder.as_deref());
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            answer
+        })).map_err(|_| "The saved team and memory could not be read.".to_owned());
+        TeamActivity { scope, kind, routine_revision, rule_revision, team_revision, note_at_press, answer }
+    });
+}
+fn read_profile(store: &crate::store::Store, kind: ReadKind, folder: Option<&str>) -> ReadAnswer {
+    let mut answer = ReadAnswer { month: None, roster: None, profile: None, memories: None };
+    match kind {
+        ReadKind::Memory => answer.memories = Some(people::memories(store)),
+        ReadKind::Spend => answer.month = Some(locust_core::usage_ledger::usage_turns(store)),
+        ReadKind::Month => {
+            answer.roster = people::team(store).ok().map(|team| roster_activity(store, &team));
+            answer.month = Some(locust_core::usage_ledger::usage_turns(store));
+        }
+        ReadKind::Full => {
+            answer.profile = Some((|| {
+                // Use the same team read for profile and activity; no
+                // second ledger scan on the UI or in another month job.
+                let team = people::team(store)?;
+                let memories = people::memories(store)?;
+                let changed_since = changed_in_folder(&memories, folder);
+                answer.roster = Some(roster_activity(store, &team));
+                Ok(ProfileRead { team, memories, changed_since,
+                    routines: crate::routines_panel::read_for_team(store),
+                    rules: crate::approval_rule_store::list(store),
+                })
+            })());
+            answer.month = Some(locust_core::usage_ledger::usage_turns(store));
+        }
+    }
+    answer
+}
+fn poll_profile(s: &mut State) -> bool {
+    let Some(receipt) = s.people_panel.month_job.take() else { return false };
+    s.people_panel.read_kind = None;
+    land_profile(s,receipt)
+}
+fn land_profile(s:&mut State,receipt:TeamActivity)->bool {
+    if ReadScope::current(s).as_ref() != Some(&receipt.scope) {
+        // Never land folder-derived facts after the project/profile changed.
+        // The newly shown team/thread gets its own answer through this same reader.
+        if crate::pages::is(s, crate::pages::Page::Team) { request_profile(s); }
+        else if s.ledger.is_some() { refresh_memories(s); }
+        return false;
+    }
+    let answer = match receipt.answer {
+        Ok(answer) => answer,
+        Err(why) => {
+            if receipt.kind == ReadKind::Memory { return false; }
+            s.people_panel.error = why;
+            return true;
+        }
+    };
+    let panel = &mut s.people_panel;
+    let same_team = panel.team_revision == receipt.team_revision;
+    if same_team && let Some((owners, last_runs)) = answer.roster {
+        panel.roster_owners = owners;
+        panel.last_runs = last_runs;
+    }
+    if let Some(month) = answer.month {
+        match month {
+            Ok(turns) => { panel.month_turns = turns; panel.month_error = None; }
+            Err(e) => { panel.month_error = Some(e); } // keep the last reading, never an empty spend list for a failed read
+        }
+    }
+    if let Some(Ok(memories)) = answer.memories { panel.memories = memories; }
+    if let Some(profile) = answer.profile {
+        match profile {
+            Ok(profile) => {
+                if same_team {
+                    panel.team_revision = panel.team_revision.wrapping_add(1);
+                    panel.team = profile.team;
+                }
+                panel.memory_mode = panel.team["settings"]["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
+                // Never erase the note the person has started typing while the read was held.
+                if panel.note.text == receipt.note_at_press {
+                    panel.note = field(panel.team["settings"]["aboutYou"].as_str().unwrap_or(""));
+                }
+                panel.changed_since = profile.changed_since;
+                panel.memories = profile.memories;
+                panel.error.clear();
+                if panel.rule_removals.revision == receipt.rule_revision {
+                    panel.rule_removals.revision = panel.rule_removals.revision.wrapping_add(1);
+                    match profile.rules {
+                        Ok(rules) => { panel.rules = rules; panel.rules_problem = None; }
+                        Err(_) => panel.rules_problem = Some("The saved rules could not be read. Every card asks until they can.".into()),
+                    }
+                }
+                crate::routines_panel::land_team_read(s, receipt.routine_revision, profile.routines);
+                // Account service is a separate, already owned settings service.
+                agent_accounts_card::reload(s);
+                if !same_team && crate::pages::is(s, crate::pages::Page::Team) { request_month(s); }
+            }
+            Err(e) => panel.error = e,
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+pub(super) fn wait_for_profile_test(s: &mut State) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while s.people_panel.read_kind.is_some() {
+        poll_profile(s);
+        assert!(std::time::Instant::now() < deadline, "team/memory read did not answer");
+        std::thread::yield_now();
     }
 }
+
 fn month_spend(s: &State, id: &str) -> Option<locust_core::spend::Spend> {
     if s.people_panel.month_error.is_some() { return None; }
     let month = locust_core::spend::month_of(&chrono::Local::now().to_rfc3339())?;
     locust_core::teammate_month::spend_for_month(&s.people_panel.month_turns, &month, |conversation| s.people_panel.team["missionOwners"][conversation] == id)
 }
 fn reload(s: &mut State) {
+    s.people_panel.month_job.cancel();
+    s.people_panel.read_kind = None;
     if s.data.is_some() { crate::routines_panel::reload_file(s); }
-    #[cfg(not(test))]
-    request_month(s);
-    #[cfg(test)]
-    if s.people_panel.roster_now.is_none() { request_month(s); }
     let result = s
         .data
         .as_ref()
@@ -289,6 +507,7 @@ fn reload(s: &mut State) {
             s.people_panel.note = field(team["settings"]["aboutYou"].as_str().unwrap_or(""));
             (s.people_panel.roster_owners, s.people_panel.last_runs) =
                 s.data.as_ref().map_or_else(Default::default, |store| roster_activity(store, &team));
+            s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
             s.people_panel.team = team;
             s.people_panel.changed_since = changed_in_folder(&memories, s.home.folder_path.as_deref());
             s.people_panel.memories = memories;
@@ -296,6 +515,10 @@ fn reload(s: &mut State) {
         }
         Err(e) => s.people_panel.error = e,
     }
+    #[cfg(not(test))]
+    request_read(s, ReadKind::Spend);
+    #[cfg(test)]
+    if s.people_panel.roster_now.is_none() { request_read(s, ReadKind::Spend); }
 }
 /// Keep activity for unlisted runs current alongside the ordinary mission summaries.
 fn roster_activity(store: &locust_core::store::Store, team: &Value) -> (RosterOwners, RosterOwners) {
@@ -359,9 +582,9 @@ pub(super) fn edit(s: &mut State, id: Option<&str>) {
     s.people_panel.route_changed = false;
     s.people_panel.entry = entry;
     s.people_panel.form_open = true;
+    s.people_panel.home_form_visit = None;
     refresh_edit_lessons(s);
     refresh_edit_skills(s);
-    s.people_panel.home_form_visit = None;
     if s.engine.is_some() && !s.models.contains_key(LEDGER_TARGET) {
         crate::open_models(s, LEDGER_TARGET.into());
         s.model_menu = None;
@@ -923,10 +1146,16 @@ fn poll_rule_removals(s: &mut State) -> bool {
     let (finished, work) = panel.rule_removals.running.take().unwrap();
     if s.data.as_ref().map(rule_scope) == Some(rule_scope(&finished.store)) {
         match work.take() {
-            Some(Ok(rules)) if finished.revision == panel.rule_removals.revision => panel.rules = rules,
+            Some(Ok(rules)) if finished.revision == panel.rule_removals.revision => {
+                panel.rules = rules;
+                panel.rule_removals.revision = panel.rule_removals.revision.wrapping_add(1);
+            }
             // An authoritative synchronous reload overtook this snapshot. A successful deletion
             // can still remove its own row, but cannot bring back other deleted rules.
-            Some(Ok(_)) => panel.rules.retain(|rule| rule.rule_id != finished.id),
+            Some(Ok(_)) => {
+                panel.rules.retain(|rule| rule.rule_id != finished.id);
+                panel.rule_removals.revision = panel.rule_removals.revision.wrapping_add(1);
+            },
             Some(Err(problem)) => panel.rules_problem = Some(problem),
             None => panel.rules_problem = Some(REMOVE_RULE_FAILED.into()),
         }
@@ -1079,13 +1308,14 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     }
 
     // Screens.tsx:155–163,910–929; shell.css:11538–11547,22355–22362,26062–26067,26225–26230.
+    let known_team = panel.team["teammates"].is_array() || s.data.is_none();
     let count = panel.team["teammates"].as_array().map_or(0, Vec::len);
     let mut header = row().key("team-header").w_full().h(60.0).center_y().px(l.t.px("space-7")).gap(l.t.px("space-5"))
         .fill(l.c("bg-chrome")).border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline")).border_layout()
         .child(text("Team").key("team-heading").role("heading").level(1)
             .font(crate::conversation_board::SCREEN_TITLE).color(l.c("text-primary")))
-        .child(text(format!("{count} {}", if count == 1 { "teammate" } else { "teammates" }))
-            .font(type_::BODY).color(l.c("text-muted")))
+        .children(known_team.then(|| text(format!("{count} {}", if count == 1 { "teammate" } else { "teammates" }))
+            .font(type_::BODY).color(l.c("text-muted"))))
         .child(rune::spacer());
     let mut header_actions = row().gap(l.t.px("space-3")).center_y()
         .child(crate::look::controls::ghost_button(&l, "Add team from image").border_layout().help("Add the teammates on a Locust team card").key("team-import-image").on_press_tx(|s: &mut State, tx: &mut Tx| {
@@ -1109,7 +1339,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
     if !panel.error.is_empty() {
         body = body.child(text(panel.error.clone()).role("status").color(p.red).wrap());
     }
-    body = body.child(team_grid(s, p));
+    if known_team { body = body.child(team_grid(s, p)); }
     let scroll = col().key("people-scroll").grow(1.0).min_h(0.0).min_w(0.0)
         .scroll(ScrollSpec { stick_bottom: false }).child(body);
     col().key("people-screen").grow(1.0).h_full().min_w(0.0)
@@ -1788,21 +2018,78 @@ fn limit_field(s: &State, l: &crate::look::controls::Look, creating: bool, name_
     out
 }
 
-/// NewTeammateDialog.tsx:1010–1016 consumes the loaded list. Read it when the
-/// edit target opens, when a poll notices changed bytes, or when Remove saves.
+/// NewTeammateDialog.tsx:1010–1016 consumes the last loaded list. Worker's
+/// stamps and file reads never hold the presentation thread. Unreadable is
+/// unknown; it does not withdraw a previously shown lesson.
 fn refresh_edit_lessons(s: &mut State) -> bool {
+    let visible = teammate_dialog_open(s);
     let panel = &mut s.people_panel;
-    let Some((id, store)) = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty()).zip(s.data.as_ref()) else {
-        let changed = panel.lesson_teammate.take().is_some();
-        panel.lessons = Default::default();
-        return changed;
-    };
-    if panel.lesson_teammate.as_deref() != Some(id) {
-        panel.lesson_teammate = Some(id.to_owned());
+    let scope = visible.then(|| {
+        let id = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty())?;
+        let store = s.data.as_ref()?;
+        Some(LessonScope { root: store.root().to_owned(), electron: store.electron().to_owned(), teammate: id.to_owned() })
+    }).flatten();
+    let changed_scope = panel.lesson_scope != scope;
+    if changed_scope {
+        panel.lesson_job.cancel();
+        panel.lesson_worker = Default::default();
+        panel.lesson_scope = scope.clone();
+        panel.lesson_teammate = scope.as_ref().map(|scope| scope.teammate.clone());
         panel.lessons = Default::default();
     }
-    panel.lessons.refresh(&crate::draw_cache::profile_paths(store, crate::draw_cache::LESSONS_FILE),
-        || locust_core::tune_lesson_store::list(store, Some(id)))
+    let Some(scope) = scope else { return changed_scope; };
+    // Take before asking: a reply may already be ready on this look.
+    if let Some(changed) = land_lesson_read(panel, &scope) {
+        return changed || changed_scope;
+    }
+    if !panel.lesson_job.is_pending() {
+        let store = s.data.as_ref().unwrap().clone();
+        let worker = panel.lesson_worker.clone();
+        #[cfg(test)]
+        let gate = panel.lesson_gate.clone();
+        panel.lesson_job.request_opt(scope, move |scope| {
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+            if worker.scope.as_ref() != Some(&scope) {
+                *worker = LessonWorker::default();
+                worker.scope = Some(scope.clone());
+            }
+            let changed = worker.cache.refresh(&crate::draw_cache::profile_paths(&store, crate::draw_cache::LESSONS_FILE),
+                || locust_core::tune_lesson_store::list_checked(&store, Some(&scope.teammate)).ok());
+            changed.then(|| LessonRead {
+                scope,
+                value: worker.cache.value().clone(),
+                #[cfg(test)]
+                reads: worker.cache.reads,
+            })
+        });
+    }
+    changed_scope
+}
+
+fn land_lesson_read(panel: &mut Panel, scope: &LessonScope) -> Option<bool> {
+    let answer = panel.lesson_job.take()?;
+    if &answer.scope != scope { return Some(false); }
+    #[cfg(test)]
+    { panel.lessons.reads = answer.reads; }
+    if let Some(lessons) = answer.value {
+        let changed = panel.lessons.value != lessons;
+        panel.lessons.value = lessons;
+        return Some(changed);
+    }
+    Some(false)
+}
+
+#[cfg(test)]
+pub(super) fn wait_for_lessons_test(s: &mut State) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while s.people_panel.lesson_job.is_pending() {
+        assert!(std::time::Instant::now() < deadline, "lesson read did not end");
+        std::thread::yield_now();
+    }
+    let panel = &mut s.people_panel;
+    if let Some(scope) = panel.lesson_scope.clone() { land_lesson_read(panel, &scope); }
 }
 
 /// Tune lessons (NewTeammateDialog.tsx:1013-1033): `.lc-field--lessons` (shell.css:25073-25074), each line with a ghost Remove.
@@ -1822,7 +2109,12 @@ fn lessons_field(panel: &Panel, tm_id: &str, l: &crate::look::controls::Look) ->
                 .child(text(locust_core::tune::tune_lesson_line(&lesson.when, &lesson.r#do)).font(l.ty.body).color(l.c("text-primary")).grow(1.0).shrink().min_w(0.0).wrap())
                 .child(crate::look::controls::ghost_button(l, "Remove").key(format!("team-lesson-remove-{}", lesson.lesson_id)).on_press(move |s: &mut State| {
                     if let Some(st) = s.data.as_ref() {
-                        let _ = locust_core::tune_lesson_store::remove(st, &lid);
+                        if locust_core::tune_lesson_store::remove(st, &lid).is_ok() {
+                            let panel = &mut s.people_panel;
+                            panel.lesson_job.cancel();
+                            panel.lesson_worker = Default::default();
+                            panel.lessons.value.retain(|lesson| lesson.lesson_id != lid);
+                        }
                     }
                     refresh_edit_lessons(s);
                     reload(s);
@@ -1832,30 +2124,82 @@ fn lessons_field(panel: &Panel, tm_id: &str, l: &crate::look::controls::Look) ->
     Some(col().key("team-tune-lessons").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5")).child(field_label(l, "Tune lessons")).child(list))
 }
 
-/// Sample the index on open and poll, then just the validated body paths.
-/// Both index paths are watched because the native index can replace the shared one.
+/// NewTeammateDialog.tsx:1035–1068 consumes the held skill list. Index and
+/// body stamps are sampled only on the worker, including external edits.
 fn refresh_edit_skills(s: &mut State) -> bool {
     use locust_core::teammate_skills::{EDIT_INDEX_PATH, edit_index};
+    let visible = teammate_dialog_open(s);
     let panel = &mut s.people_panel;
-    let Some((id, store)) = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty()).zip(s.data.as_ref()) else {
-        let changed = panel.skill_teammate.take().is_some();
-        panel.skill_index = Default::default();
-        panel.skills = Default::default();
-        return changed;
-    };
-    if panel.skill_teammate.as_deref() != Some(id) {
-        panel.skill_teammate = Some(id.to_owned());
-        panel.skill_index = Default::default();
-        panel.skills = Default::default();
-    }
-    let indexes = crate::draw_cache::profile_paths(store, EDIT_INDEX_PATH);
-    let changed = panel.skill_index.refresh(&indexes, || Some(edit_index(store, id)));
-    let Some(index) = panel.skill_index.value().as_ref() else { return changed; };
-    let paths: Vec<_> = indexes.into_iter().chain(index.iter().flat_map(|index| index.body_paths())).collect();
-    if changed {
+    let scope = visible.then(|| {
+        let id = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty())?;
+        let store = s.data.as_ref()?;
+        Some(LessonScope { root: store.root().to_owned(), electron: store.electron().to_owned(), teammate: id.to_owned() })
+    }).flatten();
+    let changed_scope = panel.skill_scope != scope;
+    if changed_scope {
+        panel.skill_job.cancel();
+        panel.skill_worker = Default::default();
+        panel.skill_scope = scope.clone();
+        panel.skill_teammate = scope.as_ref().map(|scope| scope.teammate.clone());
         panel.skills = Default::default();
     }
-    panel.skills.refresh(&paths, || Some(index.as_ref().map(|index| index.read()).map_err(Clone::clone))) || changed
+    let Some(scope) = scope else { return changed_scope; };
+    if let Some(changed) = land_skill_read(panel, &scope) {
+        return changed || changed_scope;
+    }
+    if !panel.skill_job.is_pending() {
+        let store = s.data.as_ref().unwrap().clone();
+        let worker = panel.skill_worker.clone();
+        #[cfg(test)]
+        let gate = panel.skill_gate.clone();
+        panel.skill_job.request_opt(scope, move |scope| {
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            #[cfg(test)]
+            locust_core::teammate_skills::take_skill_body_reads();
+            let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+            let SkillWorker { index, skills } = &mut *worker;
+            let indexes = crate::draw_cache::profile_paths(&store, EDIT_INDEX_PATH);
+            let changed = index.refresh(&indexes, || Some(edit_index(&store, &scope.teammate)));
+            let index = index.value().as_ref()?;
+            let paths: Vec<_> = indexes.into_iter().chain(index.iter().flat_map(|index| index.body_paths())).collect();
+            if changed { *skills = Default::default(); }
+            let changed = skills.refresh(&paths, || Some(index.as_ref().map(|index| index.read()).map_err(Clone::clone))) || changed;
+            let value = skills.value().clone()?;
+            changed.then(|| SkillRead {
+                scope, value,
+                #[cfg(test)]
+                body_reads: locust_core::teammate_skills::take_skill_body_reads(),
+            })
+        });
+    }
+    changed_scope
+}
+
+fn land_skill_read(panel: &mut Panel, scope: &LessonScope) -> Option<bool> {
+    let answer = panel.skill_job.take()?;
+    if &answer.scope != scope { return Some(false); }
+    #[cfg(test)]
+    { panel.skills.body_reads += answer.body_reads; }
+    // Keep a known list through a refusal. There is no evidence of removal.
+    if answer.value.is_ok() || panel.skills.value.as_ref().is_none_or(Result::is_err) {
+        let changed = panel.skills.value.as_ref() != Some(&answer.value);
+        panel.skills.value = Some(answer.value);
+        return Some(changed);
+    }
+    Some(false)
+}
+
+#[cfg(test)]
+fn wait_for_skills_test(s: &mut State) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while s.people_panel.skill_job.is_pending() {
+        assert!(std::time::Instant::now() < deadline, "skill read did not end");
+        std::thread::yield_now();
+    }
+    let panel = &mut s.people_panel;
+    let Some(scope) = panel.skill_scope.clone() else { return false; };
+    land_skill_read(panel, &scope).unwrap_or(false)
 }
 
 /// Skills (NewTeammateDialog.tsx:1035-1068): each skill's name in mono and when to use it, a ghost Remove, then the note.
@@ -1894,7 +2238,16 @@ fn skills_field(s: &State, tm_id: &str, l: &crate::look::controls::Look) -> Opti
                         .and_then(|st| locust_core::teammate_skills::remove(st, &sid)
                             .map_err(|_| "That skill could not be removed. The teammate’s skills are unchanged."));
                     match result {
-                        Ok(_) => { refresh_edit_skills(s); reload(s); }
+                        Ok(_) => {
+                            let panel = &mut s.people_panel;
+                            panel.skill_job.cancel();
+                            panel.skill_worker = Default::default();
+                            if let Some(Ok(skills)) = &mut panel.skills.value {
+                                skills.retain(|skill| skill.skill_id != sid);
+                            }
+                            refresh_edit_skills(s);
+                            reload(s);
+                        }
                         Err(why) => s.people_panel.skill_problem = Some(why.to_owned()),
                     }
                 })),
@@ -2078,30 +2431,127 @@ fn confirm_team_removal(s: &mut State, id: &str, tx: &Tx) {
     });
     if !settled { return; }
     disarm_team_removal(s, id);
-    let result = remove_and_stop(s, id);
-    done(s, result);
+    request_remove(s,id);
 }
 
 /// App.tsx:7157-7172: a teammate removed mid-run is stopped first, then taken off the roster. As there, the removal does
 /// not wait for the stops to be answered. The Team page and the roster's right-click menu both remove through here.
-pub(crate) fn remove_and_stop(s: &State, id: &str) -> Result<(), String> {
-    let store = s.data.as_ref().ok_or("No native data folder")?;
+fn remove_on_disk(store:&crate::store::Store,id:&str,demo:bool)->Result<bool,String> {
     let file = people::team(store)?;
     let own = file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|r| r["teammateId"] == id && r["ownBrowser"] == true));
     let theirs: std::collections::HashSet<String> = file["missionOwners"].as_object().into_iter().flatten()
         .filter(|(_, who)| who.as_str() == Some(id)).map(|(mission, _)| mission.clone()).collect();
-    if !s.demo && !theirs.is_empty() {
+    if !demo && !theirs.is_empty() {
         // The engine may be another process: asked off the window's thread, with the names read before they are gone.
         std::thread::spawn(move || {
             let engine = locust_core::engine_api::api();
-            for run in engine.running_now().unwrap_or_default().iter().filter(|run| theirs.contains(*run)) {
-                let _ = engine.stop(run);
+            // A refused/unavailable Stop does not make a removal wait
+            // (App.tsx:7157–7172); an unknown list is not a known idle one.
+            if let Ok(running)=engine.running_now() {
+                for run in running.iter().filter(|run| theirs.contains(*run)) {
+                    let _ = engine.stop(run);
+                }
             }
         });
     }
     people::remove_teammate(store, id)?;
-    if own { crate::browser_panel::forget_sign_ins(s, id); }
-    Ok(())
+    Ok(own)
+}
+
+struct RemoveAction {
+    id:String,
+    scope:ReadScope,
+    team_revision:u64,
+    from_team:bool,
+    job:Latest<Result<RemoveAnswer,String>>,
+}
+struct RemoveAnswer {
+    own:bool,
+    profile:TeamActivity,
+    team:Option<(Value,Vec<Teammate>)>,
+    org:crate::org::OrgState,
+}
+
+/// Shared worker entry for the Team and context menu. Capture the full
+/// profile reload on the same worker after the once-accepted removal.
+pub(crate) fn request_remove(s:&mut State,id:&str) {
+    if s.people_panel.remove_action.is_some() || !s.teammates.iter().any(|mate|mate.id==id) {return;}
+    let (Some(store),Some(scope))=(s.data.clone(),ReadScope::current(s)) else {remove_refused(s,team_is_shown(s),"No native data folder".into());return;};
+    let team_revision=s.people_panel.team_revision;
+    let routine_revision=s.routines.read_revision;
+    let rule_revision=s.people_panel.rule_removals.revision;
+    let note_at_press=s.people_panel.note.text.clone();
+    let demo=s.demo;
+    let who=id.to_owned();
+    let asked=scope.clone();
+    let job=s.waiting.sibling().own_workers();
+    #[cfg(test)]
+    let hold=s.people_panel.remove_hold.take();
+    job.request((),move |()| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            #[cfg(test)]
+            if let Some(hold)=hold {hold();}
+            let own=remove_on_disk(&store,&who,demo)?;
+            let answer=read_profile(&store,ReadKind::Full,asked.folder.as_deref());
+            let team=answer.profile.as_ref().and_then(|p|p.as_ref().ok()).and_then(|p|
+                native::parse_roster(&p.team.to_string()).ok().map(|members|(p.team.clone(),members)));
+            let org=crate::org::load_org(&store);
+            Ok(RemoveAnswer {own,team,org,profile:TeamActivity {scope:asked,kind:ReadKind::Full,
+                routine_revision,rule_revision,team_revision,note_at_press,answer:Ok(answer)}})
+        })).unwrap_or_else(|_|Err("The teammate removal could not be confirmed. Read Team again before retrying.".into()))
+    });
+    s.people_panel.remove_action=Some(RemoveAction {id:id.into(),scope,team_revision,from_team:team_is_shown(s),job});
+}
+fn poll_remove(s:&mut State)->bool {
+    let Some(pending)=&s.people_panel.remove_action else {return false;};
+    let Some(answer)=pending.job.take() else {return false;};
+    let pending=s.people_panel.remove_action.take().unwrap();
+    let Some(current)=ReadScope::current(s) else {return false;};
+    if current.root!=pending.scope.root||current.electron!=pending.scope.electron {return false;}
+    match answer {
+        Ok(removed)=>{
+            if removed.own {crate::browser_panel::forget_sign_ins(s,&pending.id);}
+            s.mission_owners.retain(|_,owner|owner!=&pending.id);
+            let fresh=current==pending.scope&&s.people_panel.team_revision==pending.team_revision;
+            if fresh {
+                land_profile(s,removed.profile);
+                if let Some((loaded,team))=removed.team {
+                    s.org=removed.org;
+                    apply_team_loaded(s,team,loaded);
+                } else {forget_drawn_teammate(s,&pending.id);}
+            } else {
+                // Removal itself is confirmed, but a newer project/roster
+                // must not inherit this older full reload.
+                forget_drawn_teammate(s,&pending.id);
+                request_profile(s);
+            }
+        }
+        Err(words)=>{
+            remove_refused(s,pending.from_team,words);
+        }
+    }
+    true
+}
+/// A removal that was refused says why where it was asked: on the Team page, else in the status line.
+fn remove_refused(s:&mut State,from_team:bool,words:String) {
+    if from_team {s.people_panel.error=words;}
+    else {s.status=words;s.status_tone=StatusTone::Amber;}
+}
+#[cfg(test)]
+pub(super) fn wait_for_remove_test(s:&mut State) {
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while s.people_panel.remove_action.is_some() {
+        poll_remove(s);
+        assert!(std::time::Instant::now()<until,"the removal never answered");
+        std::thread::yield_now();
+    }
+}
+fn forget_drawn_teammate(s:&mut State,id:&str) {
+    let mut loaded=s.people_panel.team.clone();
+    if let Some(rows)=loaded["teammates"].as_array_mut(){rows.retain(|r|r["teammateId"]!=id);}
+    if let Some(owners)=loaded["missionOwners"].as_object_mut(){owners.retain(|_,owner|owner!=id);}
+    let team=s.teammates.iter().filter(|mate|mate.id!=id).cloned().collect();
+    apply_team_loaded(s,team,loaded);
 }
 
 fn team_age(s: &State, iso: &str) -> Option<String> {
@@ -2162,7 +2612,9 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             .on_press(move |s: &mut State| {
                 if team_has(s, &edit_id) { s.people_panel.removing = None; edit(s, Some(&edit_id)); }
             }));
-    let remove_button = if panel.removing.as_deref() == Some(id) {
+    let remove_button = if panel.remove_action.is_some() {
+        team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}")).disabled(true).hit()
+    } else if panel.removing.as_deref() == Some(id) {
         let routine_count = s.org.routines.iter().filter(|routine| routine.teammate.as_deref() == Some(id)).count();
         let question = if routine_count == 0 { format!("Remove {name}?") } else {
             format!("Remove, with {routine_count} {}?", if routine_count == 1 { "routine" } else { "routines" })
@@ -2175,7 +2627,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     } else {
         team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}")).help("Remove teammate")
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                if team_has(s, &remove_id) {
+                if team_has(s, &remove_id) && s.people_panel.remove_action.is_none() {
                     s.people_panel.removing = Some(remove_id.clone());
                     s.people_panel.removing_at = Some(roster_press(s, tx));
                 }
@@ -2394,11 +2846,23 @@ fn team_new(l: &crate::look::controls::Look) -> El {
         .on_press(|s: &mut State| { if team_is_shown(s) { edit(s, None); } })
 }
 
+/// The settings a paired browser changed, shown here too (App.tsx:1841 rereadSettings): the memory mode, and About you
+/// unless the person is part-way through writing it.
+pub(super) fn settings_changed_elsewhere(s: &mut State, settings: &Value) {
+    let panel = &mut s.people_panel;
+    let note = |settings: &Value| settings["aboutYou"].as_str().unwrap_or("").to_owned();
+    if panel.note.text == note(&panel.team["settings"]) {
+        panel.note = field(&note(settings));
+    }
+    panel.memory_mode = settings["memoryMode"].as_str().unwrap_or(crate::workspace_settings::DEFAULT_MEMORY_MODE).to_owned();
+    if panel.team.is_object() {
+        panel.team["settings"] = settings.clone();
+    }
+}
+
 fn set_memory_mode(s: &mut State, mode: &str) {
     let result = s.data.clone().ok_or("No native data folder".to_owned()).and_then(|store| {
-        let mut settings = crate::workspace_settings::load(&store)?;
-        settings.memory_mode = mode.to_owned();
-        crate::workspace_settings::save(&store, &settings)
+        crate::workspace_settings::write_settings(&store, &json!({"memoryMode": mode})).map(drop)
     });
     memory_done(s, result);
 }
@@ -2528,6 +2992,7 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
     let mode = panel.memory_mode.as_str();
     // `.lc-screen__header` (shell.css:11529-11538): 60 high, the chrome, a hairline under it, 24 across, the title
     // (20/650, shell.css:26130-26135) and the meta (13, the interface face, muted, shell.css:25967-25972).
+    let known_memories = panel.memories["memories"].is_array() || s.data.is_none();
     let header = row()
         .key("memory-header")
         .w_full()
@@ -2539,7 +3004,7 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
         .border_sides([0.0, 0.0, 1.0, 0.0], l.c("border-hairline"))
         .border_layout()
         .child(text("Memory").key("memory-title").font(crate::conversation_board::SCREEN_TITLE).color(l.c("text-primary")))
-        .child(
+        .children(known_memories.then(||
             text(format!(
                 "{}{}{}",
                 if kept == 0 { "nothing remembered yet".to_owned() } else { format!("{kept} remembered") },
@@ -2549,8 +3014,14 @@ fn memory_screen_parts(s: &State, p: &Palette) -> (El, El) {
             .key("memory-meta")
             .font(crate::conversation_board::SCREEN_META)
             .color(l.c("text-muted")),
-        );
+        ));
     let mut out = col().key("memory-scroll").w_full().pt(14.0).px(l.t.px("space-7")).pb(22.0);
+    if !known_memories {
+        if !panel.error.is_empty() {
+            out = out.child(text(panel.error.clone()).role("status").color(p.red).wrap());
+        }
+        return (header, out);
+    }
 
     // What a teammate's reply just did to memory. One that points at something waiting goes once nothing does; one
     // about what already happened stays until dismissed (0.372: it stayed, pointing at a section that was gone).
@@ -2843,8 +3314,8 @@ const MEMORY_SECTION: (f32, f32, f32, f32, f32) = (680.0, 20.0, 14.0, 16.0, crat
 /// inheriting the body's unitless leading (shell.css:24–30).
 const MEMORY_META: rune::TextStyle = rune::TextStyle { size: type_::PEOPLE_MEMORY_META_PX, weight: 400.0, ..type_::BODY }
     .lh(type_::PEOPLE_MEMORY_META_PX * type_::LEADING);
-/// `MAX_ABOUT_YOU` (shared/about-you.ts).
-const ABOUT_YOU_MAX: usize = 2000;
+/// `MAX_ABOUT_YOU` (shared/about-you.ts:17): the store keeps no more, so the box takes no more.
+const ABOUT_YOU_MAX: usize = locust_core::about_you::MAX_NOTE;
 /// A memory box's `maxLength={300}` (MemoryScreen.tsx:199, 515).
 const MEMORY_MAX: usize = 300;
 /// `.lc-settings__lede`'s `max-width: 62ch` (shell.css:12327).
@@ -3020,7 +3491,7 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
             let line = line.to_owned();
             let rest: Vec<_> = all.into_iter().filter(|r| r["id"] != id).collect();
             let saved = s.people_panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
-            let text_now = if !add { saved } else if saved.is_empty() { line } else { format!("{saved}\n{line}") };
+            let text_now = if add { locust_core::about_you::with_suggestion(&saved, &line) } else { saved };
             let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::settings(store, &text_now, Some(rest)));
             memory_done(s, result);
         }
@@ -4430,6 +4901,7 @@ mod memory_proposal_tests {
                 state.data = Some(open_store());
                 state.home.folder_path = Some(folder.to_string_lossy().into_owned());
                 open(&mut state);
+                wait_for_profile_test(&mut state);
                 let mut rt = Runtime::new(
                     state, |s, _| memory_screen(s, &Palette::new(true)),
                     (900., 2000.), Env::new(true, 1.),
@@ -4717,7 +5189,7 @@ for line in sys.stdin:
             assert!(std::time::Instant::now() < deadline, "Wren never proposed the merge");
             std::thread::sleep(Duration::from_millis(15));
         };
-        rt.update(|s, _| open(s));
+        rt.update(|s, _| { open(s); wait_for_profile_test(s); });
         rt.frame(0.3);
         let key = format!("memory-keep-{proposal_id}");
         assert!(texts(&rt).iter().any(|words| words == "Merge them"));
@@ -4994,6 +5466,11 @@ mod teammate_redraw_tests {
         rt.frame(0.0);
     }
 
+    fn land_lessons(rt: &mut Runtime<State>) {
+        rt.update(|s, _| { wait_for_lessons_test(s); });
+        rt.frame(0.05);
+    }
+
     // case: App.tsx:11744 supplies saved lessons to NewTeammateDialog.tsx:1010–1016.
     #[test]
     fn job131_teammate_form_draws_from_the_loaded_lessons() {
@@ -5009,12 +5486,13 @@ mod teammate_redraw_tests {
             },
         }).unwrap();
         let key = format!("team-lesson-remove-{}", lesson.lesson_id);
-        let mut rt = form(true, |s| {
+        let mut rt = Box::new(form(true, |s| {
             s.data = Some(store.clone());
             s.people_panel.team = team;
             crate::pages::show(s, crate::pages::Page::Team);
             edit(s, Some("tm_wren"));
-        });
+        }));
+        land_lessons(&mut rt);
         node(&rt, &key);
         assert_eq!(rt.state.people_panel.lessons.reads, 1);
         assert!(locust_core::tune_lesson_store::remove(&store, &lesson.lesson_id).is_ok());
@@ -5026,13 +5504,66 @@ mod teammate_redraw_tests {
             assert_eq!(rt.state.people_panel.lessons.reads, 1);
         }
         rt.update(|s, _| { poll(s); });
-        rt.frame(0.05);
+        land_lessons(&mut rt);
         assert!(!rt.elements().iter().any(|n| !n.exiting && n.key.as_deref() == Some(key.as_str())),
             "an external Remove is seen on poll");
         assert_eq!(rt.state.people_panel.lessons.reads, 2);
         rt.update(|s, _| { poll(s); });
-        rt.frame(0.05);
+        land_lessons(&mut rt);
         assert_eq!(rt.state.people_panel.lessons.reads, 2, "a stable poll does not read again");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // App.tsx:11744 and NewTeammateDialog.tsx:1010–1016 consume held lesson
+    // data. A delayed or unreadable update never replaces a known list.
+    #[test]
+    fn job217_edit_lessons_poll_keeps_drawn_rows_while_held_and_unknown() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let root = std::env::temp_dir().join(format!("held-lessons-{}", locust_core::invariants::unique_nanos()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let team = json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren","role":"Coding"},{"teammateId":"tm_fern","name":"Fern","role":"Coding"}]});
+        store.save_json("teammates.json", &team).unwrap();
+        let lesson = locust_core::tune_lesson_store::add(&store, locust_core::tune_lesson_store::NewTuneLesson {
+            teammate_id: "tm_wren", compare_id: "cmp_wren",
+            lesson: &locust_core::tune::TuneLessonDraft {
+                when: "reviewing patches".into(), r#do: "check the callers".into(), because: "a prior tune".into(),
+                confidence: locust_core::tune::TuneLessonConfidence::Low,
+            },
+        }).unwrap();
+        let key = format!("team-lesson-remove-{}", lesson.lesson_id);
+        let mut rt = Box::new(form(true, |s| {
+            s.data = Some(store.clone());
+            s.people_panel.team = team;
+            crate::pages::show(s, crate::pages::Page::Team);
+            edit(s, Some("tm_wren"));
+        }));
+        land_lessons(&mut rt);
+        node(&rt, &key);
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let caller = std::thread::current().id();
+        // Corruption is an unknown answer, not a successful empty list.
+        std::fs::write(store.root().join("tune-lessons.json"), b"broken").unwrap();
+        rt.update(|s, _| {
+            s.people_panel.lesson_gate = Some(Arc::new(move || {
+                assert_ne!(caller, std::thread::current().id());
+                entered.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            }));
+            refresh_edit_lessons(s);
+        });
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.invalidate();
+        rt.frame(0.05);
+        node(&rt, &key);
+        release.send(()).unwrap();
+        rt.state.people_panel.lesson_gate = None;
+        land_lessons(&mut rt);
+        node(&rt, &key);
+        rt.update(|s, _| edit(s, Some("tm_fern")));
+        land_lessons(&mut rt);
+        assert!(!rt.elements().iter().any(|n| !n.exiting && n.key.as_deref() == Some(key.as_str())));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -5168,3 +5699,7 @@ mod job170_chrome_tests;
 #[cfg(test)]
 #[path = "people_panel_sign_ins_tests.rs"]
 mod people_panel_sign_ins_tests;
+
+#[cfg(test)]
+#[path = "people_read_job216_tests.rs"]
+mod people_read_job216_tests;

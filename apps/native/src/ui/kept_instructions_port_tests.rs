@@ -191,7 +191,7 @@ fn strip_of(store: &locust_core::store::Store, cmp: Compare, smoothing: rune::Fo
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
     s.compare.compares = vec![cmp];
-    poll_kept_sources(&mut s);
+    poll_kept_sources_test(&mut s);
     let mut rt = Runtime::with_text(
         s,
         |s, _| {
@@ -217,7 +217,7 @@ fn the_compare_page_offers_the_kept_instructions_without_saving_them() {
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
     s.compare.compares = vec![cmp];
-    poll_kept_sources(&mut s);
+    poll_kept_sources_test(&mut s);
     let mut rt = Runtime::with_text(
         s,
         |s, _| view(s, &Palette::new(true)),
@@ -265,6 +265,15 @@ fn press(rt: &Strip, key: &str) -> impl FnOnce(&mut Strip) + use<> {
 
 fn click(rt: &mut Strip, key: &str) {
     press(rt, key)(rt);
+    settle(rt);
+    // The old assertions read the result of the completed save. A held
+    // worker now delivers that same receipt via the regular poll.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {
+        rt.update_if(|s, _| poll_kept_sources_test(s));
+        assert!(std::time::Instant::now() < deadline, "kept write did not answer");
+        std::thread::yield_now();
+    }
     settle(rt);
 }
 
@@ -379,6 +388,12 @@ fn use_these_instructions_never_writes_words_that_went_stale_before_the_next_fra
     locust_core::people::save_teammate_id(&store, entry).unwrap();
     go(&mut rt);
     rt.frame(1.0 / 60.0);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {
+        rt.update_if(|s,_| poll_kept_sources_test(s));
+        assert!(std::time::Instant::now() < deadline, "the actual stale press answered");
+        std::thread::yield_now();
+    }
     assert_eq!(saved_words(&store), "Be concise. Quote the file.", "the newer words stand");
     assert!(rt.state.compare.kept_offer.problem.is_none());
     // Combined words that came back after the strip was drawn: the old press does not save the kept words over them.
@@ -766,7 +781,7 @@ fn the_kept_instructions_are_mounted_for_the_shown_conversation_not_the_active_c
     s.compare.active_id = Some("cmp_tune".into());
     let pane = s.ledger.as_mut().unwrap();
     pane.snapshot.turn_metas.push(ledger::Metadata { mission_id: "m_1".into(), ..Default::default() });
-    poll_kept_sources(&mut s);
+    poll_kept_sources_test(&mut s);
     let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0), fonts(rune::FontSmoothing::default()));
     settle(&mut rt);
     let [_, banner_y, _, banner_h] = keyed(&rt, "thread-kept-tune").rect;
@@ -795,7 +810,7 @@ fn the_kept_instructions_are_mounted_for_the_shown_conversation_not_the_active_c
         let pane = s.ledger.as_mut().unwrap();
         pane.snapshot.tip = "other_conversation".into();
         pane.snapshot.turn_metas.clear();
-        poll_kept_sources(s);
+        poll_kept_sources_test(s);
     });
     settle(&mut rt);
     assert!(keyed_opt(&rt, "thread-kept-instructions").is_none(), "the previously open comparison does not mount this band");
@@ -836,7 +851,7 @@ fn the_kept_conversation_composer_keeps_its_recorded_model_when_you_type() {
     let pane = s.ledger.as_mut().unwrap();
     // Leave its roster alias (sonnet) alone: the shown receipt is the explicit model.
     pane.snapshot.turn_metas[0].model = "claude-sonnet-4".into();
-    poll_kept_sources(&mut s);
+    poll_kept_sources_test(&mut s);
     let mut rt = Runtime::with_text(s, crate::view, (1219.0, 800.0), Env::new(true, 1.0), fonts(rune::FontSmoothing::default()));
     settle(&mut rt);
     assert!(keyed_opt(&rt, "thread-kept-instructions").is_some());
@@ -858,4 +873,300 @@ fn the_kept_conversation_composer_keeps_its_recorded_model_when_you_type() {
         let arrow_rule = if typed.is_empty() { disc } else { ".lc-send:not(:disabled):not(.is-stop):not(.is-queue)" };
         same(keyed(&rt, "send-arrow").text_color.unwrap(), colour(&css(arrow_rule, "color")), "the button's arrow ink");
     }
+}
+
+// KeptInstructions.tsx:174–188,214–217 — each button in the strip
+// shares the save's busy state; dismissal is not a way around it.
+#[test]
+fn job216_kept_offer_holds_all_its_use_and_dismiss_presses_until_the_write_receipt() {
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+    for first in ["tune-use-instructions", "tune-use-skill"] {
+        let (_dir, store) = wren("claude", "claude-haiku-5-5");
+        let cmp = skill_tune("claude", "claude-haiku-5-5", CompareSlotId::B);
+        let mut rt = Box::new(strip_of(&store, cmp, rune::FontSmoothing::default()));
+        let (arrived, entered) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let (wake, woken) = mpsc::channel();
+        set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+        rt.state.compare.kept_write_gate = Some(Box::new(move || {
+            arrived.send(std::thread::current().id()).unwrap();
+            held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        let window_thread = std::thread::current().id();
+        press(&rt, first)(&mut rt);
+        settle(&mut rt);
+        let receipt = entered.recv_timeout(Duration::from_secs(30));
+        assert_eq!(saved_words(&store), "Be concise.");
+        assert!(locust_core::teammate_skills::list(&store, Some("tm_wren")).is_empty());
+        assert_ne!(receipt.expect("the actual write was started"), window_thread);
+        for key in ["tune-use-instructions", "tune-not-now", "tune-use-skill", "tune-skill-not-now", "tune-note-lesson"] {
+            let button = keyed(&rt, key);
+            assert!(!button.focusable, "held write disables {key}");
+            press(&rt, key)(&mut rt);
+            settle(&mut rt);
+        }
+        assert_eq!(rt.state.compare.kept_writes.len(), 1);
+        assert_eq!(saved_words(&store), "Be concise.", "another press does not use or dismiss these words");
+        assert!(locust_core::teammate_skills::list(&store, Some("tm_wren")).is_empty());
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !rt.state.compare.kept_writes.is_empty() {
+            rt.update_if(|s, _| poll_kept_sources_test(s));
+            if !rt.state.compare.kept_writes.is_empty() {
+                assert!(Instant::now() < deadline);
+                let _ = woken.recv_timeout(Duration::from_millis(20));
+            }
+        }
+        settle(&mut rt);
+        assert!(keyed_opt(&rt, first).is_none(), "the exact used offer is gone");
+        if first == "tune-use-instructions" {
+            assert_eq!(saved_words(&store), "Be concise. Check your work before you finish.");
+            assert!(keyed(&rt, "tune-use-skill").focusable);
+            assert!(locust_core::teammate_skills::list(&store, Some("tm_wren")).is_empty());
+        } else {
+            assert_eq!(saved_words(&store), "Be concise.");
+            assert_eq!(locust_core::teammate_skills::list(&store, Some("tm_wren")).len(), 1);
+            assert!(keyed(&rt, "tune-use-instructions").focusable);
+        }
+    }
+}
+
+/// A held request remains owned until its receipt is taken, even if the
+/// worker has already written its result, and the real old-frame actions
+/// cannot override the newly held save.
+#[test]
+fn job216_kept_writes_guard_old_frame_presses_and_an_untaken_receipt() {
+    use std::time::{Duration, Instant};
+    let (_dir, store) = wren("claude", "claude-haiku-5-5");
+    let cmp = skill_tune("claude", "claude-haiku-5-5", CompareSlotId::B);
+    let mut rt = Box::new(strip_of(&store, cmp, rune::FontSmoothing::default()));
+    let (arrived, entered) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.state.compare.kept_write_gate = Some(Box::new(move || {
+        arrived.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    // Every press is queued from the same real idle frame. The first
+    // request takes the write; the others cannot act before the redraw.
+    for key in ["tune-use-instructions", "tune-not-now", "tune-use-skill", "tune-skill-not-now"] {
+        press(&rt, key)(&mut rt);
+    }
+    settle(&mut rt);
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(rt.state.compare.kept_writes.len(), 1);
+    assert!(keyed_opt(&rt, "tune-not-now").is_some(), "a stale dismiss did not lose the offered words");
+    assert!(keyed_opt(&rt, "tune-skill-not-now").is_some(), "a stale dismiss did not lose the skill");
+    assert!(locust_core::teammate_skills::list(&store, Some("tm_wren")).is_empty());
+    release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while rt.state.compare.kept_writes[0].job.is_pending() {
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    // Deliberately do not take the saved result yet; a new paint alone
+    // cannot let a second press race ahead of it.
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    assert!(!keyed(&rt, "tune-use-skill").focusable);
+    assert!(!keyed(&rt, "tune-not-now").focusable);
+    press(&rt, "tune-use-skill")(&mut rt);
+    settle(&mut rt);
+    assert_eq!(rt.state.compare.kept_writes.len(), 1);
+    rt.update(|s, _| { poll_kept_sources_test(s); });
+    settle(&mut rt);
+    assert_eq!(saved_words(&store), "Be concise. Check your work before you finish.");
+    assert!(locust_core::teammate_skills::list(&store, Some("tm_wren")).is_empty());
+    assert!(keyed(&rt, "tune-use-skill").focusable);
+}
+
+#[test]
+fn job216_kept_instruction_worker_does_not_replace_words_saved_since_the_press() {
+    use std::time::{Duration, Instant};
+    let (_dir, store) = wren("opencode", "opencode/example-free");
+    let mut rt = Box::new(strip_of(&store, noting_tune(), rune::FontSmoothing::default()));
+    let (arrived, entered) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.state.compare.kept_write_gate = Some(Box::new(move || {
+        arrived.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&rt, "tune-use-instructions")(&mut rt);
+    settle(&mut rt);
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    let mut newer = locust_core::people::team(&store).unwrap()["teammates"][0].clone();
+    newer["instructions"] = serde_json::json!("Newer words stay.");
+    locust_core::people::save_teammate_id(&store, newer).unwrap();
+    release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {
+        rt.update_if(|s, _| poll_kept_sources_test(s));
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    settle(&mut rt);
+    assert_eq!(saved_words(&store), "Newer words stay.");
+    assert!(keyed(&rt, "tune-use-instructions").focusable);
+    assert!(!words(&rt).contains("These instructions take effect from the next turn."));
+}
+
+#[test]
+fn job216_late_kept_write_cannot_mark_another_profiles_same_named_strip_applied() {
+    use std::time::{Duration, Instant};
+    let (_dir, store) = wren("opencode", "opencode/example-free");
+    let (_elsewhere, other) = wren("opencode", "opencode/example-free");
+    let mut rt = Box::new(strip_of(&store, noting_tune(), rune::FontSmoothing::default()));
+    let (arrived, entered) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.state.compare.kept_write_gate = Some(Box::new(move || {
+        arrived.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&rt, "tune-use-instructions")(&mut rt);
+    settle(&mut rt);
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s, _| {
+        s.data = Some(other.clone());
+        poll_kept_sources_test(s);
+    });
+    settle(&mut rt);
+    assert!(keyed(&rt, "tune-use-instructions").focusable);
+    release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {
+        rt.update_if(|s, _| poll_kept_sources_test(s));
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    settle(&mut rt);
+    assert_ne!(saved_words(&store), "Be concise.");
+    assert_eq!(saved_words(&other), "Be concise.");
+    assert!(keyed(&rt, "tune-use-instructions").focusable);
+    assert!(!words(&rt).contains("These instructions take effect from the next turn."));
+}
+
+#[test]
+fn job216_a_lesson_removed_after_leaving_its_strip_is_not_offered_again() {
+    use std::time::{Duration, Instant};
+    let (_dir, store) = wren("opencode", "opencode/example-free");
+    let lesson = locust_core::tune::TuneLessonDraft {
+        when: "explaining a cause".into(), r#do: "check assumptions".into(),
+        because: "How it works checked its assumptions".into(),
+        confidence: locust_core::tune::TuneLessonConfidence::Low,
+    };
+    let saved = locust_core::tune_lesson_store::add(&store,
+        locust_core::tune_lesson_store::NewTuneLesson { teammate_id: "tm_wren", compare_id: "cmp_tune", lesson: &lesson }).unwrap();
+    let mut rt = Box::new(strip_of(&store, noting_tune(), rune::FontSmoothing::default()));
+    rt.state.compare.tune_note_saved = Some(saved);
+    rt.state.compare.tune_note_compare_id = Some("cmp_tune".into());
+    let (arrived, entered) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    rt.state.compare.kept_write_gate = Some(Box::new(move || {
+        arrived.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&rt, "tune-lesson-remove")(&mut rt);
+    settle(&mut rt);
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Home));
+    release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {
+        rt.update_if(|s, _| poll_kept_sources_test(s));
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    rt.update(|s, _| {
+        crate::pages::show(s, crate::pages::Page::Compare);
+        s.compare.active_id = Some("cmp_tune".into());
+        poll_kept_sources_test(s);
+    });
+    settle(&mut rt);
+    assert!(locust_core::tune_lesson_store::list(&store, Some("tm_wren")).is_empty());
+    assert!(keyed_opt(&rt, "tune-saved-lesson").is_none());
+    assert!(keyed(&rt, "tune-note-lesson").focusable);
+}
+
+#[test]
+fn job216_a_stale_compare_strip_cannot_save_after_the_active_comparison_changes() {
+    let (_dir, store) = wren("opencode", "opencode/example-free");
+    let mut rt = Box::new(strip_of(&store, noting_tune(), rune::FontSmoothing::default()));
+    let old_press = press(&rt, "tune-use-instructions");
+    // The actual pointer release is addressed to the previously drawn
+    // comparison, before a different selection is painted.
+    rt.state.compare.active_id = Some("a_different_comparison".into());
+    old_press(&mut rt);
+    settle(&mut rt);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {
+        rt.update_if(|s, _| poll_kept_sources_test(s));
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(saved_words(&store), "Be concise.");
+}
+
+// KeptInstructions.tsx:111–126 and App.tsx:5032: only an offered skill is
+// sent to the host, and the press's worker checks that it is still offered.
+#[test]
+fn job217_kept_skill_saved_elsewhere_during_held_press_is_not_overwritten() {
+    let (_dir,store)=wren("claude","claude-haiku-5-5");
+    let cmp=skill_tune("claude","claude-haiku-5-5",CompareSlotId::B);
+    let mut rt=Box::new(strip_of(&store,cmp,rune::FontSmoothing::default()));
+    let (entered,wait)=std::sync::mpsc::channel(); let (release,held)=std::sync::mpsc::channel();
+    rt.state.compare.kept_write_gate=Some(Box::new(move ||{entered.send(()).unwrap();held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();}));
+    press(&rt,"tune-use-skill")(&mut rt); settle(&mut rt); wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert!(!keyed(&rt,"tune-use-skill").focusable);
+    let mut later=check_the_cause(); later.body="A newer saved skill's words".into();
+    locust_core::teammate_skills::add(&store,"tm_wren",&later,Some("cmp_tune")).unwrap();
+    release.send(()).unwrap();
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {rt.update_if(|s,_|poll_kept_sources_test(s)); assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    settle(&mut rt);
+    let skills=locust_core::teammate_skills::list(&store,Some("tm_wren"));
+    assert_eq!(skills.len(),1);assert_eq!(skills[0].body.as_deref(),Some("A newer saved skill's words"));
+    assert!(!words(&rt).contains("has this skill from the next turn"),"the late result did not claim it wrote a skill");
+}
+
+#[test]
+fn job217_lesson_remove_worker_rechecks_its_own_comparison_after_press() {
+    let (_dir,store)=wren("opencode","opencode/example-free");
+    let lesson=locust_core::tune::TuneLessonDraft { when:"reviewing patches".into(), r#do:"check the caller".into(), because:"the comparison found a change".into(), confidence:locust_core::tune::TuneLessonConfidence::Low };
+    let saved=locust_core::tune_lesson_store::add(&store,locust_core::tune_lesson_store::NewTuneLesson {teammate_id:"tm_wren",compare_id:"cmp_tune",lesson:&lesson}).unwrap();
+    let mut rt=Box::new(strip_of(&store,noting_tune(),rune::FontSmoothing::default()));
+    let (entered,wait)=std::sync::mpsc::channel();let (release,held)=std::sync::mpsc::channel();
+    rt.state.compare.kept_write_gate=Some(Box::new(move||{entered.send(()).unwrap();held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();}));
+    press(&rt,"tune-lesson-remove")(&mut rt);settle(&mut rt);wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    // A newer saved row with the same id no longer belongs to this tune.
+    let path=store.root().join("tune-lessons.json");
+    let mut file:serde_json::Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["lessons"][0]["compareId"]=serde_json::json!("another_tune"); store.save_json("tune-lessons.json",&file).unwrap();
+    release.send(()).unwrap();let end=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty(){rt.update_if(|s,_|poll_kept_sources_test(s));assert!(std::time::Instant::now()<end);std::thread::yield_now();}
+    settle(&mut rt);
+    let lessons=locust_core::tune_lesson_store::list(&store,Some("tm_wren"));
+    assert_eq!(lessons.len(),1);assert_eq!(lessons[0].lesson_id,saved.lesson_id); assert_eq!(lessons[0].compare_id,"another_tune");
+    assert!(keyed_opt(&rt,"tune-saved-lesson").is_none());
+}
+
+#[test]
+fn job217_late_held_kept_sources_cannot_bring_back_a_removed_lesson() {
+    let (_dir,store)=wren("opencode","opencode/example-free");
+    let lesson=locust_core::tune::TuneLessonDraft { when:"reviewing patches".into(), r#do:"check the caller".into(), because:"the comparison found a change".into(), confidence:locust_core::tune::TuneLessonConfidence::Low };
+    locust_core::tune_lesson_store::add(&store,locust_core::tune_lesson_store::NewTuneLesson {teammate_id:"tm_wren",compare_id:"cmp_tune",lesson:&lesson}).unwrap();
+    let mut rt=Box::new(strip_of(&store,noting_tune(),rune::FontSmoothing::default()));
+    // The worker reads the still-present lesson, then waits before publishing.
+    let (entered,wait)=std::sync::mpsc::channel();let (release,held)=std::sync::mpsc::channel();
+    rt.state.compare.kept_read_gate=Some(Box::new(move||{entered.send(()).unwrap();held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();}));
+    let mut team=locust_core::people::team(&store).unwrap();team["teammates"][0]["name"]=serde_json::json!("Updated name");store.save_json("teammates.json",&team).unwrap();
+    rt.update(|s,_|{poll_kept_sources(s);});wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    press(&rt,"tune-lesson-remove")(&mut rt);settle(&mut rt);
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty(){rt.update_if(|s,_|poll_kept_sources(s));assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    assert!(locust_core::tune_lesson_store::list(&store,Some("tm_wren")).is_empty());
+    release.send(()).unwrap();
+    while rt.state.compare.kept_read_job.is_pending(){assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    rt.update(|s,_|{poll_kept_sources(s);});settle(&mut rt);
+    assert!(keyed_opt(&rt,"tune-saved-lesson").is_none(),"the pre-removal source receipt did not bring the lesson back");
+    assert!(keyed(&rt,"tune-note-lesson").focusable);
 }

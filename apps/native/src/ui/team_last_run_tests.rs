@@ -42,6 +42,7 @@ fn team_screen(store: &Store, summaries: Vec<locust_core::ledger::Summary>) -> r
         s.ledger_summaries.insert(m.mission_id.clone(), m);
     }
     open(&mut s);
+    wait_for_profile_test(&mut s);
     let mut rt = rune::Runtime::new(s, |s, _| view(s, &Palette::new(true)), (1400.0, 2400.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     rt
@@ -161,6 +162,7 @@ fn team_state(store: &Store, clock: chrono::DateTime<chrono::Utc>) -> State {
     s.people_panel.roster_now = Some(clock);
     s.scene_live_now_ms = Some(clock.timestamp_millis());
     crate::people_panel::open_team(&mut s);
+    crate::people_panel::wait_for_profile_test(&mut s);
     s
 }
 

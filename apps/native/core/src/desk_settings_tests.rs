@@ -149,6 +149,7 @@ fn says_in_place_of_the_sections_whose_every_setting_stays_on_the_computer_that_
     }
 }
 
+// case: is a call a browser may make, where the whole write is not
 #[test]
 // case: keeps the teammates' switches that grant something on the computer, and lets Plans change from here
 fn keeps_the_teammates_switches_that_grant_something_on_the_computer_and_lets_plans_change_from_here()

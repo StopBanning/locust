@@ -49,9 +49,11 @@ impl Fixture {
         let tree = Manager::new(&work).ensure(CODEC, "Codec", None).unwrap();
         let engine = Arc::new(Mutex::new(Vec::new()));
         let mut s = State::default();
+        s.mission_owners = locust_core::people::roster_owners(&store, &locust_core::people::team(&store).unwrap());
         s.data = Some(store);
         s.home.folder_path = Some(work.to_string_lossy().into());
         reload(&mut s, Some(work.to_string_lossy().into()));
+        wait_for_list_test(&mut s);
         s.settings_panel.own_copies.as_mut().unwrap().live_fixture = Some(engine.clone());
         let mut rt = Runtime::new(
             s, |s, _| section(s, &Palette::new(true)), (900.0, 600.0), Env::new(true, 1.0),
@@ -167,4 +169,251 @@ fn removal_keeps_the_copy_when_the_host_cannot_check_its_runs() {
     f.press("remove");
     assert!(f.tree.exists());
     assert!(f.says("That worktree could not be removed."));
+}
+
+fn refresh_window(f: &mut Fixture, waker: Waker) -> Box<Runtime<State>> {
+    let mut s = std::mem::take(&mut f.rt.state);
+    s.demo = true;
+    s.browser.initialized = true;
+    s.settings_panel.agents = Some(vec![]);
+    s.send_waker = Some(waker.clone());
+    s.waiting.set_waker(waker);
+    let mut rt = Box::new(Runtime::new(s, |s, _| row()
+        .child(col().w(560.0).child(section(s, &Palette::new(true))))
+        .child(rune::text_input(&s.draft, type_::BODY).w(260.0).key("copy-list-editor").on_edit(|s: &mut State| &mut s.draft)),
+        (900.0, 700.0), Env::new(true, 1.0)));
+    rt.on_key = Some(crate::on_key);
+    rt.frame(0.0);
+    rt
+}
+
+struct HeldCopyList {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    entered: std::sync::mpsc::Receiver<std::thread::ThreadId>,
+    release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    wakes: std::sync::mpsc::Receiver<()>,
+    waker: Waker,
+}
+impl HeldCopyList {
+    fn new() -> Self {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, mpsc, Condvar};
+        let (entered, began) = mpsc::channel();
+        let (wake, wakes) = mpsc::channel();
+        let waker: Waker = Arc::new(move || { let _ = wake.send(()); });
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let wait = release.clone();
+        let count = calls.clone();
+        let here = std::thread::current().id();
+        TEST_COPY_LIST.with(|test| *test.borrow_mut() = Some(Arc::new(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            let from = std::thread::current().id();
+            entered.send(from).unwrap();
+            if from != here {
+                let (lock, cv) = &*wait;
+                let answer = cv.wait_timeout_while(lock.lock().unwrap(), std::time::Duration::from_secs(30), |done| !*done).unwrap();
+                assert!(*answer.0, "release the held git list");
+            }
+        })));
+        Self { calls, entered: began, release, wakes, waker }
+    }
+    fn started(&self) {
+        assert_ne!(self.entered.recv_timeout(std::time::Duration::from_secs(30)).expect("Settings asks for its list"),
+            std::thread::current().id(), "git may not hold the window");
+    }
+    fn release(&self) {
+        let (lock, cv) = &*self.release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    fn finish(&self, rt: &mut Runtime<State>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            rt.update_if(|s, _| poll_remove(s));
+            rt.frame(0.05);
+            if rt.state.own_copy_list.is_none() { break; }
+            self.wakes.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("the copy list wakes the window");
+        }
+    }
+}
+impl Drop for HeldCopyList {
+    fn drop(&mut self) {
+        self.release();
+        TEST_COPY_LIST.with(|test| { test.borrow_mut().take(); });
+    }
+}
+
+fn open_settings(rt: &mut Runtime<State>) {
+    // Real Ctrl/Cmd+3 path to settings_panel::open and its project read.
+    rt.key(rune::Key::Command('3').into());
+    for _ in 0..6 { rt.frame(0.05); }
+    assert!(crate::pages::is(&rt.state, crate::pages::Page::Settings));
+}
+
+fn type_while_listing(rt: &mut Runtime<State>) {
+    let (x,y) = rt.find("copy-list-editor").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.05);
+    rt.key(rune::Key::Text("still typing".into()).into());
+    rt.frame(0.05);
+    assert_eq!(rt.state.draft.text, "still typing");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("still typing")));
+}
+
+fn remove_button(rt: &mut Runtime<State>) {
+    let (x,y) = rt.find(&format!("own-copy-remove-{CODEC}")).unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.05);
+}
+
+// App.tsx:3105–3110 keeps the last list on a failed response, Screens.tsx:
+// 2191–2205 draws a known answer only. Reopening while a read is held does
+// not create another reader; the failed git listing is not an empty one.
+#[test]
+fn job216_worktree_refresh_holds_last_rows_on_an_unknown_and_asks_once() {
+    let mut f = Fixture::new();
+    let gate = HeldCopyList::new();
+    let mut rt = refresh_window(&mut f, gate.waker.clone());
+    assert!(rt.find(&format!("own-copy-{CODEC}")).is_some());
+    std::fs::rename(&f.work, f.root.join("work-moved")).unwrap();
+    open_settings(&mut rt);
+    gate.started();
+    assert!(rt.find(&format!("own-copy-{CODEC}")).is_some(), "no empty flash while listing");
+    open_settings(&mut rt);
+    type_while_listing(&mut rt);
+    while gate.wakes.try_recv().is_ok() {}
+    gate.release();
+    gate.finish(&mut rt);
+    assert_eq!(gate.calls.load(std::sync::atomic::Ordering::Relaxed), 1, "one held listing for this folder");
+    assert!(rt.find(&format!("own-copy-{CODEC}")).is_some(), "the last list is still drawn after a failed git query");
+    assert!(!rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|w| w.starts_with("None yet."))));
+}
+
+// App.tsx:3998–4008 drops the former mount's result. The previous folder's
+// delayed new copy cannot become a row of the newly chosen project.
+#[test]
+fn job216_old_folder_list_never_replaces_the_new_project_answer() {
+    let mut f = Fixture::new();
+    let gate = HeldCopyList::new();
+    let mut rt = refresh_window(&mut f, gate.waker.clone());
+    Manager::new(&f.work).ensure("tm_other", "Other", None).unwrap();
+    open_settings(&mut rt);
+    gate.started();
+    rt.update(|s, _| s.home.folder_path = Some(f.root.join("new-project").to_string_lossy().into_owned()));
+    rt.frame(0.05);
+    gate.release();
+    gate.finish(&mut rt);
+    assert!(rt.state.settings_panel.own_copies.as_ref().is_some_and(|copies| copies.list.len() == 1));
+    assert!(rt.find("own-copy-tm_other").is_none(), "the stale list is not drawn");
+}
+
+// index.ts:9738–9745 removes only after a live check and returns the result.
+// A previously read row must never return to the screen after that receipt.
+#[test]
+fn job216_a_list_read_before_remove_cannot_revive_the_removed_copy() {
+    let mut f = Fixture::new();
+    let gate = HeldCopyList::new();
+    let mut rt = refresh_window(&mut f, gate.waker.clone());
+    open_settings(&mut rt);
+    gate.started();
+    remove_button(&mut rt);
+    rt.update(|s, _| wait_for_remove_test(s));
+    rt.frame(0.05);
+    assert!(!f.tree.exists());
+    assert!(rt.state.settings_panel.own_copies.as_ref().unwrap().list.is_empty());
+    gate.release();
+    gate.finish(&mut rt);
+    assert!(rt.state.settings_panel.own_copies.as_ref().unwrap().list.is_empty());
+    assert!(rt.find(&format!("own-copy-{CODEC}")).is_none());
+}
+
+// The explicit Settings refresh is not lost even if a previous Remove has
+// not answered yet; its list can only be obtained after that mutation lands.
+#[test]
+fn job216_open_settings_during_remove_reads_the_list_after_its_answer() {
+    let mut f = Fixture::new();
+    let gate = HeldCopyList::new();
+    let fresh = Arc::new(Mutex::new(Ok(vec![])));
+    f.rt.state.settings_panel.own_copies.as_mut().unwrap().fresh_fixture = Some(fresh.clone());
+    let held = fresh.lock().unwrap();
+    let mut rt = refresh_window(&mut f, gate.waker.clone());
+    remove_button(&mut rt);
+    open_settings(&mut rt);
+    assert!(f.tree.exists(), "the fresh authority is still held");
+    let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("own-copy-remove-tm_codec")).unwrap();
+    assert!(!button.focusable, "the real pending Remove is not yet pressable again");
+    assert!(rt.state.own_copy_list.is_none(), "the still-live copy is not queried by a second read");
+    type_while_listing(&mut rt);
+    drop(held);
+    rt.update(|s, _| wait_for_remove_test(s));
+    gate.started();
+    assert!(!f.tree.exists(), "the list was taken only after the copy went");
+    gate.release();
+    gate.finish(&mut rt);
+    assert!(rt.find(&format!("own-copy-{CODEC}")).is_none());
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|w| w.starts_with("None yet."))));
+}
+
+// A known successful list is delivered by its existing worker wake, not a
+// later input or a repeating poll. A read that returns before that look is
+// fine too; the new row must appear in either order.
+#[test]
+fn job216_a_successful_worktree_refresh_lands_the_new_row_by_its_wake() {
+    let mut f = Box::new(Fixture::new());
+    let gate = HeldCopyList::new();
+    let mut rt = refresh_window(&mut f, gate.waker.clone());
+    Manager::new(&f.work).ensure("tm_other", "Other", None).unwrap();
+    open_settings(&mut rt);
+    gate.started();
+    rt.update_if(|s, _| poll_remove(s));
+    rt.frame(0.05);
+    assert!(rt.find("own-copy-tm_other").is_none(), "the old card stays while the answer is held");
+    gate.release();
+    gate.finish(&mut rt);
+    assert!(rt.find("own-copy-tm_other").is_some(), "the fresh answer appears without a second press");
+}
+
+
+// WorktreeRow.tsx:39 uses its current busy prop. A known newer owner list
+// that no longer assigns a run cannot be replaced by an older raw profile.
+#[test]
+fn job216_own_copy_paint_uses_the_same_known_owner_as_the_sidebar() {
+    let mut f = Box::new(Fixture::new());
+    *f.engine.lock().unwrap() = vec!["m_codec".into()];
+    f.rt.update(|s,_| {
+        s.mission_owners.clear();
+        s.mission_owners_known=true;
+        s.people_panel.team=serde_json::json!({"missionOwners":{"m_codec":CODEC}});
+    });
+    for _ in 0..12 { f.rt.frame(0.05); }
+    let button=f.rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("own-copy-remove-tm_codec")).unwrap();
+    assert!(button.focusable,"a newer known-empty assignment is not an old live owner");
+    assert!(!f.says("In use"));
+}
+
+
+// Electron index.ts:9711,9738–9748 refuses on a failed fresh owner read.
+// The row was pressable; a running owner is no longer readable at press.
+#[test]
+fn job216_worktree_remove_refuses_an_unreadable_fresh_owner_map() {
+    let mut f=Box::new(Fixture::new());
+    assert!(f.says("Remove") && !f.says("In use"));
+    *f.engine.lock().unwrap()=vec!["m_codec".into()];
+    let store=f.rt.state.data.as_ref().unwrap();
+    std::fs::write(store.root().join("teammates.json"),b"{bad profile").unwrap();
+    f.press("remove");
+    assert!(f.tree.exists(),"an unknown owner is not permission to delete the live copy");
+    assert!(f.says("That worktree could not be removed."));
+}
+
+
+#[test]
+fn job216_worktree_remove_does_not_repair_a_zero_byte_owner_file_into_permission() {
+    let mut f=Box::new(Fixture::new());
+    assert!(f.says("Remove") && !f.says("In use"));
+    *f.engine.lock().unwrap()=vec!["m_codec".into()];
+    let path=f.rt.state.data.as_ref().unwrap().root().join("teammates.json");
+    std::fs::write(&path,b"").unwrap();
+    f.press("remove");
+    assert!(f.tree.exists(),"a torn owner file is unknown, not nobody");
+    assert!(f.says("That worktree could not be removed."));
+    assert_eq!(std::fs::metadata(&path).unwrap().len(),0,"checking a destructive press never repairs the profile");
 }

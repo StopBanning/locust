@@ -68,7 +68,7 @@ pub struct SideTurn {
     pub items: Vec<ledger::Item>,
     pub phase: String,
     pub error: Option<String>,
-    pub session: Option<ledger::Session>,
+    read_ledger: bool,
     last_at: Option<String>,
 }
 
@@ -79,6 +79,7 @@ pub struct SideChatState {
     pub raw_model: Option<String>,
     pub teammate: Teammate,
     pub turns: Vec<SideTurn>,
+    ledger_reader: crate::compare_view::PanelLedgerReader,
     pub draft: TextEdit,
     pub problem: Option<String>,
     // A Stop refusal belongs to the run (App.tsx:6373), not the draft.
@@ -182,6 +183,11 @@ pub(super) fn open_from_state(s: &mut State) {
         raw_model,
         teammate: teammate.clone(),
         turns: Vec::new(),
+        ledger_reader: {
+            let reader = crate::compare_view::PanelLedgerReader::default();
+            if let Some(waker) = s.send_waker.clone() { reader.set_waker(waker); }
+            reader
+        },
         draft,
         problem: None,
         stop_refusal: None,
@@ -322,15 +328,13 @@ fn hear_ask(side: &mut SideChatState, store: Option<&locust_core::store::Store>)
     match answer.result {
         Ok(mut copy) => {
             let mission_id = copy.mission.take().expect("returned copy has its mission");
-            let session = store.and_then(|store| store.ledger_dir().ok())
-                .map(|dir| native::session(dir, mission_id.clone()));
             side.turns.push(SideTurn {
                 mission_id,
                 prompt: answer.question,
                 items: Vec::new(),
                 phase: "running".into(),
                 error: None,
-                session,
+                read_ledger: store.is_some(),
                 last_at: None,
             });
             side.draft.clear();
@@ -478,6 +482,13 @@ pub(super) fn poll(s: &mut State) -> bool {
     // Drain a delivered reply even after its mount closes. A waiting list
     // is applied first, but only when the presentation reader knows it.
     if s.side_chat.is_none() { return changed | poll_replies(s); }
+    if s.side_chat.as_ref().is_some_and(|side| !side.ledger_reader.belongs_to_profile(s.data.as_ref())) {
+        // A side panel belongs to its conversation, not the same id in
+        // another data folder. As when the thread changes, hide it; this
+        // is not the person's explicit Close/Stop press.
+        hide(s);
+        return true | poll_replies(s);
+    }
     // SideChat.tsx:115–128 maps the waiting requests for this panel's own
     // turns. No separate per-turn engine read, and no withdrawal from None.
     #[cfg(test)]
@@ -488,9 +499,10 @@ pub(super) fn poll(s: &mut State) -> bool {
     let reads = crate::read_engine_presentation(s);
     let Some(side) = s.side_chat.as_mut() else { return changed };
     changed |= hear_ask(side, s.data.as_ref());
+    let ids = side.turns.iter().filter(|turn| turn.read_ledger).map(|turn| turn.mission_id.clone()).collect();
+    side.ledger_reader.poll(s.data.as_ref(), ids);
     for turn in &mut side.turns {
-        if let Some(session) = turn.session.as_mut()
-            && let Ok(snap) = session.poll()
+        if let Some(snap) = side.ledger_reader.get(&turn.mission_id).cloned()
         {
             if snap.items != turn.items {
                 turn.items = snap.items;
@@ -993,13 +1005,14 @@ mod tests {
                 runs_in: "ask".into(),
                 folder: None,
             },
+            ledger_reader: Default::default(),
             turns: vec![SideTurn {
                 mission_id: "mission_side".into(),
                 prompt: "Why did it pick Postgres?".into(),
                 items: Vec::new(),
                 phase: phase.into(),
                 error: None,
-                session: None,
+                read_ledger: false,
                 last_at: None,
             }],
             draft: TextEdit::new(""),

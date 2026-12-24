@@ -324,12 +324,12 @@ pub(super) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         s.changes_repo_job.cancel();
         if let Some(ref folder) = folder {
             s.changes_repo_job.request(folder.clone(), |folder| {
-                let yes = changes::repository(&folder);
-                (folder, yes)
+                changes::repository(&folder).map(|yes| (folder, yes))
             });
         }
     }
-    if let Some(answer) = s.changes_repo_job.take() {
+    // Git that could not say leaves the button: only a plain no hides it (folder-commit.ts:135).
+    if let Some(Some(answer)) = s.changes_repo_job.take() {
         s.changes_repo = Some(answer.clone());
         // Electron hides Changes when the bound folder is not a repository.
         if crate::pages::is(s, crate::pages::Page::Changes) && answer.0 == s.changes.folder && !answer.1 {

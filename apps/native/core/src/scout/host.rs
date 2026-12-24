@@ -546,6 +546,8 @@ pub struct ScoutHostDeps {
     fixes: OnceLock<Arc<ScoutFixes>>,
     fix_root_override: Mutex<Option<PathBuf>>,
     folder_override: Mutex<Option<PathBuf>>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    workspace_fallback_reads: AtomicU64,
     skew_ms: AtomicI64,
     gh_hook: Mutex<Option<GhHook>>,
     gh_input_hook: Mutex<Option<GhInputHook>>,
@@ -564,6 +566,8 @@ impl ScoutHostDeps {
             fixes: OnceLock::new(),
             fix_root_override: Mutex::new(None),
             folder_override: Mutex::new(None),
+            #[cfg(any(test, feature = "test-hooks"))]
+            workspace_fallback_reads: AtomicU64::new(0),
             skew_ms: AtomicI64::new(0),
             gh_hook: Mutex::new(None),
             gh_input_hook: Mutex::new(None),
@@ -644,15 +648,23 @@ impl ScoutHostDeps {
         *self.git_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
+    /// Compare the window's explicit override without resolving a stored
+    /// workspace. The real Scout action still resolves its fallback on its worker.
+    pub fn workspace_folder_override(&self) -> Option<PathBuf> {
+        self.folder_override.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn workspace_fallback_reads_for_test(&self) -> u64 {
+        self.workspace_fallback_reads.load(Ordering::Relaxed)
+    }
+
     pub fn workspace_folder(&self) -> Option<PathBuf> {
-        if let Some(over) = self
-            .folder_override
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
+        if let Some(over) = self.workspace_folder_override() {
             return Some(over);
         }
+        #[cfg(any(test, feature = "test-hooks"))]
+        self.workspace_fallback_reads.fetch_add(1, Ordering::Relaxed);
         open_workspace_in(&self.store)
     }
 

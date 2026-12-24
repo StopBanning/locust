@@ -237,9 +237,14 @@ fn job211_text_attachment_copy_is_off_window_and_lands_on_its_draft() {
 
 /// A held copy, a person who moves to a teammate working elsewhere, then the copy landing.
 /// The files belong to the message they were picked for (Composer.tsx:1741–1773), and never to the one on screen.
-fn moved_away_while_copying(replace_the_project: bool) -> (Dirs, Runtime<State>, Vec<String>) {
+fn boxed_window() -> (Dirs, Box<Runtime<State>>) {
+    let (dirs, _store, rt) = window_without_browser_bridge("ask");
+    (dirs, Box::new(rt))
+}
+
+fn moved_away_while_copying(replace_the_project: bool) -> (Dirs, Box<Runtime<State>>, Vec<String>) {
     use std::sync::{Arc, Mutex, mpsc};
-    let (dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    let (dirs, mut rt) = boxed_window();
     let root = dirs.0.clone();
     let elsewhere = root.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();

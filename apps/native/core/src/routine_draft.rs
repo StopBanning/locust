@@ -108,6 +108,8 @@ pub struct Saved {
     pub draft: Option<RoutineDraft>,
     /// Every turn read, the newest first and back through each parent: where its owner is looked for.
     pub chain: Vec<String>,
+    /// What its newest turn ran on, mode and all; an older record names no mode, and then it is Ask.
+    pub route: Option<serde_json::Value>,
 }
 
 /// How far back a conversation is walked: well past any routine's 12 steps, and a guard against a parent loop.
@@ -135,7 +137,13 @@ pub fn saved_from(tip: &str, read: impl Fn(&str) -> Option<(Metadata, String)>) 
     }
     let turns = conversation_turns(&latest, &by_id).len();
     let draft = routine_draft(&latest, &by_id, |id| phases.get(id).cloned());
-    Some(Saved { turns, draft, chain })
+    let route = serde_json::json!({
+        "runtime": latest.runtime,
+        "model": if latest.model.is_empty() { "account-default" } else { latest.model.as_str() },
+        "mode": latest.mode.as_deref().unwrap_or("ask"),
+    });
+    let route = crate::people::is_teammate_route(&route).then_some(route);
+    Some(Saved { turns, draft, chain, route })
 }
 
 /// `saved_from` over the ledger folders (native's, then Electron's, read-only).

@@ -9,14 +9,18 @@ use std::path::PathBuf;
 pub(super) const COUNT: usize = 20;
 const BYTES: u64 = 4 * 1024 * 1024;
 
+#[cfg(test)]
 type ListAnswer = Result<RecentBatch, String>;
+// The history and its owner profile can answer independently. A refused profile
+// is not an authoritative empty owner map. Keep that fact with this receipt.
+type ReadAnswer = Result<(RecentBatch, bool), String>;
 /// The whole list's read, asked once the first list has landed.
-type WholeList = Box<dyn FnOnce(&Latest<ListAnswer>) + Send>;
+type WholeList = Box<dyn FnOnce(&Latest<ReadAnswer>) + Send>;
 
 /// The list job, and the warming that follows each list it lands.
 #[derive(Default)]
 pub(super) struct RecentReads {
-    list: Latest<ListAnswer>,
+    list: Latest<ReadAnswer>,
     warmer: Warming,
     /// The window's first list has been asked: every list after it is the whole list.
     first_asked: bool,
@@ -31,23 +35,28 @@ impl RecentReads {
     #[cfg(test)]
     pub(super) fn request<K: Send + 'static>(&self, input: K, work: impl FnOnce(K) -> ListAnswer + Send + 'static) {
         self.forget_whole();
-        self.list.request(input, work);
+        self.list.request(input, move |input| work(input).map(|batch| (batch, true)));
     }
 
     /// The window's list read (round 34, Colin's asks 19 and 30). The first one asked is staged: `work(input, true)`
     /// reads the newest screenful (`native::list_first`) and lands it, and the whole list, `work(input, false)`, is
     /// asked right behind it. Every list after that is the whole list at once.
-    pub(super) fn request_staged<K: Clone + Send + 'static>(&mut self, input: K, work: fn(K, bool) -> ListAnswer) {
+    pub(super) fn request_staged<K: Clone + Send + 'static>(&mut self, input: K, work: fn(K, bool) -> ReadAnswer) {
         let first = !std::mem::replace(&mut self.first_asked, true);
         let whole = first.then(|| {
             let input = input.clone();
-            Box::new(move |list: &Latest<ListAnswer>| list.request(input, move |input| work(input, false))) as WholeList
+            Box::new(move |list: &Latest<ReadAnswer>| list.request(input, move |input| work(input, false))) as WholeList
         });
         *self.whole.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = whole;
         self.list.request(input, move |input| work(input, first));
     }
 
+    #[cfg(test)]
     pub(super) fn take(&self) -> Option<ListAnswer> {
+        self.take_answer().map(|answer| answer.map(|(batch, _)| batch))
+    }
+
+    pub(super) fn take_answer(&self) -> Option<ReadAnswer> {
         let answer = self.list.take()?;
         // Only the newest request's answer lands, so a whole list still waiting here belongs to this first one.
         if let Some(whole) = self.whole.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
@@ -84,6 +93,11 @@ impl RecentReads {
 #[derive(Default)]
 struct Warming {
     job: Latest<Answer>,
+    /// The warm read has answered; its stamps are now being rechecked on
+    /// the same worker slot, before we can adopt a pane.
+    validating: bool,
+    #[cfg(test)]
+    validate_once: Option<Box<dyn FnMut(&FileStamp) -> bool + Send>>,
     staged: Option<(Listed, Option<String>)>,
     waiting_for_team: bool,
     known: HashMap<String, (String, u64)>,
@@ -230,6 +244,7 @@ fn read_prefix(
 impl Warming {
     fn cancel(&mut self) {
         self.job.cancel();
+        self.validating = false;
         self.staged = None;
         self.waiting_for_team = false;
     }
@@ -295,6 +310,7 @@ fn start(
         candidate.header.id == LEDGER_TARGET && listed.mission_owners.contains_key(&candidate.row.id)
     });
     s.recents.warmer.staged = Some((listed, s.home.folder_path.clone()));
+    s.recents.warmer.validating = false;
     if wait_for_team {
         s.recents.warmer.job.cancel();
         s.recents.warmer.waiting_for_team = true;
@@ -314,9 +330,7 @@ fn keep(s: &mut State, batch: &Listed, entry: Warm) {
     let Some(summary) = batch.summaries.get(id) else { return };
     let owner = batch.mission_owners.get(id).map(String::as_str);
     // A move or deletion while the worker was reading is not an old pane to reopen.
-    if recent_header(s, summary, owner).folder != entry.pane.header.folder
-        || !entry.stamps.iter().all(FileStamp::holds)
-    {
+    if recent_header(s, summary, owner).folder != entry.pane.header.folder {
         return;
     }
     s.recents.warmer.warmed.insert(id.to_owned());
@@ -342,7 +356,34 @@ pub(super) fn take(s: &mut State) -> bool {
             .then(|| s.recents.warmer.job.take().unwrap_or_default())
     }) else { return false };
     let Some((listed, folder)) = s.recents.warmer.staged.take() else { return false };
-    if folder != s.home.folder_path { return false; }
+    if folder != s.home.folder_path {
+        s.recents.warmer.validating = false;
+        return false;
+    }
+    // Validation belongs at receipt adoption, not in the earlier history
+    // read. A folder can be deleted while that answer is waiting to land.
+    // Do the stamp-only check on the same Latest slot: no parallel reader
+    // or second history projection, and a newer listing cancels either phase.
+    // Electron mission-history.ts:897–916,930–943 does its history I/O
+    // away from the renderer. This recheck is Native's cache admission.
+    if !s.recents.warmer.validating && !warmed.entries.is_empty() {
+        s.recents.warmer.validating = true;
+        s.recents.warmer.staged = Some((listed, folder));
+        #[cfg(test)]
+        let mut validate = s.recents.warmer.validate_once.take();
+        s.recents.warmer.job.request(warmed, move |mut warmed| {
+            warmed.entries.retain(|entry| {
+                #[cfg(test)]
+                if let Some(validate) = validate.as_mut() {
+                    return entry.stamps.iter().all(validate);
+                }
+                entry.stamps.iter().all(FileStamp::holds)
+            });
+            warmed
+        });
+        return false;
+    }
+    s.recents.warmer.validating = false;
     s.recents.warmer.known.extend(warmed.sizes);
     for entry in warmed.entries {
         keep(s, &listed, entry);

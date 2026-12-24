@@ -35,7 +35,7 @@ impl Drop for Fixture {
     }
 }
 
-fn window() -> (Fixture, Runtime<State>) {
+fn window() -> (Fixture, Box<Runtime<State>>) {
     use locust_core::activity_entries::Patch;
     let folder = std::env::temp_dir().join(format!("locust-column-worktree-{}", locust_core::invariants::unique_nanos()));
     let conversation = folder.join("conversation");
@@ -90,7 +90,7 @@ fn window() -> (Fixture, Runtime<State>) {
     }
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(compare.clone());
-    let mut rt = Runtime::new(s, crate::view, (1450.0, 1350.0), Env::new(true, 1.0));
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1450.0, 1350.0), Env::new(true, 1.0)));
     settle(&mut rt);
     (Fixture { folder, worktree: worktree.canonicalize().unwrap(), compare, store }, rt)
 }
@@ -139,6 +139,8 @@ fn job183_a46_an_open_in_the_second_column_uses_its_own_worktree() {
         "the result's diff says what this turn recorded, not the conversation's current disk text: {words}");
     let open = key(&rt, OPEN).expect("Open for the checked column file");
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert_eq!(rt.state.file_view_folder.as_ref(), Some(&f.worktree));
     assert!(rt.find("file-reader").is_some(), "the real viewer mounts beside Compare");
     assert_eq!(rt.state.file_view.as_ref().and_then(|(_, text)| text.as_deref().ok()), Some("the second column's current words"));
@@ -164,6 +166,8 @@ fn job183_a46_a_removed_or_kept_away_copy_cannot_open_a_stale_action() {
     f.store.keep(&f.compare, CompareSlotId::A, None).unwrap();
     // Keep is already saved on disk, but the mounted view is still the one that offered Open.
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert!(rt.state.file_view.is_none(), "a stale control cannot open a file from a dropped column");
 }
 
@@ -180,6 +184,8 @@ fn job183_a46_a_link_outside_the_column_is_not_opened_or_revealed() {
     std::fs::remove_file(&member).unwrap();
     std::os::unix::fs::symlink(f.folder.join("conversation/same.txt"), &member).unwrap();
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     press(&mut rt, &reveal);
     assert!(rt.state.file_view.is_none(), "the old Open cannot follow a replacement link out of the worktree");
     assert!(REVEALS.with_borrow(|targets| targets.as_ref().unwrap().is_empty()));
@@ -193,6 +199,8 @@ fn job183_a46_deleting_a_copy_does_not_fall_back_to_the_conversation() {
     let open = key(&rt, OPEN).expect("Open was available before the copy disappeared");
     std::fs::remove_dir_all(&f.worktree).unwrap();
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert!(rt.state.file_view.is_none());
 }
 
@@ -204,6 +212,8 @@ fn job183_a46_only_the_missing_file_gets_a_refusal_in_the_retained_column() {
     let open = key(&rt, OPEN).expect("the second column's Open");
     std::fs::remove_file(f.worktree.join("same.txt")).unwrap();
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert_eq!(rt.state.file_view_folder.as_ref(), Some(&f.worktree));
     assert!(rt.find("file-reader/refused").is_some());
     assert_eq!(rt.state.file_view.as_ref().and_then(|(_, result)| result.as_ref().err()).map(String::as_str),
@@ -323,5 +333,84 @@ fn a_columns_file_menu_offers_no_message_where_there_is_none() {
         settle(&mut rt);
         let menu = rt.state.row_menu.as_ref().expect("the file's menu");
         assert_eq!(menu.items.iter().any(|item| item.label == "Add to my next message"), conversation);
+    }
+}
+
+// CompareView.tsx:436–448: the column viewer resolves its picture in
+// the recorded copy. The first proof reads the durable comparison on a
+// worker, and a column kept away while that proof waits has no picture.
+#[test]
+fn job217_a_first_comparison_picture_uses_the_columns_copy_and_checks_a_late_keep() {
+    for scenario in ["accepted", "kept-away", "other-comparison"] {
+        let kept_away = scenario == "kept-away";
+        let (f, mut rt) = window();
+        let name = "chart.png";
+        ::image::RgbaImage::from_pixel(17, 8, ::image::Rgba([32, 123, 200, 255])).save(f.worktree.join(name)).unwrap();
+        ::image::RgbaImage::from_pixel(4, 2, ::image::Rgba([232, 23, 20, 255])).save(f.folder.join("conversation").join(name)).unwrap();
+        let (wake, woke) = std::sync::mpsc::channel();
+        let waker: Waker = Arc::new(move || { let _ = wake.send(()); });
+        let caller = std::thread::current().id();
+        let (entered, starts) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let compare = &f.compare;
+        let root = &f.worktree;
+        let mut column = None;
+        rt.update(|s,_| {
+            s.image_cache = Some(Arc::new(rune::ImageCache::new(waker.clone())));
+            crate::step_pictures::set_waker(s, waker);
+            crate::step_pictures::hold_first_for_test(s, move || {
+                let thread = std::thread::current().id(); entered.send(thread).unwrap();
+                if thread != caller { held.recv_timeout(Duration::from_secs(30)).unwrap(); }
+            });
+            let c = s.compare.compares.iter().find(|c| c.compare_id == *compare).unwrap();
+            let slot = c.slots.iter().find(|slot| slot.slot == CompareSlotId::B).unwrap();
+            let drawn = ColumnFiles::drawn(s, c, slot, "second", s.compare.snapshots.get("second").unwrap());
+            crate::reply_actions::install_view(s, crate::reply_actions::FileTarget { path: name.into(), start: 0, end: 0 }, Ok(String::new()), Some(root));
+            s.compare.file_column = Some(drawn.clone());
+            column = Some(drawn);
+        });
+        rt.frame(0.0);
+        assert_ne!(starts.recv_timeout(Duration::from_secs(30)).unwrap(), caller);
+        assert!(rt.find("viewer-picture:chart.png").is_none());
+        if scenario == "other-comparison" {
+            rt.update(|s,_| { s.compare.active_id = None; });
+            rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
+            assert!(!crate::step_pictures::column_reader_for_test(&rt.state, column.as_ref().unwrap(), name),
+                "retire the held column's worker as soon as its old comparison leaves the window");
+            release.send(()).unwrap();
+            rt.frame(0.0);
+            assert!(rt.find("viewer-picture:chart.png").is_none());
+            continue;
+        }
+        if kept_away {
+            // The view has not yet read the changed durable comparison;
+            // only the worker's actual authority can catch this.
+            f.store.keep(&f.compare, CompareSlotId::A, None).unwrap();
+        }
+        while woke.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
+            rt.frame(0.016);
+            // A receipt can land during either that poll or its frame.
+            // The transient return value of the poll is not its proof.
+            let receipt = crate::step_pictures::column_receipt_for_test(&rt.state, column.as_ref().unwrap(), name);
+            if kept_away && receipt.is_some() { break; }
+            assert_ne!(receipt, Some(false), "the accepted column's own copy must pass its recorded authority");
+            if !kept_away && rt.find("viewer-picture:chart.png").is_some() { break; }
+            woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or_else(|_| panic!("the column's picture wakes the window ({scenario}, receipt {receipt:?}, viewer {:?})",
+                    rt.state.file_view.as_ref().map(|(target, _)| &target.path)));
+        }
+        if kept_away {
+            assert!(rt.find("viewer-picture:chart.png").is_none());
+            assert_eq!(crate::step_pictures::column_receipt_for_test(&rt.state, column.as_ref().unwrap(), name), Some(false),
+                "the actual worker refused the retained old column, rather than leaving a decoder in flight");
+            assert!(crate::step_pictures::column_picture(&rt.state, column.as_ref().unwrap(), name).is_none());
+        } else {
+            assert!(rt.find("viewer-picture:chart.png").is_some());
+            assert_eq!(crate::step_pictures::column_picture(&rt.state, column.as_ref().unwrap(), name).unwrap().size(), Some([17,8]));
+        }
     }
 }

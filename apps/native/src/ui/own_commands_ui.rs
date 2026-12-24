@@ -196,13 +196,10 @@ fn apply(s: &mut State, tx: &mut Tx, target: &composer::DraftTarget, text: Strin
 /// Settings' Auto switch turned on, as App.tsx does before a command's Auto mode (`writeWorkspaceSettings`).
 fn enable_auto_mode(s: &mut State) {
     let Some(store) = s.data.clone() else { return };
-    if let Ok(mut settings) = crate::workspace_settings::load(&store)
-        && !settings.auto_mode
+    if crate::workspace_settings::load(&store).is_ok_and(|settings| !settings.auto_mode)
+        && crate::workspace_settings::write_settings(&store, &serde_json::json!({"autoMode": true})).is_ok()
     {
-        settings.auto_mode = true;
-        if crate::workspace_settings::save(&store, &settings).is_ok() {
-            s.settings_panel.settings.auto_mode = true;
-        }
+        s.settings_panel.settings.auto_mode = true;
     }
 }
 

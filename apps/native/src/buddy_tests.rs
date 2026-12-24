@@ -1241,3 +1241,191 @@ fn a_pet_from_a_sheet_waves_when_petted_and_goes_back_to_work() {
     step_play(&mut s, T0 + 5_000);
     assert_eq!(shown(&s), PetState::Running);
 }
+
+fn open_worker_window(wake: Waker) -> Box<rune::Runtime<State>> {
+    let mut s = new_state();
+    on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
+    s.hooks_job.set_waker(wake);
+    let mut rt = Box::new(rune::Runtime::new(s, |s, cx| crate::buddy_view::view(s, cx),
+        SCENE_SIZE, rune::Env::new(true, 1.0)));
+    for _ in 0..5 { rt.frame(0.05); }
+    rt
+}
+
+// Buddy is Native-only. Its Open does not wait on the app's chat-file scan
+// or on opening the owning program. A new hook still appears on the overlay
+// while it waits; the old Open cannot dismiss the new ask.
+#[test]
+fn job216_buddy_open_waits_on_a_worker_once_and_leaves_the_new_ask() {
+    use std::sync::mpsc;
+    for new_ask in [false, true] {
+        let (entered, calls) = mpsc::channel();
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let wait = release.clone();
+        let here = std::thread::current().id();
+        TEST_OPEN_SESSION.with(|slot| *slot.borrow_mut() = Some(Arc::new(move |id, pid| {
+            let worker = std::thread::current().id();
+            entered.send((id.to_owned(), pid, worker)).unwrap();
+            if worker != here {
+                let (lock, cv) = &*wait;
+                let released = cv.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(30), |go| !*go).unwrap();
+                assert!(*released.0, "release the session lookup");
+            }
+            true
+        })));
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) { TEST_OPEN_SESSION.with(|slot| { slot.borrow_mut().take(); }); }
+        }
+        let _reset = Reset;
+        let (wake, woke) = mpsc::channel();
+        let mut rt = open_worker_window(Arc::new(move || { let _ = wake.send(()); }));
+        let click = |rt: &mut rune::Runtime<State>| {
+            let (x,y) = rt.find("buddy-open").expect("the real Open in the bubble");
+            rt.pointer_down(x,y);
+            rt.pointer_up(x,y);
+            rt.frame(0.05);
+        };
+        click(&mut rt);
+        let (id,pid,worker) = calls.recv_timeout(Duration::from_secs(30)).expect("the real Open asks for its session");
+        assert_eq!((id.as_str(),pid), (SESSION,4242));
+        assert_ne!(worker, here, "the session lookup leaves the overlay thread");
+        assert!(rt.find("buddy-open").is_some(), "the original bubble stays until the answer");
+        click(&mut rt);
+        if new_ask {
+            // A different ask in the same session uses Claude's existing event
+            // path; the new text already paints before the old Open answers.
+            let mut next = fixture(PERMISSION);
+            next["tool_input"]["command"] = json!("another command");
+            rt.update(|s, _| {
+                on_event(s, next, Some(4242), &at(T0 + 1000, NOON));
+            });
+            rt.frame(0.05);
+            assert!(rt.state.bubble.as_ref().is_some_and(|b| b.bubble.body.contains("another command")));
+            assert!(words_in(&rt.elements()).iter().any(|w| w.contains("another command")));
+        }
+        while woke.try_recv().is_ok() {}
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+        let limit = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            rt.update_if(|s, tx| poll(s, 0.3, tx));
+            rt.frame(0.05);
+            if rt.state.open_jobs.is_empty() { break; }
+            woke.recv_timeout(limit.saturating_duration_since(std::time::Instant::now())).expect("the Open answers by wake");
+        }
+        assert!(calls.try_recv().is_err(), "the held button did not start a second lookup");
+        if new_ask {
+            assert!(rt.state.bubble.as_ref().is_some_and(|b| b.bubble.body.contains("another command")),
+                "the previous Open must not dismiss the new ask");
+            assert!(rt.find("buddy-open").is_some());
+        } else {
+            assert!(rt.state.bubble.is_none(), "successful Open dismisses only its own bubble");
+            assert!(rt.find("buddy-open").is_none());
+        }
+    }
+}
+
+// The Buddy is a separate Native overlay, not an Electron screen. Its own
+// Add/Remove confirmation runs a transaction of the header, listener and
+// settings. The real button remains mounted while the accepted job waits.
+#[test]
+fn job217_setup_buttons_hold_one_worker_and_quit_waits_for_its_receipt() {
+    use std::sync::{Arc,mpsc};
+    use std::time::{Duration,Instant};
+    for add in [true,false] {
+        let (_dir,paths)=temp_paths(Some(MINE));
+        let mut s=setup_state(&paths);
+        if !add { setup_confirmed(&mut s,&paths,NOW).unwrap(); }
+        setup_pressed(&mut s);
+        let before=std::fs::read(&paths.settings).unwrap();
+        let (wake,woke)=mpsc::channel();
+        s.setup_job.set_waker(Arc::new(move||{let _=wake.send(());}));
+        let (entered,began)=mpsc::channel();
+        let (release,held)=mpsc::channel();
+        let main=std::thread::current().id();
+        s.setup_hold=Some(Box::new(move||{
+            let worker=std::thread::current().id();
+            entered.send(worker).unwrap();
+            if worker!=main { held.recv_timeout(Duration::from_secs(30)).expect("release Buddy setup"); }
+        }));
+        let mut rt=Box::new(rune::Runtime::new(s,crate::buddy_view::view,SCENE_SIZE,rune::Env::new(true,1.0)));
+        for _ in 0..12 {rt.frame(0.016);}
+        let button=if add {"buddy-setup-add"} else {"buddy-setup-remove"};
+        let (x,y)=rt.find(button).expect("actual setup action");
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert_ne!(began.recv_timeout(Duration::from_secs(30)).expect("worker starts"),main);
+        let all=rt.elements();
+        assert!(has(&all,if add {"Saving…"} else {"Removing…"}));
+        assert_eq!(std::fs::read(&paths.settings).unwrap(),before);
+        rt.update(|s,_|s.setup_hold=Some(Box::new(||panic!("second write"))));
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert!(rt.state.setup_hold.is_some());
+        // An already captured handler can be dispatched before the next
+        // disabled drawing; the action itself must also reject a repeat.
+        rt.update(|s,_|request_setup(s,add));
+        assert!(rt.state.setup_hold.is_some(),"an already captured Add/Remove handler cannot replace the accepted worker");
+        let (x,y)=rt.find("buddy-setup-cancel").expect("Cancel stays in view");
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert_eq!(rt.state.panel,Panel::Setup);
+        rt.update(|s,_|back_pressed(s));
+        assert_eq!(rt.state.panel,Panel::Setup,"an already captured Cancel handler also waits");
+        rt.update(|s,_|{
+            s.setup_hold=None;
+            assert_eq!(dot_picked(s,"quit",None),DotEffect::Nothing,"the real menu Quit cannot interrupt an accepted transaction");
+        });
+        // The overlay continues to draw, and an old hook result cannot
+        // replace the newly accepted action while the transaction waits.
+        rt.update(|s,_|{let old=s.hooks_gen-1; assert!(!hooks_read_done(s,old,Status::Absent));});
+        rt.frame(0.016);
+        while woke.try_recv().is_ok(){}
+        release.send(()).unwrap();
+        let until=Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,_|poll_setup(s));
+            rt.frame(0.016);
+            if !rt.state.setup_busy {break;}
+            woke.recv_timeout(until.saturating_duration_since(Instant::now())).expect("setup receipt wakes the overlay");
+        }
+        assert!(rt.state.quit_after_setup);
+        assert_eq!(dot_picked(&mut rt.state,"quit",None),DotEffect::Quit);
+        assert_eq!(rt.state.panel,Panel::List);
+        assert!(rt.state.setup_error.is_none());
+        assert_eq!(paths.header_file.exists(),add);
+        assert_ne!(std::fs::read(&paths.settings).unwrap(),before);
+        assert!(if add {matches!(rt.state.hooks,Status::Present{..})} else {rt.state.hooks==Status::Absent});
+    }
+}
+
+// The windowless app's OS quit hook uses this fence too; no overlay poll is
+// needed to finish a begun write before the process tears down its listener.
+#[test]
+fn job217_os_quit_does_not_cut_a_buddy_settings_write_or_start_a_late_one() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let (_dir,paths)=temp_paths(Some(MINE));
+    let mut s=setup_state(&paths);
+    let (start,began)=mpsc::channel();
+    let (release,held)=mpsc::channel();
+    s.setup_hold=Some(Box::new(move||{start.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();}));
+    add_pressed(&mut s);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(s.setup_gate.try_lock().is_err(),"begun setup owns the quit fence");
+    let gate=s.setup_gate.clone();
+    let (done,ended)=mpsc::channel();
+    let quit=std::thread::spawn(move||{close_setup_gate(&gate);done.send(()).unwrap();});
+    assert!(ended.try_recv().is_err());
+    release.send(()).unwrap();
+    ended.recv_timeout(Duration::from_secs(30)).expect("quit waited through the write");
+    quit.join().unwrap();
+    assert!(paths.header_file.exists());
+    let before=std::fs::read(&paths.settings).unwrap();
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while s.setup_busy {poll_setup(&mut s);assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    remove_pressed(&mut s);
+    while s.setup_busy {poll_setup(&mut s);assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    assert_eq!(s.setup_error.as_deref(),Some("Locust Buddy is closing. Nothing was changed."));
+    assert_eq!(std::fs::read(&paths.settings).unwrap(),before);
+    assert!(paths.header_file.exists(),"late removal is not begun after the OS quit");
+}

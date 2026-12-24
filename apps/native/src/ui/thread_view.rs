@@ -228,7 +228,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             // The greeting has its own measure, even with the sidebar in rail mode.
             let greeting_width = cx.and_then(|cx| cx.layout_with("app-body", |r| thread_width(r[2], false)))
                 .unwrap_or(THREAD_MAX - 48.0);
-            apart(|| crate::idle_teammate::view(s, teammate, p, greeting_width).children(crate::approval_card::cards(s, p)))
+            apart(|| crate::idle_teammate::view(s, teammate, p, greeting_width)
+                .children(crate::failed_turn_cards::persistence_card(s, p)).children(crate::approval_card::cards(s, p)))
         } else if items.is_empty() { apart(|| {
             let title = if let Some(pane) = &s.ledger {
                 if pane.loading {
@@ -270,7 +271,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .wrap_anywhere(),
                 );
             }
-            empty.children(crate::approval_card::cards(s, p))
+            empty.children(crate::failed_turn_cards::persistence_card(s, p)).children(crate::approval_card::cards(s, p))
         }) } else {
             let column = apart(|| message_column(items, &teammate.name, p, s).max_w(width + 48.0));
             apart(|| rune_kit::ScrollBar::scroll_bar_styled(
@@ -1022,7 +1023,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     apart(|| crate::look::controls::ghost_button(&l, "Put back in the box")
                         .key("cloud-send-restore").on_press_tx(move |s: &mut State, tx| crate::cloud_window::restore_uncertain_here(s, tx, handle))))));
         }
-        if let Some(note) = crate::send_away::refusal(s).or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref()) {
+        if let Some(note) = crate::send_away::refusal(s).or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref())
+            && !crate::failed_turn_cards::persistence_start_here(s) {
             composer_stack = composer_stack.child(
                 text(note.clone())
                     .font(type_::LABEL)
@@ -2438,13 +2440,10 @@ pub(super) fn mode_menu_digit(s: &mut State, event: &KeyEvent) -> bool {
 /// Settings' Auto switch, turned on where the person chose Auto (Electron's onEnableAutoMode).
 pub(super) fn enable_auto_mode(s: &mut State) {
     let Some(store) = s.data.clone() else { return };
-    if let Ok(mut settings) = crate::workspace_settings::load(&store)
-        && !settings.auto_mode
+    if crate::workspace_settings::load(&store).is_ok_and(|settings| !settings.auto_mode)
+        && crate::workspace_settings::write_settings(&store, &serde_json::json!({"autoMode": true})).is_ok()
     {
-        settings.auto_mode = true;
-        if crate::workspace_settings::save(&store, &settings).is_ok() {
-            s.settings_panel.settings.auto_mode = true;
-        }
+        s.settings_panel.settings.auto_mode = true;
     }
 }
 
@@ -2582,7 +2581,13 @@ fn shown_header_owner<'a>(s: &'a State, opened: &'a Teammate) -> Option<&'a Team
     let started_for = s.own_turn.as_ref()
         .filter(|turn| turn.tip.as_deref().is_some_and(|tip| Some(tip) == shown))
         .and_then(|turn| recent_run_owner(s, &turn.conversation));
-    let id = started_for.or_else(|| shown.and_then(|id| s.mission_owners.get(id).map(String::as_str)))
+    // App.tsx:7631–7637: the already named run that the sidebar opened
+    // also supplied its owner. Only that exact run beats the held profile;
+    // a follow-up's new tip still uses its own recorded owner.
+    let captured = s.opened_live_owner.as_ref()
+        .filter(|(mission,_)| Some(mission.as_str()) == shown)
+        .map(|(_,owner)| owner.as_str());
+    let id = started_for.or(captured).or_else(|| shown.and_then(|id| s.mission_owners.get(id).map(String::as_str)))
         .unwrap_or(opened.id.as_str());
     s.teammates.iter().find(|mate| mate.id == id)
 }

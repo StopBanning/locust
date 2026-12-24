@@ -89,7 +89,7 @@ fn words_of(rt: &rune::Runtime<State>) -> String {
 
 // case: is told the folder is empty by the window, which asks again after each turn
 /// Electron's App.tsx hands IdleTeammate `folderEmpty={workspaceEmpty}` and sets it again from each turn's answer. Here
-/// the window asks as it draws the conversation (`folder_holds_nothing_yet`), at most every two seconds: the SAME window,
+/// the window asks on a worker while drawing the conversation, at most every two seconds: the SAME window,
 /// still open after a turn wrote the folder's first file, stops offering to make something and offers Wren's own.
 #[test]
 fn is_told_the_folder_is_empty_by_the_window_which_asks_again_after_each_turn() {
@@ -106,9 +106,10 @@ fn is_told_the_folder_is_empty_by_the_window_which_asks_again_after_each_turn() 
     let wren = mate("software", "Wren");
     let fresh = wren.fresh_starters.expect("Wren has fresh starters")[0];
     let own = wren.starters[0];
-    let mut rt = rune::Runtime::new(wren_in(&folder), |s, _| crate::thread_view::thread_view(s, &Palette::new(true)),
-        (1200.0, 1800.0), rune::Env::new(true, 1.0));
+    let mut rt = Box::new(rune::Runtime::new(wren_in(&folder), |s, _| crate::thread_view::thread_view(s, &Palette::new(true)),
+        (1200.0, 1800.0), rune::Env::new(true, 1.0)));
     rt.frame(0.0);
+    super::folder_holds_nothing_tests::land(&mut rt);
     let empty = words_of(&rt);
     assert!(empty.contains(fresh) && !empty.contains(own), "an empty folder: {empty}");
     // A turn writes the folder's first file.
@@ -118,12 +119,9 @@ fn is_told_the_folder_is_empty_by_the_window_which_asks_again_after_each_turn() 
     rt.frame(0.016);
     assert!(words_of(&rt).contains(fresh), "asked at most every two seconds");
     // Past them, the next drawing asks again, and the folder now holds something.
-    rt.update(|s, _| {
-        let mut seen = s.folder_empty_seen.borrow_mut();
-        let (_, at, _) = seen.as_mut().expect("the window asked the folder when it drew Wren");
-        *at = at.checked_sub(std::time::Duration::from_secs(3)).unwrap();
-    });
+    rt.update(|s, _| crate::idle_teammate::folder_due_for_test(s));
     rt.frame(0.032);
+    super::folder_holds_nothing_tests::land(&mut rt);
     let held = words_of(&rt);
     assert!(held.contains(own) && !held.contains(fresh), "asked again after the turn: {held}");
 }

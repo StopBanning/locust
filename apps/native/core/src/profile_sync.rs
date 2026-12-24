@@ -866,9 +866,14 @@ impl HttpSyncRemote {
     }
 
     fn refused(reply: &SyncHttpReply) -> SyncRefused {
+        // The relay's error codes are public fixed words, not arbitrary
+        // response text that could echo a room token or a recovery secret.
+        // Preserve Electron's specific messages for its known codes.
         let error = serde_json::from_slice::<Value>(&reply.body)
             .ok()
-            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned));
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+            .filter(|e| matches!(e.as_str(), "bad-file" | "length" | "too-big" | "quota" |
+                "too-fast" | "no-file" | "sync-off" | "bad-frame" | "method"));
         let msg = match reply.status {
             507 => "Your copy on Locust’s relay is full (1 GB). Your Locust is safe here; nothing more is sent until there is room.".to_owned(),
             429 => "Locust synced a lot this hour. The next sync carries on.".to_owned(),
@@ -891,7 +896,7 @@ impl SyncRemote for HttpSyncRemote {
         let reply = self
             .fetch
             .send(&format!("{}/{id}", self.base), "PUT", &self.auth, Some(boxed))
-            .map_err(|e| SyncRefused { status: 0, message: e })?;
+            .map_err(|_| SyncRefused { status: 0, message: "Locust’s relay could not be reached. Your Locust is safe here; try again in a minute.".into() })?;
         if (200..300).contains(&reply.status) {
             Ok(())
         } else {
@@ -903,7 +908,7 @@ impl SyncRemote for HttpSyncRemote {
         let reply = self
             .fetch
             .send(&format!("{}/{from}/{id}", self.base), "GET", &self.auth, None)
-            .map_err(|e| SyncRefused { status: 0, message: e })?;
+            .map_err(|_| SyncRefused { status: 0, message: "Locust’s relay could not be reached. Your Locust is safe here; try again in a minute.".into() })?;
         if reply.status == 404 {
             return Ok(None);
         }
@@ -918,7 +923,7 @@ impl SyncRemote for HttpSyncRemote {
         let reply = self
             .fetch
             .send(&format!("{}/{id}", self.base), "DELETE", &self.auth, None)
-            .map_err(|e| SyncRefused { status: 0, message: e })?;
+            .map_err(|_| SyncRefused { status: 0, message: "Locust’s relay could not be reached. Your Locust is safe here; try again in a minute.".into() })?;
         if (200..300).contains(&reply.status) {
             Ok(())
         } else {
@@ -938,7 +943,7 @@ impl SyncAccountRemote for HttpSyncRemote {
         let reply = self
             .fetch
             .send(&self.base, "GET", &self.auth, None)
-            .map_err(|e| SyncRefused { status: 0, message: e })?;
+            .map_err(|_| SyncRefused { status: 0, message: "Locust’s relay could not be reached. Your Locust is safe here; try again in a minute.".into() })?;
         if !(200..300).contains(&reply.status) {
             return Err(Self::refused(&reply));
         }
@@ -952,14 +957,16 @@ impl SyncAccountRemote for HttpSyncRemote {
         let reply = self
             .fetch
             .send(&self.base, "GET", &self.auth, None)
-            .map_err(|e| SyncRefused { status: 0, message: e })?;
+            .map_err(|_| SyncRefused { status: 0, message: "Locust’s relay could not be reached. Your Locust is safe here; try again in a minute.".into() })?;
         if !(200..300).contains(&reply.status) {
             return Err(Self::refused(&reply));
         }
         let val: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
         let mut out = Vec::new();
         let Some(computers) = val.get("computers").and_then(Value::as_array) else {
-            return Ok(out);
+            // Unknown or malformed response is not the account's empty list.
+            return Err(SyncRefused { status: reply.status,
+                message: "Your account could not be read. Nothing changed.".into() });
         };
         for one in computers {
             let Some(obj) = one.as_object() else {
@@ -1001,7 +1008,7 @@ impl SyncAccountRemote for HttpSyncRemote {
         let reply = self
             .fetch
             .send(&self.base, "DELETE", &self.auth, None)
-            .map_err(|e| SyncRefused { status: 0, message: e })?;
+            .map_err(|_| SyncRefused { status: 0, message: "Locust’s relay could not be reached. Your Locust is safe here; try again in a minute.".into() })?;
         if (200..300).contains(&reply.status) {
             Ok(())
         } else {
@@ -1102,6 +1109,13 @@ impl SyncSchedule {
         st.running = true;
         st.again = false;
         true
+    }
+
+    /// A window schedules one wake at the real quiet deadline rather than
+    /// polling a profile that is unchanged or switched off.
+    pub fn deadline(&self) -> Option<u64> {
+        let st = self.inner.lock().unwrap();
+        if st.stopped || st.running { None } else { st.deadline }
     }
 
     pub fn finished(&self, now_ms: u64) {

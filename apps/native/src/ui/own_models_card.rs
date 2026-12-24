@@ -31,6 +31,9 @@ pub(super) struct Card {
     pub tested: HashMap<String, (String, bool)>,
     pending_kept: HashMap<String, Probe>,
     pending_draft: Option<Probe>,
+    pending_add: Option<Latest<AddReceipt>>,
+    #[cfg(test)]
+    add_gate: Option<Box<dyn FnOnce() + Send>>,
     waker: Option<Waker>,
     armed: HashMap<String, (String, PressTime)>,
     #[cfg(test)]
@@ -52,6 +55,9 @@ impl Default for Card {
             tested: HashMap::new(),
             pending_kept: HashMap::new(),
             pending_draft: None,
+            pending_add: None,
+            #[cfg(test)]
+            add_gate: None,
             waker: None,
             armed: HashMap::new(),
             #[cfg(test)]
@@ -129,7 +135,8 @@ fn test_kept(s: &mut State, own_id: String) {
 fn test_draft(s: &mut State) {
     let card = &mut s.own_models;
     let (address, model) = (card.address.text.trim(), card.model.text.trim());
-    if address.is_empty() || model.is_empty() || card.pending_draft.is_some() {
+    // OwnModels.tsx:213 excludes Test while the Add request owns busy.
+    if address.is_empty() || model.is_empty() || card.pending_draft.is_some() || card.pending_add.is_some() {
         return;
     }
     let address = locust_core::own_models::own_model_address(address);
@@ -158,8 +165,8 @@ fn words(answer: Result<Tested, String>) -> (String, bool) {
 
 /// Take read-only Test replies. No typed model is added by Test.
 pub(super) fn poll(s: &mut State) -> bool {
+    let mut changed = poll_add(s);
     let card = &mut s.own_models;
-    let mut changed = false;
     if let Some(answer) = card.pending_draft.as_ref().and_then(Probe::take) {
         card.pending_draft = None;
         if let Ok(result) = &answer
@@ -202,15 +209,47 @@ pub(super) fn reload(s: &mut State) {
     }
 }
 
+struct AddReceipt {
+    profile: std::path::PathBuf,
+    answer: Result<PublicOwnModel, String>,
+}
+
 fn add(s: &mut State) {
-    let Some(models) = store(s) else { return };
     let card = &s.own_models;
-    if !filled(card) {
+    if !filled(card) || card.pending_add.is_some() {
         return;
     }
-    let key = card.key.text.clone();
-    let answer = models.add(&card.name.text, &card.address.text, &card.model.text, Some(key.as_str()).filter(|k| !k.trim().is_empty()), card.chat_only);
-    match answer {
+    let Some(models) = store(s) else { return };
+    let Some(profile) = s.data.as_ref().map(|store| store.root().to_owned()) else { return };
+    let card = &mut s.own_models;
+    let (name, address, model, key, chat_only) = (card.name.text.clone(), card.address.text.clone(),
+        card.model.text.clone(), card.key.text.clone(), card.chat_only);
+    let job = card.waker.clone().map_or_else(Latest::default, Latest::new).own_workers();
+    #[cfg(test)]
+    let gate = card.add_gate.take();
+    card.said = None;
+    job.request((), move |()| AddReceipt {
+        profile,
+        answer: catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            models.add(&name, &address, &model, Some(key.as_str()).filter(|k| !k.trim().is_empty()), chat_only)
+        })).unwrap_or_else(|_| Err("That model could not be added. Nothing was changed.".into())),
+    });
+    card.pending_add = Some(job);
+}
+
+// OwnModels.tsx:124–145 keeps the real form's submit held through the
+// host's add request, including the key store. A failure keeps the form.
+fn poll_add(s: &mut State) -> bool {
+    if s.own_models.pending_add.as_ref().is_none_or(Latest::is_pending) { return false; }
+    let job = s.own_models.pending_add.take().unwrap();
+    let Some(receipt) = job.take() else {
+        s.own_models.said = Some(("That model could not be added. Nothing was changed.".into(), false));
+        return true;
+    };
+    if !s.data.as_ref().is_some_and(|store| store.root() == receipt.profile) { return true; }
+    match receipt.answer {
         Ok(added) => {
             s.own_models.said = Some((format!("{} is in every teammate's model list, under Your models.", added.name), true));
             s.own_models.name = model_edit(60);
@@ -222,6 +261,7 @@ fn add(s: &mut State) {
         Err(why) => s.own_models.said = Some((why, false)),
     }
     reload(s);
+    true
 }
 
 fn filled(card: &Card) -> bool {
@@ -421,10 +461,10 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             row().key("own-model-actions").w_full().justify_end().gap(l.t.px("space-3"))
                 .child(crate::look::controls::button(
                     &l, "Test", crate::look::controls::Tone::Neutral,
-                    card.model.text.trim().is_empty() || card.address.text.trim().is_empty() || card.pending_draft.is_some(),
+                    card.model.text.trim().is_empty() || card.address.text.trim().is_empty() || card.pending_draft.is_some() || card.pending_add.is_some(),
                 ).border_layout().key("own-model-test-draft").on_press(test_draft))
-                .child(crate::look::controls::primary_button(&l, "Add model", !filled)
-                    .opacity(if filled { 1.0 } else { 0.38 })
+                .child(crate::look::controls::primary_button(&l, "Add model", !filled || card.pending_add.is_some())
+                    .opacity(if filled && card.pending_add.is_none() { 1.0 } else { 0.38 })
                     .border(1.0, rune::Color::TRANSPARENT).border_layout().key("own-model-add").on_press(add)),
         );
     if let Some((words, good)) = &card.said {

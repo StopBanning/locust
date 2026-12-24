@@ -30,6 +30,8 @@ pub struct PresentationReads {
     pub(crate) acp_capabilities: serde_json::Map<String, serde_json::Value>,
     pub(crate) start_labels: std::collections::BTreeMap<String, String>,
     pub end_attention: Option<(Vec<String>, Vec<String>)>,
+    /// Absent on older engines, not an answer of no failed writes.
+    pub ledger_failures: Option<std::collections::BTreeMap<String, String>>,
     pub(crate) fingerprint: u64,
 }
 
@@ -58,7 +60,7 @@ impl PresentationReads {
         }
         self.running == other.running && self.mid_turn == other.mid_turn && self.checks == other.checks
             && self.chat_changes == other.chat_changes && self.cloud_revision == other.cloud_revision && self.start_labels == other.start_labels
-            && self.end_attention == other.end_attention
+            && self.end_attention == other.end_attention && self.ledger_failures == other.ledger_failures
             && self.waiting.len() == other.waiting.len()
             && self.waiting.iter().zip(&other.waiting).all(|(a,b)|
                 a.approval_id == b.approval_id && a.mission_id == b.mission_id && a.kind == b.kind
@@ -80,6 +82,7 @@ impl PresentationReads {
             chat_changes: engine.chat_changes(), cloud_revision: engine.cloud_revision(), acp_capabilities: Default::default(),
             start_labels: engine.start_labels(),
             end_attention: Some(engine.end_attention_state()),
+            ledger_failures: engine.ledger_failures(),
             fingerprint: 0,
         })
     }
@@ -232,6 +235,8 @@ pub trait EngineApi: std::marker::Send + Sync {
         let _ = change;
         Err("This engine serves no door.".into())
     }
+    /// The turns whose record could not be written, each with what is said about it. None when the engine cannot say.
+    fn ledger_failures(&self) -> Option<std::collections::BTreeMap<String, String>> { None }
     /// Live relay notices & starting indicator for a set of mission ids in the visible conversation.
     fn relay_live_state(&self, mission_ids: &[String]) -> native::RelayLiveState {
         let _ = mission_ids;
@@ -384,6 +389,7 @@ impl EngineApi for InProcess {
     fn account_in_use(&self, agent: crate::agent_accounts::Agent, account_id: &str) -> bool {
         native::account_in_use(agent, account_id)
     }
+    fn ledger_failures(&self) -> Option<std::collections::BTreeMap<String, String>> { Some(native::ledger_failures()) }
     fn relay_live_state(&self, mission_ids: &[String]) -> native::RelayLiveState {
         native::relay_live_state(mission_ids)
     }

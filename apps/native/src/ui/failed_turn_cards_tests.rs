@@ -43,7 +43,7 @@ fn failed_items() -> Vec<Item> {
 thread_local! { static THREAD: std::cell::RefCell<Vec<Item>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
 /// The newest turn in a window of its own (a press needs the app's state to be the State alone).
-fn window(items: Vec<Item>, tweak: impl FnOnce(&mut Snapshot, &mut State)) -> rune::Runtime<State> {
+fn window(items: Vec<Item>, tweak: impl FnOnce(&mut Snapshot, &mut State)) -> Box<rune::Runtime<State>> {
     let mut snapshot = Snapshot { turn_metas: vec![meta()], tip: "mission_8f3a91c2d4".into(), failed: true, ..Default::default() };
     let mut s = State::default();
     tweak(&mut snapshot, &mut s);
@@ -62,7 +62,7 @@ fn window(items: Vec<Item>, tweak: impl FnOnce(&mut Snapshot, &mut State)) -> ru
         backoff: 0.0,
     });
     THREAD.with(|held| *held.borrow_mut() = items);
-    let mut rt = rune::Runtime::new(s, |s, _| THREAD.with(|held| message_column(&held.borrow(), "Wren", &Palette::new(true), s)), (800.0, 3000.0), rune::Env::new(true, 1.0));
+    let mut rt = Box::new(rune::Runtime::new(s, |s, _| THREAD.with(|held| message_column(&held.borrow(), "Wren", &Palette::new(true), s)), (800.0, 3000.0), rune::Env::new(true, 1.0)));
     rt.frame(0.0);
     rt
 }
@@ -296,7 +296,10 @@ fn the_receipt_line_opens_the_rest_of_the_record() {
 }
 
 // Receives the actual engine request from the press, without any provider or real account.
-struct CarryAccountEngine(std::sync::mpsc::Sender<(String, String, Option<String>)>);
+struct CarryAccountEngine(
+    std::sync::mpsc::Sender<(String, String, Option<String>)>,
+    Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+);
 
 impl locust_core::engine_api::EngineApi for CarryAccountEngine {
     fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
@@ -312,6 +315,10 @@ impl locust_core::engine_api::EngineApi for CarryAccountEngine {
     fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
     fn carry(&self, id: &str, runtime: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> {
         self.0.send((id.into(), runtime.into(), None)).unwrap();
+        if let Some(gate) = &self.1 {
+            gate.lock().unwrap().recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            return Err("fixture refusal".into());
+        }
         Ok(("carried".into(), None, "ask".into()))
     }
     fn carry_with(&self, id: &str, runtime: &str, _: Option<&str>, also: &locust_core::carry_on::CarryOnAlso) -> Result<(String, Option<String>, String), String> {
@@ -340,7 +347,7 @@ fn the_limit_card_offers_the_other_signed_in_account_first() {
         return;
     }
     let (sent, received) = std::sync::mpsc::channel();
-    locust_core::engine_api::install(std::sync::Arc::new(CarryAccountEngine(sent))).unwrap();
+    locust_core::engine_api::install(std::sync::Arc::new(CarryAccountEngine(sent, None))).unwrap();
     let mut rt = window(limited_items(), |snapshot, s| {
         s.engine = Some(Kind::Native);
         s.agent_accounts.accounts = vec![
@@ -443,4 +450,216 @@ fn a_new_choice_in_settings_changes_the_open_carry_on_card() {
     rt.frame(0.0);
     assert!(words(&rt.elements()).iter().any(|w| w == "Carry on with Cursor Agent"), "{:?}", words(&rt.elements()));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Thread.tsx:2128 and App.tsx:6576–6587: while this exact carry-on request
+// is waiting, its failed turn's remedy stays drawn but disabled.
+#[test]
+fn job216_carry_on_keeps_starting_disabled_until_its_real_request_answers() {
+    const CHILD: &str = "LOCUST_JOB216_CARRY_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = concat!(module_path!(), "::job216_carry_on_keeps_starting_disabled_until_its_real_request_answers");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "1").args(["--exact", name.split_once("::").unwrap().1, "--nocapture"]).output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let (seen, calls) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    locust_core::engine_api::install(std::sync::Arc::new(CarryAccountEngine(seen, Some(std::sync::Mutex::new(held))))).unwrap();
+    let items = vec![
+        Item::User("Do the looks pass".into()),
+        Item::Note { level: "error".into(), text: "Claude Code stopped".into() },
+        Item::CarryOn { conversation_id: "mission_8f3a91c2d4".into(), from: "claude".into(), why: "process".into() },
+    ];
+    let mut rt = Box::new(window(items, |_, s| { with_offer(s); s.engine = Some(Kind::Native); }));
+    let click = |rt: &mut rune::Runtime<State>| {
+        let (x, y) = rt.find("carry-on-button").expect("carry-on remedy remains drawn");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+    };
+    // Queue both actual presses while they are still shown from the idle
+    // frame. The starting receipt also owns the old-frame model link.
+    for key in ["carry-on-button", "carry-on-choose-another"] {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    rt.frame(0.0);
+    assert_eq!(calls.recv_timeout(std::time::Duration::from_secs(30)).unwrap().0, "mission_8f3a91c2d4");
+    assert!(rt.state.model_menu.is_none());
+    for _ in 0..40 { rt.frame(0.016); }
+    let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("carry-on-button")).expect("the pending remedy stays mounted");
+    assert!(!button.focusable && button.opacity < 0.6, "held answer does not let the remedy be pressed twice: {button:?}");
+    let disabled = rt.accessibility_tree().nodes.into_iter().find(|(_, n)| n.author_id() == Some("carry-on-button")).unwrap().1.is_disabled();
+    assert!(disabled, "the disabled state is also spoken");
+    assert!(rt.accessibility_tree().nodes.into_iter()
+        .find(|(_, n)| n.author_id() == Some("carry-on-choose-another")).unwrap().1.is_disabled());
+    assert!(words(&rt.elements()).iter().any(|word| word == "Starting…"));
+    click(&mut rt);
+    assert!(calls.try_recv().is_err(), "the second physical press starts nothing");
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while rt.state.sending.is_pending() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    // The existing receipt road takes the refusal and releases the flight.
+    rt.update(|s, tx| { crate::poll_data(s, 0.0, tx); });
+    for _ in 0..40 { rt.frame(0.016); }
+    assert!(rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some("carry-on-button") && e.focusable), "on refusal the remedy is available again");
+}
+
+/// A different admission or a normal user Send must not borrow this
+/// failed mission's Starting… label (App.tsx:6576 addresses missionId).
+#[test]
+fn job216_only_the_matching_carry_admission_keeps_the_failed_offer_mounted() {
+    for (wrong_tip, ordinary_send, wrong_conversation, running) in [
+        (true,false,false,false),
+        (false,true,false,false),
+        (false,false,true,false),
+        (false,false,false,true),
+    ] {
+        let mut rt = Box::new(window(vec![
+            Item::User("Do the looks pass".into()),
+            Item::CarryOn { conversation_id: "mission_8f3a91c2d4".into(), from: "claude".into(), why: "process".into() },
+        ], |snapshot,s| {
+            snapshot.running=running;
+            with_offer(s);
+            s.flight=Some(Flight {
+                teammate_id: "tm_wren".into(),
+                conversation_id: Some(if wrong_conversation { "another" } else { "mission_8f3a91c2d4" }.into()),
+                after_tip: Some(if wrong_tip { "another" } else { "mission_8f3a91c2d4" }.into()),
+                header: None,
+                message: ordinary_send.then(|| "A different message".into()),
+            });
+        }));
+        rt.frame(0.0);
+        assert!(rt.find("carry-on-button").is_none(), "another admission must not mount the failed remedy");
+    }
+}
+
+// Electron Thread.tsx:1971–2046: actual persistence failures have one card
+// and the local ledger path with its real action, not a generic warning line.
+#[test]
+fn job217_a_failed_write_offers_only_its_own_ledger_folder() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    let (sent, received) = std::sync::mpsc::channel();
+    let window_thread = std::thread::current().id();
+    let sentence = locust_core::ledger_failure::sentence(Some("The record could not be appended."));
+    let id = meta().mission_id;
+    let mut rt = Box::new(window(failed_items(), |_, s| {
+        s.data = Some(store.clone());
+        s.ledger_failures.insert(id.clone(), sentence.clone());
+        s.relay_live.notices = locust_core::ledger_failure::lines(Some("The record could not be appended."), None, false)
+            .into_iter().map(|message| native::RelayNotice { mission_id: id.clone(), message, level: "warning".into() }).collect();
+        s.ledger_reveal_test = Some(Arc::new(move |path| { sent.send((path, std::thread::current().id())).unwrap(); }));
+    }));
+    let drawn = rt.elements();
+    assert_eq!(words(&drawn).iter().filter(|word| word.as_str() == locust_core::ledger_failure::TITLE).count(), 1);
+    let card = find(&drawn, "ledger-persistence-card");
+    let button = find(&drawn, "show-ledger-folder");
+    assert!(inside(button, card));
+    assert!(words(&drawn).iter().any(|word| word == "Show the ledger folder"));
+    assert!(words(&drawn).iter().any(|word| word == &store.root().join("mission-ledger").to_string_lossy()));
+    assert!(words(&drawn).iter().any(|word| word == "AT RISK"));
+    let (x,y) = rt.find("show-ledger-folder").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.0);
+    let (path, worker) = received.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(path, store.ledger_dir().unwrap());
+    assert_ne!(worker, window_thread, "the reveal never waits on the window");
+    // Queue the real press on the old drawing, then replace the conversation
+    // before the next look runs that callback. No request may be submitted.
+    let (x,y) = rt.find("show-ledger-folder").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y);
+    rt.state.ledger.as_mut().unwrap().snapshot.tip = "m_other".into();
+    rt.frame(0.0);
+    assert_eq!(rt.state.ledger_reveal_test_requests, 1, "the old real press did not submit a worker for another mission");
+    assert!(rt.find("show-ledger-folder").is_none(), "the other mission has no write failure");
+}
+
+#[test]
+fn job217_a_runtime_error_or_missing_path_does_not_offer_a_ledger_action() {
+    let mut rt = Box::new(window(failed_items(), |_, _| {}));
+    assert!(rt.find("ledger-persistence-card").is_none());
+    rt.update(|s,_| { s.ledger_failures.insert(meta().mission_id, locust_core::ledger_failure::sentence(None)); });
+    rt.frame(0.0);
+    assert!(rt.find("ledger-persistence-card").is_some());
+    assert!(rt.find("show-ledger-folder").is_none(), "there is no path to reveal, as Thread.tsx:2029");
+}
+
+struct PersistenceEngine(std::sync::Mutex<Option<Arc<locust_core::engine_api::PresentationReads>>>);
+impl locust_core::engine_api::EngineApi for PersistenceEngine {
+    fn presentation_snapshot(&self) -> Option<Arc<locust_core::engine_api::PresentationReads>> { self.0.lock().unwrap().clone() }
+    fn send(&self, _: native::Send, _: native::Origin) -> Result<engine::Started, String> { unreachable!() }
+    fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
+    fn owns(&self, _: &str) -> bool { false }
+    fn running(&self) -> Vec<String> { vec![] }
+    fn waiting(&self) -> Vec<locust_core::approval::Request> { vec![] }
+    fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+}
+
+#[test]
+fn job217_a_held_or_old_engine_answer_cannot_withdraw_the_known_failure_card() {
+    const CHILD: &str = "LOCUST_JOB217_FAILURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = concat!(module_path!(), "::job217_a_held_or_old_engine_answer_cannot_withdraw_the_known_failure_card");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "1").args(["--exact", name.split_once("::").unwrap().1, "--nocapture"]).output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let engine = Arc::new(PersistenceEngine(std::sync::Mutex::new(None)));
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store) = crate::org::tests::temp_store();
+    let mut rt = window(failed_items(), |_,s| s.data = Some(store.clone()));
+    let poll = |rt: &mut rune::Runtime<State>| { rt.update(|s,_| { crate::read_engine_presentation(s); }); rt.frame(0.0); };
+    poll(&mut rt);
+    assert!(rt.find("show-ledger-folder").is_none());
+    let mut known = locust_core::engine_api::PresentationReads::default();
+    known.ledger_failures = Some(std::collections::BTreeMap::from([(meta().mission_id, locust_core::ledger_failure::sentence(None))]));
+    *engine.0.lock().unwrap() = Some(Arc::new(known));
+    poll(&mut rt);
+    assert!(rt.find("show-ledger-folder").is_some());
+    *engine.0.lock().unwrap() = None;
+    poll(&mut rt);
+    assert!(rt.find("show-ledger-folder").is_some(), "no answer is not a withdrawal");
+    *engine.0.lock().unwrap() = Some(Arc::new(locust_core::engine_api::PresentationReads::default()));
+    poll(&mut rt);
+    assert!(rt.find("show-ledger-folder").is_some(), "an older engine did not report an empty list");
+    let mut empty = locust_core::engine_api::PresentationReads::default();
+    empty.ledger_failures = Some(Default::default());
+    *engine.0.lock().unwrap() = Some(Arc::new(empty));
+    poll(&mut rt);
+    assert!(rt.find("show-ledger-folder").is_none(), "a known empty answer is distinct");
+}
+
+#[test]
+fn job217_the_failed_admission_uses_the_original_box_and_says_nothing_ran() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    let mut rt = window(failed_items(), |_,s| s.data = Some(store.clone()));
+    rt.update(|s,_| {
+        crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
+        let key = crate::conversation_draft_key(s).unwrap();
+        let origin = crate::send_away::Origin { draft_key: key, queue_key: None, words: "Keep my message".into(), files: Some(vec![]) };
+        crate::send_away::return_draft(s, &origin, &locust_core::ledger_failure::sentence(Some("The record could not be made.")));
+    });
+    rt.frame(0.0);
+    assert!(rt.find("show-ledger-folder").is_some());
+    assert_eq!(rt.state.draft.text, "Keep my message");
+    let all = words(&rt.elements());
+    assert!(all.iter().any(|line| line.contains("nothing ran, nothing was changed")));
+    assert!(!all.iter().any(|line| line == "NOT UNDONE"));
+    rt.update(|s,_| s.draft_return_note = Some("Local conversation could not be read.".into()));
+    rt.frame(0.0);
+    assert!(rt.find("show-ledger-folder").is_none());
 }

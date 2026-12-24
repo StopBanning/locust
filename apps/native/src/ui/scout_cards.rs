@@ -82,6 +82,8 @@ pub(super) struct Panel {
     pub notes_pending: Option<String>,
     #[cfg(test)]
     pub(super) notes_work_for_test: Option<Arc<dyn Fn(String) -> ScoutState + Send + Sync>>,
+    #[cfg(test)]
+    pub(super) look_work_for_test: Option<Arc<dyn Fn() -> ScoutState + Send + Sync>>,
     pub post_edits: HashMap<String, TextEdit>,
     pub post_busy: HashSet<String>,
     // FixLine in Electron keeps an independent busy interval per card.
@@ -131,6 +133,8 @@ impl Default for Panel {
             notes_pending: None,
             #[cfg(test)]
             notes_work_for_test: None,
+            #[cfg(test)]
+            look_work_for_test: None,
             post_edits: HashMap::new(),
             post_busy: HashSet::new(),
             fix_jobs: HashMap::new(),
@@ -228,7 +232,7 @@ pub(super) fn ensure_host(s: &mut State) -> Option<Arc<ScoutHost>> {
     if s.scout.host.is_some() && s.scout.host_root.as_deref() == Some(store.root()) {
         if let Some(host) = &s.scout.host {
             let folder = workspace_folder(s);
-            if host.deps.workspace_folder() != folder {
+            if host.deps.workspace_folder_override() != folder {
                 host.deps.set_folder(folder);
             }
         }
@@ -254,7 +258,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     if let Some(host) = &s.scout.host {
         let folder = workspace_folder(s);
-        if host.deps.workspace_folder() != folder {
+        if host.deps.workspace_folder_override() != folder {
             host.deps.set_folder(folder);
         }
     }
@@ -302,6 +306,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
         match outcome {
             ActionOutcome::SettingFailed => {
+                s.scout.looking = false;
                 s.scout.setting_busy = false;
                 s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned());
                 if let Some(pending) = s.scout.goal_pending.take() {
@@ -331,6 +336,14 @@ pub(super) fn poll(s: &mut State) -> bool {
                 s.scout.state = Some(st);
             }
             ActionOutcome::Looked(st) => {
+                // ScoutSetting.tsx:180–183,219,273–279: a field that has
+                // not been changed continues to show Scout's saved notes.
+                // Rune's edit accessor may have materialised a clean draft
+                // just for its caret; that is not an edited textarea.
+                let previous = s.scout.state.as_ref().map(|old| old.notes.join("\n")).unwrap_or_default();
+                if s.scout.notes_draft.as_ref().is_some_and(|draft| draft.text == previous) {
+                    s.scout.notes_draft = None;
+                }
                 s.scout.looking = false;
                 s.scout.setting_busy = false;
                 s.scout.state = Some(st);
@@ -470,14 +483,29 @@ pub(super) fn request_refresh_state(s: &mut State) {
 }
 
 pub(super) fn look_now(s: &mut State) {
-    if s.scout.looking {
+    // ScoutSetting.tsx:194–201,246,273: Look now goes through the
+    // same act as every setting. The notes editor and the other controls
+    // must hold while this very action_job is still awaiting its result.
+    if s.scout.looking || s.scout.setting_busy {
         return;
     }
-    let Some(host) = ensure_host(s) else { return };
+    #[cfg(test)]
+    let fake = s.scout.look_work_for_test.clone();
+    #[cfg(not(test))]
+    let fake: Option<Arc<dyn Fn() -> ScoutState + Send + Sync>> = None;
+    let work: Box<dyn FnOnce() -> ScoutState + Send> = if let Some(work) = fake {
+        Box::new(move || work())
+    } else {
+        let Some(host) = ensure_host(s) else { return };
+        Box::new(move || host.scout.look())
+    };
     s.scout.looking = true;
-    s.scout
-        .action_job
-        .request((), move |()| ActionOutcome::Looked(host.scout.look()));
+    s.scout.setting_busy = true;
+    s.scout.setting_message = None;
+    s.scout.action_job.request((), move |()| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ActionOutcome::Looked(work())))
+            .unwrap_or(ActionOutcome::SettingFailed)
+    });
 }
 
 pub(super) fn turn_on_scout(s: &mut State, from_invite: bool) {
@@ -537,6 +565,7 @@ pub(super) fn turn_on_scout(s: &mut State, from_invite: bool) {
 const SCOUT_SETTING_FAILED: &str = "Scout’s setting was not changed. Try again.";
 
 pub(super) fn apply_change(s: &mut State, change: ScoutChange) {
+    if s.scout.setting_busy { return; }
     let Some(host) = ensure_host(s) else {
         s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned());
         return;
@@ -1767,6 +1796,36 @@ pub(super) mod tests {
     use locust_core::engine::Model;
     use locust_core::scout::types::{ScoutChip, ScoutFact, ScoutTune, ScoutWatchKey};
     use rune::{Env, Runtime};
+
+    #[test]
+    fn job217_scout_idle_poll_compares_the_override_without_reading_the_saved_workspace() {
+        let root = std::env::temp_dir().join(format!("scout-override-{}", locust_core::invariants::unique_nanos()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        store.save_json("workspace.json", &serde_json::json!({"path": project})).unwrap();
+        let mut s = State::default();
+        s.demo = true;
+        s.data = Some(store);
+        let host = ensure_host(&mut s).unwrap();
+        assert_eq!(host.deps.workspace_folder(), Some(project.clone()));
+        let before = host.deps.workspace_fallback_reads_for_test();
+        let mut rt = Box::new(render_state(s, home_sec_el));
+        for _ in 0..3 {
+            rt.update(|s, _| { poll(s); ensure_host(s); });
+            rt.frame(0.0);
+        }
+        assert_eq!(host.deps.workspace_fallback_reads_for_test(), before, "idle window does not resolve the stored fallback");
+        rt.update(|s, _| { s.home.folder_path = Some(project.to_string_lossy().into_owned()); poll(s); });
+        assert_eq!(host.deps.workspace_folder_override(), Some(project.clone()));
+        rt.update(|s, _| { s.home.folder_path = None; poll(s); });
+        assert_eq!(host.deps.workspace_folder_override(), None);
+        assert_eq!(host.deps.workspace_fallback_reads_for_test(), before);
+        assert_eq!(host.deps.workspace_folder(), Some(project), "a real Scout action can still resolve the saved fallback");
+        drop(rt);
+        drop(host);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     fn home_sec_el(s: &State, _: &mut Cx<State>) -> El {
         col()

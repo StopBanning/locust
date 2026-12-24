@@ -287,7 +287,7 @@ pub(super) struct State {
     pub(super) commit_job: Latest<crate::commit_panel::CommitAnswer>,
     pub(super) commit_draft_job: Latest<crate::commit_panel::DraftAnswer>,
     pub(super) walk_job: Latest<crate::changes_panel::WalkAnswer>,
-    pub(super) changes_repo_job: Latest<(std::path::PathBuf, bool)>,
+    pub(super) changes_repo_job: Latest<Option<(std::path::PathBuf, bool)>>,
     pub(super) changes_repo_root: Option<std::path::PathBuf>,
     pub(super) changes_repo: Option<(std::path::PathBuf, bool)>,
     pub(super) pr: crate::pull_request_chip::PrState,
@@ -309,6 +309,7 @@ pub(super) struct State {
     pub(super) remote_control_read: crate::remote_control_card::ServerRead,
     /// Other apps from anywhere (Electron remote-mcp.ts): the switch, the apps with keys, a sign-in waiting on its card.
     pub(super) remote_mcp: Option<locust_core::remote_mcp::RemoteMcpState>,
+    pub(super) remote_mcp_read: crate::remote_mcp_card::PairingRead,
     pub(super) agent_accounts: crate::agent_accounts_card::Card,
     /// The reply link last refused, and why (said beside it).
     pub(super) link_refusal: Option<(String, String)>,
@@ -571,10 +572,16 @@ pub(super) struct State {
     pub(super) ledger_job: Latest<LedgerAnswer>,
     /// When an idle open conversation's record is next checked for changes on disk (`poll`).
     pub(super) ledger_disk_check_at: f64,
+    /// A stamp-only check, not a second reader of the conversation.
+    pub(super) ledger_disk_job: Latest<ledger::DiskProbe>,
+    #[cfg(test)]
+    pub(super) ledger_disk_test: Option<Box<dyn FnOnce(&ledger::DiskProbe) -> bool + Send>>,
     pub(super) calls: crate::call_words::ThreadCalls,
     pub(super) voice: crate::voice_panel::Panel,
     pub(super) opening: Latest<Result<Reply, String>>,
-    pub(super) team: Latest<Result<(Kind, Vec<Teammate>), String>>,
+    pub(super) team: Latest<Result<(Kind, Vec<Teammate>, Option<serde_json::Value>), String>>,
+    #[cfg(test)]
+    pub(super) team_read_hold: Option<Box<dyn FnOnce() + Send>>,
     pub(super) sending: Latest<Result<Started, String>>,
     pub(super) send_waker: Option<Waker>,
     pub(super) send_origin: Option<send_away::Origin>,
@@ -691,6 +698,9 @@ pub(super) struct State {
     pub(super) folded_groups: std::collections::HashSet<String>,
     pub(super) group_settings: crate::group_settings_dialog::Panel,
     pub(super) file_view: Option<(reply_actions::FileTarget, Result<String, String>)>,
+    pub(super) file_open: reply_actions::FileReads,
+    #[cfg(test)]
+    pub(super) file_open_hold: Option<Box<dyn FnOnce() + Send>>,
     /// Current zoom and pan of a picture open in the file viewer (ZoomableImage.tsx `view`).
     pub(super) file_view_draft: Option<String>,
     pub(super) file_view_folder: Option<std::path::PathBuf>,
@@ -721,10 +731,12 @@ pub(super) struct State {
     /// The last answer to whether the idle teammate's folder holds nothing yet: the folder, when it was asked, and the
     /// answer (idle_teammate::folder_holds_nothing_yet).
     pub(super) folder_empty_seen: std::cell::RefCell<Option<(std::path::PathBuf, std::time::Instant, bool)>>,
+    pub(super) folder_empty_read: idle_teammate::FolderEmptyRead,
     /// Suggested tasks the person put away (`NextSteps.tsx` `gone`).
     pub(super) next_steps_gone: std::collections::HashSet<String>,
     /// Last handed-file reveal refusal, keyed by message scope.
     pub(super) handed_file_refusal: Option<(String, String)>,
+    pub(super) handed_file_actions: Vec<crate::handed_files::FileActionJob>,
     pub(super) handed_copy_jobs: Vec<crate::handed_files::CopyJob>,
     pub(super) handed_copy_checks: Vec<crate::handed_files::CopyCheckJob>,
     /// Post-edit checks currently running on the engine: `mission_id -> command`.
@@ -735,6 +747,11 @@ pub(super) struct State {
     /// "Find your folders on this computer": the restored folders missing here, and what was chosen for each.
     pub(super) restore_folders: crate::restored_folders_card::Finding,
     pub(super) restore_apply: Latest<crate::restored_folders_card::ApplyReceipt>,
+    pub(super) restore_scan: Option<crate::restored_folders_card::Scan>,
+    #[cfg(test)]
+    pub(super) restore_scan_hold: Option<Box<dyn FnOnce()+Send>>,
+    #[cfg(test)]
+    pub(super) restore_scan_home: Option<std::path::PathBuf>,
     pub(super) restore_applying: bool,
     pub(super) inspector_open: bool,
     pub(super) inspector_tab: crate::inspector_panel::Tab,
@@ -748,8 +765,12 @@ pub(super) struct State {
     pub(super) instructions_card: crate::instructions_card::InstructionsCardState,
     pub(super) tune_card: Option<crate::tune_teammate::TuneCardState>,
     pub(super) tune_preparing: Option<(u128, Latest<Option<crate::tune_teammate::Prepared>>)>,
+    pub(super) tune_run_check: Option<crate::tune_teammate::RunCheck>,
+    #[cfg(test)]
+    pub(super) tune_run_hold: Option<Box<dyn FnOnce() + Send>>,
     pub(super) tune_admissions: Vec<crate::tune_teammate::Admission>,
     pub(super) tune_stops: Vec<Latest<()>>,
+    pub(super) tune_ledger: crate::tune_teammate::DraftLedger,
     #[cfg(test)]
     pub(super) tune_test_engine: Option<std::sync::Arc<dyn locust_core::engine_api::EngineApi>>,
     pub(super) compare: crate::compare_view::CompareState,
@@ -762,7 +783,19 @@ pub(super) struct State {
     /// What each live run is doing and who just finished, for the faces (`teammate_faces.rs`).
     pub(super) live_faces: crate::teammate_faces::LiveFaces,
     pub(super) mission_owners: HashMap<String, String>,
+    pub(super) mission_owners_known: bool,
+    /// The recent row opened before the profile owner answer. The boolean
+    /// asks for the existing history reader only if no answer was underway.
+    pub(super) pending_open_owner: Option<(String, bool)>,
+    /// A named run's own owner was known before a sidebar open. Prefer
+    /// that exact run over the profile snapshot until a different tip.
+    pub(super) opened_live_owner: Option<(String, String)>,
     pub(super) relay_live: native::RelayLiveState,
+    pub(super) ledger_failures: std::collections::BTreeMap<String, String>,
+    #[cfg(test)]
+    pub(super) ledger_reveal_test: Option<std::sync::Arc<dyn Fn(std::path::PathBuf) + Send + Sync>>,
+    #[cfg(test)]
+    pub(super) ledger_reveal_test_requests: usize,
     pub(super) relay_hop_cap: u32,
     /// How many conversations the records keep, when more than the list shows (native::MAX_LISTED_MISSIONS).
     pub(super) recent_total: Option<usize>,
@@ -782,6 +815,8 @@ pub(super) struct State {
     pub(super) conversation_delete: Latest<crate::sidebar::DeleteReceipt>,
     pub(super) conversation_delete_waiting: bool,
     pub(super) conversation_delete_error: Option<String>,
+    pub(super) own_copy_list_after_remove: Option<String>,
+    pub(super) own_copy_list: Option<crate::own_copies::CopyListJob>,
     pub(super) own_copy_removals: HashMap<(String, String), Latest<Result<(), crate::own_copies::Answer>>>,
     pub(super) folder_open: crate::header_menu::FolderOpen,
     pub(super) earlier_turn_budgets: HashMap<String, usize>,
@@ -871,6 +906,7 @@ impl Default for State {
             remote_control: None,
             remote_control_read: Default::default(),
             remote_mcp: None,
+            remote_mcp_read: Default::default(),
             agent_accounts: Default::default(),
             link_refusal: None,
             opened_links: Vec::new(),
@@ -1033,10 +1069,15 @@ impl Default for State {
             ledger_job: Latest::default(),
             beside_job: Latest::default(),
             ledger_disk_check_at: 0.0,
+            ledger_disk_job: Latest::default(),
+            #[cfg(test)]
+            ledger_disk_test: None,
             calls: crate::call_words::ThreadCalls::default(),
             voice: crate::voice_panel::Panel::live(),
             opening: Latest::default(),
             team: Latest::default(),
+            #[cfg(test)]
+            team_read_hold: None,
             // A start is held until its host answers, so a few of them would fill the workers everything else shares.
             sending: Latest::default().own_workers(),
             send_waker: None,
@@ -1127,6 +1168,9 @@ impl Default for State {
             folded_groups: std::collections::HashSet::new(),
             group_settings: crate::group_settings_dialog::Panel::default(),
             file_view: None,
+            file_open: Default::default(),
+            #[cfg(test)]
+            file_open_hold: None,
             file_view_draft: None,
             file_view_folder: None,
             file_view_page: Default::default(),
@@ -1144,8 +1188,10 @@ impl Default for State {
             pdf_cards: pdf_pages_ui::PdfCards::default(),
             picture_checks: step_pictures::PictureChecks::default(),
             folder_empty_seen: std::cell::RefCell::new(None),
+            folder_empty_read: Default::default(),
             next_steps_gone: std::collections::HashSet::new(),
             handed_file_refusal: None,
+            handed_file_actions: Vec::new(),
             handed_copy_jobs: Vec::new(),
             handed_copy_checks: Vec::new(),
             running_checks: HashMap::new(),
@@ -1153,6 +1199,11 @@ impl Default for State {
             last_restore: None,
             restore_folders: Default::default(),
             restore_apply: Latest::default().own_workers(),
+            restore_scan: None,
+            #[cfg(test)]
+            restore_scan_hold: None,
+            #[cfg(test)]
+            restore_scan_home: None,
             restore_applying: false,
             inspector_open: false,
             inspector_tab: crate::inspector_panel::Tab::Activity,
@@ -1166,8 +1217,12 @@ impl Default for State {
             instructions_card: crate::instructions_card::InstructionsCardState::default(),
             tune_card: None,
             tune_preparing: None,
+            tune_run_check: None,
+            #[cfg(test)]
+            tune_run_hold: None,
             tune_admissions: Vec::new(),
             tune_stops: Vec::new(),
+            tune_ledger: Default::default(),
             #[cfg(test)]
             tune_test_engine: None,
             compare: crate::compare_view::CompareState::default(),
@@ -1177,7 +1232,15 @@ impl Default for State {
             unlisted_runs: Default::default(),
             live_faces: Default::default(),
             mission_owners: HashMap::new(),
+            mission_owners_known: false,
+            pending_open_owner: None,
+            opened_live_owner: None,
             relay_live: native::RelayLiveState::default(),
+            ledger_failures: Default::default(),
+            #[cfg(test)]
+            ledger_reveal_test: None,
+            #[cfg(test)]
+            ledger_reveal_test_requests: 0,
             relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
             recent_total: None,
             recent_damage: native::ListDamage::default(),
@@ -1193,6 +1256,8 @@ impl Default for State {
             conversation_delete: Latest::default().own_workers(),
             conversation_delete_waiting: false,
             conversation_delete_error: None,
+            own_copy_list_after_remove: None,
+            own_copy_list: None,
             own_copy_removals: HashMap::new(),
             folder_open: Default::default(),
             earlier_turn_budgets: HashMap::new(),

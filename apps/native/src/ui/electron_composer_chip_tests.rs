@@ -370,6 +370,9 @@ fn open_argon_with_context(dark: bool, recorded: Option<&str>, different_folder:
     catalogue(&mut s, &codex_model(), true);
     let summary = locust_core::history_cache::HistoryCache::new().list_recent_summaries(&dir, 2).unwrap().pop().expect("read the saved run's lightweight history");
     s.ledger_summaries.insert(id.into(), summary);
+    // A list lands with each row's owner beside it (`land_recent`); the press reads that, never the file.
+    s.mission_owners.insert(id.into(), "tm_codec".into());
+    s.mission_owners_known = true;
     s.recent.push(ConversationRow { id:id.into(), teammate:"Argon".into(), title:"Argon's saved conversation".into(), started_by:"ledger".into(), state:"completed".into(), updated:date });
     pages::show(&mut s, pages::Page::Home);
     let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);

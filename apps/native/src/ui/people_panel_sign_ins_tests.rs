@@ -23,6 +23,7 @@ fn state(name: &str) -> (Temp, State) {
         "teammates": [one("tm_wren", "Wren", true), one("tm_codec", "Codec", false)]})).unwrap();
     let mut s = State::default();
     s.people_panel.team = people::team(&store).unwrap();
+    s.teammates = native::parse_roster(&s.people_panel.team.to_string()).unwrap();
     s.data = Some(store);
     crate::pages::show(&mut s, crate::pages::Page::Team);
     (t, s)
@@ -38,6 +39,7 @@ fn remove(s: &mut State, id: &str) {
     s.people_panel.removing = Some(id.into());
     s.people_panel.removing_at = Some(RosterPress::Fixture(0));
     confirm_team_removal(s, id, &Tx::default());
+    wait_for_remove_test(s);
     assert_eq!(s.people_panel.error, "");
     assert!(!team_has(s, id), "{id} is gone");
 }

@@ -260,3 +260,32 @@ fn job211_unknown_side_reader_keeps_the_request_on_the_side_turn() {
     assert!(!say(&rt,"The command from the last answer"));
     assert!(say(&rt,"Reading while held"));
 }
+
+// A reader whose answer cannot wake the window leaves the page on its last picture until the person does something.
+// Each slot's sibling takes that slot's own waker, so a slot the window forgot to wire shows here by name.
+#[test]
+fn every_reader_moved_off_the_window_wakes_it_when_it_answers() {
+    let (wake, woke) = mpsc::channel();
+    let mut s = State::default();
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    let mut readers = vec![
+        ("a teammate's lessons", s.people_panel.lesson_job.sibling::<()>()),
+        ("a teammate's skills", s.people_panel.skill_job.sibling()),
+        ("the routines shelf", s.routines.shelf_job.sibling()),
+        ("a tune's draft", s.tune_ledger.beside_for_test()),
+        ("an idle teammate's folder", s.folder_empty_read.job.sibling()),
+        ("other apps' keys", s.remote_mcp_read.beside_for_test()),
+    ];
+    readers.extend(crate::compare_view::readers_for_test(&s));
+    while woke.try_recv().is_ok() {}
+    let silent: Vec<_> = readers.iter().filter(|(_, reader)| {
+        reader.request((), |()| ());
+        let until = Instant::now() + Duration::from_secs(30);
+        while reader.is_pending() {
+            assert!(Instant::now() < until, "a reader never answered");
+            std::thread::yield_now();
+        }
+        woke.recv_timeout(Duration::from_secs(2)).is_err()
+    }).map(|(name, _)| *name).collect();
+    assert_eq!(silent, Vec::<&str>::new(), "these answers wake nobody");
+}

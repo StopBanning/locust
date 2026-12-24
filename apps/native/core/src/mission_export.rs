@@ -2390,6 +2390,7 @@ mod tests {
             .collect()
     }
 
+    // case: reads exactly as the golden file: every turn, every declined call, every command, every diff, how each ended
     #[test]
     fn golden_file_matches_byte_for_byte() {
         let turns = seed_turns(true);
@@ -2403,6 +2404,7 @@ mod tests {
         assert_eq!(record(&turns), record(&turns));
     }
 
+    // case: names a parent the ledger no longer holds instead of skipping it
     #[test]
     fn names_a_missing_parent_instead_of_skipping_it() {
         let turns = seed_turns(false);
@@ -2424,6 +2426,7 @@ mod tests {
         assert!(markdown.contains("holds no turn of this conversation"));
     }
 
+    // case: in a turn written before cards were recorded, lists a declined call as declined and does not say whether a click or a rule answered
     #[test]
     fn approvals_before_v20_lists_declined_without_claiming_click_or_rule() {
         let turns = seed_turns(false);
@@ -2457,6 +2460,7 @@ mod tests {
         assert!(markdown.contains("no answer from a person is recorded"));
     }
 
+    // case: in turns written before cards were recorded, says in every one that an allowed approval and who answered are not in the ledger
     #[test]
     fn approvals_before_v20_notes_allowed_approvals_missing_in_every_turn() {
         let turns = seed_turns(false);
@@ -2471,6 +2475,7 @@ mod tests {
         assert!(!lower.contains("allowed by"));
     }
 
+    // case: says a turn with no declined or refused call has none recorded, instead of leaving the section out
     #[test]
     fn approvals_before_v20_says_none_recorded_for_clean_turn() {
         let turns = seed_turns(false);
@@ -2565,6 +2570,7 @@ mod tests {
         ));
     }
 
+    // case: counts an answer the host could not write down, and does not claim every answer is there (0.587)
     #[test]
     fn cards_counts_unwritten_approval_note() {
         let mut turns = seed_turns(false);
@@ -2591,6 +2597,10 @@ mod tests {
         )));
     }
 
+    // case: gives a command as recorded, with its exit code, how long it took and its output
+    // case: gives a diff as the ledger holds it, with its counts
+    // case: says a diff the ledger kept short is too large to keep whole, and what the runtime reported for all of it
+    // case: quotes the ledger's own words where a result was too large to keep and no diff exists
     #[test]
     fn commands_and_changes_formatting() {
         let turns = seed_turns(false);
@@ -2616,6 +2626,7 @@ mod tests {
         assert!(record(&turns[..1]).contains("_No diff is recorded for this change._"));
     }
 
+    // case: keeps a code fence in a command from closing the fence around it
     #[test]
     fn code_fence_in_command_cannot_close_outer_fence() {
         let mut turns = seed_turns(false);
@@ -2629,6 +2640,10 @@ mod tests {
         assert!(record(&turns[..1]).contains("````sh\necho \"```\"\n````"));
     }
 
+    // case: names the runtime and model of every turn, and gives a switch to another runtime a line of its own
+    // case: records the hand-off with its checkpoint, and what the brief left out, and holds back the brief itself
+    // case: records a message between teammates by what the ledger holds, and says the text lives elsewhere
+    // case: says how each turn ended: finished, failed with the runtime's words, and the check the person ran
     #[test]
     fn who_answered_handoffs_and_endings() {
         let turns = seed_turns(false);
@@ -2652,6 +2667,7 @@ mod tests {
         assert!(markdown.contains("The person's check, `npm test`, after this turn: **passed**"));
     }
 
+    // case: says a mode was not recorded when it was not, rather than naming a default
     #[test]
     fn missing_mode_is_not_recorded() {
         let mut turns = seed_turns(false);
@@ -2659,6 +2675,7 @@ mod tests {
         assert!(record(&turns[..1]).contains("mode not recorded (this turn predates it)"));
     }
 
+    // case: says no ending is recorded for a turn that stops without one, and does not call it finished
     #[test]
     fn interrupted_turn_has_no_ending_recorded() {
         let mut turns = seed_turns(false);
@@ -2677,6 +2694,7 @@ mod tests {
         assert!(!markdown.contains("**Finished.**"));
     }
 
+    // case: does not present a prompt the host wrote as the person's words
     #[test]
     fn host_written_relay_prompt_is_not_presented_as_persons_words() {
         let mut turns = seed_turns(false);
@@ -2688,6 +2706,7 @@ mod tests {
         assert!(!markdown.contains("### The person said"));
     }
 
+    // case: says a hand-off nobody typed for carried the work on its own, and quotes nothing as the person's
     #[test]
     fn handoff_with_no_instruction_quotes_nothing_as_persons_words() {
         let mut turns = seed_turns(false);
@@ -2699,6 +2718,7 @@ mod tests {
         assert!(!markdown.contains("Brief the host wrote with no instruction"));
     }
 
+    // case: marks an edited turn as an edit and says the earlier version is not in the file
     #[test]
     fn edited_turn_is_marked_as_edit() {
         let mut turns = seed_turns(false);
@@ -2706,6 +2726,10 @@ mod tests {
         assert!(record(&turns).contains("This turn is an edit of an earlier message"));
     }
 
+    // case: says "record readable" for a clean ledger, and that this is not tamper evidence
+    // case: uses the words the app already says for the same two states
+    // case: names the teammate, the folder as it is now, when it started and ended, the Locust version, and what is not recorded
+    // case: does not put the dialog's warning in the file: that is said once, where the person decides
     #[test]
     fn self_check_and_header_fields() {
         let clean = record(&seed_turns(false));
@@ -2736,6 +2760,7 @@ mod tests {
         assert!(unnamed.contains("- **Folder:** not recorded. The ledger holds only the workspace id `ws_test`."));
     }
 
+    // case: quotes what was said so a heading in a reply cannot become part of the file's own outline
     #[test]
     fn quotes_headings_in_reply_so_outline_stays_clean() {
         let mut turns = seed_turns(false);
@@ -2749,6 +2774,7 @@ mod tests {
         assert!(!markdown.lines().any(|l| l == "# A heading"));
     }
 
+    // case: holds the events exactly as the ledger holds them
     #[test]
     fn raw_record_holds_events_and_metadata_as_recorded() {
         let turns = seed_turns(false);
@@ -2763,6 +2789,8 @@ mod tests {
         }
     }
 
+    // case: is Locust record - teammate - date.md
+    // case: carries nothing a file name cannot hold, and has a word when the teammate is unknown
     #[test]
     fn file_name_formats_and_sanitizes() {
         assert_eq!(

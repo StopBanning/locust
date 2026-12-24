@@ -16,6 +16,14 @@ pub(super) struct Folds {
     contexts: HashSet<(String, usize, usize)>,
 }
 
+impl Folds {
+    /// Closes what was opened in the diffs of one place, as a diff that leaves the screen does.
+    pub(super) fn forget(&mut self, whose: &str) {
+        self.expanded.retain(|id| !id.starts_with(whose));
+        self.contexts.retain(|(id, ..)| !id.starts_with(whose));
+    }
+}
+
 /// Where a diff keeps what is open in it: the Changes panel keeps its own, by file; any other diff, by id.
 #[derive(Clone)]
 pub(super) enum Place {

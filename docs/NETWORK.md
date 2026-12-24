@@ -38,8 +38,8 @@ until it is listed here.
 | Skills from GitHub | `api.github.com` and `raw.githubusercontent.com`, for the public repository you name | When you press Look, Look for changes, or Keep in Settings > Teammates |
 | Voice typing's one-time files | `github.com/ggml-org/whisper.cpp`, `huggingface.co/ggerganov/whisper.cpp`, and their download CDNs | On Windows x64, only when you press Download in the microphone's first-use prompt |
 | OpenAI voice typing | `https://api.openai.com/v1/audio/transcriptions` | Only after choosing Your OpenAI account, saving your API key, allowing audio upload, and recording with the microphone |
-| A web page a teammate made, open in the preview | Electron: eight public hosts, for libraries and fonts only; Rust: none | While the page is open |
-| A voice call (Talk, beside the microphone) | OpenAI's voice service, at the media address the call's answer names | On Windows, only while a call you started is on |
+| A web page a teammate made, open in the preview | eight public hosts, for libraries and fonts only | While the page is open |
+| A voice call (Talk, beside the microphone) | OpenAI's voice service, at the media address the call's answer names | On Windows and a Mac (not in the Rust preview yet), only while a call you started is on |
 | Scout's looks (a teammate that keeps watch) | GitHub, through your own GitHub CLI; then Scout's own model, through its agent (free: OpenCode's) | Only after you turn Scout on, every 10, 30 or 60 minutes while Locust runs, and its model only when something is new |
 | Pictures on a GitHub issue | `github.com/user-attachments` and `githubusercontent.com` only | When you choose an issue, so its pictures can sit in the chat box |
 | Your phone, from anywhere | Locust's relay at `app.locust.lol` (on Cloudflare): one WebSocket this computer opens to it | Only after you turn on Your phone with From anywhere, for as long as it stays on |
@@ -47,7 +47,7 @@ until it is listed here.
 | Locust in a browser | Nothing new from this computer: the relay link Your phone already keeps; the browser loads the window from Locust's relay | Only for a paired device you let open the full window |
 | Other AI apps from anywhere | Nothing new from this computer: the relay link Your phone already keeps; an app such as Claude on the web calls Locust's relay at `app.locust.lol` | Only after you turn on Use from anywhere, under Let your other AI apps use Locust, and allow an app on its card |
 | Signing in with GitHub, for Locust in a browser | `api.github.com/user`, once for each browser that signs in, to ask GitHub whose account it is; GitHub's sign-in opens in your browser, through Locust's relay | Only after you choose Sign in with GitHub in Settings > General > Your phone, and then only when a browser signs in |
-| Your account: a copy on Locust's relay | Locust's relay at `app.locust.lol` (on Cloudflare): sealed files, sent over HTTPS, kept in the account's storage there | Only after you sign in with GitHub and turn on Keep a copy, in Settings > General > Your account; a quiet minute after a change, never during a run |
+| Your account: a copy on Locust's relay | Locust's relay at `app.locust.lol` (on Cloudflare): sealed files, sent over HTTPS, kept in the account's storage there | The signed-in Your account card checks the account’s copy list while open (at most once per 10 seconds). Sealed profile files are sent only after Keep a copy or Sync now; automatic sync waits a quiet minute and does not start during a run. Deleting or approving a copy requires that person’s own press. |
 | Your teammates in Discord | `discord.com` (Discord's API), over HTTPS, and one WebSocket to its gateway at `gateway.discord.gg`, for your own bot only | Only after you paste your bot's token in Settings > General > Chat apps, and then for as long as Locust is open |
 | Your teammates in Slack | `slack.com` (Slack's Web API), over HTTPS, and one Socket Mode WebSocket to a `*.slack.com` address Slack gives, for your own app only | Only after you paste your app's two tokens in Settings > General > Chat apps, and then for as long as Locust is open |
 | Your teammates in Telegram | `api.telegram.org` (Telegram's Bot API), over HTTPS, for your own bot only | Only after you paste your bot's token in Settings > General > Chat apps, and then for as long as Locust is open |
@@ -507,10 +507,9 @@ accepts local reports about the CLI it watches. No listening address for those
 bridges is on the public internet. The Rust app can also ask **OpenCode's local server** for its commands or keep a turn's event stream from it; the separate
 agent, not the bridge, talks to its model.
 
-The Rust preview on the Mac currently blocks **all network subresources**
-from a locally previewed page. Electron's eight-library exception is not an
-exception in the Rust app. The preview still serves its own local assets
-through `locust-page` without giving the page an address for your files.
+The Rust preview on the Mac loads scripts, stylesheets and fonts from the same eight hosts, and nothing else from
+the web: a page there cannot fetch data or show a picture from them. It serves its own local assets through
+`locust-page` without giving the page an address for your files.
 
 Those rules do not see everything WebKit can send, so a preview is also made
 with WebKit's own switches for the rest turned off: WebRTC, WebTransport, and

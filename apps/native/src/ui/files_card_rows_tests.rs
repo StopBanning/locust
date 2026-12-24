@@ -294,6 +294,8 @@ fn counted_file_open_and_show_use_the_same_workspace_file_as_copy() {
     let (saved, mut rt) = FileFixture::mounted();
     let open = button(&rt, "Open src/receipt.ts").expect("Open on the counted row");
     press(&mut rt, &open);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     let (target, file) = rt.state.file_view.as_ref().expect("Open mounts the adjacent file view");
     assert_eq!(target.path, "src/receipt.ts");
     assert_eq!(file.as_deref(), Ok("export const receipt = 420;\n"));

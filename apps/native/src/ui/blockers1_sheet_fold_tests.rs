@@ -72,6 +72,8 @@ fn names_a_workbook_a_command_made_as_a_changed_file_and_opens_it() {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.016);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert!(rt.state.file_view.as_ref().is_some_and(|(target, body)| target.path == PATH && body.is_ok()));
     assert!(rt.find("sheet/grid").is_some());
 
@@ -188,6 +190,8 @@ fn job181_a35_open_worktree_file(path: &str, file: &[u8], other: &[u8]) -> (Temp
     rt.pointer_down(point.0, point.1);
     rt.pointer_up(point.0, point.1);
     rt.frame(0.25);
+    rt.update(|s,_| crate::reply_actions::wait_for_file_open_test(s));
+    rt.frame(0.016);
     assert_eq!(rt.state.file_view_folder.as_deref(), Some(worktree.as_path()), "the viewer owns the recorded copy (App.tsx:2330,11184–11185)");
     (dir, rt)
 }
@@ -253,6 +257,7 @@ fn job181_a35_the_office_viewer_does_not_replace_folder_authority_with_a_whole_p
     crate::reply_actions::open_file(&mut s, crate::reply_actions::FileTarget {
         path: path.to_string_lossy().into_owned(), start: 0, end: 0,
     });
+    crate::reply_actions::wait_for_file_open_test(&mut s);
     let mut rt = rune::Runtime::new(s, |s, _| {
         crate::reply_actions::viewer_on(s, &Palette::new(true), "darwin", &[]).unwrap()
     }, (1219.0, 800.0), rune::Env::new(true, 1.0));

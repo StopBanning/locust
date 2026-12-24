@@ -27,8 +27,8 @@ fn state(teammates: Vec<Teammate>, recent: Vec<ConversationRow>) -> State {
     s
 }
 
-fn draw(s: State) -> Runtime<State> {
-    let mut rt = Runtime::new(s, |s, _| sidebar(s, &Palette::new(true)), (crate::window_glass::SIDEBAR_WIDTH, 8000.0), Env::new(true, 1.0));
+fn draw(s: State) -> Box<Runtime<State>> {
+    let mut rt = Box::new(Runtime::new(s, |s, _| sidebar(s, &Palette::new(true)), (crate::window_glass::SIDEBAR_WIDTH, 8000.0), Env::new(true, 1.0)));
     rt.frame(0.0);
     rt
 }
@@ -146,6 +146,8 @@ fn asks_the_shell_first_and_the_host_second() {
         .save_json("teammates.json", &serde_json::json!({"schemaVersion": 1, "teammates": [], "missionOwners": {"m": "tm_host"}, "settings": {}}))
         .unwrap();
     let mut s = state(vec![], vec![conv("m", "completed", None, ""), conv("n", "completed", None, "")]);
+    // The host supplied the owner snapshot when the list was read.
+    s.mission_owners = locust_core::people::presentation_owners(&store).unwrap().0;
     s.data = Some(store);
     let rows = recent_as_missions(&s);
     let mut m = rows.iter().find(|r| r.mission_id == "m").unwrap().clone();
@@ -182,4 +184,155 @@ fn counts_against_the_face_when_a_face_is_on_and_against_the_folder_when_only_se
     assert_eq!(said(Some("tm_atlas"), "invoice").as_deref(), Some("Atlas · \"invoice\" — 1 of 5"));
     assert_eq!(said(None, "invoice").as_deref(), Some("\"invoice\" — 3 of 20"));
     assert_eq!(said(None, "  "), None);
+}
+
+
+// App.tsx:1579–1586,8092–8095: the renderer draws from the last owner
+// receipt even when another profile read is outstanding or refused.
+#[test]
+fn job216_sidebar_keeps_the_landed_owner_face_until_a_new_roster_receipt() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    let root = serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren"}],
+        "missionOwners":{"m_held_owner":"tm_wren"}});
+    store.save_json("teammates.json", &root).unwrap();
+    let mut s = state(vec![mate("tm_wren", "Wren")], vec![conv("m_held_owner","completed",None,"")]);
+    s.data = Some(store.clone());
+    let (first, known) = crate::recent_owner_answer(Some(&store), Default::default());
+    assert!(known);
+    assert_eq!(first.1.get("m_held_owner").map(String::as_str), Some("Wren"));
+    s.mission_owners = first.0.clone();
+    let mut rt = draw(s);
+    assert!(rt.find("conversation-owner-m_held_owner").is_some());
+    std::fs::write(store.root().join("teammates.json"), b"not json").unwrap();
+    let previous = first.clone();
+    let (owner_answer, known) = crate::recent_owner_answer(Some(&store), previous);
+    assert!(!known);
+    assert_eq!(owner_answer, first, "unknown does not become empty");
+    rt.update(move |s,_| s.mission_owners = owner_answer.0.clone());
+    rt.frame(0.1);
+    assert!(rt.find("conversation-owner-m_held_owner").is_some(),
+        "the owner is not replaced with nobody when the disk is unreadable");
+    let mut no_owner = root.clone();
+    no_owner["missionOwners"] = serde_json::json!({});
+    store.save_json("teammates.json", &no_owner).unwrap();
+    let (cleared, known) = crate::recent_owner_answer(Some(&store), first);
+    assert!(known);
+    rt.update(move |s,_| { s.people_panel.team = root.clone(); s.mission_owners_known = true; s.mission_owners = cleared.0.clone(); });
+    rt.frame(0.1);
+    assert!(rt.find("conversation-nobody-m_held_owner").is_some(),
+        "a real new answer with no owner can remove the face");
+}
+
+
+#[test]
+fn job216_routine_step_words_use_the_landed_owner_instead_of_the_profile_file() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    let profile = serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren"}],
+        "missionOwners":{"m_step_held":"tm_wren"}});
+    store.save_json("teammates.json", &profile).unwrap();
+    let mut s = state(vec![mate("tm_wren","Wren")], vec![conv("m_step_held","running",None,"")]);
+    s.data = Some(store.clone());
+    // A roster answer may know a newly assigned run before the history list does.
+    s.people_panel.team = profile;
+    s.org.routines.push(crate::org::RoutineName { id:"rt_held".into(),name:"Morning".into(),steps:3,..Default::default() });
+    s.ledger_summaries.insert("m_step_held".into(), ledger::Summary { mission_id:"m_step_held".into(),
+        running:true,started_by_kind:Some("routine".into()),started_by_routine:Some("rt_held".into()),
+        started_by_step:Some(2),..Default::default() });
+    std::fs::write(store.root().join("teammates.json"), b"not json").unwrap();
+    let rt = draw(s);
+    let text = rt.elements().into_iter().find(|e| e.key.as_deref()==Some("conversation-age-m_step_held")).and_then(|e|e.text);
+    assert_eq!(text.as_deref(), Some("step 2 of 3"),
+        "Sidebar.tsx runningStep reads the renderer's roster, not a second file read");
+}
+
+#[test]
+fn job216_a_missing_import_is_empty_but_an_unreadable_import_is_unknown() {
+    let (_dir, store)=crate::org::tests::temp_store();
+    let own=serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren"}],
+        "missionOwners":{"m_own":"tm_wren","m_both":"tm_wren"}});
+    store.save_json("teammates.json",&own).unwrap();
+    let (without,known)=crate::recent_owner_answer(Some(&store),Default::default());
+    assert!(known);
+    assert_eq!(without.0.get("m_own").map(String::as_str),Some("tm_wren"));
+    std::fs::create_dir_all(store.electron()).unwrap();
+    let path=store.electron().join("teammates.json");
+    std::fs::write(&path,serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_else","name":"Else"}],
+        "missionOwners":{"m_imported":"tm_else","m_both":"tm_else"}}).to_string()).unwrap();
+    let (merged,known)=crate::recent_owner_answer(Some(&store),without);
+    assert!(known);
+    assert_eq!(merged.0.get("m_both").map(String::as_str),Some("tm_wren"));
+    assert_eq!(merged.1.get("m_imported").map(String::as_str),Some("Else"));
+    std::fs::write(&path,b"{bad source").unwrap();
+    let (held,known)=crate::recent_owner_answer(Some(&store),merged.clone());
+    assert!(!known);
+    assert_eq!(held,merged,"a damaged import is not evidence its owners vanished");
+    // A syntactically readable file from another schema, or a broken
+    // owner map, is also unknown rather than an authoritative empty list.
+    for invalid in [
+        serde_json::json!({"schemaVersion":99,"teammates":[],"missionOwners":{}}),
+        serde_json::json!({"schemaVersion":1,"teammates":[],"missionOwners":null}),
+    ] {
+        std::fs::write(&path,invalid.to_string()).unwrap();
+        let (answer,known)=crate::recent_owner_answer(Some(&store),merged.clone());
+        assert!(!known);
+        assert_eq!(answer,merged);
+    }
+    let mut oversized = br#"{"schemaVersion":1,"teammates":[],"missionOwners":{}}"#.to_vec();
+    oversized.resize(2 * 1024 * 1024 + 1,b' ');
+    std::fs::write(&path,oversized).unwrap();
+    assert_eq!(crate::recent_owner_answer(Some(&store),merged.clone()),(merged.clone(),false));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(crate::recent_owner_answer(Some(&store),merged.clone()),(merged.clone(),false));
+    let mut s=state(vec![mate("tm_else","Else")],vec![conv("m_imported","completed",None,"")]);
+    s.data=Some(store);
+    s.mission_owners=held.0;
+    let rt=draw(s);
+    assert!(rt.find("conversation-owner-m_imported").is_some());
+}
+
+
+// An owner read refused after the person assigned its row cannot restore
+// the old map captured by the read. The actual list-land path decides.
+#[test]
+fn job216_an_unknown_late_owner_read_keeps_the_newer_assignment() {
+    let mut s=state(vec![mate("tm_wren","Wren"),mate("tm_else","Else")],vec![conv("m_owner","completed",None,"Wren")]);
+    s.mission_owners.insert("m_owner".into(),"tm_else".into());
+    s.mission_owners_known=true;
+    s.recents.request_staged((), |(),_| Ok((RecentBatch {
+        rows:vec![conv("m_owner","completed",None,"Wren")],summaries:HashMap::new(),
+        workroom_messages:HashMap::new(),mission_owners:HashMap::from([("m_owner".into(),"tm_wren".into())]),
+        relay_hop_cap:locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
+        local:false,total:None,damage:Default::default()
+    },false)));
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    while s.recents.is_pending() {assert!(std::time::Instant::now()<deadline);std::thread::yield_now();}
+    let mut tx=Tx::default();
+    assert!(crate::land_recent(&mut s,&mut tx,0.0));
+    let rt=draw(s);
+    let mark=rt.elements().into_iter().find(|n|!n.exiting&&n.key.as_deref()==Some("conversation-owner-m_owner")).unwrap();
+    assert_eq!(mark.label.as_deref(),Some("Else"));
+}
+
+// A read that knew no owner yet, finished but not landed when the person moves the row, is never the answer.
+#[test]
+fn a_list_read_before_a_move_cannot_undo_it() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    store.save_json("teammates.json", &serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren"}]})).unwrap();
+    let mut s = state(vec![mate("tm_wren", "Wren")], vec![conv("m_moved", "completed", None, "")]);
+    s.data = Some(store);
+    s.demo = false;
+    s.mission_owners_known = true;
+    s.recents.request((), |()| Ok(RecentBatch {
+        rows: vec![conv("m_moved", "completed", None, "")], summaries: HashMap::new(), workroom_messages: HashMap::new(),
+        mission_owners: HashMap::new(), relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
+        local: false, total: None, damage: Default::default(),
+    }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let wait = |s: &State| while s.recents.is_pending() { assert!(std::time::Instant::now() < deadline); std::thread::yield_now(); };
+    wait(&s);
+    crate::context_menu::assign_conversation(&mut s, "m_moved", "tm_wren", &mut Tx::default());
+    assert_eq!(s.mission_owners.get("m_moved").map(String::as_str), Some("tm_wren"));
+    wait(&s);
+    assert!(!matches!(s.recents.take(), Some(Ok(old)) if old.rows.iter().any(|row| row.id == "m_moved")), "the read from before the move landed");
 }

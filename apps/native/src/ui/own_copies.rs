@@ -40,28 +40,90 @@ pub(super) fn with_fresh_answer(fresh: Result<Vec<String>, String>) -> OwnCopies
     OwnCopies { fresh_fixture: Some(std::sync::Arc::new(std::sync::Mutex::new(fresh))), ..with_live_missions(Vec::new()) }
 }
 
-/// Read the folder's copies again (git's own list; a few bounded git calls).
+/// A git probe may give a plain reason when this folder cannot make own
+/// copies. A failed listing is not a successful answer of zero rows.
+struct CopyListReading {
+    reason: Option<String>,
+    list: Result<Vec<WorktreeInfo>, String>,
+}
+
+pub(super) struct CopyListJob {
+    folder: String,
+    job: Latest<CopyListReading>,
+}
+
+#[cfg(test)]
+type HeldList = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
+#[cfg(test)]
+thread_local! { static TEST_COPY_LIST: std::cell::RefCell<Option<HeldList>> = const { std::cell::RefCell::new(None) }; }
+
+/// App.tsx:3105–3110,3998–4008 and index.ts:9707–9732. Refresh on the
+/// existing request, but leave the last successful answer drawn meanwhile.
 pub(super) fn reload(s: &mut State, folder: Option<String>) {
-    s.settings_panel.own_copies = folder.map(|folder| {
+    let Some(folder) = folder else {
+        s.own_copy_list = None;
+        s.own_copy_list_after_remove = None;
+        s.settings_panel.own_copies = None;
+        return;
+    };
+    // A list made before a removal completes cannot put the deleted row
+    // back. Removal already owns a worker and will land its own receipt.
+    if s.settings_panel.own_copies.as_ref().is_some_and(|old| old.folder != folder) {
+        s.settings_panel.own_copies = None;
+    }
+    if s.own_copy_removals.keys().any(|(from, _)| from == &folder) {
+        s.own_copy_list_after_remove = Some(folder);
+        return;
+    }
+    s.own_copy_list_after_remove = None;
+    if s.own_copy_list.as_ref().is_some_and(|read| read.folder == folder) { return; }
+    let job = s.waiting.sibling().own_workers();
+    let queried = folder.clone();
+    #[cfg(test)]
+    let hold = TEST_COPY_LIST.with(|slot| slot.borrow().clone());
+    job.request(queried, move |folder| {
         let manager = Manager::new(std::path::Path::new(&folder));
         let probe = manager.probe();
-        OwnCopies {
-            reason: probe.reason,
-            list: manager.list(),
-            answers: Default::default(),
-            folder,
-            #[cfg(test)]
-            live_fixture: None,
-            #[cfg(test)]
-            fresh_fixture: None,
-        }
+        let reading = CopyListReading { reason: probe.reason, list: manager.list_checked() };
+        #[cfg(test)]
+        if let Some(hold) = hold { hold(&folder); }
+        reading
     });
+    s.own_copy_list = Some(CopyListJob { folder, job });
+}
+
+fn poll_list(s: &mut State) -> bool {
+    let Some(read) = s.own_copy_list.as_ref() else { return false };
+    if read.job.is_pending() { return false; }
+    let read = s.own_copy_list.take().unwrap();
+    let Some(answer) = read.job.take() else { return false };
+    if s.home.folder_path.as_deref() != Some(read.folder.as_str()) { return false; }
+    match answer.list {
+        Ok(list) => {
+            s.settings_panel.own_copies = Some(OwnCopies {
+                reason: answer.reason, list, folder: read.folder, ..Default::default()
+            });
+            true
+        }
+        // The initial probe can say why this is not a usable repository.
+        // Draw that reason (never "None yet"), but not a fake empty list if
+        // a usable repository stopped answering, or while a prior list exists.
+        Err(_) if s.settings_panel.own_copies.is_none() && answer.reason.is_some() => {
+            s.settings_panel.own_copies = Some(OwnCopies {
+                reason: answer.reason, folder: read.folder, ..Default::default()
+            });
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
     let Some(copies) = &s.settings_panel.own_copies else { return };
     let key = (copies.folder.clone(), teammate_id.to_owned());
     if s.own_copy_removals.contains_key(&key) { return; }
+    // A listing already in flight describes the repo before this removal.
+    if s.own_copy_list.as_ref().is_some_and(|read| read.folder == key.0) { s.own_copy_list = None; }
     let store = s.data.clone();
     #[cfg(test)]
     let fresh = copies.fresh_fixture.clone();
@@ -82,11 +144,16 @@ fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
         #[cfg(not(test))]
         let running = locust_core::engine_api::api().running_now();
         let refusal = match running {
-            Ok(missions) if store.as_ref().is_some_and(|store| missions.iter().any(|mission|
-                locust_core::people::owner_of(store, mission).as_deref() == Some(id.as_str()))) =>
-                Some("A run is live in that worktree. Stop it first.".into()),
-            Ok(missions) if !missions.is_empty() && store.is_none() => Some("That worktree could not be removed.".into()),
-            Ok(_) => None,
+            Ok(missions) if missions.is_empty() => None,
+            Ok(missions) => match store.as_ref().and_then(|store| locust_core::people::presentation_owners(store).ok()) {
+                // index.ts:9711,9738–9748: the roster and owner answer
+                // must both read before removing. An unreadable profile
+                // is not evidence a running turn belongs to nobody.
+                Some((owners, _)) if missions.iter().any(|mission| owners.get(mission) == Some(&id)) =>
+                    Some("A run is live in that worktree. Stop it first.".into()),
+                Some(_) => None,
+                None => Some("That worktree could not be removed.".into()),
+            },
             Err(_) => Some("That worktree could not be removed.".into()),
         };
         if let Some(message) = refusal { return Err(Answer { message, changes: None }); }
@@ -101,6 +168,7 @@ fn remove(s: &mut State, teammate_id: &str, discard: Option<Vec<String>>) {
 }
 
 pub(super) fn poll_remove(s: &mut State) -> bool {
+    let listed = poll_list(s);
     let answers: Vec<_> = s.own_copy_removals.iter().filter_map(|(key, job)| {
         // Check settlement before taking the answer. A worker can land
         // between separate take() and is_pending() calls; it is not a refusal.
@@ -110,7 +178,7 @@ pub(super) fn poll_remove(s: &mut State) -> bool {
         }));
         Some((key.clone(), answer))
     }).collect();
-    let changed = !answers.is_empty();
+    let changed = listed || !answers.is_empty();
     for ((folder, id), answer) in answers {
         s.own_copy_removals.remove(&(folder.clone(), id.clone()));
         // A late receipt cannot overwrite the list for a newly opened folder.
@@ -122,6 +190,14 @@ pub(super) fn poll_remove(s: &mut State) -> bool {
                 }
                 Err(answer) => { copies.answers.insert(id, answer); }
             }
+        }
+    }
+    if let Some(folder) = s.own_copy_list_after_remove.clone()
+        && !s.own_copy_removals.keys().any(|(from, _)| from == &folder)
+    {
+        s.own_copy_list_after_remove = None;
+        if s.home.folder_path.as_deref() == Some(folder.as_str()) {
+            reload(s, Some(folder));
         }
     }
     changed
@@ -150,8 +226,9 @@ pub(super) fn busy(s: &State, teammate_id: &str) -> bool {
 }
 
 fn owns_running_mission(s: &State, teammate_id: &str, missions: &[String]) -> bool {
-    let Some(store) = &s.data else { return false };
-    missions.iter().any(|mission| locust_core::people::owner_of(store, mission).as_deref() == Some(teammate_id))
+    // Use the same already-landed owners that draw the roster, not another
+    // metadata/stat/JSON read for each owner of each row on every paint.
+    missions.iter().any(|mission| crate::sidebar::known_owner(s, mission) == Some(teammate_id))
 }
 
 /// The running turns asked of the engine now, for a press that deletes or replaces what they write. The list the window
@@ -369,6 +446,16 @@ pub(crate) fn wait_for_remove_test(s: &mut State) {
     while !s.own_copy_removals.is_empty() {
         poll_remove(s);
         assert!(std::time::Instant::now() < deadline, "copy removal did not answer");
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn wait_for_list_test(s: &mut State) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while s.own_copy_list.is_some() {
+        poll_list(s);
+        assert!(std::time::Instant::now() < deadline, "copy listing did not answer");
         std::thread::yield_now();
     }
 }

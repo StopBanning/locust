@@ -298,25 +298,6 @@ fn teammate_active(s: &State, id: &str) -> bool {
         || sidebar::recent_missions(s).iter().any(|row| row.owner_id.as_deref() == Some(id) && locust_core::cover_activity::is_stoppable(&row.phase))
 }
 
-fn remove_teammate(s: &mut State, id: &str) {
-    if !s.teammates.iter().any(|mate| mate.id == id) { return }
-    let result = (|| -> Result<(), String> {
-        let store = s.data.clone().ok_or("No native data folder")?;
-        crate::people_panel::remove_and_stop(s, id)?;
-        let loaded = locust_core::people::team(&store)?;
-        let team = native::parse_roster(&loaded.to_string())?;
-        s.mission_owners.retain(|_, owner| owner != id);
-        s.org = org::load_org(&store);
-        apply_team_loaded(s, team, loaded);
-        crate::routines_panel::reload_file(s);
-        Ok(())
-    })();
-    if let Err(words) = result {
-        s.status = words;
-        s.status_tone = StatusTone::Amber;
-    }
-}
-
 /// Whether the window's menu is currently hung from `anchor`.
 pub(super) fn is_anchored_to(s: &State, anchor: &str) -> bool {
     s.row_menu.as_ref().and_then(|m| m.anchor.as_deref()) == Some(anchor)
@@ -429,7 +410,7 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
                 crate::people_panel::open_edit(s, target);
             }
         }
-        "teammate:remove" => remove_teammate(s, target),
+        "teammate:remove" => crate::people_panel::request_remove(s, target),
         "add:new-teammate" => crate::people_panel::open_new(s),
         "add:new-room" => crate::room_screen::open_new(s),
         "add:import-conversation" => crate::import_dialog::open(s),
@@ -444,7 +425,7 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
 
 /// App.tsx:1051–1083. Persist first; if the shown record is the one
 /// being assigned, keep it open (and keep its route and typed draft).
-fn assign_conversation(s: &mut State, id: &str, teammate_id: &str, tx: &mut Tx) {
+pub(super) fn assign_conversation(s: &mut State, id: &str, teammate_id: &str, tx: &mut Tx) {
     if let Some(reason) = blocked(s, id, ASSIGN_RUNNING) {
         s.status = reason.into();
         s.status_tone = StatusTone::Muted;
@@ -466,6 +447,8 @@ fn assign_conversation(s: &mut State, id: &str, teammate_id: &str, tx: &mut Tx) 
         return;
     }
     s.mission_owners.insert(id.to_owned(), teammate_id.to_owned());
+    // A list read before this move knows the old owner, and rows no longer ask the file again: read it afresh instead.
+    crate::refresh_recent(s);
     let name = s.teammates[index].name.clone();
     if let Some(row) = s.recent.iter_mut().find(|row| row.id == id) {
         row.teammate = name.clone();

@@ -1909,6 +1909,9 @@ fn a_record_that_cannot_be_written_mid_run_stops_the_run_and_says_what_is_safe()
     let said = || relay_live_state(&[started.conversation_id.clone()]).notices.into_iter().map(|n| n.message).collect::<Vec<_>>();
     wait("the failure is said", || said().iter().any(|m| m == crate::ledger_failure::TITLE));
     let said = said();
+    let wire = crate::engine_process::answer_chat_loopback(&json!({"op":"reads"}));
+    let receipt = &wire["ok"]["ledger_failures"][&started.conversation_id];
+    assert!(receipt.as_str().is_some_and(crate::ledger_failure::is_start_refusal), "the engine broadcasts the actual failed write in its existing reads response: {wire:?}");
     assert!(said.iter().any(|m| m.ends_with("Locust stopped the run rather than continue without a durable record.")), "{said:?}");
     assert!(said.iter().any(|m| m.starts_with("Not undone: Files the run already changed are still changed.")), "{said:?}");
     assert!(!kinds(&path).iter().any(|k| k == "run.completed"), "nothing more is written: {:?}", kinds(&path));
@@ -4903,4 +4906,114 @@ fn a_panel_run_answers_as_soon_as_it_ends() {
     let answer = run_once(&codex(&t), &t.0, "Synthetic prompt");
     assert!(answer.is_ok(), "{answer:?}");
     assert!(from.elapsed() < Duration::from_secs(120), "it waited for its deadline: {:?}", from.elapsed());
+}
+
+// Job 217 E3: main/index.ts:10117–10119 checks a validated issue out in
+// the peer's own copy, before the agent command, and ignores checkout
+// refusal. Use only local fixture repositories and the fake app-server.
+fn issue_branch_git(cwd:&Path,args:&[&str])->String {
+    let out=Command::new("git").args(args).current_dir(cwd).output().unwrap();
+    assert!(out.status.success(),"fixture git {args:?}: {}",String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+fn issue_branch_fixture(own:bool)->(Temp,Store,PathBuf) {
+    let t=Temp::new();
+    let store=t.store();
+    let work=t.0.join("work");
+    issue_branch_git(&work,&["init","-q","-b","main"]);
+    issue_branch_git(&work,&["config","user.email","fixture@locust.test"]); // made-up fixture; public-guard: allow
+    issue_branch_git(&work,&["config","user.name","Fixture"]);
+    let empty_hooks=t.0.join("empty-hooks");
+    fs::create_dir_all(&empty_hooks).unwrap();
+    issue_branch_git(&work,&["config","core.hooksPath",empty_hooks.to_str().unwrap()]);
+    fs::write(work.join("README.md"),"project\n").unwrap();
+    issue_branch_git(&work,&["add","README.md"]);
+    issue_branch_git(&work,&["commit","-q","-m","initial"]);
+    store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[
+        {"teammateId":"tm_codec","name":"Codec","worktree":own}
+    ],"missionOwners":{},"settings":{}})).unwrap();
+    (t,store,work)
+}
+fn started_issue_for_branch()->crate::github_issues::StartedIssue {
+    crate::github_issues::StartedIssue {number:23,title:"Fix note".into(),url:"https://github.com/synthetic-fixture/project/issues/23".into()}
+}
+fn branch_at_issue_admission(t:&Temp,origin:Origin,conversation:Option<&str>)->(Started,PathBuf,String) {
+    let (sent,heard)=std::sync::mpsc::channel();
+    *crate::invariants::lock(&hooks::AFTER_COMMAND)=Some(Box::new(move|command|{
+        let folder=command.get_current_dir().unwrap().to_path_buf();
+        let branch=issue_branch_git(&folder,&["symbolic-ref","--short","HEAD"]);
+        sent.send((folder,branch)).unwrap();
+    }));
+    let started=send_from(job(t,conversation,"Synthetic issue work"),origin).unwrap();
+    let (folder,branch)=heard.recv_timeout(Duration::from_secs(30)).expect("the admitted command saw its branch");
+    finished(&started.conversation_id);
+    (started,folder,branch)
+}
+
+#[test]
+fn job217_issue_admission_checks_out_the_named_branch_in_its_own_copy_before_the_agent() {
+    let (t,store,work)=issue_branch_fixture(true);
+    let _hook=hooks::install(store.clone(),fake("success"));
+    let issue=started_issue_for_branch();
+    let (started,folder,branch)=branch_at_issue_admission(&t,Origin {as_runtime_command:true,issue:Some(issue.clone()),..Default::default()},None);
+    let own=work.join(".locust/worktrees/tm_codec");
+    assert_eq!(fs::canonicalize(folder).unwrap(),fs::canonicalize(&own).unwrap());
+    assert_eq!(branch,"fix/23-fix-note","the real command is constructed after the issue checkout");
+    assert_eq!(issue_branch_git(&work,&["symbolic-ref","--short","HEAD"]),"main");
+    assert_eq!(crate::github_issues::remembered(&store,started.turn.as_ref().unwrap()),Some(issue));
+    // A normal answer, with no explicit issue, is not put back on locust/codec.
+    let (_,_,branch)=branch_at_issue_admission(&t,Origin {as_runtime_command:true,..Default::default()},Some(&started.conversation_id));
+    assert_eq!(branch,"fix/23-fix-note");
+}
+
+#[test]
+fn job217_issue_admission_does_not_checkout_in_the_shared_project_or_from_an_invalid_issue() {
+    for own in [false,true] {
+        let (t,store,work)=issue_branch_fixture(own);
+        let _hook=hooks::install(store.clone(),fake("success"));
+        let mut issue=started_issue_for_branch();
+        if own {issue.url="https://example.invalid/issues/23".into();}
+        let (_,_,branch)=branch_at_issue_admission(&t,Origin {as_runtime_command:true,issue:Some(issue),..Default::default()},None);
+        assert_eq!(branch,if own {"locust/codec"} else {"main"});
+        assert_eq!(issue_branch_git(&work,&["symbolic-ref","--short","HEAD"]),"main");
+        assert_eq!(issue_branch_git(&work,&["branch","--list","fix/23-fix-note"]),"");
+    }
+}
+
+#[test]
+fn job217_issue_admission_keeps_the_ordinary_turn_when_git_refuses_the_checkout() {
+    let (t,store,work)=issue_branch_fixture(true);
+    let reserved=t.0.join("other-copy");
+    issue_branch_git(&work,&["worktree","add","-q","-b","fix/23-fix-note",reserved.to_str().unwrap()]);
+    let _hook=hooks::install(store.clone(),fake("success"));
+    let issue=started_issue_for_branch();
+    let (started,_,branch)=branch_at_issue_admission(&t,Origin {as_runtime_command:true,issue:Some(issue.clone()),..Default::default()},None);
+    assert_eq!(branch,"locust/codec","Git's refusal is quiet; the turn still starts in its own copy");
+    assert_eq!(issue_branch_git(&reserved,&["symbolic-ref","--short","HEAD"]),"fix/23-fix-note");
+    assert_eq!(issue_branch_git(&work,&["symbolic-ref","--short","HEAD"]),"main");
+    assert_eq!(crate::github_issues::remembered(&store,started.turn.as_ref().unwrap()),Some(issue));
+}
+
+#[test]
+fn job217_issue_admission_never_uses_an_apps_named_folder_as_an_issue_copy() {
+    let (t,store,work)=issue_branch_fixture(true);
+    let _hook=hooks::install(store.clone(),fake("success"));
+    let (_,_,branch)=branch_at_issue_admission(&t,Origin {
+        folder:Some(work.clone()),started_by:Some(json!({"kind":"mcp","folder":work.to_string_lossy()})),
+        issue:Some(started_issue_for_branch()),..Default::default()
+    },None);
+    assert_ne!(branch,"fix/23-fix-note");
+    assert_eq!(issue_branch_git(&work,&["branch","--list","fix/23-fix-note"]),"");
+    assert_eq!(issue_branch_git(&work,&["symbolic-ref","--short","HEAD"]),"main");
+}
+
+#[test]
+fn job217_issue_admission_refused_before_folder_resolution_never_checks_out_a_branch() {
+    let (t,store,work)=issue_branch_fixture(true);
+    let _hook=hooks::install(store,fake("success"));
+    let outcome=send_from(job(&t,None,""),Origin {as_runtime_command:true,issue:Some(started_issue_for_branch()),..Default::default()});
+    assert!(outcome.is_err());
+    assert!(ledgers(&t).is_empty());
+    assert!(!work.join(".locust/worktrees/tm_codec").exists());
+    assert_eq!(issue_branch_git(&work,&["branch","--list","fix/23-fix-note"]),"");
 }

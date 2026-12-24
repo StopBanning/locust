@@ -644,7 +644,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                 body
             }
             ledger::Item::CarryOn { conversation_id, from, why } => {
-                if crate::failed_turn_cards::carry_on_held_back(s) {
+                if crate::failed_turn_cards::carry_on_held_back(s, conversation_id) {
                     continue;
                 }
                 let l = crate::look::controls::Look::of(p);
@@ -1134,6 +1134,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     }
     messages = messages.children(call_at(Place::End));
     messages = messages.children(peer_thread::live_relay_rows(s, p));
+    messages = messages.children(crate::failed_turn_cards::persistence_card(s, p));
     if let Some(pane) = &s.ledger
         && !pane.snapshot.tip.is_empty()
         && let Some(command) = s.running_checks.get(&pane.snapshot.tip)
@@ -3003,37 +3004,43 @@ mod user_link_tests {
     fn makes_a_bare_pull_request_in_the_persons_message_a_link_and_a_bare_issue_one_too() {
         let render_msg = |body: &str| {
             TEST_BODY.with(|b| *b.borrow_mut() = body.to_owned());
-            let mut s = State::default();
-            s.pr.record_opened_urls = true;
-            let mut rt = rune::Runtime::new(s, test_view, (800.0, 300.0), rune::Env::new(true, 1.0));
+            let mut rt = rune::Runtime::new(State::default(), test_view, (800.0, 300.0), rune::Env::new(true, 1.0));
             rt.frame(0.0);
             rt
         };
+        let says = |rt: &rune::Runtime<State>, words: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(words));
+        const ISSUE: &str = "https://github.com/acme/app/issues/3";
+        const PULL: &str = "https://github.com/acme/app/pull/42";
 
         let plain = render_msg("The first thing");
-        assert!(plain.find("user-link").is_none());
-        assert!(plain.elements().iter().any(|e| e.text.as_deref() == Some("The first thing")));
+        assert!(plain.find(ISSUE).is_none());
+        assert!(says(&plain, "The first thing"));
 
         let mut bare_issue = render_msg("See https://github.com/acme/app/issues/3");
-        let issue_el = bare_issue.elements().into_iter().find(|e| e.key.as_deref() == Some("user-link")).expect("bare issue link");
-        assert_eq!(issue_el.role, "link");
-        assert_eq!(issue_el.text.as_deref(), Some("https://github.com/acme/app/issues/3"));
-        let (x, y) = bare_issue.find("user-link").unwrap();
+        assert!(says(&bare_issue, "See https://github.com/acme/app/issues/3"));
+        let (x, y) = bare_issue.find(ISSUE).expect("bare issue link");
         bare_issue.pointer_down(x, y);
         bare_issue.pointer_up(x, y);
         bare_issue.frame(0.0);
-        assert_eq!(bare_issue.state.pr.opened_urls, vec!["https://github.com/acme/app/issues/3"]);
+        assert_eq!(bare_issue.state.opened_links, [ISSUE]);
 
         let bare_pr = render_msg("Opened https://github.com/acme/app/pull/42 today");
-        let pr_el = bare_pr.elements().into_iter().find(|e| e.key.as_deref() == Some("user-link")).expect("bare pr link");
-        assert_eq!(pr_el.text.as_deref(), Some("https://github.com/acme/app/pull/42"));
-        assert!(bare_pr.elements().iter().any(|e| e.text.as_deref() == Some("Opened ")));
+        assert!(bare_pr.find(PULL).is_some(), "bare pr link");
+        assert!(says(&bare_pr, "Opened https://github.com/acme/app/pull/42 today"));
 
         let md_issue = render_msg("See [the issue](https://github.com/acme/app/issues/3).");
-        let md_el = md_issue.elements().into_iter().find(|e| e.key.as_deref() == Some("user-link")).expect("markdown issue link");
-        assert_eq!(md_el.text.as_deref(), Some("the issue"));
-        assert_eq!(md_el.label.as_deref(), Some("https://github.com/acme/app/issues/3"));
+        assert!(md_issue.find(ISSUE).is_some(), "markdown issue link");
+        assert!(says(&md_issue, "See the issue (github.com)."));
         assert!(md_issue.find("pr-link-chip").is_none());
+
+        // ThreadItems.tsx:67-79: any web link the person wrote opens, not only GitHub's.
+        const RUN: &str = "https://ci.example.com/runs/4";
+        let mut elsewhere = render_msg("Look at [the run](https://ci.example.com/runs/4) first");
+        let (x, y) = elsewhere.find(RUN).expect("a link to another site");
+        elsewhere.pointer_down(x, y);
+        elsewhere.pointer_up(x, y);
+        elsewhere.frame(0.0);
+        assert_eq!(elsewhere.state.opened_links, [RUN]);
     }
 }
 

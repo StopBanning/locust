@@ -526,6 +526,7 @@ fn begin_ledger(
     tx.settle();
     // App.tsx: a run built from the saved record is `restored`; one this window is waiting on is live.
     s.ledger_restored = after_tip.is_none();
+    s.opened_live_owner = None;
     let Some(dir) = ledger_dir() else {
         s.status = "Locust's data folder could not be found.".into();
         s.status_tone = StatusTone::Red;
@@ -533,6 +534,7 @@ fn begin_ledger(
     };
     people_panel::refresh_memories(s);
     s.ledger_job.cancel();
+    s.ledger_disk_job.cancel();
     if s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()) != Some(id.as_str()) {
         s.earlier_turn_budgets.clear();
         s.calls = call_words::ThreadCalls::default();
@@ -564,10 +566,7 @@ fn begin_ledger(
                     // Kept as its reader left it: drawn at once. Changed since, or its reader lost to a poll in flight
                     // when it was left: the thread stays on screen and the first poll reads what changed.
                     let worker = match kept.worker.take() {
-                        Some(worker) => {
-                            reread = worker.changed_on_disk();
-                            worker
-                        }
+                        Some(worker) => worker,
                         None => {
                             reread = true;
                             native::session_for(dir.clone(), id.clone(), folder.as_deref())
@@ -593,6 +592,13 @@ fn begin_ledger(
     s.ledger_history = worker.history_projection().filter(|_| items == snapshot.items)
         .map(|history| ((items.as_ptr() as usize, items.len()), history));
     let loading = items.is_empty() || reread;
+    // App.tsx:7580–7616 shows an already read run immediately. A finished
+    // parked Session needs only the first ordinary disk probe, not a stat
+    // of every turn on this press or a new history read when unchanged.
+    let parked_idle = reopened && !loading && !snapshot.running && after_tip.is_none();
+    if parked_idle {
+        s.ledger_disk_check_at = 0.0;
+    }
     // A parked conversation says what it last said (the reader's next poll confirms it), not "Working…".
     let reopened_state = (reopened && !loading).then(|| (snapshot.running || after_tip.is_some(), snapshot.failed));
     s.ledger = Some(LedgerPane {
@@ -606,7 +612,7 @@ fn begin_ledger(
         dir,
         snapshot,
         cold_tip,
-        due: 0.0,
+        due: if parked_idle { f64::INFINITY } else { 0.0 },
         loading,
         after_tip,
         after_tip_deadline: None,
@@ -786,6 +792,9 @@ fn read_engine_presentation(s: &mut State) -> Option<std::sync::Arc<locust_core:
     let answer = locust_core::engine_api::api().presentation_snapshot();
     s.engine_presentation_known = answer.is_some();
     if let Some(known) = &answer {
+        if let Some(failures) = &known.ledger_failures {
+            s.ledger_failures.clone_from(failures);
+        }
         s.engine_presentation = Some(known.clone());
     }
     answer
@@ -1047,6 +1056,15 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if !s.sending.is_pending()
         && let Some(pane) = s.ledger.as_mut()
     {
+        // An answer can land just after a take. Use the pending observation
+        // first so a new cadence request cannot overwrite it.
+        let disk_pending = s.ledger_disk_job.is_pending();
+        if !disk_pending
+            && let Some(probe) = s.ledger_disk_job.take()
+            && pane.worker.as_ref().is_some_and(|worker| worker.holds_disk_probe(&probe))
+        {
+            pane.due = pane.due.min(now);
+        }
         if check_just_finished {
             pane.due = now;
         }
@@ -1075,6 +1093,9 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if pollable {
             if now >= pane.due {
                 if let Some(mut worker) = pane.worker.take() {
+                    // Any old stamp receipt is for the Session's previous
+                    // read, not the one about to begin.
+                    s.ledger_disk_job.cancel();
                     pane.due = f64::INFINITY;
                     // Whether the tip started cold is read once per tip: its first record says.
                     let known = pane.cold_tip.clone();
@@ -1099,18 +1120,25 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             } else if pane.worker.is_some() {
                 tx.wake_after(Duration::from_secs_f64((pane.due - now).max(0.0)));
             }
-        } else if now >= s.ledger_disk_check_at
+        } else if !disk_pending && now >= s.ledger_disk_check_at
             && let Some(worker) = pane.worker.as_ref()
         {
             // A finished conversation is read again when its record changes on disk, as Electron's ledger reader
             // re-reads a watched file: a relayed turn that started and ended between two polls, or a relay note
-            // written after the last run let go, would otherwise never reach the open thread (CI 6 Dec 2026,
-            // relay_stops_at_hop_cap: the pane still showed only the first share). A stat of its files, once a second.
+            // written after the last run let go, would otherwise never reach the open thread.
+            // Keep the existing one-second cadence, with the real Session and
+            // its last known snapshot still on the pane. A metadata-only
+            // request wakes only on change; the ordinary reader then polls.
             s.ledger_disk_check_at = now + 1.0;
-            if worker.changed_on_disk() {
-                pane.due = now;
-                tx.wake_after(Duration::ZERO);
-            }
+            #[cfg(test)]
+            let read = s.ledger_disk_test.take();
+            s.ledger_disk_job.request_opt(worker.disk_probe(), move |probe| {
+                #[cfg(test)]
+                let changed = read.map_or_else(|| probe.changed_on_disk(), |read| read(&probe));
+                #[cfg(not(test))]
+                let changed = probe.changed_on_disk();
+                changed.then_some(probe)
+            });
         }
     }
     changed
@@ -1122,18 +1150,33 @@ fn door_roster() -> Result<Vec<Teammate>, String> {
     Engine::local().and_then(|engine| engine.teammates())
 }
 
-fn choose_engine() -> Result<(Kind, Vec<Teammate>), String> {
-    let chosen = native::choose(
-        native::forced(),
-        door_roster,
-        native::load_roster,
-    )?;
-    if chosen.0 == Kind::Native {
+/// App.tsx:3915–3938 lands the roster and its profile together. The worker
+/// owns the disk read for the native roster, its looks, and its saved instructions.
+fn read_team(held: Option<Kind>, store: Option<store::Store>) -> Result<(Kind, Vec<Teammate>, Option<serde_json::Value>), String> {
+    let store = store.or_else(native::store);
+    let mut profile = None;
+    let mut read_native = || {
+        let Some(store) = &store else { return native::load_roster() };
+        let raw = people::team(store)?;
+        let roster = native::parse_roster(&raw.to_string())?;
+        profile = Some(raw);
+        Ok(roster)
+    };
+    let choose = held.is_none();
+    let (kind, roster) = match held {
+        Some(Kind::Native) => read_native().map(|team| (Kind::Native, team)),
+        Some(Kind::Door) => door_roster().map(|team| (Kind::Door, team)),
+        None => native::choose(native::forced(), door_roster, read_native),
+    }?;
+    if choose && kind == Kind::Native {
         join_engine(true);
         open_door();
         open_phone();
     }
-    Ok(chosen)
+    if kind == Kind::Door {
+        profile = store.as_ref().and_then(|store| people::team(store).ok());
+    }
+    Ok((kind, roster, profile))
 }
 
 /// Plan E3: this process joins the one engine, starting it when none answers, so a turn begun in the window, Quick Ask,
@@ -1180,12 +1223,44 @@ fn load_team_for(s: &mut State, held_engine: Option<Kind>) {
     s.load_error = None;
     s.status = "Loading teammates…".into();
     s.status_tone = StatusTone::Muted;
-    s.team.request(held_engine, |kind| match kind {
-        Some(Kind::Native) => native::load_roster().map(|team| (Kind::Native, team)),
-        Some(Kind::Door) => door_roster().map(|team| (Kind::Door, team)),
-        None => choose_engine(),
+    #[cfg(test)]
+    let hold = s.team_read_hold.take();
+    s.team.request((held_engine, s.data.clone()), move |(kind, store)| {
+        let answer = read_team(kind, store);
+        #[cfg(test)]
+        if let Some(hold) = hold { hold(); }
+        answer
     });
     refresh_recent(s);
+}
+
+fn poll_team(s: &mut State) -> bool {
+    if let Some(result) = s.team.take() {
+        startup_mark!("team");
+        match result {
+            Ok((kind, team, profile)) => {
+                let changed_engine = s.engine != Some(kind);
+                s.engine = Some(kind);
+                // An unreadable profile is not an empty roster's instructions.
+                // Keep the previous raw answer; never reread the files on this poll.
+                apply_team_inner(s, team, profile, false);
+                // `read_team` joined the shared engine before this answer, so who is running can now be asked.
+                if kind == Kind::Native {
+                    compare_view::recover_after_join(s);
+                }
+                // The first list was asked before the engine was known; native reads its own folder too.
+                if changed_engine && !list_read_holds(s) {
+                    refresh_recent(s);
+                }
+            }
+            Err(error) => {
+                s.status = error.clone();
+                s.status_tone = StatusTone::Red;
+                s.load_error = Some(error);
+            }
+        }
+        true
+    } else { false }
 }
 
 fn setup(s: &mut State, waker: Waker) {
@@ -1208,6 +1283,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     attention_watch::set_waker(s, waker.clone());
     home_panel::set_away_waker(s, waker.clone());
     remote_control_card::set_waker(s, waker.clone());
+    remote_mcp_card::set_waker(s, waker.clone());
     backup_section::set_waker(s, waker.clone());
     #[cfg(target_os = "macos")]
     {
@@ -1275,8 +1351,12 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.import_dialog.list_job.set_waker(waker.clone());
     s.import_dialog.import_job.set_waker(waker.clone());
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
+    step_pictures::set_waker(s, waker.clone());
+    s.folder_empty_read.job.set_waker(waker.clone());
+    pdf_pages_ui::set_waker(s, waker.clone());
     file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
+    s.ledger_disk_job.set_waker(waker.clone());
     s.beside_job.set_waker(waker.clone());
     s.limits_job.set_waker(waker.clone());
     usage_panel::set_waker(s, waker.clone());
@@ -1286,11 +1366,16 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.pet_picks.remove_job.set_waker(waker.clone());
     *s.pet_faces.waker.borrow_mut() = Some(waker.clone());
     s.people_panel.month_job.set_waker(waker.clone());
+    s.people_panel.lesson_job.set_waker(waker.clone());
+    s.people_panel.skill_job.set_waker(waker.clone());
+    s.routines.shelf_job.set_waker(waker.clone());
+    s.tune_ledger.set_waker(waker.clone());
     s.people_panel.share_card_job.set_waker(waker.clone());
     people_panel::set_voice_preview_waker(s, waker.clone());
     s.rooms.load_job.set_waker(waker.clone());
     scout_cards::setup_wakers(s, &waker);
     phone_section::setup(s, waker.clone());
+    your_account_section::setup(s, waker.clone());
     s.rooms.change_job.set_waker(waker.clone());
     s.rooms.action_job.set_waker(waker);
     if !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && !s.demo && s.session_places.is_none() {
@@ -1352,6 +1437,9 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
         });
     }
     startup_mark!("startup_folder");
+    if startup && !s.demo && !SCENE_RUN.load(std::sync::atomic::Ordering::Relaxed) {
+        compare_view::recover_once_joined(s);
+    }
     if startup && !cfg!(test) && !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
         home_panel::begin_startup_boot(s, std::env::args().any(|arg| arg == "--background"));
     }
@@ -1513,6 +1601,7 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
+    if recent_owner_waiting(s) { return false; }
     if compare_view::asked(s).is_some() {
         return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)
             && (!s.draft.text.trim().is_empty() || !s.attached.is_empty() || !s.page_points.chips.is_empty());
@@ -1545,7 +1634,7 @@ fn can_send(s: &State) -> bool {
 }
 
 fn can_queue(s: &State) -> bool {
-    !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
+    !recent_owner_waiting(s) && !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
         && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
@@ -2114,6 +2203,15 @@ fn list_read_holds(s: &State) -> bool {
             || native::store().and_then(|store| store.ledger_dir().ok()).is_some_and(|dir| dir.is_dir()))
 }
 
+type OwnerNames = (HashMap<String, String>, HashMap<String, String>);
+
+fn recent_owner_answer(store: Option<&store::Store>, last: OwnerNames) -> (OwnerNames, bool) {
+    match store.and_then(|store| people::presentation_owners(store).ok()) {
+        Some(owners) => (owners, true),
+        None => (last, false),
+    }
+}
+
 fn refresh_recent(s: &mut State) {
     if s.demo {
         return;
@@ -2124,7 +2222,12 @@ fn refresh_recent(s: &mut State) {
     let on_native = s.engine == Some(Kind::Native);
     s.recents.cancel();
     // The window's first list is the newest screenful, and the whole list is read right behind it (ledger_warming.rs).
-    s.recents.request_staged(on_native, |on_native, first| {
+    // A refused profile read is not a known empty owner map. Capture the
+    // last landed IDs and names with the request, just like the list itself.
+    let last_owners = s.mission_owners.clone();
+    let last_names = s.recent.iter().filter(|row| last_owners.contains_key(&row.id) && !row.teammate.is_empty())
+        .map(|row| (row.id.clone(), row.teammate.clone())).collect::<HashMap<_, _>>();
+    s.recents.request_staged((on_native, last_owners, last_names), |(on_native, last_owners, last_names), first| {
         // Electron's folder (read-only) and native's own, merged newest first; native rows are marked.
         let listed = if first { native::list_first(on_native) } else { native::list_recent(native::MAX_LISTED_MISSIONS, on_native) };
         if let Some(listed) = listed {
@@ -2133,8 +2236,8 @@ fn refresh_recent(s: &mut State) {
                 locust_core::diagnostic_log::this_session().check_read(store.root(), listed.summaries.iter().map(|m| m.mission_id.as_str()));
             }
             // The teammate each conversation belongs to, by name, as Electron's list shows it; the agent when unknown.
-            let owners = native::store().map(|store| locust_core::people::owner_names(&store)).unwrap_or_default();
             let store_opt = native::store();
+            let ((mission_owners, owners), owner_read) = recent_owner_answer(store_opt.as_ref(), (last_owners, last_names));
             let workroom_messages = store_opt
                 .as_ref()
                 .map(|st| {
@@ -2143,16 +2246,6 @@ fn refresh_recent(s: &mut State) {
                         .messages
                         .into_iter()
                         .map(|m| (m.message_id.clone(), m))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mission_owners = store_opt
-                .as_ref()
-                .and_then(|st| locust_core::people::team(st).ok())
-                .and_then(|t| t["missionOwners"].as_object().cloned())
-                .map(|obj| {
-                    obj.into_iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2185,7 +2278,7 @@ fn refresh_recent(s: &mut State) {
                     updated: m.updated.clone(),
                 })
                 .collect();
-            return Ok(RecentBatch {
+            return Ok((RecentBatch {
                 rows,
                 summaries: listed
                     .summaries
@@ -2198,22 +2291,22 @@ fn refresh_recent(s: &mut State) {
                 local: true,
                 total: listed.total,
                 damage: listed.damage,
-            });
+            }, owner_read));
         }
         if on_native {
             return Err("Local conversations could not be read.".to_string());
         }
         // An unreadable local folder falls back to MCP and its visibility rules.
-        Ok(RecentBatch {
+        Ok((RecentBatch {
             rows: Engine::local()?.conversations()?,
             summaries: HashMap::new(),
             workroom_messages: HashMap::new(),
-            mission_owners: HashMap::new(),
+            mission_owners: last_owners,
             relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
             local: false,
             total: None,
             damage: native::ListDamage::default(),
-        })
+        }, false))
     });
 }
 
@@ -2230,6 +2323,7 @@ fn detach(s: &mut State) {
     s.waiting.cancel();
     s.opening.cancel();
     s.ledger_job.cancel();
+    s.ledger_disk_job.cancel();
     // A dispatched send is unknown until the host answers. Only untracked, never-dispatched text can come back now.
     let flight = s.flight.take();
     if !awaiting_host && let Some(message) = flight.and_then(|f| f.message) {
@@ -2355,19 +2449,20 @@ fn take_team_connectors(s: &mut State, team: serde_json::Value) {
     }
     s.teammate_connectors = map;
     // Keep template starters and custom role titles ready before the Team screen opens.
+    s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
     s.people_panel.team = team;
 }
 
 fn apply_team(s: &mut State, team: Vec<Teammate>) {
-    apply_team_inner(s, team, None);
+    apply_team_inner(s, team, None, true);
 }
 
 /// A worker has already read the roster used for the reply; do not read it again on the window thread.
 fn apply_team_loaded(s: &mut State, team: Vec<Teammate>, loaded: serde_json::Value) {
-    apply_team_inner(s, team, Some(loaded));
+    apply_team_inner(s, team, Some(loaded), false);
 }
 
-fn apply_team_inner(s: &mut State, team: Vec<Teammate>, loaded: Option<serde_json::Value>) {
+fn apply_team_inner(s: &mut State, team: Vec<Teammate>, loaded: Option<serde_json::Value>, read_if_missing: bool) {
     let selected = s.teammates.get(s.selected).map(|t| t.id.clone());
     for old in &s.teammates {
         let same_runtime = team
@@ -2386,7 +2481,7 @@ fn apply_team_inner(s: &mut State, team: Vec<Teammate>, loaded: Option<serde_jso
     if let Some(loaded) = loaded {
         s.looks = native::parse_looks(&loaded.to_string());
         take_team_connectors(s, loaded);
-    } else {
+    } else if read_if_missing {
         sync_teammate_connectors(s);
         s.looks = native::load_looks();
     }
@@ -2444,6 +2539,7 @@ fn recent_run_owner<'a>(s: &'a State, mission_id: &str) -> Option<&'a str> {
 }
 
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
+    s.pending_open_owner = None;
     let previous_draft = conversation_draft_key(s);
     crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
@@ -2454,9 +2550,13 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     }
     if let Some(summary) = s.ledger_summaries.get(&row.id).cloned() {
         // status.ts:1077–1099, App.tsx:7631–7637: the shown run's owner is fresher than
-        // the saved owner map. Capture it before detaching the observer for the old view.
-        let owner = recent_run_owner(s, &row.id).map(str::to_owned)
-            .or_else(|| s.data.as_ref().and_then(|store| locust_core::people::owner_of(store, &row.id)));
+        // the renderer's already held missionOwnersRef. Capture it before detaching
+        // the observer, but never make a new blocking profile read on the press.
+        let live_owner = recent_run_owner(s, &row.id).map(str::to_owned);
+        let opened_live_owner = live_owner.as_ref().map(|owner| (row.id.clone(), owner.clone()));
+        let owner = live_owner.or_else(|| sidebar::known_owner(s, &row.id).map(str::to_owned));
+        let owner_unknown = owner.is_none() && !s.mission_owners_known && s.data.is_some();
+        let pending_owner = owner_unknown.then(|| (row.id.clone(), !s.recents.is_pending()));
         let header = recent_header(s, &summary, owner.as_deref());
         detach_keeping_reader(s);
         s.own_turn = None;
@@ -2470,6 +2570,8 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         // An unowned conversation must not leave the previous teammate selected.
         s.selected = s.teammates.iter().position(|mate| mate.id == header.id).unwrap_or(usize::MAX);
         begin_ledger(s, row.id, row.title, header, None, tx);
+        s.pending_open_owner = pending_owner;
+        s.opened_live_owner = opened_live_owner;
         switch_recent_draft(s, previous_draft);
         return;
     }
@@ -2518,6 +2620,48 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         s.opening_conversation = Some(row.id.clone());
         s.opening
             .request(row.id, |id| Engine::local()?.reply(&id, 0));
+    }
+}
+
+/// An unknown owner is not the same as a known unowned conversation.
+fn recent_owner_waiting(s: &State) -> bool {
+    crate::pages::is(s, crate::pages::Page::Conversation)
+        && s.pending_open_owner.as_ref().is_some_and(|(id, _)| {
+            s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()) == Some(id.as_str())
+        })
+}
+
+/// The ordinary history answer gives the owner to an open whose first frame
+/// was made before that profile arrived. No second reader and no navigation.
+fn land_pending_open_owner(s: &mut State) {
+    if !s.mission_owners_known { return; }
+    let Some((id, _)) = s.pending_open_owner.take() else { return };
+    let Some(pane) = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id.as_deref() == Some(id.as_str())) else { return };
+    let owner = recent_run_owner(s, &id).or_else(|| sidebar::known_owner(s, &id));
+    let Some(index) = owner.and_then(|owner| s.teammates.iter().position(|mate| mate.id == owner)) else { return };
+    let old = &pane.header;
+    let mut owner = s.teammates[index].clone();
+    owner.runtime = old.runtime.clone().or(owner.runtime);
+    owner.model = old.model.clone().or(owner.model);
+    owner.busy = old.busy;
+    let folder_changed = old.folder != owner.folder;
+    let pane = s.ledger.as_mut().unwrap();
+    pane.header = owner.clone();
+    s.selected = index;
+    if let Some(flight) = s.flight.as_mut().filter(|flight|
+        flight.conversation_id.as_deref() == Some(id.as_str()) && flight.teammate_id == LEDGER_TARGET)
+    {
+        flight.teammate_id = owner.id.clone();
+        flight.header = Some(owner.clone());
+    }
+    if folder_changed {
+        // The old Session was opened without this owner's folder. Keep the
+        // drawn words until its correct workspace reader answers.
+        s.ledger_job.cancel();
+        s.ledger_disk_job.cancel();
+        pane.worker = Some(bench_replay(native::session_for(pane.dir.clone(), id.clone(), owner.folder.as_deref()), &id).with_history_projection());
+        pane.due = 0.0;
+        pane.loading = true;
     }
 }
 
@@ -3076,13 +3220,35 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
 
 fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
     // The list shows the moment it is read; its newest records warm behind it (ledger_warming.rs).
-    let landed = match s.recents.take() {
-        Some(Ok(batch)) => Some(Ok(ledger_warming::stage(s, batch))),
+    let landed = match s.recents.take_answer() {
+        Some(Ok((mut batch, owner_read))) => {
+            if owner_read {
+                s.mission_owners_known = true;
+            } else {
+                // A read that was outstanding while an owner was assigned
+                // must not put back the old snapshot it started with.
+                batch.mission_owners = s.mission_owners.clone();
+                if !s.mission_owners_known {
+                    for (id, owner) in s.people_panel.team["missionOwners"].as_object().into_iter().flatten() {
+                        if let Some(owner) = owner.as_str() {
+                            batch.mission_owners.entry(id.clone()).or_insert_with(|| owner.to_owned());
+                        }
+                    }
+                }
+                for row in &mut batch.rows {
+                    if let Some(name) = batch.mission_owners.get(&row.id)
+                        .and_then(|id| s.teammates.iter().find(|t| &t.id == id)).map(|t| &t.name)
+                    { row.teammate = name.clone(); }
+                }
+            }
+            Some(Ok(ledger_warming::stage(s, batch)))
+        }
         Some(Err(words)) => Some(Err(words)),
         None => None,
     };
     let warmed = ledger_warming::take(s);
     if let Some(result) = landed {
+        if let Some((_, ask)) = &mut s.pending_open_owner { *ask = false; }
         // The core's first read of the data folder has reached the window (`--startup-times`' first poll).
         startup_mark!(startup_times::FIRST_POLL);
         match result {
@@ -3115,6 +3281,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                     }
                 }
                 s.mission_owners = batch.mission_owners;
+                land_pending_open_owner(s);
                 s.relay_hop_cap = batch.relay_hop_cap;
                 s.ledger_available = batch.local;
                 s.recent_total = batch.total;
@@ -3137,6 +3304,14 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
             }
         }
         return true;
+    }
+    // If no already-asked history result exists, this explicit open asks
+    // the existing list reader once. A failed read is never an automatic retry.
+    if !s.recents.is_pending() && recent_owner_waiting(s)
+        && s.pending_open_owner.as_ref().is_some_and(|(_, ask)| *ask)
+    {
+        if let Some((_, ask)) = &mut s.pending_open_owner { *ask = false; }
+        refresh_recent(s);
     }
     warmed
 }
@@ -3265,12 +3440,13 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     let deleted = sidebar::poll_deleting(s);
     let closing = quit_guard_dialog::poll_close(s, tx);
     let copy_removed = own_copies::poll_remove(s);
-    let folders_applied = restored_folders_card::poll_apply(s);
+    let folders_applied = restored_folders_card::poll_apply(s) | restored_folders_card::poll_scan(s,tx);
     let approval_answered = approval_card::poll_replies(s);
     let record_saved = save_record::poll(s, tx);
     let copies_saved = handed_files::poll_copies(s, tx);
     let text_attached = composer_wiring::poll_text_attachments(s);
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | terminal_resumed | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached;
+    let file_opened = reply_actions::poll_file_open(s);
+    let seen = idle_teammate::poll_folder(s) | home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | terminal_resumed | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached | file_opened;
     if s.demo {
         return seen;
     }
@@ -3295,6 +3471,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= remote_control_card::poll(s, now, tx);
     changed |= remote_mcp_card::poll(s);
     changed |= phone_section::poll_window(s, now, tx);
+    changed |= your_account_section::poll(s, now, tx);
     changed |= settings_panel::sync_code_font(s, tx);
     let account_changed = agent_accounts_card::poll(s);
     changed |= account_changed;
@@ -3531,26 +3708,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         }
     }
 
-    if let Some(result) = s.team.take() {
-        changed = true;
-        startup_mark!("team");
-        match result {
-            Ok((kind, team)) => {
-                let changed_engine = s.engine != Some(kind);
-                s.engine = Some(kind);
-                apply_team(s, team);
-                // The first list was asked before the engine was known; native reads its own folder too.
-                if changed_engine && !list_read_holds(s) {
-                    refresh_recent(s);
-                }
-            }
-            Err(error) => {
-                s.status = error.clone();
-                s.status_tone = StatusTone::Red;
-                s.load_error = Some(error);
-            }
-        }
-    }
+    changed |= poll_team(s);
 
     // A covering page (such as Settings) still shows the pending flight in the sidebar
     // and running count. Only move its slot once settled, and never take it through
@@ -3915,6 +4073,7 @@ fn on_quit(s: &mut State, tx: &mut Tx) {
     // Claude Code's Remote Control server ends with Locust, waited for.
     remote_control_card::dispose();
     remote_mcp_card::dispose();
+    your_account_section::dispose(s);
     phone_section::dispose(s);
     // A test's window quitting must not stop the turns of the other tests running beside it in this process (a
     // window test's on_quit stopped another's queued run seconds after it started); each test stops its own.
@@ -3979,6 +4138,7 @@ fn on_close(s: &mut State, tx: &mut Tx) {
     }
     flush_local_receipts_before_exit(s, tx);
     clear_closing_window(s, true);
+    your_account_section::dispose(s);
     phone_section::dispose(s);
     save_window_bounds();
     // Native turns live in this process: ask each to stop now and let a background thread watch them write their
@@ -4765,7 +4925,6 @@ fn open_door() {}
 fn open_phone() {
     if !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
         phone_section::open();
-        your_account_section::open();
     }
 }
 

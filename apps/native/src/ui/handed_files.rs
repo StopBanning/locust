@@ -20,11 +20,13 @@ const LINKED_OUT: &str = "That file is a link to somewhere outside the folder yo
 
 /// The file on disk, inside this conversation's folders or named by a teammate's own record (`decideTeammateFile`, 0.787),
 /// or why not (said beside the files).
+#[cfg(test)]
 fn resolved(s: &mut State, scope: &str, path: &str, asked: Asked) -> Option<PathBuf> {
     resolved_with_roots(s, scope, path, asked).map(|(file, _)| file)
 }
 
 /// The file, as `resolved`, with the folders a read of it asks its link question of (`readRoots`).
+#[cfg(test)]
 fn resolved_with_roots(s: &mut State, scope: &str, path: &str, asked: Asked) -> Option<(PathBuf, Vec<PathBuf>)> {
     match HandedRoute::capture(s, path).and_then(|route| route.resolve(asked)) {
         Ok(file) => Some(file),
@@ -95,28 +97,138 @@ fn settle_handed_copy_refusal(s: &mut State, tx: &mut Tx, key: &str, scope: &str
 /// Copy a handed text file's words (Electron's CopyButton on the file): a spreadsheet or a Word file has none to copy.
 fn copy_handed_file(s: &mut State, tx: &mut Tx, scope: &str, path: &str) {
     let key = handed_copy_key(scope, path);
-    let Some((file, read_roots)) = resolved_with_roots(s, scope, path, Asked::Copy) else {
-        settle_handed_copy_refusal(s, tx, &key, scope);
-        return;
-    };
-    // A link in the folder that leads out of it is not the folder's to read (Electron's text channel, SEC-01).
-    if !crate::file_menu::inside_on_disk(&file, &read_roots) {
-        s.handed_file_refusal = Some((scope.to_owned(), LINKED_OUT.into()));
-        settle_handed_copy_refusal(s, tx, &key, scope);
-        return;
-    }
-    // The same reading as the viewer's (Electron's CopyButton asks `readTextFile`): a spreadsheet or a Word file has no
-    // text to copy as it is; a kind of file a teammate does not write to be read, a folder, a file not there and a file
-    // past a quarter of a megabyte are each refused in the viewer's own words.
-    match locust_core::text_files::read_for_copy(path, &file) {
-        Ok(text) => {
-            s.handed_file_refusal = None;
-            crate::reply_actions::request_copy_for(tx, text, key);
-        }
+    match HandedRoute::capture(s, path) {
+        Ok(route) => ask_file_action(s, scope, FileAction::Copy(route, path.to_owned())),
         Err(why) => {
             s.handed_file_refusal = Some((scope.to_owned(), why));
             settle_handed_copy_refusal(s, tx, &key, scope);
         }
+    }
+}
+
+/// A press can read every ledger to prove a name, then wait for the file or
+/// the file manager. Thread.tsx:118–128,176–187 asks the host asynchronously.
+enum FileAction {
+    Show(HandedRoute),
+    ShowViewer(SaveAuthority),
+    Copy(HandedRoute, String),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct FileActionOrigin {
+    address: CopyOrigin,
+    visit: u64,
+    folder: Option<String>,
+}
+impl FileActionOrigin {
+    fn current(s: &State, scope: &str) -> Self {
+        Self {
+            address: CopyOrigin::current(s, scope),
+            visit: s.page_visit,
+            folder: selected_conversation(s).and_then(|(t, _)| t.folder.clone()),
+        }
+    }
+}
+
+pub(super) struct FileActionJob {
+    scope: String,
+    origin: FileActionOrigin,
+    copy_key: Option<String>,
+    job: rune::Latest<Result<Option<String>, String>>,
+}
+
+#[cfg(test)]
+type TestFileAction = std::sync::Arc<dyn Fn() + Send + Sync>;
+#[cfg(test)]
+type TestReveal = std::sync::Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+#[cfg(test)]
+thread_local! {
+    static TEST_FILE_ACTION: std::cell::RefCell<Option<TestFileAction>> = const { std::cell::RefCell::new(None) };
+    static TEST_REVEAL: std::cell::RefCell<Option<TestReveal>> = const { std::cell::RefCell::new(None) };
+}
+
+fn ask_file_action(s: &mut State, scope: &str, action: FileAction) {
+    let origin = FileActionOrigin::current(s, scope);
+    let copy_key = match &action {
+        FileAction::Copy(_, path) => Some(handed_copy_key(scope, path)),
+        _ => None,
+    };
+    let job = s.waiting.sibling().own_workers();
+    #[cfg(test)]
+    let check = TEST_FILE_ACTION.with(|slot| slot.borrow().clone());
+    #[cfg(test)]
+    let reveal = TEST_REVEAL.with(|slot| slot.borrow().clone());
+    let work = move |action| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(check) = check { check(); }
+            let show = |file: &Path| {
+                #[cfg(test)]
+                if let Some(reveal) = &reveal { return reveal(file); }
+                crate::file_menu::reveal_path(file)
+            };
+            match action {
+                FileAction::Show(route) => {
+                    let (file, _) = route.resolve(Asked::Show)?;
+                    show(&file).map(|()| None)
+                }
+                FileAction::ShowViewer(authority) => {
+                    let (_, real) = authority.check()?;
+                    show(&real.ok_or_else(|| CANNOT_REACH.to_owned())?).map(|()| None)
+                }
+                FileAction::Copy(route, path) => {
+                    let (file, roots) = route.resolve(Asked::Copy)?;
+                    // Follow the actual link before opening the text, as the
+                    // viewer does. A named path is not authority for its target.
+                    if !crate::file_menu::inside_on_disk(&file, &roots) {
+                        return Err(LINKED_OUT.into());
+                    }
+                    locust_core::text_files::read_for_copy(&path, &file).map(Some)
+                }
+            }
+        })).unwrap_or_else(|_| Err(CANNOT_REACH.into()))
+    };
+    job.request(action, work);
+    s.handed_file_actions.push(FileActionJob { scope: scope.to_owned(), origin, copy_key, job });
+}
+
+fn poll_file_actions(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.handed_file_actions.len() {
+        let Some(answer) = s.handed_file_actions[at].job.take() else { at += 1; continue };
+        let action = s.handed_file_actions.remove(at);
+        // A late read neither copies into a different conversation nor puts
+        // an old Show/Copy refusal under the newly shown answer.
+        if FileActionOrigin::current(s, &action.scope) != action.origin { continue; }
+        changed = true;
+        match answer {
+            Ok(words) => {
+                s.handed_file_refusal = None;
+                if let (Some(words), Some(key)) = (words, action.copy_key) {
+                    crate::reply_actions::request_copy_for(tx, words, key);
+                }
+            }
+            Err(why) => {
+                s.handed_file_refusal = Some((action.scope.clone(), why));
+                if let Some(key) = action.copy_key {
+                    settle_handed_copy_refusal(s, tx, &key, &action.scope);
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Tests that used to assert the same press's synchronous disk receipt wait
+/// for that receipt instead; the assertions themselves are unchanged.
+#[cfg(test)]
+pub(super) fn wait_for_file_actions_test(s: &mut State, tx: &mut Tx) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !s.handed_file_actions.is_empty() {
+        poll_file_actions(s, tx);
+        assert!(std::time::Instant::now() < until, "handed file action did not answer");
+        std::thread::yield_now();
     }
 }
 
@@ -225,7 +337,7 @@ pub(super) struct CopyJob {
 const SAVE_FAILED: &str = "The copy could not be saved. Nothing was changed.";
 
 pub(super) fn poll_copies(s: &mut State, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = poll_file_actions(s, tx);
     let mut checking = 0;
     while checking < s.handed_copy_checks.len() {
         let Some(result) = s.handed_copy_checks[checking].job.take() else { checking += 1; continue };
@@ -290,24 +402,6 @@ type TestCopy = std::sync::Arc<dyn Fn(&Path, &Path) -> Result<(), String> + Send
 #[cfg(test)]
 thread_local! { static TEST_COPY: std::cell::RefCell<Option<TestCopy>> = const { std::cell::RefCell::new(None) }; }
 
-/// FileViewer.tsx:186–206 asks only about its exact opened path. The alternate
-/// edited-file route may have opened it in a different worktree; do not re-root
-/// a relative name against the current composer or broaden the allowed roots.
-fn resolved_viewer_file(s: &mut State) -> Option<PathBuf> {
-    let path = s.file_view.as_ref()?.0.path.clone();
-    let folder = crate::reply_actions::viewer_folder(s)?;
-    let full = crate::file_menu::rooted_path(&path, folder.to_str());
-    let roots = [folder];
-    if let crate::file_menu::RevealDecision::Ok { path, .. } = crate::file_menu::decide_reveal(&full, &roots)
-        && let Ok(real) = path.canonicalize()
-        && real.is_file() && crate::file_menu::inside_on_disk(&real, &roots)
-    {
-        return Some(real);
-    }
-    s.handed_file_refusal = Some(("file-reader".into(), "Locust could not reach that file. Nothing was changed.".into()));
-    None
-}
-
 pub(super) fn save_viewer_copy(s: &mut State, _tx: &mut Tx) {
     let Some(path) = s.file_view.as_ref().map(|(target, _)| target.path.clone()) else { return };
     // The real open call retains the folder alongside its file. With no
@@ -320,16 +414,17 @@ pub(super) fn save_viewer_copy(s: &mut State, _tx: &mut Tx) {
 }
 
 pub(super) fn reveal_viewer_file(s: &mut State) {
-    let Some(file) = resolved_viewer_file(s) else { return };
-    s.handed_file_refusal = crate::file_menu::reveal_path(&file).err().map(|err| ("file-reader".into(), err));
+    let Some(path) = s.file_view.as_ref().map(|(target, _)| target.path.clone()) else { return };
+    let Some(root) = crate::reply_actions::viewer_folder(s) else { return };
+    ask_file_action(s, "file-reader", FileAction::ShowViewer(SaveAuthority::Viewer { path, root }));
 }
 
 pub(super) fn reveal_handed_file(s: &mut State, scope: &str, path: &str) {
-    if selected_conversation(s).is_none() {
-        return;
+    if selected_conversation(s).is_none() { return; }
+    match HandedRoute::capture(s, path) {
+        Ok(route) => ask_file_action(s, scope, FileAction::Show(route)),
+        Err(why) => s.handed_file_refusal = Some((scope.to_owned(), why)),
     }
-    let Some(resolved) = resolved(s, scope, path, Asked::Show) else { return };
-    s.handed_file_refusal = crate::file_menu::reveal_path(&resolved).err().map(|err| (scope.to_owned(), err));
 }
 
 // Electron shell.css:1198–1202,1285–1292,1306–1317.

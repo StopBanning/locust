@@ -46,8 +46,13 @@ fn compare_drafted_points_do_not_overwrite_typed_criteria() {
         .or_default()
         .replace_text("My own hand-typed criteria");
 
-    assert!(poll(&mut s));
-    assert!(!s.compare.drafting);
+    // The draft's record is read on a worker; its answer lands on a later poll.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !(poll(&mut s) && !s.compare.drafting) {
+        assert!(std::time::Instant::now() < until, "the drafted points never landed");
+        std::thread::yield_now();
+    }
+    assert_eq!(s.compare.draft_mission_id, None);
     assert_eq!(
         s.compare.criteria.get(&cmp_id).map(|e| e.text.as_str()),
         Some("My own hand-typed criteria"),

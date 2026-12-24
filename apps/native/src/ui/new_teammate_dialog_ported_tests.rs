@@ -97,7 +97,8 @@ fn state(teammate: Option<Value>) -> State {
 }
 
 /// The dialog alone, in a window tall enough to show the whole body, as Electron's tests render the whole markup.
-fn draw(s: State) -> Runtime<State> {
+fn draw(mut s: State) -> Runtime<State> {
+    wait_for_skills_test(&mut s);
     let mut rt = Runtime::new(s, |s, _| rune::col().items_start().child(edit_form(s, &Palette::new(true))), (1100.0, 4000.0), Env::new(true, 1.0));
     for _ in 0..6 {
         rt.frame(0.05);
@@ -268,13 +269,13 @@ fn with_skill(runtime: &str, model: &str) -> (Temp, State) {
     locust_core::teammate_skills::add(&store, "tm_wren", &skill, None).unwrap();
     let mut s = state(Some(mate));
     s.data = Some(store);
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     edit(&mut s, Some("tm_wren"));
     (root, s)
 }
 
 #[test]
 fn editing_a_teammate_reads_each_skill_once_across_redraws() {
-    use locust_core::teammate_skills::take_skill_body_reads;
     let (_root, mut s) = with_skill("claude", "sonnet");
     let second = locust_core::tune::TuneSkill {
         name: "follow-the-evidence".into(),
@@ -282,7 +283,8 @@ fn editing_a_teammate_reads_each_skill_once_across_redraws() {
         body: "Follow the evidence.".into(),
     };
     locust_core::teammate_skills::add(s.data.as_ref().unwrap(), "tm_wren", &second, None).unwrap();
-    take_skill_body_reads();
+    // A new edit may overtake the first requested snapshot; start with the real current store.
+    s.people_panel.skill_scope = None;
     edit(&mut s, Some("tm_wren"));
     let mut rt = draw(s);
     for _ in 0..8 {
@@ -291,12 +293,11 @@ fn editing_a_teammate_reads_each_skill_once_across_redraws() {
     }
     assert!(texts(&rt).iter().any(|t| t == "check-the-cause"));
     assert!(texts(&rt).iter().any(|t| t == "follow-the-evidence"));
-    assert_eq!(take_skill_body_reads(), 2, "each SKILL.md reads once across redraws");
+    assert_eq!(rt.state.people_panel.skills.body_reads, 2, "each SKILL.md reads once across redraws");
 }
 
 #[test]
 fn polling_an_open_skill_dialog_notices_an_external_body_edit_and_remove() {
-    use locust_core::teammate_skills::take_skill_body_reads;
     let (_root, mut s) = with_skill("claude", "sonnet");
     crate::pages::show(&mut s, crate::pages::Page::Team);
     let path = s.data.as_ref().unwrap().root().join("teammate-skills/tm_wren/check-the-cause/SKILL.md");
@@ -305,18 +306,66 @@ fn polling_an_open_skill_dialog_notices_an_external_body_edit_and_remove() {
     };
     let mut rt = draw(s);
     assert_eq!(body(&rt.state).as_deref(), Some("Read the failure first."));
-    take_skill_body_reads();
+    let reads = rt.state.people_panel.skills.body_reads;
     super::poll(&mut rt.state);
-    assert_eq!(take_skill_body_reads(), 0, "an unchanged poll reads no skill bodies");
+    wait_for_skills_test(&mut rt.state);
+    assert_eq!(rt.state.people_panel.skills.body_reads - reads, 0, "an unchanged poll reads no skill bodies");
     std::fs::write(path, "Read the edited failure instead.").unwrap();
-    assert!(super::poll(&mut rt.state), "body edit changes the dialog snapshot");
-    assert_eq!(take_skill_body_reads(), 1, "a changed body is read once");
+    let changed = super::poll(&mut rt.state);
+    assert!(wait_for_skills_test(&mut rt.state) || changed, "body edit changes the dialog snapshot");
+    assert_eq!(rt.state.people_panel.skills.body_reads - reads, 1, "a changed body is read once");
     assert_eq!(body(&rt.state).as_deref(), Some("Read the edited failure instead."));
     rt.invalidate();
     rt.frame(0.016);
     let remove = rt.elements().into_iter().find_map(|e| e.key.filter(|k| k.starts_with("team-skill-remove-"))).unwrap();
     press(&mut rt, &remove);
     assert!(!has(&rt, "team-tune-skills"), "Remove refreshes the dialog immediately");
+}
+
+#[test]
+fn job217_skill_poll_keeps_rows_while_the_worker_is_held_and_index_is_unknown() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (_root, mut s) = with_skill("claude", "sonnet");
+    crate::pages::show(&mut s, crate::pages::Page::Team);
+    let path = s.data.as_ref().unwrap().root().join("teammate-skills/skills.json");
+    let mut rt = Box::new(draw(s));
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"));
+    // Drain any quiet sampled look from setup before installing the worker gate.
+    wait_for_skills_test(&mut rt.state);
+    let (entered, started) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let caller = std::thread::current().id();
+    std::fs::write(path, b"broken").unwrap();
+    rt.state.people_panel.skill_gate = Some(Arc::new(move || {
+        assert_ne!(caller, std::thread::current().id());
+        entered.send(()).unwrap();
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    super::poll(&mut rt.state);
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.invalidate();
+    rt.frame(0.05);
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"));
+    release.send(()).unwrap();
+    rt.state.people_panel.skill_gate = None;
+    wait_for_skills_test(&mut rt.state);
+    rt.invalidate();
+    rt.frame(0.05);
+    assert!(texts(&rt).iter().any(|t| t == "check-the-cause"), "unknown cannot remove a drawn skill");
+    let mut fern = wren();
+    fern["teammateId"] = json!("tm_fern");
+    fern["name"] = json!("Fern");
+    rt.state.people_panel.team["teammates"].as_array_mut().unwrap().push(fern);
+    edit(&mut rt.state, Some("tm_fern"));
+    wait_for_skills_test(&mut rt.state);
+    rt.invalidate();
+    rt.frame(0.05);
+    assert!(!texts(&rt).iter().any(|t| t == "check-the-cause"), "a new teammate never inherits the prior skill");
+    edit(&mut rt.state, None);
+    rt.invalidate();
+    rt.frame(0.05);
+    assert!(!has(&rt, "team-tune-skills"));
 }
 
 // case: lists the skills a teammate keeps, each with Remove

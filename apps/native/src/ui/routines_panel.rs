@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 use rune::TextStyle;
+use std::path::PathBuf;
 pub(super) struct InputDraft {
     pub key: TextEdit,
     pub label: TextEdit,
@@ -35,6 +36,26 @@ pub(super) struct ExportDialogState {
     pub paths: Vec<String>,
 }
 
+#[derive(Clone, PartialEq)]
+struct ShelfScope {
+    root: PathBuf,
+    electron: PathBuf,
+    recent: Vec<locust_core::engine::ConversationRow>,
+}
+impl ShelfScope {
+    fn current(s: &State) -> Option<Self> {
+        let store = s.data.as_ref()?;
+        let recent = locust_core::routine_draft::savable_conversations(&s.recent, locust_core::routine_draft::SAVABLE_SHOWN)
+            .into_iter().cloned().collect();
+        Some(Self { root: store.root().to_owned(), electron: store.electron().to_owned(), recent })
+    }
+}
+pub(super) struct ShelfRead {
+    scope: ShelfScope,
+    revision: u64,
+    read: TeamRoutineRead,
+    savable: Option<Vec<SavableRow>>,
+}
 pub(super) struct Panel {
     /// Process open time for closed-miss accounting (Electron `appOpenedAt`).
     pub opened_at: chrono::DateTime<chrono::Local>,
@@ -43,6 +64,12 @@ pub(super) struct Panel {
     recovery_busy: std::collections::HashSet<(String, String)>,
     recovery_error: std::collections::HashMap<(String, String), String>,
     pub file: Value,
+    pub(super) read_revision: u64,
+    pub(super) shelf_job: Latest<ShelfRead>,
+    #[cfg(test)]
+    shelf_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    shelf_offer_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub entry: Value,
     pub choose_runner: bool,
     /// The new shelf draft asks with the same Select as RoutineDialog.tsx:394–412.
@@ -147,6 +174,12 @@ impl Default for Panel {
             recovery_busy: Default::default(),
             recovery_error: Default::default(),
             file: Value::Null,
+            read_revision: 0,
+            shelf_job: Latest::default(),
+            #[cfg(test)]
+            shelf_gate: None,
+            #[cfg(test)]
+            shelf_offer_gate: None,
             entry: Value::Null,
             choose_runner: false,
             new_runner_prompt: false,
@@ -203,15 +236,26 @@ pub(super) fn reload_file(s: &mut State) {
     reload(s);
 }
 
-fn reload(s: &mut State) {
-    match s
-        .data
-        .as_ref()
-        .ok_or("No native data folder".into())
-        .and_then(crate::routines::list)
-    {
+// Team mounts only the saved routine cards (Screens.tsx:850–895). Its
+// profile worker uses the same file/read and guarded landing, without
+// consulting every offer in the separate Routines shelf.
+pub(super) struct TeamRoutineRead {
+    file: Result<Value, String>,
+    names: Vec<crate::org::RoutineName>,
+}
+pub(super) fn read_for_team(store: &crate::store::Store) -> TeamRoutineRead {
+    TeamRoutineRead { file: crate::routines::list(store), names: crate::org::routine_names(store) }
+}
+pub(super) fn land_team_read(s: &mut State, revision: u64, read: TeamRoutineRead) {
+    if s.routines.read_revision != revision { return; }
+    land_file(s, read.file, Some(read.names));
+}
+fn land_file(s: &mut State, result: Result<Value, String>, names: Option<Vec<crate::org::RoutineName>>) {
+    s.routines.read_revision = s.routines.read_revision.wrapping_add(1);
+    match result {
         Ok(v) => {
             s.routines.file = v;
+            if let Some(names) = names { s.org.routines = names; }
             if s.routines.armed_discard.as_ref().is_some_and(|(target, _)| !target.still_waiting(s)) {
                 s.routines.armed_discard = None;
             }
@@ -221,11 +265,63 @@ fn reload(s: &mut State) {
         }
         Err(e) => s.routines.error = e,
     }
-    // The sidebar, the header and the Board name routines from the same file: keep them with it.
-    if let Some(store) = &s.data {
-        s.org.routines = crate::org::routine_names(store);
+}
+fn reload(s: &mut State) {
+    let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(crate::routines::list);
+    let known = result.is_ok();
+    land_file(s, result, None);
+    s.routines.shelf_job.cancel();
+    if known {
+        // The sidebar, the header and the Board name routines from the same file: keep them with it.
+        if let Some(store) = &s.data {
+            s.org.routines = crate::org::routine_names(store);
+        }
+        offer_savable(s);
     }
-    offer_savable(s);
+}
+
+/// Routine-run updates already arrive through poll. Read the file and the
+/// bounded set of offer ledgers away from the window, without a new timer.
+fn request_shelf_refresh(s: &mut State) {
+    let Some(scope) = ShelfScope::current(s) else { return; };
+    let store = s.data.as_ref().unwrap().clone();
+    let panel = &mut s.routines;
+    panel.read_revision = panel.read_revision.wrapping_add(1);
+    let revision = panel.read_revision;
+    let read_saved = panel.read_saved;
+    #[cfg(test)]
+    let gate = panel.shelf_gate.clone();
+    #[cfg(test)]
+    let offer_gate = panel.shelf_offer_gate.clone();
+    panel.shelf_job.request(scope, move |scope| {
+        #[cfg(test)]
+        if let Some(gate) = gate { gate(); }
+        let read = read_for_team(&store);
+        let savable = read.file.as_ref().ok().map(|file| {
+            if file["routines"].as_array().is_some_and(Vec::is_empty) {
+                #[cfg(test)]
+                if let Some(gate) = offer_gate { gate(); }
+                scope.recent.iter().map(|row| SavableRow { row: row.clone(), saved: read_saved(&row.id) }).collect()
+            } else { Vec::new() }
+        });
+        ShelfRead { scope, revision, read, savable }
+    });
+}
+
+fn land_shelf_refresh(s: &mut State) -> bool {
+    let Some(answer) = s.routines.shelf_job.take() else { return false; };
+    let Some(scope) = ShelfScope::current(s) else { return false; };
+    // A newer explicit edit/read or a changed store owns the page now.
+    if answer.revision != s.routines.read_revision || scope.root != answer.scope.root || scope.electron != answer.scope.electron {
+        return false;
+    }
+    if scope.recent != answer.scope.recent && answer.read.file.as_ref().is_ok_and(|file| file["routines"].as_array().is_some_and(Vec::is_empty)) {
+        request_shelf_refresh(s);
+        return false;
+    }
+    land_file(s, answer.read.file, Some(answer.read.names));
+    if let Some(savable) = answer.savable { s.routines.savable = savable; }
+    true
 }
 
 /// The finished conversations an empty shelf offers (savableConversations.ts), each read back for its turns and
@@ -288,6 +384,21 @@ pub(super) fn save_conversation(s: &mut State, tip: &str) {
     save_saved(s, saved, &teammate);
 }
 
+/// The route a teammate last worked on, as the editor shows it; None before their first conversation.
+fn own_route(t: &locust_core::engine::Teammate) -> Option<Value> {
+    t.runtime.as_ref().map(|rt| json!({"runtime": rt, "model": t.model.clone().unwrap_or_else(|| "account-default".into()), "mode": t.runs_in}))
+}
+
+/// The route the box shows: the selected teammate's, else the account default on Codex, in the box's mode.
+fn box_route(s: &State) -> Value {
+    let shown = s.teammates.get(s.selected);
+    json!({
+        "runtime": shown.and_then(|t| t.runtime.clone()).unwrap_or_else(|| "codex".into()),
+        "model": shown.and_then(|t| t.model.clone()).unwrap_or_else(|| "account-default".into()),
+        "mode": s.composer_mode.clone().or_else(|| shown.map(|t| t.runs_in.clone())).unwrap_or_else(|| "ask".into()),
+    })
+}
+
 fn save_saved(s: &mut State, saved: locust_core::routine_draft::Saved, row_teammate: &str) {
     let Some(draft) = saved.draft else { return };
     // The conversation's owner, walked back (conversationOwnerOf): a follow-up typed after it was assigned records no
@@ -296,7 +407,9 @@ fn save_saved(s: &mut State, saved: locust_core::routine_draft::Saved, row_teamm
     let owner = saved.chain.iter().find_map(|m| s.mission_owners.get(m).filter(|id| known(id)).cloned())
         .or_else(|| s.teammates.iter().find(|t| t.name == row_teammate).map(|t| t.id.clone()))
         .unwrap_or_default();
-    edit(s, json!({"name": draft.name, "steps": draft.steps, "teammateId": owner, "learnedFrom": draft.learned_from}));
+    // The teammate's own route, else the one this conversation ran on, mode and all: never a guess (App.tsx:6886-6925).
+    let route = s.teammates.iter().find(|t| t.id == owner).and_then(own_route).or(saved.route);
+    edit(s, json!({"name": draft.name, "steps": draft.steps, "teammateId": owner, "learnedFrom": draft.learned_from, "route": route}));
     s.routines.truncated = draft.truncated;
 }
 
@@ -552,10 +665,13 @@ fn editor_title(entry: &Value) -> &'static str {
 fn open_new_routine(s: &mut State) {
     s.settings_panel.select.close(NEW_RUNNER);
     let owner = s.teammates.get(s.selected)
-        .or_else(|| (s.teammates.len() == 1).then(|| &s.teammates[0]))
-        .map(|mate| mate.id.clone());
+        .or_else(|| (s.teammates.len() == 1).then(|| &s.teammates[0]));
     let ask = owner.is_none();
-    edit(s, json!({"name": "", "steps": [""], "teammateId": owner, "learnedFrom": []}));
+    // Their own route, or what the box shows before their first conversation, so "What a run may do" has a mode to
+    // start from.
+    let route = owner.map(|mate| own_route(mate).unwrap_or_else(|| box_route(s)));
+    let owner = owner.map(|mate| mate.id.clone());
+    edit(s, json!({"name": "", "steps": [""], "teammateId": owner, "learnedFrom": [], "route": route}));
     s.routines.new_runner_prompt = ask;
 }
 
@@ -1021,6 +1137,14 @@ fn editor_view(s: &State, p: &Palette) -> El {
                 // Only when it moved: a choice left where it was keeps the mode exactly as saved (App.tsx).
                 if let Some(mode) = mode_to_save(s.routines.reads_only, s.routines.saved_reads_only) {
                     entry["mode"] = json!(mode);
+                }
+                // A new routine takes the route of the teammate just named: what the editor opened on is only for one who
+                // has none yet (App.tsx:6955 `named ?? dialog.route`).
+                if entry["routineId"].as_str().is_none_or(str::is_empty)
+                    && s.teammates.iter().any(|t| entry["teammateId"] == t.id.as_str() && t.runtime.is_some())
+                    && let Some(new) = entry.as_object_mut()
+                {
+                    new.remove("route");
                 }
                 // Who takes each step, lined up with the steps as they now are.
                 let count = entry["steps"].as_array().map_or(0, Vec::len);
@@ -2429,7 +2553,7 @@ pub(super) fn settle(s: &mut State, id: &str, decision: locust_core::routine_rec
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = false;
+    let mut changed = land_shelf_refresh(s);
     if s.routines.armed_discard.as_ref().is_some_and(|(target, _)| !target.is_shown(s)) {
         s.routines.armed_discard = None;
         changed = true;
@@ -2450,7 +2574,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     if !input_run_pending && !engine.busy.load(std::sync::atomic::Ordering::SeqCst) {
         let tick = due(engine.last_tick, cadence.tick);
         let watch = due(engine.last_watch, cadence.watch);
-        let ended = engine.runner.following() && due(engine.last_ended, cadence.ended);
+        let ended = due(engine.last_ended, cadence.ended) && engine.runner.following_now() != Some(false);
         if tick || watch || ended {
             if tick {
                 engine.last_tick = Some(now);
@@ -2475,7 +2599,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                     // index.ts's `tickRoutines` starts with `syncHooks()`, which notes a sync that fails.
                     host.hooks().sync_or_note(host.store().root());
                 }
-                let result = if tick { runner.tick(locust_core::routine_runner::Host::now(&*host)).map(|_| ()) } else if ended { runner.ended() } else { Ok(()) };
+                let result = if tick { runner.tick(locust_core::routine_runner::Host::now(&*host)).map(|_| ()) } else if ended && runner.following() { runner.ended() } else { Ok(()) };
                 if let Err(e) = result {
                     answers.lock().unwrap_or_else(|e| e.into_inner()).push(Answer::Refused(format!("Routines could not be brought up to date: {e}")));
                 }
@@ -2541,7 +2665,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         }
     }
     if reload_now {
-        reload(s);
+        request_shelf_refresh(s);
     }
     if listed {
         refresh_recent(s);
@@ -2981,17 +3105,10 @@ fn open_chain_draft(s: &mut State, preview: &locust_core::routine_io::RoutineImp
         .iter()
         .map(|t| DraftTeammate {
             who: ProposableTeammate { teammate_id: t.id.clone(), role: t.role.clone(), role_title: None, runtime: t.runtime.clone() },
-            route: t.runtime.as_ref().map(|rt| json!({"runtime": rt, "model": t.model.clone().unwrap_or_else(|| "account-default".into()), "mode": t.runs_in})),
+            route: own_route(t),
         })
         .collect();
-    // The route the box shows: the selected teammate's, else the account default on Codex, in the box's mode.
-    let shown = s.teammates.get(s.selected);
-    let fallback = json!({
-        "runtime": shown.and_then(|t| t.runtime.clone()).unwrap_or_else(|| "codex".into()),
-        "model": shown.and_then(|t| t.model.clone()).unwrap_or_else(|| "account-default".into()),
-        "mode": s.composer_mode.clone().or_else(|| shown.map(|t| t.runs_in.clone())).unwrap_or_else(|| "ask".into()),
-    });
-    let draft = chain_draft_from(preview, &team, &fallback);
+    let draft = chain_draft_from(preview, &team, &box_route(s));
     let mut entry = json!({
         "name": draft.name,
         "steps": draft.steps,
@@ -3785,6 +3902,129 @@ mod automation_audit_tests {
         assert_eq!(rt.state.routines.file["routines"][0]["routineId"], "rt_second");
     }
 
+    // AutomationsScreen.tsx receives its routine list and finished-conversation
+    // offers from the host. A delayed or unreadable update keeps the shown cards.
+    #[test]
+    fn job217_routine_update_keeps_the_drawn_shelf_while_the_read_is_held_and_unknown() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("held-routine-shelf-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("routines.json", &s.routines.file).unwrap();
+        s.data = Some(store.clone());
+        let _ = engine(&mut s);
+        let now = std::time::Instant::now();
+        let runner = s.routines.engine.as_mut().unwrap();
+        runner.last_tick = Some(now);
+        runner.last_watch = Some(now);
+        runner.last_ended = Some(now);
+        s.routines.cadence = Cadence { tick: Duration::from_secs(3600), watch: Duration::from_secs(3600), ended: Duration::from_secs(3600) };
+        let mut rt = Box::new(window(s));
+        element(&rt, "routine-remove-rt_first");
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let caller = std::thread::current().id();
+        std::fs::write(store.root().join("routines.json"), b"broken").unwrap();
+        rt.update(|s, _| {
+            s.routines.shelf_gate = Some(Arc::new(move || {
+                assert_ne!(caller, std::thread::current().id());
+                entered.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            }));
+            s.routines.engine.as_ref().unwrap().answers.lock().unwrap().push(Answer::Said(String::new()));
+            poll(s);
+        });
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.frame(0.05);
+        element(&rt, "routine-remove-rt_first");
+        release.send(()).unwrap();
+        rt.state.routines.shelf_gate = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while rt.state.routines.shelf_job.is_pending() {
+            assert!(std::time::Instant::now() < deadline, "routine snapshot did not end");
+            std::thread::yield_now();
+        }
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.05);
+        element(&rt, "routine-remove-rt_first");
+        assert!(!rt.state.routines.error.is_empty(), "an unknown result did not erase the card");
+        // A known empty file, by contrast, really withdraws it. The offer
+        // ledgers are held too, while the window still draws the old shelf.
+        store.save_json("routines.json", &json!({"schemaVersion":1,"routines":[]})).unwrap();
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        rt.state.recent = vec![locust_core::engine::ConversationRow {
+            id: "fixture_conversation".into(), title: "A finished fixture".into(), teammate: "codec".into(),
+            started_by: "the person".into(), state: "completed".into(), updated: "2026-12-01T00:00:00Z".into(),
+        }];
+        rt.state.routines.read_saved = |_| None;
+        rt.update(|s, _| {
+            s.routines.shelf_offer_gate = Some(Arc::new(move || {
+                assert_ne!(caller, std::thread::current().id());
+                entered.send(()).unwrap();
+                held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            }));
+            s.routines.engine.as_ref().unwrap().answers.lock().unwrap().push(Answer::Said(String::new()));
+            poll(s);
+        });
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.frame(0.05);
+        element(&rt, "routine-remove-rt_first");
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while rt.state.routines.shelf_job.is_pending() {
+            assert!(std::time::Instant::now() < deadline, "offer read did not end");
+            std::thread::yield_now();
+        }
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.05);
+        assert!(!rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("routine-remove-rt_first")));
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("A finished fixture")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job217_a_runner_held_by_another_request_does_not_hold_the_shelf_poll() {
+        use std::sync::mpsc;
+        let mut s = fixture();
+        let root = std::env::temp_dir().join(format!("held-routine-runner-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        store.save_json("routines.json", &s.routines.file).unwrap();
+        s.data = Some(store);
+        let now = std::time::Instant::now();
+        let runner = engine(&mut s).unwrap();
+        runner.last_tick = Some(now);
+        runner.last_watch = Some(now);
+        runner.last_ended = None;
+        let held_runner = runner.runner.clone();
+        s.routines.cadence = Cadence { tick: Duration::from_secs(3600), watch: Duration::from_secs(3600), ended: Duration::ZERO };
+        let mut rt = Box::new(window(s));
+        let (entered, started) = mpsc::channel();
+        let (release, hold) = mpsc::channel();
+        let lock = std::thread::spawn(move || held_runner.hold_inner_for_test(|| {
+            entered.send(()).unwrap();
+            // On a broken build the UI blocks until this ceiling; below we
+            // require that it scheduled work while the lock was still held.
+            let _ = hold.recv_timeout(Duration::from_secs(30));
+        }));
+        started.recv_timeout(Duration::from_secs(30)).unwrap();
+        rt.update(|s, _| { poll(s); });
+        rt.frame(0.05);
+        element(&rt, "routine-remove-rt_first");
+        assert!(rt.state.routines.engine.as_ref().unwrap().busy.load(std::sync::atomic::Ordering::SeqCst),
+            "a contended runner is unknown, not empty: check its ends on a worker");
+        release.send(()).unwrap();
+        lock.join().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while rt.state.routines.engine.as_ref().unwrap().busy.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "routine worker did not release");
+            std::thread::yield_now();
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // case: ArmedButton.tsx:42-44; AutomationsScreen.tsx:401-404 — a refresh that disables Remove withdraws its arm.
     #[test]
     fn a_review_arriving_on_refresh_withdraws_the_armed_remove() {
@@ -3958,6 +4198,12 @@ mod startup_miss_tests {
         // Drain updates from the completed tick without triggering another tick.
         s.routines.cadence.tick = Duration::from_secs(3600);
         poll(&mut s);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while s.routines.shelf_job.is_pending() {
+            assert!(std::time::Instant::now() < deadline, "routine snapshot did not land");
+            std::thread::yield_now();
+        }
+        land_shelf_refresh(&mut s);
 
         let other = locust_core::routines::progress::get(&store, "rt_other").unwrap().unwrap();
         assert!(

@@ -591,7 +591,7 @@ pub(super) fn sidebar_missions_now(s: &State) -> Vec<SidebarMission> {
 /// the teammate its turns were listed under.
 pub(super) fn row_owner(s: &State, item: &SidebarMission) -> Option<String> {
     item.owner_id.clone()
-        .or_else(|| s.data.as_ref().and_then(|store| people::owner_of(store, &item.mission_id)))
+        .or_else(|| known_owner(s, &item.mission_id).map(str::to_owned))
         .or_else(|| {
             let keys = conversation_keys(item);
             let name = s.recent.iter().find(|r| keys.contains(&r.id) && !r.teammate.is_empty())?.teammate.as_str();
@@ -631,9 +631,15 @@ pub(super) fn row_routine(s: &State, item: &SidebarMission) -> Option<String> {
 }
 
 /// Who a run belongs to: the owners the list was read with, the team file's, else the teammate it was listed under.
+pub(super) fn known_owner<'a>(s: &'a State, id: &str) -> Option<&'a str> {
+    // App.tsx:1579–1586,8092–8095: the renderer's owner map and roster
+    // are already held when the row draws. Never stat either profile here.
+    s.mission_owners.get(id).map(String::as_str)
+        .or_else(|| (!s.mission_owners_known).then(|| s.people_panel.team["missionOwners"][id].as_str()).flatten())
+}
+
 fn run_owner(s: &State, id: &str) -> Option<String> {
-    s.mission_owners.get(id).cloned()
-        .or_else(|| s.data.as_ref().and_then(|store| people::owner_of(store, id)))
+    known_owner(s, id).map(str::to_owned)
         .or_else(|| {
             let name = s.recent.iter().find(|r| r.id == id && !r.teammate.is_empty())?.teammate.as_str();
             s.teammates.iter().find(|mate| mate.name == name).map(|mate| mate.id.clone())

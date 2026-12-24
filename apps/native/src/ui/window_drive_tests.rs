@@ -496,7 +496,7 @@ fn all_of_a_teammates_conversations_opens_the_board_narrowed_to_them() {
 #[test]
 fn the_team_screen_edits_in_a_form_and_asks_before_removing() {
     let (_dirs, _store, mut rt) = window();
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     assert!(rt.find("team-card-tm_codec").is_some(), "a card per teammate");
     assert!(rt.find("team-form").is_none(), "no form until asked for");
@@ -533,6 +533,7 @@ fn how_memory_is_kept_is_chosen_on_the_memory_screen() {
     let (_dirs, store, mut rt) = window();
     rt.update(|s, _| {
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
         s.people_panel.tab = 1;
         s.people_panel.memory_tab = true;
     });
@@ -772,6 +773,9 @@ fn seed_two_turn_ledger_conversation(dirs: &Dirs, store: &Store, rt: &mut Runtim
     secret
 }
 
+// case: writes only where a native save dialog titled "Save the record" says, and uploads and opens nothing
+// case: takes a turn and a tick from the window, and builds the text itself from the ledger
+// case: is an item in a conversation's right-click menu and in the command palette
 #[test]
 fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
     let (dirs, store, mut rt) = window();
@@ -1247,12 +1251,14 @@ fn a_reply_hands_over_files_and_half_written_tags_never_show_while_streaming() {
     assert_eq!(named("handed-file-save-").as_deref(), Some("Save a copy of docs/report.md"));
     let copy_key = rt.elements().into_iter().filter_map(|e| e.key).find(|k| k.contains("handed-file-copy-")).expect("a Copy beside the file");
     click(&mut rt, &copy_key);
+    rt.update(crate::handed_files::wait_for_file_actions_test);
     assert!(rt.state.handed_file_refusal.as_ref().is_some_and(|(_, why)| why == "That file is not there. The teammate named it but did not write it."), "{:?}", rt.state.handed_file_refusal);
     // Written, it copies.
     let folder = rt.state.teammates[0].folder.clone().unwrap();
     std::fs::create_dir_all(Path::new(&folder).join("docs")).unwrap();
     std::fs::write(Path::new(&folder).join("docs/report.md"), "# Rollup\n").unwrap();
     click(&mut rt, &copy_key);
+    rt.update(crate::handed_files::wait_for_file_actions_test);
     assert_eq!(rt.state.handed_file_refusal, None);
     drop(_g);
 
@@ -1880,7 +1886,7 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
             "missionOwners": {}, "settings": {}}))
         .unwrap();
     // The card's switch says the branch, and saving writes worktree: true.
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
     // The look picker sits above it: scroll to the switch, as a person would. The dialog's body is what scrolls
@@ -1907,6 +1913,8 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
         crate::settings_panel::open(s);
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("workspace");
     });
+    settle(&mut rt);
+    rt.update(|s, _| crate::own_copies::wait_for_list_test(s));
     settle(&mut rt);
     let row = text_in(&rt, "own-copies").join(" ");
     assert!(row.contains("OWN COPIES") && row.contains("Codec") && row.contains("locust/codec") && row.contains("Removing one keeps its branch"), "{row}");
@@ -2927,6 +2935,7 @@ fn creating_a_teammate_runs_the_interview() {
             crate::pages::show(s, crate::pages::Page::Conversation);
         }
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
         s.people_panel.form_open = true;
         s.people_panel.fields[0].replace_text("Ada");
         s.people_panel.fields[1].replace_text("Research & Briefs");
@@ -3039,6 +3048,7 @@ fn a_teammates_setup_opens_from_its_card() {
         // This fixture replaces the roster; explicitly pick its new teammate.
         s.selected = 0;
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
     });
     settle(&mut rt);
 
@@ -3286,6 +3296,7 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     rt.update(|s, _| {
         s.home.folder_path = Some(work.to_string_lossy().into());
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
     });
     settle(&mut rt);
 
@@ -4390,6 +4401,9 @@ fn tune_combine_edits_shows_combined_instructions_and_saves_only_when_pressed() 
     assert_eq!(saved_codec_instructions(&store), "Original saved instructions.");
 
     click(&mut rt, "tune-use-instructions");
+    pump(&mut rt, "the combined instructions are saved", |_| {
+        saved_codec_instructions(&store) == "Check tests first and quote file paths."
+    });
     settle(&mut rt);
     assert_eq!(
         saved_codec_instructions(&store),
@@ -4472,10 +4486,10 @@ fn tune_note_lesson_stores_lesson_and_next_tune_draft_prompt_includes_it() {
     rt.key(Key::Escape.into());
     settle(&mut rt);
     assert!(rt.state.tune_card.is_none(), "Escape puts the tune card away");
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
-    rt.update(|_, tx| tx.scroll_key_to("team-tune-lessons", 0.0));
+    rt.update(|s, tx| { crate::people_panel::wait_for_lessons_test(s); tx.scroll_key_to("team-tune-lessons", 0.0); });
     settle(&mut rt);
     let listed = text_in(&rt, "team-tune-lessons").join(" ");
     assert!(listed.contains("When editing core modules, check tests before replying."), "{listed}");
@@ -4617,7 +4631,7 @@ fn edit_teammate_picks_and_keeps_account_in_window() {
     let work = accounts.add("codex", "Work").unwrap();
     crate::agent_accounts_card::use_accounts(accounts);
 
-    rt.update(|s, _| crate::people_panel::open(s));
+    rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
 
@@ -4808,6 +4822,7 @@ fn a_model_of_your_own_is_added_with_its_key_kept_out_of_sight_and_removed() {
     click(&mut rt, "own-model-key");
     rt.paste("acme-made-up-key");
     click(&mut rt, "own-model-add");
+    pump(&mut rt, "the model save receipt arrived", |s| s.own_models.models.len() == 1);
     assert_eq!(rt.state.own_models.models.len(), 1, "{:?}", rt.state.own_models.said);
     assert_eq!(sealed.0.lock().unwrap().clone(), vec!["acme-made-up-key".to_owned()]);
     assert!(rt.state.own_models.key.text.is_empty(), "the key field is cleared once added");
@@ -5191,6 +5206,7 @@ fn a_key_asked_for_is_kept_from_its_card_and_listed_in_the_teammates_form() {
     // The edit form lists it by name, with Remove.
     rt.update(|s, _| {
         crate::people_panel::open(s);
+        crate::people_panel::wait_for_profile_test(s);
         s.people_panel.form_open = true;
         s.people_panel.editing = Some("tm_mira".into());
         s.people_panel.entry = serde_json::json!({"teammateId": "tm_mira", "name": "Mira"});
@@ -7261,7 +7277,9 @@ fn the_decision_card_keeps_the_finished_turns_patch_evidence() {
     std::fs::write(&path, records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n").unwrap();
     rt.update(|s, _| { leave_ledger(s); s.composer_mode = Some("ask".into()); });
     click(&mut rt, "recent-m_save_2");
-    pump(&mut rt, "reopened decision ledger", |s| s.ledger.as_ref().is_some_and(|p| !p.loading && p.snapshot.tip == "m_save_2"));
+    // The parked thread shows at once; what changed on disk lands from the stamp check behind it.
+    pump(&mut rt, "reopened decision ledger", |s| s.ledger.as_ref().is_some_and(|p| !p.loading && p.snapshot.tip == "m_save_2"
+        && p.snapshot.items.iter().any(|item| format!("{item:?}").contains("Which file?"))));
     settle(&mut rt);
     let said = text_in(&rt, "decision-card").join("\n");
     assert!(said.contains("stopped here · work already done is kept"), "{said}");

@@ -162,6 +162,7 @@ fn save_as_routine_is_there_on_a_finished_conversation_with_turns_of_yours_in_it
             turns: 1,
             draft: Some(locust_core::routine_draft::RoutineDraft { name: "Check the migration.".into(), steps: vec!["Check the migration.".into()], learned_from: vec!["mission_1".into()], truncated: false }),
             chain: vec!["mission_1".into()],
+            route: None,
         })
     };
     let before = crate::page_shown(&rt.state);

@@ -157,6 +157,7 @@ fn window(keep_b_already: bool) -> (Dirs, Store, String, Runtime<State>) {
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(cmp.compare_id.clone());
     crate::compare_view::reload_compares(&mut s);
+    crate::compare_view::wait_for_compares(&mut s);
     let mut rt = Runtime::new(s, crate::view, (1400.0, 900.0), Env::new(true, 1.0));
     settle(&mut rt);
     (Dirs(root), store, cmp.compare_id, rt)

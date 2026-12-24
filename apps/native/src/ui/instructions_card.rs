@@ -28,6 +28,7 @@ struct InterviewKey {
     written: String,
 }
 
+#[cfg(test)]
 fn current_teammate_instructions(s: &State, teammate_id: &str) -> Option<String> {
     let store = s.data.as_ref()?;
     let team = people::team(store).ok()?;
@@ -40,6 +41,14 @@ fn current_teammate_instructions(s: &State, teammate_id: &str) -> Option<String>
         .filter(|inst| !inst.trim().is_empty())
 }
 
+/// Thread.tsx:1872–1878 passes the renderer's existing teammate. The
+/// last landed roster, not a file read during layout, supplies that prop.
+fn cached_instructions<'a>(s: &'a State, teammate_id: &str) -> Option<&'a str> {
+    s.people_panel.team["teammates"].as_array()?.iter()
+        .find(|t| t["teammateId"] == teammate_id)?
+        ["instructions"].as_str().filter(|inst| !inst.trim().is_empty())
+}
+
 /// The active interview instructions block on the latest finished turn, if any.
 fn active_interview_instructions(s: &State) -> Option<(InterviewKey, String)> {
     if turn_running(s) || s.flight.is_some() || s.sending.is_pending() {
@@ -47,6 +56,13 @@ fn active_interview_instructions(s: &State) -> Option<(InterviewKey, String)> {
     }
     let (teammate, conversation) = selected_conversation(s)?;
     if teammate.id == LEDGER_TARGET || teammate.name.trim().is_empty() {
+        return None;
+    }
+    // A cold profile is not a teammate with no instructions. Like
+    // peers.self in Thread.tsx, wait for the roster that owns this card.
+    if s.data.is_some() && !s.people_panel.team["teammates"].as_array()
+        .is_some_and(|team| team.iter().any(|entry| entry["teammateId"] == teammate.id))
+    {
         return None;
     }
     let fallback;
@@ -105,11 +121,12 @@ fn active_interview_instructions(s: &State) -> Option<(InterviewKey, String)> {
 
 fn prepare_draft(s: &mut State, key: InterviewKey) {
     if s.instructions_card.key.as_ref() != Some(&key) {
-        let current = current_teammate_instructions(s, &key.teammate_id);
+        let saved = cached_instructions(s, &key.teammate_id)
+            .is_some_and(|c| c.trim() == key.written.trim());
         s.instructions_card.draft.replace_text(key.written.clone());
         s.instructions_card.draft.begin_textarea_resize();
         s.instructions_card.problem = None;
-        s.instructions_card.saved = current.as_deref().is_some_and(|c| c.trim() == key.written.trim());
+        s.instructions_card.saved = saved;
         s.instructions_card.key = Some(key);
     }
 }
@@ -134,12 +151,12 @@ fn diagnostic(l: &controls::Look, saved: bool) -> El {
 pub(super) fn card(s: &State, p: &Palette) -> Option<El> {
     let (key, name) = active_interview_instructions(s)?;
     let l = controls::Look::of(p);
-    let current = current_teammate_instructions(s, &key.teammate_id);
+    let current = cached_instructions(s, &key.teammate_id);
     let state_matches = s.instructions_card.key.as_ref() == Some(&key);
     let saved = if state_matches {
         s.instructions_card.saved
     } else {
-        current.as_deref().is_some_and(|c| c.trim() == key.written.trim())
+        current.is_some_and(|c| c.trim() == key.written.trim())
     };
     if saved {
         return Some(
@@ -311,6 +328,7 @@ fn keep(s: &mut State, painted: &InterviewKey, name: &str) {
             if let Some(store) = &s.data
                 && let Ok(team) = people::team(store)
             {
+                s.people_panel.team_revision = s.people_panel.team_revision.wrapping_add(1);
                 s.people_panel.team = team;
             }
         }

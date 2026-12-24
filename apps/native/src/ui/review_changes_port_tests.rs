@@ -215,6 +215,7 @@ fn land_it_refuses_when_the_teammates_run_starts_after_the_card_was_drawn() {
         "schemaVersion": 1, "teammates": [{"teammateId": "tm_codec", "worktree": true}],
         "missionOwners": {"mission_live": "tm_codec"}, "settings": {}
     })).unwrap();
+    rt.state.mission_owners = locust_core::people::roster_owners(&store, &locust_core::people::team(&store).unwrap());
     rt.state.settings_panel.own_copies = Some(crate::own_copies::with_live_missions(vec!["mission_live".into()]));
     press(&mut rt, "review-land-it");
     assert!(!job_present(&rt.state), "Land it dispatched while the teammate's run was live");

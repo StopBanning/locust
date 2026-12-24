@@ -423,13 +423,13 @@ fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
     // Electron's own example, run on so that it is wider than the bubble beside a link at the widest column too.
     const NAME: &str = "asks_a_side_question_in_a_freshly_briefed_acp_session_without_appending_to_the_parent_and_keeps_its_own_route_through_every_carry_on_the_conversation_takes";
     let _fonts = rune::text::with_families("Figtree", "Geist Mono");
-    // Plain words, and words beside a link (drawn as pieces, each of which must wrap the same way).
+    // Plain words, and words beside a link.
     let plain = format!("Bug. {NAME}");
     let linked = format!("Bug in https://github.com/acme/shop/pull/12 again. {NAME}");
     // A link whose own label is the long word. Electron's case has no long link, but its CSS breaks one too:
     // `.lc-bubble` sets `overflow-wrap: anywhere` ("A word longer than the bubble -- a test name, a path, a link --
     // breaks inside it", shell.css:960-962 on main 3dd0bca), and `.lc-link` (:16375-16386) sets no overflow-wrap of
-    // its own, so the link inherits it. Here the link piece's own wrap_anywhere is what breaks it (round 29's B5).
+    // its own, so the link inherits it.
     let long_link = format!("Bug in [{NAME}](https://ci.example.com/runs/4412) again.");
     for smoothing in [rune::FontSmoothing::On, rune::FontSmoothing::Off] {
         for (width, message) in [
@@ -455,21 +455,21 @@ fn breaks_a_word_longer_than_its_bubble_inside_the_bubble() {
             rt.frame(0.0);
             rt.frame(0.016);
             let column = item(&rt, 0).rect;
-            // The innermost drawn text holding the long word: the bubble itself for plain words, its piece beside a link.
+            // The innermost drawn text holding the long word: the bubble's own words.
             let drawn = rt
                 .elements()
                 .into_iter()
-                .filter(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(NAME)))
+                .filter(|e| !e.exiting && !e.path.contains("#link-") && e.text.as_deref().is_some_and(|t| t.contains(NAME)))
                 .min_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))
                 .unwrap_or_else(|| panic!("no {message:?} drawn"));
             if message == &long_link {
-                // The long word is the link's own label, so the piece measured is the link the person can press.
-                assert!(drawn.key.as_deref().is_some_and(|k| k.ends_with("user-link")), "{smoothing:?} at {width}: the long word is not drawn as the link ({:?})", drawn.key);
-                assert_eq!(drawn.text.as_deref(), Some(NAME), "{smoothing:?} at {width}: the link's label is not the long word");
+                // The long word is the link's own label, so the words measured hold the link the person can press.
+                assert!(rt.find("https://ci.example.com/runs/4412").is_some(), "{smoothing:?} at {width}: the long word is not a link");
+                assert_eq!(drawn.text.as_deref(), Some(format!("Bug in {NAME} (ci.example.com) again.").as_str()), "{smoothing:?} at {width}: the link's label is not the long word");
             }
             let bubble = drawn.rect;
-            // The bubble's own words carry its padding (16 a side, 12 above and below); a piece beside a link has none.
-            let (pad_x, pad_y) = if drawn.text.as_deref() == Some(message.as_str()) { (32.0, 24.0) } else { (0.0, 0.0) };
+            // The bubble's own words carry its padding: 16 a side, 12 above and below.
+            let (pad_x, pad_y) = (32.0, 24.0);
             let said = locust_core::workspace_settings::ask_sizes("standard").said;
             let style = type_::said(said);
             let word = rune::text::advance(NAME, style);

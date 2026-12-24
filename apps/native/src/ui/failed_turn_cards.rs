@@ -90,8 +90,19 @@ pub(super) fn limit_sentence(agent: &str, said: &str, now: chrono::DateTime<chro
 }
 
 /// Whether the carry-on offer is held back: a turn is under way, or about to be.
-pub(super) fn carry_on_held_back(s: &State) -> bool {
-    s.flight.is_some() || s.sending.is_pending() || s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running || pane.after_tip.is_some())
+// App.tsx:6576–6587 distinguishes the failed turn's requested carry-on
+// from an already running turn (Thread.tsx:2128). The flight's captured tip,
+// rather than a global busy flag, identifies the exact failed offer.
+fn carry_on_starting(s: &State, mission: &str) -> bool {
+    s.send_origin.is_none() && s.flight.as_ref().is_some_and(|f|
+        f.message.is_none() && f.after_tip.as_deref() == Some(mission)
+        && s.ledger.as_ref().is_some_and(|p| !p.snapshot.running && p.snapshot.tip == mission
+            && p.conversation.conversation_id == f.conversation_id))
+}
+
+pub(super) fn carry_on_held_back(s: &State, mission: &str) -> bool {
+    !carry_on_starting(s, mission) && (s.flight.is_some() || s.sending.is_pending()
+        || s.ledger.as_ref().is_some_and(|pane| pane.snapshot.running || pane.after_tip.is_some()))
 }
 
 /// What carrying a stopped turn on says and offers: the sentence, one press for the agent Locust suggests, "Choose
@@ -99,6 +110,7 @@ pub(super) fn carry_on_held_back(s: &State) -> bool {
 /// is the card of its own (messages.rs).
 pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, sentence: &str, key: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
+    let starting = carry_on_starting(s, conversation_id);
     let mut line = row().w_full().gap(12.0).center_y().child(col().grow(1.0).child(text(sentence.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap()));
     if let Some((runtime, model, account)) = &s.carry_offer {
         let mut label = format!("Carry on with {}", model.clone().unwrap_or_else(|| locust_core::carry_on::display_name(runtime).to_owned()));
@@ -109,19 +121,21 @@ pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, senten
         let account = account.clone();
         let (id, runtime, model) = (conversation_id.to_owned(), runtime.clone(), model.clone().unwrap_or_default());
         line = line.child(
-            crate::look::controls::button(&l, &label, crate::look::controls::Tone::Neutral, false)
+            crate::look::controls::button(&l, if starting { "Starting…" } else { &label }, crate::look::controls::Tone::Neutral, starting)
                 .key("carry-on-button")
                 .on_press(move |s: &mut State| crate::carry_on_account(s, id.clone(), runtime.clone(), model.clone(), account.clone())),
         );
     }
     let mut body = col().w_full().gap(6.0).child(line).child(
         text("Choose another agent")
+            .key("carry-on-choose-another")
+            .disabled(starting)
             .font(l.ty.body)
             .color(l.c("text-muted"))
             .hover(l.c("hover-surface"))
             .py(2.0)
             .role("button")
-            .on_press(|s: &mut State| crate::open_models(s, crate::CARRY_TARGET.into())),
+            .on_press(|s: &mut State| { if s.flight.is_none() && !s.sending.is_pending() { crate::open_models(s, crate::CARRY_TARGET.into()); } }),
     );
     if s.model_menu.as_deref() == Some(crate::CARRY_TARGET) {
         if let Some(agents) = s.models.get(crate::CARRY_TARGET).filter(|a| !a.is_empty()) {
@@ -243,13 +257,106 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
         Item::CarryOn { conversation_id, from, why } if why == "plan" => Some((conversation_id.as_str(), from.as_str(), why.as_str())),
         _ => None,
     });
-    if let Some((id, from, why)) = offer.filter(|_| !carry_on_held_back(s)) {
+    if let Some((id, from, why)) = offer.filter(|(id, _, _)| !carry_on_held_back(s, id)) {
         let sentence = locust_core::carry_on::stopped_sentence(from, why);
         // The first half of the sentence is the limit, said above: what is left to say is what is kept.
         let kept = sentence.split_once(". ").map_or(sentence.as_str(), |(_, rest)| rest);
         card = card.child(carry_on_body(s, id, from, kept, key, p));
     }
     card
+}
+
+// Thread.tsx:1971–2046: a persistence error is one terminal red card,
+// not a generic warning or a retry. A first admission refusal has no record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PersistenceFailure {
+    scope: String,
+    sentence: String,
+    nothing_written: bool,
+}
+
+fn persistence_failure(s: &State) -> Option<PersistenceFailure> {
+    if let Some(sentence) = crate::send_away::refusal(s).or(s.draft_return_note.as_ref())
+        .filter(|words| locust_core::ledger_failure::is_start_refusal(words))
+        && !s.sending.is_pending() && s.flight.is_none()
+    {
+        return Some(PersistenceFailure { scope: crate::conversation_draft_key(s)?, sentence: sentence.clone(), nothing_written: true });
+    }
+    let pane = s.ledger.as_ref()?;
+    let mission = &pane.snapshot.tip;
+    if mission.is_empty() || pane.after_tip.is_some() || crate::thread_view::follow_up_on_screen(s, &pane.header.id).is_some() { return None; }
+    s.ledger_failures.get(mission).map(|sentence| PersistenceFailure {
+        scope: mission.clone(), sentence: sentence.clone(), nothing_written: false,
+    })
+}
+
+pub(super) fn persistence_start_here(s: &State) -> bool {
+    persistence_failure(s).is_some_and(|failure| failure.nothing_written)
+}
+
+// The legacy engine notices still carry the same warning lines for older
+// clients. Do not paint them a second time beside the typed card.
+pub(super) fn persistence_says_notice(s: &State, notice: &native::RelayNotice) -> bool {
+    let Some(failure) = persistence_failure(s) else { return false; };
+    if failure.nothing_written || failure.scope != notice.mission_id { return false; }
+    notice.message == locust_core::ledger_failure::TITLE
+        || locust_core::ledger_failure::is_start_refusal(&notice.message)
+        || locust_core::ledger_failure::rows(None, false).iter().any(|row| notice.message == format!("{}: {}", row.label, row.text))
+}
+
+pub(super) fn persistence_card(s: &State, p: &Palette) -> Option<El> {
+    let failure = persistence_failure(s)?;
+    let l = crate::look::controls::Look::of(p);
+    let gap = l.t.px("space-5");
+    let small = l.t.px("space-3");
+    let mut body = col().w_full().px(gap).pb(gap)
+        .child(text(failure.sentence.clone()).font(type_::BODY).color(l.c("text-secondary")).wrap_anywhere().mb(gap));
+    // shell.css:18111–18143 and tokens.css:565–568. The grid label column
+    // uses the widest label (NOT UNDONE, or AT RISK before admission).
+    let label_font = type_::LEDGER_FAILURE_LABEL;
+    let rows = locust_core::ledger_failure::rows(None, failure.nothing_written);
+    let label_width = rows.iter().map(|row| row.label.chars().count()).max().unwrap_or(0) as f32 * label_font.size * (0.6 + 0.14);
+    let mut grid = col().w_full().gap(small).mb(gap);
+    for row in rows {
+        let color = l.c(if row.tone == "safe" { "green-text" } else { "red-text" });
+        grid = grid.child(crate::row().w_full().gap(gap).items_start()
+            .child(text(row.label.to_ascii_uppercase()).font(label_font).color(color).w(label_width))
+            .child(text(row.text).font(type_::BODY).color(l.c("text-secondary")).grow(1.0).shrink().wrap_anywhere()));
+    }
+    body = body.child(grid);
+    // App.tsx:3607,10683 supplies the app's ledger DIRECTORY, not a
+    // runtime-supplied path. Computing the label does not check disk.
+    if let Some(store) = s.data.clone() {
+        let root = store.root().to_owned();
+        let label = root.join("mission-ledger").to_string_lossy().into_owned();
+        let button = crate::look::controls::button(&l, "Show the ledger folder", crate::look::controls::Tone::Neutral, false)
+            .key("show-ledger-folder")
+            .on_press(move |s: &mut State| {
+                // An old drawn control cannot act for a different draft,
+                // mission or profile. Resolve the owned folder on a worker.
+                if persistence_failure(s).as_ref() != Some(&failure)
+                    || s.data.as_ref().is_none_or(|current| current.root() != root) { return; }
+                let store = store.clone();
+                #[cfg(test)]
+                let capture = { s.ledger_reveal_test_requests += 1; s.ledger_reveal_test.clone() };
+                std::thread::spawn(move || {
+                    let Ok(folder) = store.ledger_dir() else { return; };
+                    #[cfg(test)]
+                    if let Some(capture) = capture { capture(folder); }
+                    #[cfg(not(test))]
+                    { let _ = crate::file_menu::reveal_path(&folder); }
+                });
+            });
+        body = body.child(row().w_full().gap(small).center_y().flex_wrap().mt(small)
+            .child(button).child(text(label).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).shrink().wrap_anywhere().selectable(true)));
+    }
+    let card = col().key("ledger-persistence-card").w_full()
+        .fill(l.c("red-tint")).border(1.0, l.c("red-border")).border_layout().radius(l.t.px("radius-card"))
+        .child(row().w_full().gap(small).center_y().px(gap).py(l.t.px("space-4"))
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 13.0, Some(l.c("text-primary"))))
+            .child(text(locust_core::ledger_failure::TITLE).font(l.ty.control).color(l.c("text-primary")).shrink().wrap()))
+        .child(body);
+    Some(l.t.shadows("shadow-terminal").into_iter().fold(card, El::box_shadow))
 }
 
 /// `DiagnosticLine`: the notice's sentence beside the card rule, the shield before it, nothing like "error:" in

@@ -2761,6 +2761,50 @@ struct ProjectionPrefix {
     said: HashSet<String>,
 }
 
+/// An immutable receipt for checking a Session's files while the Session
+/// itself stays with the drawn conversation. This holds only identities and
+/// timestamps; no transcript, projection, header reader, or ledger handles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskProbe {
+    anchor: String,
+    folder: Option<String>,
+    files: Vec<(PathBuf, Option<FileStamp>)>,
+    folders: Vec<PathBuf>,
+    folders_seen: Vec<Option<SystemTime>>,
+    scan_began: Option<SystemTime>,
+}
+
+fn file_changed_on_disk(path: &Path, seen: Option<&FileStamp>) -> bool {
+    match fs::metadata(path) {
+        Ok(meta) => seen.is_none_or(|old| *old != FileStamp::of(&meta)),
+        // An unreadable stamp asks the existing Session to try reading
+        // again; it never says that the conversation or its items are gone.
+        Err(_) => true,
+    }
+}
+
+fn folders_unchanged_at<P: AsRef<Path>>(folders: &[P], seen: &[Option<SystemTime>], began: SystemTime) -> bool {
+    folders.len() == seen.len()
+        && folders.iter().zip(seen).all(|(dir, seen)| {
+            let now = fs::metadata(dir).and_then(|m| m.modified()).ok();
+            now == *seen
+                && seen.is_none_or(|at| {
+                    let whole = at.duration_since(SystemTime::UNIX_EPOCH).is_ok_and(|d| d.subsec_nanos() == 0);
+                    let granule = if whole { Duration::from_secs(2) } else { Duration::from_millis(100) };
+                    began.duration_since(at).is_ok_and(|after| after >= granule)
+                })
+        })
+}
+
+impl DiskProbe {
+    /// The same metadata check as Session::changed_on_disk, suitable for
+    /// a worker. A definite change requests the Session's normal poll.
+    pub fn changed_on_disk(&self) -> bool {
+        self.files.iter().any(|(path, stamp)| file_changed_on_disk(path, stamp.as_ref()))
+            || self.scan_began.is_some_and(|began| !folders_unchanged_at(&self.folders, &self.folders_seen, began))
+    }
+}
+
 /// A follow-up is a NEW mission file although MCP returns the original conversation ID.
 pub struct Session {
     dir: PathBuf,
@@ -2957,10 +3001,28 @@ impl Session {
     /// once only when nothing did (main.rs `begin_ledger`); otherwise its first poll reads what changed. A reader that
     /// has read nothing yet has nothing to be behind.
     pub fn changed_on_disk(&self) -> bool {
-        self.readers.iter().any(|r| match fs::metadata(&r.tail.path) {
-            Ok(meta) => r.tail.stamp.as_ref().is_none_or(|old| *old != FileStamp::of(&meta)),
-            Err(_) => true,
-        }) || (self.scan_began.is_some() && !self.folders_unchanged())
+        self.readers.iter().any(|r| file_changed_on_disk(&r.tail.path, r.tail.stamp.as_ref()))
+            || (self.scan_began.is_some() && !self.folders_unchanged())
+    }
+
+    /// Capture the exact stamps this read owns, without accessing the disk.
+    pub fn disk_probe(&self) -> DiskProbe {
+        DiskProbe {
+            anchor: self.anchor.clone(),
+            folder: self.folder.clone(),
+            files: self.readers.iter().map(|r| (r.tail.path.clone(), r.tail.stamp.clone())).collect(),
+            folders: std::iter::once(&self.dir).chain(self.extra.iter()).cloned().collect(),
+            folders_seen: self.folders_seen.clone(),
+            scan_began: self.scan_began,
+        }
+    }
+
+    /// A late probe for a reader's previous receipt (including on the same
+    /// anchor after another poll) cannot order a read for today's pane.
+    pub fn holds_disk_probe(&self, probe: &DiskProbe) -> bool {
+        // No I/O, no new Session or history copy. Most receipts never get
+        // this far because unchanged checks have no answer to take.
+        &self.disk_probe() == probe
     }
 
     /// Exact window presses in the ledger turns this Session has already read.
@@ -3424,16 +3486,7 @@ impl Session {
     fn folders_unchanged(&self) -> bool {
         let Some(began) = self.scan_began else { return false };
         let folders: Vec<&PathBuf> = std::iter::once(&self.dir).chain(self.extra.iter()).collect();
-        folders.len() == self.folders_seen.len()
-            && folders.iter().zip(&self.folders_seen).all(|(dir, seen)| {
-                let now = fs::metadata(dir).and_then(|m| m.modified()).ok();
-                now == *seen
-                    && seen.is_none_or(|at| {
-                        let whole = at.duration_since(SystemTime::UNIX_EPOCH).is_ok_and(|d| d.subsec_nanos() == 0);
-                        let granule = if whole { Duration::from_secs(2) } else { Duration::from_millis(100) };
-                        began.duration_since(at).is_ok_and(|after| after >= granule)
-                    })
-            })
+        folders_unchanged_at(&folders, &self.folders_seen, began)
     }
 
     fn chain(&mut self) -> io::Result<Vec<(String, PathBuf)>> {
@@ -4745,6 +4798,49 @@ mod tests {
         let next = session.poll().unwrap();
         assert_eq!((next.tip.as_str(), session.scans, session.builds), ("child", 2, 2));
         assert_ne!(next, first);
+    }
+
+    #[test]
+    fn job216_disk_probe_matches_the_sessions_exact_file_and_folder_checks() {
+        let temp = Temp::new();
+        write(&temp.path("root"), &[created("root", "Question"), event(1, "run.completed", json!({}))]);
+        age_folder(&temp.0, Duration::from_secs(10));
+        let mut session = Session::new(temp.0.clone(), "root".into());
+        session.poll().unwrap();
+        let probe = session.disk_probe();
+        assert!(session.holds_disk_probe(&probe));
+        assert_eq!(probe.changed_on_disk(), session.changed_on_disk());
+        assert!(!probe.changed_on_disk());
+        // Append to the same record without changing its parent folder.
+        let mut file = fs::OpenOptions::new().append(true).open(temp.path("root")).unwrap();
+        writeln!(file, "{}", event(2, "message.delta", json!({"itemId":"late", "operation":"append", "text":"Later words.", "final":true}))).unwrap();
+        drop(file);
+        assert!(probe.changed_on_disk());
+        assert!(session.changed_on_disk());
+        session.poll().unwrap();
+        assert!(!session.holds_disk_probe(&probe), "a refreshed Session has another exact receipt");
+        let probe = session.disk_probe();
+        assert_eq!(probe.changed_on_disk(), session.changed_on_disk());
+        assert!(!probe.changed_on_disk());
+
+        // The anchor is unchanged but a follow-up file changes its folder.
+        let mut child = created("child", "Follow-up");
+        child["metadata"]["continuesFrom"] = json!({"missionId":"root"});
+        write(&temp.path("child"), &[child, event(1, "run.completed", json!({}))]);
+        assert!(probe.changed_on_disk());
+        assert!(session.changed_on_disk());
+        age_folder(&temp.0, Duration::from_secs(5));
+        session.poll().unwrap();
+        let probe = session.disk_probe();
+        assert!(session.holds_disk_probe(&probe));
+        assert!(!probe.changed_on_disk());
+        let folder_time = fs::metadata(&temp.0).unwrap().modified().unwrap();
+        fs::remove_file(temp.path("root")).unwrap();
+        // Hold the folder stamp unchanged: the missing-file clause itself,
+        // not the new directory mtime, must cause the probe to ask again.
+        fs::File::open(&temp.0).unwrap().set_modified(folder_time).unwrap();
+        assert!(probe.changed_on_disk(), "a missing file asks for a real reread, never an empty snapshot");
+        assert_eq!(probe.changed_on_disk(), session.changed_on_disk());
     }
 
     #[test]

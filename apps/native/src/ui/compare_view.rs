@@ -145,6 +145,111 @@ impl Default for CompareScroll {
     }
 }
 
+/// A panel owns one serial ledger reader for the missions it actually watches.
+/// No file stamp, folder enumeration or Session poll runs on the window. An
+/// unchanged/unknown read has nothing to wake for; the next existing data
+/// wake can ask again, so two panel readers cannot wake one another forever.
+#[derive(Default)]
+pub(super) struct PanelLedgerReader {
+    job: Latest<(PanelLedgerScope, Arc<HashMap<String, ledger::Snapshot>>)>,
+    scope: Option<PanelLedgerScope>,
+    raw: Arc<HashMap<String, ledger::Snapshot>>,
+    sessions: Arc<Mutex<(Option<(PathBuf, PathBuf)>, HashMap<String, ledger::Session>)>>,
+    #[cfg(test)]
+    pub(super) gate: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    pub(super) requested: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PanelLedgerScope {
+    profile: (PathBuf, PathBuf),
+    ids: Vec<String>,
+}
+
+impl PanelLedgerReader {
+    pub(super) fn set_waker(&self, waker: Waker) { self.job.set_waker(waker); }
+
+    pub(super) fn get(&self, id: &str) -> Option<&ledger::Snapshot> { self.raw.get(id) }
+
+    pub(super) fn belongs_to_profile(&self, store: Option<&crate::store::Store>) -> bool {
+        self.scope.as_ref().is_none_or(|scope| store.is_some_and(|store|
+            scope.profile.0 == store.root() && scope.profile.1 == store.electron()))
+    }
+
+    pub(super) fn poll(&mut self, store: Option<&crate::store::Store>, mut ids: Vec<String>) -> bool {
+        ids.sort_unstable(); ids.dedup();
+        let Some(store) = store.filter(|_| !ids.is_empty()) else {
+            if self.scope.take().is_some() {
+                self.job.cancel();
+                self.raw = Default::default();
+                // The old worker may still finish. It owns the only remaining
+                // reference to its sessions and cannot publish in this slot.
+                self.sessions = Default::default();
+            }
+            return false;
+        };
+        let scope = PanelLedgerScope { profile: (store.root().to_owned(), store.electron().to_owned()), ids };
+        let new_scope = self.scope.as_ref() != Some(&scope);
+        if new_scope {
+            let changed_profile = self.scope.as_ref().is_some_and(|old| old.profile != scope.profile);
+            self.scope = Some(scope.clone());
+            if changed_profile { self.raw = Default::default(); }
+            // Do not draw any previous mount's answer. The worker retains
+            // overlapping sessions only when the profile is the same.
+        }
+        if let Some((landed, raw)) = self.job.take()
+            && landed == scope
+        {
+            let changed = self.raw != raw;
+            self.raw = raw;
+            return changed;
+        }
+        if !new_scope && self.job.is_pending() { return false; }
+        let store = store.clone();
+        let sessions = self.sessions.clone();
+        let known = self.raw.clone();
+        #[cfg(test)]
+        let gate = self.gate.take();
+        #[cfg(test)] { self.requested += 1; }
+        self.job.request_opt(scope.clone(), move |scope| {
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            let mut kept = sessions.lock().unwrap_or_else(|err| err.into_inner());
+            if kept.0.as_ref() != Some(&scope.profile) {
+                kept.0 = Some(scope.profile.clone());
+                kept.1.clear();
+            }
+            kept.1.retain(|id, _| scope.ids.contains(id));
+            let mut next = (*known).clone();
+            next.retain(|id, _| scope.ids.contains(id));
+            if let Ok(dir) = store.ledger_dir() {
+                let electron = store.electron().join("mission-ledger");
+                for id in &scope.ids {
+                    let session = kept.1.entry(id.clone()).or_insert_with(||
+                        ledger::Session::new(dir.clone(), id.clone()).also_read(electron.clone()));
+                    // Failure is not an empty conversation or an ended run.
+                    if let Ok(snapshot) = session.poll() { next.insert(id.clone(), snapshot); }
+                }
+            }
+            (new_scope || *known != next).then(|| (scope, Arc::new(next)))
+        });
+        false
+    }
+
+    #[cfg(test)]
+    pub(super) fn beside_for_test(&self) -> Latest<()> { self.job.sibling() }
+
+    #[cfg(test)]
+    pub(super) fn wait_for_answer(&self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while self.job.is_pending() {
+            assert!(std::time::Instant::now() < until, "panel ledger worker did not answer");
+            std::thread::yield_now();
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CompareState {
     #[cfg(test)]
@@ -172,6 +277,17 @@ pub(super) struct CompareState {
     hovered_slot: Option<String>,
     pub(super) compares: Vec<Compare>,
     pub(super) loaded: bool,
+    /// App.tsx:2070–2072: one optional list receipt, never a file read
+    /// while building or polling the window. A change during a read asks again.
+    list_job: Latest<Result<Vec<Compare>, String>>,
+    list_asked: Option<(PathBuf, PathBuf)>,
+    list_reading: Option<(PathBuf, PathBuf)>,
+    list_again: bool,
+    startup_recovery: bool,
+    /// Startup asked for the clean-up; it waits until the team's worker has joined the shared engine.
+    recover_when_joined: bool,
+    #[cfg(test)]
+    list_test_gate: Option<Box<dyn FnOnce() + Send>>,
     pub(super) active_id: Option<String>,
     /// The conversation a Keep became, and the page it was pressed on: opened as soon as it is listed.
     kept_opening: Option<(String, u64)>,
@@ -180,10 +296,11 @@ pub(super) struct CompareState {
     focused: Option<(String, CompareSlotId)>,
     pub(super) problem: Option<String>,
     pub(super) snapshots: HashMap<String, ledger::Snapshot>,
+    snapshot_profile: Option<(PathBuf, PathBuf)>,
     /// One ledger reader per mission the poll watches, kept between polls: a kept reader reads only what was appended
     /// and lists the ledger folders only when they change. A fresh one each poll listed and stat'd every ledger, for
     /// every column and judge, on every window poll while a comparison was open (review 13 Dec, W2).
-    sessions: HashMap<String, ledger::Session>,
+    ledger_reader: PanelLedgerReader,
     criteria: HashMap<String, TextEdit>,
     pub(super) three_judges: bool,
     pub(super) judge_picks: [Option<String>; 3],
@@ -201,6 +318,8 @@ pub(super) struct CompareState {
     // CompareView.tsx:721–733,797: a refused draft belongs to its own judge box.
     draft_problem: Option<(String, String)>,
     pub(super) reruns: Option<Arc<CompareReruns>>,
+    #[cfg(test)]
+    startup_live_read: Option<Box<dyn FnOnce() -> Result<Vec<String>, String> + Send>>,
     pub(super) rerun_progress: Arc<Mutex<Vec<RerunProgress>>>,
     pub(super) rerun_dirty: Arc<AtomicBool>,
     rerun_receipt_problems: Arc<Mutex<Vec<String>>>,
@@ -229,6 +348,16 @@ pub(super) struct CompareState {
     pub(super) kept_offer: KeptOfferState,
     thread_kept_offer: Option<(String, KeptOfferState)>,
     kept_sources: Option<KeptSources>,
+    kept_read_job: Latest<KeptSourceReceipt>,
+    kept_read_worker: Arc<Mutex<Option<KeptSourceWorker>>>,
+    kept_read_asked: Option<KeptSourceKey>,
+    #[cfg(test)]
+    kept_read_gate: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    kept_read_requested: usize,
+    kept_writes: Vec<KeptWrite>,
+    #[cfg(test)]
+    kept_write_gate: Option<Box<dyn FnOnce() + Send>>,
     /// A judge asked while a copy's check still ran (0.811): this comparison's, asked again once every check has said.
     pub(super) judge_waiting: Option<String>,
     /// The column whose answer was just copied, and when: its tool shows the check for 1.6s (CompareView.tsx:284-288).
@@ -844,12 +973,16 @@ pub(super) fn file_work_busy(s: &State) -> bool {
 pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
     s.compare.in_place_job.set_waker(waker.clone());
     s.compare.count_job.set_waker(waker.clone());
+    s.compare.list_job.set_waker(waker.clone());
+    s.compare.ledger_reader.set_waker(waker.clone());
+    s.compare.kept_read_job.set_waker(waker.clone());
     if let Some(admission) = &s.compare.judge_admission { admission.job.set_waker(waker.clone()); }
     if let Some(admission) = &s.compare.draft_admission { admission.job.set_waker(waker.clone()); }
     if let Some((_, admission)) = &s.compare.retry_admission { admission.job.set_waker(waker.clone()); }
     if let Some(admission) = &s.compare.add_admission { admission.job.set_waker(waker.clone()); }
     if let Some((_, admission)) = &s.compare.tune_admission { admission.job.set_waker(waker.clone()); }
     if let Some(admission) = &s.compare.tune_note_save { admission.job.set_waker(waker.clone()); }
+    for write in &s.compare.kept_writes { write.job.set_waker(waker.clone()); }
     s.compare.file_work.set_waker(waker);
 }
 
@@ -886,13 +1019,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
                 s.compare.compares = list;
                 s.compare.loaded = true;
             }
-            if let Some(entry) = s.compare.compares.iter_mut().find(|old| old.compare_id == compare.compare_id) {
-                *entry = compare.clone();
-            } else {
-                s.compare.compares.push(compare.clone());
-                let excess = s.compare.compares.len().saturating_sub(locust_core::compare::MAX_COMPARES);
-                s.compare.compares.drain(..excess);
-            }
+            merge_admission(s, compare.clone());
             // A kept answer no longer has a per-column copy to count.
             if matches!(request.action, FileAction::Keep(_)) {
                 s.compare.changes_lines.retain(|(id, _), _| id != &compare.compare_id);
@@ -1455,6 +1582,7 @@ impl<T: Send + 'static> Admission<T> {
 }
 
 fn merge_admission(s: &mut State, compare: Compare) {
+    if s.compare.list_reading.is_some() { s.compare.list_again = true; }
     if let Some(shown) = s.compare.compares.iter_mut().find(|old| old.compare_id == compare.compare_id) {
         *shown = compare;
     } else {
@@ -1883,13 +2011,120 @@ fn await_admissions(s: &mut State) {
     }
 }
 
+fn compare_list_scope(s: &State) -> Option<(PathBuf, PathBuf)> {
+    let store = s.data.as_ref()?;
+    Some((store.root().to_owned(), store.electron().to_owned()))
+}
+
+/// Electron main/index.ts:8388 settles interrupted benchmark batches once
+/// when Locust starts. Do it on the existing comparison-list worker before
+/// publishing its first list: no second reader, timer or foreground git.
+///
+/// It only waits here. Before the window has joined the shared engine, `engine_api::api()` is this process's own empty
+/// one: it would say nothing is running, and the copies of a rerun the engine still runs would be deleted.
+pub(super) fn recover_once_joined(s: &mut State) {
+    s.compare.recover_when_joined = true;
+}
+
+/// The native team landed: its worker joined the engine first (`read_team`). Once for each start.
+pub(super) fn recover_after_join(s: &mut State) {
+    if std::mem::take(&mut s.compare.recover_when_joined) {
+        request_compares(s, true);
+    }
+}
+
+/// Who may say that nothing is running: the shared engine, or this process where there is no separate one. A Mac or
+/// Linux window that could not join it does not know what an engine left from before still runs.
+fn knows_what_runs(separate_engine: bool, joined: bool) -> bool {
+    joined || !separate_engine
+}
+
+fn running_at_startup() -> Result<Vec<String>, String> {
+    if !knows_what_runs(cfg!(unix), locust_core::engine_api::shared()) {
+        return Err("Locust's engine was not joined.".into());
+    }
+    locust_core::engine_api::api().running_now()
+}
+
 pub(super) fn reload_compares(s: &mut State) {
-    let Some(store) = s.data.as_ref() else { return };
-    if let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(store)
-        && let Ok(list) = cmp_store.list()
-    {
+    request_compares(s, false);
+}
+
+fn request_compares(s: &mut State, recover: bool) {
+    let Some(store) = s.data.clone() else { return };
+    let scope = (store.root().to_owned(), store.electron().to_owned());
+    // Recovery can tidy files. A normal refresh may follow it, not supersede
+    // the mutation while it is still queued on this same worker.
+    if s.compare.startup_recovery {
+        s.compare.list_again = true;
+        return;
+    }
+    s.compare.startup_recovery = recover;
+    // Latest drives this single slot serially; a fresh explicit request
+    // supersedes its old generation without starting a second reader.
+    s.compare.list_asked = Some(scope.clone());
+    s.compare.list_reading = Some(scope);
+    s.compare.list_again = false;
+    #[cfg(test)]
+    let gate = s.compare.list_test_gate.take();
+    #[cfg(test)]
+    let startup_live_read = if recover { s.compare.startup_live_read.take() } else { None };
+    s.compare.list_job.request(store, move |store| {
+        let answer = locust_core::compare::CompareStore::from_store(&store).and_then(|cmp_store| {
+            if recover {
+                // The ledger can still say a killed run is live. The same
+                // owner that admits turns decides whether any survived.
+                #[cfg(test)]
+                let live = startup_live_read.map_or_else(running_at_startup, |read| read());
+                #[cfg(not(test))]
+                let live = running_at_startup();
+                if let Ok(live) = live {
+                    let host = Arc::new(NativeRerunsHost {
+                        store: store.clone(), cmp_store: cmp_store.clone(),
+                        folder: None, teammates: Vec::new(),
+                        progress: Default::default(), dirty: Default::default(),
+                        receipt_problems: Default::default(),
+                        recovery_live: Some(live.into_iter().collect()),
+                    });
+                    CompareReruns::new(cmp_store.clone(), host).settle_leftover();
+                }
+                // Unknown ownership is not permission to remove copies.
+            }
+            cmp_store.list()
+        });
+        #[cfg(test)]
+        if let Some(gate) = gate { gate(); }
+        answer
+    });
+}
+
+fn poll_compare_list(s: &mut State) -> bool {
+    let Some(scope) = s.compare.list_reading.clone() else { return false };
+    if s.compare.list_job.is_pending() { return false }
+    let answer = s.compare.list_job.take();
+    s.compare.list_reading = None;
+    s.compare.startup_recovery = false;
+    let same = compare_list_scope(s).as_ref() == Some(&scope);
+    let again = std::mem::take(&mut s.compare.list_again);
+    if same && !again && let Some(Ok(list)) = answer {
         s.compare.compares = list;
         s.compare.loaded = true;
+    }
+    // An unreadable list is unknown, not a known empty list. Keep the
+    // previous rows and do not retry on every idle poll.
+    if again || !same { reload_compares(s); }
+    true
+}
+
+/// Existing fixtures wait for the same worker receipt before exercising
+/// the original assertion, instead of assuming a synchronous list read.
+#[cfg(test)]
+pub(super) fn wait_for_compares(s: &mut State) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while s.compare.list_reading.is_some() {
+        assert!(std::time::Instant::now() < deadline, "comparison list did not answer");
+        poll_compare_list(s);
+        std::thread::yield_now();
     }
 }
 
@@ -2344,6 +2579,8 @@ struct NativeRerunsHost {
     progress: Arc<Mutex<Vec<RerunProgress>>>,
     dirty: Arc<AtomicBool>,
     receipt_problems: Arc<Mutex<Vec<String>>>,
+    // Only the startup settlement uses a fresh engine ownership receipt.
+    recovery_live: Option<HashSet<String>>,
 }
 
 impl NativeRerunsHost {
@@ -2507,6 +2744,7 @@ impl CompareRerunsHost for NativeRerunsHost {
     }
 
     fn live(&self, mission_id: &str) -> bool {
+        if let Some(live) = &self.recovery_live { return live.contains(mission_id); }
         let Ok(ledger_dir) = self.store.ledger_dir() else {
             return false;
         };
@@ -2563,11 +2801,15 @@ impl CompareRerunsHost for NativeRerunsHost {
 
     fn tidy(&self, compare: &Compare) {
         let copy_root = compare_root(&self.store);
-        if compare.changes && compare.changes_in.is_none()
-            && let Some(f) = self.folder.as_deref()
-        {
+        if compare.changes && compare.changes_in.is_none() {
             let slots: Vec<CompareSlotId> = compare.slots.iter().map(|c| c.slot).collect();
-            discard_compare_worktrees(f, &compare.compare_id, &slots, &copy_root);
+            if self.recovery_live.is_some() {
+                // A reopened window may be in another repository. Use
+                // the saved worktree's own repository, never today's folder.
+                locust_core::compare_copies::discard_compare_worktrees_of(&compare.compare_id, &slots, &copy_root);
+            } else if let Some(f) = self.folder.as_deref() {
+                discard_compare_worktrees(f, &compare.compare_id, &slots, &copy_root);
+            }
         }
         let _ = remove_compare_copies(&compare.compare_id, &copy_root);
     }
@@ -2592,6 +2834,7 @@ fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
         progress: Arc::clone(&s.compare.rerun_progress),
         dirty: Arc::clone(&s.compare.rerun_dirty),
         receipt_problems: Arc::clone(&s.compare.rerun_receipt_problems),
+        recovery_live: None,
     });
     let runner = Arc::new(CompareReruns::new(cmp_store, host));
     s.compare.reruns = Some(Arc::clone(&runner));
@@ -2599,6 +2842,10 @@ fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
 }
 
 pub(super) fn start_benchmark_rerun(s: &mut State, times: usize) {
+    // No fresh rerun enters the set being tidied at startup.
+    if s.compare.startup_recovery { return; }
+    // Pressed before the clean-up began: this start goes without it, and the next one does it.
+    s.compare.recover_when_joined = false;
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
     if active_folder(s).is_none() {
         s.compare.benchmark_problem = Some((cmp_id, "No conversation folder.".into()));
@@ -2627,9 +2874,15 @@ pub(super) fn poll(s: &mut State) -> bool {
     if receipt_ended {
         s.compare.copied = None;
     }
-    let Some(store) = s.data.clone() else { return receipt_ended | admissions };
+    let Some(store) = s.data.clone() else {
+        s.compare.ledger_reader.poll(None, Vec::new());
+        if s.compare.snapshot_profile.take().is_some() { s.compare.snapshots.clear(); }
+        return receipt_ended | admissions;
+    };
     let mut changed = compare_benchmark::poll_use_model(s) | receipt_ended | admissions;
-    if !s.compare.loaded || s.compare.rerun_dirty.swap(false, Ordering::AcqRel) {
+    changed |= poll_compare_list(s);
+    let rerun = s.compare.rerun_dirty.swap(false, Ordering::AcqRel);
+    if rerun || (s.compare.list_asked != compare_list_scope(s) && (s.compare.list_asked.is_some() || !s.compare.loaded)) {
         reload_compares(s);
         changed = true;
     }
@@ -2638,16 +2891,31 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.compare.problem = Some(receipt_problems.join("\n"));
         changed = true;
     }
-    let Ok(ledger_dir) = store.ledger_dir() else { return changed };
-    let electron_ledger = store.electron().join("mission-ledger");
-    let load_mission = |s: &mut State, id: &str| -> Option<ledger::Snapshot> {
-        s.compare
-            .sessions
-            .entry(id.to_owned())
-            .or_insert_with(|| ledger::Session::new(ledger_dir.clone(), id.to_owned()).also_read(electron_ledger.clone()))
-            .poll()
-            .ok()
+    let mut ids: Vec<String> = Vec::new();
+    let cmp = s.compare.active_id.as_deref().and_then(|id| s.compare.compares.iter().find(|c| c.compare_id == id));
+    let mut collect_cmp = |c: &Compare| {
+        for col in &c.slots { ids.extend(col.mission_ids.iter().cloned()); }
+        ids.extend(newest_judge_mission_ids(c.judge.as_ref()));
     };
+    if let Some(cmp) = cmp {
+        collect_cmp(cmp);
+        for rid in &cmp.reruns {
+            if let Some(rc) = s.compare.compares.iter().find(|c| &c.compare_id == rid) { collect_cmp(rc); }
+        }
+    }
+    let watched = ids.clone();
+    ids.extend([&s.compare.draft_mission_id, &s.compare.tune_combine_mission_id, &s.compare.tune_note_mission_id]
+        .into_iter().flatten().cloned());
+    let profile = (store.root().to_owned(), store.electron().to_owned());
+    // The rendered column cache survives closing Compare, unlike the live
+    // sessions. Its own profile must therefore be checked independently.
+    if s.compare.snapshot_profile.as_ref().is_some_and(|old| old != &profile) {
+        changed |= !s.compare.snapshots.is_empty();
+        s.compare.snapshots.clear();
+    }
+    s.compare.snapshot_profile = Some(profile);
+    s.compare.ledger_reader.poll(Some(&store), ids);
+    let load_mission = |s: &State, id: &str| s.compare.ledger_reader.get(id).cloned();
 
     if let Some(draft_id) = s.compare.draft_mission_id.clone()
         && let Some(snap) = load_mission(s, &draft_id)
@@ -2760,31 +3028,10 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
     }
 
-    let Some(active_id) = s.compare.active_id.clone() else {
-        keep_sessions_for(s, &[]);
-        return changed | count_changes(s);
-    };
-    let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == active_id).cloned() else {
-        keep_sessions_for(s, &[]);
-        return changed | count_changes(s);
-    };
-    let mut ids: Vec<String> = Vec::new();
-    let mut collect_cmp = |c: &Compare| {
-        for col in &c.slots {
-            ids.extend(col.mission_ids.iter().cloned());
-        }
-        ids.extend(newest_judge_mission_ids(c.judge.as_ref()));
-    };
-    collect_cmp(&cmp);
-    for rid in &cmp.reruns {
-        if let Some(rc) = s.compare.compares.iter().find(|c| &c.compare_id == rid) {
-            collect_cmp(rc);
-        }
-    }
-    keep_sessions_for(s, &ids);
+    if cmp_is_not_shown(s) { return changed | count_changes(s); }
     let answer = crate::read_engine_presentation(s);
     let owned = answer.as_ref().or(s.engine_presentation.as_ref()).cloned();
-    for id in ids {
+    for id in watched {
         let Some(mut snap) = load_mission(s, &id) else { continue };
         if answer.is_none() && !snap.running && !s.compare.snapshots.contains_key(&id) {
             // First terminal-looking read has not yet been confirmed. Keep
@@ -2814,13 +3061,32 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 
-/// Drops the readers of missions the poll no longer watches: the open comparison's columns and judges (`ids`) and the
-/// draft, combine and lesson-note turns still awaited.
-fn keep_sessions_for(s: &mut State, ids: &[String]) {
-    let awaited = [&s.compare.draft_mission_id, &s.compare.tune_combine_mission_id, &s.compare.tune_note_mission_id];
-    s.compare
-        .sessions
-        .retain(|id, _| ids.contains(id) || awaited.iter().any(|a| a.as_deref() == Some(id.as_str())));
+// Older fixtures wrote a ledger and immediately inspected the synchronous
+// poll. Await the same real reader: settle an outstanding answer (which may
+// predate a fixture's write), ask its next normal look, and take that receipt.
+#[cfg(test)]
+pub(super) fn readers_for_test(s: &State) -> [(&'static str, Latest<()>); 2] {
+    [("a comparison's columns", s.compare.ledger_reader.beside_for_test()), ("a kept tune's sources", s.compare.kept_read_job.sibling())]
+}
+#[cfg(test)]
+pub(super) fn await_display_ledgers(s: &mut State) {
+    let requested = s.compare.ledger_reader.requested;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        s.compare.ledger_reader.wait_for_answer();
+        poll(s);
+        if s.compare.ledger_reader.scope.is_none() { return; }
+        if s.compare.ledger_reader.requested > requested {
+            s.compare.ledger_reader.wait_for_answer();
+            poll(s);
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "a fresh comparison read did not begin");
+    }
+}
+
+fn cmp_is_not_shown(s: &State) -> bool {
+    s.compare.active_id.as_deref().is_none_or(|id| !s.compare.compares.iter().any(|cmp| cmp.compare_id == id))
 }
 
 /// A judge asked while a copy's check ran is asked again once every check has said (0.811), and once only: the wait
@@ -4646,6 +4912,20 @@ pub(super) struct ColumnFiles {
 
 enum ColumnFileRefusal { Missing, Outside }
 
+/// Only the in-memory identity of a known column; no durable store read
+/// when the window is taking a completed picture worker's answer.
+pub(super) fn column_picture_current(s: &State, key: &(String, String, String)) -> bool {
+    pages::is(s, pages::Page::Compare)
+        && s.compare.active_id.as_deref() == Some(key.0.as_str())
+        && s.compare.compares.iter().any(|compare| {
+            compare.compare_id == key.0
+                && compare.slots.iter().any(|slot| slot.slot.as_str() == key.1 && slot.mission_ids.contains(&key.2))
+                && !(compare.changes && compare.changes_in != Some(ChangesIn::Folder)
+                    && (compare.settled || compare.kept.as_ref().is_some_and(|kept| kept.slot.as_str() != key.1)))
+        })
+}
+
+
 impl ColumnFiles {
     fn drawn(s: &State, compare: &Compare, slot: &locust_core::compare::CompareSlot, mission: &str, snap: &ledger::Snapshot) -> Self {
         Self {
@@ -4695,38 +4975,71 @@ impl ColumnFiles {
     }
 
 
-    fn matches(&self, s: &State, compare: &Compare) -> bool {
-        s.compare.active_id.as_deref() == Some(self.compare.as_str())
-            && compare.compare_id == self.compare
+    fn matches_record(&self, compare: &Compare) -> bool {
+        compare.compare_id == self.compare
             && compare.slots.iter().any(|slot| slot.slot == self.slot && slot.mission_ids.contains(&self.mission))
             && !(compare.changes && compare.changes_in != Some(ChangesIn::Folder)
                 && (compare.settled || compare.kept.as_ref().is_some_and(|kept| kept.slot != self.slot)))
+    }
+
+    fn matches(&self, s: &State, compare: &Compare) -> bool {
+        s.compare.active_id.as_deref() == Some(self.compare.as_str()) && self.matches_record(compare)
     }
 
     pub(super) fn active(&self, s: &State) -> bool {
         pages::is(s, pages::Page::Compare) && s.compare.compares.iter().any(|c| self.matches(s, c))
     }
 
-    /// Called only for the file actions, not to draw a diff. Validate again against the durable comparison record,
-    /// since Keep can remove a column between painting its control and dispatching a press.
+    fn recorded_cwd(&self, s: &State) -> Option<PathBuf> {
+        s.compare.snapshots.get(&self.mission)
+            .and_then(|snap| snap.turn_metas.iter().find(|m| m.mission_id == self.mission))
+            .and_then(|m| m.cwd.as_deref()).map(PathBuf::from)
+    }
+
+    /// The same durable folder check for a file press and a picture's
+    /// first read. Only the current drawn identity is captured in memory;
+    /// all filesystem proof is performed by the caller's worker.
+    fn checked_folder(&self, data: &locust_core::store::Store, recorded: Option<&Path>) -> Option<PathBuf> {
+        let current = locust_core::compare::CompareStore::from_store(data).ok()?.get(&self.compare).ok()??;
+        if !self.matches_record(&current) { return None; }
+        let folder = self.folder()?;
+        if current.changes && current.changes_in != Some(ChangesIn::Folder) {
+            let id = current.compare_id.strip_prefix("cmp_")?;
+            if !(1..=40).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_alphanumeric()) { return None; }
+            let named = locust_core::compare::compare_tree_id(&current.compare_id, self.slot);
+            let copy_root = compare_root(data);
+            if copy_root.join(&named) != folder { return None; }
+            let root = folder.canonicalize().ok()?;
+            // The configured root may be a symlink, but its named copy cannot.
+            if root != copy_root.canonicalize().ok()?.join(named) { return None; }
+            if let Some(recorded) = recorded && recorded.canonicalize().ok().as_ref() != Some(&root) { return None; }
+            Some(root)
+        } else {
+            if !folder.is_absolute() || recorded != Some(folder) { return None; }
+            folder.canonicalize().ok()
+        }
+    }
+
     fn current_folder(&self, s: &State) -> Option<PathBuf> {
         if !self.active(s) { return None; }
-        let data = s.data.as_ref()?;
-        let current = locust_core::compare::CompareStore::from_store(data).ok()?.get(&self.compare).ok()??;
-        if !self.matches(s, &current) { return None; }
-        let folder = self.folder()?;
-        if Self::folder_of(s, &current, self.slot, &self.mission).as_deref() != Some(folder) { return None; }
-        let root = folder.canonicalize().ok()?;
-        if current.changes && current.changes_in != Some(ChangesIn::Folder) {
-            // The configured root itself can be a symlink, but the named copy inside it cannot.
-            let copy_root = compare_root(data).canonicalize().ok()?;
-            if root != copy_root.join(locust_core::compare::compare_tree_id(&current.compare_id, self.slot)) { return None; }
-            if let Some(recorded) = s.compare.snapshots.get(&self.mission)
-                .and_then(|snap| snap.turn_metas.iter().find(|m| m.mission_id == self.mission))
-                .and_then(|m| m.cwd.as_deref())
-                && Path::new(recorded).canonicalize().ok().as_ref() != Some(&root) { return None; }
-        }
-        Some(root)
+        self.checked_folder(s.data.as_ref()?, self.recorded_cwd(s).as_deref())
+    }
+
+    pub(super) fn picture_request(&self, s: &State, path: &str)
+        -> Option<impl FnOnce() -> Result<PathBuf, &'static str> + Send + 'static>
+    {
+        if !self.active(s) { return None; }
+        let data = s.data.clone()?;
+        let recorded = self.recorded_cwd(s);
+        let column = self.clone();
+        let path = path.to_owned();
+        Some(move || {
+            let folder = column.folder().ok_or("No workspace.")?;
+            let root = column.checked_folder(&data, recorded.as_deref()).ok_or("Outside the workspace.")?;
+            let checked = column.file_at(&root, &path).map_err(|_| "Outside the workspace.")?;
+            let picture = crate::workspace_image::workspace_image(&path, folder, &[folder.to_path_buf()])?;
+            (picture == checked).then_some(picture).ok_or("Outside the workspace.")
+        })
     }
 
     fn file_at(&self, root: &Path, path: &str) -> Result<PathBuf, ColumnFileRefusal> {
@@ -4741,10 +5054,6 @@ impl ColumnFiles {
         }
     }
 
-    pub(super) fn file(&self, s: &State, path: &str) -> Option<PathBuf> {
-        self.file_at(&self.current_folder(s)?, path).ok()
-    }
-
     pub(super) fn file_for_copy(&self, s: &State, path: &str) -> Result<PathBuf, Option<&'static str>> {
         let root = self.current_folder(s).ok_or(None)?;
         self.file_at(&root, path).map_err(|why| match why {
@@ -4754,16 +5063,20 @@ impl ColumnFiles {
     }
 
     pub(super) fn open(&self, s: &mut State, path: &str) {
-        let Some(root) = self.current_folder(s) else { return };
+        if !self.active(s) { return; }
+        let Some(data) = s.data.clone() else { return };
+        let recorded = self.recorded_cwd(s);
+        let column = self.clone();
+        let path = path.to_owned();
         let target = |path: String| super::reply_actions::FileTarget { path, start: 0, end: 0 };
-        match self.file_at(&root, path) {
-            Ok(file) => super::reply_actions::open_file_in(s, target(file.to_string_lossy().into_owned()), Some(&root)),
-            Err(ColumnFileRefusal::Missing) => super::reply_actions::install_view(
-                s, target(path.to_owned()), Err(locust_core::text_files::NOT_THERE.into()), Some(&root),
-            ),
-            Err(ColumnFileRefusal::Outside) => return,
-        }
-        s.compare.file_column = Some(self.clone());
+        super::reply_actions::open_file_for_column(s, target(path.clone()), self.clone(), move || {
+            let root = column.checked_folder(&data, recorded.as_deref())?;
+            match column.file_at(&root, &path) {
+                Ok(file) => Some((target(file.to_string_lossy().into_owned()), root, None)),
+                Err(ColumnFileRefusal::Missing) => Some((target(path), root, Some(locust_core::text_files::NOT_THERE.into()))),
+                Err(ColumnFileRefusal::Outside) => None,
+            }
+        });
     }
 
     pub(super) fn reveal(&self, s: &mut State, key: &str, path: &str) {
@@ -5350,27 +5663,35 @@ fn check_teammate_route_matches_tune(
 }
 
 /// App.tsx:4989-5002 `useTunedInstructions` at 3f8b2e0b2: the teammate read fresh, its words replaced, or why not.
+#[cfg(test)]
 pub(super) fn use_tune_instructions(s: &mut State, teammate_id: &str, instructions: &str) -> Result<(), String> {
     let Some(store) = s.data.clone() else { return Err("Locust is not ready. The teammate is unchanged.".into()) };
-    let entry = locust_core::people::team(&store)
+    save_tune_instructions(&store, teammate_id, instructions, None).map(|_| ())
+}
+
+fn save_tune_instructions(store: &crate::store::Store, teammate_id: &str, instructions: &str, expected: Option<&str>) -> Result<bool, String> {
+    let entry = locust_core::people::team(store)
         .ok()
         .and_then(|team| team["teammates"].as_array().and_then(|arr| arr.iter().find(|r| r["teammateId"] == teammate_id)).cloned());
     let Some(mut entry) = entry else { return Err("That teammate is no longer available. Nothing was changed.".into()) };
+    // The fresh saved words may have changed between the press and this worker.
+    if expected.is_some_and(|expected| entry["instructions"].as_str().unwrap_or_default() != expected) {
+        return Ok(false);
+    }
     entry["instructions"] = serde_json::json!(instructions.trim());
-    locust_core::people::save_teammate_id(&store, entry)
-        .map(|_| ())
+    locust_core::people::save_teammate_id(store, entry)
+        .map(|_| true)
         .map_err(|_| "The instructions could not be saved. The teammate is unchanged.".to_owned())
 }
 
 /// KeptInstructions.tsx:111-126 at 3f8b2e0b2: the offered skill added to the teammate's own, or why not.
-pub(super) fn use_tune_skill(
-    s: &mut State,
+fn use_tune_skill(
+    store: &crate::store::Store,
     teammate_id: &str,
     compare_id: &str,
     skill: &locust_core::tune::TuneSkill,
 ) -> Result<(), String> {
-    let Some(store) = s.data.clone() else { return Err("Locust is not ready. The teammate is unchanged.".into()) };
-    let Some((tm_name, _, cur_rt, _, _, _, _)) = crate::tune_teammate::read_teammate_saved(&store, teammate_id) else {
+    let Some((tm_name, _, cur_rt, _, _, _, _)) = crate::tune_teammate::read_teammate_saved(store, teammate_id) else {
         return Err("That teammate is no longer available. Nothing was changed.".into());
     };
     if !locust_core::skill_runtimes::takes_skills(Some(&cur_rt)) {
@@ -5378,7 +5699,7 @@ pub(super) fn use_tune_skill(
             "{tm_name} no longer runs on an agent that takes skills, so a skill would not reach it. The teammate is unchanged."
         ));
     }
-    locust_core::teammate_skills::add(&store, teammate_id, skill, Some(compare_id))
+    locust_core::teammate_skills::add(store, teammate_id, skill, Some(compare_id))
         .map(|_| ())
         .map_err(|_| "That skill could not be saved. The teammate is unchanged.".to_owned())
 }
@@ -5555,6 +5876,7 @@ pub(super) struct KeptStrip {
     note_message: Option<String>,
     combine_message: Option<String>,
     state: KeptOfferState,
+    write_busy: bool,
 }
 
 impl KeptStrip {
@@ -5566,7 +5888,7 @@ impl KeptStrip {
     }
     /// Either side turn holds the other: one at a time on the teammate's route (KeptInstructions.tsx:95).
     fn side_busy(&self) -> bool {
-        self.noting || self.combining
+        self.write_busy || self.noting || self.combining
     }
 }
 
@@ -5579,15 +5901,54 @@ struct KeptSourceKey {
 
 type SavedTuneTeammate = (String, String, String);
 
-fn read_kept_teammate(store: &locust_core::store::Store, id: &str) -> Option<SavedTuneTeammate> {
-    crate::tune_teammate::read_teammate_saved(store, id).map(|(name, instructions, runtime, ..)| (name, instructions, runtime))
+fn read_kept_teammate(store: &locust_core::store::Store, id: &str) -> Result<Option<SavedTuneTeammate>, String> {
+    let team = locust_core::people::team(store)?;
+    Ok(team["teammates"].as_array().and_then(|rows| rows.iter().find(|row| row["teammateId"] == id)).map(|row| (
+        row["name"].as_str().unwrap_or("teammate").to_owned(),
+        row["instructions"].as_str().unwrap_or("").to_owned(),
+        row["route"]["runtime"].as_str().unwrap_or("codex").to_owned(),
+    )))
 }
 
+struct KnownKept<T> {
+    value: Option<T>,
+    #[cfg(test)]
+    reads: usize,
+}
+impl<T> Default for KnownKept<T> {
+    fn default() -> Self { Self { value: None, #[cfg(test)] reads: 0 } }
+}
+impl<T: Clone> KnownKept<T> {
+    fn land(&mut self, reading: Option<Result<T, String>>, reads: usize) {
+        // A missing/corrupt profile or lesson file is not proof that the
+        // old teammate, skill or lesson no longer exists.
+        if let Some(Ok(value)) = reading { self.value = Some(value); }
+        #[cfg(test)] { self.reads = reads; }
+        #[cfg(not(test))] let _ = reads;
+    }
+}
+
+type Skills = Vec<locust_core::tune::PublicTeammateSkill>;
+type Lessons = Vec<locust_core::tune::PublicTuneLesson>;
 struct KeptSources {
     key: KeptSourceKey,
-    teammate: crate::draw_cache::DiskValue<Option<SavedTuneTeammate>>,
-    skills: crate::draw_cache::DiskValue<Vec<locust_core::tune::PublicTeammateSkill>>,
-    lessons: crate::draw_cache::DiskValue<Vec<locust_core::tune::PublicTuneLesson>>,
+    teammate: KnownKept<Option<SavedTuneTeammate>>,
+    skills: KnownKept<Skills>,
+    lessons: KnownKept<Lessons>,
+}
+
+struct KeptSourceWorker {
+    key: KeptSourceKey,
+    teammate: crate::draw_cache::DiskValue<Option<Result<Option<SavedTuneTeammate>, String>>>,
+    skills: crate::draw_cache::DiskValue<Option<Result<Skills, String>>>,
+    lessons: crate::draw_cache::DiskValue<Option<Result<Lessons, String>>>,
+}
+struct KeptSourceReceipt {
+    key: KeptSourceKey,
+    teammate: Option<Result<Option<SavedTuneTeammate>, String>>,
+    skills: Option<Result<Skills, String>>,
+    lessons: Option<Result<Lessons, String>>,
+    reads: [usize; 3],
 }
 
 impl KeptSourceKey {
@@ -5622,12 +5983,104 @@ fn shown_kept_tune(s: &State) -> Option<(&str, &Compare)> {
     locust_core::tune::is_kept_tune(compare).then_some((conversation, compare))
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct ThreadKeptScope {
     conversation: String,
     compare: String,
     kept: CompareSlotId,
     profile: KeptSourceKey,
+}
+
+// KeptInstructions.tsx:95,111–126,174–188,214–217,234–254:
+// the saving request shares one busy state across all of this strip's
+// controls until its own answer. A different mounted tune owns another state.
+enum KeptWriteKind { Instructions, Skill, RemoveLesson(String) }
+
+struct KeptWrite {
+    key: String,
+    scope: Option<ThreadKeptScope>,
+    profile: KeptSourceKey,
+    visit: u64,
+    compare: String,
+    kind: KeptWriteKind,
+    job: Latest<Result<bool, String>>,
+    fallback: &'static str,
+}
+
+fn kept_write_busy(s: &State, key: &str, _scope: Option<&ThreadKeptScope>) -> bool {
+    s.compare.kept_writes.iter().any(|write| write.key == key
+        && s.data.as_ref().is_some_and(|store| write.profile.matches(store, &write.profile.teammate)))
+}
+
+fn start_kept_write(
+    s: &mut State, now: &KeptStrip, compare: &str, scope: Option<&ThreadKeptScope>,
+    kind: KeptWriteKind, fallback: &'static str,
+    work: impl FnOnce(&crate::store::Store) -> Result<bool, String> + Send + 'static,
+) {
+    if kept_write_busy(s, &now.key, scope) || (scope.is_none() &&
+        (s.compare.active_id.as_deref() != Some(compare) || !crate::pages::is(s, crate::pages::Page::Compare))) { return; }
+    let Some(store) = s.data.clone() else { return };
+    let profile = KeptSourceKey::for_teammate(&store, &now.teammate_id);
+    kept_offer_mut(s, &now.key, scope).problem = None;
+    let job = s.compare.file_work.sibling().own_workers();
+    #[cfg(test)]
+    let gate = s.compare.kept_write_gate.take();
+    job.request(store, move |store| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            work(&store)
+        })).unwrap_or_else(|_| Err(fallback.into()))
+    });
+    s.compare.kept_writes.push(KeptWrite {
+        key: now.key.clone(), scope: scope.cloned(), profile, visit: s.page_visit,
+        compare: compare.to_owned(), kind, job, fallback,
+    });
+}
+
+fn poll_kept_writes(s: &mut State) -> bool {
+    let mut changed = false;
+    for write in std::mem::take(&mut s.compare.kept_writes) {
+        if write.job.is_pending() {
+            s.compare.kept_writes.push(write);
+            continue;
+        }
+        changed = true;
+        let answer = write.job.take().unwrap_or_else(|| Err(write.fallback.into()));
+        let same_profile = s.data.as_ref().is_some_and(|store| write.profile.matches(store, &write.profile.teammate));
+        // This is a durable change to the original lesson, not a notice in
+        // the current strip. A successful removal clears the matching
+        // fallback cache even if the strip was unmounted before its answer.
+        if same_profile && let (KeptWriteKind::RemoveLesson(lesson_id), Ok(true)) = (&write.kind, &answer) {
+            if s.compare.tune_note_saved.as_ref().is_some_and(|one| &one.lesson_id == lesson_id) {
+                s.compare.tune_note_saved = None;
+            }
+            if s.compare.tune_note_compare_id.as_deref() == Some(write.compare.as_str()) {
+                s.compare.tune_note_status = None;
+                s.compare.tune_note_error = None;
+            }
+        }
+        let still_here = same_profile
+            && s.page_visit == write.visit
+            && match &write.scope {
+                Some(scope) => shown_kept_tune(s).is_some_and(|(conversation, cmp)| conversation == scope.conversation
+                    && cmp.compare_id == write.compare && kept_offer_key(cmp).as_deref() == Some(write.key.as_str())),
+                None => crate::pages::is(s, crate::pages::Page::Compare)
+                    && s.compare.active_id.as_deref() == Some(&write.compare)
+                    && s.compare.compares.iter().any(|cmp| cmp.compare_id == write.compare
+                        && kept_offer_key(cmp).as_deref() == Some(write.key.as_str())),
+            };
+        if !still_here { continue; }
+        let scope = write.scope.as_ref();
+        match (write.kind, answer) {
+            (KeptWriteKind::Instructions, Ok(true)) => kept_offer_mut(s, &write.key, scope).applied = true,
+            (KeptWriteKind::Skill, Ok(true)) => kept_offer_mut(s, &write.key, scope).skill_applied = true,
+            (KeptWriteKind::RemoveLesson(_), Ok(true)) => {},
+            (_, Err(why)) => kept_offer_mut(s, &write.key, scope).problem = Some(why),
+            (_, Ok(false)) => {}
+        }
+    }
+    changed
 }
 
 fn kept_scope_press<F>(scope: Option<&ThreadKeptScope>, action: F) -> impl Fn(&mut State) + 'static + use<F>
@@ -5683,7 +6136,10 @@ pub(super) fn kept_in_conversation(s: &State, p: &Palette) -> Option<El> {
 
 /// App.tsx:2074–2080,10517–10531: both mounted strips use the saved roster,
 /// skills, and lesson state sampled in poll, never read in the view.
-pub(super) fn poll_kept_sources(s: &mut State) -> bool {
+pub(super) fn poll_kept_sources(s: &mut State) -> bool { poll_kept_sources_impl(s, true) }
+
+fn poll_kept_sources_impl(s: &mut State, request: bool) -> bool {
+    let changed = poll_kept_writes(s);
     // A disclosure or dismissal belongs to this mount, not the same tune
     // reached from another conversation or the Compare view.
     let dismiss_mount = s.compare.thread_kept_offer.as_ref().is_some_and(|(shown, _)| {
@@ -5698,20 +6154,73 @@ pub(super) fn poll_kept_sources(s: &mut State) -> bool {
         shown_kept_tune(s).map(|(_, compare)| compare)
     }.and_then(|cmp| cmp.teammate_id.clone());
     let Some((id, store)) = active.as_deref().zip(s.data.as_ref()) else {
-        return s.compare.kept_sources.take().is_some() || dismiss_mount;
+        if s.compare.kept_read_asked.take().is_some() {
+            s.compare.kept_read_job.cancel();
+            s.compare.kept_read_worker = Default::default();
+        }
+        return s.compare.kept_sources.take().is_some() || dismiss_mount || changed;
     };
-    if !s.compare.kept_sources.as_ref().is_some_and(|cache| cache.key.matches(store, id)) {
-        s.compare.kept_sources = Some(KeptSources {
-            key: KeptSourceKey::for_teammate(store, id),
-            teammate: Default::default(), skills: Default::default(), lessons: Default::default(),
+    let key = KeptSourceKey::for_teammate(store, id);
+    let needs = s.compare.kept_read_asked.as_ref() != Some(&key);
+    if needs {
+        s.compare.kept_sources = Some(KeptSources { key: key.clone(), teammate: Default::default(), skills: Default::default(), lessons: Default::default() });
+    }
+    let mut landed = false;
+    if !changed && let Some(answer) = s.compare.kept_read_job.take()
+        && answer.key == key
+    {
+        let cache = s.compare.kept_sources.as_mut().expect("the currently displayed kept tune");
+        cache.teammate.land(answer.teammate, answer.reads[0]);
+        cache.skills.land(answer.skills, answer.reads[1]);
+        cache.lessons.land(answer.lessons, answer.reads[2]);
+        landed = true;
+    }
+    // The write result is newer than an in-flight display read. Supersede
+    // it and always bring back the worker's latest checked sources then.
+    if needs || changed || (request && !landed && !s.compare.kept_read_job.is_pending()) {
+        s.compare.kept_read_asked = Some(key.clone());
+        let store = store.clone();
+        let worker = s.compare.kept_read_worker.clone();
+        #[cfg(test)]
+        let gate = s.compare.kept_read_gate.take();
+        #[cfg(test)] { s.compare.kept_read_requested += 1; }
+        s.compare.kept_read_job.request_opt(key, move |key| {
+            let mut worker = worker.lock().unwrap_or_else(|err| err.into_inner());
+            let reset = worker.as_ref().is_none_or(|cache| cache.key != key);
+            if reset { *worker = Some(KeptSourceWorker { key: key.clone(), teammate: Default::default(), skills: Default::default(), lessons: Default::default() }); }
+            let cache = worker.as_mut().expect("scope of this kept read");
+            let id = &key.teammate;
+            let refreshed = cache.teammate.refresh(&crate::draw_cache::profile_paths(&store, "teammates.json"), || Some(read_kept_teammate(&store, id)))
+                | cache.skills.refresh(&crate::draw_cache::profile_paths(&store, "teammate-skills/skills.json"), || Some(locust_core::teammate_skills::list_checked(&store, Some(id))))
+                | cache.lessons.refresh(&crate::draw_cache::profile_paths(&store, crate::draw_cache::LESSONS_FILE), || Some(locust_core::tune_lesson_store::list_checked(&store, Some(id))));
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            (needs || changed || reset || refreshed).then(|| KeptSourceReceipt {
+                key, teammate: cache.teammate.value().clone(), skills: cache.skills.value().clone(), lessons: cache.lessons.value().clone(),
+                #[cfg(test)] reads: [cache.teammate.reads, cache.skills.reads, cache.lessons.reads],
+                #[cfg(not(test))] reads: [0; 3],
+            })
         });
     }
-    let cache = s.compare.kept_sources.as_mut().expect("the currently displayed kept tune");
-    dismiss_mount | cache.teammate.refresh(&crate::draw_cache::profile_paths(store, "teammates.json"), || read_kept_teammate(store, id))
-        | cache.skills.refresh(&crate::draw_cache::profile_paths(store, "teammate-skills/skills.json"),
-            || locust_core::teammate_skills::list(store, Some(id)))
-        | cache.lessons.refresh(&crate::draw_cache::profile_paths(store, crate::draw_cache::LESSONS_FILE),
-            || locust_core::tune_lesson_store::list(store, Some(id)))
+    changed | dismiss_mount | landed | needs
+}
+
+#[cfg(test)]
+pub(super) fn poll_kept_sources_test(s: &mut State) -> bool {
+    let mut changed = poll_kept_sources(s);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        while s.compare.kept_read_job.is_pending() {
+            assert!(std::time::Instant::now() < deadline, "kept display reader did not answer");
+            std::thread::yield_now();
+        }
+        // A write may have answered while the display read was held. Its
+        // forced replacement must land too, not be mistaken for a stable look.
+        let requested = s.compare.kept_read_requested;
+        changed |= poll_kept_sources_impl(s, false);
+        if requested == s.compare.kept_read_requested && !s.compare.kept_read_job.is_pending() { return changed; }
+        assert!(std::time::Instant::now() < deadline, "replacement kept source did not answer");
+    }
 }
 
 #[cfg(test)]
@@ -5723,7 +6232,7 @@ fn kept_strip_drawn(s: &State, cmp: &Compare, scope: Option<&ThreadKeptScope>) -
     let id = cmp.teammate_id.as_deref()?;
     let sources = s.compare.kept_sources.as_ref()?;
     if !sources.key.matches(s.data.as_ref()?, id) { return None; }
-    kept_strip_from(s, cmp, sources.teammate.value().as_ref()?, sources.skills.value(), sources.lessons.value(), scope)
+    kept_strip_from(s, cmp, sources.teammate.value.as_ref()?.as_ref()?, sources.skills.value.as_deref()?, sources.lessons.value.as_deref()?, scope)
 }
 
 fn kept_strip_from(
@@ -5751,6 +6260,7 @@ fn kept_strip_from(
     } else {
         Some(&s.compare.kept_offer)
     }.filter(|state| state.for_key == key).cloned().unwrap_or_default();
+    let write_busy = kept_write_busy(s, &key, scope);
     Some(KeptStrip {
         key,
         teammate_id,
@@ -5765,32 +6275,28 @@ fn kept_strip_from(
         note_message: noted_here.then(|| s.compare.tune_note_error.clone().or_else(|| s.compare.tune_note_status.clone())).flatten(),
         combine_message: combined_here.then(|| s.compare.tune_combine_error.clone()).flatten(),
         state,
+        write_busy,
     })
 }
 
-/// A write guard checks the live records, not the cached display. A teammate,
-/// their route, a lesson or a saved skill may change after the button is drawn.
+/// The mounted offer guards stale frame presses; any disk proof for a
+/// durable write belongs to that write's worker, not this UI callback.
 fn kept_strip_of(s: &State, compare_id: &str, scope: Option<&ThreadKeptScope>) -> Option<KeptStrip> {
     let cmp = s.compare.compares.iter().find(|c| c.compare_id == compare_id)?;
-    kept_offer_key(cmp)?;
-    let id = cmp.teammate_id.as_deref()?;
-    let store = s.data.as_ref()?;
-    let teammate = read_kept_teammate(store, id)?;
-    let skills = locust_core::teammate_skills::list(store, Some(id));
-    let lessons = locust_core::tune_lesson_store::list(store, Some(id));
-    kept_strip_from(s, cmp, &teammate, &skills, &lessons, scope)
+    kept_strip_drawn(s, cmp, scope)
 }
 
 /// `.lc-ghostbutton` (shell.css:11272-11289 at 3f8b2e0b2): 32 high, padded 0/15, the strong edge round nothing, 14
 /// secondary; under the pointer the strong wash and the hover edge. `disabled` is the `<button disabled>` it is. Its
 /// edge is inside its 32 and outside its padding (`box-sizing: border-box`, shell.css:10-14).
 fn tune_ghost(l: &crate::look::controls::Look, key: &str, label: &str, disabled: bool) -> El {
-    crate::look::controls::ghost_button(l, label)
+    let button = crate::look::controls::ghost_button(l, label)
         .key(key.to_owned())
         .border_layout()
         .hover(l.c("hover-surface-strong"))
         .hover_border(l.c("hover-border"))
-        .disabled(disabled)
+        .disabled(disabled);
+    if disabled { button.cursor(rune::Cursor::Default).hit() } else { button }
 }
 
 /// `.lc-tuneoffer__say` (shell.css:25063): one sentence, `flex: 1 1 320px; min-width: 0`.
@@ -5890,7 +6396,7 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
         let use_label = now.offer.use_instructions_label.clone().unwrap_or_default();
         let (drawn_key, drawn_words, drawn_own) = (key.clone(), words.clone(), now.own_instructions.clone());
         let use_cid = cid.clone();
-        let use_btn = tune_ghost(l, "tune-use-instructions", &use_label, false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+        let use_btn = tune_ghost(l, "tune-use-instructions", &use_label, now.write_busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
             // A press acts only on the words still offered, over the teammate's words still as they were drawn: a
             // second press, combined words that came back since, or newer words saved in Edit teammate stop it.
             let Some(now) = kept_strip_of(s, &use_cid, scope) else { return };
@@ -5901,16 +6407,14 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
             {
                 return;
             }
-            let said = use_tune_instructions(s, &now.teammate_id, &drawn_words);
-            let state = kept_offer_mut(s, &drawn_key, scope);
-            match said {
-                Ok(()) => state.applied = true,
-                Err(why) => state.problem = Some(why),
-            }
+            let (teammate, words, expected) = (now.teammate_id.clone(), drawn_words.clone(), drawn_own.clone());
+            start_kept_write(s, &now, &use_cid, scope, KeptWriteKind::Instructions,
+                "The instructions could not be saved. The teammate is unchanged.",
+                move |store| save_tune_instructions(store, &teammate, &words, Some(&expected)));
         }));
         let (not_key, not_cid) = (key.clone(), cid.clone());
-        let not_now = tune_ghost(l, "tune-not-now", "Not now", false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
-            if kept_strip_of(s, &not_cid, scope).is_some_and(|now| now.key == not_key) {
+        let not_now = tune_ghost(l, "tune-not-now", "Not now", now.write_busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+            if kept_strip_of(s, &not_cid, scope).is_some_and(|now| now.key == not_key && !now.write_busy) {
                 kept_offer_mut(s, &not_key, scope).dismissed = true;
             }
         }));
@@ -5938,22 +6442,26 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
         }
         strip = strip.child(tune_say(l, "tune-skill-say", say, false).flex_basis(320.0));
         let (drawn_key, drawn_skill, skill_cid) = (key.clone(), skill.clone(), cid.clone());
-        let use_skill = tune_ghost(l, "tune-use-skill", &format!("Use this skill for {name}"), false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+        let use_skill = tune_ghost(l, "tune-use-skill", &format!("Use this skill for {name}"), now.write_busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
             let Some(now) = kept_strip_of(s, &skill_cid, scope) else { return };
             if now.key != drawn_key || !now.offer_skill() || now.offer.skill.as_ref().map(|o| &o.1) != Some(&drawn_skill) {
                 return;
             }
-            kept_offer_mut(s, &drawn_key, scope).problem = None;
-            let said = use_tune_skill(s, &now.teammate_id, &skill_cid, &drawn_skill);
-            let state = kept_offer_mut(s, &drawn_key, scope);
-            match said {
-                Ok(()) => state.skill_applied = true,
-                Err(why) => state.problem = Some(why),
-            }
+            let (teammate, cid, skill) = (now.teammate_id.clone(), skill_cid.clone(), drawn_skill.clone());
+            start_kept_write(s, &now, &skill_cid, scope, KeptWriteKind::Skill,
+                "That skill could not be saved. The teammate is unchanged.",
+                move |store| {
+                    // The offer was for a not-yet-used tune skill, and can
+                    // disappear while this request is out. Refuse an unknown list.
+                    let skills = locust_core::teammate_skills::list_checked(store, Some(&teammate))
+                        .map_err(|_| "That skill could not be saved. The teammate is unchanged.".to_owned())?;
+                    if skills.iter().any(|one| one.name == skill.name && one.compare_id.as_deref() == Some(cid.as_str())) { return Ok(false); }
+                    use_tune_skill(store, &teammate, &cid, &skill).map(|_| true)
+                });
         }));
         let (not_key, not_cid) = (key.clone(), cid.clone());
-        let not_now = tune_ghost(l, "tune-skill-not-now", "Not now", false).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
-            if kept_strip_of(s, &not_cid, scope).is_some_and(|now| now.key == not_key) {
+        let not_now = tune_ghost(l, "tune-skill-not-now", "Not now", now.write_busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
+            if kept_strip_of(s, &not_cid, scope).is_some_and(|now| now.key == not_key && !now.write_busy) {
                 kept_offer_mut(s, &not_key, scope).skill_dismissed = true;
             }
         }));
@@ -5999,21 +6507,18 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
             if now.side_busy() || now.lesson.as_ref().map(|one| one.lesson_id.as_str()) != Some(lesson_id.as_str()) {
                 return;
             }
-            kept_offer_mut(s, &now.key, scope).problem = None;
-            let Some(store) = s.data.clone() else { return };
-            match locust_core::tune_lesson_store::remove(&store, &lesson_id) {
-                Ok(_) => {
-                    if s.compare.tune_note_saved.as_ref().is_some_and(|one| one.lesson_id == lesson_id) {
-                        s.compare.tune_note_saved = None;
-                    }
-                    if s.compare.tune_note_compare_id.as_deref() == Some(remove_cid.as_str()) {
-                        s.compare.tune_note_status = None;
-                        s.compare.tune_note_error = None;
-                    }
-                    poll_kept_sources(s);
-                }
-                Err(_) => kept_offer_mut(s, &now.key, scope).problem = Some("That tune lesson could not be removed. Your lessons are unchanged.".into()),
-            }
+            let lesson_id = lesson_id.clone();
+            let teammate_id = now.teammate_id.clone();
+            let compare_id = remove_cid.clone();
+            start_kept_write(s, &now, &remove_cid, scope, KeptWriteKind::RemoveLesson(lesson_id.clone()),
+                "That tune lesson could not be removed. Your lessons are unchanged.",
+                move |store| {
+                    let lessons = locust_core::tune_lesson_store::list_checked(store, Some(&teammate_id))
+                        .map_err(|_| "That tune lesson could not be removed. Your lessons are unchanged.".to_owned())?;
+                    if !lessons.iter().any(|one| one.lesson_id == lesson_id && one.compare_id == compare_id) { return Ok(false); }
+                    locust_core::tune_lesson_store::remove(store, &lesson_id)
+                      .map_err(|_| "That tune lesson could not be removed. Your lessons are unchanged.".into())
+                });
         }));
         let line = locust_core::tune::tune_lesson_line(&lesson.when, &lesson.r#do);
         strip = strip.child(
@@ -6183,6 +6688,172 @@ mod tests {
         }
     }
 
+    fn read_store(label: &str) -> (PathBuf, crate::store::Store) {
+        let root = std::env::temp_dir().join(format!("locust-panel-{label}-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
+        (root, store)
+    }
+    fn record_answer(store: &crate::store::Store, id: &str, answer: &str) {
+        let rows = [
+            serde_json::json!({"schemaVersion":27,"recordType":"mission.created","metadata":{"missionId":id,"runtime":"codex","model":"account-default","prompt":"Read this","createdAt":"2026-01-01T00:00:00Z"}}),
+            serde_json::json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":"2026-01-01T00:00:01Z","type":"message.delta","payload":{"itemId":"reply","text":answer,"operation":"replace","final":true}}}),
+            serde_json::json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-01-01T00:00:02Z","type":"run.completed","payload":{}}}),
+        ];
+        std::fs::write(store.ledger_dir().unwrap().join(format!("{id}.jsonl")), rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+    }
+    fn panel_window(store: &crate::store::Store) -> Box<rune::Runtime<State>> {
+        let mut cmp = sample_tune_compare(CompareSlotId::A, None, None);
+        cmp.kept = None;
+        cmp.changes = false;
+        cmp.slots[0].mission_ids = vec!["m_a".into()];
+        cmp.slots[1].mission_ids.clear();
+        cmp.slots[2].mission_ids.clear();
+        let mut s = State::default();
+        s.data = Some(store.clone()); s.browser.initialized = true;
+        crate::pages::show(&mut s, crate::pages::Page::Compare);
+        s.compare.active_id = Some(cmp.compare_id.clone());
+        s.compare.compares = vec![cmp]; s.compare.loaded = true;
+        let mut rt = Box::new(rune::Runtime::new(s, |s, _| col().w_full().h_full().child(view(s, &Palette::new(true))), (1219.0, 800.0), rune::Env::new(true, 1.0)));
+        rt.update(|s,_| { poll(s); });
+        rt.state.compare.ledger_reader.wait_for_answer();
+        rt.update(|s,_| { poll(s); });
+        for _ in 0..6 { rt.frame(0.05); }
+        rt
+    }
+    fn panel_shows(rt: &rune::Runtime<State>, words: &str) -> bool {
+        rt.elements().into_iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|text| text.contains(words)))
+    }
+    fn held_ledger(rt: &mut rune::Runtime<State>) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+        let (entered, wait) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let (wake, woken) = std::sync::mpsc::channel();
+        let window = std::thread::current().id();
+        rt.state.compare.ledger_reader.gate = Some(Box::new(move || {
+            assert_ne!(std::thread::current().id(), window, "ledger poll must not run on the window");
+            entered.send(()).unwrap();
+            held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        }));
+        rt.state.compare.ledger_reader.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        (wait,release,woken)
+    }
+
+    // CompareView.tsx:431–449 renders the known mission's own items; App.tsx
+    // loads the ledger asynchronously, not during the renderer's data look.
+    #[test]
+    fn job217_compare_ledger_keeps_drawn_answer_while_held_then_wakes_once() {
+        let (root, store) = read_store("compare");
+        record_answer(&store,"m_a","Old answer remains visible");
+        let mut rt = panel_window(&store);
+        assert!(panel_shows(&rt,"Old answer remains visible"));
+        let (wait, release, wake) = held_ledger(&mut rt);
+        record_answer(&store,"m_a","New answer arrives later");
+        rt.update(|s,_| { poll(s); });
+        wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        let requested=rt.state.compare.ledger_reader.requested;
+        for _ in 0..5 { rt.update(|s,_| { poll(s); }); rt.frame(0.05); }
+        assert_eq!(rt.state.compare.ledger_reader.requested,requested,"same panel requests no second read while held");
+        assert!(panel_shows(&rt,"Old answer remains visible"));
+        assert!(!panel_shows(&rt,"New answer arrives later"));
+        release.send(()).unwrap();
+        rt.state.compare.ledger_reader.wait_for_answer();
+        rt.update(|s,_| { poll(s); });
+        for _ in 0..6 { rt.frame(0.05); }
+        assert!(panel_shows(&rt,"New answer arrives later"));
+        wake.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert!(wake.try_recv().is_err(),"held look did not queue another read");
+        // A failed real read cannot replace the last answer with an empty card.
+        std::fs::remove_file(store.ledger_dir().unwrap().join("m_a.jsonl")).unwrap();
+        rt.update(|s,_| { poll(s); });
+        rt.state.compare.ledger_reader.wait_for_answer();
+        rt.update(|s,_| { poll(s); });
+        for _ in 0..6 { rt.frame(0.05); }
+        assert!(panel_shows(&rt,"New answer arrives later"));
+        assert!(wake.try_recv().is_err(),"unknown is not a new answer or a repeated wake");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job217_compare_held_ledger_cannot_land_in_another_profiles_same_id() {
+        let (old_root,old) = read_store("old"); let (new_root,new) = read_store("new");
+        record_answer(&old,"m_a","Previous profile's answer"); record_answer(&new,"m_a","Current profile's answer");
+        let mut rt=panel_window(&old);
+        let (wait, release, _wake) = held_ledger(&mut rt);
+        record_answer(&old,"m_a","Late other profile answer");
+        rt.update(|s,_| { poll(s); }); wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        rt.update(|s,_| { s.data=Some(new.clone()); poll(s); });
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(!panel_shows(&rt,"Previous profile's answer"));
+        release.send(()).unwrap(); rt.state.compare.ledger_reader.wait_for_answer();
+        rt.update(|s,_| { poll(s); }); for _ in 0..6 { rt.frame(0.05); }
+        assert!(panel_shows(&rt,"Current profile's answer"));
+        assert!(!panel_shows(&rt,"Late other profile answer"));
+        let _=std::fs::remove_dir_all(old_root); let _=std::fs::remove_dir_all(new_root);
+    }
+
+    #[test]
+    fn job217_closed_compare_does_not_reopen_a_cached_other_profile_answer() {
+        let (old_root,old)=read_store("closed-old");let(new_root,new)=read_store("closed-new");
+        record_answer(&old,"m_a","Previous profile's answer");record_answer(&new,"m_a","Current profile's answer");
+        let mut rt=panel_window(&old); let id=rt.state.compare.active_id.clone();
+        assert!(panel_shows(&rt,"Previous profile's answer"));
+        rt.update(|s,_|{s.compare.active_id=None;poll(s);});
+        let (wait,release,_wake)=held_ledger(&mut rt);
+        rt.update(|s,_|{s.data=Some(new.clone());s.compare.active_id=id;poll(s);});wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        for _ in 0..5{rt.frame(0.05);}
+        assert!(!panel_shows(&rt,"Previous profile's answer"),"closing Compare did not forget which profile owned its snapshot");
+        release.send(()).unwrap();rt.state.compare.ledger_reader.wait_for_answer();rt.update(|s,_|{poll(s);});for _ in 0..5{rt.frame(0.05);}
+        assert!(panel_shows(&rt,"Current profile's answer"));
+        let _=std::fs::remove_dir_all(old_root);let _=std::fs::remove_dir_all(new_root);
+    }
+
+    // App.tsx:2073–2078 and 10520–10533 hand in saved sources asynchronously; the strip
+    // must keep its rendered offer and let its review disclosure work meanwhile.
+    #[test]
+    fn job217_kept_sources_hold_the_last_offer_and_fail_without_emptying_it() {
+        let (root,s)=job97_kept_fixture(); let store=s.data.clone().unwrap();
+        let mut rt=Box::new(kept_window(s,true,rune::FontSmoothing::Off,960.0));
+        let (entered,wait)=std::sync::mpsc::channel(); let (release,held)=std::sync::mpsc::channel();
+        let (wake,woken)=std::sync::mpsc::channel();
+        let window=std::thread::current().id();
+        rt.state.compare.kept_read_gate=Some(Box::new(move || { assert_ne!(std::thread::current().id(),window); entered.send(()).unwrap(); held.recv_timeout(std::time::Duration::from_secs(30)).unwrap(); }));
+        rt.state.compare.kept_read_job.set_waker(Arc::new(move || { let _=wake.send(()); }));
+        let mut team=locust_core::people::team(&store).unwrap(); team["teammates"][0]["name"]=serde_json::json!("Reed"); store.save_json("teammates.json",&team).unwrap();
+        rt.update(|s,_| { poll_kept_sources(s); }); wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert_eq!(kept_node(&rt,"tune-use-instructions").label.as_deref(),Some("Use these instructions for Wren"));
+        kept_press(&mut rt,"tune-review-summary");
+        assert!(rt.find("tune-review-words").is_some());
+        let requested=rt.state.compare.kept_read_requested;
+        for _ in 0..4 { rt.update(|s,_| { poll_kept_sources(s); }); }
+        assert_eq!(rt.state.compare.kept_read_requested,requested,"one kept-source request while held");
+        release.send(()).unwrap(); woken.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        rt.update(|s,_| { poll_kept_sources(s); }); for _ in 0..4 { rt.frame(0.05); }
+        assert_eq!(kept_node(&rt,"tune-use-instructions").label.as_deref(),Some("Use these instructions for Reed"));
+        std::fs::write(store.root().join("teammates.json"),b"bad JSON").unwrap();
+        rt.update(|s,_| { poll_kept_sources_test(s); }); for _ in 0..4 { rt.frame(0.05); }
+        assert_eq!(kept_node(&rt,"tune-use-instructions").label.as_deref(),Some("Use these instructions for Reed"));
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job217_kept_source_answer_cannot_land_after_changing_profiles() {
+        let (old_root,s)=job97_kept_fixture(); let old=s.data.clone().unwrap();
+        let (new_root,other)=job97_kept_fixture(); let new=other.data.clone().unwrap(); drop(other);
+        let mut rt=Box::new(kept_window(s,true,rune::FontSmoothing::Off,960.0));
+        let mut old_team=locust_core::people::team(&old).unwrap(); old_team["teammates"][0]["name"]=serde_json::json!("Late old teammate");old.save_json("teammates.json",&old_team).unwrap();
+        let mut new_team=locust_core::people::team(&new).unwrap(); new_team["teammates"][0]["name"]=serde_json::json!("New teammate");new.save_json("teammates.json",&new_team).unwrap();
+        let (entered,wait)=std::sync::mpsc::channel();let(release,held)=std::sync::mpsc::channel();
+        rt.state.compare.kept_read_gate=Some(Box::new(move||{entered.send(()).unwrap();held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();}));
+        rt.update(|s,_|{poll_kept_sources(s);});wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        rt.update(|s,_|{s.data=Some(new.clone());poll_kept_sources(s);});for _ in 0..4{rt.frame(0.05);}
+        assert!(rt.find("tune-use-instructions").is_none());
+        release.send(()).unwrap();let end=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        while rt.state.compare.kept_read_job.is_pending(){assert!(std::time::Instant::now()<end);std::thread::yield_now();}
+        rt.update(|s,_|{poll_kept_sources(s);});for _ in 0..4{rt.frame(0.05);}
+        assert_eq!(kept_node(&rt,"tune-use-instructions").label.as_deref(),Some("Use these instructions for New teammate"));
+        let _=std::fs::remove_dir_all(old_root);let _=std::fs::remove_dir_all(new_root);
+    }
+
     // Review 13 Dec (W2): keep a reader per column, not a new reader on every poll.
     // Job 204 B deliberately makes a changed file agree with a cold reader, as Electron's
     // packages/mission-store/src/index.ts:2492–2497 reads the actual ledger file in getMission.
@@ -6217,18 +6888,22 @@ mod tests {
             })
         };
         poll(&mut s);
+        s.compare.ledger_reader.wait_for_answer();
+        poll(&mut s);
         assert_eq!(asked(&s).as_deref(), Some("Check alpha."), "the column's ledger was read");
         let retained_interval = std::time::Duration::from_secs(1234);
-        s.compare.sessions.get_mut("m_a").unwrap().set_rescan(retained_interval);
+        s.compare.ledger_reader.sessions.lock().unwrap().1.get_mut("m_a").unwrap().set_rescan(retained_interval);
         std::fs::write(&path, line("Check bravo.")).unwrap();
         std::fs::File::options().append(true).open(&path).unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(1)).unwrap();
         poll(&mut s);
+        s.compare.ledger_reader.wait_for_answer();
+        poll(&mut s);
         assert_eq!(asked(&s).as_deref(), Some("Check bravo."), "a changed file agrees with a cold reader");
-        assert_eq!(s.compare.sessions["m_a"].rescan(), retained_interval, "poll retained the same reader");
+        assert_eq!(s.compare.ledger_reader.sessions.lock().unwrap().1["m_a"].rescan(), retained_interval, "poll retained the same reader");
         s.compare.active_id = None;
         poll(&mut s);
-        assert!(s.compare.sessions.is_empty(), "a comparison closed keeps no readers");
+        assert!(s.compare.ledger_reader.sessions.lock().unwrap().1.is_empty(), "a comparison closed keeps no readers");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -6258,7 +6933,7 @@ mod tests {
         crate::pages::show(&mut s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         s.compare.compares.push(cmp);
-        poll_kept_sources(&mut s);
+        poll_kept_sources_test(&mut s);
         (root, s)
     }
 
@@ -6284,6 +6959,13 @@ mod tests {
         let [x, y, w, h] = kept_node(rt, key).rect;
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.016);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        while !rt.state.compare.kept_writes.is_empty() {
+            rt.update_if(|s,_|poll_kept_sources_test(s));
+            assert!(std::time::Instant::now()<deadline,"kept press did not answer");
+            std::thread::yield_now();
+        }
         rt.frame(0.016);
     }
 
@@ -6341,11 +7023,11 @@ mod tests {
                 "drawing must not reread saved tune inputs before refresh");
             assert_eq!(reads(&rt.state), [1, 1, 1]);
         }
-        rt.update(|s, _| { assert!(poll_kept_sources(s)); });
+        rt.update(|s, _| { assert!(poll_kept_sources_test(s)); });
         rt.frame(0.05);
         assert_eq!(kept_node(&rt, "tune-use-instructions").label.as_deref(), Some("Use these instructions for Reed"));
         assert_eq!(reads(&rt.state), [2, 1, 1]);
-        rt.update(|s, _| { assert!(!poll_kept_sources(s)); });
+        rt.update(|s, _| { assert!(!poll_kept_sources_test(s)); });
         rt.frame(0.05);
         assert_eq!(reads(&rt.state), [2, 1, 1], "a stable poll reads no body");
 
@@ -6353,7 +7035,7 @@ mod tests {
             name: "verify-callers".into(), description: "When reviewing patches".into(), body: "Check the callers.".into(),
         };
         locust_core::teammate_skills::add(&store, "tm_1", &skill, Some("cmp_tune")).unwrap();
-        rt.update(|s, _| { assert!(poll_kept_sources(s)); });
+        rt.update(|s, _| { assert!(poll_kept_sources_test(s)); });
         rt.frame(0.05);
         assert_eq!(reads(&rt.state), [2, 2, 1], "saving a skill refreshes only the affected input");
         let lesson = locust_core::tune::TuneLessonDraft {
@@ -6363,7 +7045,7 @@ mod tests {
         locust_core::tune_lesson_store::add(&store, locust_core::tune_lesson_store::NewTuneLesson {
             teammate_id: "tm_1", compare_id: "cmp_tune", lesson: &lesson,
         }).unwrap();
-        rt.update(|s, _| { assert!(poll_kept_sources(s)); });
+        rt.update(|s, _| { assert!(poll_kept_sources_test(s)); });
         rt.frame(0.05);
         assert_eq!(reads(&rt.state), [2, 2, 2], "saving a lesson refreshes only the affected input");
         assert_eq!(kept_node(&rt, "tune-saved-lesson").text.as_deref(), Some("When reviewing patches, check the callers."));
@@ -6392,6 +7074,8 @@ mod tests {
         s.compare.active_id = None;
         s.compare.tune_combine_compare_id = Some(s.compare.compares[0].compare_id.clone());
         s.compare.tune_combine_mission_id = Some(mission_id.into());
+        poll(&mut s);
+        s.compare.ledger_reader.wait_for_answer();
         assert!(poll(&mut s));
         assert_eq!(s.compare.tune_combine_error, None);
         assert_eq!(s.compare.tune_combine_instructions.as_deref(), Some(words), "the real Compare poll offers the parsed receipt");
@@ -6463,6 +7147,14 @@ mod tests {
         }));
         store.save_json("teammates.json", &team).unwrap();
         kept_press(&mut rt, "tune-use-instructions");
+        // The save runs off the window; its refusal is drawn when it lands.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !rt.state.compare.kept_writes.is_empty() {
+            assert!(std::time::Instant::now() < until, "the save never answered");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            rt.update(|s, _| { poll_kept_sources(s); });
+        }
+        rt.frame(0.016);
         let error = kept_node(&rt, "tune-problem");
         assert_eq!(error.role, "alert");
         assert_eq!(error.text.as_deref(), Some("The instructions could not be saved. The teammate is unchanged."));
@@ -6721,3 +7413,163 @@ mod compare_judge_note_tests;
 #[cfg(test)]
 #[path = "compare_column_files_tests.rs"]
 mod compare_column_files_tests;
+
+#[cfg(test)]
+#[path = "compare_list_job216_tests.rs"]
+mod compare_list_job216_tests;
+
+#[cfg(test)]
+mod compare_startup_recovery_job217_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// The team's worker answers, as `read_team` does once it has joined the engine.
+    fn land_team(s: &mut State, kind: crate::Kind) {
+        s.team.request((), move |()| Ok((kind, Vec::new(), None)));
+        let until = Instant::now() + Duration::from_secs(30);
+        while !crate::poll_team(s) {
+            assert!(Instant::now() < until, "the team never landed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn only_a_joined_engine_or_a_window_with_no_separate_one_says_nothing_is_running() {
+        assert!(!knows_what_runs(true, false), "an engine left from before may still run them");
+        assert!(knows_what_runs(true, true));
+        assert!(knows_what_runs(false, false), "Windows keeps its turns in the window");
+        // This test process never joins one.
+        assert_eq!(running_at_startup().is_err(), cfg!(unix));
+    }
+
+    #[test]
+    fn the_startup_clean_up_runs_once_and_gives_way_to_a_rerun_pressed_first() {
+        let root = std::env::temp_dir().join(format!("comparison-recovery-once-{}", locust_core::invariants::unique_nanos()));
+        let mut s = State::default();
+        s.data = Some(crate::store::Store::new(root.join("native"), root.join("electron")).unwrap());
+        recover_once_joined(&mut s);
+        start_benchmark_rerun(&mut s, 1);
+        recover_after_join(&mut s);
+        assert!(!s.compare.startup_recovery, "a rerun just started must not be read as a leftover");
+
+        recover_once_joined(&mut s);
+        recover_after_join(&mut s);
+        assert!(s.compare.startup_recovery);
+        wait_for_compares(&mut s);
+        recover_after_join(&mut s);
+        assert!(!s.compare.startup_recovery, "a later team read is not another start");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // main/index.ts:8388; compare-reruns.ts:183–196. At launch
+    // interrupted reruns settle and their copies disappear; a live
+    // engine-owned run or unknown engine ownership keeps its copy.
+    #[test]
+    fn job217_interrupted_comparison_reruns_are_recovered_by_real_startup_even_from_home() {
+        let root = std::env::temp_dir().join(format!("comparison-recovery-{}", locust_core::invariants::unique_nanos()));
+        let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let cmp_store = locust_core::compare::CompareStore::from_store(&store).unwrap();
+        let route = || CompareRoute {
+            runtime: "codex".into(), model: "account-default".into(), account: None,
+            effort: None, label: None, mode: None, instructions: None, why: None, skill: None,
+        };
+        let create = |rerun_of| cmp_store.create(CreateCompareInput {
+            teammate_id: None, prompt: "Read the fixture".into(), routes: vec![route(), route()],
+            changes: true, changes_in: Some(ChangesIn::Copy), blind: false, base: None, rerun_of,
+        }).unwrap();
+        let origin = create(None);
+        let ended = create(Some(origin.compare_id.clone()));
+        let alive = create(Some(origin.compare_id.clone()));
+        cmp_store.add_turn(&ended.compare_id, CompareSlotId::A, "m_recovery_interrupted").unwrap();
+        cmp_store.add_turn(&alive.compare_id, CompareSlotId::A, "m_recovery_alive").unwrap();
+        // The interrupted ledger has no terminal event (a kill), so ledger
+        // state alone cannot decide whether its process still exists.
+        std::fs::create_dir_all(store.ledger_dir().unwrap()).unwrap();
+        let made = serde_json::json!({"schemaVersion":27,"recordType":"mission.created","metadata":{
+            "missionId":"m_recovery_interrupted","runtime":"codex","model":"account-default",
+            "prompt":"Read the fixture","createdAt":"2026-01-01T00:00:00Z"}});
+        std::fs::write(store.ledger_dir().unwrap().join("m_recovery_interrupted.jsonl"), format!("{made}\n")).unwrap();
+        let copy = |cmp: &Compare| compare_root(&store).join(locust_core::compare::compare_tree_id(&cmp.compare_id, CompareSlotId::A));
+        for cmp in [&origin,&ended,&alive] {
+            std::fs::create_dir_all(copy(cmp)).unwrap();
+            std::fs::write(copy(cmp).join("retained.txt"), "fixture").unwrap();
+        }
+        let build = || {
+            let mut s = State::default();
+            s.data = Some(store.clone());
+            s.browser.initialized = true;
+            s.home.folder_path = Some(root.to_string_lossy().into_owned());
+            s.settings_panel.agents = Some(Vec::new());
+            Box::new(rune::Runtime::new(s, crate::view, (1219.0,800.0), rune::Env::new(true,1.0)))
+        };
+        // The very first startup cannot mistake a failed owner read for
+        // an authoritative empty running set.
+        let mut rt = build();
+        rt.state.compare.startup_live_read = Some(Box::new(|| Err("Engine owner unavailable".into())));
+        let (wake,woke) = mpsc::channel();
+        rt.update(|s,_| crate::setup_presentation(s, Arc::new(move || {let _=wake.send(());}), true));
+        assert!(rt.state.compare.list_asked.is_none() && rt.state.compare.recover_when_joined,
+            "before the engine is joined nobody can say what runs, so nothing is asked");
+        rt.update(|s,_| land_team(s, crate::Kind::Door));
+        assert!(rt.state.compare.list_asked.is_none(), "another app's roster joined no engine");
+        rt.update(|s,_| land_team(s, crate::Kind::Native));
+        assert_eq!(rt.state.compare.list_asked, compare_list_scope(&rt.state),
+            "the joined engine's team asks for the first list and recovery");
+        rt.update(|s,_| wait_for_compares(s));
+        assert!(copy(&ended).is_dir());
+        assert!(!cmp_store.get(&ended.compare_id).unwrap().unwrap().settled);
+        drop(rt);
+        drop(woke);
+
+        let mut rt = build();
+        // Keep this worker occupied to force startup recovery to be queued.
+        // A refresh while it is queued must not erase the cleanup request.
+        let (list_entered,list_started) = mpsc::channel();
+        let (list_release,list_held)=mpsc::channel();
+        rt.state.compare.list_test_gate=Some(Box::new(move || {
+            list_entered.send(()).unwrap();
+            list_held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        rt.update(|s,_| reload_compares(s));
+        list_started.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (entered,started) = mpsc::channel();
+        let (release,held) = mpsc::channel();
+        let caller = std::thread::current().id();
+        rt.state.compare.startup_live_read = Some(Box::new(move || {
+            assert_ne!(caller,std::thread::current().id());
+            entered.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(30)).unwrap();
+            Ok(vec!["m_recovery_alive".to_string()])
+        }));
+        let (wake,woke) = mpsc::channel();
+        rt.update(|s,_| crate::setup_presentation(s, Arc::new(move || {let _=wake.send(());}), true));
+        rt.update(|s,_| land_team(s, crate::Kind::Native));
+        rt.update(|s,_| reload_compares(s));
+        list_release.send(()).unwrap();
+        started.recv_timeout(Duration::from_secs(30)).expect("a queued startup recovery survives the explicit refresh");
+        rt.frame(0.05);
+        assert!(rt.find("app-body").is_some(),"the window still draws while the owner is held");
+        assert!(copy(&ended).is_dir());
+        assert!(!cmp_store.get(&ended.compare_id).unwrap().unwrap().settled);
+        while woke.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        let until=Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update(|s,_| { poll_compare_list(s); });
+            if rt.state.compare.loaded { break; }
+            woke.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the complete startup receipt must wake the window");
+        }
+        assert!(cmp_store.get(&ended.compare_id).unwrap().unwrap().settled);
+        assert!(!copy(&ended).exists(),"interrupted rerun's own copy is removed");
+        assert!(!cmp_store.get(&alive.compare_id).unwrap().unwrap().settled);
+        assert!(copy(&alive).is_dir(),"a surviving owner is not tidied");
+        assert!(copy(&origin).is_dir(),"the scored origin is not a rerun");
+        assert!(rt.state.compare.compares.iter().any(|c| c.compare_id == ended.compare_id && c.settled),"first true window list contains the saved settlement");
+        drop(rt);
+        for cmp in [&origin,&ended,&alive] {
+            let _=remove_compare_copies(&cmp.compare_id,&compare_root(&store));
+        }
+        let _=std::fs::remove_dir_all(root);
+    }
+}

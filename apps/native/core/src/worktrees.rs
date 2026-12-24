@@ -596,9 +596,14 @@ impl Manager {
 
     /// The trees Locust made in this folder.
     pub fn list(&self) -> Vec<WorktreeInfo> {
+        self.list_checked().unwrap_or_default()
+    }
+
+    /// For a refresh that already has a displayed list. A failed git query
+    /// is not evidence that the worktrees have all been removed.
+    pub fn list_checked(&self) -> Result<Vec<WorktreeInfo>, String> {
         self.git(&["worktree", "list", "--porcelain"], &self.root)
             .map(|l| parse_worktree_list(&l, &self.root, &self.trees))
-            .unwrap_or_default()
     }
 
     /// Remove a teammate's copy. A clean one goes at once, with git's own unforced remove. One with uncommitted work

@@ -366,7 +366,8 @@ fn a_second_build_of_a_hundred_step_pictures_does_no_workspace_disk_work() {
     crate::workspace_image::take_disk_checks();
     rt.frame(0.0);
     assert_eq!(picture_count(&rt), 100);
-    assert!(crate::workspace_image::take_disk_checks() >= 100);
+    assert_eq!(crate::workspace_image::take_disk_checks(), 0, "the first resolution must not check disk on the window");
+    assert!(rt.state.0.picture_checks.worker_checks.get() >= 100, "the worker really checked each picture");
     rt.invalidate();
     rt.frame(0.0);
     assert_eq!(picture_count(&rt), 100);
@@ -389,10 +390,13 @@ fn a_picture_changed_on_disk_gets_a_new_decode_after_the_data_poll() {
     let before = before.unwrap();
     assert_eq!(before.size(), Some([4,2]));
     rt.update_if(|s,_| poll_changed(s, 1.0));
+    wait_for_scan(&rt.state);
     crate::workspace_image::take_disk_checks();
     rt.update_if(|s,_| poll_changed(s, 1.25));
     assert_eq!(crate::workspace_image::take_disk_checks(), 0, "stamp polling is bounded separately from data polling");
     ::image::RgbaImage::from_pixel(17,8,::image::Rgba([255,0,0,255])).save(&path).unwrap();
+    rt.update_if(|s,tx| crate::poll_data(s, 2.0, tx));
+    wait_for_scan(&rt.state);
     rt.update_if(|s,tx| crate::poll_data(s, 2.0, tx));
     rt.frame(0.0);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("picture:chart.png")));
@@ -400,6 +404,217 @@ fn a_picture_changed_on_disk_gets_a_new_decode_after_the_data_poll() {
     rt.update(|s,_| after = thread_picture(s, "chart.png"));
     assert_eq!(after.unwrap().size(), Some([17,8]), "the changed file needs a new decode while the old handle is live");
     assert_eq!(before.size(), Some([4,2]));
+}
+
+/// An unchanged scan intentionally sends no wake. In these fixtures wait
+/// for worker settlement rather than assume it finished in one frame.
+fn wait_for_scan(s: &State) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while s.picture_checks.scan.is_pending() {
+        assert!(std::time::Instant::now() < until, "the stamp reader did not finish");
+        std::thread::yield_now();
+    }
+}
+
+fn picture_window() -> (Box<rune::Runtime<State>>, Folder, std::sync::mpsc::Receiver<()>) {
+    let (mut s, dir) = state_in_folder();
+    let (wake, woke) = std::sync::mpsc::channel();
+    // The real presentation setup wires the worker's wake. No startup,
+    // discovery, browser host, or provider is needed for this thread.
+    s.demo = true;
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    // Static fixture decoding is waited for by the existing image path.
+    // Observe only the revision reader's wake, not another decode's wake
+    // which could race the initial frame.
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    s.demo = false;
+    s.browser.initialized = true;
+    s.settings_panel.agents = Some(vec![]);
+    s.models.insert("tm_codec".into(), vec![]);
+    s.reduced_motion.set(true);
+    crate::pages::show_without_draft(&mut s, crate::pages::Page::Conversation);
+    s.conversations.get_mut("tm_codec").unwrap().turns = vec![
+        ("You".into(), "Draw a chart".into()),
+        ("Codec".into(), "![Chart](chart.png)".into()),
+    ];
+    s.conversations.get_mut("tm_codec").unwrap().conversation_id = Some("m_chart".into());
+    let mut rt = Box::new(rune::Runtime::new(s, |s, _| crate::thread_view::thread_view(s, &Palette::new(true)),
+        (1000.0, 900.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    assert!(drawn_picture(&rt));
+    while woke.try_recv().is_ok() {}
+    (rt, dir, woke)
+}
+
+fn drawn_picture(rt: &rune::Runtime<State>) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("picture:chart.png"))
+}
+
+// The existing data poll's cadence is not a second reader. With no
+// pictures, not even an empty background request is queued.
+#[test]
+fn job216_an_empty_picture_scope_starts_no_stamp_read() {
+    let mut s = State::default();
+    s.picture_checks.held_read = Some(Box::new(|_| panic!("no picture was requested")));
+    assert!(!poll_changed(&mut s, 1.0));
+    assert!(s.picture_checks.held_read.is_some(), "an empty scope needs no worker");
+    assert!(!s.picture_checks.scan.is_pending());
+}
+
+// An unchanged list needs no data wake, and the same second cannot
+// queue a new read. A sentinel on the same slot observes completion
+// after the worker has issued any possible wake, without sleeping.
+#[test]
+fn job216_an_unchanged_picture_neither_wakes_nor_rechecks_before_its_old_deadline() {
+    use std::sync::mpsc;
+    let (mut rt, _dir, woke) = picture_window();
+    let (called, calls) = mpsc::channel();
+    rt.update(move |s,_| s.picture_checks.held_read = Some(Box::new(move |path| {
+        called.send(()).unwrap();
+        crate::workspace_image::checked_picture_stamp(path)
+    })));
+    rt.update_if(|s,_| poll_changed(s, 1.0));
+    calls.recv_timeout(Duration::from_secs(30)).expect("one due check");
+    wait_for_scan(&rt.state);
+    let (sentinel, finished) = mpsc::channel();
+    rt.state.picture_checks.scan.request_opt((), move |()| {
+        sentinel.send(()).unwrap();
+        None
+    });
+    finished.recv_timeout(Duration::from_secs(30)).expect("the previous scan and its wake are finished");
+    wait_for_scan(&rt.state);
+    assert!(woke.try_recv().is_err(), "unchanged metadata needs no window wake");
+    rt.update(|s,_| s.picture_checks.held_read = Some(Box::new(|_| panic!("a second scan was started early"))));
+    rt.update_if(|s,_| poll_changed(s, 1.25));
+    assert!(rt.state.picture_checks.held_read.is_some(), "the old one-second cadence is preserved");
+    assert!(drawn_picture(&rt));
+}
+
+// AttachedImage.tsx:7–13,50–54: the host reads out of the renderer.
+// Keep Native's extra revision polling asynchronous too: while one stat
+// is held the image and real message box draw; the answer wakes the window.
+#[test]
+fn job216_a_held_picture_revision_does_not_block_the_composer_and_wakes_its_thread() {
+    use std::sync::mpsc;
+    let (mut rt, dir, woke) = picture_window();
+    let (started, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let window = std::thread::current().id();
+    rt.update(move |s,_| s.picture_checks.held_read = Some(Box::new(move |path| {
+        let worker = std::thread::current().id();
+        started.send(worker).unwrap();
+        // A regression that makes the stat synchronous fails, not hangs.
+        if worker == window { return Err(std::io::ErrorKind::Interrupted.into()); }
+        held.recv_timeout(Duration::from_secs(30)).expect("release the held stat");
+        crate::workspace_image::checked_picture_stamp(path)
+    })));
+    ::image::RgbaImage::from_pixel(17,8,::image::Rgba([255,0,0,255])).save(dir.0.join("chart.png")).unwrap();
+    rt.update_if(|s,tx| crate::poll_data(s, 1.0, tx));
+    assert!(rt.state.picture_checks.held_read.is_none(), "the actual data poll asked its revision reader");
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).expect("revision scan starts"), window,
+        "the actual data poll cannot stat on the window thread");
+    rt.frame(0.0);
+    assert!(drawn_picture(&rt), "a known picture remains while its metadata is unknown");
+    let (x,y) = rt.find("composer").expect("the real composer");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.key(rune::Key::Text("Still typing".into()).into());
+    rt.frame(0.0);
+    assert_eq!(rt.state.draft.text, "Still typing");
+    // Even after the cadence has elapsed, do not queue a duplicate while
+    // the same worker is held: a second request may overwrite its answer.
+    rt.update(|s,_| s.picture_checks.held_read = Some(Box::new(|_| panic!("a duplicate scan ran"))));
+    rt.update_if(|s,tx| crate::poll_data(s, 2.25, tx));
+    assert!(rt.state.picture_checks.held_read.is_some(), "the held request was not replaced");
+    rt.update(|s,_| s.picture_checks.held_read = None);
+    // No picture wake from a previous frame can satisfy the witness.
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    // This particular worker was explicitly held until after the asking
+    // look. Its completion must supply a data wake.
+    woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the held stamp answer wakes the window");
+    loop {
+        // Land an answer which finished in the look itself as well as one
+        // which finishes just after it. No new input or timer is needed.
+        rt.update_if(|s,tx| crate::poll_data(s, 1.5, tx));
+        rt.frame(0.0);
+        if thread_picture(&rt.state, "chart.png").and_then(|image| image.size()) == Some([17,8]) { break; }
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the changed picture wakes the window");
+    }
+    assert!(drawn_picture(&rt));
+    assert_eq!(rt.state.draft.text, "Still typing");
+}
+
+// Isolate the exact presentation hook: unlike a normal conversation look,
+// this fixture starts no other jobs capable of supplying a mistaken wake.
+#[test]
+fn job216_presentation_installs_a_waker_on_the_actual_picture_reader() {
+    let mut s = State::default();
+    s.demo = true;
+    let (wake, woke) = std::sync::mpsc::channel();
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    while woke.try_recv().is_ok() {}
+    let (release, held) = std::sync::mpsc::channel();
+    let (sent, entered) = std::sync::mpsc::channel();
+    s.picture_checks.scan.request((), move |()| {
+        sent.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+        Vec::new()
+    });
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(s.picture_checks.scan.is_pending());
+    assert!(woke.try_recv().is_err(), "a held reader has not answered");
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the picture reader itself wakes presentation");
+    assert_eq!(s.picture_checks.scan.take(), Some(Vec::new()));
+}
+
+// A read refusal is not a disk deletion. Both a held stat and a returned
+// PermissionDenied leave the last known image on screen.
+#[test]
+fn job216_unknown_picture_revision_is_not_an_empty_picture_answer() {
+    let (mut rt, dir, _woke) = picture_window();
+    std::fs::remove_file(dir.0.join("chart.png")).unwrap();
+    rt.update(|s,_| s.picture_checks.held_read = Some(Box::new(|_| Err(std::io::ErrorKind::PermissionDenied.into()))));
+    rt.update_if(|s,tx| crate::poll_data(s, 1.0, tx));
+    wait_for_scan(&rt.state);
+    rt.update_if(|s,tx| crate::poll_data(s, 1.25, tx));
+    rt.frame(0.0);
+    assert!(drawn_picture(&rt), "unknown metadata cannot act like a definite missing file");
+    assert_eq!(thread_picture(&rt.state, "chart.png").unwrap().size(), Some([4,2]));
+}
+
+// AttachedImage.tsx:13 cancels the previous mount's receipt. Here two
+// conversations can have an identical picture path, so a matching stamp
+// alone is not sufficient evidence a late answer is for today's view.
+#[test]
+fn job216_the_old_picture_scan_cannot_take_the_new_threads_image_away() {
+    use std::sync::mpsc;
+    let (mut rt, dir, _woke) = picture_window();
+    let (started, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    rt.update(move |s,_| s.picture_checks.held_read = Some(Box::new(move |_| {
+        started.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+        let _ = finished.send(());
+        Ok(None)
+    })));
+    rt.update_if(|s,tx| crate::poll_data(s, 1.0, tx));
+    entered.recv_timeout(Duration::from_secs(30)).expect("old thread's stat is held");
+    // Deliver the actual conversation identity change to the painted thread.
+    // Scope changes on draw and a fresh mount reads its own same-named image.
+    rt.update(|s,_| s.conversations.get_mut("tm_codec").unwrap().conversation_id = Some("m_new_chart".into()));
+    rt.frame(0.0);
+    assert!(drawn_picture(&rt));
+    std::fs::remove_file(dir.0.join("chart.png")).unwrap();
+    release.send(()).unwrap();
+    done.recv_timeout(Duration::from_secs(30)).expect("the old worker returned");
+    wait_for_scan(&rt.state);
+    rt.update_if(|s,tx| crate::poll_data(s, 1.25, tx));
+    rt.frame(0.0);
+    assert!(drawn_picture(&rt), "the old receipt did not invalidate the new mount");
 }
 
 #[test]
@@ -426,7 +641,8 @@ fn a_second_build_of_a_hundred_linked_pictures_does_no_workspace_disk_work() {
     crate::workspace_image::take_disk_checks();
     rt.frame(0.0);
     assert_eq!(picture_count(&rt), 100);
-    assert!(crate::workspace_image::take_disk_checks() >= 100);
+    assert_eq!(crate::workspace_image::take_disk_checks(), 0, "the first resolution must not check disk on the window");
+    assert!(rt.state.0.picture_checks.worker_checks.get() >= 100, "the worker really checked each picture");
     rt.invalidate();
     rt.frame(0.0);
     assert_eq!(picture_count(&rt), 100);
@@ -542,4 +758,173 @@ fn switching_conversations_releases_picture_caches_and_reopening_shows_the_pictu
     open(&mut rt, "m_pictures_a");
     assert!(shown(&rt, "Open chart.png"), "reopening draws the original embedded picture again");
     assert!(shown(&rt, "Open Linked chart"), "reopening draws the original linked picture again");
+}
+
+/// A live first draw with the actual presentation waker. The older
+/// deterministic capture fixtures still wait for workers in a single frame.
+fn live_first_picture(body: &str, before: impl FnOnce() + Send + 'static)
+    -> (Box<rune::Runtime<State>>, Folder, std::sync::mpsc::Receiver<()>)
+{
+    let (mut s, dir) = state_in_folder();
+    let (wake, woke) = std::sync::mpsc::channel();
+    s.demo = true;
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    s.demo = false;
+    s.browser.initialized = true;
+    s.settings_panel.agents = Some(vec![]);
+    s.models.insert("tm_codec".into(), vec![]);
+    s.reduced_motion.set(true);
+    crate::pages::show_without_draft(&mut s, crate::pages::Page::Conversation);
+    s.conversations.get_mut("tm_codec").unwrap().turns = vec![
+        ("You".into(), "Draw a chart".into()), ("Codec".into(), body.into()),
+    ];
+    s.conversations.get_mut("tm_codec").unwrap().conversation_id = Some("m_chart".into());
+    s.picture_checks.live_capture = true;
+    *s.picture_checks.first_before.get_mut() = Some(Box::new(before));
+    (Box::new(rune::Runtime::new(s, |s,_| crate::thread_view::thread_view(s, &Palette::new(true)),
+        (1000.0, 900.0), rune::Env::new(true, 1.0))), dir, woke)
+}
+
+fn wait_live_picture(rt: &mut rune::Runtime<State>, wake: &std::sync::mpsc::Receiver<()>, done: impl Fn(&rune::Runtime<State>) -> bool) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx| crate::poll_data(s, 1.0, tx));
+        rt.frame(0.0);
+        if done(rt) { break; }
+        wake.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the picture's own worker wakes the live window");
+    }
+}
+
+// App.tsx:2313 awaits the host read; ThreadItems.tsx:289 mounts
+// its picture. First resolution, not just a later stat, must be off-window.
+#[test]
+fn job217_a_first_thread_picture_waits_on_its_worker_while_the_message_box_accepts_a_key() {
+    let (entered, starts) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let asking = std::thread::current().id();
+    let (mut rt, dir, wake) = live_first_picture("![Chart](chart.png)", move || {
+        let thread = std::thread::current().id();
+        entered.send(thread).unwrap();
+        if thread != asking { held.recv_timeout(Duration::from_secs(30)).unwrap(); }
+    });
+    crate::workspace_image::take_disk_checks();
+    rt.frame(0.0);
+    assert_ne!(starts.recv_timeout(Duration::from_secs(30)).unwrap(), asking);
+    assert_eq!(crate::workspace_image::take_disk_checks(), 0, "first draw did no file work");
+    assert!(!drawn_picture(&rt), "the unresolved picture is not painted as known");
+    let (x,y) = rt.find("composer").expect("the live composer");
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.key(rune::Key::Text("Still typing".into()).into());
+    rt.update(|s,_| *s.picture_checks.first_before.get_mut() = Some(Box::new(|| panic!("a second first read ran"))));
+    rt.frame(0.0);
+    assert!(rt.state.picture_checks.first_before.borrow().is_some(), "a held picture is not requested twice");
+    rt.update(|s,_| { s.picture_checks.first_before.get_mut().take(); });
+    assert_eq!(rt.state.draft.text, "Still typing");
+    while wake.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    let key = (dir.0.clone(), "chart.png".into());
+    loop {
+        rt.update_if(|s,tx| crate::poll_data(s, 1.0, tx));
+        if rt.state.thread_pictures.borrow().contains_key(&key) { break; }
+        // Do not build a frame here, which could itself consume the
+        // reader's completed answer and mask a missing poll call site.
+        wake.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the real data poll takes the first picture");
+    }
+    wait_live_picture(&mut rt, &wake, drawn_picture);
+    assert_eq!(rt.state.draft.text, "Still typing");
+    assert_eq!(crate::workspace_image::take_disk_checks(), 0, "the answering poll did no file work");
+}
+
+// A linked image refusal also needs its own wake, without a decoder.
+// Reply links still say why (ThreadItems.tsx:289 and App.tsx:2313).
+#[test]
+fn job217_a_link_picture_refusal_wakes_the_same_reply_without_a_decoder() {
+    let (entered, starts) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let asking = std::thread::current().id();
+    let (mut rt, _dir, wake) = live_first_picture("[missing chart](missing.png)", move || {
+        let thread = std::thread::current().id();
+        entered.send(thread).unwrap();
+        if thread != asking { held.recv_timeout(Duration::from_secs(30)).unwrap(); }
+    });
+    rt.frame(0.0);
+    assert_ne!(starts.recv_timeout(Duration::from_secs(30)).unwrap(), asking);
+    let refused = |rt: &rune::Runtime<State>| rt.elements().iter().any(|e|
+        e.help.as_deref().is_some_and(|help| help.contains("Picture not shown: No such file.")));
+    assert!(!refused(&rt));
+    while wake.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    wait_live_picture(&mut rt, &wake, refused);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.contains("/link-picture:"))));
+}
+
+// The old first response cannot become the new conversation's
+// picture, even when both records name a path inside the same folder.
+#[test]
+fn job217_a_held_first_picture_is_retired_when_the_conversation_changes() {
+    let (entered, starts) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let (returning, returned) = std::sync::mpsc::channel();
+    let (mut rt, dir, wake) = live_first_picture("![Old](chart.png)", move || {
+        entered.send(()).unwrap(); held.recv_timeout(Duration::from_secs(30)).unwrap(); returning.send(()).unwrap();
+    });
+    rt.frame(0.0);
+    starts.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_| {
+        let c = s.conversations.get_mut("tm_codec").unwrap();
+        c.conversation_id = Some("m_other".into());
+        c.turns = vec![("You".into(), "Different".into()), ("Codec".into(), "![New](after.png)".into())];
+    });
+    rt.frame(0.0);
+    let old_key = (PictureKind::Direct, (dir.0.clone(), "chart.png".into()));
+    assert!(!rt.state.picture_checks.first.borrow().contains_key(&old_key),
+        "the actual old reader is retired while it is still held");
+    let newer = |rt: &rune::Runtime<State>| rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("picture:after.png"));
+    wait_live_picture(&mut rt, &wake, newer);
+    release.send(()).unwrap();
+    returned.recv_timeout(Duration::from_secs(30)).unwrap();
+    // Retirement dropped the old slot while it was held. A late return
+    // has nowhere to publish even if the next poll runs while it finishes.
+    rt.update_if(|s,tx| crate::poll_data(s, 1.25, tx));
+    rt.frame(0.0);
+    let key = (dir.0.clone(), "chart.png".into());
+    assert!(!rt.state.thread_pictures.borrow().contains_key(&key));
+    assert!(!rt.state.picture_checks.stamps.lock().unwrap().contains_key(&key));
+    assert!(newer(&rt));
+}
+
+// Isolate the setup hook and the actual first request (no unrelated
+// decoder nor another worker has a chance to masquerade as this wake).
+#[test]
+fn job217_the_initial_picture_reader_has_its_own_presentation_wake() {
+    let (mut s, _dir) = state_in_folder();
+    s.demo = true;
+    let (waker, wakes) = std::sync::mpsc::channel();
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = waker.send(()); }), false);
+    let (start, started) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    hold_first_for_test(&mut s, move || {
+        start.send(()).unwrap(); held.recv_timeout(Duration::from_secs(30)).unwrap();
+    });
+    while wakes.try_recv().is_ok() {}
+    assert!(matches!(link_picture(&s, "missing.png"), LinkPicture::Decoding));
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(wakes.try_recv().is_err());
+    release.send(()).unwrap();
+    wakes.recv_timeout(Duration::from_secs(30)).expect("a refused initial picture must wake the window itself");
+    assert!(poll_changed(&mut s, 1.0), "the real presentation poll lands the refused answer");
+    assert!(matches!(link_picture(&s, "missing.png"), LinkPicture::Refused("No such file.")));
+}
+
+// A cache decoder's completion must register a changed presentation on
+// the data wake; otherwise the window can remain on the waiting frame.
+#[test]
+fn job217_a_decode_receipt_changes_the_presentation_without_a_second_read() {
+    let (s, dir) = state_in_folder();
+    let cache = s.image_cache.as_ref().unwrap();
+    let image = cache.file(dir.0.join("chart.png"), PICTURE_MAX_HEIGHT, 2.0);
+    image.wait().unwrap();
+    s.picture_checks.decoding.borrow_mut().push((PictureKind::Direct, (dir.0.clone(), "chart.png".into()), image));
+    assert!(poll_first(&s));
+    assert!(!poll_first(&s), "a decoder's wake is consumed only once");
 }

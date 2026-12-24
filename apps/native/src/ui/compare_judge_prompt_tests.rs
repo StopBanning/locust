@@ -250,7 +250,7 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     rt.update(|s, _| {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(id.clone());
-        poll(s);
+        await_display_ledgers(s);
     });
     assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some(points));
     assert_eq!(rt.state.compare.criteria.get(&other).map(|e| e.text.as_str()), Some("Explains the cause."), "drafted points belong to the comparison that asked");
@@ -308,6 +308,7 @@ fn asking_another_model_after_keeping_preserves_the_kept_slot() {
         store.keep(&id, CompareSlotId::A, None).unwrap();
         s.compare.active_id = Some(id.clone());
         reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
     });
     settle(&mut rt);
     assert!(words(&rt).contains("ASK ANOTHER MODEL"));
@@ -397,6 +398,7 @@ fn a_benchmark_run_that_started_but_could_not_be_written_down_is_named() {
         progress: Arc::clone(&kept.state.compare.rerun_progress),
         dirty: Arc::clone(&kept.state.compare.rerun_dirty),
         receipt_problems: Arc::clone(&kept.state.compare.rerun_receipt_problems),
+        recovery_live: None,
     };
     let named = |rt: &mut Runtime<State>| {
         rt.update(|s, _| { s.compare.problem = None; poll(s); });
@@ -497,7 +499,7 @@ fn a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again() {
             json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":2,"occurredAt":"2026-10-21T12:00:02Z","type":"run.completed","payload":{}}}),
         ];
         std::fs::write(ledger_dir.join(format!("{draft}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        rt.update(|s, _| { poll(s); });
+        rt.update(|s, _| { await_display_ledgers(s); });
         settle(rt);
     };
     press(&mut rt, "compare-draft-points");
@@ -759,6 +761,9 @@ fn job211_count_changes_does_not_hold_the_window() {
     let (wake, woken) = mpsc::channel();
     let window_thread = std::thread::current().id();
     set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    // This test observes the count wake. The ledger reader has its own
+    // mounted wake witness; do not let an unrelated receipt stand for it.
+    rt.state.compare.ledger_reader.set_waker(Arc::new(|| {}));
     rt.update(|s, _| {
         s.browser.initialized = true;
         s.home.folder_path = Some(folder.to_string_lossy().into_owned());
@@ -789,6 +794,9 @@ fn job211_count_changes_does_not_hold_the_window() {
     release.send(()).unwrap();
     woken.recv_timeout(Duration::from_secs(30)).expect("the finished count wakes the window");
     rt.update(|s, _| { poll(s); });
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    while rt.state.compare.count_job.is_pending() { assert!(std::time::Instant::now()<deadline); std::thread::yield_now(); }
+    rt.update(|s,_| { poll(s); });
     settle(&mut rt);
     assert!(words(&rt).contains(&expected), "count actually drawn: {expected}");
 }
@@ -1040,7 +1048,7 @@ fn held_tune_side(test: &str, combine: bool) {
         s.browser.initialized = true;
         s.compare.compares = vec![store.get(&id).unwrap().unwrap()];
         s.compare.loaded = true;
-        poll_kept_sources(s);
+        poll_kept_sources_test(s);
     });
     settle(&mut rt);
     let key = if combine { "tune-combine-edits" } else { "tune-note-lesson" };

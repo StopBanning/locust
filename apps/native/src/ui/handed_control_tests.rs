@@ -108,6 +108,7 @@ fn a_file_no_teammate_named_is_refused_in_electrons_words() {
     s.conversations.insert("tm".into(), Default::default());
     let never = "/home/someone/.locust-never-named/id_rsa";
     reveal_handed_file(&mut s, "r1", never);
+    wait_for_file_actions_test(&mut s, &mut Tx::default());
     let open = "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.";
     assert_eq!(s.handed_file_refusal, Some(("r1".into(), open.into())));
     s.handed_file_refusal = None;
@@ -159,6 +160,8 @@ fn the_handed_file_copy_owns_its_read_refusal_and_title() {
     let (x, y) = rt.find(key).unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.016);
+    rt.update(wait_for_file_actions_test);
     rt.frame(0.016);
     assert_eq!(info(&rt, key).label.as_deref(), Some("Copy docs/report.md"));
     assert_eq!(info(&rt, key).help.as_deref(), Some("Locust could not reach that file."));
@@ -318,4 +321,181 @@ fn job211_save_copy_refuses_a_source_replaced_with_an_outside_link_during_choose
         std::fs::remove_file(&source).unwrap();
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+thread_local! {
+    static ACTION_PATH: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+fn action_window(store: &locust_core::store::Store, work: &Path, path: &Path,
+                 viewer: bool, waker: Waker) -> Box<rune::Runtime<State>> {
+    ACTION_PATH.with(|slot| *slot.borrow_mut() = path.to_string_lossy().into_owned());
+    let mut s = State::default();
+    s.data = Some(store.clone());
+    s.demo = true;
+    s.browser.initialized = true;
+    for id in ["tm_first", "tm_second"] {
+        s.teammates.push(crate::Teammate {
+            id: id.into(), name: id.into(), role: "Custom".into(), model: None,
+            runtime: Some("codex".into()), folder: Some(work.to_string_lossy().into_owned()),
+            runs_in: "ask".into(), account: None, busy: false,
+        });
+        s.conversations.insert(id.into(), crate::Conversation { conversation_id: Some(format!("mission_{id}")), ..Default::default() });
+    }
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    if viewer {
+        crate::reply_actions::install_view(&mut s, crate::reply_actions::FileTarget {
+            path: path.to_string_lossy().into(), start: 0, end: 0,
+        }, Ok("fixture words".into()), Some(work));
+    }
+    s.waiting.set_waker(waker);
+    let mut rt = Box::new(rune::Runtime::new(s, |s, _| {
+        row().w_full().child(if s.file_view.is_some() {
+            crate::reply_actions::viewer(s, &Palette::new(true)).unwrap().w(560.0)
+        } else {
+            let path = ACTION_PATH.with(|slot| slot.borrow().clone());
+            col().w(560.0).child(view(s, &[HandedFile { path, note: None }], &[], "proof", &Palette::new(true)).unwrap())
+        }).child(rune::text_input(&s.draft, type_::BODY).key("proof-editor").w(200.0)
+            .on_edit(|s: &mut State| &mut s.draft))
+    }, (900.0, 1100.0), rune::Env::new(true, 1.0)));
+    for _ in 0..5 { rt.frame(0.05); }
+    rt
+}
+
+// Thread.tsx:118–128, 176–187 / FileViewer.tsx:186–191:
+// proof and read/reveal happen at the host, and only the row that asked can
+// receive the answer. A file named by an actual recorded tool still works
+// outside the ordinary workspace while the window accepts typing.
+#[test]
+fn job216_handed_file_proof_and_viewer_reveal_leave_the_window_alive() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
+    const CHILD: &str = "LOCUST_HANDED_ACTION_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::job216_handed_file_proof_and_viewer_reveal_leave_the_window_alive", module_path!());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("locust-held-proof-{}", locust_core::invariants::unique_nanos()));
+    struct Clean(PathBuf);
+    impl Drop for Clean { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _clean = Clean(root.clone());
+    let work = root.join("work");
+    let outside = root.join("recorded.md");
+    let inside = work.join("shown.md");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(root.join("electron")).unwrap();
+    std::fs::write(&outside, "outside words from its own record").unwrap();
+    std::fs::write(&inside, "viewer").unwrap();
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    let _engine = locust_core::native::hooks::install(store.clone(), None);
+    let ledger = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger).unwrap();
+    let wrote = serde_json::json!({
+        "schemaVersion":27, "recordType":"mission.created",
+        "metadata":{"missionId":"mission_proof", "runId":"run_proof", "prompt":"Write it",
+            "runtime":"codex", "model":"model", "createdAt":"2026-12-24T12:00:00.000Z",
+            "workspaceId":locust_core::workspace_settings::workspace_id_for(&work)}
+    });
+    let named = serde_json::json!({
+        "schemaVersion":27, "recordType":"mission.event",
+        "event":{"id":"event_proof", "runId":"run_proof", "missionId":"mission_proof",
+            "sequence":1, "type":"message.delta", "occurredAt":"2026-12-24T12:00:01.000Z",
+            "sourceAdapter":"codex","payload":{"itemId":"reply", "operation":"append", "final":true,
+                "text":format!("<locust-file>\n{} :: report\n</locust-file>",outside.display())}}
+    });
+    std::fs::write(ledger.join("mission_proof.jsonl"), format!("{wrote}\n{named}\n")).unwrap();
+
+    for key in ["handed-file-proof-0", "handed-file-copy-proof-0", "file-reader/reveal"] {
+        for moved in [false, true] {
+            let viewer = key == "file-reader/reveal";
+            let copying = key == "handed-file-copy-proof-0";
+            let path = if viewer { &inside } else { &outside };
+            let here = std::thread::current().id();
+            let (began, began_rx) = mpsc::channel();
+            let (release, wait) = mpsc::channel::<()>();
+            let wait = Mutex::new(wait);
+            TEST_FILE_ACTION.with(|slot| *slot.borrow_mut() = Some(Arc::new(move || {
+                let actual = std::thread::current().id();
+                began.send(actual).unwrap();
+                if actual != here { wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap(); }
+            })));
+            let (shown_file, reveal_rx) = mpsc::channel();
+            TEST_REVEAL.with(|slot| *slot.borrow_mut() = Some(Arc::new(move |path| {
+                shown_file.send(path.to_owned()).unwrap();
+                Err("The file manager did not open.".into())
+            })));
+            struct Reset;
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    TEST_FILE_ACTION.with(|slot| slot.borrow_mut().take());
+                    TEST_REVEAL.with(|slot| slot.borrow_mut().take());
+                }
+            }
+            let _reset = Reset;
+            let (waker, wakes) = mpsc::channel();
+            let mut rt = action_window(&store, &work, path, viewer, Arc::new(move || { let _ = waker.send(()); }));
+            let clipboard = rune::clipboard::memory();
+            rt.use_clipboard(&clipboard);
+            let click = |rt: &mut rune::Runtime<State>, key: &str| {
+                let (x,y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+                rt.pointer_down(x,y);
+                rt.pointer_up(x,y);
+                rt.frame(0.05);
+            };
+            click(&mut rt, key);
+            assert_ne!(began_rx.recv_timeout(Duration::from_secs(30)).expect("the actual control asked for its file"), here);
+            assert!(!rt.state.handed_file_actions.is_empty());
+            assert!(rt.state.handed_file_refusal.is_none() && clipboard.text().is_none());
+            click(&mut rt, "proof-editor");
+            rt.key(rune::Key::Text("still typing".into()).into());
+            rt.frame(0.05);
+            assert_eq!(rt.state.draft.text, "still typing");
+            assert!(rt.elements().iter().any(|el| el.text.as_deref() == Some("still typing")));
+            if moved {
+                rt.update(|s, _| {
+                    s.selected = 1;
+                    s.file_view = None;
+                    s.file_view_folder = None;
+                });
+                rt.frame(0.05);
+            }
+            while wakes.try_recv().is_ok() {}
+            release.send(()).unwrap();
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                rt.update_if(|s, tx| crate::poll_data(s, 0.5, tx));
+                rt.frame(0.05);
+                if rt.state.handed_file_actions.is_empty() { break; }
+                wakes.recv_timeout(until.saturating_duration_since(Instant::now())).expect("its receipt wakes the window");
+            }
+            if copying {
+                assert!(reveal_rx.try_recv().is_err(), "Copy never reveals anything");
+                if moved { assert!(clipboard.text().is_none(), "the other conversation is not copied through"); }
+                else {
+                    for _ in 0..6 { rt.frame(0.05); }
+                    assert_eq!(clipboard.text().as_ref().map(|words| words.as_str()), Some("outside words from its own record"));
+                }
+            } else {
+                assert_eq!(reveal_rx.recv_timeout(Duration::from_secs(30)).unwrap().canonicalize().unwrap(), path.canonicalize().unwrap(),
+                    "the named proof reached only the original requested file");
+                if moved {
+                    assert!(rt.state.handed_file_refusal.is_none(), "the former refusal stays off the new conversation");
+                } else {
+                    assert_eq!(rt.state.handed_file_refusal.as_ref().map(|(_, why)| why.as_str()), Some("The file manager did not open."));
+                    if !viewer {
+                        assert!(said_in_action(&rt, "The file manager did not open."));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn said_in_action(rt: &rune::Runtime<State>, words: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(words))
 }

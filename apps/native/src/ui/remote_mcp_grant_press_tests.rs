@@ -100,7 +100,7 @@ fn press_pending_card(on_settings: bool, allow: bool) {
     if on_settings {
         state.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
     }
-    assert!(poll(&mut state));
+    assert!(poll_landed(&mut state));
     let mut window = rune::Runtime::new(
         state,
         crate::view,

@@ -136,7 +136,7 @@ pub(crate) fn wait_for_compare_file_work(rt: &mut Runtime<State>) {
         rt.update(|s, _| {
             compare_view::poll_file_work(s);
             // As in the main window, a newly kept Tune loads its display inputs before drawing.
-            compare_view::poll_kept_sources(s);
+            compare_view::poll_kept_sources_test(s);
         });
         rt.frame(0.016);
         std::thread::sleep(Duration::from_millis(5));
@@ -286,7 +286,9 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cid.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
     assert!(all_slots_answered(&rt.state), "both columns should read as answered from their ledgers");
@@ -377,7 +379,9 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
 
     rt.update(|s, tx| {
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -458,7 +462,9 @@ fn keep_this_one_brings_column_change_into_folder_and_other_copies_go() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -516,7 +522,9 @@ fn a_column_run_again_answers_again() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -625,7 +633,9 @@ fn a_benchmark_of_two_runs_reads_as_one_table() {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(origin.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -1372,6 +1382,7 @@ fn compare_view_restores_both_silent_native_columns_as_running() {
     rt.update(|s, _| {
         s.compare.snapshots.clear();
         compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
         compare_view::poll(s);
     });
     settle(&mut rt);
@@ -1415,7 +1426,9 @@ fn reopen_recorded_compare(rt: &mut Runtime<State>, id: String) {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(id.clone());
         s.compare.loaded = false;
-        compare_view::poll(s);
+        compare_view::reload_compares(s);
+        compare_view::wait_for_compares(s);
+        compare_view::await_display_ledgers(s);
     });
     settle(rt);
 }
@@ -1520,11 +1533,11 @@ fn compare_view_keeps_tail_updates_wired_after_each_comparison_reload() {
     assert_eq!(compare_column_ids(&rt.state), ["m_a1", "m_b1"]);
     assert!(rt.state.compare.snapshots["m_a1"].running && rt.state.compare.snapshots["m_b1"].running);
     append_compare_event(&b, recorded_completion("m_b1"));
-    rt.update(|s, _| { compare_view::poll(s); });
+    rt.update(|s, _| { compare_view::await_display_ledgers(s); });
     assert!(rt.state.compare.snapshots["m_a1"].running && !rt.state.compare.snapshots["m_b1"].running);
     reopen_recorded_compare(&mut rt, cmp.compare_id);
     append_compare_event(&a, recorded_completion("m_a1"));
-    rt.update(|s, _| { compare_view::poll(s); });
+    rt.update(|s, _| { compare_view::await_display_ledgers(s); });
     assert!(!rt.state.compare.snapshots["m_a1"].running && !rt.state.compare.snapshots["m_b1"].running);
 }
 
@@ -1726,6 +1739,7 @@ fn compare_two_changed_copies() -> (Dirs, Store, Runtime<State>, String) {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
     });
     (dirs, store, rt, cmp.compare_id)
 }
@@ -1952,6 +1966,7 @@ fn keep_stop_witness(test: &str, refuse: bool) {
     }
     rt.update(|s, _| {
         crate::compare_view::reload_compares(s);
+        crate::compare_view::wait_for_compares(s);
     });
     let copy_root = locust_core::compare_copies::compare_root(&store);
     let copies = [CompareSlotId::A, CompareSlotId::B].into_iter()

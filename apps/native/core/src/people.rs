@@ -266,9 +266,6 @@ fn actor_reads(actor: &Value) -> bool {
 fn secret_kind(text: &str) -> Option<&'static str> {
     crate::secrets::secret_in(text)
 }
-fn secret(text: &str) -> bool {
-    secret_kind(text).is_some()
-}
 fn about_you_secret_refusal(kind: &str) -> String {
     crate::secrets::about_you_secret_refusal(kind, None)
 }
@@ -1162,8 +1159,12 @@ thread_local! {
 /// Team card ownership: read Electron without writing it and prefer the native assignment when both files name a turn.
 pub fn roster_owners(store: &Store, native: &Value) -> std::collections::HashMap<String, String> {
     let electron = kept_json(&store.electron().join("teammates.json"));
-    let mut owners = std::collections::HashMap::new();
-    for file in electron.iter().map(|v| v.as_ref()).chain(std::iter::once(native)) {
+    owners_from_profiles(electron.as_deref(), native)
+}
+
+fn owners_from_profiles(electron: Option<&Value>, native: &Value) -> HashMap<String, String> {
+    let mut owners = HashMap::new();
+    for file in electron.into_iter().chain(std::iter::once(native)) {
         for (mission, value) in file["missionOwners"].as_object().into_iter().flatten() {
             if let Some(who) = value.as_str() && crate::ledger::safe_id(mission) {
                 owners.insert(mission.clone(), who.to_owned());
@@ -1171,6 +1172,45 @@ pub fn roster_owners(store: &Store, native: &Value) -> std::collections::HashMap
         }
     }
     owners
+}
+
+/// The history reader and a fresh own-copy decision use one pair of
+/// read-only profile reads for owner IDs and names. Electron's teammate-store.ts:
+/// 469–475,695–708 treats only a missing file as empty. Do not repair a
+/// zero-byte file or use the metadata cache when deciding which turn is live.
+pub fn presentation_owners(store: &Store) -> Result<(HashMap<String, String>, HashMap<String, String>), String> {
+    use std::io::Read;
+    const UNREADABLE: &str = "The teammates file could not be read.";
+    fn read(path: &Path) -> Result<Option<Value>, String> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(UNREADABLE.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
+        if bytes.len() > 2 * 1024 * 1024 { return Err(UNREADABLE.into()); }
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
+        if value["schemaVersion"] != 1 || !value["teammates"].is_array()
+            || value.get("missionOwners").is_some_and(|m| !m.is_object())
+        { return Err(UNREADABLE.into()); }
+        Ok(Some(value))
+    }
+    let native = read(&store.teammates_json_path().map_err(|_| UNREADABLE)?)?
+        .unwrap_or_else(|| json!({"schemaVersion":1,"teammates":[]}));
+    let electron = read(&store.electron().join("teammates.json"))?;
+    let ids = owners_from_profiles(electron.as_ref(), &native);
+    let mut names = HashMap::new();
+    for file in electron.as_ref().into_iter().chain(std::iter::once(&native)) {
+        for row in file["teammates"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(name)) = (row["teammateId"].as_str(), row["name"].as_str()) {
+                names.insert(id, name);
+            }
+        }
+    }
+    let by_mission = ids.iter().filter_map(|(mission, id)|
+        names.get(id.as_str()).map(|name| (mission.clone(), (*name).to_owned()))).collect();
+    Ok((ids, by_mission))
 }
 
 /// Every conversation turn's owner by name, read once: the native file's owners over Electron's (read only), and each
@@ -1246,9 +1286,16 @@ pub fn settings(store: &Store, note: &str, suggestions: Option<Vec<Value>>) -> R
     if !file["settings"].is_object() {
         file["settings"] = json!({});
     }
-    file["settings"]["aboutYou"] = json!(bounded(note, 1500));
+    // teammate-store.ts:1156-1162: an empty note, or no line waiting, leaves no key behind.
+    let mut put = |key: &str, value: Option<Value>| match (value, file["settings"].as_object_mut()) {
+        (Some(value), Some(settings)) => drop(settings.insert(key.to_owned(), value)),
+        (None, Some(settings)) => drop(settings.remove(key)),
+        (_, None) => {}
+    };
+    put("aboutYou", crate::about_you::note(&json!(note)).map(Value::String));
     if let Some(list) = suggestions {
-        file["settings"]["aboutYouSuggestions"] = json!(list);
+        let list = crate::about_you::suggestions(&json!(list));
+        put("aboutYouSuggestions", (!list.is_empty()).then(|| json!(list)));
     }
     store.save_json("teammates.json", &file)
 }
@@ -2733,24 +2780,26 @@ pub fn record_reply_changes(
     let mut refused: Vec<String> = Vec::new();
     for (verb, name, text) in memory_ops(reply) {
         if verb == "about you" {
+            // A key is refused before it can wait for the person, and the notice says why (memory-reader.ts:158-164).
+            if let Some(kind) = secret_kind(&text) {
+                push_once(&mut refused, &crate::secrets::about_you_secret_refusal(kind, by["name"].as_str()));
+                continue;
+            }
             let _lock = hold_writes_for(store)?;
             let mut current = team_locked(store)?;
-            let mut suggestions = current["settings"]["aboutYouSuggestions"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
+            let mut suggestions = crate::about_you::suggestions(&current["settings"]["aboutYouSuggestions"]);
             // Electron's suggestAboutYou (index.ts:4573): once while waiting (trimmed, any case), and never when
             // the note already says it.
             let said = |line: &str| line.trim().to_lowercase();
             let noted = current["settings"]["aboutYou"].as_str().unwrap_or("").to_lowercase().contains(&said(&text));
             let waiting = suggestions.iter().any(|s| s["text"].as_str().is_some_and(|t| said(t) == said(&text)));
-            if !secret(&text) && !noted && !waiting {
-                suggestions.push(json!({"id":id("ays")?,"text":text,"by":by["name"],"at":now()}));
-                push_once(&mut changed.about_you_suggested, &text);
+            if noted || waiting {
+                continue;
             }
-            if suggestions.len() > 10 {
-                suggestions.remove(0);
-            }
+            suggestions.push(json!({"id":id("ays")?,"text":text,"by":by["name"],"at":now()}));
+            push_once(&mut changed.about_you_suggested, &text);
+            let extra = suggestions.len().saturating_sub(crate::about_you::MAX_SUGGESTIONS);
+            suggestions.drain(..extra);
             if !current["settings"].is_object() {
                 current["settings"] = json!({});
             }
@@ -4148,6 +4197,10 @@ mod memory_block_and_brief_case_tests;
 #[cfg(test)]
 #[path = "a_teammate_name_is_its_own_tests.rs"]
 mod a_teammate_name_is_its_own_tests;
+
+#[cfg(test)]
+#[path = "people_standing_words_tests.rs"]
+mod people_standing_words_tests;
 
 #[cfg(test)]
 #[path = "people_about_you_persistence_tests.rs"]

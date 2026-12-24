@@ -86,6 +86,8 @@ fn pressing_a_sent_file_asks_to_show_it_and_a_file_no_teammate_named_is_refused(
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.1);
+    rt.update(crate::handed_files::wait_for_file_actions_test);
+    rt.frame(0.1);
     let (_, said) = rt.state.handed_file_refusal.clone().expect("the press asked to show the file");
     assert!(said.contains("so Locust will not open it."), "{said}");
 }

@@ -132,3 +132,35 @@ fn a_remote_mcp_request_holds_the_switch_and_every_remove_until_the_reply() {
     assert!(get(&all, "remote-mcp-remove-fixture").focusable);
     assert_eq!(rt.state.remote_mcp.as_ref().unwrap().apps[0].id, "fixture");
 }
+
+// RemoteMcpSettings.tsx:47–63: an unreturned first answer is not Off.
+// The mounted switch refuses a press without inventing a service snapshot.
+#[test]
+fn job216_remote_mcp_switch_waits_for_the_first_real_state() {
+    let _no_pairing = super::without_service();
+    let mut rt = Box::new(settings(false));
+    rt.update(|s, _| {
+        s.engine = Some(Kind::Native);
+        s.remote_mcp = None;
+    });
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    let unknown = get(&rt.elements(), "remote-mcp-switch").clone();
+    assert!(!unknown.focusable);
+    let (x, y) = rt.find("remote-mcp-switch").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.0);
+    assert!(rt.state.remote_mcp.is_none(), "unknown did not become an empty known state");
+    assert!(rt.state.phone_anywhere_link.remote_mcp_change.is_none());
+    // Land the actual receipt shape through the same poll as a normal request.
+    let (send, receive) = std::sync::mpsc::channel();
+    rt.state.phone_anywhere_link.remote_mcp_change = Some(receive);
+    send.send(RemoteMcpState {
+        enabled: false, address: None, apps: vec![], asking: vec![], message: None,
+    }).unwrap();
+    rt.update(|s, _| assert!(poll(s)));
+    rt.frame(0.0);
+    assert!(get(&rt.elements(), "remote-mcp-switch").focusable);
+}

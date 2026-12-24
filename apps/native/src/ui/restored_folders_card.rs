@@ -12,7 +12,7 @@ pub(super) const LATER_NOTE: &str = "Unmatched folders can be found later from t
 pub(super) const NOT_APPLIED: &str = "The folders could not be applied. Open the list again to try.";
 const PICK_TITLE: &str = "Find this folder on this computer";
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Finding {
     pub(super) matches: Vec<RestoredFolderMatch>,
     /// The folder chosen for each row: the one found, until the person turns it off or picks another.
@@ -25,44 +25,111 @@ pub(crate) struct Finding {
 }
 
 /// The person's home folder. None in a test, which never scans a real home: the tests give one of their own.
-fn home() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
+fn home(s:&State) -> Option<PathBuf> {
+    #[cfg(test)]
+    return s.restore_scan_home.clone();
+    #[cfg(not(test))]
+    let _=s;
+    #[cfg(not(test))]
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// Scan, and fill the card when something is missing. True when the card has rows.
-pub(super) fn show(s: &mut State) -> bool {
-    if s.restore_applying { return true; }
-    home().is_some_and(|home| show_in(s, &home))
+#[derive(Clone, PartialEq, Eq)]
+struct ScanScope {
+    root: PathBuf,
+    electron: PathBuf,
+    project: Option<String>,
+    home: PathBuf,
 }
-
-pub(super) fn show_in(s: &mut State, home: &Path) -> bool {
-    if s.restore_applying { return !s.restore_folders.matches.is_empty(); }
-    let Some(store) = s.data.clone() else { return false };
-    let matches = restored_folders::check(&store, home);
-    s.restore_folders = Finding {
+impl ScanScope {
+    fn current(s: &State, home: PathBuf) -> Option<Self> {
+        let store=s.data.as_ref()?;
+        Some(Self {root:store.root().to_owned(),electron:store.electron().to_owned(),project:s.home.folder_path.clone(),home})
+    }
+}
+pub(super) struct Scan {
+    scope: ScanScope,
+    prior: Finding,
+    settings: Option<(Option<String>,u64)>,
+    job: rune::Latest<Result<Finding,String>>,
+}
+fn read_finding(store: &crate::store::Store, home: &Path) -> Result<Finding,String> {
+    let matches = restored_folders::check_known(store, home)?;
+    Ok(Finding {
         choices: matches.iter().filter_map(|m| Some((m.id.clone(), m.candidate.clone()?))).collect(),
         offers: matches.iter().map(|m| (m.id.clone(), m.candidate.iter().cloned().collect())).collect(),
         matches,
         message: String::new(),
         home: Some(home.to_string_lossy().into_owned()),
-    };
+    })
+}
+fn ask_scan(s: &mut State, home: &Path, settings: Option<(Option<String>,u64)>) -> bool {
+    if s.restore_applying { return true; }
+    let (Some(store),Some(scope))=(s.data.clone(),ScanScope::current(s,home.to_owned())) else { return false; };
+    if let Some(current)=s.restore_scan.as_mut().filter(|current|current.scope==scope) {
+        if settings.is_some() {current.settings=settings;}
+        return true;
+    }
+    let job=s.restore_scan.take().map(|old|old.job).unwrap_or_else(||s.waiting.sibling().own_workers());
+    let path=home.to_owned();
+    #[cfg(test)]
+    let hold=s.restore_scan_hold.take();
+    job.request((),move |()| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            #[cfg(test)]
+            if let Some(hold)=hold {hold();}
+            read_finding(&store,&path)
+        })).unwrap_or_else(|_|Err("The restored folders could not be read.".into()))
+    });
+    s.restore_scan=Some(Scan {scope,prior:s.restore_folders.clone(),settings,job});
+    true
+}
+
+/// Startup and the ordinary folder button share this one scoped read.
+pub(super) fn show(s: &mut State) -> bool {
+    home(s).is_some_and(|home|ask_scan(s,&home,None))
+}
+#[cfg(test)]
+pub(super) fn show_in(s: &mut State, home: &Path) -> bool {
+    if s.restore_applying { return !s.restore_folders.matches.is_empty(); }
+    let Some(store)=s.data.as_ref() else {return false;};
+    if let Ok(finding)=read_finding(store,home) {s.restore_folders=finding;}
     !s.restore_folders.matches.is_empty()
 }
 
-/// Choose folder (App.tsx `chooseWorkspace`): the folder chooser always opens, and the restored folders that are not on
-/// this computer are listed on the card beside it, so a person can pick any folder or apply the ones found.
+/// Native's ordinary chooser has always opened beside its restoration
+/// card; the potentially large scan must not delay that system dialog.
 pub(super) fn choose_workspace(s: &mut State, tx: &mut Tx) {
-    choose_workspace_in(s, tx, home().as_deref());
+    let home=home(s);
+    choose_workspace_in(s,tx,home.as_deref());
+}
+pub(super) fn choose_workspace_in(s: &mut State, tx: &mut Tx, home: Option<&Path>) {
+    if let Some(home)=home {ask_scan(s,home,None);}
+    crate::home_panel::choose_folder(tx);
 }
 
-pub(super) fn choose_workspace_in(s: &mut State, tx: &mut Tx, home: Option<&Path>) {
-    if let Some(home) = home {
-        show_in(s, home);
+/// Settings uses Electron's conditional chooser (App.tsx:7242–7245).
+pub(super) fn scan_for_settings(s: &mut State, folder: Option<String>, generation: u64) -> bool {
+    if s.restore_applying {return true;}
+    home(s).is_some_and(|home|ask_scan(s,&home,Some((folder,generation))))
+}
+pub(super) fn poll_scan(s: &mut State,tx: &mut Tx) -> bool {
+    let Some(scan)=&s.restore_scan else {return false;};
+    let Some(answer)=scan.job.take() else {return false;};
+    let scan=s.restore_scan.take().unwrap();
+    if ScanScope::current(s,scan.scope.home.clone()).as_ref()!=Some(&scan.scope)||s.restore_applying {return false;}
+    // An intervening Later, Pick or Apply must not be undone by an older
+    // list answer. On a failed read keep the last known card.
+    let current=s.restore_folders==scan.prior;
+    if current {
+        if let Ok(finding)=answer {s.restore_folders=finding;}
     }
-    crate::home_panel::choose_folder(tx);
+    if let Some((folder,generation))=scan.settings {
+        if s.restore_folders.matches.is_empty() && current {
+            crate::settings_panel::project_folder_settings::choose_after_restore(s,tx,folder,generation);
+        }
+    }
+    current
 }
 
 fn toggle(s: &mut State, id: &str) {

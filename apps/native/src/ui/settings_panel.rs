@@ -10,7 +10,7 @@ mod chat_apps_lifecycle;
 #[path = "settings_memory.rs"]
 mod memory_settings;
 #[path = "project_folder_settings.rs"]
-mod project_folder_settings;
+pub(crate) mod project_folder_settings;
 #[path = "settings_updates_job.rs"]
 mod settings_updates_job;
 use crate::settings_pages::{
@@ -326,16 +326,19 @@ fn reload(s: &mut State) {
 pub(super) fn toggle_transcript_view(s: &mut State) {
     let settings = &mut s.settings_panel.settings;
     settings.transcript_view = if settings.verbose() { "normal" } else { "verbose" }.into();
-    persist(s);
+    persist(s, "transcriptView");
 }
 
-fn persist(s: &mut State) {
+/// Writes the one setting the person just changed, laid over what the file holds: a paired browser may have changed
+/// another since this window read them (teammate-store.ts:1083, 0.850).
+fn persist(s: &mut State, key: &str) {
     let Some(store) = s.data.clone() else {
         s.settings_panel.error = "Native data folder could not be determined.".into();
         return;
     };
-    match workspace_settings::save(&store, &s.settings_panel.settings) {
-        Ok(()) => {
+    let patch = serde_json::json!({ key: workspace_settings::settings_to_json(&s.settings_panel.settings)[key] });
+    match workspace_settings::write_settings(&store, &patch) {
+        Ok(_) => {
             s.settings_panel.error.clear();
             // memoryMode is read by people::brief and memory acceptance.
         }
@@ -378,8 +381,10 @@ pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
     let update_changed = settings_updates_job::tick(s, tx);
     crate::agent_accounts_card::schedule(s, tx);
     let mut refresh = std::mem::take(&mut s.settings_panel.code_font_refresh);
-    if let Some(font) = crate::phone_section::take_desk_code_font(s) {
-        s.settings_panel.settings.code_font = font;
+    if let Some((settings, file)) = crate::phone_section::take_desk_settings(s) {
+        s.layout_pref = settings.layout.clone();
+        s.settings_panel.settings = settings;
+        crate::people_panel::settings_changed_elsewhere(s, &file);
         refresh = true;
     }
     if refresh {
@@ -477,7 +482,7 @@ fn reply_size_line(s: &State, l: &crate::look::controls::Look, p: &Palette, firs
         choice.on_press(move |s: &mut State| {
             if appearance_row_active(s, "Reply text size") {
                 s.settings_panel.settings.reply_size = option.into();
-                persist(s);
+                persist(s, "replySize");
             }
         })
     });
@@ -498,7 +503,7 @@ fn plans_line(s: &State, p: &Palette) -> El {
     let said = if on { "Stop asking teammates to keep a todo list" } else { "Ask teammates to keep a todo list" };
     let knob = crate::look::controls::switch(&l, on, said, false).key("settings-plans").on_press(|s: &mut State| {
         s.settings_panel.settings.keep_a_todo_list = !s.settings_panel.settings.keep_a_todo_list;
-        persist(s);
+        persist(s, "keepATodoList");
     });
     teammates_line(s, &l, "settings-line-plans", "plans", true, components::line_words(&l, "Plans", if on { PLANS_ON } else { PLANS_OFF }), knob)
 }
@@ -514,7 +519,7 @@ fn own_skills_line(s: &State, p: &Palette) -> El {
     let said = if on { "Stop lending your skills to Claude Code teammates" } else { "Lend your skills to Claude Code teammates" };
     let knob = crate::look::controls::switch(&l, on, said, false).key("settings-own-skills").on_press(|s: &mut State| {
         s.settings_panel.settings.claude_own_skills = !s.settings_panel.settings.claude_own_skills;
-        persist(s);
+        persist(s, "claudeOwnSkills");
     });
     let lede = if on { OWN_SKILLS_ON } else { OWN_SKILLS_OFF };
     teammates_line(s, &l, "settings-line-own-skills", "own-skills", true, components::line_words(&l, "Your skills", lede), knob)
@@ -535,7 +540,7 @@ fn boot_screen_line(s: &State, p: &Palette) -> El {
             .on_press(move |s: &mut State| {
                 if appearance_row_active(s, "Boot screen") {
                     s.settings_panel.settings.tube = option.into();
-                    persist(s);
+                    persist(s, "tube");
                 }
             })
     });
@@ -794,7 +799,7 @@ fn auto_mode_section(s: &State, p: &Palette) -> El {
     if !managed {
         knob = knob.on_press(|s: &mut State| {
             s.settings_panel.settings.auto_mode = !s.settings_panel.settings.auto_mode;
-            persist(s);
+            persist(s, "autoMode");
         });
     }
     teammates_line(s, &l, "settings-line-auto-mode", "auto-mode", false, words, knob)
@@ -1659,7 +1664,7 @@ fn face_preference(s: &State, l: &crate::look::controls::Look, first: bool, term
                     (false, true) => s.settings_panel.settings.plush = choice,
                     (false, false) => s.settings_panel.settings.plush = choice,
                 }
-                persist(s);
+                persist(s, if terminal { "terminalFaces" } else { "plush" });
             })
     });
     appearance_line(l, &format!("settings-line-{key}"), first, components::line_words(l, name, lede),
@@ -2132,7 +2137,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     let local = door_section_at(s, p, first);
                     // Screens.tsx:3480–3489 and shell.css:25620–25637. The local
                     // section still has its group when the remote feature is absent.
-                    let local = if s.remote_mcp.is_none() {
+                    let local = if !crate::remote_mcp_card::available(s) {
                         let l = crate::look::controls::Look::of(p);
                         components::settings_box(&l, "door-local-box", local)
                     } else {
@@ -2611,7 +2616,7 @@ mod tests {
         }
         for mode in ["ask", "off", "auto"] {
             s.settings_panel.settings.memory_mode = mode.into();
-            persist(&mut s);
+            persist(&mut s, "memoryMode");
             assert_eq!(
                 workspace_settings::load(s.data.as_ref().unwrap())
                     .unwrap()
@@ -2624,6 +2629,7 @@ mod tests {
             let _ = view(&s, &Palette::new(true));
         }
         crate::people_panel::open(&mut s);
+        crate::people_panel::wait_for_profile_test(&mut s);
         let _ = crate::usage_ledger::usage_turns(s.data.as_ref().unwrap()).unwrap();
         assert!(s.settings_panel.error.is_empty());
         assert_eq!(fingerprint(&electron), before);
@@ -2790,7 +2796,9 @@ mod tests {
         s.settings_panel.settings.relay = false;
         s.settings_panel.settings.interrupt = true;
         s.settings_panel.settings.relay_hop_cap = 24;
-        persist(&mut s);
+        for key in ["relay", "interrupt", "relayHopCap"] {
+            persist(&mut s, key);
+        }
 
         let saved = workspace_settings::load(&store).unwrap();
         assert!(!saved.relay);

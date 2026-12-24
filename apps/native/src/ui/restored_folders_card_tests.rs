@@ -13,7 +13,7 @@ struct Setup {
     home: PathBuf,
     local: PathBuf,
     ledger: PathBuf,
-    rt: rune::Runtime<State>,
+    rt: Box<rune::Runtime<State>>,
 }
 
 fn setup(open_folder: Option<&str>) -> Setup {
@@ -44,12 +44,12 @@ fn setup(open_folder: Option<&str>) -> Setup {
     s.data = Some(store);
     s.home.folder_path = open_folder.map(str::to_owned);
     assert!(show_in(&mut s, &home), "the missing folder is listed");
-    let mut rt = rune::Runtime::new(
+    let mut rt = Box::new(rune::Runtime::new(
         s,
         |s, _| card(s, &Palette::new(true)).unwrap_or_else(|| col().key("no-card")),
         (900.0, 400.0),
         rune::Env::new(true, 1.0),
-    );
+    ));
     rt.frame(0.0);
     Setup { _engine: engine, _dir: dir, home, local, ledger, rt }
 }
@@ -236,6 +236,7 @@ fn choose_folder_always_opens_the_chooser_with_the_missing_folders_beside_it() {
         choose_workspace_in(s, tx, Some(&home));
     });
     t.rt.frame(0.016);
+    wait_scan(&mut t.rt);
     assert!(t.rt.find("restore-folders").is_some(), "the missing folder is listed");
     assert_eq!(t.rt.file_dialog().expect("the chooser opens beside the card").1.title, "Choose a project folder");
     // Nothing missing: the chooser alone, and no card.
@@ -248,5 +249,146 @@ fn choose_folder_always_opens_the_chooser_with_the_missing_folders_beside_it() {
     rt.update(move |s, tx| choose_workspace_in(s, tx, Some(&top)));
     rt.frame(0.016);
     assert_eq!(rt.file_dialog().expect("the folder dialog opens").1.title, "Choose a project folder");
+    wait_scan(&mut rt);
     assert!(rt.state.restore_folders.matches.is_empty());
+}
+
+fn wait_scan(rt:&mut rune::Runtime<State>) {
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.restore_scan.is_some() {
+        rt.update_if(|s,tx|poll_scan(s,tx));
+        assert!(std::time::Instant::now()<until,"restored-folder check did not answer");
+        std::thread::yield_now();
+    }
+    rt.frame(0.016);
+}
+
+// App.tsx:1425–1436,7242–7245. Preserve Native's existing simultaneous
+// ordinary chooser/card decision; a held folder scan cannot freeze the
+// picker or replace a known card on unreadable/stale input.
+#[test]
+fn job217_restored_folder_scan_leaves_picker_and_typing_live_and_keeps_the_last_known_card() {
+    use std::sync::{Arc,mpsc};
+    use std::time::{Duration,Instant};
+    for scenario in [0,1,2] {
+        let (_dir,store)=crate::org::tests::temp_store();
+        let top=store.root().parent().unwrap().to_owned();
+        let old=top.join("missing-folder");
+        let home=top.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        locust_core::folders::learn(&store,&[(locust_core::people::workspace_id(&old),path_text(&old))]).unwrap();
+        let mut s=State::default();
+        s.data=Some(store.clone());
+        s.restore_scan_home=Some(home.clone());
+        crate::pages::show_without_draft(&mut s,crate::pages::Page::Home);
+        assert!(show_in(&mut s,&home));
+        let known=s.restore_folders.clone();
+        let (wake,woke)=mpsc::channel();
+        s.waiting.set_waker(Arc::new(move||{let _=wake.send(());}));
+        let (entered,began)=mpsc::channel();
+        let (release,held)=mpsc::channel();
+        let main=std::thread::current().id();
+        s.restore_scan_hold=Some(Box::new(move||{
+            let worker=std::thread::current().id();
+            entered.send(worker).unwrap();
+            if worker!=main {held.recv_timeout(Duration::from_secs(30)).expect("release restored folder scan");}
+        }));
+        let mut rt=Box::new(rune::Runtime::new(s,|s,_|{
+            let p=Palette::new(true);
+            col().children(crate::home_panel::home_folder_strip(s,&crate::look::controls::Look::of(&p)))
+                .children(card(s,&p))
+                .child(rune::text_input(&s.draft,type_::BODY).w(300.).key("restore-typing").on_edit(|s:&mut State|&mut s.draft))
+        },(1000.,800.),rune::Env::new(true,1.)));
+        for _ in 0..8 {rt.frame(0.016);}
+        let (x,y)=rt.find("home-choose-folder").expect("actual Home folder choice");
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert_ne!(began.recv_timeout(Duration::from_secs(30)).unwrap(),main);
+        assert_eq!(rt.file_dialog().expect("chooser is available before held scan").1.title,"Choose a project folder");
+        rt.resolve_file_dialog(None).unwrap();
+        rt.frame(0.016);
+        assert!(rt.find("restore-folders").is_some());
+        assert_eq!(rt.state.restore_folders,known);
+        let (x,y)=rt.find("restore-typing").unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);
+        rt.key(rune::Key::Text("The window still types".into()).into());rt.frame(0.016);
+        assert_eq!(rt.state.draft.text,"The window still types");
+        rt.update(|s,_|s.restore_scan_hold=Some(Box::new(||panic!("duplicate scan"))));
+        assert!(ask_scan(&mut rt.state,&home,None));
+        assert!(rt.state.restore_scan_hold.is_some(),"one reader for one profile/project");
+        rt.update(|s,_|s.restore_scan_hold=None);
+        if scenario==1 {
+            std::fs::write(store.root().join(locust_core::folders::FOLDERS_FILE),"{broken").unwrap();
+        } else {
+            std::fs::create_dir_all(&old).unwrap();
+        }
+        if scenario==2 {rt.update(|s,_|s.home.folder_path=Some(path_text(&top)));rt.frame(0.016);}
+        while woke.try_recv().is_ok(){}
+        release.send(()).unwrap();
+        let until=Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,tx|poll_scan(s,tx));rt.frame(0.016);
+            if rt.state.restore_scan.is_none(){break;}
+            woke.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the scan's own answer wakes the window");
+        }
+        if scenario==0 {assert!(rt.find("restore-folders").is_none());}
+        else {assert_eq!(rt.state.restore_folders,known,"an unreadable or old-project answer never removes a known card");}
+        assert_eq!(rt.state.draft.text,"The window still types");
+    }
+}
+
+// App.tsx:7242–7245: Settings first awaits the same restore-list answer,
+// then shows either the missing-folder card or the actual system chooser.
+#[test]
+fn job217_settings_folder_picker_waits_off_window_and_only_opens_when_no_card_was_found() {
+    use std::sync::{mpsc,Arc};
+    use std::time::{Duration,Instant};
+    for missing in [true,false] {
+        let (_dir,store)=crate::org::tests::temp_store();
+        let top=store.root().parent().unwrap().to_owned();
+        let home=top.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        if missing {
+            let old=top.join("missing");
+            locust_core::folders::learn(&store,&[(locust_core::people::workspace_id(&old),path_text(&old))]).unwrap();
+        }
+        let mut s=State::default();
+        s.data=Some(store);
+        s.restore_scan_home=Some(home);
+        crate::pages::show_without_draft(&mut s,crate::pages::Page::Settings);
+        s.settings_panel.page=Some(crate::settings_pages::SettingsPageId::Workspace);
+        let (wake,woke)=mpsc::channel();
+        s.waiting.set_waker(Arc::new(move||{let _=wake.send(());}));
+        let (entered,began)=mpsc::channel();
+        let (release,held)=mpsc::channel();
+        let main=std::thread::current().id();
+        s.restore_scan_hold=Some(Box::new(move||{
+            let worker=std::thread::current().id();entered.send(worker).unwrap();
+            if worker!=main {held.recv_timeout(Duration::from_secs(30)).unwrap();}
+        }));
+        let mut rt=Box::new(rune::Runtime::new(s,|s,_|{
+            let p=Palette::new(true);
+            col().child(crate::settings_panel::project_folder_settings::folder_row(s,&crate::look::controls::Look::of(&p),None))
+                .children(card(s,&p))
+                .child(rune::text_input(&s.draft,type_::BODY).w(200.).key("setting-typing").on_edit(|s:&mut State|&mut s.draft))
+        },(1000.,800.),rune::Env::new(true,1.)));
+        rt.frame(0.016);
+        let (x,y)=rt.find("settings-project-choose").unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert_ne!(began.recv_timeout(Duration::from_secs(30)).unwrap(),main);
+        assert!(rt.file_dialog().is_none());
+        let (x,y)=rt.find("setting-typing").unwrap();
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.key(rune::Key::Text("typing while Settings waits".into()).into());rt.frame(0.016);
+        assert_eq!(rt.state.draft.text,"typing while Settings waits");
+        while woke.try_recv().is_ok(){}
+        release.send(()).unwrap();
+        let until=Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,tx|poll_scan(s,tx));rt.frame(0.016);
+            if rt.state.restore_scan.is_none(){break;}
+            woke.recv_timeout(until.saturating_duration_since(Instant::now())).expect("the Settings answer wakes the window");
+        }
+        if missing {assert!(rt.find("restore-folders").is_some()&&rt.file_dialog().is_none());}
+        else {assert_eq!(rt.file_dialog().expect("only the empty successful list opens the chooser").1.title,"Choose the folder your teammates work in");}
+        assert_eq!(rt.state.draft.text,"typing while Settings waits");
+    }
 }

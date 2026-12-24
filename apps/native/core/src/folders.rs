@@ -38,9 +38,18 @@ pub fn folder_name(path: &str) -> String {
 /// offers to make something rather than to read a project that is not there. The first real file ends it, and a folder
 /// that cannot be read, or an entry that cannot be, is never called empty.
 pub fn holds_nothing_yet(folder: &Path) -> bool {
-    std::fs::read_dir(folder).is_ok_and(|mut entries| {
-        entries.all(|entry| entry.is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with('.')))
-    })
+    checked_holds_nothing_yet(folder).unwrap_or(false)
+}
+
+/// The window remembers its last answer on an unreadable folder. A failed
+/// walk establishes neither an empty folder nor a nonempty one.
+pub fn checked_holds_nothing_yet(folder: &Path) -> Option<bool> {
+    for entry in std::fs::read_dir(folder).ok()? {
+        if !entry.ok()?.file_name().to_string_lossy().starts_with('.') {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 // Electron's path.resolve keeps a symlink's spelling; identity checks are separate.
