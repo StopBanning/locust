@@ -1347,6 +1347,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.image_cache = Some(Arc::new(ImageCache::new(waker.clone())));
     step_pictures::set_waker(s, waker.clone());
     s.folder_empty_read.job.set_waker(waker.clone());
+    pdf_pages_ui::set_waker(s, waker.clone());
     file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
     s.ledger_disk_job.set_waker(waker.clone());

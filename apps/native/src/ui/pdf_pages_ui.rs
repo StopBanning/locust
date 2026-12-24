@@ -36,38 +36,108 @@ fn check_file<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct CardReading {
     pages: Option<usize>,
     thumb: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 struct CardFile {
     stamp: Option<SourceStamp>,
     reading: CardReading,
 }
 
 type CardKey = (Option<String>, String);
+struct CardAnswer {
+    file: CardFile,
+    #[cfg(test)]
+    checks: usize,
+}
+
+struct CardSlot {
+    known: Option<CardFile>,
+    job: Latest<CardAnswer>,
+}
 
 #[derive(Default)]
 pub(super) struct PdfCards {
-    scope: std::cell::RefCell<Option<(u64, Option<(String, Option<String>)>)>>,
-    files: std::cell::RefCell<HashMap<CardKey, CardFile>>,
+    scope: std::cell::RefCell<Option<(u64, Option<(String, Option<String>, Option<String>)>)>>,
+    files: std::cell::RefCell<HashMap<CardKey, CardSlot>>,
     due: f64,
+    // Each card has one slot for its first read and every later check,
+    // inheriting this existing window waker.
+    reader: Latest<CardAnswer>,
+    #[cfg(test)]
+    worker_checks: std::cell::Cell<usize>,
+    #[cfg(test)]
+    read_stamp: std::cell::RefCell<Option<Box<dyn FnOnce(&CardKey) -> std::io::Result<Option<SourceStamp>> + Send>>>,
+    #[cfg(test)]
+    live_capture: bool,
 }
 
-fn read_card(key: &CardKey, stamp: Option<&SourceStamp>) -> CardReading {
+pub(super) fn set_waker(s: &State, waker: Waker) {
+    s.pdf_cards.reader.set_waker(waker);
+}
+
+fn read_card(key: &CardKey, stamp: Option<&SourceStamp>) -> std::io::Result<CardReading> {
     if let Some(read) = kept_for_card(key, stamp) {
-        return read;
+        return Ok(read);
     }
-    let pages = stamp.filter(|s| (1..=crate::pdf::MAX_PDF_BYTES).contains(&s.len))
-        .and_then(|s| check_file(|| std::fs::read(&s.path)).ok())
-        .and_then(|bytes| crate::pdf::page_count(&bytes));
-    CardReading { pages, thumb: None }
+    let pages = match stamp.filter(|s| (1..=crate::pdf::MAX_PDF_BYTES).contains(&s.len)) {
+        Some(stamp) => crate::pdf::page_count(&check_file(|| std::fs::read(&stamp.path))?),
+        None => None,
+    };
+    Ok(CardReading { pages, thumb: None })
 }
 
-fn card_scope(s: &State) -> (u64, Option<(String, Option<String>)>) {
-    (s.page_visit, selected_conversation(s).map(|(t, thread)| (t.id.clone(), thread.conversation_id.clone())))
+fn card_scope(s: &State) -> (u64, Option<(String, Option<String>, Option<String>)>) {
+    (s.page_visit, selected_conversation(s).map(|(t, thread)| (t.id.clone(), thread.conversation_id.clone(), t.folder.clone())))
+}
+
+fn ask_card(cards: &PdfCards, key: CardKey, slot: &CardSlot) {
+    let was = slot.known.clone();
+    #[cfg(test)]
+    let read_stamp = cards.read_stamp.borrow_mut().take();
+    slot.job.request_opt(key, move |key| {
+        #[cfg(test)]
+        FILE_CHECKS.with(|n| n.set(0));
+        // A missing or unreadable *PDF* may be shown as the PDF badge;
+        // an I/O refusal is unknown, not evidence that the old thumbnail
+        // or count is gone.
+        #[cfg(test)]
+        let stamp = if let Some(read) = read_stamp { read(&key) } else { source_stamp(key.0.as_deref(), &key.1) };
+        #[cfg(not(test))]
+        let stamp = source_stamp(key.0.as_deref(), &key.1);
+        let stamp = stamp.ok()?;
+        let reading = if let Some(known) = was.as_ref().filter(|known| known.stamp == stamp) {
+            // The opened reader may have saved a new first-page image.
+            kept_for_card(&key, stamp.as_ref()).unwrap_or_else(|| known.reading.clone())
+        } else {
+            read_card(&key, stamp.as_ref()).ok()?
+        };
+        let file = CardFile { stamp, reading };
+        let changed = was.as_ref() != Some(&file);
+        #[cfg(test)]
+        let checks = FILE_CHECKS.with(|n| n.replace(0));
+        changed.then_some(CardAnswer {
+            file,
+            #[cfg(test)]
+            checks,
+        })
+    });
+}
+
+fn take_card(cards: &PdfCards, slot: &mut CardSlot) -> bool {
+    // Observe pending before take: a late answer must not be overwritten
+    // by a fresh periodic request.
+    if slot.job.is_pending() { return false; }
+    let Some(answer) = slot.job.take() else { return false; };
+    #[cfg(test)]
+    cards.worker_checks.set(cards.worker_checks.get() + answer.checks);
+    let changed = slot.known.as_ref().map(|f| &f.reading) != Some(&answer.file.reading);
+    slot.known = Some(answer.file);
+    changed
 }
 
 fn card_reading(s: &State, path: &str) -> CardReading {
@@ -76,44 +146,51 @@ fn card_reading(s: &State, path: &str) -> CardReading {
     let mut previous = s.pdf_cards.scope.borrow_mut();
     let mut files = s.pdf_cards.files.borrow_mut();
     if previous.as_ref() != Some(&scope) {
-        files.clear();
+        files.clear(); // retire old requests as well as their receipts
         *previous = Some(scope);
     }
     let key = (folder, path.to_owned());
-    if let Some(file) = files.get(&key) {
-        return file.reading.clone();
+    let slot = files.entry(key.clone()).or_insert_with(|| {
+        let slot = CardSlot { known: None, job: s.pdf_cards.reader.sibling() };
+        ask_card(&s.pdf_cards, key, &slot);
+        slot
+    });
+    // Single-frame capture fixtures wait for the same worker; live paint
+    // uses the PDF badge until the actual answer has arrived.
+    let capture = HEADLESS.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let capture = capture || !s.pdf_cards.live_capture;
+    if capture {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while slot.job.is_pending() {
+            if std::time::Instant::now() >= until { break; }
+            std::thread::yield_now();
+        }
     }
-    let stamp = source_stamp(key.0.as_deref(), &key.1);
-    let reading = read_card(&key, stamp.as_ref());
-    files.insert(key, CardFile { stamp, reading: reading.clone() });
-    reading
+    take_card(&s.pdf_cards, slot);
+    slot.known.as_ref().map(|file| file.reading.clone()).unwrap_or_default()
 }
 
-/// Check the files already drawn with the current thread on the data poll, not on paint.
+/// Check the already drawn files on the existing data poll, with the
+/// same one-second cadence and no additional timer or reader.
 pub(super) fn poll_changed(s: &mut State, now: f64) -> bool {
-    if now < s.pdf_cards.due { return false; }
     let scope = card_scope(s);
-    if s.pdf_cards.scope.get_mut().as_ref() != Some(&scope) {
-        s.pdf_cards.files.get_mut().clear();
+    if s.pdf_cards.scope.borrow().as_ref() != Some(&scope) {
+        s.pdf_cards.files.borrow_mut().clear();
         return false;
     }
-    let files = s.pdf_cards.files.get_mut();
+    let due = now >= s.pdf_cards.due;
+    let cards = &s.pdf_cards;
+    let mut files = cards.files.borrow_mut();
     if files.is_empty() { return false; }
-    s.pdf_cards.due = now + 1.0;
     let mut changed = false;
-    for (key, file) in files {
-        let stamp = source_stamp(key.0.as_deref(), &key.1);
-        let reading = if stamp != file.stamp {
-            read_card(key, stamp.as_ref())
-        } else if let Some(kept) = kept_for_card(key, stamp.as_ref()) {
-            // Opening a PDF can make a thumbnail available without changing the source.
-            kept
-        } else {
-            continue;
-        };
-        changed |= reading != file.reading;
-        *file = CardFile { stamp, reading };
+    for (key, slot) in files.iter_mut() {
+        if slot.job.is_pending() { continue; }
+        changed |= take_card(cards, slot);
+        if due { ask_card(cards, key.clone(), slot); }
     }
+    drop(files);
+    if due { s.pdf_cards.due = now + 1.0; }
     changed
 }
 
@@ -151,7 +228,7 @@ pub(super) fn card(s: &State, path: &str, p: &Palette) -> El {
 }
 
 /// A regular source file's identity and change information, without rereading its bytes.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct SourceStamp {
     path: std::path::PathBuf,
     len: u64,
@@ -160,20 +237,26 @@ struct SourceStamp {
     identity: (u64, u64, i64, i64),
 }
 
-fn source_stamp(folder: Option<&str>, path: &str) -> Option<SourceStamp> {
+fn source_stamp(folder: Option<&str>, path: &str) -> std::io::Result<Option<SourceStamp>> {
     let rooted = crate::file_menu::rooted_path(path, folder);
-    let path = check_file(|| std::fs::canonicalize(rooted)).ok()?;
-    let meta = check_file(|| std::fs::metadata(&path)).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
+    let path = match check_file(|| std::fs::canonicalize(rooted)) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let meta = match check_file(|| std::fs::metadata(&path)) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !meta.is_file() { return Ok(None); }
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
-    Some(SourceStamp {
-        path, len: meta.len(), modified: meta.modified().ok(),
+    Ok(Some(SourceStamp {
+        path, len: meta.len(), modified: Some(meta.modified()?),
         #[cfg(unix)]
         identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
-    })
+    }))
 }
 
 struct RememberedPdf {
@@ -186,7 +269,7 @@ struct RememberedPdf {
 static READ: LazyLock<Mutex<HashMap<(std::path::PathBuf, String), RememberedPdf>>> = LazyLock::new(Default::default);
 
 pub(super) fn keep(folder: &std::path::Path, path: &str, reading: crate::pdf::ReadablePdf) {
-    let source = source_stamp(folder.to_str(), path);
+    let source = source_stamp(folder.to_str(), path).ok().flatten();
     READ.lock().unwrap_or_else(|e| e.into_inner()).insert(
         (folder.to_path_buf(), path.to_owned()),
         RememberedPdf { reading, source },

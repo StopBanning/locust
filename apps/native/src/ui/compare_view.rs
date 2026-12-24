@@ -4783,6 +4783,20 @@ pub(super) struct ColumnFiles {
 
 enum ColumnFileRefusal { Missing, Outside }
 
+/// Only the in-memory identity of a known column; no durable store read
+/// when the window is taking a completed picture worker's answer.
+pub(super) fn column_picture_current(s: &State, key: &(String, String, String)) -> bool {
+    pages::is(s, pages::Page::Compare)
+        && s.compare.active_id.as_deref() == Some(key.0.as_str())
+        && s.compare.compares.iter().any(|compare| {
+            compare.compare_id == key.0
+                && compare.slots.iter().any(|slot| slot.slot.as_str() == key.1 && slot.mission_ids.contains(&key.2))
+                && !(compare.changes && compare.changes_in != Some(ChangesIn::Folder)
+                    && (compare.settled || compare.kept.as_ref().is_some_and(|kept| kept.slot.as_str() != key.1)))
+        })
+}
+
+
 impl ColumnFiles {
     fn drawn(s: &State, compare: &Compare, slot: &locust_core::compare::CompareSlot, mission: &str, snap: &ledger::Snapshot) -> Self {
         Self {
@@ -4832,38 +4846,71 @@ impl ColumnFiles {
     }
 
 
-    fn matches(&self, s: &State, compare: &Compare) -> bool {
-        s.compare.active_id.as_deref() == Some(self.compare.as_str())
-            && compare.compare_id == self.compare
+    fn matches_record(&self, compare: &Compare) -> bool {
+        compare.compare_id == self.compare
             && compare.slots.iter().any(|slot| slot.slot == self.slot && slot.mission_ids.contains(&self.mission))
             && !(compare.changes && compare.changes_in != Some(ChangesIn::Folder)
                 && (compare.settled || compare.kept.as_ref().is_some_and(|kept| kept.slot != self.slot)))
+    }
+
+    fn matches(&self, s: &State, compare: &Compare) -> bool {
+        s.compare.active_id.as_deref() == Some(self.compare.as_str()) && self.matches_record(compare)
     }
 
     pub(super) fn active(&self, s: &State) -> bool {
         pages::is(s, pages::Page::Compare) && s.compare.compares.iter().any(|c| self.matches(s, c))
     }
 
-    /// Called only for the file actions, not to draw a diff. Validate again against the durable comparison record,
-    /// since Keep can remove a column between painting its control and dispatching a press.
+    fn recorded_cwd(&self, s: &State) -> Option<PathBuf> {
+        s.compare.snapshots.get(&self.mission)
+            .and_then(|snap| snap.turn_metas.iter().find(|m| m.mission_id == self.mission))
+            .and_then(|m| m.cwd.as_deref()).map(PathBuf::from)
+    }
+
+    /// The same durable folder check for a file press and a picture's
+    /// first read. Only the current drawn identity is captured in memory;
+    /// all filesystem proof is performed by the caller's worker.
+    fn checked_folder(&self, data: &locust_core::store::Store, recorded: Option<&Path>) -> Option<PathBuf> {
+        let current = locust_core::compare::CompareStore::from_store(data).ok()?.get(&self.compare).ok()??;
+        if !self.matches_record(&current) { return None; }
+        let folder = self.folder()?;
+        if current.changes && current.changes_in != Some(ChangesIn::Folder) {
+            let id = current.compare_id.strip_prefix("cmp_")?;
+            if !(1..=40).contains(&id.len()) || !id.bytes().all(|c| c.is_ascii_alphanumeric()) { return None; }
+            let named = locust_core::compare::compare_tree_id(&current.compare_id, self.slot);
+            let copy_root = compare_root(data);
+            if copy_root.join(&named) != folder { return None; }
+            let root = folder.canonicalize().ok()?;
+            // The configured root may be a symlink, but its named copy cannot.
+            if root != copy_root.canonicalize().ok()?.join(named) { return None; }
+            if let Some(recorded) = recorded && recorded.canonicalize().ok().as_ref() != Some(&root) { return None; }
+            Some(root)
+        } else {
+            if !folder.is_absolute() || recorded != Some(folder) { return None; }
+            folder.canonicalize().ok()
+        }
+    }
+
     fn current_folder(&self, s: &State) -> Option<PathBuf> {
         if !self.active(s) { return None; }
-        let data = s.data.as_ref()?;
-        let current = locust_core::compare::CompareStore::from_store(data).ok()?.get(&self.compare).ok()??;
-        if !self.matches(s, &current) { return None; }
-        let folder = self.folder()?;
-        if Self::folder_of(s, &current, self.slot, &self.mission).as_deref() != Some(folder) { return None; }
-        let root = folder.canonicalize().ok()?;
-        if current.changes && current.changes_in != Some(ChangesIn::Folder) {
-            // The configured root itself can be a symlink, but the named copy inside it cannot.
-            let copy_root = compare_root(data).canonicalize().ok()?;
-            if root != copy_root.join(locust_core::compare::compare_tree_id(&current.compare_id, self.slot)) { return None; }
-            if let Some(recorded) = s.compare.snapshots.get(&self.mission)
-                .and_then(|snap| snap.turn_metas.iter().find(|m| m.mission_id == self.mission))
-                .and_then(|m| m.cwd.as_deref())
-                && Path::new(recorded).canonicalize().ok().as_ref() != Some(&root) { return None; }
-        }
-        Some(root)
+        self.checked_folder(s.data.as_ref()?, self.recorded_cwd(s).as_deref())
+    }
+
+    pub(super) fn picture_request(&self, s: &State, path: &str)
+        -> Option<impl FnOnce() -> Result<PathBuf, &'static str> + Send + 'static>
+    {
+        if !self.active(s) { return None; }
+        let data = s.data.clone()?;
+        let recorded = self.recorded_cwd(s);
+        let column = self.clone();
+        let path = path.to_owned();
+        Some(move || {
+            let folder = column.folder().ok_or("No workspace.")?;
+            let root = column.checked_folder(&data, recorded.as_deref()).ok_or("Outside the workspace.")?;
+            let checked = column.file_at(&root, &path).map_err(|_| "Outside the workspace.")?;
+            let picture = crate::workspace_image::workspace_image(&path, folder, &[folder.to_path_buf()])?;
+            (picture == checked).then_some(picture).ok_or("Outside the workspace.")
+        })
     }
 
     fn file_at(&self, root: &Path, path: &str) -> Result<PathBuf, ColumnFileRefusal> {
