@@ -250,6 +250,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         s.settings_panel.artifacts = found;
         changed = true;
     }
+    changed |= poll_setup_notes(s);
     read_setup(s);
     if let Some(setup) = s.settings_panel.setup_job.take() {
         s.settings_panel.setup = setup;
@@ -321,6 +322,59 @@ fn read_artifacts(s: &mut State) {
         let installed: Vec<&str> = listed.iter().map(String::as_str).collect();
         locust_core::runtime_artifacts::read_runtime_artifacts(&installed, &home)
     });
+}
+
+type SetupNotes = std::collections::BTreeMap<String, Vec<String>>;
+type SetupNotesKey = (std::path::PathBuf, std::path::PathBuf, u64);
+
+#[derive(Default)]
+pub(super) struct SetupNotesJob {
+    pub(super) history: u64,
+    job: Latest<(SetupNotesKey, SetupNotes)>,
+    requested: Option<SetupNotesKey>,
+    notes: SetupNotes,
+    cache: std::sync::Arc<std::sync::Mutex<locust_core::setup_notes::LedgerNotes>>,
+}
+
+impl SetupNotesJob {
+    pub(super) fn set_waker(&self, waker: rune::Waker) {
+        self.job.set_waker(waker);
+    }
+}
+
+fn poll_setup_notes(s: &mut State) -> bool {
+    let current = s.data.as_ref().map(|store| (
+        store.root().to_path_buf(), store.electron().to_path_buf(), s.agent_setup_notes.history,
+    ));
+    let showing = crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::Runtimes)
+        && crate::pages::is(s, crate::pages::Page::Settings);
+    let notes = &mut s.agent_setup_notes;
+    let mut changed = false;
+    if notes.requested.as_ref().map(|key| (&key.0, &key.1)) != current.as_ref().map(|key| (&key.0, &key.1)) {
+        changed = !notes.notes.is_empty();
+        notes.notes.clear();
+    }
+    if let Some((key, answer)) = notes.job.take()
+        && Some(&key) == current.as_ref()
+    {
+        changed |= notes.notes != answer;
+        notes.notes = answer;
+    }
+    if let (Some(key), Some(store)) = (current, s.data.as_ref())
+        && notes.requested.as_ref() != Some(&key)
+        && showing
+    {
+        let runs: Vec<_> = s.ledger_summaries.values()
+            .map(|run| (run.mission_id.clone(), run.runtime.clone(), run.created_at.clone()))
+            .collect();
+        notes.requested = Some(key.clone());
+        let cache = notes.cache.clone();
+        notes.job.request((key, store.clone(), runs), move |(key, store, runs)| {
+            let answer = locust_core::invariants::lock(&cache).read(&store, runs);
+            (key, answer)
+        });
+    }
+    changed
 }
 
 /// What each agent has set up for itself (App.tsx's `readRuntimeSetup`, with the project folder when one is chosen):
@@ -1415,6 +1469,13 @@ fn section_inner(s: &State, p: &Palette, for_home: bool, more: Option<El>) -> El
                 .unwrap_or_else(chrono::Utc::now);
             words = words.child(crate::agent_card_ui::settings_meters(&l, said, now)
                 .key(format!("agents-inline-usage-{}", f.id)));
+        }
+        if !for_home && let Some(notes) = s.agent_setup_notes.notes.get(&f.id) {
+            // Screens.tsx:2418–2422; shell.css:8589–8607.
+            for (index, line) in locust_core::setup_notes::row_lines(&f.display_name, notes).into_iter().enumerate() {
+                words = words.child(text(line).font(type_::BODY).color(l.c("text-muted")).wrap_anywhere()
+                    .key(format!("agents-setup-note-{}-{index}", f.id)));
+            }
         }
         // What an Agent Client Protocol agent told Locust it can do, at its last run (W12): read as the row is drawn,
         // never by asking the CLI again.

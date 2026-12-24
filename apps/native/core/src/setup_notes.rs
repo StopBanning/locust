@@ -49,6 +49,49 @@ pub fn latest_setup_notes<'a>(runs: impl IntoIterator<Item = Run<'a>>) -> BTreeM
     newest.into_iter().map(|(runtime, (_, notes))| (runtime, notes)).collect()
 }
 
+/// Cached extraction from the files in the existing recent-history index.
+#[derive(Default)]
+pub struct LedgerNotes {
+    files: BTreeMap<std::path::PathBuf, (std::fs::Metadata, Vec<String>)>,
+}
+
+impl LedgerNotes {
+    pub fn read(
+        &mut self,
+        store: &crate::store::Store,
+        mut runs: Vec<(String, String, String)>,
+    ) -> BTreeMap<String, Vec<String>> {
+        let dirs = [store.root().join("mission-ledger"), store.electron().join("mission-ledger")];
+        self.files.retain(|path, _| dirs.iter().any(|dir| path.parent() == Some(dir.as_path())));
+        runs.sort_unstable_by(|first, second| second.2.cmp(&first.2).then_with(|| first.0.cmp(&second.0)));
+        let mut found = BTreeMap::new();
+        for (id, runtime, _) in runs {
+            if found.contains_key(&runtime) || !crate::ledger::safe_id(&id) {
+                continue;
+            }
+            let file = format!("{id}.jsonl");
+            let Some((path, stamp)) = dirs.iter().find_map(|dir| {
+                let path = dir.join(&file);
+                let stamp = std::fs::metadata(&path).ok()?;
+                stamp.is_file().then_some((path, stamp))
+            }) else { continue };
+            if self.files.get(&path).is_none_or(|(old, _)| {
+                old.len() != stamp.len() || old.modified().ok() != stamp.modified().ok()
+            }) {
+                let Ok(ledger) = crate::ledger::read_ledger(&path) else { continue };
+                let notes = setup_notes_of(ledger.records.iter().filter_map(|record| record.get("event")));
+                self.files.insert(path.clone(), (stamp, notes));
+            }
+            let notes = &self.files[&path].1;
+            if !notes.is_empty() {
+                // This is the newest candidate for this runtime that said anything.
+                found.insert(runtime, notes.clone());
+            }
+        }
+        found
+    }
+}
+
 /// The words a runtime's row says, at most three (Screens.tsx: "<name> says: <note>").
 pub fn row_lines(display_name: &str, notes: &[String]) -> Vec<String> {
     notes.iter().take(3).map(|note| format!("{display_name} says: {note}")).collect()

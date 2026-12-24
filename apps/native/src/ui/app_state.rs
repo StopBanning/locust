@@ -354,6 +354,7 @@ pub(super) struct State {
     pub(super) agents_sign_in_rows: HashMap<String, crate::agents_section::SignInRow>,
     /// The agent being installed from its row, npm's latest line, and how the last install ended.
     pub(super) agents_install: crate::agents_section::Installing,
+    pub(super) agent_setup_notes: crate::agents_section::SetupNotesJob,
     pub(super) agents_install_job: Latest<crate::agents_section::InstallAnswer>,
     /// Teammates' key names, the key card's boxes, and the change in flight (teammate_keys).
     pub(super) keys: crate::key_card::Keys,
@@ -873,6 +874,7 @@ impl Default for State {
             agents_signed_in: Vec::new(),
             agents_sign_in_rows: HashMap::new(),
             agents_install: Default::default(),
+            agent_setup_notes: Default::default(),
             agents_install_job: Latest::default(),
             keys: Default::default(),
             keys_job: Latest::default(),

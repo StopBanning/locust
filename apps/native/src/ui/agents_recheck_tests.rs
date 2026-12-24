@@ -159,3 +159,61 @@ fn a_refused_look_retries_at_fifteen_seconds_without_window_input() {
     assert_eq!(rt.state.settings_panel.agent_sweeps, 1);
     assert_eq!(rt.state.settings_panel.agents.as_ref().unwrap()[0].version.as_deref(), Some("2.0.0"));
 }
+
+#[test]
+fn settings_shows_three_notes_from_the_newest_run_that_said_anything() {
+    use serde_json::json;
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("agent-setup-notes-{}", locust_core::invariants::unique_nanos()));
+    let store = locust_core::store::Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    let ledger = store.ledger_dir().unwrap();
+    std::fs::create_dir_all(&ledger).unwrap();
+    for (id, runtime, day, notes) in [
+        ("old-notes", "codex", "01", vec!["Codex is ignoring 1 unrecognized configuration setting old"]),
+        ("latest-notes", "codex", "02", vec![
+            "Codex is ignoring 1 unrecognized configuration setting one",
+            "Codex is ignoring 1 unrecognized configuration setting two",
+            "Codex is ignoring 1 unrecognized configuration setting three",
+            "Codex is ignoring 1 unrecognized configuration setting four",
+        ]),
+        ("no-notes", "codex", "03", vec!["An ordinary diagnostic"]),
+        ("other-agent", "claude", "04", vec!["An ordinary diagnostic"]),
+    ] {
+        let mut file = json!({"schemaVersion":27,"recordType":"mission.created","metadata":{
+            "missionId":id,"prompt":"hello","runtime":runtime,"model":"sample","createdAt":format!("2026-01-{day}T00:00:00Z")
+        }}).to_string();
+        for (sequence, message) in notes.into_iter().enumerate() {
+            file.push('\n');
+            file.push_str(&json!({"schemaVersion":27,"recordType":"mission.event","event":{
+                "sequence":sequence + 1,"type":"adapter.diagnostic","payload":{"message":message}
+            }}).to_string());
+        }
+        std::fs::write(ledger.join(format!("{id}.jsonl")), format!("{file}\n")).unwrap();
+    }
+    let mut rt = window();
+    let mut claude = codex(Probe::Ready, false);
+    claude.id = "claude".into();
+    claude.display_name = "Claude Code".into();
+    rt.state.settings_panel.agents = Some(vec![codex(Probe::Ready, false), claude]);
+    rt.state.ledger_summaries = locust_core::ledger::list_recent(&ledger, 20).into_iter()
+        .map(|run| (run.mission_id.clone(), run)).collect::<std::collections::HashMap<_, _>>().into();
+    rt.state.data = Some(store);
+    crate::pages::show(&mut rt.state, crate::pages::Page::Settings);
+    rt.state.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
+    let (wake, woke) = std::sync::mpsc::channel();
+    rt.state.agent_setup_notes.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    rt.update(|s, _| { poll_setup_notes(s); });
+    woke.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.update(|s, _| { assert!(poll_setup_notes(s)); });
+    rt.settle_all();
+    rt.frame(0.0);
+    let drawn: Vec<_> = rt.elements().into_iter()
+        .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|key| key.starts_with("agents-setup-note-")))
+        .filter_map(|e| e.text).collect();
+    assert_eq!(drawn, [
+        "Codex CLI says: Codex is ignoring 1 unrecognized configuration setting one",
+        "Codex CLI says: Codex is ignoring 1 unrecognized configuration setting two",
+        "Codex CLI says: Codex is ignoring 1 unrecognized configuration setting three",
+    ]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
