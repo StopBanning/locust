@@ -1311,6 +1311,63 @@ mod tests {
         assert!(words(&rt).contains("again"), "can type again when the save is over");
     }
 
+
+    // ScoutSetting.tsx:194–201,246,273: Look now shares the genuine
+    // settings act. It must not permit another action or edit while held.
+    #[test]
+    fn job216_look_now_holds_the_settings_and_notes_until_its_answer() {
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::{Duration, Instant};
+        fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool { scout_cards::poll(s) }
+        let mut s = State::default();
+        s.scout.state = Some(on_state(|_| {}, |_| {}));
+        let (started, began) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        s.scout.look_work_for_test = Some(Arc::new(move || {
+            started.send(std::thread::current().id()).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            on_state(|_| {}, |st| st.notes = vec!["kept note".into()])
+        }));
+        let (wake, woken) = mpsc::channel();
+        s.scout.action_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        let mut rt = Box::new(render_state(s, draw_no_cmd));
+        rt.poll = Some(poll);
+        let look = "scout-setting-look-now";
+        let field = "scout-notes-input";
+        let scroll = |rt: &mut rune::Runtime<State>, key: &'static str| {
+            rt.update(|_, tx| tx.scroll_into_view(key));
+            rt.frame(0.0);
+        };
+        let disabled = |rt: &rune::Runtime<State>, key: &str| rt.accessibility_tree().nodes.into_iter()
+            .find(|(_, n)| n.author_id() == Some(key)).expect("mounted control").1.is_disabled();
+        let words = |rt: &rune::Runtime<State>| rt.elements().into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(field)).and_then(|e| e.text).unwrap_or_default();
+        scroll(&mut rt, look);
+        click_key(&mut rt, look);
+        assert_ne!(began.recv_timeout(Duration::from_secs(30)).unwrap(), std::thread::current().id());
+        assert!(disabled(&rt, look));
+        assert!(disabled(&rt, field));
+        click_key(&mut rt, look);
+        assert!(began.try_recv().is_err());
+        scroll(&mut rt, field);
+        click_key(&mut rt, field);
+        rt.key(Key::Text("wrong".into()).into());
+        rt.frame(0.0);
+        assert!(!words(&rt).contains("wrong"));
+        release.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while disabled(&rt, field) {
+            rt.frame(0.0);
+            if disabled(&rt, field) {
+                assert!(Instant::now() < end);
+                let _ = woken.recv_timeout(Duration::from_millis(20));
+            }
+        }
+        assert_eq!(words(&rt), "kept note");
+        assert!(!disabled(&rt, look));
+    }
+
     // case: offer the folder’s check only once the folder has a check command, and say which
     #[test]
     fn offers_the_folders_check_only_once_folder_has_check_command() {

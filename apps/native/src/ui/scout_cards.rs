@@ -82,6 +82,8 @@ pub(super) struct Panel {
     pub notes_pending: Option<String>,
     #[cfg(test)]
     pub(super) notes_work_for_test: Option<Arc<dyn Fn(String) -> ScoutState + Send + Sync>>,
+    #[cfg(test)]
+    pub(super) look_work_for_test: Option<Arc<dyn Fn() -> ScoutState + Send + Sync>>,
     pub post_edits: HashMap<String, TextEdit>,
     pub post_busy: HashSet<String>,
     // FixLine in Electron keeps an independent busy interval per card.
@@ -131,6 +133,8 @@ impl Default for Panel {
             notes_pending: None,
             #[cfg(test)]
             notes_work_for_test: None,
+            #[cfg(test)]
+            look_work_for_test: None,
             post_edits: HashMap::new(),
             post_busy: HashSet::new(),
             fix_jobs: HashMap::new(),
@@ -302,6 +306,7 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
         match outcome {
             ActionOutcome::SettingFailed => {
+                s.scout.looking = false;
                 s.scout.setting_busy = false;
                 s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned());
                 if let Some(pending) = s.scout.goal_pending.take() {
@@ -470,14 +475,29 @@ pub(super) fn request_refresh_state(s: &mut State) {
 }
 
 pub(super) fn look_now(s: &mut State) {
-    if s.scout.looking {
+    // ScoutSetting.tsx:194–201,246,273: Look now goes through the
+    // same act as every setting. The notes editor and the other controls
+    // must hold while this very action_job is still awaiting its result.
+    if s.scout.looking || s.scout.setting_busy {
         return;
     }
-    let Some(host) = ensure_host(s) else { return };
+    #[cfg(test)]
+    let fake = s.scout.look_work_for_test.clone();
+    #[cfg(not(test))]
+    let fake: Option<Arc<dyn Fn() -> ScoutState + Send + Sync>> = None;
+    let work: Box<dyn FnOnce() -> ScoutState + Send> = if let Some(work) = fake {
+        Box::new(move || work())
+    } else {
+        let Some(host) = ensure_host(s) else { return };
+        Box::new(move || host.scout.look())
+    };
     s.scout.looking = true;
-    s.scout
-        .action_job
-        .request((), move |()| ActionOutcome::Looked(host.scout.look()));
+    s.scout.setting_busy = true;
+    s.scout.setting_message = None;
+    s.scout.action_job.request((), move |()| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ActionOutcome::Looked(work())))
+            .unwrap_or(ActionOutcome::SettingFailed)
+    });
 }
 
 pub(super) fn turn_on_scout(s: &mut State, from_invite: bool) {
@@ -537,6 +557,7 @@ pub(super) fn turn_on_scout(s: &mut State, from_invite: bool) {
 const SCOUT_SETTING_FAILED: &str = "Scout’s setting was not changed. Try again.";
 
 pub(super) fn apply_change(s: &mut State, change: ScoutChange) {
+    if s.scout.setting_busy { return; }
     let Some(host) = ensure_host(s) else {
         s.scout.setting_message = Some(SCOUT_SETTING_FAILED.to_owned());
         return;
