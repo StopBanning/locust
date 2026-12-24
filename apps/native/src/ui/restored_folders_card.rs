@@ -126,7 +126,7 @@ pub(super) fn poll_scan(s: &mut State,tx: &mut Tx) -> bool {
     }
     if let Some((folder,generation))=scan.settings {
         if s.restore_folders.matches.is_empty() && current {
-            crate::project_folder_settings::choose_after_restore(s,tx,folder,generation);
+            crate::settings_panel::project_folder_settings::choose_after_restore(s,tx,folder,generation);
         }
     }
     current

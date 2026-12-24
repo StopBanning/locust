@@ -10,7 +10,7 @@ mod chat_apps_lifecycle;
 #[path = "settings_memory.rs"]
 mod memory_settings;
 #[path = "project_folder_settings.rs"]
-mod project_folder_settings;
+pub(crate) mod project_folder_settings;
 #[path = "settings_updates_job.rs"]
 mod settings_updates_job;
 use crate::settings_pages::{

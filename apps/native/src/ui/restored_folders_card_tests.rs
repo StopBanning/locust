@@ -355,7 +355,7 @@ fn job217_settings_folder_picker_waits_off_window_and_only_opens_when_no_card_wa
         s.data=Some(store);
         s.restore_scan_home=Some(home);
         crate::pages::show_without_draft(&mut s,crate::pages::Page::Settings);
-        s.settings_panel.page=Some(SettingsPageId::Workspace);
+        s.settings_panel.page=Some(crate::settings_pages::SettingsPageId::Workspace);
         let (wake,woke)=mpsc::channel();
         s.waiting.set_waker(Arc::new(move||{let _=wake.send(());}));
         let (entered,began)=mpsc::channel();
@@ -367,7 +367,7 @@ fn job217_settings_folder_picker_waits_off_window_and_only_opens_when_no_card_wa
         }));
         let mut rt=Box::new(rune::Runtime::new(s,|s,_|{
             let p=Palette::new(true);
-            col().child(crate::project_folder_settings::folder_row(s,&crate::look::controls::Look::of(&p),None))
+            col().child(crate::settings_panel::project_folder_settings::folder_row(s,&crate::look::controls::Look::of(&p),None))
                 .children(card(s,&p))
                 .child(rune::text_input(&s.draft,type_::BODY).w(200.).key("setting-typing").on_edit(|s:&mut State|&mut s.draft))
         },(1000.,800.),rune::Env::new(true,1.)));
