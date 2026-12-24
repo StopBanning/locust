@@ -4715,6 +4715,237 @@ mod tests {
         assert!(signed_out_text.contains("Sign in with GitHub"), "{signed_out_text}");
     }
 
+
+    // Job 217: the real Phone and Your account controls share the same
+    // authenticated phone room. HTTPS and the key store are stand-ins.
+    #[derive(Default)]
+    struct AccountSecrets {
+        held: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        kept: Mutex<Option<String>>,
+        seals: AtomicU64,
+    }
+    impl locust_core::own_models::SecretBox for AccountSecrets {
+        fn available(&self) -> bool { true }
+        fn seal(&self, text: &str) -> Result<String, String> {
+            self.seals.fetch_add(1, Ordering::SeqCst);
+            let gate = self.held.lock().unwrap().take();
+            if let Some(gate) = gate { gate(); }
+            *self.kept.lock().unwrap() = Some(text.to_owned());
+            Ok("opaque-test-seal".into())
+        }
+        fn open(&self, sealed: &str) -> Result<String, String> {
+            if sealed != "opaque-test-seal" { return Err("not kept".into()); }
+            self.kept.lock().unwrap().clone().ok_or_else(|| "not kept".into())
+        }
+    }
+
+    #[derive(Default)]
+    struct AccountRemote {
+        listed: Mutex<Vec<locust_core::profile_sync::ListedCopy>>,
+        asks: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        put_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        delete_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        copies_gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        puts: AtomicU64,
+        deletes: AtomicU64,
+        copies: AtomicU64,
+    }
+    impl locust_core::profile_sync::SyncRemote for AccountRemote {
+        fn put(&self, _: &str, _: &[u8]) -> Result<(), locust_core::profile_sync::SyncRefused> {
+            self.puts.fetch_add(1, Ordering::SeqCst);
+            let gate = self.put_gate.lock().unwrap().take();
+            if let Some(gate) = gate { gate(); }
+            Ok(())
+        }
+        fn get(&self, room: &str, _: &str) -> Result<Option<Vec<u8>>, locust_core::profile_sync::SyncRefused> {
+            Ok(self.asks.lock().unwrap().get(room).cloned())
+        }
+        fn remove(&self, _: &str) -> Result<(), locust_core::profile_sync::SyncRefused> { Ok(()) }
+    }
+    impl locust_core::profile_sync::SyncAccountRemote for AccountRemote {
+        fn usage(&self) -> Result<locust_core::profile_sync::SyncUsage, locust_core::profile_sync::SyncRefused> {
+            Ok(locust_core::profile_sync::SyncUsage { used: 1, quota: 1000 })
+        }
+        fn copies(&self) -> Result<Vec<locust_core::profile_sync::ListedCopy>, locust_core::profile_sync::SyncRefused> {
+            self.copies.fetch_add(1, Ordering::SeqCst);
+            let gate = self.copies_gate.lock().unwrap().take();
+            if let Some(gate) = gate { gate(); }
+            Ok(self.listed.lock().unwrap().clone())
+        }
+        fn remove_all(&self) -> Result<(), locust_core::profile_sync::SyncRefused> {
+            self.deletes.fetch_add(1, Ordering::SeqCst);
+            let gate = self.delete_gate.lock().unwrap().take();
+            if let Some(gate) = gate { gate(); }
+            Ok(())
+        }
+    }
+    fn account_gate(slot: &Mutex<Option<Box<dyn FnOnce() + Send>>>) ->
+        (std::sync::mpsc::Receiver<std::thread::ThreadId>, std::sync::mpsc::Sender<()>) {
+        let (entered, heard) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        *slot.lock().unwrap() = Some(Box::new(move || {
+            entered.send(std::thread::current().id()).unwrap();
+            held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        (heard, release)
+    }
+    fn account_element(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements().into_iter().find(|el| !el.exiting && el.key.as_deref() == Some(key)).expect(key)
+    }
+    fn account_pump(rt: &mut rune::Runtime<State>, why: &str, done: impl Fn(&State) -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            rt.update(|s, tx| {
+                poll_window(s, s.frame_clock, tx);
+                crate::your_account_section::poll(s, s.frame_clock, tx);
+            });
+            rt.frame(0.016);
+            if done(&rt.state) { break; }
+            assert!(std::time::Instant::now() < end, "account: {why}");
+            std::thread::yield_now();
+        }
+    }
+    fn account_window(store: locust_core::store::Store, relay: &FakeRelay,
+        secrets: Arc<AccountSecrets>, remote: Arc<AccountRemote>) -> Box<rune::Runtime<State>> {
+        let mut s = State::default();
+        s.browser.initialized = true;
+        s.engine = Some(Kind::Native);
+        s.settings_panel.phone = Some(off_wifi());
+        s.data = Some(store);
+        crate::pages::show(&mut s, crate::pages::Page::Settings);
+        s.settings_panel.page = Some(crate::settings_pages::SettingsPageId::App);
+        s.phone_anywhere_link.desk_engine = Some(Arc::new(|| (Vec::new(), Vec::new())));
+        s.phone_anywhere_link.set_test_relay(relay.connector(), "https://relay.test", None);
+        s.phone_anywhere_link.set_test_open_browser(Arc::new(|_| {}));
+        s.settings_panel.account.test_deps = Some(crate::your_account_section::TestAccountDeps {
+            secrets,
+            remote: Arc::new(move |link| {
+                assert!(link.user == 42 && link.login == "fixture" && !link.token.is_empty(),
+                    "the fake HTTPS relay receives the authenticated phone's own account");
+                remote.clone() as Arc<dyn locust_core::profile_sync::SyncAccountRemote>
+            }),
+            busy: Arc::new(|| false),
+        });
+        let mut rt = Box::new(rune::Runtime::new(s, |s, _| {
+            let p = Palette::new(true);
+            col().w_full().child(section(s, &p)).child(crate::your_account_section::section(s, &p))
+        }, (1200.0, 2600.0), rune::Env::new(true, 1.0)));
+        rt.update(|s, _| {
+            setup(s, Arc::new(|| {}));
+            crate::your_account_section::setup(s, Arc::new(|| {}));
+        });
+        account_pump(&mut rt, "phone boot and account unknown settle", |s|
+            !s.phone_anywhere_link.phone_busy() && s.phone_anywhere.is_some() && crate::your_account_section::test_idle(s));
+        rt
+    }
+    fn account_sign_in(rt: &mut rune::Runtime<State>, relay: &FakeRelay) {
+        press_key(rt, "phone-switch");
+        account_pump(rt, "phone connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
+        press_key(rt, "phone-github-btn");
+        account_pump(rt, "github sign-in request", |s| !s.phone_anywhere_link.phone_busy());
+        relay.push_frame(serde_json::json!({"t":"github","account":{"user":42,"login":"fixture"}}));
+        account_pump(rt, "the same account appears", |s|
+            s.settings_panel.account.status.signed_in.as_ref().is_some_and(|a| a.login=="fixture")
+                && crate::your_account_section::test_idle(s));
+    }
+
+    #[test]
+    fn job217_the_real_phone_sign_in_mounts_account_and_held_actions_cannot_repeat() {
+        use locust_core::your_account::AccountSyncState;
+        let (_root, store) = temp_store("account-owner");
+        let relay = FakeRelay::new();
+        let secrets = Arc::new(AccountSecrets::default());
+        let remote = Arc::new(AccountRemote::default());
+        let mut rt = account_window(store.clone(), &relay, secrets.clone(), remote.clone());
+        assert!(rt.find("account-switch").is_none());
+        account_sign_in(&mut rt, &relay);
+        assert!(account_element(&rt,"account-switch").focusable);
+        let (heard, release) = account_gate(&secrets.held);
+        let (x,y) = rt.find("account-switch").unwrap();
+        // Two real old-frame presses: only the first has a save receipt.
+        for _ in 0..2 { rt.pointer_down(x,y); rt.pointer_up(x,y); }
+        rt.frame(0.016);
+        assert_ne!(heard.recv_timeout(Duration::from_secs(30)).unwrap(), std::thread::current().id());
+        assert!(!account_element(&rt,"account-switch").focusable);
+        press_key(&mut rt,"account-switch");
+        assert_eq!(secrets.seals.load(Ordering::SeqCst),1);
+        release.send(()).unwrap();
+        account_pump(&mut rt, "sealed account answer", |s| crate::your_account_section::test_idle(s)
+            && s.settings_panel.account.status.sync==AccountSyncState::On);
+        let code = rt.state.settings_panel.account.code.as_ref().expect("one-time recovery receipt");
+        let saved = std::fs::read_to_string(store.root().join(locust_core::your_account::ACCOUNT_SYNC_FILE)).unwrap();
+        assert!(!saved.contains(code) && !saved.contains(secrets.kept.lock().unwrap().as_ref().unwrap()),
+            "only the opaque seal persists, never the recovery code or key");
+        assert!(rt.find("account-recovery-code").is_some());
+
+        let (writing, finish) = account_gate(&remote.put_gate);
+        press_key(&mut rt,"account-sync-now");
+        assert_ne!(writing.recv_timeout(Duration::from_secs(30)).unwrap(), std::thread::current().id());
+        rt.update(|s,tx| { crate::your_account_section::poll(s,s.frame_clock,tx); });
+        rt.frame(0.016);
+        for key in ["account-switch","account-sync-now","account-delete-copy"] {
+            assert!(!account_element(&rt,key).focusable,"held sync: {key}");
+        }
+        let before = remote.puts.load(Ordering::SeqCst);
+        press_key(&mut rt,"account-sync-now");
+        assert_eq!(remote.puts.load(Ordering::SeqCst),before);
+        finish.send(()).unwrap();
+        account_pump(&mut rt,"sync reply",|s| crate::your_account_section::test_idle(s));
+
+        let (deleting, deleted) = account_gate(&remote.delete_gate);
+        crate::your_account_section::test_arm_time(&mut rt.state,0);
+        press_key(&mut rt,"account-delete-copy");
+        crate::your_account_section::test_arm_time(&mut rt.state,500);
+        press_key(&mut rt,"account-delete-copy");
+        assert_ne!(deleting.recv_timeout(Duration::from_secs(30)).unwrap(), std::thread::current().id());
+        assert!(!account_element(&rt,"account-switch").focusable);
+        press_key(&mut rt,"account-delete-copy");
+        assert_eq!(remote.deletes.load(Ordering::SeqCst),1);
+        // A separate real phone press runs while the HTTPS answer is held.
+        // The old account's code and late receipt cannot land after sign-out.
+        press_key(&mut rt,"phone-github-btn");
+        account_pump(&mut rt,"sign-out is responsive during a held account action",|s| {
+            s.phone_anywhere.as_ref().is_some_and(|a| a.github_login.is_none())
+                && s.settings_panel.account.status.signed_in.is_none()
+        });
+        assert!(rt.state.settings_panel.account.code.is_none() && rt.find("account-switch").is_none());
+        deleted.send(()).unwrap();
+        account_pump(&mut rt,"retired account receipt",|s| crate::your_account_section::test_idle(s));
+        assert!(rt.find("account-switch").is_none());
+        assert_eq!(remote.deletes.load(Ordering::SeqCst),1);
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
+    }
+
+    #[test]
+    fn job217_account_unknown_read_keeps_the_landed_card_and_restore_stays_explicitly_unavailable() {
+        let (_root, store) = temp_store("account-unknown");
+        let relay = FakeRelay::new();
+        let remote=Arc::new(AccountRemote::default());
+        remote.listed.lock().unwrap().push(locust_core::profile_sync::ListedCopy {
+            room:"other-room".into(),bytes:10,at:1_793_469_600_000,
+            ids:vec![locust_core::profile_sync::manifest_id()],
+        });
+        let mut rt=account_window(store.clone(),&relay,Arc::new(AccountSecrets::default()),remote.clone());
+        account_sign_in(&mut rt,&relay);
+        assert!(rt.state.settings_panel.account.status.elsewhere.is_some());
+        assert!(!account_element(&rt,"account-ask-button").focusable);
+        assert!(!account_element(&rt,"account-bring-button").focusable);
+        assert!(rt.find("account-restore-unavailable").is_some());
+        press_key(&mut rt,"account-ask-button");
+        assert_eq!(remote.puts.load(Ordering::SeqCst),0);
+        std::fs::write(store.root().join(locust_core::your_account::ACCOUNT_SYNC_FILE),"{not valid").unwrap();
+        rt.update(|s,_|crate::your_account_section::read(s));
+        account_pump(&mut rt,"unknown status answer",|s|crate::your_account_section::test_idle(s)
+            && s.settings_panel.account.failure.is_some());
+        assert!(rt.find("account-switch").is_some(),"last signed-in card remains");
+        assert!(rt.state.settings_panel.account.status.elsewhere.is_some(),"unknown is not empty");
+        let failure=account_element(&rt,"account-message");
+        assert_eq!(failure.text.as_deref(),Some("Your account could not be read. Nothing changed."));
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
+    }
+
     // ---- A browser holding the window hears what the window hears (index.ts:627 `mirrorToDesk`) ----------------------
 
     /// Electron's `DESK_EVENTS` (shared/desk-calls.ts:354), word for word: every channel a browser may be told.
