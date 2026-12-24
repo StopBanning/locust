@@ -174,7 +174,10 @@ fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once
         let interrupt_file = f.root.join("remote-interrupt");
         let ready_to_launch = ready_file.clone();
         let interrupt_to_launch = interrupt_file.clone();
+        let begun = Arc::new(AtomicUsize::new(0));
+        let begins = begun.clone();
         cloud_native::BEGIN.with(|begin| *begin.borrow_mut() = Some(Box::new(move |input, stop, say| {
+            begins.fetch_add(1, Ordering::SeqCst);
             // The reservation exists, but its new ledger must not exist before prepare.
             assert!(owns(&input.mission_id));
             assert_eq!(input.folder, source);
@@ -187,7 +190,8 @@ fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once
             let ready_file = ready_to_launch.clone();
             let interrupt_file = interrupt_to_launch.clone();
             let id = input.mission_id.clone();
-            crate::cloud_service::test_begin_native_codex(&service, input, stop, say, Arc::new(move |_, target, _, _, _| {
+            let (moved, stopping) = (scenario == "moved-copy", (scenario == "stop-preparing").then(|| stop.clone()));
+            let prepared = crate::cloud_service::test_begin_native_codex(&service, input, stop, say, Arc::new(move |_, target, _, _, _| {
                 assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
                 let ledger = store_launch.write_path(&id).unwrap();
                 assert!(fs::read_to_string(ledger).unwrap().contains("mission.created"));
@@ -223,6 +227,8 @@ for line in sys.stdin:
     elif m=='thread/goal/get': emit({'id':v['id'],'result':{'goal':None}})
     elif m=='turn/start':
         prompt=p['input'][0]['text']; assert 'Do work on the cloud computer' in prompt and source not in prompt
+        # A new remote session has none of the conversation, so it is told what was said; a resumed one already knows.
+        assert ('previous words' in prompt)==(scenario=='approval')
         if scenario=='stop':
             # The admission answer is held until the person has asked to stop.
             Path(ready).write_text('ready')
@@ -248,16 +254,43 @@ for line in sys.stdin:
     else: raise RuntimeError(m)
 "#]).arg(&source).arg(&scenario).arg(&ready_file).arg(&interrupt_file);
                 Codex::spawn_cloud(&mut command, target.dir.clone().into()).map_err(|_| "fake driver could not start".into())
-            }))
+            }));
+            // Stop lands, or another computer answers, after the copy was made ready and before anything is recorded.
+            if let Some(stop) = stopping { stop.store(true, Ordering::Release); }
+            prepared.map(|mut prepared| { if moved { prepared.target.codespace = "another-computer".into(); } prepared })
         })));
         let mut job = f.send();
         if !missing { job.conversation = Some("mission_prior".into()); }
+        if which == "origins" {
+            // Work this road cannot carry yet is refused before a copy is made ready, never sent without its extra part.
+            for origin in [
+                Origin { relay: Some(json!({"kind":"relay"})), ..Default::default() },
+                Origin { room_history: Some(crate::room_history::RoomHistory { room_name: "Fixture".into(), posts: vec![] }), ..Default::default() },
+                Origin { reference_ids: Some(vec!["mission_other".into()]), ..Default::default() },
+            ] {
+                let mut job = f.send();
+                job.conversation = Some("mission_prior".into());
+                assert_eq!(refusal(send_cloud(job, Origin { mode: Some(Mode::Ask), ..origin })), "Cloud is not available in this window.");
+            }
+            assert_eq!(begun.load(Ordering::SeqCst), 0, "a copy was made ready for work that cannot go there");
+            assert_eq!(launches.load(Ordering::SeqCst), 0);
+            cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
+            return;
+        }
         let answer = crate::engine_process::cloud_send_loopback(job, Origin { mode: Some(if which=="approval" { Mode::ApproveEach } else { Mode::Ask }), window_send_id: Some("fixture-send".into()), ..Default::default() });
         if missing || which == "sign-in" {
             if missing { assert!(matches!(answer, Err(CloudDispatchError::CloudSetupNeeded { .. }))); }
             else { assert!(matches!(answer, Err(CloudDispatchError::CloudSignInNeeded { .. }))); }
             assert_eq!(launches.load(Ordering::SeqCst),0);
             assert_eq!(fs::read_dir(store.ledger_dir().unwrap()).map(|dir| dir.count()).unwrap_or(0),usize::from(!missing));
+            assert!(running_ids().is_empty());
+            cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
+            return;
+        }
+        if which == "moved-copy" || which == "stop-preparing" {
+            assert!(matches!(answer, Err(CloudDispatchError::AdmissionUncertain { .. })), "a prepared copy is a receipt: never called unsent");
+            assert_eq!(launches.load(Ordering::SeqCst), 0, "no agent starts on it");
+            assert_eq!(fs::read_dir(store.ledger_dir().unwrap()).unwrap().count(), 1, "only the earlier turn is recorded");
             assert!(running_ids().is_empty());
             cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
             return;
@@ -326,7 +359,7 @@ for line in sys.stdin:
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once");
-    for which in ["setup","sign-in","run","stop","quit","approval"] {
+    for which in ["setup","sign-in","origins","moved-copy","stop-preparing","run","stop","quit","approval"] {
         let output = Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD,which).env("LOCUST_NATIVE_CLOUD","1").output().unwrap();
         assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{which}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     }

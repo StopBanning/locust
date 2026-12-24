@@ -753,3 +753,31 @@ fn edit_gives_back_the_words_of_an_unconfirmed_cloud_row_and_says_to_check_where
     assert!(rt.state.queue_rows.is_empty());
     assert!(rt.state.composer_note.as_deref().is_some_and(|n| n.contains("Check where it goes")), "{:?}", rt.state.composer_note);
 }
+
+/// A queued cloud message goes only behind the turn it was written for, in the conversation it was written in.
+#[test]
+fn a_queued_cloud_message_goes_only_behind_its_own_turn_and_an_unconfirmed_send_blocks_the_next_press() {
+    let (world, mut rt, _landed) = cloud_box_with_queue(serde_json::json!([
+        {"id":"q","key":"older","text":"Follow up there","cloudRuntime":"codex","cloudAfter":"cloud_turn"}]));
+    let row = rt.state.queue_rows[0].clone();
+    let queued = super::queue_admission(&rt.state, &row).unwrap().expect("a cloud row goes to the cloud");
+    let refused = |row: &crate::composer::QueuedRow| super::queue_admission(&rt.state, row).err();
+    let mut nowhere = row.clone();
+    nowhere.cloud_after = None;
+    assert_eq!(refused(&nowhere).as_deref(), Some(super::CHOICE_UNKNOWN));
+    let mut elsewhere = row.clone();
+    elsewhere.key = "another".into();
+    assert_eq!(refused(&elsewhere).as_deref(), Some(super::CHOICE_UNKNOWN));
+    let direct = super::admission(&rt.state).unwrap().expect("this conversation goes to the cloud");
+    let key = super::composer_key(&rt.state).unwrap();
+    let packet = || crate::composer::BoxDraft { words:"Sent, maybe".into(), files:vec![], why:None };
+    rt.update(|s, _| {
+        // The queue keeps its own held row, so its unconfirmed send is not also kept as one from the box.
+        super::refused(s, &queued, &key, packet(), crate::engine::DOWN);
+        assert!(super::uncertain_here(s).is_none());
+        super::refused(s, &direct, &key, packet(), crate::engine::DOWN);
+        assert_eq!(super::uncertain_here(s).map(|kept| kept.words.as_str()), Some("Sent, maybe"));
+        assert!(super::admission(s).err().is_some_and(|why| why.contains("may already have been sent")), "the next press would send it twice");
+    });
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+}
