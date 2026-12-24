@@ -217,6 +217,7 @@ pub struct State {
     /// Restarts the listener with a new token: the running helper's wiring. `None` where there is no listener.
     pub restart_listener: Option<RestartListener>,
     setup_job: Latest<SetupAnswer>,
+    setup_gate: Arc<Mutex<bool>>,
     pub(crate) setup_busy: bool,
     quit_after_setup: bool,
     #[cfg(test)]
@@ -307,7 +308,8 @@ impl State {
             paths: SetupPaths { settings: PathBuf::from("settings.json"), header_file: PathBuf::from(HEADER_FILE), backups: PathBuf::from(BACKUPS_DIR) },
             setup_error: None,
             restart_listener: None,
-            setup_job: Latest::default(),
+            setup_job: Latest::default().own_workers(),
+            setup_gate: Arc::new(Mutex::new(false)),
             setup_busy: false,
             quit_after_setup: false,
             #[cfg(test)]
@@ -1092,15 +1094,22 @@ fn request_setup(s: &mut State, add: bool) {
     let paths = s.paths.clone();
     let port = s.settings.port;
     let restart = s.restart_listener.take();
+    let gate = s.setup_gate.clone();
     #[cfg(test)]
     let hold = s.setup_hold.take();
     s.setup_job.request((), move |()| {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let closed = gate.lock().unwrap_or_else(|poison|poison.into_inner());
+            if *closed { return Err("Locust Buddy is closing. Nothing was changed.".into()); }
+            // Holding the guard through the transaction also keeps the OS
+            // quit hook from returning while a write or rollback is begun.
             #[cfg(test)]
             if let Some(hold) = hold { hold(); }
             if add { add_hooks(restart.as_ref(), port, &paths, &stamp())?; }
             else { remove_hooks(&paths, &stamp())?; }
-            Ok(read_hook_status(&paths.settings))
+            let status = read_hook_status(&paths.settings);
+            drop(closed);
+            Ok(status)
         })).unwrap_or_else(|_| Err("Locust Buddy could not confirm the settings change. Check the settings before trying again.".into()));
         SetupAnswer { restart, result }
     });
@@ -1497,6 +1506,17 @@ static PICKS: OnceLock<OverlayHandle<State>> = OnceLock::new();
 /// The hook listener, kept where a quit can stop it before the process exits.
 static LISTENING: Mutex<Option<locust_core::buddy::Listening>> = Mutex::new(None);
 
+// This is the separate accessory process (main.rs selects --buddy before
+// starting the Locust window). An OS-initiated quit runs its host quit hook
+// even when the overlay will no longer be polled.
+static SETUP_QUIT: OnceLock<Arc<Mutex<bool>>> = OnceLock::new();
+fn close_setup_gate(gate: &Mutex<bool>) {
+    *gate.lock().unwrap_or_else(|poison|poison.into_inner()) = true;
+}
+fn close_setup_on_quit(_: &mut (), _: &mut Tx) {
+    if let Some(gate) = SETUP_QUIT.get() { close_setup_gate(gate); }
+}
+
 /// Stops the listener, if it is still up.
 fn stop_listening() {
     if let Some(listening) = LISTENING.lock().ok().and_then(|mut held| held.take()) {
@@ -1700,10 +1720,12 @@ pub fn run() {
     let token = listener_token(&paths.header_file);
 
     let host = AppSpec { fonts: crate::look::FONTS, families: crate::look::FAMILIES, ..AppSpec::new("Locust Buddy", (1.0, 1.0), || (), |_, _| rune::el()) };
-    let mut app = App::new(host).args(Vec::new()).windowless();
+    let mut app = App::new(host).args(Vec::new()).windowless().on_quit(close_setup_on_quit);
     let port = settings.port;
     let voice = store.as_ref().map(|store| store.root().join(locust_core::buddy::VOICE_DIR));
     let state = State { paths, voice, ..State::new(settings) };
+    let setup_gate = state.setup_gate.clone();
+    let _ = SETUP_QUIT.set(setup_gate.clone());
     // Opens where it was dropped last time, not in a corner first.
     let at = placement_for(&state, overlay_size(&state));
     let options = OverlayOptions { placement: Some(at), input: OverlayInput::Regions, keys: KeyPolicy::None, ..OverlayOptions::default() };
@@ -1748,6 +1770,7 @@ pub fn run() {
         apply_window(s);
     });
     rune::run_windows_with_args(RunOptions { accessory: true }, Vec::<String>::new(), move |_| vec![WindowSpec::from_app("buddy", app)]);
+    close_setup_gate(&setup_gate);
     stop_listening();
 }
 

@@ -1391,3 +1391,35 @@ fn job217_setup_buttons_hold_one_worker_and_quit_waits_for_its_receipt() {
         assert!(if add {matches!(rt.state.hooks,Status::Present{..})} else {rt.state.hooks==Status::Absent});
     }
 }
+
+// The windowless app's OS quit hook uses this fence too; no overlay poll is
+// needed to finish a begun write before the process tears down its listener.
+#[test]
+fn job217_os_quit_does_not_cut_a_buddy_settings_write_or_start_a_late_one() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let (_dir,paths)=temp_paths(Some(MINE));
+    let mut s=setup_state(&paths);
+    let (start,began)=mpsc::channel();
+    let (release,held)=mpsc::channel();
+    s.setup_hold=Some(Box::new(move||{start.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();}));
+    add_pressed(&mut s);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(s.setup_gate.try_lock().is_err(),"begun setup owns the quit fence");
+    let gate=s.setup_gate.clone();
+    let (done,ended)=mpsc::channel();
+    let quit=std::thread::spawn(move||{close_setup_gate(&gate);done.send(()).unwrap();});
+    assert!(ended.try_recv().is_err());
+    release.send(()).unwrap();
+    ended.recv_timeout(Duration::from_secs(30)).expect("quit waited through the write");
+    quit.join().unwrap();
+    assert!(paths.header_file.exists());
+    let before=std::fs::read(&paths.settings).unwrap();
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while s.setup_busy {poll_setup(&mut s);assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    remove_pressed(&mut s);
+    while s.setup_busy {poll_setup(&mut s);assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    assert_eq!(s.setup_error.as_deref(),Some("Locust Buddy is closing. Nothing was changed."));
+    assert_eq!(std::fs::read(&paths.settings).unwrap(),before);
+    assert!(paths.header_file.exists(),"late removal is not begun after the OS quit");
+}
