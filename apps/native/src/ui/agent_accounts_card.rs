@@ -92,6 +92,8 @@ thread_local! {
 }
 
 enum Access {
+    /// The accounts themselves, for tests and pictures: the app always asks its engine.
+    #[cfg(any(test, feature = "tooling"))]
     Here(Arc<Accounts>),
     /// A window beside a separate engine; tests hold their accounts themselves.
     #[cfg_attr(test, allow(dead_code))]
@@ -101,6 +103,7 @@ enum Access {
 impl Access {
     fn request(&self, change: Change) -> Result<Snapshot, String> {
         match self {
+            #[cfg(any(test, feature = "tooling"))]
             Self::Here(accounts) => accounts.request(change),
             Self::Local(store) => {
                 if locust_core::engine_api::shared() {
@@ -113,6 +116,7 @@ impl Access {
     }
     fn home_for(&self, id: &str) -> std::path::PathBuf {
         match self {
+            #[cfg(any(test, feature = "tooling"))]
             Self::Here(accounts) => accounts.home_for(id),
             Self::Local(store) => store.root().join(locust_core::agent_accounts::FOLDER).join(id),
         }
