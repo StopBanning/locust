@@ -299,8 +299,8 @@ fn an_older_starts_answer_leaves_the_newer_start_waiting_for_its_own() {
             std::thread::yield_now();
         }
         frame(&mut rt);
-        let said = rt.elements().iter().any(|e| e.text.as_deref() == Some(answered));
-        assert_eq!(said, left == 0, "only its own answer is said in the dialog");
+        let said = &rt.state.routines.run_dialog.as_ref().expect("the newer dialog stays open").error;
+        assert_eq!(said, if left == 0 { answered } else { "" }, "only its own answer is said in the dialog");
         assert_eq!(named(&rt, RUN).label.as_deref(), Some(if left == 0 { "Run routine" } else { "Starting…" }));
     }
 }

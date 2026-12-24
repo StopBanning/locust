@@ -46,7 +46,7 @@ pub const IN_PROGRESS: &str = "This account is being removed or signed in. Finis
 /// Locust is starting at that moment holds a copy of every open file until it is running, and the account would look
 /// busy for as long ("This agent is busy…" on a sign-in with nothing running).
 #[derive(Debug)]
-pub(crate) struct Lease(std::fs::File);
+pub struct Lease(std::fs::File);
 
 impl Drop for Lease {
     fn drop(&mut self) {

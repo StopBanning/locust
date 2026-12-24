@@ -7,6 +7,7 @@ const CLIPBOARD_LIMIT: u64 = 24 * 1024 * 1024; // Electron shared/attachments.ts
 fn drop_into_composer(rt: &mut Runtime<State>, path: PathBuf) {
     click(rt, "composer");
     rt.drop_files(vec![path], rt.find("composer"));
+    rt.frame(0.0); // the drop or paste is delivered on the next frame
     pump(rt, "attachment copy settles", |s| !s.attaching);
     settle(rt);
 }
@@ -87,6 +88,7 @@ fn text_attachment_from_clipboard_over_the_limit_is_refused_without_changing_the
     rt.paste("Keep this draft.");
     settle(&mut rt);
     rt.paste_content(rune::ClipboardContent::new("The clipboard path is not a typed message").with_files([outside]));
+    rt.frame(0.0); // the drop or paste is delivered on the next frame
     pump(&mut rt, "attachment copy settles", |s| !s.attaching);
     settle(&mut rt);
     assert_eq!(rt.state.draft.text, "Keep this draft.");
@@ -133,6 +135,7 @@ fn text_attachment_from_clipboard_at_the_limit_is_copied_as_bytes() {
     std::fs::File::create(&outside).unwrap().set_len(CLIPBOARD_LIMIT).unwrap();
     click(&mut rt, "composer");
     rt.paste_content(rune::ClipboardContent::new("Not typed").with_files([outside]));
+    rt.frame(0.0); // the drop or paste is delivered on the next frame
     pump(&mut rt, "attachment copy settles", |s| !s.attaching);
     settle(&mut rt);
     assert!(rt.state.draft.text.is_empty());
@@ -165,6 +168,7 @@ fn file_paste_in_the_running_box_leaves_the_clipboard_text_alone() {
         click(&mut rt, "composer");
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused));
         rt.paste_content(rune::ClipboardContent::new("clipboard words").with_files([outside]));
+        rt.frame(0.0); // the drop or paste is delivered on the next frame
         pump(&mut rt, "attachment copy settles", |s| !s.attaching);
         settle(&mut rt);
         let copied = dirs.0.join("work/.locust/attachments/paste.txt");
