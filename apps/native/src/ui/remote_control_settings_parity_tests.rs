@@ -152,7 +152,7 @@ fn remote_control_press_uses_current_workspace_and_holds_the_switch_until_return
         fn drop(&mut self) { TEST_SERVICE.with(|slot| slot.replace(self.0.take())); }
     }
     let _reset = Reset(TEST_SERVICE.with(|slot| slot.replace(Some(Service {
-        control, folder, pending: Arc::new(AtomicU8::new(0)),
+        control, folder, pending: Arc::new(AtomicU8::new(0)), answer: Arc::new(Mutex::new(None)),
     }))));
     let mut rt = settings(true, Some(RemoteControlState::default()));
     rt.update(|s, _| s.home.folder_path = Some("/new-project".into()));
@@ -163,7 +163,72 @@ fn remote_control_press_uses_current_workspace_and_holds_the_switch_until_return
     entered.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!get(&rt.elements(), "remote-control-switch").focusable);
     let service = held_service().unwrap();
-    assert!(!start_request(service, PathBuf::from("/stale-project"), false), "a press still pending must not launch twice");
+    assert!(!start_request(service, PathBuf::from("/stale-project"), false, None), "a press still pending must not launch twice");
     resume.send(()).unwrap();
     assert_eq!(launched.recv_timeout(Duration::from_secs(5)).unwrap(), PathBuf::from("/new-project"));
+}
+
+/// RemoteControlSetting.tsx:13–24. A mounted AI agents card reads at once and
+/// at the one-second deadline, not when an unrelated window frame is drawn.
+#[test]
+fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
+    use locust_core::remote_control::{Events, Launcher, Owned};
+    use std::sync::mpsc;
+    struct NoProcess;
+    impl Launcher for NoProcess {
+        fn discover(&self) -> Result<Option<PathBuf>, String> { Err("fixture server ended".into()) }
+        fn spawn(&self, _: &std::path::Path, _: &[&str], _: &std::path::Path, _: Events) -> Result<Box<dyn Owned>, String> {
+            panic!("the fixture never launches Claude")
+        }
+        fn open_setup(&self, _: &std::path::Path, _: &std::path::Path) -> Result<(), String> {
+            panic!("the fixture never opens a terminal")
+        }
+    }
+    struct Reset(Option<Service>);
+    impl Drop for Reset {
+        fn drop(&mut self) { TEST_SERVICE.with(|slot| slot.replace(self.0.take())); }
+    }
+    let control = RemoteControl::new(Arc::new(NoProcess), Box::new(PathBuf::new));
+    let _reset = Reset(TEST_SERVICE.with(|slot| slot.replace(Some(Service {
+        control: control.clone(), folder: Arc::new(Mutex::new(PathBuf::new())), pending: Arc::new(AtomicU8::new(0)), answer: Arc::new(Mutex::new(None)),
+    }))));
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(SettingsPageId::Runtimes);
+    s.settings_panel.agents = Some(vec![found_claude(true)]);
+    s.window_focused = false;
+    let (wake, woken) = mpsc::channel();
+    set_waker(&mut s, Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = Runtime::new(s, crate::view, (1219.0, 1400.0), Env::new(true, 1.0));
+    rt.set_system_reduced_motion(true);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.0);
+    let due = rt.wake_deadline().expect("mounted card's status deadline");
+    assert!((due - 1.0).abs() < 0.001, "one second: {due}");
+    woken.recv_timeout(Duration::from_secs(30)).expect("initial status read wakes the window");
+    rt.frame(0.0);
+    let words = |rt: &Runtime<State>| get(&rt.elements(), "remote-control-lede").text.clone().unwrap();
+    assert!(words(&rt).starts_with("Off."));
+    // The server changes between intervals. A frame, including an unrelated
+    // user event, is not permission to resample it.
+    assert_eq!(control.set_enabled(true).phase, Phase::Error);
+    rt.frame(0.999);
+    assert!(words(&rt).starts_with("Off."));
+    assert!(woken.try_recv().is_err());
+    rt.frame(0.002);
+    woken.recv_timeout(Duration::from_secs(30)).expect("the one-second read lands with no input");
+    rt.frame(0.0);
+    assert!(words(&rt).starts_with("Claude Code reported a problem"));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("fixture server ended")));
+    rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::Appearance));
+    rt.frame(0.0);
+    assert!(rt.find("remote-control-switch").is_none());
+    assert_eq!(control.set_enabled(false).phase, Phase::Off);
+    rt.frame(1.0); // let the already-armed deadline pass once
+    assert!(woken.try_recv().is_err(), "a card that went away no longer asks the server");
+    rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::Runtimes));
+    rt.frame(0.0);
+    woken.recv_timeout(Duration::from_secs(30)).expect("the remounted card reads at once");
+    rt.frame(0.0);
+    assert!(words(&rt).starts_with("Off."));
 }

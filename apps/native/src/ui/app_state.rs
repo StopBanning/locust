@@ -297,6 +297,7 @@ pub(super) struct State {
     pub(super) folder_line_tried: Option<std::path::PathBuf>,
     /// Claude Code's Remote Control server, as last read while Settings was open.
     pub(super) remote_control: Option<locust_core::remote_control::RemoteControlState>,
+    pub(super) remote_control_read: crate::remote_control_card::ServerRead,
     /// Other apps from anywhere (Electron remote-mcp.ts): the switch, the apps with keys, a sign-in waiting on its card.
     pub(super) remote_mcp: Option<locust_core::remote_mcp::RemoteMcpState>,
     pub(super) agent_accounts: crate::agent_accounts_card::Card,
@@ -833,6 +834,7 @@ impl Default for State {
             pending_link: None,
             folder_line_tried: None,
             remote_control: None,
+            remote_control_read: Default::default(),
             remote_mcp: None,
             agent_accounts: Default::default(),
             link_refusal: None,
