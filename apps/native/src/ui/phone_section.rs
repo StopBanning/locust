@@ -82,6 +82,7 @@ pub(crate) struct PhoneAnywhereLink {
     pub(super) remote_mcp_change: Option<std::sync::mpsc::Receiver<locust_core::remote_mcp::RemoteMcpState>>,
     live: Option<PhoneAnywhere>,
     live_generation: u64,
+    alert_lane: PhoneAlertLane,
     read_again: bool,
     #[cfg(test)]
     wifi_host: Option<Arc<PhoneHost>>,
@@ -431,6 +432,7 @@ impl PhoneAnywhereLink {
     /// The live link, here and where the routine links reach it; the one it replaces is handed back.
     fn set_live(&mut self, next: Option<PhoneAnywhere>) -> Option<PhoneAnywhere> {
         self.live_generation = self.live_generation.wrapping_add(1);
+        self.alert_lane.epoch.fetch_add(1, Ordering::AcqRel);
         *self.shared.live.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
         std::mem::replace(&mut self.live, next)
     }
@@ -1342,12 +1344,100 @@ fn poll_at(s: &mut State, now: f64, mut tx: Option<&mut Tx>) -> bool {
         }
     }
     let phone_answer = reply.is_some_and(|reply| poll_phone_work(s, reply));
+    poll_phone_alerts(s);
     let covered = poll_desk(s);
     let phone_went_off = before.as_ref().is_some_and(|phone| phone.enabled)
         && s.phone_anywhere.as_ref().is_some_and(|phone| !phone.enabled);
     let away = poll_scout_away_at(s, phone_went_off, now, tx.as_deref_mut());
     let clocks = tx.is_some_and(|tx| poll_link_clocks(s, now, tx));
     s.phone_anywhere != before || phone_answer || covered || away || clocks
+}
+
+/// The existing presentation revision asks for an alert receipt only when
+/// the recipient, policy or alerts revision changed; no new polling clock.
+/// One link lease and one worker. A replaced link cannot receive a delayed
+/// receipt. The actual phone transport, including encryption and offline
+/// device checks, stays PhoneAnywhere::alert.
+#[derive(Default)]
+struct PhoneAlertLane {
+    epoch: Arc<AtomicU64>,
+    root: Option<std::path::PathBuf>,
+    lease: Option<Arc<locust_core::phone_alert_owner::Recipient>>,
+    requested: Option<(u64,u64,bool,bool)>,
+    job: Option<rune::Latest<Option<Arc<locust_core::phone_alert_owner::Recipient>>>>,
+    #[cfg(test)]
+    test_receipt: Option<Arc<dyn Fn(&str,bool)->Result<Vec<locust_core::phone_alert_owner::Delivery>,String>+Send+Sync>>,
+    #[cfg(test)]
+    test_revision: Option<u64>,
+}
+
+fn poll_phone_alerts(s:&mut State){
+    use locust_core::phone_alert_owner::Recipient;
+    #[cfg(test)]
+    if s.phone_anywhere_link.alert_lane.test_receipt.is_none(){return;}
+    if s.engine!=Some(Kind::Native)||s.demo&&!cfg!(test) {return;}
+    let root=s.data.as_ref().map(|store|store.root().to_path_buf());
+    let presentation=crate::read_engine_presentation(s).map(|p|p.chat_changes);
+    #[cfg(test)]
+    let presentation=s.phone_anywhere_link.alert_lane.test_revision.or(presentation);
+    let Some(revision)=presentation else{return;};
+    let Some(settings)=s.phone_anywhere.as_ref() else{return;};
+    let live=s.phone_anywhere_link.shared.live().filter(|line|root.as_ref().is_some_and(|r|line.belongs_to_profile(r)));
+    let enabled=settings.enabled&&live.is_some();
+    let night=settings.night_approvals;
+    let lane=&mut s.phone_anywhere_link.alert_lane;
+    if lane.root!=root{
+        lane.epoch.fetch_add(1,Ordering::AcqRel);
+        lane.root=root.clone();
+        lane.lease=None;
+        lane.requested=None;
+    }
+    if let Some(job)=&lane.job{
+        if job.is_pending(){return;}
+        let answer=job.take().flatten();
+        lane.job=None;
+        if lane.requested.as_ref().is_some_and(|(epoch,_,_,_)|*epoch==lane.epoch.load(Ordering::Acquire)){
+            lane.lease=answer;
+        }
+    }
+    let epoch=lane.epoch.load(Ordering::Acquire);
+    // A different live link needs its own lease receipt, even in the same
+    // profile. Off can retire the old receipt without delivering any alerts.
+    if enabled && lane.requested.as_ref().is_some_and(|(old,_,_,_)|*old!=epoch) {
+        lane.lease=None;
+    }
+    let request=(epoch,revision,enabled,night);
+    if lane.requested==Some(request){return;}
+    lane.requested=Some(request);
+    // An off link with no previously offered lease has no phone to alert.
+    if !enabled&&lane.lease.is_none(){return;}
+    let Some(root)=root else{return;};
+    let before=lane.lease.take();
+    let still=lane.epoch.clone();
+    let job=rune::Latest::default().own_workers();
+    if let Some(wake)=s.phone_anywhere_link.waker.clone(){job.set_waker(wake);}
+    #[cfg(test)]
+    let test=lane.test_receipt.clone();
+    job.request((),move|()|{
+        let lease=before.or_else(||enabled.then(||Recipient::acquire(&root).ok().map(Arc::new)).flatten())?;
+        if still.load(Ordering::Acquire)!=epoch{return None;}
+        // The engine consumes these once. If the response is unknown, do
+        // not request it again; a later revision may have *new* alerts.
+        #[cfg(test)]
+        let answer=test.as_ref().map_or_else(||Err("No test alert receipt.".into()),|read|read(lease.token(),enabled&&night));
+        #[cfg(not(test))]
+        let answer=locust_core::engine_api::api().phone_alert_receipt(lease.token(),enabled&&night);
+        if let Ok(deliveries)=answer{
+            if enabled&&let Some(live)=live {
+                for delivery in deliveries {
+                    if still.load(Ordering::Acquire)!=epoch {break;}
+                    if delivery.recipient==lease.token() {let _=live.alert(&delivery.alert());}
+                }
+            }
+        }
+        enabled.then_some(lease)
+    });
+    lane.job=Some(job);
 }
 
 // A timer belongs to a mounted General page, not the background phone link.
@@ -1465,6 +1555,7 @@ fn set_mode(s: &mut State, mode: PhoneMode) {
         // owned clone stays in State until that *same* link answers, so a
         // lost reset keeps its token and reconnect path, never a new room.
         *s.phone_anywhere_link.shared.live.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        s.phone_anywhere_link.alert_lane.epoch.fetch_add(1,Ordering::AcqRel);
     }
     start_phone_job(s, true, move |cancelled| {
         let mut reply = PhoneWorkReply::default();
@@ -2665,7 +2756,7 @@ mod tests {
                 "away-open" | "away-close" | "away-alerts" | "post" => {
                     id.map(|id| serde_json::json!({ "t": "done", "id": id }))
                 }
-                "pair-open" | "reset" | "github-close" | "remove" | "hook-open" | "hook-close" | "hook-collected"
+                "push" | "pair-open" | "reset" | "github-close" | "remove" | "hook-open" | "hook-close" | "hook-collected"
                 | "mcp-open" | "mcp-close" | "allow" | "pair-close" => {
                     id.map(|id| serde_json::json!({ "t": "done", "id": id }))
                 }
@@ -2800,6 +2891,65 @@ mod tests {
         std::fs::create_dir_all(root.join("electron")).unwrap();
         let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
         (TempRoot(root), store)
+    }
+
+    // index.ts:10713 hands the already merged receipt to the live phone;
+    // this exercises the mounted worker and real encrypted push command.
+    #[test]
+    fn job218_a_phone_alert_receipt_wakes_and_sends_once_on_the_live_link() {
+        use locust_core::{phone_alert_owner::Delivery,phone_alerts::AlertKind,relay_crypto::{new_pc_keys,random_bytes,to_base64url,p256_generate_keypair,from_base64url},web_push::open_push};
+        use std::sync::mpsc;
+        let (_root,store)=temp_store("alert-receipt");
+        let relay=FakeRelay::new();
+        let pc=new_pc_keys();
+        let dev=new_pc_keys();
+        let receiver=p256_generate_keypair();
+        let auth=random_bytes(16);
+        let file=store.root().join(PHONE_ANYWHERE_FILE);
+        std::fs::write(file,serde_json::json!({"v":1,"relay":"https://relay.test","room":to_base64url(&random_bytes(16)),
+            "token":to_base64url(&random_bytes(32)),"key":{"d":to_base64url(&pc.private_key)},"publicKey":pc.public_key,
+            "devices":[{"name":"Fixture phone","id":locust_core::relay_crypto::device_id_of(&dev.public_key),"key":dev.public_key,"added":1,"seq":0,
+            "push":{"endpoint":"https://fcm.googleapis.com/fcm/send/fixture-alert","p256dh":to_base64url(&receiver.public_key),"auth":to_base64url(&auth)}}]}).to_string()).unwrap();
+        let (entered,heard)=mpsc::channel();
+        let (release,wait)=mpsc::channel();
+        let wait=Mutex::new(Some(wait));
+        let count=Arc::new(AtomicU64::new(0));
+        let calls=count.clone();
+        let here=std::thread::current().id();
+        let read=Arc::new(move|receipt:&str,_:bool|{
+            assert_ne!(std::thread::current().id(),here,"phone push request must leave the window");
+            calls.fetch_add(1,Ordering::SeqCst);
+            if let Some(wait)=wait.lock().unwrap().take(){
+                entered.send(()).unwrap();
+                wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+                Ok(vec![Delivery{recipient:receipt.to_owned(),kind:AlertKind::Approval,title:"Fixture needs your approval".into(),body:"The turn is paused until you answer.".into(),tag:"waiting".into()}])
+            }else{Err("The receipt was lost.".into())}
+        });
+        let connector=relay.connector();
+        let mut rt=Box::new(headless_window_pending(store,move|link|{
+            link.set_test_relay(connector,"https://relay.test",None);
+            link.alert_lane.test_receipt=Some(read);
+            link.alert_lane.test_revision=Some(1);
+        }));
+        pump_until(&mut rt,"saved phone and held alert",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.connected)&&s.phone_anywhere_link.alert_lane.job.is_some());
+        heard.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert!(rt.find("phone-switch").is_some(),"the real phone Settings still draws while the receipt waits");
+        for _ in 0..3{rt.update(|s,tx|{crate::poll(s,0.0,tx);});rt.frame(0.05);}
+        assert_eq!(count.load(Ordering::SeqCst),1);
+        assert_eq!(sent(&relay,"push"),0);
+        release.send(()).unwrap();
+        pump_until(&mut rt,"alert's actual push",|s|s.phone_anywhere_link.alert_lane.job.is_none());
+        let frames=relay.frames.lock().unwrap().iter().filter(|f|f["t"]=="push").cloned().collect::<Vec<_>>();
+        assert_eq!(frames.len(),1);
+        let sealed=from_base64url(frames[0]["body"].as_str().unwrap()).unwrap();
+        let decoded:serde_json::Value=serde_json::from_str(&open_push(&sealed,&receiver,&auth).unwrap()).unwrap();
+        assert_eq!(decoded,serde_json::json!({"title":"Fixture needs your approval","body":"The turn is paused until you answer.","tag":"waiting"}));
+        assert_eq!(frames[0]["urgency"],"high");
+        rt.update(|s,tx|{s.phone_anywhere_link.alert_lane.test_revision=Some(2);crate::poll(s,0.0,tx);});
+        pump_until(&mut rt,"unknown receipt lands",|s|s.phone_anywhere_link.alert_lane.job.is_none());
+        for _ in 0..5{rt.update(|s,tx|{crate::poll(s,0.0,tx);});rt.frame(0.05);}
+        assert_eq!(count.load(Ordering::SeqCst),2,"an unknown receipt does not retry itself");
+        assert_eq!(sent(&relay,"push"),1);
     }
 
     fn headless_phone_window(

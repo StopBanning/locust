@@ -589,6 +589,20 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let (app, change) = crate::chat_host::wire::decode(request)?;
             engine.chat(app, change).map(crate::chat_host::wire::settings_json)
         }
+        "alert-event" => {
+            let event:crate::phone_alert_owner::Event=serde_json::from_value(request["event"].clone()).map_err(|_|"Unreadable alert event.")?;
+            engine.alert_event(event)?;
+            Ok(Value::Null)
+        }
+        "alert-held-since" => {
+            let since=request["since"].as_i64().ok_or("Unreadable alert date.")?;
+            Ok(json!(engine.alert_held_since(since).iter().map(|r|r.to_json()).collect::<Vec<_>>()))
+        }
+        "phone-alert-receipt" => {
+            let token=needed(request,"receipt")?;
+            let night=request["nightApprovals"].as_bool().ok_or("Unreadable night approvals.")?;
+            Ok(json!(engine.phone_alert_receipt(&token,night)?))
+        }
         "record-acp-capabilities" => {
             let runtime = needed(request, "runtime")?;
             let said = request["said"].as_array().filter(|said| said.len() == 6)
@@ -1687,6 +1701,18 @@ impl EngineApi for Client {
     fn chat_away(&self, away: bool) {
         self.inner.chat_away.store(if away { 2 } else { 1 }, Ordering::Relaxed);
     }
+    fn alert_event(&self,event:crate::phone_alert_owner::Event)->Result<(),String>{
+        self.call(json!({"op":"alert-event","event":event})).map(|_|())
+    }
+    fn alert_held_since(&self,since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{
+        self.call(json!({"op":"alert-held-since","since":since})).ok().map_or_else(Vec::new,|v|crate::phone_alert_owner::held_from(&v))
+    }
+    fn phone_alert_receipt(&self,token:&str,night:bool)->Result<Vec<crate::phone_alert_owner::Delivery>,String>{
+        // This consumes a queue, not a retryable read.
+        self.call(json!({"op":"phone-alert-receipt","receipt":token,"nightApprovals":night})).and_then(|v|
+            serde_json::from_value(v).map_err(|_|"Unreadable phone alert receipt.".into()))
+    }
+
     fn shut_down(&self) {
         // on_close and on_quit can both ask. They share the same one-shot
         // request and result, without restarting an engine that's gone away.

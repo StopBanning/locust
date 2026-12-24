@@ -582,7 +582,7 @@ pub(super) fn process_test_host() -> Option<Arc<ChatHost>> {
         discord: process_link(&root, true, "discord"),
         slack: process_link(&root, true, "slack"),
         telegram: process_link(&root, true, "telegram"),
-        stop_watch: WatchStop::new(), watcher: Mutex::new(None), _lease: None,
+        stop_watch: WatchStop::new(), alerts:Mutex::new(None), alert_inputs:Arc::new(crate::phone_alert_owner::AlertInputs::new(root.clone())), watcher: Mutex::new(None), _lease: None,
     });
     h.discord.load();
     h.slack.load();
@@ -1362,7 +1362,7 @@ fn letting_go_of_the_host_stops_its_card_watch_at_once() {
         discord: process_link(&root, false, "discord"),
         slack: process_link(&root, false, "slack"),
         telegram: process_link(&root, false, "telegram"),
-        stop_watch: WatchStop::new(), watcher: Mutex::new(None), _lease: None,
+        stop_watch: WatchStop::new(), alerts:Mutex::new(None), alert_inputs:Arc::new(crate::phone_alert_owner::AlertInputs::new(root.clone())), watcher: Mutex::new(None), _lease: None,
     });
     let stop = h.stop_watch.clone();
     let (waiting_tx, waiting) = std::sync::mpsc::channel();
@@ -1375,4 +1375,50 @@ fn letting_go_of_the_host_stops_its_card_watch_at_once() {
     std::thread::spawn(move || { h.dispose(); let _ = done_tx.send(()); });
     done.recv_timeout(Duration::from_secs(30)).expect("the watch was told to stop");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// index.ts:3133–3155,4434,8762,10713. The same actual owner sender
+// gives one encrypted-transport receipt and the linked chat its parts.
+#[test]
+fn job218_one_alert_owner_merges_phone_and_chat_and_holds_both_in_quiet_hours() {
+    use crate::{phone_alert_owner::{AlertInputs,Recipient,Event},phone_alerts::{NewScoutCard,CardUrgency,AlertKind}};
+    use chrono::{Local,TimeZone,Timelike};
+    let root=guard_temp_dir("one-alert-owner");
+    std::fs::create_dir_all(&root).unwrap();
+    let (link,wire)=paired_guard_link(root.join("chat"),"mission_1");
+    link.set_alerts(true);
+    let clock=FakeScheduler::new(1_790_000_000_000);
+    let inputs=Arc::new(AlertInputs::new(root.clone()));
+    let receipt=Recipient::acquire(&root).unwrap();
+    assert!(inputs.read_phone(receipt.token(),false).is_empty());
+    let alerts=chat_alerts_owned(vec![link.clone()],Arc::new(Vec::new),Arc::new(||true),{
+        let clock=clock.clone();Arc::new(move||clock.now_ms())
+    },clock.clone(),inputs.clone());
+    let hour=Local.timestamp_millis_opt(clock.now_ms()).single().unwrap().hour();
+    apply_alert_event(&inputs,&alerts,Event::ScoutState{quiet:Some([hour,(hour+1)%24]),cards:vec!["card_one".into()]}).unwrap();
+    let before=wire.sent.lock().unwrap().len();
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_1".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    assert_eq!(alerts.held_since(0).len(),1);
+    assert_eq!(wire.sent.lock().unwrap().len(),before,"the same quiet rule holds chat");
+    assert!(inputs.read_phone(receipt.token(),true).is_empty(),"quiet also holds phone, enabling night approval is not a replay");
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_2".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    let phone=inputs.read_phone(receipt.token(),true);
+    assert_eq!(phone.len(),1,"the pressing routine notice gets one phone receipt");
+    assert_eq!(phone[0].kind,AlertKind::Approval);
+    assert!(wire.sent.lock().unwrap().iter().any(|m|m.text.contains("Fixture waits for your OK")),"the same dispatch sends chat");
+    alerts.limit(Some("Fixture"),"Codex");
+    assert_eq!(alerts.held_since(0).len(),2,"night approval does not allow plan limits");
+    apply_alert_event(&inputs,&alerts,Event::ScoutState{quiet:None,cards:vec!["card_one".into()]}).unwrap();
+    apply_alert_event(&inputs,&alerts,Event::ScoutRaised{cards:vec![NewScoutCard{card_id:"card_one".into(),key:"check:fixture".into(),urgency:CardUrgency::Now}]}).unwrap();
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_3".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    apply_alert_event(&inputs,&alerts,Event::RoutineOk{mission:"mission_3".into(),step:2,name:Some("Fixture".into())}).unwrap();
+    clock.advance_ms(crate::phone_alerts::MERGE_MS as u64);
+    let merged=inputs.read_phone(receipt.token(),false);
+    assert_eq!(merged.len(),1,"one merged phone buzz");
+    assert!(merged[0].body.contains("And 1 more thing"),"a repeated event isn't another part: {:?}",merged);
+    assert!(inputs.read_phone(receipt.token(),false).is_empty(),"the same receipt is never delivered twice");
+    alerts.dispose();
+    link.dispose();
+    drop(receipt);
+    let _=std::fs::remove_dir_all(root);
 }

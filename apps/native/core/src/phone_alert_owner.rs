@@ -1,0 +1,178 @@
+//! One engine's alert inputs and one window's leased phone receipt. No
+//! second PhoneAlerts, no phone transport in the turn-owning process.
+//! A merged alert is consumed on a matching presentation receipt, even if
+//! that reply is lost. A new link never receives the former link's queue.
+
+use crate::phone_alerts::{AlertKind, PhoneAlert, NewScoutCard};
+use crate::scout::{log::ScoutHeldAlert, types::{ScoutQuietHours, HeldWhy, in_quiet_hours}};
+use chrono::{Local, TimeZone};
+use serde::{Serialize, Deserialize};
+use std::{collections::{VecDeque, HashSet}, path::{Path, PathBuf}, sync::Mutex, io::Write};
+
+const LEASE: &str = "phone-alert-recipient.lock";
+const MAX_PHONE: usize = 32;
+const SEEN: usize = 512;
+
+/// The only window holding this data folder's lock can present this value.
+/// No token, credential, device, or command from a phone is part of it.
+pub struct Recipient {
+    _lock: std::fs::File,
+    token: String,
+}
+
+impl Recipient {
+    pub fn acquire(root: &Path) -> Result<Self, String> {
+        let mut options=std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+        let mut file=options.open(root.join(LEASE)).map_err(|_|"Could not open the phone alerts lease.")?;
+        file.try_lock().map_err(|_|"Another window owns this profile's phone alerts.")?;
+        let token=format!("{:032x}",crate::invariants::unique_nanos());
+        file.set_len(0).and_then(|_|file.write_all(token.as_bytes())).map_err(|_|"Could not write the phone alerts receipt.")?;
+        Ok(Self{_lock:file,token})
+    }
+    pub fn token(&self) -> &str { &self.token }
+}
+
+/// The phone sink never receives the linked chat's approval id or who field.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delivery {
+    pub recipient: String,
+    pub kind: AlertKind,
+    pub title: String,
+    pub body: String,
+    pub tag: String,
+}
+impl Delivery {
+    pub fn alert(self)->PhoneAlert {
+        PhoneAlert {kind:self.kind,title:self.title,body:self.body,tag:self.tag,approval_id:None,who:None}
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag="kind", rename_all="camelCase")]
+pub enum Event {
+    RoutineOk { mission: String, step: u64, name: Option<String> },
+    ScoutRaised { cards: Vec<NewScoutCard> },
+    ScoutState { quiet: Option<[u32;2]>, cards: Vec<String> },
+}
+
+#[derive(Default)]
+struct Inputs {
+    quiet: Option<ScoutQuietHours>,
+    cards: HashSet<String>,
+    night: bool,
+    recipient: Option<String>,
+    waiting: VecDeque<Delivery>,
+    seen: VecDeque<String>,
+}
+
+/// Owned by the same ChatHost as the one rules engine. The receipt file is
+/// checked on the engine reader's worker, never in a window look.
+pub(crate) struct AlertInputs {
+    root: PathBuf,
+    state: Mutex<Inputs>,
+}
+impl AlertInputs {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self {root,state:Mutex::new(Inputs::default())}
+    }
+    /// On engine startup the last saved settings are already known, even
+    /// if the window has not yet restored Scout or the phone. A later
+    /// live settings receipt replaces this initial read.
+    pub(crate) fn bootstrap(&self,electron:&Path){
+        let filename=crate::scout::store::SCOUT_FILE;
+        let read=std::fs::read_to_string(self.root.join(filename));
+        let read=match read {Err(e) if e.kind()==std::io::ErrorKind::NotFound=>std::fs::read_to_string(electron.join(filename)),other=>other};
+        if let Some(value)=read.ok().and_then(|s|serde_json::from_str::<serde_json::Value>(&s).ok()){
+            let quiet=value["settings"]["quiet"].as_object().and_then(|q|{
+                Some([u32::try_from(q.get("from")?.as_u64()?).ok()?,u32::try_from(q.get("to")?.as_u64()?).ok()?])
+            });
+            let cards=value["cards"].as_array().into_iter().flatten().filter_map(|c|c["cardId"].as_str().map(str::to_owned)).collect();
+            self.state(quiet,cards);
+        }
+        if let Some(v)=std::fs::read_to_string(self.root.join(crate::phone_anywhere::PHONE_ANYWHERE_FILE)).ok()
+            .and_then(|s|serde_json::from_str::<serde_json::Value>(&s).ok()){
+            crate::invariants::lock(&self.state).night=v["nightApprovals"].as_bool()==Some(true);
+        }
+    }
+
+    pub(crate) fn quiet(&self, at: i64)->bool {
+        let quiet=crate::invariants::lock(&self.state).quiet;
+        Local.timestamp_millis_opt(at).single().is_some_and(|at|in_quiet_hours(quiet,at.fixed_offset()))
+    }
+    pub(crate) fn night(&self)->bool { crate::invariants::lock(&self.state).night }
+    pub(crate) fn card_open(&self,id:&str)->bool { crate::invariants::lock(&self.state).cards.contains(id) }
+    pub(crate) fn queue(&self, alert:&PhoneAlert) -> bool {
+        let mut state=crate::invariants::lock(&self.state);
+        let Some(recipient)=state.recipient.clone() else {return false};
+        if state.waiting.len()>=MAX_PHONE {state.waiting.pop_front();}
+        state.waiting.push_back(Delivery {recipient,kind:alert.kind,title:alert.title.clone(),body:alert.body.clone(),tag:alert.tag.clone()});
+        true
+    }
+    /// Only the currently leased recipient can claim a queue; the read
+    /// consumes it once, not a retryable phone action. Stale profile receipts
+    /// cannot re-register after the actual lease writes a replacement token.
+    pub(crate) fn read_phone(&self,token:&str,night:bool)->Vec<Delivery> {
+        if token.len()!=32 || !token.bytes().all(|b|b.is_ascii_hexdigit()) { return vec![]; }
+        let mut state=crate::invariants::lock(&self.state);
+        if std::fs::read_to_string(self.root.join(LEASE)).ok().as_deref()!=Some(token) {return vec![];}
+        if state.recipient.as_deref()!=Some(token) {
+            state.recipient=Some(token.to_owned());
+            state.waiting.clear();
+        }
+        state.night=night;
+        state.waiting.drain(..).collect()
+    }
+    pub(crate) fn state(&self,quiet:Option<[u32;2]>,cards:Vec<String>) {
+        let mut state=crate::invariants::lock(&self.state);
+        state.quiet=quiet.filter(|[from,to]|*from<24 && *to<24).map(|[from,to]|ScoutQuietHours{from,to});
+        state.cards=cards.into_iter().take(1024).collect();
+    }
+    pub(crate) fn first(&self,key:String)->bool {
+        let mut state=crate::invariants::lock(&self.state);
+        if state.seen.contains(&key) {return false;}
+        state.seen.push_back(key);
+        if state.seen.len()>SEEN {state.seen.pop_front();}
+        true
+    }
+}
+
+pub(crate) fn held_from(values:&serde_json::Value)->Vec<ScoutHeldAlert> {
+    values.as_array().into_iter().flatten().filter_map(|v|Some(ScoutHeldAlert {
+        at:v["at"].as_i64()?,title:v["title"].as_str()?.to_owned(),
+        why:HeldWhy::from_str(v["why"].as_str()?)?,about:v["about"].as_str().map(str::to_owned),
+    })).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::phone_alerts::{approval_alert, AskKind};
+    #[test]
+    fn job218_phone_delivery_is_once_and_addressed_to_the_current_lease() {
+        let root=std::env::temp_dir().join(format!("locust-alert-{}",crate::invariants::unique_nanos()));
+        std::fs::create_dir_all(&root).unwrap();
+        let io=AlertInputs::new(root.clone());
+        let first=Recipient::acquire(&root).unwrap();
+        assert!(Recipient::acquire(&root).is_err(),"another recipient cannot acquire the live lease");
+        assert!(io.read_phone(first.token(),true).is_empty());
+        io.queue(&approval_alert(Some("Fixture"),AskKind::Approval,Some("approval-fixture")));
+        let mut answer=io.read_phone(first.token(),true);
+        assert_eq!(answer.len(),1);
+        assert!(answer.pop().unwrap().alert().approval_id.is_none(),"phone never sees the card's private id");
+        assert!(io.read_phone(first.token(),true).is_empty(),"lost read answer is not resent");
+        io.queue(&approval_alert(None,AskKind::Question,None));
+        let old=first.token().to_owned();
+        drop(first);
+        let second=Recipient::acquire(&root).unwrap();
+        assert!(io.read_phone(&old,true).is_empty(),"stale recipient cannot claim the old queue after replacement");
+        assert!(io.read_phone(second.token(),false).is_empty(),"old queue cannot be delivered to replacement");
+        assert!(!io.night());
+        io.queue(&approval_alert(None,AskKind::Question,None));
+        assert_eq!(io.read_phone(second.token(),false).len(),1);
+        drop(second);
+        let _=std::fs::remove_dir_all(root);
+    }
+}

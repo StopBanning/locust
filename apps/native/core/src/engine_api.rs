@@ -207,6 +207,10 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn chat_away(&self, _away: bool) {}
     fn chat_startup(&self) {}
     fn chat_shutdown(&self) {}
+    fn alert_event(&self,_event:crate::phone_alert_owner::Event)->Result<(),String>{Err("This engine does not know alerts.".into())}
+    fn alert_held_since(&self,_since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{Vec::new()}
+    fn phone_alert_receipt(&self,_token:&str,_night:bool)->Result<Vec<crate::phone_alert_owner::Delivery>,String>{Err("This engine does not know phone alert receipts.".into())}
+
     /// Ask every running turn to stop and record its ending, without waiting.
     fn shut_down(&self);
     /// Wait until the endings asked for by [`EngineApi::shut_down`] are written.
@@ -373,6 +377,10 @@ impl EngineApi for InProcess {
         crate::chat_host::start_local();
     }
     fn chat_shutdown(&self) { crate::cloud_service::close_owner(); crate::chat_host::stop_local(); }
+    fn alert_event(&self,event:crate::phone_alert_owner::Event)->Result<(),String>{crate::chat_host::alert_event(event)}
+    fn alert_held_since(&self,since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{crate::chat_host::held_alerts(since)}
+    fn phone_alert_receipt(&self,token:&str,night:bool)->Result<Vec<crate::phone_alert_owner::Delivery>,String>{Ok(crate::chat_host::phone_receipt(token,night))}
+
     fn shut_down(&self) {
         crate::cloud_service::close_owner();
         native::shutdown_in_background();
