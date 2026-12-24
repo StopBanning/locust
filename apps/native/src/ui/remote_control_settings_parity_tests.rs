@@ -168,6 +168,14 @@ fn remote_control_press_uses_current_workspace_and_holds_the_switch_until_return
     assert_eq!(launched.recv_timeout(Duration::from_secs(5)).unwrap(), PathBuf::from("/new-project"));
 }
 
+/// The frame a landed answer asks its host for: a data frame, even while an animation has its own repaints due (a plain
+/// `frame` is then a repaint, and reads nothing). An update's wake is scheduled by the next frame and due on the one after.
+fn woken_frame(rt: &mut Runtime<State>) {
+    rt.update_if(|_, tx| { tx.wake_after(Duration::ZERO); false });
+    rt.frame(0.0);
+    rt.frame(0.0);
+}
+
 /// RemoteControlSetting.tsx:13–24. A mounted AI agents card reads at once and
 /// at the one-second deadline, not when an unrelated window frame is drawn.
 #[test]
@@ -222,8 +230,11 @@ fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
     // running that this window shows. It must wake by the card's deadline.
     let wake = rt.wake_deadline().expect("the card asks for its next frame");
     assert!(wake <= due + 0.001, "the window sleeps past the card's read: {wake}");
-    woken.recv_timeout(Duration::from_secs(30)).expect("initial status read wakes the window");
+    // Something else in the window is moving, so its next frame is only a repaint.
+    rt.update_if(|_, tx| { tx.paint_after(Duration::from_millis(33)); false });
     rt.frame(0.0);
+    woken.recv_timeout(Duration::from_secs(30)).expect("initial status read wakes the window");
+    woken_frame(&mut rt);
     let words = |rt: &Runtime<State>| get(&rt.elements(), "remote-control-lede").text.clone().unwrap();
     assert!(words(&rt).starts_with("Off."));
     // The server changes between intervals. A frame, including an unrelated
@@ -234,7 +245,7 @@ fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
     assert!(woken.try_recv().is_err());
     rt.frame(0.002);
     woken.recv_timeout(Duration::from_secs(30)).expect("the one-second read lands with no input");
-    rt.frame(0.0);
+    woken_frame(&mut rt);
     assert!(words(&rt).starts_with("Claude Code reported a problem"));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("fixture server ended")));
     assert!(rt.accessibility_action("settings-nav-appearance", rune::accesskit::Action::Click, None));
@@ -250,7 +261,7 @@ fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
         if ready(&rt, 2.001) { rt.frame(0.0); }
     }
     woken.recv_timeout(Duration::from_secs(30)).expect("the remounted card reads at once");
-    rt.frame(0.0);
+    woken_frame(&mut rt);
     assert!(words(&rt).starts_with("Off."));
 }
 
