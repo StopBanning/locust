@@ -435,3 +435,25 @@ mod tests {
 #[cfg(test)]
 #[path = "queue_survives_tests.rs"]
 mod queue_survives_tests;
+
+#[test]
+fn job214_d4_cloud_queue_fields_round_trip_without_changing_local_rows() {
+    let local = serde_json::json!({"id":"q","key":"mission","text":"words"});
+    let mut row = saved_queued_messages(&serde_json::json!([local.clone()])).unwrap().remove(0);
+    let encoded: serde_json::Value = serde_json::from_str(&serialize_queued(&[row.clone()]).unwrap()).unwrap();
+    assert_eq!(encoded["rows"][0], local);
+    row.cloud_runtime = Some("codex".into());
+    row.cloud_after = Some("mission".into());
+    let encoded = serialize_queued(&[row.clone()]).unwrap();
+    assert_eq!(parse_queued_file(&encoded).unwrap(),vec![row.clone()]);
+    row.cloud_runtime = None;
+    assert!(serialize_queued(&[row]).is_err());
+}
+
+#[test]
+fn job214_d4_named_first_cloud_receipt_binds_its_queued_words() {
+    let mut rows = saved_queued_messages(&serde_json::json!([{"id":"q","key":"pending-start:q-fixture:pending:new","text":"words","cloudRuntime":"codex"}])).unwrap();
+    crate::composer::queue::rekey_start_rows(&mut rows,"pending-start:q-fixture:pending:new","mission",false);
+    assert_eq!(rows[0].key,"mission");
+    assert_eq!(rows[0].cloud_after.as_deref(),Some("mission"));
+}

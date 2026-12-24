@@ -58,7 +58,7 @@ fn shown_cloud_mission(s: &State) -> Option<String> {
         .or_else(|| s.ledger.as_ref().filter(|p| p.conversation.conversation_id.as_deref() == Some(conversation))
             .map(|p| p.snapshot.tip.clone()).filter(|id| s.cloud_computer.cloud_missions.contains(id)))
 }
-pub(crate) fn queued_runtime(s: &State) -> Option<String> {
+fn queued_runtime(s: &State) -> Option<String> {
     if let Some(mission) = shown_cloud_mission(s) {
         if let Some(runtime) = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.iter()
             .find(|m| m.mission_id == mission)).map(|m| m.runtime.as_str())

@@ -608,6 +608,7 @@ fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
     press(&mut rt,"compare-mode-direct");
     rt.update(|s,tx| crate::composer_wiring::drain_queue_after_turn(s,tx));
     landed.recv_timeout(wait).expect("the dispatch reservation wakes the window");
+    assert!(received.try_recv().is_err(), "no launch before the disk receipt is consumed");
     rt.update_if(|s,tx| crate::composer_wiring::poll_queue_io(s,tx));
     assert_eq!(received.recv_timeout(wait).unwrap(),(Some("older".into()),"Follow up there".into(),true,None));
     assert_eq!(world.sends.load(Ordering::SeqCst),0);
@@ -616,6 +617,11 @@ fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
     rt.update_if(|s,tx| crate::poll_data(s,0.0,tx));
     settle(&mut rt);
     assert!(rt.find("queued").is_some());
+    let saved = crate::composer::read_queue(rt.state.data.as_ref().unwrap()).unwrap();
+    assert_eq!(saved.len(),1);
+    assert_eq!(saved[0].cloud_runtime.as_deref(),Some("codex"));
+    assert_eq!(saved[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+    rt.update(|s,tx| crate::composer_wiring::drain_queue_after_turn(s,tx));
     assert!(received.try_recv().is_err());
     assert_eq!(world.sends.load(Ordering::SeqCst),0);
 }

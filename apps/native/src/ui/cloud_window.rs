@@ -1221,7 +1221,7 @@ pub(crate) fn use_stand_in(s: &mut State, make: Make) {
 
 #[path = "cloud_window_send.rs"]
 mod send;
-pub(crate) use send::{queue_route_for_cloud, queue_admission, queued_runtime, Admission, admission, admitted, refused, use_old_stand_in, pending_here, phase_words, submit, uncertain_here};
+pub(crate) use send::{queue_route_for_cloud, queue_admission, Admission, admission, admitted, refused, use_old_stand_in, pending_here, phase_words, submit, uncertain_here};
 
 #[cfg(test)]
 #[path = "cloud_window_stand_in.rs"]
