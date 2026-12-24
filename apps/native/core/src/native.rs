@@ -412,17 +412,8 @@ fn command_for_turn(
         "kilo" => {
             let store = store()
                 .ok_or_else(|| io::Error::other("Native data folder could not be determined"))?;
-            // A run that is no conversation's turn (a panel's) has a Kilo folder of its own, as Electron gives it one in
-            // the temp folder.
-            let own;
-            let home = match kilo_home {
-                Some(home) => home,
-                None => {
-                    own = std::env::temp_dir().join(format!("locust-kilo-{}", new_id()));
-                    std::fs::create_dir_all(&own)?;
-                    &own
-                }
-            };
+            let home = kilo_home
+                .ok_or_else(|| io::Error::other("Kilo run requires an isolated home folder"))?;
             crate::runtime::kilo::command(folder, &store, home)
         }
         _ => crate::runtime::codex::command(),
@@ -2349,8 +2340,20 @@ pub fn handoff_preview(conversation: &str, runtime: &str, reply: &str, left_out_
     }
 }
 
+/// Turns remembered as carried on; the oldest go first (carry-on.ts:92, 98).
+const CARRIED_REMEMBERED: usize = 500;
 /// Turns already carried on, so a second press while the first is starting is refused rather than run twice.
 static CARRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn remember_carried(mission: &str) {
+    let mut carried = crate::invariants::lock(&CARRIED);
+    carried.retain(|m| m != mission);
+    carried.push(mission.to_owned());
+    if carried.len() > CARRIED_REMEMBERED {
+        let drop_n = carried.len() - CARRIED_REMEMBERED;
+        carried.drain(..drop_n);
+    }
+}
 
 /// Turns that have left `RUNNING` and whose ending has not yet said whether it carries them on (main/index.ts run-end:
 /// 'carry on' before 'attention', 0.774), so the window tells of none of them too early.
@@ -2462,7 +2465,7 @@ pub fn carry_with(
     if let Some(was) = crate::door_tools::conversation_folder(&prior.metadata["startedBy"]) {
         folder = Some(crate::door::check_folder(&store, &was).map_err(|why| format!("This conversation worked in {was}: {why}"))?);
     }
-    crate::invariants::lock(&CARRIED).push(mission.to_owned());
+    remember_carried(mission);
     let Some(decision) = decision else {
         let started = resume_from_checkpoint(&store, mission, &prior, teammate, folder.clone(), &mode, model);
         if started.is_err() {
@@ -4948,8 +4951,40 @@ pub fn run_once(teammate: &Teammate, folder: &Path, prompt: &str) -> Result<Stri
     let launch_env = account_launch_env(&store, runtime_name, teammate.account.as_deref())?;
     let model = teammate.model.clone().filter(|m| !m.is_empty() && m != "account-default");
     let session = if runtime_name == "copilot" { Some(uuid_v4().map_err(|e| e.to_string())?) } else { None };
-    let mut command = command_for_turn(runtime_name, folder, model.as_deref(), Mode::Ask, None, prompt, None, session.as_deref(), &[], None, false, None)
-        .map_err(|e| e.to_string())?;
+    struct PanelKiloHome(PathBuf);
+    impl Drop for PanelKiloHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    // A panel Kilo run gets its own temp folder, kept alive until run_once ends and removed on drop.
+    let _kilo_home = if runtime_name == "kilo" {
+        let own = std::env::temp_dir().join(format!("locust-kilo-{}", new_id()));
+        std::fs::create_dir_all(&own).map_err(|e| e.to_string())?;
+        Some(PanelKiloHome(own))
+    } else {
+        None
+    };
+    let mut command = command_for_turn(
+        runtime_name,
+        folder,
+        model.as_deref(),
+        Mode::Ask,
+        None,
+        prompt,
+        None,
+        session.as_deref(),
+        &[],
+        None,
+        false,
+        _kilo_home.as_ref().map(|h| h.0.as_path()),
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(home) = &_kilo_home {
+        for (key, value) in crate::runtime::kilo::isolation_env(&home.0) {
+            command.env(key, value);
+        }
+    }
     command.current_dir(folder);
     for (key, value) in &launch_env {
         command.env(key, value);

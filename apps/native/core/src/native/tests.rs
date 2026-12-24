@@ -4808,6 +4808,8 @@ fn a_run_holds_its_selected_reference_before_binding_the_conversation() {
 
 #[path = "quit_receipt_tests.rs"]
 mod quit_receipt_tests;
+#[path = "carry_and_kilo_bounds_tests.rs"]
+mod carry_and_kilo_bounds_tests;
 #[test]
 fn job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn() {
     // Owns the process-wide running map briefly, so do not overlap a different test's
