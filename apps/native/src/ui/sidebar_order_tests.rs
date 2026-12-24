@@ -313,3 +313,26 @@ fn job216_an_unknown_late_owner_read_keeps_the_newer_assignment() {
     let mark=rt.elements().into_iter().find(|n|!n.exiting&&n.key.as_deref()==Some("conversation-owner-m_owner")).unwrap();
     assert_eq!(mark.label.as_deref(),Some("Else"));
 }
+
+// A read that knew no owner yet, finished but not landed when the person moves the row, is never the answer.
+#[test]
+fn a_list_read_before_a_move_cannot_undo_it() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    store.save_json("teammates.json", &serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren"}]})).unwrap();
+    let mut s = state(vec![mate("tm_wren", "Wren")], vec![conv("m_moved", "completed", None, "")]);
+    s.data = Some(store);
+    s.demo = false;
+    s.mission_owners_known = true;
+    s.recents.request((), |()| Ok(RecentBatch {
+        rows: vec![conv("m_moved", "completed", None, "")], summaries: HashMap::new(), workroom_messages: HashMap::new(),
+        mission_owners: HashMap::new(), relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
+        local: false, total: None, damage: Default::default(),
+    }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let wait = |s: &State| while s.recents.is_pending() { assert!(std::time::Instant::now() < deadline); std::thread::yield_now(); };
+    wait(&s);
+    crate::context_menu::assign_conversation(&mut s, "m_moved", "tm_wren", &mut Tx::default());
+    assert_eq!(s.mission_owners.get("m_moved").map(String::as_str), Some("tm_wren"));
+    wait(&s);
+    assert!(!matches!(s.recents.take(), Some(Ok(old)) if old.rows.iter().any(|row| row.id == "m_moved")), "the read from before the move landed");
+}

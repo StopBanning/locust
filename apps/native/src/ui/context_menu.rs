@@ -444,7 +444,7 @@ fn run(s: &mut State, target: &str, action: &str, tx: &mut Tx) {
 
 /// App.tsx:1051–1083. Persist first; if the shown record is the one
 /// being assigned, keep it open (and keep its route and typed draft).
-fn assign_conversation(s: &mut State, id: &str, teammate_id: &str, tx: &mut Tx) {
+pub(super) fn assign_conversation(s: &mut State, id: &str, teammate_id: &str, tx: &mut Tx) {
     if let Some(reason) = blocked(s, id, ASSIGN_RUNNING) {
         s.status = reason.into();
         s.status_tone = StatusTone::Muted;
@@ -466,6 +466,8 @@ fn assign_conversation(s: &mut State, id: &str, teammate_id: &str, tx: &mut Tx) 
         return;
     }
     s.mission_owners.insert(id.to_owned(), teammate_id.to_owned());
+    // A list read before this move knows the old owner, and rows no longer ask the file again: read it afresh instead.
+    crate::refresh_recent(s);
     let name = s.teammates[index].name.clone();
     if let Some(row) = s.recent.iter_mut().find(|row| row.id == id) {
         row.teammate = name.clone();
