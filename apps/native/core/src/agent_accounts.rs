@@ -42,6 +42,18 @@ pub const OTHER_AGENT: &str = "That account belongs to another agent. Nothing wa
 pub const OTHER_AGENT_FOR_NEW: &str = "That account belongs to another agent. New conversations are unchanged.";
 pub const IN_PROGRESS: &str = "This account is being removed or signed in. Finish that first. Nothing was started.";
 
+/// An account held for a run or a change. Letting go unlocks it, rather than leaving that to the file closing: a program
+/// Locust is starting at that moment holds a copy of every open file until it is running, and the account would look
+/// busy for as long ("This agent is busy…" on a sign-in with nothing running).
+#[derive(Debug)]
+pub(crate) struct Lease(std::fs::File);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Agent {
     Claude,
@@ -354,16 +366,17 @@ impl Accounts {
 
     /// Shared for a live provider process; exclusive for changes to its account.
     /// The caller must choose the environment only after acquiring this lease.
-    pub(crate) fn lease_for_launch(&self, runtime: &str, account: Option<&str>) -> Result<Option<std::fs::File>, String> {
+    pub(crate) fn lease_for_launch(&self, runtime: &str, account: Option<&str>) -> Result<Option<Lease>, String> {
         let Some(id) = account else { return Ok(None); };
         self.allowed()?;
         let found = self.get(id)?;
         if found.agent.as_str() != runtime { return Err(OTHER_AGENT.into()); }
         let file = self.lease_file(id)?;
         file.try_lock_shared().map_err(|_| IN_PROGRESS.to_owned())?;
+        let lease = Lease(file);
         // The account could have been removed while this lease was being opened.
         self.launch_env(runtime, Some(id))?;
-        Ok(Some(file))
+        Ok(Some(lease))
     }
 
     fn detached_in_use(&self, account: &Account) -> bool {
@@ -371,10 +384,10 @@ impl Accounts {
             && self.root.parent().is_none_or(|data| crate::claude_background::named_account_in_use(data, &account.id))
     }
 
-    fn change_lease(&self, id: &str, busy: &str) -> Result<std::fs::File, String> {
+    fn change_lease(&self, id: &str, busy: &str) -> Result<Lease, String> {
         let file = self.lease_file(id)?;
         file.try_lock().map_err(|_| busy.to_owned())?;
-        Ok(file)
+        Ok(Lease(file))
     }
 
     fn allowed(&self) -> Result<(), String> {

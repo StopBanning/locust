@@ -571,7 +571,7 @@ pub enum BringInOutcome {
 
 /// Host hooks for `BackgroundRuns` (CLI runner, session lookup, bring-in, clock, change notice).
 pub trait BackgroundHost {
-    fn account_use_lease(&self, _account: Option<&str>) -> Result<Option<std::fs::File>, String> { Ok(None) }
+    fn account_use_lease(&self, _account: Option<&str>) -> Result<Option<crate::agent_accounts::Lease>, String> { Ok(None) }
     fn replace_receipt(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         fs::rename(from, to)
     }
