@@ -58,7 +58,7 @@ fn version() -> Result<String, CloudDispatchError> {
     // Never ask the local account to sign in for a cloud turn: just a held
     // discovery answer or the existing bounded --version probe.
     crate::agents::held_answer().and_then(|rows| rows.into_iter().find(|r| r.id == "codex" && r.installed).and_then(|r| r.version))
-        .or_else(|| crate::runtime::discovery::find().ok().and_then(|path| Codex::installed_version(&path)))
+        .or_else(|| crate::runtime::discovery::find().ok().and_then(|path| crate::runtime::codex::installed_version(&path)))
         .ok_or_else(|| refused("Locust could not tell which Codex is installed here."))
 }
 
