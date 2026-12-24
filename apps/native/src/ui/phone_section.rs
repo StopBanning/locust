@@ -1345,19 +1345,17 @@ fn pick_way(s: &mut State, wifi: bool) {
     }
 }
 
-fn with_phone_link(s: &mut State, work: impl FnOnce(&PhoneAnywhere) -> PhoneAnywhereSettings) {
+fn with_phone_link(s: &mut State, work: impl FnOnce(&PhoneAnywhere) -> PhoneAnywhereSettings + Send + 'static) {
     if s.phone_anywhere_link.phone_busy() { return; }
     if locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone").is_some()
         || !s.phone_anywhere.as_ref().is_some_and(|phone| phone.enabled)
     {
         return;
     }
-    let Some(live) = s.phone_anywhere_link.live.as_ref() else {
-        s.phone_anywhere_link.settings_failure = Some(CHANGE_FAILED);
-        return;
-    };
-    s.phone_anywhere_link.settings_failure = None;
-    s.phone_anywhere = Some(work(live));
+    // PhoneSettings.tsx:76–79,176–179,207 awaits these changes under the
+    // same busy gate as pairing. Remove can wait for the relay's 10s reply;
+    // even the local switches share that serial lock and save the pairing.
+    request_phone_work(s, move |live, _| PhoneWorkReply::settings(work(&live)));
 }
 
 fn pair_phone(s: &mut State) {
@@ -1366,13 +1364,15 @@ fn pair_phone(s: &mut State) {
 }
 
 fn remove_phone(s: &mut State, id: &str) {
-    with_phone_link(s, |live| live.remove(id));
+    let id = id.to_owned();
+    with_phone_link(s, move |live| live.remove(&id));
 }
 
 fn set_full_window(s: &mut State, id: &str) {
-    with_phone_link(s, |live| {
+    let id = id.to_owned();
+    with_phone_link(s, move |live| {
         let on = live.settings().devices.iter().any(|d| d.id == id && d.desk == Some(true));
-        live.set_desk(id, !on)
+        live.set_desk(&id, !on)
     });
 }
 
@@ -2310,7 +2310,7 @@ mod tests {
             self.frames.lock().unwrap().push(val.clone());
             let kind = val.get("t").and_then(serde_json::Value::as_str).unwrap_or("");
             let id = val.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
-            if matches!(kind, "pair-open" | "github-open" | "github-close") && id.is_some() {
+            if matches!(kind, "pair-open" | "github-open" | "github-close" | "remove") && id.is_some() {
                 let held = self.pair_open_hold.lock().unwrap().clone();
                 if let Some(held) = held { held(); }
             }
@@ -3110,9 +3110,11 @@ mod tests {
         pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.enabled && a.connected));
         assert!(!rt.state.phone_anywhere.as_ref().unwrap().night_approvals);
         set_night_approvals(&mut rt.state);
+        pump_until(&mut rt, "night approvals on receipt", |s| !s.phone_anywhere_link.phone_busy() && s.phone_anywhere.as_ref().unwrap().night_approvals);
         assert!(rt.state.phone_anywhere.as_ref().unwrap().night_approvals, "the first press turns them on");
         assert!(rt.state.phone_anywhere_link.live.as_ref().unwrap().settings().night_approvals);
         set_night_approvals(&mut rt.state);
+        pump_until(&mut rt, "night approvals off receipt", |s| !s.phone_anywhere_link.phone_busy() && !s.phone_anywhere.as_ref().unwrap().night_approvals);
         assert!(!rt.state.phone_anywhere.as_ref().unwrap().night_approvals, "the second press turns them off");
     }
 
@@ -3710,6 +3712,71 @@ mod tests {
         click_key(&mut rt2, "phone-way-wifi");
         assert!(!rt2.state.phone_anywhere_link.is_live(), "switching to Wi-Fi should drop PhoneAnywhere");
         assert_eq!(rt2.state.phone_anywhere.as_ref().map(|a| a.enabled), Some(false));
+    }
+
+    // PhoneSettings.tsx:76–79,176–179. A paired device's actual Remove
+    // awaits the same busy request as Full window while the window stays live.
+    #[test]
+    fn job210_phone_remove_holds_only_its_request_and_wakes_after_relay_answers() {
+        let (_root, store) = temp_store("held-remove");
+        let relay = FakeRelay::new();
+        let mut rt = headless_phone_window(store, &relay);
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.connected));
+        let device = pair_desk_browser(&mut rt, &relay).device;
+        let remove_key = format!("phone-remove-{device}");
+        let desk_key = format!("phone-desk-{device}");
+        let (wake, wakes) = std::sync::mpsc::channel();
+        rt.update(|s, _| setup(s, Arc::new(move || { let _ = wake.send(()); })));
+
+        // First drive the same worker road through the real Full window switch.
+        click_key(&mut rt, &desk_key);
+        pump_until(&mut rt, "Full window off receipt", |s| !s.phone_anywhere_link.phone_busy()
+            && s.phone_anywhere.as_ref().unwrap().devices.iter().any(|d| d.id == device && d.desk != Some(true)));
+        assert!(by_key(&rt.elements(), &desk_key).is_some());
+        assert!(!all_text(&rt.elements()).contains(FULL_WINDOW));
+        click_key(&mut rt, &desk_key);
+        pump_until(&mut rt, "Full window on receipt", |s| !s.phone_anywhere_link.phone_busy()
+            && s.phone_anywhere.as_ref().unwrap().devices.iter().any(|d| d.id == device && d.desk == Some(true)));
+        assert!(all_text(&rt.elements()).contains(FULL_WINDOW));
+
+        let (entered, enter) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let released = Mutex::new(released);
+        let ui = std::thread::current().id();
+        *relay.pair_open_hold.lock().unwrap() = Some(Arc::new(move || {
+            let worker = std::thread::current().id();
+            let _ = entered.send(worker);
+            // A synchronous red implementation returns without deadlocking;
+            // the actual identity assertion below identifies its bad road.
+            if worker != ui { let _ = released.lock().unwrap().recv_timeout(Duration::from_secs(30)); }
+        }));
+        click_key(&mut rt, &remove_key);
+        assert_ne!(enter.recv_timeout(Duration::from_secs(30)).expect("Remove reaches the relay"), ui,
+            "the paired-device removal waited on the window thread");
+        assert!(!by_key(&rt.elements(), &remove_key).expect("Remove stays drawn until the answer").focusable);
+        assert!(!by_key(&rt.elements(), &desk_key).expect("other device actions are held too").focusable);
+        click_key(&mut rt, &remove_key);
+        assert!(enter.try_recv().is_err(), "a second click starts no removal");
+        rt.update(|_, tx| tx.focus_key("how-it-works-phone"));
+        rt.frame(0.05);
+        rt.key(rune::Key::Text(" ".into()).into());
+        rt.frame(0.05);
+        assert!(by_key(&rt.elements(), "how-it-works-phone-text").is_some(), "window answers a real key while held");
+        while wakes.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            wakes.recv_timeout(end.saturating_duration_since(std::time::Instant::now())).expect("Remove answer wakes the window");
+            rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
+            rt.frame(0.0);
+            if !rt.state.phone_anywhere_link.phone_busy()
+                && by_key(&rt.elements(), &remove_key).is_none() { break; }
+            assert!(std::time::Instant::now() < end, "the removed row is still on screen");
+        }
+        assert_eq!(sent(&relay, "remove"), 1);
+        assert!(rt.state.phone_anywhere.as_ref().unwrap().devices.is_empty());
+        assert!(by_key(&rt.elements(), "phone-switch").unwrap().focusable);
     }
 
     // PhoneSettings.tsx:76–83,159–160: keep the button's words, hold the request,
