@@ -9,13 +9,14 @@ use crate::settings_panel::components::{note, setting_row, settings_box};
 use rune::TextStyle;
 use chrono::{DateTime, Utc};
 use locust_core::your_account::{
-    AccountSyncState, BringHereResult, YourAccount, YourAccountStatus,
+    AccountSyncState, YourAccount, YourAccountStatus,
 };
 use std::sync::{Arc, Mutex};
 use std::path::PathBuf;
 use std::time::Duration;
 use locust_core::your_account::{AccountLink, YourAccountOptions};
 use locust_core::profile_sync::SyncAccountRemote;
+#[cfg(test)]
 use locust_core::own_models::SecretBox;
 
 #[path = "your_account_armed.rs"]
