@@ -299,7 +299,11 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     if let Some((scope, status)) = acct.owner.as_ref().and_then(|o| o.event.lock().unwrap_or_else(|e| e.into_inner()).take()) {
-        if acct.scope.as_ref() == Some(&scope) { acct.status = status; changed = true; }
+        if acct.scope.as_ref() == Some(&scope)
+            && (scope.is_none() || status.signed_in.is_some()) {
+            acct.status = status;
+            changed = true;
+        }
     }
     if acct.running.is_some() && !acct.job.is_pending() {
         let kind = acct.running.take().unwrap();
@@ -307,9 +311,14 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             if acct.scope.as_ref() == Some(&answer.scope) {
                 match answer.result {
                     Ok((status, code)) => {
-                        acct.status = status;
-                        if let Some(code) = code { acct.code = Some(code); }
-                        if acct.failure.as_deref() == Some(READ_FAILED) { acct.failure = None; }
+                        // A worker can lose its scoped phone link before the
+                        // phone's own receipt reaches the window. Only that
+                        // receipt can establish a definite new signed-out scope.
+                        if answer.scope.is_none() || status.signed_in.is_some() {
+                            acct.status = status;
+                            if let Some(code) = code { acct.code = Some(code); }
+                            if acct.failure.as_deref() == Some(READ_FAILED) { acct.failure = None; }
+                        }
                     }
                     Err(why) => {
                         if kind.user_action() || matches!(kind, Work::SyncDue) {

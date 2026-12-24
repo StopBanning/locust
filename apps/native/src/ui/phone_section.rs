@@ -4987,6 +4987,40 @@ mod tests {
     }
 
     #[test]
+    fn job217_account_read_cannot_sign_out_before_the_phone_receipt_lands() {
+        let (_root, store) = temp_store("account-early-phone-receipt");
+        let relay = FakeRelay::new();
+        let mut rt = account_window(store, &relay, Arc::new(AccountSecrets::default()), Arc::new(AccountRemote::default()));
+        account_sign_in(&mut rt, &relay);
+        // The real sign-out worker has answered but the window has not yet
+        // received its own phone receipt. Pump only the account, not Phone.
+        press_key(&mut rt, "phone-github-btn");
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while rt.state.phone_anywhere_link.shared.live().unwrap().account_identity().is_some() {
+            assert!(std::time::Instant::now() < end, "real phone sign-out ended");
+            std::thread::yield_now();
+        }
+        assert!(rt.state.phone_anywhere_link.phone_busy());
+        rt.update(|s, tx| {
+            crate::your_account_section::read(s);
+            crate::your_account_section::poll(s, s.frame_clock, tx);
+        });
+        loop {
+            rt.update(|s, tx| { crate::your_account_section::poll(s, s.frame_clock, tx); });
+            rt.frame(0.016);
+            if crate::your_account_section::test_idle(&rt.state) { break; }
+            assert!(std::time::Instant::now() < end, "old-scope account read answered");
+            std::thread::yield_now();
+        }
+        assert!(rt.find("account-switch").is_some(), "an unread phone receipt is unknown, not signed out");
+        account_pump(&mut rt, "definite phone receipt", |s| !s.phone_anywhere_link.phone_busy()
+            && s.settings_panel.account.status.signed_in.is_none());
+        assert!(rt.find("account-switch").is_none());
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
+    }
+
+    #[test]
     fn job217_account_unknown_read_keeps_the_landed_card_and_restore_stays_explicitly_unavailable() {
         let (_root, store) = temp_store("account-unknown");
         let relay = FakeRelay::new();
