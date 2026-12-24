@@ -1507,3 +1507,6 @@ mod read_error_tests;
 #[cfg(all(test,unix))]
 #[path = "opencode_cloud_tests.rs"]
 mod cloud_tests;
+
+#[cfg(all(test,unix))]
+pub(crate) use cloud_tests::SERVER as CLOUD_TEST_SERVER;

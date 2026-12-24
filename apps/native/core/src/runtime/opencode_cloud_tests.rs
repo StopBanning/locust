@@ -5,7 +5,7 @@ use crate::cloud_computer::CloudComputerHost;
 use crate::cloud_turn_dispatch::CloudTarget;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
-const SERVER: &str = r#"#!/usr/bin/env python3
+pub(crate) const SERVER: &str = r#"#!/usr/bin/env python3
 import base64, json, re, sys, threading, time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,7 +56,7 @@ class H(BaseHTTPRequestHandler):
             mark('new-session')
             return self.answer({'id':'fixture-session'})
         if self.path=='/session/fixture-session/prompt_async':
-            assert v['parts'][0]['text']=='fixture prompt'
+            assert 'fixture prompt' in v['parts'][0]['text'] and str(root.parent) not in v['parts'][0]['text']
             assert v['model']=={'providerID':'fixture','modelID':'model'}
             assert v['variant']=='high'
             mark('prompt')
