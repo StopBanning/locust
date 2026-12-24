@@ -3,7 +3,7 @@
 //! A native ledger acknowledgement, not target preparation, permits launch.
 //! There is no retry: losing either side leaves the durable Working receipt.
 use super::*;
-use crate::runtime::{codex::Codex, claude::Claude};
+use crate::runtime::{codex::Codex, claude::Claude, opencode_serve::Serve};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 enum Notice {
@@ -17,6 +17,7 @@ pub(crate) type Launch = Arc<dyn Fn(&CloudComputerHost<'_>, &CloudTarget, &str, 
 pub(crate) enum NativeDriver {
     Codex(Codex),
     Claude(Claude),
+    OpenCode(Serve),
 }
 pub(crate) type NativeLaunch = Arc<dyn Fn(&CloudComputerHost<'_>, &CloudTarget, Option<&str>, Option<&str>, &Path) -> Result<NativeDriver, String> + Send + Sync>;
 
@@ -36,7 +37,7 @@ impl DispatchRuntime for NativeRuntime {
     fn preflight(&self, input: &Dispatch) -> Result<(), CloudDispatchError> {
         // Only native admission can construct this private per-request bridge,
         // after common policy/spend/slot gates, and only for its exact Send.
-        if input != &self.exact || !matches!(input.runtime.as_str(), "codex" | "claude") || self.requested_stop() {
+        if input != &self.exact || !matches!(input.runtime.as_str(), "codex" | "claude" | "opencode") || self.requested_stop() {
             return Err(CloudDispatchError::RuntimeStartFailed { message: CLOSED.into() });
         }
         Ok(())
@@ -68,6 +69,9 @@ impl DispatchRuntime for NativeRuntime {
     fn opencode(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &[String], _: &CloudRunControl<'_>) -> bool { false }
     fn codex_with_gh(&self, host: &CloudComputerHost<'_>, target: &CloudTarget, bin: &str, _: &[String], gh: &Path, control: &CloudRunControl<'_>) -> bool {
         self.launch_driver(host, target, Some(bin), gh, control)
+    }
+    fn opencode_with_gh(&self, host: &CloudComputerHost<'_>, target: &CloudTarget, _: &[String], gh: &Path, control: &CloudRunControl<'_>) -> bool {
+        self.launch_driver(host, target, None, gh, control)
     }
     fn claude_with_gh(&self, host: &CloudComputerHost<'_>, target: &CloudTarget, call: CloudSpawnCall, gh: &Path, control: &CloudRunControl<'_>) -> bool {
         self.launch_driver(host, target, Some(&call.path), gh, control)
@@ -171,6 +175,13 @@ pub(crate) fn begin_on_native(
     let model = input.model.clone();
     let runtime = input.runtime.clone();
     begin_on_driver(service, input, stop, say, Arc::new(move |host, target, bin, version, gh| {
+        // OpenCode 1 is installed to the cloud host's known npm prefix and
+        // speaks HTTP over its authenticated local forward, never a local
+        // executable. Claude/Codex require their installation receipt's bin.
+        if runtime == "opencode" {
+            let port = crate::cloud_computer::runner::free_port().map_err(|_| "No port was free.")?;
+            return host.open_code_transport(target, mode, port)?.start_open_code(host, gh).map(NativeDriver::OpenCode);
+        }
         let bin = bin.ok_or("Your cloud computer did not say where its copy of the agent is.")?;
         match runtime.as_str() {
             "codex" => host.codex_transport(target, bin, version)?.start_codex(host, gh).map(NativeDriver::Codex),

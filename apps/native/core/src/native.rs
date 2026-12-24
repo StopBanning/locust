@@ -6059,6 +6059,10 @@ mod tests;
 #[path = "native/cloud_start_tests.rs"]
 mod cloud_start_tests;
 
+#[cfg(all(test,unix))]
+#[path = "native/cloud_opencode_tests.rs"]
+mod cloud_opencode_tests;
+
 #[cfg(test)]
 #[path = "long_history_tests.rs"]
 mod long_history_tests;

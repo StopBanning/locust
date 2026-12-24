@@ -1323,6 +1323,40 @@ pub(crate) fn native_fixture_claude_service(
     (service, settlements)
 }
 
+#[cfg(unix)]
+struct OpenCodeFixturePorts {
+    base: Fake,
+    exe: PathBuf,
+    settlements: Arc<AtomicUsize>,
+}
+#[cfg(unix)]
+impl Ports for OpenCodeFixturePorts {
+    fn gh_path(&self) -> Option<PathBuf> { Some(self.exe.clone()) }
+    fn gh(&self, exe: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        assert_eq!(exe, self.exe);
+        if req.args.get(1).is_some_and(|arg| arg == "ssh") {
+            let script = req.args.last().unwrap();
+            if script.contains("opencode-ai@1.18.27") { return output("1.18.27\n"); }
+            if script.contains("--numstat") { self.settlements.fetch_add(1, Ordering::SeqCst); }
+        }
+        self.base.gh(exe, req)
+    }
+    fn git(&self, req: GitRequest<'_>) -> CommandAnswer { self.base.git(req) }
+    fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> { panic!("no real sign-in") }
+}
+
+#[cfg(unix)]
+pub(crate) fn native_fixture_open_code_service(
+    store: &crate::store::Store, folder: &Path, exe: PathBuf,
+) -> (CloudService, Arc<AtomicUsize>) {
+    let settlements = Arc::new(AtomicUsize::new(0));
+    let service = CloudService::with_ports(true, native_fixture_paths(store, folder), CloudServiceHooks::default(), Arc::new(OpenCodeFixturePorts {
+        base:Fake { available:true, looks:Default::default(), counts:Default::default() },
+        exe, settlements:settlements.clone(),
+    }));
+    (service, settlements)
+}
+
 #[test]
 fn job213_startup_sweep_never_settles_a_newly_admitted_cloud_mission() {
     let files = Files::new();
