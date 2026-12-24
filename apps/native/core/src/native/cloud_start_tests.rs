@@ -147,7 +147,7 @@ fn a_cloud_send_checks_the_real_native_gates_and_never_falls_through_to_local() 
 fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once() {
     use std::sync::atomic::AtomicUsize;
     const CHILD: &str = "LOCUST_TEST_NATIVE_CLOUD_ROUTE";
-    if std::env::var_os(CHILD).is_some() {
+    if let Some(which) = std::env::var_os(CHILD) {
         let f = Fixture::new();
         let store = f.store();
         let root = f.root.join("work").canonicalize().unwrap();
@@ -155,12 +155,16 @@ fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once
         let _free_routes = crate::model_lists::hold_free_routes_for_test(false);
         let _policy = Policy::with(json!({}));
         let launches = Arc::new(AtomicUsize::new(0));
-        let service = crate::cloud_service::native_fixture_service(&store, &root, true);
-        // The synthetic previous ledger and its native cloud receipt agree.
-        let mut prior = LedgerWriter::create_runtime_with(&store, "mission_prior", "previous words", "synthetic-model", "codex", "codex", &["app-server".into()], None,
-            &json!({"cwd":root,"workspaceId":crate::workspace_settings::workspace_id_for(&root),"mode":"ask","cloudComputer":true})).unwrap();
-        prior.append("run.completed", json!({"runtimeThreadId":"prior-thread"}), Some("prior-thread")).unwrap();
-        drop(prior);
+        let missing = which == "setup";
+        let service = if missing { crate::cloud_service::native_fixture_missing_service(&store) }
+            else { crate::cloud_service::native_fixture_service(&store, &root, which != "sign-in") };
+        if !missing {
+            // The synthetic previous ledger and its native cloud receipt agree.
+            let mut prior = LedgerWriter::create_runtime_with(&store, "mission_prior", "previous words", "synthetic-model", "codex", "codex", &["app-server".into()], None,
+                &json!({"cwd":root,"workspaceId":crate::workspace_settings::workspace_id_for(&root),"mode":"ask","cloudComputer":true})).unwrap();
+            prior.append("run.completed", json!({"runtimeThreadId":"prior-thread"}), Some("prior-thread")).unwrap();
+            drop(prior);
+        }
         let store_launch = store.clone();
         let launch_count = launches.clone();
         let service_store = store.clone();
@@ -207,8 +211,18 @@ for line in sys.stdin:
             }))
         })));
         let mut job = f.send();
-        job.conversation = Some("mission_prior".into());
-        let started = crate::engine_process::cloud_send_loopback(job, Origin { mode: Some(Mode::Ask), window_send_id: Some("fixture-send".into()), ..Default::default() }).unwrap();
+        if !missing { job.conversation = Some("mission_prior".into()); }
+        let answer = crate::engine_process::cloud_send_loopback(job, Origin { mode: Some(Mode::Ask), window_send_id: Some("fixture-send".into()), ..Default::default() });
+        if which != "run" {
+            if missing { assert!(matches!(answer, Err(CloudDispatchError::CloudSetupNeeded { .. }))); }
+            else { assert!(matches!(answer, Err(CloudDispatchError::CloudSignInNeeded { .. }))); }
+            assert_eq!(launches.load(Ordering::SeqCst),0);
+            assert_eq!(fs::read_dir(store.ledger_dir().unwrap()).map(|dir| dir.count()).unwrap_or(0),usize::from(!missing));
+            assert!(running_ids().is_empty());
+            cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
+            return;
+        }
+        let started = answer.unwrap();
         let id = started.turn.unwrap();
         assert_eq!(started.conversation_id, "mission_prior");
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -227,6 +241,8 @@ for line in sys.stdin:
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once");
-    let output = Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD,"1").env("LOCUST_NATIVE_CLOUD","1").output().unwrap();
-    assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    for which in ["setup","sign-in","run"] {
+        let output = Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD,which).env("LOCUST_NATIVE_CLOUD","1").output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{which}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    }
 }

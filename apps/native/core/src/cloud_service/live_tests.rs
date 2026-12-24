@@ -1288,3 +1288,26 @@ fn job213_startup_sweep_never_settles_a_newly_admitted_cloud_mission() {
     assert_eq!(ports.counts.load(Ordering::Relaxed),0);
     assert_eq!(crate::cloud_turns::recorded_state(&path,"mission_prior"),Some(CloudTurnState::Working));
 }
+
+struct MissingComputer(Fake);
+impl Ports for MissingComputer {
+    fn gh_path(&self) -> Option<PathBuf> { self.0.gh_path() }
+    fn gh(&self, _: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        if req.args.first().is_some_and(|arg| arg == "api") {
+            return CommandAnswer { code:1,stdout:vec![],stderr:vec![] };
+        }
+        assert_eq!(req.args.get(1).map(String::as_str),Some("list"),"a Send may not create or install");
+        output("[]")
+    }
+    fn git(&self, req: GitRequest<'_>) -> CommandAnswer { self.0.git(req) }
+    fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> { panic!("Send may not sign in") }
+}
+pub(crate) fn native_fixture_missing_service(store: &crate::store::Store) -> CloudService {
+    CloudService::with_ports(true, CloudServicePaths {
+        receipt_file:store.root().join("cloud-computers.json"),
+        electron_turns:store.electron().join("cloud-turns.json"),
+        native_turns:store.root().join("cloud-turns.json"),
+    }, CloudServiceHooks::default(), Arc::new(MissingComputer(Fake {
+        available:true, looks:Default::default(), counts:Default::default()
+    })))
+}
