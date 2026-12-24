@@ -4965,10 +4965,6 @@ impl ColumnFiles {
         }
     }
 
-    pub(super) fn file(&self, s: &State, path: &str) -> Option<PathBuf> {
-        self.file_at(&self.current_folder(s)?, path).ok()
-    }
-
     pub(super) fn file_for_copy(&self, s: &State, path: &str) -> Result<PathBuf, Option<&'static str>> {
         let root = self.current_folder(s).ok_or(None)?;
         self.file_at(&root, path).map_err(|why| match why {

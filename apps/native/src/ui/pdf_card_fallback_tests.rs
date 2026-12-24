@@ -209,6 +209,9 @@ fn job217_a_first_and_replacement_pdf_read_keep_the_composer_responsive() {
     keep(&dir.0, "Report.pdf", crate::pdf::ReadablePdf {
         pdf: "Report.pdf".into(), text: None, pictures: vec![], pages: 3,
     });
+    // The fixture itself saved a new remembered receipt, including its
+    // path/stamp. Measure the real poll, not the fixture's preparation.
+    assert!(FILE_CHECKS.with(|n| n.replace(0)) > 0, "the fixture wrote its replacement receipt");
     let (entered, starts) = std::sync::mpsc::channel();
     let (release, held) = std::sync::mpsc::channel();
     rt.update(move |s,_| *s.pdf_cards.read_stamp.get_mut() = Some(Box::new(move |key| {
