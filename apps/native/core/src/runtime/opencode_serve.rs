@@ -183,6 +183,7 @@ struct CloudConnection {
     encoded_auth: String,
     folder: std::path::PathBuf,
     confirmed: bool,
+    prompt_sent: Arc<AtomicBool>,
     closing: Option<&'static AtomicBool>,
     abort_sent: bool,
 }
@@ -310,6 +311,7 @@ impl Serve {
         }
     }
     /// No command construction from this machine's OpenCode config.
+    #[cfg(unix)]
     pub(crate) fn new_cloud(
         command: Command, port: u16, password: String, folder: std::path::PathBuf,
     ) -> Self {
@@ -319,16 +321,18 @@ impl Serve {
             encoded_password: base64(password.as_bytes()),
             encoded_auth: base64(format!("opencode:{password}").as_bytes()),
             password, folder,
-            confirmed: false, closing: None, abort_sent: false,
+            confirmed: false, prompt_sent: Arc::new(AtomicBool::new(false)), closing: None, abort_sent: false,
         });
         serve
     }
 
+    #[cfg(unix)]
     pub(crate) fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
         self.cancel = cancel;
         self
     }
 
+    #[cfg(unix)]
     pub(crate) fn with_cloud_closing(mut self, closing: &'static AtomicBool) -> Self {
         if let Some(cloud) = &mut self.cloud { cloud.closing = Some(closing); }
         self
@@ -340,6 +344,7 @@ impl Serve {
 
     /// Closing the transport is distinct from an explicit /abort. Only a
     /// provider end belonging to our admitted prompt certifies settlement.
+    #[cfg(unix)]
     pub(crate) fn close_cloud_connection(mut self) -> super::codex::CloudEnd {
         let end = if self.cloud.as_ref().is_some_and(|c| c.confirmed) {
             super::codex::CloudEnd::Confirmed
@@ -590,8 +595,14 @@ impl Serve {
         let end = self.own_end.clone();
         let sid = self.session_shared.clone();
         let overflow = self.overflow.clone();
+        let cloud_prompt = self.cloud.as_ref().map(|c| c.prompt_sent.clone());
         std::thread::spawn(move || {
-            read_events(BufReader::new(response.into_reader()), &tx, &end, &sid, &overflow);
+            let reader = BufReader::new(response.into_reader());
+            if let Some(prompt) = cloud_prompt {
+                read_events_inner(reader, &tx, &end, &sid, &overflow, Some(&prompt));
+            } else {
+                read_events(reader, &tx, &end, &sid, &overflow);
+            }
             gone.store(true, Ordering::Release);
         });
         self.session = if let Some(id) = &t.resume {
@@ -663,7 +674,9 @@ impl Serve {
         }
         self.prompted = true;
         let (api, receipt, path) = (api.clone(), self.receipt.clone(), format!("/session/{}/prompt_async", encoded(&self.session)));
+        let cloud_prompt = self.cloud.as_ref().map(|c| c.prompt_sent.clone());
         std::thread::spawn(move || {
+            if let Some(prompt) = cloud_prompt { prompt.store(true, Ordering::Release); }
             let sent = api.request(&path, Some(&body)).map(|_| ()).map_err(|e| e.to_string());
             *crate::invariants::lock(&receipt) = Some(sent);
         });
@@ -820,6 +833,7 @@ impl Serve {
                     (p["info"]["id"].as_str(), p["info"]["role"].as_str())
                 {
                     if self.prompted
+                        && self.cloud.as_ref().is_none_or(|c| c.prompt_sent.load(Ordering::Acquire))
                         && self.prompt_id.is_none()
                         && role == "user"
                         && p["info"]["sessionID"] == self.session.as_str()
@@ -1371,12 +1385,23 @@ pub(crate) fn event_channel() -> (mpsc::SyncSender<io::Result<Value>>, Receiver<
 
 /// Reads the server's event stream into the queue until it ends, overflows or nobody is listening.
 pub(crate) fn read_events(
-    mut r: impl BufRead,
+    r: impl BufRead,
     tx: &mpsc::SyncSender<io::Result<Value>>,
     end: &AtomicBool,
     sid: &Mutex<Option<String>>,
     overflow: &AtomicBool,
 ) {
+    read_events_inner(r, tx, end, sid, overflow, None);
+}
+fn read_events_inner(
+    mut r: impl BufRead,
+    tx: &mpsc::SyncSender<io::Result<Value>>,
+    end: &AtomicBool,
+    sid: &Mutex<Option<String>>,
+    overflow: &AtomicBool,
+    cloud_prompt: Option<&AtomicBool>,
+) {
+    let mut saw_cloud_prompt = false;
     let mut data = String::new();
     loop {
         let mut line = vec![];
@@ -1406,9 +1431,21 @@ pub(crate) fn read_events(
             let parsed = serde_json::from_str::<Value>(&data);
             data.clear();
             if let Ok(v) = parsed {
+                // The reader can end a blocked approval before the driver
+                // reads its terminal. A replayed idle from a previous turn
+                // on that same remote session MUST NOT close a new card.
+                let props = &v["properties"];
+                if cloud_prompt.is_some_and(|sent| sent.load(Ordering::Acquire))
+                    && v["type"] == "message.updated" && props["info"]["role"] == "user"
+                    && props["info"]["id"].is_string()
+                    && crate::invariants::lock(sid).as_deref().is_some_and(|id| props["info"]["sessionID"] == id)
+                {
+                    saw_cloud_prompt = true;
+                }
                 if v["type"] == "session.idle"
+                    && (cloud_prompt.is_none() || saw_cloud_prompt)
                     && crate::invariants::lock(sid).as_deref()
-                        == v["properties"]["sessionID"].as_str()
+                        == props["sessionID"].as_str()
                 {
                     end.store(true, Ordering::Relaxed);
                 }
