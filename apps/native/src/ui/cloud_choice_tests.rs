@@ -496,3 +496,13 @@ fn job213_b_cloud_send_uses_the_normal_start_worker_and_returns_its_packet_once(
     assert_eq!(world.sends.load(Ordering::SeqCst), 0);
     assert!(received.try_recv().is_err());
 }
+
+#[test]
+fn a_refused_cloud_send_does_not_leave_its_scout_card_for_the_next_send() {
+    let (world, mut rt) = cloud_send_box("codex");
+    world.cloud.blocked_dispatch.store(true, Ordering::SeqCst);
+    rt.update(|s, _| s.scout.pending_send_card_id = Some("card-1".into()));
+    press(&mut rt, "idle-starter-0");
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+    assert_eq!(rt.state.scout.pending_send_card_id, None);
+}

@@ -3680,10 +3680,12 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             // A session on the cloud computer is not a session on this
             // machine. Electron codex-mission.ts:2209–2216 clears the resume
             // id on either direction of that switch. The native ledger's
-            // mark permits this even with cloud features switched off.
-            let was_cloud = prior.cloud;
+            // mark permits this even with cloud features switched off; a turn
+            // Electron sent there has no mark, only its cloud receipt.
+            let was_cloud = prior.cloud
+                || (prior.runtime == runtime_name && prior.thread.is_some() && cloud_turn(tip));
             if was_cloud {
-                if origin.started_by.is_some() {
+                if prior.cloud && origin.started_by.is_some() {
                     return Err("Choose where to continue this cloud conversation before sending another turn.".into());
                 }
                 cold = Some((cold_earlier(tip, &job.prompt), false));

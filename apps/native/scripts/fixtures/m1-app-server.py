@@ -25,10 +25,12 @@ base = scenario[len('resume-'):] if scenario.startswith('resume-') else ('succes
 # `rewind`: an edited earlier message starts again COLD from the turn before it (thread/start, never thread/resume),
 # told what was said up to there.
 rewinding = scenario == 'rewind'
+# `cold`: a follow-up whose session is not on this computer starts again (thread/start), told what was said.
+cold = scenario == 'cold'
 sealed_mode = scenario in ('sealed', 'sealed-asking', 'sealed-scout-look')
 # `no-model`: the account default, so no model is named on the turn.
 no_model = scenario == 'no-model'
-if approving or scenario == 'resume-undone' or rewinding or sealed_mode or no_model or scenario == 'auto':
+if approving or scenario == 'resume-undone' or rewinding or cold or sealed_mode or no_model or scenario == 'auto':
     base = 'success'
 SANDBOX = 'workspace-write' if (approving or qa_mode or scenario in ('cards-edit-check', 'cards-review-notes', 'cards-attached')) else 'read-only'
 # `auto`: Auto mode, once the workspace allows it, runs on the widest sandbox.
@@ -37,7 +39,7 @@ if scenario == 'auto':
 thread_sandbox = SANDBOX
 POLICY = 'untrusted' if approving else 'never'
 APPROVE_DECISION = 'accept' if scenario == 'approve-allow' else ('reject' if scenario == 'approve-deny' else 'decline')
-PROMPT = 'Synthetic follow-up' if (resuming or rewinding) else 'Synthetic prompt'
+PROMPT = 'Synthetic follow-up' if (resuming or rewinding or cold) else 'Synthetic prompt'
 def send(v):
     print(json.dumps(dict(jsonrpc='2.0', **v)), flush=True)
 def notify(method, **params):
@@ -137,6 +139,8 @@ for line in sys.stdin:
             assert 'PR #9 minor lint' in text and text.index('PR #9 minor lint') < text.index(PROMPT), text
         if rewinding:
             assert 'The person went back to an earlier point in this conversation and changed their message there.' in text and 'Asked: "Synthetic prompt"' in text and 'Hello world' in text, text
+        if cold:
+            assert 'Asked: "Synthetic prompt"' in text and 'Hello world' in text and 'went back to an earlier point' not in text, text
         assert ('model' not in p) if no_model else p['model'] in synthetic_models, p
         send(dict(id=msg['id'], result={'turn':{'id':'turn_fake'}}))
         notify('turn/started', turn={'id':'turn_fake'})
