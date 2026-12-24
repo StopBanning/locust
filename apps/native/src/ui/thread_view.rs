@@ -397,7 +397,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         let blocked = send_blocked_now(s);
         let send_enabled =
             (own_command::bang(&s.draft.text).is_some() || can_send(s) || queueing || stopping)
-                && !(stopping && cancelling);
+                && !(stopping && cancelling)
+                && !crate::cloud_window::pending_here(s);
         // Choose the action and its spoken name together. Queue is a deferral, not a solid Send.
         use crate::look::controls::SendState;
         let (send_state, button_label) = if stopping {
@@ -991,6 +992,17 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                     .w_full()
                     .wrap(),
             );
+        }
+        if let Some(phase) = crate::cloud_window::phase_words(s) {
+            composer_stack = composer_stack.child(status_line(&phase, p.muted).key("cloud-send-phase"));
+        }
+        if let Some(held) = crate::cloud_window::uncertain_here(s) {
+            // Never restore an unconfirmed transport answer as a new send.
+            composer_stack = composer_stack.child(col().key("cloud-send-uncertain").w_full()
+                .child(text("Your cloud computer did not answer. Your message may already have been sent — check the conversation before pressing Send.")
+                    .font(type_::LABEL).color(p.amber).wrap())
+                .child(text(held.words.clone()).font(type_::BODY).color(p.text).wrap())
+                .children((!held.files.is_empty()).then(|| text(composer::attachment_label(held.files.len())).font(type_::LABEL).color(p.muted))));
         }
         if let Some(note) = crate::send_away::refusal(s).or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref()) {
             composer_stack = composer_stack.child(

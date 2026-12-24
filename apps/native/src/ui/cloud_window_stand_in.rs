@@ -73,6 +73,7 @@ impl StandIn {
 }
 
 impl Port for StandIn {
+    fn dispatch_attached(&self) -> bool { true }
     fn ask(&self, request: Request) -> Result<Arc<dyn Answer>, String> {
         if self.closed.load(Ordering::SeqCst) {
             return Err("Locust is closing. That cloud request was not started.".into());

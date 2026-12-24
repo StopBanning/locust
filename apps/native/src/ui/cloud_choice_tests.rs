@@ -262,3 +262,152 @@ fn job212_a_off_keeps_the_old_maker_menu_and_opencode_absence_with_no_cloud_owne
         assert!(port(&rt.state).is_none());
     }
 }
+
+// ---- 212 B: the send packet is held by its exact asynchronous request ----------------------------
+
+fn cloud_send_box(runtime: &str) -> (World, Runtime<State>) {
+    use locust_core::cloud_turns::{CloudAgentState, CloudComputerReading, Codespace};
+    let (world, mut rt) = window(runtime, true, false, None);
+    press(&mut rt, "compare-mode-chip");
+    press(&mut rt, if runtime == "opencode" { "compare-mode-cloud" } else { "compare-mode-computer" });
+    world.cloud.last(check).answer(Ok(Reply::Folder(CloudFolder {
+        repo: "example/fixture".into(), branch: Some("main".into()),
+        computer: Some(CloudComputerReading {
+            computer: Codespace {
+                name: "owned-computer".into(), display_name: "Locust".into(),
+                state: "Available".into(), repository: "example/fixture".into(), last_used_at: None,
+            },
+            agents: [("claude".into(), CloudAgentState::SignedIn), ("codex".into(), CloudAgentState::SignedIn)].into_iter().collect(),
+            hours_this_month: None,
+        })
+    })));
+    poll_cloud(&mut rt);
+    assert!(rt.find("cloud-setup-dialog").is_none());
+    (world, rt)
+}
+
+fn is_dispatch(r: &Request) -> bool { matches!(r, Request::Dispatch(_)) }
+
+#[test]
+// App.tsx:5969–5983: no setup is purchased on Send; the typed refusal restores
+// the exact original packet and opens the question over its actual folder.
+fn job212_b_the_held_send_asks_once_and_setup_refusal_gives_the_words_and_files_back() {
+    use locust_core::{cloud_turn_dispatch::CloudDispatchError, cloud_turns::CloudSetup};
+    let (world, mut rt) = cloud_send_box("opencode");
+    press(&mut rt, "composer");
+    rt.paste("Check the report");
+    rt.update(|s, _| s.attached = vec![".locust/attachments/report.txt".into()]);
+    settle(&mut rt);
+    press(&mut rt, "send");
+    assert_eq!(world.cloud.count(is_dispatch), 1);
+    assert_eq!(world.cloud.count(|r| matches!(r, Request::Setup { .. })), 0);
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+    let req = world.cloud.requests().into_iter().find(is_dispatch).unwrap();
+    let Request::Dispatch(dispatch) = req else { unreachable!() };
+    assert_eq!(dispatch.runtime, "opencode");
+    assert_eq!(dispatch.folder, world.root.join("folder"));
+    assert!(dispatch.prompt.contains("Check the report"));
+    assert!(dispatch.prompt.contains(".locust/attachments/report.txt"));
+    assert!(rt.state.draft.text.is_empty());
+    // While the owner is held, the window still types, but cannot send twice.
+    press(&mut rt, "composer");
+    rt.paste("A newer note");
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "A newer note");
+    let tree = rt.accessibility_tree();
+    assert!(tree.nodes.iter().find(|(_, node)| node.author_id() == Some("send")).unwrap().1.is_disabled(), "the drawn Send is off");
+    press(&mut rt, "send");
+    assert_eq!(world.cloud.count(is_dispatch), 1);
+    assert!(rt.state.flight.is_none(), "no local mission was recorded");
+    let reply = Reply::Dispatch(Err(CloudDispatchError::CloudSetupNeeded {
+        message: "Your cloud computer for this repository is not set up yet.".into(),
+        setup: CloudSetup { repo: "example/fixture".into(), branch: Some("main".into()), permission: false },
+    }));
+    world.cloud.last(is_dispatch).answer(Ok(reply));
+    poll_cloud(&mut rt);
+    assert!(rt.find("cloud-setup-SetUp").is_some());
+    assert_eq!(rt.state.draft.text, "Check the report\n\nA newer note");
+    assert_eq!(rt.state.attached, [".locust/attachments/report.txt"]);
+    assert_eq!(rt.state.draft_return_note.as_deref(), Some("Not sent: your cloud computer is not set up for this repository yet. Your message is back in the box."));
+    assert_eq!(world.cloud.count(|r| matches!(r, Request::Setup { .. })), 0);
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+// App.tsx:5985–5995 and Composer.tsx:1323–1340: the answer is addressed
+// to the box where the words were written, even after navigation.
+fn job212_b_sign_in_refusal_returns_to_its_own_conversation_not_the_next_teammate() {
+    use locust_core::{cloud_turn_dispatch::CloudDispatchError, cloud_turns::CloudSignIn};
+    let (world, mut rt) = cloud_send_box("codex");
+    rt.update(|s, _| crate::composer_wiring::sync_draft_key(s));
+    press(&mut rt, "composer");
+    rt.paste("Read my note");
+    settle(&mut rt);
+    press(&mut rt, "send");
+    let held = world.cloud.last(is_dispatch);
+    press(&mut rt, "teammate-scout");
+    press(&mut rt, "composer");
+    rt.paste("Other conversation");
+    settle(&mut rt);
+    held.answer(Ok(Reply::Dispatch(Err(CloudDispatchError::CloudSignInNeeded {
+        message: "Codex is not signed in on your cloud computer yet.".into(),
+        sign_in: CloudSignIn { computer: "owned-computer".into(), repo: "example/fixture".into(), agent: CloudAgent::Codex },
+    }))));
+    poll_cloud(&mut rt);
+    assert_eq!(rt.state.draft.text, "Other conversation");
+    assert!(rt.find("cloud-setup-SignIn").is_some(), "{:?}", words(&rt));
+    assert_eq!(rt.state.cloud_computer.setup.as_ref().and_then(|d| d.agent), Some(CloudAgent::Codex));
+    // Dismiss the offer; returning to the first conversation reveals its own draft.
+    press(&mut rt, "cloud-setup-Close");
+    press(&mut rt, "teammate-codec");
+    assert_eq!(rt.state.draft.text, "Read my note");
+    assert!(world.sends.load(Ordering::SeqCst) == 0);
+    assert_eq!(world.cloud.count(is_dispatch), 1);
+}
+
+#[test]
+// shared/start-phase.ts:27–34: preparation words come from the held request,
+// not from a local turn's start phase. The full thread live line still needs
+// an engine admission receipt.
+fn job212_b_a_held_cloud_request_shows_each_readying_phase_and_an_unknown_answer_is_not_resent() {
+    use locust_core::{cloud_service::Progress, cloud_turns::CloudStartPhase::*};
+    let (world, mut rt) = cloud_send_box("opencode");
+    press(&mut rt, "composer");
+    rt.paste("One cloud request");
+    settle(&mut rt);
+    press(&mut rt, "send");
+    let held = world.cloud.last(is_dispatch);
+    for (phase, words_here) in [
+        (CloudMaking, "Making your cloud computer, about a minute"),
+        (CloudWaking, "Waking your cloud computer, about a minute and a half"),
+        (CloudInstalling, "Setting up OpenCode on your cloud computer"),
+        (CloudBringing, "Bringing this folder to your cloud computer"),
+    ] {
+        held.step(Progress::Prepare(phase));
+        poll_cloud(&mut rt);
+        assert!(words(&rt).iter().any(|t| t == words_here), "{:?}", words(&rt));
+    }
+    held.answer(Err(CloudComputerError::Other("The cloud worker stopped before it finished.".into())));
+    poll_cloud(&mut rt);
+    assert!(rt.find("cloud-send-uncertain").is_some());
+    assert!(words(&rt).iter().any(|t| t == "One cloud request"));
+    assert!(rt.state.draft.text.is_empty());
+    for _ in 0..3 { poll_cloud(&mut rt); }
+    assert_eq!(world.cloud.count(is_dispatch), 1);
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+// codex-mission.ts:1686–1689: a named local account cannot be carried there.
+fn job212_b_an_added_account_refuses_before_the_port_and_keeps_the_box() {
+    let (world, mut rt) = cloud_send_box("codex");
+    rt.update(|s, _| s.teammates[0].account = Some("local-account".into()));
+    press(&mut rt, "composer");
+    rt.paste("Keep this draft");
+    settle(&mut rt);
+    press(&mut rt, "send");
+    assert_eq!(world.cloud.count(is_dispatch), 0);
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+    assert_eq!(rt.state.draft.text, "Keep this draft");
+    assert!(words(&rt).iter().any(|t| t.contains("Added accounts run on this computer.")), "{:?}", words(&rt));
+}

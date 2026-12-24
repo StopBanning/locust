@@ -56,6 +56,9 @@ pub(crate) trait Port: Send + Sync {
     fn ask(&self, request: Request) -> Result<Arc<dyn Answer>, String>;
     /// Quit: stop taking requests and cancel what waits on the person. Never waits.
     fn close(&self);
+    /// A cloud send requires an engine-owned admission endpoint, not simply a
+    /// cloud service capable of opening SSH. The default refuses it.
+    fn dispatch_attached(&self) -> bool { false }
 }
 
 impl Port for CloudService {
@@ -150,6 +153,8 @@ pub(crate) struct CloudWindow {
     last_choice_box: Option<String>,
     check_path: Option<PathBuf>,
     /// The pull request's message on each change card, lent to its box.
+    pending_sends: Vec<send::Pending>,
+    uncertain_sends: std::collections::HashMap<String, crate::composer::BoxDraft>,
     pub(crate) pull_request_messages: std::collections::HashMap<String, rune::TextEdit>,
 }
 
@@ -255,6 +260,7 @@ pub(crate) fn poll(s: &mut State, frame_drawn: bool) -> bool {
     changed |= poll_act(s);
     changed |= poll_setup(s);
     changed |= poll_chat_choice(s);
+    changed |= send::poll(s);
     // A change card's answer landed off the window's thread: draw it.
     changed |= crate::messages::cloud_answers_waiting();
     changed
@@ -436,7 +442,7 @@ pub(crate) fn choice_unknown(s: &State) -> bool {
     {
         return choice.is_some() && selected_agent(s).is_none();
     }
-    offered_agent(s).is_some() && latest_mission(s).is_some_and(|(key, mission)|
+    latest_mission(s).is_some_and(|(key, mission)|
         s.cloud_computer.restore_checked.get(&key) != Some(&mission))
 }
 
@@ -518,7 +524,6 @@ fn poll_chat_choice(s: &mut State) -> bool {
     if s.cloud_computer.choices.contains_key(&key)
         || s.cloud_computer.restore_checked.get(&key) == Some(&mission)
         || s.cloud_computer.restore_failed.get(&key) == Some(&mission)
-        || offered_agent(s).is_none()
     {
         s.cloud_computer.restore_wait = None;
         return changed;
@@ -533,9 +538,11 @@ fn poll_chat_choice(s: &mut State) -> bool {
         match answer {
             Ok(Reply::Of(Some(_))) => {
                 cw.restore_checked.insert(key.clone(), mission);
-                let Some(agent) = offered_agent(s) else { return false; };
+                // Keep the cloud identity even if the current picker cannot
+                // offer the route. Changing a model is not consent to run here.
+                let opencode = offered_agent(s) == Some(None);
                 clear_other_kinds(s);
-                s.cloud_computer.choices.insert(key, Some(if agent.is_none() { ChatChoice::OpenCode } else { ChatChoice::Computer }));
+                s.cloud_computer.choices.insert(key, Some(if opencode { ChatChoice::OpenCode } else { ChatChoice::Computer }));
             }
             Ok(Reply::Of(None)) => { cw.restore_checked.insert(key, mission); }
             _ => { cw.restore_failed.insert(key, mission); }
@@ -1051,6 +1058,10 @@ pub(crate) fn card_port(s: &State) -> Option<(Arc<dyn Port>, Option<Waker>)> {
 pub(crate) fn use_stand_in(s: &mut State, make: Make) {
     s.cloud_computer.make = Some(make);
 }
+
+#[path = "cloud_window_send.rs"]
+mod send;
+pub(crate) use send::{pending_here, phase_words, submit, uncertain_here};
 
 #[cfg(test)]
 #[path = "cloud_window_stand_in.rs"]

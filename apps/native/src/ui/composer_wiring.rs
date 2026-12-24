@@ -1058,6 +1058,7 @@ fn ask_comparison(s: &mut State, typed: &str) {
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
     s.decision_press = None;
+    if crate::cloud_window::pending_here(s) { return; }
     // Nothing goes while the allow card waits (Composer.tsx `submit`'s `commandAsk !== undefined`).
     if s.demo || s.own_commands.ask.is_some() {
         return;
@@ -1104,9 +1105,8 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         s.composer_note = Some(crate::cloud_window::CHOICE_UNKNOWN.into());
         return;
     }
-    // Cloud must not fall through to a local turn while its admission is being connected.
-    if crate::cloud_window::selected_agent(s).is_some() {
-        s.composer_note = Some("Cloud computer turns are not ready in this version.".into());
+    // Cloud's exact box belongs to its preparation request until it answers.
+    if crate::cloud_window::pending_here(s) || crate::cloud_window::submit(s, &typed) {
         return;
     }
     if crate::background_runs::pending(s) {
@@ -1232,6 +1232,11 @@ pub(super) fn queue_phase(s: &State) -> &'static str {
 }
 
 pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, stop_now: bool) {
+    if crate::cloud_window::selected_agent(s).is_some() || crate::cloud_window::choice_unknown(s)
+        || crate::cloud_window::pending_here(s) {
+        s.composer_note = Some("Not sent: Cloud is not available in this window.".into());
+        return;
+    }
     if s.queue_io.blocked() || s.queue_in_flight.is_some()
         || !crate::send_away::owns_queue(s)
         || queue_key_now(s).as_deref() != Some(key)
@@ -1250,6 +1255,10 @@ pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, 
 }
 
 pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
+    // Existing queue receipts belong to the local admission road. Do not
+    // consume them or arm an automatic resend on an unsupported cloud route.
+    if crate::cloud_window::selected_agent(s).is_some() || crate::cloud_window::choice_unknown(s)
+        || crate::cloud_window::pending_here(s) { return; }
     read_app_queue(s);
     if s.queue_io.blocked() || s.queue_in_flight.is_some() { return; }
     // A Send now still out: its rows are off the queue until the run answers, and nothing behind them goes first.

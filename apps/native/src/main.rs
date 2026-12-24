@@ -1593,7 +1593,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     // A starter, folder confirmation, or queue acknowledgement can reach
     // the shared local entry without submit_composer. The engine wire cannot
     // admit a cloud turn yet; never reinterpret a chosen/unknown cloud as local.
-    if cloud_window::choice_unknown(s) || cloud_window::selected_agent(s).is_some() {
+    if cloud_window::choice_unknown(s) || cloud_window::selected_agent(s).is_some() || cloud_window::pending_here(s) {
         s.composer_note = Some(if cloud_window::choice_unknown(s) {
             cloud_window::CHOICE_UNKNOWN.into()
         } else {
