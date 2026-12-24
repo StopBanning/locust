@@ -72,6 +72,25 @@ pub(crate) fn queue_route_for_cloud(s: &State) -> (Option<String>, Option<String
     let tip = shown_cloud_mission(s);
     (runtime, tip)
 }
+/// Paint-only explanation for an addressed row that cannot go. Do not read
+/// the store, ask the owner or start a provider just to draw the queue.
+pub(crate) fn queue_hold_reason(s: &State, row: &composer::QueuedRow, running: bool) -> Option<&'static str> {
+    if let Some(runtime) = &row.cloud_runtime {
+        if !s.cloud_computer.switch || s.engine != Some(crate::Kind::Native) {
+            return Some("held — Cloud computer is not available in this window");
+        }
+        if !offered_agent(s).is_some_and(|agent| agent.map_or("opencode", CloudAgent::as_str) == runtime) {
+            return Some("held — choose the agent that was picked for this cloud message");
+        }
+        if !running && row.cloud_after.is_none() {
+            return Some("held — the cloud turn before this message was not confirmed");
+        }
+    } else if selected_agent(s).is_some() || shown_cloud_mission(s).is_some() || choice_unknown(s) {
+        return Some("held — the place for this queued message is not confirmed");
+    }
+    None
+}
+
 pub(crate) fn queue_admission(s: &State, row: &composer::QueuedRow) -> Result<Option<Admission>, String> {
     let Some(runtime) = &row.cloud_runtime else {
         if selected_agent(s).is_some() || shown_cloud_mission(s).is_some() || choice_unknown(s) || pending_here(s) { return Err(CHOICE_UNKNOWN.into()); }

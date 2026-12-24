@@ -241,7 +241,7 @@ pub(super) fn queue_verdict_for(s: &State, row: &composer::QueuedRow) -> (bool, 
     let (running, phase) = queued_run(s, row);
     (running, composer::queued_verdict(composer::VerdictInput {
         running, phase, on_screen: queue_key_now(s).as_deref() == Some(row.key.as_str()),
-        restored: row.restored, held: row.held.as_deref(),
+        restored: row.restored, held: row.held.as_deref().or_else(|| crate::cloud_window::queue_hold_reason(s, row, running)),
     }))
 }
 
