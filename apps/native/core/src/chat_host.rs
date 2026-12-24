@@ -149,7 +149,7 @@ fn build_options(dir: std::path::PathBuf) -> ChatLinkOptions {
         start: Arc::new(start_turn),
         read: Arc::new(read_mission),
         live: Arc::new(is_mission_live),
-        carried: Arc::new(|_| false),
+        carried: Arc::new(|id| native::may_tell_of_end(id) == Some(false)),
         waiting: Arc::new(|| {
             native::waiting_approvals()
                 .into_iter()
@@ -633,7 +633,22 @@ pub fn managed_refusal() -> Option<String> {
     crate::org_policy::feature_refusal(Some(&crate::org_policy::current()), "chatApps")
 }
 
+#[cfg(test)]
+pub(crate) fn test_carried_in_link(id: &str) -> bool {
+    let Some(store)=native::store() else { return false };
+    (build_options(store.root().to_path_buf()).carried)(id)
+}
+
+#[cfg(test)]
+pub(crate) static TEST_END_OBSERVER: Mutex<Option<(std::path::PathBuf, std::sync::mpsc::Sender<(String, Option<bool>)>)>> = Mutex::new(None);
+
 pub fn on_run_ended(mission_id: &str) {
+    #[cfg(test)]
+    if let Some((root, sender)) = crate::invariants::lock(&TEST_END_OBSERVER).as_ref() {
+        if native::store().is_some_and(|store| store.root() == root) {
+            let _=sender.send((mission_id.to_owned(), native::may_tell_of_end(mission_id)));
+        }
+    }
     if let Some(h) = host() {
         h.discord.on_run_ended(mission_id);
         h.slack.on_run_ended(mission_id);

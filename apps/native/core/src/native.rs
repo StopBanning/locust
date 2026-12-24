@@ -4836,7 +4836,6 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             // After the relay's and rooms' own endings, before Scout's (main/index.ts run-end steps).
             crate::approval_record_note::on_run_ended(&memory_store, &memory_id);
             crate::scout::host::on_run_ended(&memory_store, &memory_id);
-            crate::chat_host::on_run_ended(&memory_id);
             // Last of the hosts' steps: a message an app queued behind this turn starts the next one (app_queue.rs).
             if !switching { crate::app_queue::on_run_ended(&memory_id); }
             #[cfg(any(test, feature = "test-hooks"))]
@@ -4851,6 +4850,8 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             }
             // The window may tell of this turn now (main/index.ts: 'attention' runs after 'carry on').
             drop(unsaid);
+            // The linked chat must see the same settled carry-on decision as attention.
+            crate::chat_host::on_run_ended(&memory_id);
             if let Some(checked_turn) = checked_turn {
                 if let Some(result) = check_result {
                     run_check_fix(

@@ -223,12 +223,30 @@ fn says_whether_a_turn_was_carried_on_before_the_window_may_tell_of_its_limit_an
         let looked = (running_ids().iter().any(|r| r == id), may_tell_of_end(id));
         crate::invariants::lock(&saw).push(looked);
     }));
+    let (chat_saw, chat_end) = std::sync::mpsc::channel();
+    *crate::invariants::lock(&crate::chat_host::TEST_END_OBSERVER) = Some((t.store().root().to_path_buf(), chat_saw));
+    struct ForgetChatObserver;
+    impl Drop for ForgetChatObserver {
+        fn drop(&mut self) { crate::invariants::lock(&crate::chat_host::TEST_END_OBSERVER).take(); }
+    }
+    let _observer = ForgetChatObserver;
     let ran_out = send(job(&t, None, "Synthetic prompt")).unwrap().conversation_id;
     wait("the turn that ran out to be carried on", || !carried_from(&t, &ran_out).is_empty() && may_tell_of_end(&ran_out).is_some());
     // Out of the running turns and not yet told: the window waits for carry on, as attention waits in Electron.
     assert_eq!(*crate::invariants::lock(&seen), [(false, None)]);
     assert_eq!(carried_from(&t, &ran_out)[0]["startedBy"]["for"], "plan", "it was carried on because its plan ran out");
     assert_eq!(may_tell_of_end(&ran_out), Some(false), "a turn carried on raises no limit toast");
+    // index.ts keeps the chat's carried flag from carryOn.carried, after
+    // carry on. Inspect the real link option and actual native end callback.
+    assert!(crate::chat_host::test_carried_in_link(&ran_out), "the linked chat uses the engine's settled carried fact");
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    loop {
+        let (id, answer)=chat_end.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the chat received the turn's end");
+        if id==ran_out {
+            assert_eq!(answer,Some(false),"the chat may not answer before automatic carry-on is decided");
+            break;
+        }
+    }
     for m in carried_from(&t, &ran_out) {
         finished(m["missionId"].as_str().unwrap());
     }
