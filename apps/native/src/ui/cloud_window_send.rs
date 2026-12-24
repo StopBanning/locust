@@ -44,7 +44,10 @@ pub(crate) fn submit(s: &mut State, typed: &str) -> bool {
     let teammate = target.teammate.name.clone();
     let pick = target.pick(s);
     let model = pick.map(|p| p.model.clone()).or_else(|| target.teammate.model.clone());
-    let account = pick.and_then(|p| p.account.as_ref()).or(target.teammate.account.as_ref());
+    let account = match pick.and_then(|p| p.account.as_ref()) {
+        Some(explicit) => explicit.as_ref(),
+        None => target.teammate.account.as_ref(),
+    };
     let mode = target.mode(s, runtime);
     // Same check and order as codex-mission.ts:1686–1689, before asking the port.
     if let Some(why) = locust_core::org_policy::turn_refusal(Some(&locust_core::org_policy::current()), runtime, model.as_deref(), &mode, true, account.is_some()) {
