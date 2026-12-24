@@ -3785,6 +3785,20 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     if runtime_name == "cursor" && mode.sandbox() == "read-only" && crate::cursor_config::connectors_held_in(store.root(), &folder) {
         return Err(CURSOR_CONNECTORS_HELD.into());
     }
+    // main/index.ts:10117–10119: only a valid, explicitly supplied issue
+    // in the teammate's own copy gets an issue branch. A named app folder,
+    // shared project, or comparison copy is not that peer.repositoryRoot.
+    // Reuse the guarded local git runner; a refused checkout is not a
+    // refused start. Do this before constructing the command or records.
+    if repository_root.is_some()
+        && !origin.started_by.as_ref().is_some_and(|by| by["kind"] == "mcp" && by["folder"].as_str().is_some())
+        && let Some(issue) = origin.issue.as_ref().and_then(|issue| crate::github_issues::StartedIssue::from_json(&issue.to_json()))
+    {
+        let _ = crate::github_issues::checkout_issue_branch(
+            &|args, cwd| crate::worktrees::run_git(args, cwd, Duration::from_secs(30)).map_err(|error| error.message),
+            &folder, issue.number, &issue.title,
+        );
+    }
     let checkpoint_prompt = job.prompt.clone();
     // A switch starts the new agent with the brief, not the bare reply, and records the brief as the turn's words.
     if handoff.is_none() && let Some(switch) = &switched {
