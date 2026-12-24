@@ -2672,7 +2672,7 @@ mod tests {
         link(&mut s.phone_anywhere_link);
         let mut rt = rune::Runtime::new(
             s,
-            |s, _| section(s, &Palette::new(true)),
+            |s, _| if phone_settings_showing(s) { section(s, &Palette::new(true)) } else { el() },
             (1200.0, 1400.0),
             rune::Env::new(true, 1.0),
         );
@@ -3977,9 +3977,11 @@ mod tests {
         });
         // A drawn code in a navigation frame does not get a free second data poll.
         rt.poll = None;
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Conversation));
         rt.frame(0.0);
-        assert!(rt.has_pending_input() || rt.wake_deadline().is_some_and(|at| at <= 0.0),
-            "the actual phone row requests a clock-owning frame");
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Settings));
+        rt.frame(0.0);
+        assert!(rt.has_pending_input(), "the remounted phone row queues its layout wake");
         rt.poll = Some(poll_window);
         rt.frame(0.0);
         let count = sent(&relay, "pair-open");
