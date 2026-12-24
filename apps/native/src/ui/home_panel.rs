@@ -876,16 +876,19 @@ fn team_templates(s: &State, l: &crate::look::controls::Look) -> El {
     let ease = rune::Curve::tween(crate::look::motion::seconds_from_millis(hover_ms), rune::Easing::EASE);
     let tight = s.home.fit.tight;
     let gap = l.t.px("space-3");
+    let import = chip_button(l,TEAM_FROM_IMAGE).key("home-team-from-image").cursor(rune::Cursor::Pointer);
+    let import = if crate::people_panel::team_import_busy(s) { import.disabled(true).hit() } else {
+        import.on_press_tx(|s:&mut State,tx:&mut Tx| {
+            if crate::pages::is(s,crate::pages::Page::Home) && templates_reachable(s) {
+                crate::people_panel::import_team_from_image(s,tx);
+            }
+        })
+    };
     let header = row().key("home-templates-top").w_full().gap(l.t.px("space-4")).center_y()
         .child(text(START_WITH_A_TEAM).key("home-templates-heading").role("heading").level(2)
             .font(type_::HOME_SECTION_HEAD.lh(type_::HOME_SECTION_HEAD.size * type_::LEADING))
             .color(l.c("text-secondary")).grow(1.0))
-        .child(chip_button(l, TEAM_FROM_IMAGE).key("home-team-from-image").cursor(rune::Cursor::Pointer)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
-                if crate::pages::is(s, crate::pages::Page::Home) && templates_reachable(s) {
-                    crate::people_panel::import_team_from_image(tx);
-                }
-            }))
+        .child(import)
         // TeamTemplates.tsx:48–50 and shell.css:22373–22375: the icon is not part of the button's name.
         .child(chip_surface(l, NEW_TEAMMATE).key("home-templates-new-teammate").ml(gap).cursor(rune::Cursor::Pointer)
             .child(crate::look::controls::glyph(l, &crate::look::icons::PLUS, 13.0, Some(l.c("chip-text")))

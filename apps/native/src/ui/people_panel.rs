@@ -198,6 +198,12 @@ pub(super) struct Panel {
     answer_hover: Option<String>,
     /// What adding a team from an image did, said on the Team screen under its header (App.tsx:8024-8054 `teamNotice`).
     pub team_notice: Option<String>,
+    team_import_picking: bool,
+    team_import: Option<TeamImport>,
+    #[cfg(test)]
+    import_hold: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    import_read_hold: Option<Box<dyn FnOnce() + Send>>,
 }
 // Electron SavedApprovalRules.tsx:164–172 limits user edits on this field, not submitted commands elsewhere.
 struct RuleTrial(TextEdit);
@@ -378,6 +384,9 @@ fn request_read(s: &mut State, kind: ReadKind) {
     });
 }
 fn read_profile(store: &crate::store::Store, kind: ReadKind, folder: Option<&str>) -> ReadAnswer {
+    read_profile_with_team(store, kind, folder, None)
+}
+fn read_profile_with_team(store: &crate::store::Store, kind: ReadKind, folder: Option<&str>, team: Option<Result<Value,String>>) -> ReadAnswer {
     let mut answer = ReadAnswer { month: None, roster: None, profile: None, memories: None };
     match kind {
         ReadKind::Memory => answer.memories = Some(people::memories(store)),
@@ -390,7 +399,7 @@ fn read_profile(store: &crate::store::Store, kind: ReadKind, folder: Option<&str
             answer.profile = Some((|| {
                 // Use the same team read for profile and activity; no
                 // second ledger scan on the UI or in another month job.
-                let team = people::team(store)?;
+                let team = team.unwrap_or_else(|| people::team(store))?;
                 let memories = people::memories(store)?;
                 let changed_since = changed_in_folder(&memories, folder);
                 answer.roster = Some(roster_activity(store, &team));
@@ -1317,11 +1326,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .children(known_team.then(|| text(format!("{count} {}", if count == 1 { "teammate" } else { "teammates" }))
             .font(type_::BODY).color(l.c("text-muted"))))
         .child(rune::spacer());
-    let mut header_actions = row().gap(l.t.px("space-3")).center_y()
-        .child(crate::look::controls::ghost_button(&l, "Add team from image").border_layout().help("Add the teammates on a Locust team card").key("team-import-image").on_press_tx(|s: &mut State, tx: &mut Tx| {
-            // App.tsx:8028: a new try clears what the last one said.
-            if team_is_shown(s) { s.people_panel.team_notice = None; import_team_from_image(tx); }
-        }));
+    let add = crate::look::controls::ghost_button(&l, "Add team from image").border_layout().help("Add the teammates on a Locust team card").key("team-import-image");
+    let add = if team_import_busy(s) { add.disabled(true).hit() } else {
+        add.on_press_tx(|s: &mut State, tx: &mut Tx| {
+            if team_is_shown(s) { import_team_from_image(s,tx); }
+        })
+    };
+    let mut header_actions = row().gap(l.t.px("space-3")).center_y().child(add);
     if count > 0 {
         header_actions = header_actions.child(crate::look::controls::ghost_button(&l, "Share team").border_layout().help("Save your team as an image anyone with Locust can add").key("team-share").on_press(|s: &mut State| {
             if !team_is_shown(s) || s.people_panel.share_card_open
@@ -4072,34 +4083,129 @@ fn draw_share_card(picture: &ShareCardPicture, path: &std::path::Path) -> std::i
     rune::render::write_png(path, w, h, &target.read(&gpu.device))
 }
 
-pub(super) fn import_team_from_image(tx: &mut Tx) {
+struct TeamImport {
+    scope: ReadScope,
+    visit: u64,
+    from_home: bool,
+    revision: u64,
+    job: Latest<TeamImportAnswer>,
+}
+struct TeamImportAnswer {
+    notice: Option<String>,
+    accepted: bool,
+    profile: Option<TeamActivity>,
+    roster: Option<(Value,Vec<Teammate>)>,
+}
+pub(super) fn team_import_busy(s:&State)->bool {
+    s.people_panel.team_import_picking || s.people_panel.team_import.is_some()
+}
+/// App.tsx:7962–7990: the picture chooser returns before adding the team and
+/// reading the new roster. Keep the known roster and only one accepted import.
+pub(super) fn import_team_from_image(s: &mut State, tx: &mut Tx) {
+    if team_import_busy(s) { return; }
+    s.people_panel.team_notice = None;
+    s.people_panel.team_import_picking = true;
+    let scope = ReadScope::current(s);
+    let store = s.data.clone();
+    let from_home = crate::pages::is(s, crate::pages::Page::Home);
+    let visit = s.page_visit;
+    let ws = current_workspace_id(s);
     let options = rune::FileDialogOptions {
         title: "Add team from image".into(),
         ..Default::default()
-    }
-    .filter("PNG image", &["png"]);
-    tx.open_file(options, |s: &mut State, answer, _tx| {
+    }.filter("PNG image", &["png"]);
+    tx.open_file(options, move |s: &mut State, answer, _tx| {
+        s.people_panel.team_import_picking = false;
         let Ok(Some(path)) = answer else { return };
-        let Some(store) = s.data.clone() else { return };
-        let ws = current_workspace_id(s);
-        let notice = match locust_core::team_card::import_team_card_file(&store, &store, ws.as_deref(), &path) {
-            Ok(res) => {
-                reload(s);
-                s.team = Latest::default();
-                s.home.first_launch_done = true;
-                s.people_panel.error.clear();
-                team_notice_words(&res)
-            }
-            Err(e) => Some(e),
-        };
-        let Some(notice) = notice else { return };
-        // From Home, the Team screen is where the team, and this sentence, are (App.tsx:8034,8041).
-        if !crate::pages::is(s, crate::pages::Page::Team) || s.people_panel.memory_tab || s.people_panel.tab == 2 {
-            crate::pages::show(s, crate::pages::Page::Conversation);
-            open_team(s);
-        }
-        s.people_panel.team_notice = Some(notice);
+        let (Some(store),Some(scope)) = (store,scope) else { return };
+        // A chooser issued for a different data folder or project must not
+        // write there on behalf of the newly shown project.
+        if ReadScope::current(s).as_ref() != Some(&scope) { return; }
+        let team_revision = s.people_panel.team_revision;
+        let routine_revision = s.routines.read_revision;
+        let rule_revision = s.people_panel.rule_removals.revision;
+        let note_at_press = s.people_panel.note.text.clone();
+        let asked = scope.clone();
+        let job = s.waiting.sibling().own_workers();
+        #[cfg(test)]
+        let hold = s.people_panel.import_hold.take();
+        #[cfg(test)]
+        let read_hold = s.people_panel.import_read_hold.take();
+        // An accepted import owns its store, not the window's later screen.
+        job.request(path,move |path| {
+            let failed = |why| TeamImportAnswer {notice:Some(why),accepted:false,profile:None,roster:None};
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(test)]
+                if let Some(hold)=hold {hold();}
+                let result = match locust_core::team_card::import_team_card_file(&store,&store,ws.as_deref(),&path) {
+                    Ok(result) => result,
+                    Err(why) => return failed(why),
+                };
+                let notice = team_notice_words(&result);
+                #[cfg(test)]
+                if let Some(hold)=read_hold {hold();}
+                // Same read supplies both the shared roster and Team pane.
+                let loaded = people::team(&store);
+                let roster = loaded.as_ref().ok().and_then(|team|
+                    native::parse_roster(&team.to_string()).ok().map(|members|(team.clone(),members)));
+                let answer = read_profile_with_team(&store,ReadKind::Full,asked.folder.as_deref(),Some(loaded));
+                TeamImportAnswer {notice,accepted:true,roster,profile:Some(TeamActivity {
+                    scope:asked,kind:ReadKind::Full,routine_revision,rule_revision,team_revision,note_at_press,answer:Ok(answer)
+                })}
+            })).unwrap_or_else(|_|failed("That image could not be read as a Locust team card.".into()))
+        });
+        s.people_panel.team_import = Some(TeamImport {scope,visit,from_home,revision:team_revision,job});
     });
+}
+pub(super) fn poll_team_import(s:&mut State)->bool {
+    let Some(pending)=&s.people_panel.team_import else {return false;};
+    let Some(answer)=pending.job.take() else {return false;};
+    let pending=s.people_panel.team_import.take().unwrap();
+    let Some(current)=ReadScope::current(s) else {return true;};
+    if current.root!=pending.scope.root || current.electron!=pending.scope.electron {return true;}
+    let same_scope=current==pending.scope && s.people_panel.team_revision==pending.revision;
+    if answer.accepted {
+        s.home.first_launch_done=true;
+        if same_scope {
+            // Cancel stale readers, not their wakers. An unreadable answer
+            // keeps the known team rather than replacing it with an empty list.
+            s.people_panel.month_job.cancel();
+            s.people_panel.read_kind=None;
+            s.people_panel.month_read=Some(std::time::Instant::now());
+            if let Some(profile)=answer.profile { land_profile(s,profile); }
+            if let Some((loaded,team))=answer.roster {
+                s.team.cancel();
+                apply_team_loaded(s,team,loaded);
+            }
+        } else {
+            // Our import is confirmed, but newer profile/folder facts win.
+            // Ask the ordinary readers, never land the old full snapshot.
+            request_profile(s);
+            let engine=s.engine;
+            load_team_for(s,engine);
+        }
+    }
+    if current==pending.scope && let Some(notice)=answer.notice {
+        if pending.from_home && s.page_visit==pending.visit && crate::pages::is(s,crate::pages::Page::Home) {
+            crate::pages::show(s,crate::pages::Page::Team);
+            s.people_panel.tried_rule=RuleTrial::default();
+            s.people_panel.form_open=false;
+            s.people_panel.removing=None;
+            s.people_panel.tab=0;
+            s.people_panel.memory_tab=false;
+        }
+        s.people_panel.team_notice=Some(notice);
+    }
+    true
+}
+#[cfg(test)]
+pub(super) fn wait_for_team_import_test(s:&mut State) {
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while s.people_panel.team_import.is_some() {
+        poll_team_import(s);
+        assert!(std::time::Instant::now()<until,"the team import never answered");
+        std::thread::yield_now();
+    }
 }
 
 /// What adding a team from an image did, in App.tsx's words (8036-8052): who was added, who could not be, whose

@@ -445,6 +445,7 @@ fn a_shared_team_import_draws_its_receipt_at_947_with_the_sidebar() {
     press(&mut rt, "team-import-image");
     rt.resolve_file_dialog(Some(path)).unwrap();
     rt.frame(0.0);
+    rt.update(|s,_|wait_for_team_import_test(s));
     rt.settle_all();
     rt.frame(0.0);
     let notice = info(&rt, "team-notice");
@@ -453,4 +454,139 @@ fn a_shared_team_import_draws_its_receipt_at_947_with_the_sidebar() {
     assert_eq!(notice.text.as_deref(), Some("Added Wren, Otto from the team card."));
     assert!(notice.rect[0] >= header.rect[0] - 0.25);
     assert!(notice.rect[0] + notice.rect[2] <= header.rect[0] + header.rect[2] + 0.25);
+}
+
+fn job218_import_fixture() -> (crate::tests::TempDir,store::Store,PathBuf,Box<Runtime<State>>) {
+    let dir=crate::tests::TempDir::new();
+    let source=store::Store::new(dir.0.join("source"),dir.0.join("electron")).unwrap();
+    source.save_json("teammates.json",&state().people_panel.team).unwrap();
+    let path=dir.0.join("team.png");
+    std::fs::write(&path,locust_core::team_card::export_team_card(&source,None,None,&[]).unwrap()).unwrap();
+    let dest=store::Store::new(dir.0.join("destination"),dir.0.join("electron")).unwrap();
+    let mut s=state();
+    s.data=Some(dest.clone());
+    s.people_panel.team["teammates"][0]["name"]=json!("Held");
+    s.people_panel.team["teammates"].as_array_mut().unwrap().truncate(1);
+    s.teammates.truncate(1);
+    s.teammates[0].name="Held".into();
+    dest.save_json("teammates.json",&s.people_panel.team).unwrap();
+    let fonts=rune::text::TextSystem::new(crate::look::FONTS,crate::look::FAMILIES);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(947.0,780.0),Env::new(true,1.0),fonts));
+    for _ in 0..8 {rt.frame(0.05);}
+    (dir,dest,path,rt)
+}
+fn job218_import_poll(rt:&mut Runtime<State>,woke:&std::sync::mpsc::Receiver<()>) {
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx|crate::poll_data(s,0.0,tx));
+        rt.frame(0.05);
+        if !team_import_busy(&rt.state){break;}
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the team's import answers by wake");
+    }
+    for _ in 0..8 {rt.frame(0.05);}
+}
+/// App.tsx:7962–7990: asking the host for a picture and its new roster is
+/// asynchronous. A held import neither freezes the search field nor lets a
+/// second press start another file chooser.
+#[test]
+fn job218_p191_the_real_team_import_stays_responsive_and_one_accept_lands_by_wake() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    let window=std::thread::current().id();
+    rt.state.people_panel.import_hold=Some(Box::new(move||{
+        let worker=std::thread::current().id();
+        entered.send(worker).unwrap();
+        if worker!=window {held.recv_timeout(Duration::from_secs(30)).expect("release accepted import");}
+    }));
+    press(&mut rt,"team-import-image");
+    assert!(rt.file_dialog().is_some());
+    // Even a captured press cannot ask a second picker while one is showing.
+    rt.update(|s,tx|import_team_from_image(s,tx));
+    rt.resolve_file_dialog(Some(path)).unwrap();
+    rt.frame(0.05);
+    assert_ne!(began.recv_timeout(Duration::from_secs(30)).unwrap(),window);
+    assert!(rt.accessibility_tree().nodes.into_iter().find(|(_,n)|n.author_id()==Some("team-import-image")).unwrap().1.is_disabled());
+    press(&mut rt,"team-import-image");
+    rt.update(|s,tx|import_team_from_image(s,tx));
+    assert!(rt.file_dialog().is_none());
+    assert_eq!(people::team(&dest).unwrap()["teammates"].as_array().unwrap().len(),1);
+    assert!(rt.find("team-edit-tm_wren").is_some(),"the held roster stays drawn");
+    press(&mut rt,"sidebar-search");
+    rt.paste("Held");
+    rt.frame(0.05);
+    assert_eq!(rt.state.sidebar_query.text,"Held");
+    release.send(()).unwrap();
+    job218_import_poll(&mut rt,&woke);
+    assert_eq!(info(&rt,"team-notice").text.as_deref(),Some("Added Wren, Otto from the team card."));
+    assert_eq!(people::team(&dest).unwrap()["teammates"].as_array().unwrap().len(),3);
+    assert_eq!(rt.state.teammates.len(),3);
+    assert!(rt.find("team-edit-tm_wren").is_some());
+    assert!(!rt.accessibility_tree().nodes.into_iter().find(|(_,n)|n.author_id()==Some("team-import-image")).unwrap().1.is_disabled());
+}
+#[test]
+fn job218_p191_a_picker_for_another_profile_and_a_cancel_never_import() {
+    let (dir,dest,path,mut rt)=job218_import_fixture();
+    let other=store::Store::new(dir.0.join("other"),dir.0.join("other-electron")).unwrap();
+    let before=people::team(&dest).unwrap();
+    let empty=people::team(&other).unwrap();
+    press(&mut rt,"team-import-image");
+    rt.resolve_file_dialog(None).unwrap();rt.frame(0.05);
+    assert!(!rt.accessibility_tree().nodes.into_iter().find(|(_,n)|n.author_id()==Some("team-import-image")).unwrap().1.is_disabled());
+    press(&mut rt,"team-import-image");
+    rt.update(|s,_|s.data=Some(other.clone()));
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    assert!(!team_import_busy(&rt.state));
+    assert_eq!(people::team(&dest).unwrap(),before);
+    assert_eq!(people::team(&other).unwrap(),empty);
+}
+#[test]
+fn job218_p191_an_accepted_import_answers_only_its_profile_not_a_new_one() {
+    let (dir,dest,path,mut rt)=job218_import_fixture();
+    let other=store::Store::new(dir.0.join("other"),dir.0.join("other-electron")).unwrap();
+    let empty=people::team(&other).unwrap();
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.people_panel.import_hold=Some(Box::new(move||{
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&mut rt,"team-import-image");
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_| {
+        s.data=Some(other.clone());
+        s.people_panel.team_notice=Some("Other profile".into());
+        s.people_panel.team=empty.clone();
+        s.teammates.clear();
+    });
+    release.send(()).unwrap();
+    job218_import_poll(&mut rt,&woke);
+    assert_eq!(info(&rt,"team-notice").text.as_deref(),Some("Other profile"));
+    assert!(rt.state.teammates.is_empty());
+    assert_eq!(people::team(&other).unwrap(),empty);
+    assert_eq!(people::team(&dest).unwrap()["teammates"].as_array().unwrap().len(),3);
+}
+#[test]
+fn job218_p191_an_unreadable_post_import_roster_keeps_its_last_known_cards() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.people_panel.import_read_hold=Some(Box::new(move||{
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&mut rt,"team-import-image");
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    std::fs::write(dest.root().join("teammates.json"),b"{bad roster").unwrap();
+    release.send(()).unwrap();
+    job218_import_poll(&mut rt,&woke);
+    assert_eq!(info(&rt,"team-notice").text.as_deref(),Some("Added Wren, Otto from the team card."));
+    assert!(rt.find("team-edit-tm_wren").is_some(),"an unreadable roster is not an empty roster");
+    assert_eq!(rt.state.teammates[0].name,"Held");
 }

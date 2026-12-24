@@ -3352,6 +3352,8 @@ fn team_card_exported_and_imported_brings_routines_and_auto_arrives_in_edit() {
     click_into_view(&mut dst_rt, "home-team-from-image");
     let (_kind, _opts) = dst_rt.file_dialog().expect("team card open dialog");
     dst_rt.resolve_file_dialog(Some(card_path)).unwrap();
+    dst_rt.frame(0.0);
+    dst_rt.update(|s,_|crate::people_panel::wait_for_team_import_test(s));
     settle(&mut dst_rt);
 
     let imported_team = people::team(&dst_store).unwrap();
