@@ -43,7 +43,7 @@ fn failed_items() -> Vec<Item> {
 thread_local! { static THREAD: std::cell::RefCell<Vec<Item>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
 /// The newest turn in a window of its own (a press needs the app's state to be the State alone).
-fn window(items: Vec<Item>, tweak: impl FnOnce(&mut Snapshot, &mut State)) -> rune::Runtime<State> {
+fn window(items: Vec<Item>, tweak: impl FnOnce(&mut Snapshot, &mut State)) -> Box<rune::Runtime<State>> {
     let mut snapshot = Snapshot { turn_metas: vec![meta()], tip: "mission_8f3a91c2d4".into(), failed: true, ..Default::default() };
     let mut s = State::default();
     tweak(&mut snapshot, &mut s);
@@ -62,7 +62,7 @@ fn window(items: Vec<Item>, tweak: impl FnOnce(&mut Snapshot, &mut State)) -> ru
         backoff: 0.0,
     });
     THREAD.with(|held| *held.borrow_mut() = items);
-    let mut rt = rune::Runtime::new(s, |s, _| THREAD.with(|held| message_column(&held.borrow(), "Wren", &Palette::new(true), s)), (800.0, 3000.0), rune::Env::new(true, 1.0));
+    let mut rt = Box::new(rune::Runtime::new(s, |s, _| THREAD.with(|held| message_column(&held.borrow(), "Wren", &Palette::new(true), s)), (800.0, 3000.0), rune::Env::new(true, 1.0)));
     rt.frame(0.0);
     rt
 }
@@ -539,4 +539,48 @@ fn job216_only_the_matching_carry_admission_keeps_the_failed_offer_mounted() {
         rt.frame(0.0);
         assert!(rt.find("carry-on-button").is_none(), "another admission must not mount the failed remedy");
     }
+}
+
+// Electron Thread.tsx:1971–2046: actual persistence failures have one card
+// and the local ledger path with its real action, not a generic warning line.
+#[test]
+fn job217_a_failed_write_offers_only_its_own_ledger_folder() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    let (sent, received) = std::sync::mpsc::channel();
+    let window_thread = std::thread::current().id();
+    let sentence = locust_core::ledger_failure::sentence(Some("The record could not be appended."));
+    let id = meta().mission_id;
+    let mut rt = Box::new(window(failed_items(), |_, s| {
+        s.data = Some(store.clone());
+        s.ledger_failures.insert(id.clone(), sentence.clone());
+        s.relay_live.notices = locust_core::ledger_failure::lines(Some("The record could not be appended."), None, false)
+            .into_iter().map(|message| native::RelayNotice { mission_id: id.clone(), message, level: "warning".into() }).collect();
+        s.ledger_reveal_test = Some(Arc::new(move |path| { sent.send((path, std::thread::current().id())).unwrap(); }));
+    }));
+    let drawn = rt.elements();
+    assert_eq!(words(&drawn).iter().filter(|word| word.as_str() == locust_core::ledger_failure::TITLE).count(), 1);
+    let card = find(&drawn, "ledger-persistence-card");
+    let button = find(&drawn, "show-ledger-folder");
+    assert!(inside(button, card));
+    assert!(words(&drawn).iter().any(|word| word == "Show the ledger folder"));
+    assert!(words(&drawn).iter().any(|word| word == &store.root().join("mission-ledger").to_string_lossy()));
+    assert!(words(&drawn).iter().any(|word| word == "AT RISK"));
+    let (x,y) = rt.find("show-ledger-folder").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.0);
+    let (path, worker) = received.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(path, store.ledger_dir().unwrap());
+    assert_ne!(worker, window_thread, "the reveal never waits on the window");
+    rt.update(|s,_| { s.ledger.as_mut().unwrap().snapshot.tip = "m_other".into(); });
+    rt.frame(0.0);
+    assert!(rt.find("show-ledger-folder").is_none(), "the other mission has no write failure");
+}
+
+#[test]
+fn job217_a_runtime_error_or_missing_path_does_not_offer_a_ledger_action() {
+    let mut rt = Box::new(window(failed_items(), |_, _| {}));
+    assert!(rt.find("ledger-persistence-card").is_none());
+    rt.update(|s,_| { s.ledger_failures.insert(meta().mission_id, locust_core::ledger_failure::sentence(None)); });
+    rt.frame(0.0);
+    assert!(rt.find("ledger-persistence-card").is_some());
+    assert!(rt.find("show-ledger-folder").is_none(), "there is no path to reveal, as Thread.tsx:2029");
 }

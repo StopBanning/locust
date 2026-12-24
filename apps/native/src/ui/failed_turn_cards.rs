@@ -266,6 +266,99 @@ pub(super) fn limit(s: &State, items: &[Item], index: usize, key: &str, p: &Pale
     card
 }
 
+// Thread.tsx:1971–2046: a persistence error is one terminal red card,
+// not a generic warning or a retry. A first admission refusal has no record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PersistenceFailure {
+    scope: String,
+    sentence: String,
+    nothing_written: bool,
+}
+
+fn persistence_failure(s: &State) -> Option<PersistenceFailure> {
+    if let Some(sentence) = crate::send_away::refusal(s).or(s.draft_return_note.as_ref())
+        .filter(|words| locust_core::ledger_failure::is_start_refusal(words))
+        && !s.sending.is_pending() && s.flight.is_none()
+    {
+        return Some(PersistenceFailure { scope: crate::conversation_draft_key(s)?, sentence: sentence.clone(), nothing_written: true });
+    }
+    let pane = s.ledger.as_ref()?;
+    let mission = &pane.snapshot.tip;
+    if mission.is_empty() || pane.after_tip.is_some() || crate::thread_view::follow_up_on_screen(s, &pane.header.id).is_some() { return None; }
+    s.ledger_failures.get(mission).map(|sentence| PersistenceFailure {
+        scope: mission.clone(), sentence: sentence.clone(), nothing_written: false,
+    })
+}
+
+pub(super) fn persistence_start_here(s: &State) -> bool {
+    persistence_failure(s).is_some_and(|failure| failure.nothing_written)
+}
+
+// The legacy engine notices still carry the same warning lines for older
+// clients. Do not paint them a second time beside the typed card.
+pub(super) fn persistence_says_notice(s: &State, notice: &native::RelayNotice) -> bool {
+    let Some(failure) = persistence_failure(s) else { return false; };
+    if failure.nothing_written || failure.scope != notice.mission_id { return false; }
+    notice.message == locust_core::ledger_failure::TITLE
+        || locust_core::ledger_failure::is_start_refusal(&notice.message)
+        || locust_core::ledger_failure::rows(None, false).iter().any(|row| notice.message == format!("{}: {}", row.label, row.text))
+}
+
+pub(super) fn persistence_card(s: &State, p: &Palette) -> Option<El> {
+    let failure = persistence_failure(s)?;
+    let l = crate::look::controls::Look::of(p);
+    let gap = l.t.px("space-5");
+    let small = l.t.px("space-3");
+    let mut body = col().w_full().px(gap).pb(gap)
+        .child(text(failure.sentence.clone()).font(type_::BODY).color(l.c("text-secondary")).wrap_anywhere().mb(gap));
+    // shell.css:18111–18143 and tokens.css:565–568. The grid label column
+    // uses the widest label (NOT UNDONE, or AT RISK before admission).
+    let label_font = rune::TextStyle::new(10.5, 400.0).mono().tracking(10.5 * 0.14);
+    let rows = locust_core::ledger_failure::rows(None, failure.nothing_written);
+    let label_width = rows.iter().map(|row| row.label.chars().count()).max().unwrap_or(0) as f32 * 10.5 * (0.6 + 0.14);
+    let mut grid = col().w_full().gap(small).mb(gap);
+    for row in rows {
+        let color = l.c(if row.tone == "safe" { "green-text" } else { "red-text" });
+        grid = grid.child(crate::row().w_full().gap(gap).items_start()
+            .child(text(row.label.to_ascii_uppercase()).font(label_font).color(color).w(label_width))
+            .child(text(row.text).font(type_::BODY).color(l.c("text-secondary")).grow(1.0).shrink().wrap_anywhere()));
+    }
+    body = body.child(grid);
+    // App.tsx:3607,10683 supplies the app's ledger DIRECTORY, not a
+    // runtime-supplied path. Computing the label does not check disk.
+    if let Some(store) = s.data.clone() {
+        let root = store.root().to_owned();
+        let label = root.join("mission-ledger").to_string_lossy().into_owned();
+        let button = crate::look::controls::button(&l, "Show the ledger folder", crate::look::controls::Tone::Neutral, false)
+            .key("show-ledger-folder")
+            .on_press(move |s: &mut State| {
+                // An old drawn control cannot act for a different draft,
+                // mission or profile. Resolve the owned folder on a worker.
+                if persistence_failure(s).as_ref() != Some(&failure)
+                    || s.data.as_ref().is_none_or(|current| current.root() != root) { return; }
+                let store = store.clone();
+                #[cfg(test)]
+                let capture = s.ledger_reveal_test.clone();
+                std::thread::spawn(move || {
+                    let Ok(folder) = store.ledger_dir() else { return; };
+                    #[cfg(test)]
+                    if let Some(capture) = capture { capture(folder); }
+                    #[cfg(not(test))]
+                    { let _ = crate::file_menu::reveal_path(&folder); }
+                });
+            });
+        body = body.child(row().w_full().gap(small).center_y().flex_wrap().mt(small)
+            .child(button).child(text(label).font(type_::SIDEBAR_MONO_CAPTION).color(l.c("text-muted")).shrink().wrap_anywhere().selectable(true)));
+    }
+    let card = col().key("ledger-persistence-card").w_full()
+        .fill(l.c("red-tint")).border(1.0, l.c("red-border")).border_layout().radius(l.t.px("radius-card"))
+        .child(row().w_full().gap(small).center_y().px(gap).py(l.t.px("space-4"))
+            .child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 13.0, Some(l.c("text-primary"))))
+            .child(text(locust_core::ledger_failure::TITLE).font(l.ty.control).color(l.c("text-primary")).shrink().wrap()))
+        .child(body);
+    Some(l.t.shadows("shadow-terminal").into_iter().fold(card, El::box_shadow))
+}
+
 /// `DiagnosticLine`: the notice's sentence beside the card rule, the shield before it, nothing like "error:" in
 /// front. An error is red, a warning amber, anything else quiet.
 pub(super) fn diagnostic(level: &str, said: &str, p: &Palette) -> El {

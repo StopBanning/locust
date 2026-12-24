@@ -620,6 +620,9 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             "start_labels": engine.start_labels(),
             });
             attach_cloud_revision(&mut reads, engine.cloud_revision());
+            if let Some(failures) = engine.ledger_failures() {
+                reads["ledger_failures"] = json!(failures);
+            }
             if request["memoryChanges"] == true {
                 reads["memory_changes"] = memory_changes_json(&engine.memory_changes());
             }
@@ -943,6 +946,7 @@ impl Clone for Reads {
             running: self.running.clone(), mid_turn: self.mid_turn.clone(),
             checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, cloud_revision: self.cloud_revision, fingerprint: self.fingerprint,
             end_attention: self.end_attention.clone(),
+            ledger_failures: self.ledger_failures.clone(),
             acp_capabilities: self.acp_capabilities.clone(),
             start_labels: self.start_labels.clone(),
         }
@@ -1037,6 +1041,10 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
             (crate::ledger::safe_id(id) && text.chars().count() <= 200).then(|| (id.clone(), text.to_owned()))
         }).collect();
     start_labels.hash(&mut fingerprint);
+    // A missing field or malformed answer is unknown, never an empty list.
+    let ledger_failures: Option<std::collections::BTreeMap<String, String>> = v.get("ledger_failures")
+        .and_then(|field| serde_json::from_value(field.clone()).ok());
+    ledger_failures.hash(&mut fingerprint);
     let fingerprint = fingerprint.finish();
     let reads = Reads {
         running: strings(&v["running"]),
@@ -1045,7 +1053,7 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {
             card_from(wire).ok()
         }).collect(),
-        chat_changes, cloud_revision, fingerprint, acp_capabilities, start_labels,
+        chat_changes, cloud_revision, fingerprint, acp_capabilities, start_labels, ledger_failures,
         end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))

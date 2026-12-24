@@ -772,6 +772,9 @@ pub(super) struct State {
     pub(super) mission_owners: HashMap<String, String>,
     pub(super) mission_owners_known: bool,
     pub(super) relay_live: native::RelayLiveState,
+    pub(super) ledger_failures: std::collections::BTreeMap<String, String>,
+    #[cfg(test)]
+    pub(super) ledger_reveal_test: Option<std::sync::Arc<dyn Fn(std::path::PathBuf) + Send + Sync>>,
     pub(super) relay_hop_cap: u32,
     /// How many conversations the records keep, when more than the list shows (native::MAX_LISTED_MISSIONS).
     pub(super) recent_total: Option<usize>,
@@ -1197,6 +1200,9 @@ impl Default for State {
             mission_owners: HashMap::new(),
             mission_owners_known: false,
             relay_live: native::RelayLiveState::default(),
+            ledger_failures: Default::default(),
+            #[cfg(test)]
+            ledger_reveal_test: None,
             relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
             recent_total: None,
             recent_damage: native::ListDamage::default(),

@@ -791,6 +791,9 @@ fn read_engine_presentation(s: &mut State) -> Option<std::sync::Arc<locust_core:
     let answer = locust_core::engine_api::api().presentation_snapshot();
     s.engine_presentation_known = answer.is_some();
     if let Some(known) = &answer {
+        if let Some(failures) = &known.ledger_failures {
+            s.ledger_failures.clone_from(failures);
+        }
         s.engine_presentation = Some(known.clone());
     }
     answer

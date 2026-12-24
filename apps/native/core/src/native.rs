@@ -2761,6 +2761,26 @@ static ACTIVE_TEAMMATES: Mutex<Vec<(String, String, PathBuf)>> = Mutex::new(Vec:
 static STEER_CAPABLE: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 static STEER_QUEUES: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
 static RELAY_NOTICES: Mutex<Vec<RelayNotice>> = Mutex::new(Vec::new());
+// A failed write cannot reliably add its own ledger item. The engine owns
+// these short-lived receipts and includes them in the existing reads answer.
+static LEDGER_FAILURES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+pub(crate) fn ledger_failures() -> std::collections::BTreeMap<String, String> {
+    crate::invariants::lock(&LEDGER_FAILURES).iter().cloned().collect()
+}
+
+fn push_ledger_failure(mission: &str, reason: &str) {
+    let sentence = crate::ledger_failure::sentence(Some(reason));
+    {
+        let mut saved = crate::invariants::lock(&LEDGER_FAILURES);
+        saved.retain(|(id, _)| id != mission);
+        if saved.len() >= 32 { saved.remove(0); }
+        saved.push((mission.to_owned(), sentence));
+    }
+    for line in crate::ledger_failure::lines(Some(reason), None, false) {
+        push_relay_notice(mission, &line, "warning");
+    }
+}
 static RELAY_STARTING: Mutex<Vec<RelayStarting>> = Mutex::new(Vec::new());
 static ROOM_NOTICES: Mutex<Vec<crate::room_tasks::RoomNotice>> = Mutex::new(Vec::new());
 static RELAY: Mutex<Option<Arc<crate::relay::Relay<NativeRelayHost>>>> = Mutex::new(None);
@@ -4715,9 +4735,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                                 })]
                             },
                         ) {
-                            for line in crate::ledger_failure::lines(Some(&format!("{refused}.")), None, false) {
-                                push_relay_notice(&memory_id, &line, "warning");
-                            }
+                            push_ledger_failure(&memory_id, &format!("{refused}."));
                         }
                     }
                     (Vec::new(), None, None, None, true)
@@ -5130,9 +5148,7 @@ fn record_failure(writer: &mut LedgerWriter, cancelled: bool, error: &io::Error)
     // codex-mission.ts:3516-3526 and 879-891: a failure that cannot itself be recorded is said beside the turn, in
     // ledgerFailure.ts's words, as a record refused mid-run is.
     if let Err(refused) = writer.append(&event.kind, json!(event.payload), event.thread.as_deref()) {
-        for line in crate::ledger_failure::lines(Some(&format!("{refused}.")), None, false) {
-            push_relay_notice(&writer.mission, &line, "warning");
-        }
+        push_ledger_failure(&writer.mission, &format!("{refused}."));
     }
 }
 
@@ -5743,9 +5759,7 @@ fn drive_loop(
         if let Err(error) = &late {
             // Tried, and said when the ledger still refuses them (approval_record_note).
             write_approvals(&mut ledger.writer(), mission_id, std::mem::take(&mut held));
-            for line in crate::ledger_failure::lines(Some(&format!("{error}.")), None, false) {
-                push_relay_notice(mission_id, &line, "warning");
-            }
+            push_ledger_failure(mission_id, &format!("{error}."));
             pass_on_denials(runtime, channel, mission_id);
             finish_steer();
             release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
@@ -5821,9 +5835,7 @@ fn drive_loop(
                 // A record that cannot be written stops the run (returning drops the runtime, which ends its process),
                 // and the thread says so in ledgerFailure.ts's words: the run was stopped, never held.
                 if let Err(error) = &written {
-                    for line in crate::ledger_failure::lines(Some(&format!("{error}.")), None, false) {
-                        push_relay_notice(mission_id, &line, "warning");
-                    }
+                    push_ledger_failure(mission_id, &format!("{error}."));
                 }
                 if written.is_err() || done {
                     let mut writer = ledger.writer();
@@ -5841,9 +5853,7 @@ fn drive_loop(
             }
             Ok(None) => {
                 if let Err(error) = written.and_then(|()| text.settle(disk, false)) {
-                    for line in crate::ledger_failure::lines(Some(&format!("{error}.")), None, false) {
-                        push_relay_notice(mission_id, &line, "warning");
-                    }
+                    push_ledger_failure(mission_id, &format!("{error}."));
                     let mut writer = ledger.writer();
                     write_approvals(&mut writer, mission_id, std::mem::take(&mut held));
                     flush_approvals(&mut writer, channel, mission_id);

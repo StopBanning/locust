@@ -1134,6 +1134,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
     }
     messages = messages.children(call_at(Place::End));
     messages = messages.children(peer_thread::live_relay_rows(s, p));
+    messages = messages.children(crate::failed_turn_cards::persistence_card(s, p));
     if let Some(pane) = &s.ledger
         && !pane.snapshot.tip.is_empty()
         && let Some(command) = s.running_checks.get(&pane.snapshot.tip)

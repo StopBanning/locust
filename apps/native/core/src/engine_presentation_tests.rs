@@ -198,3 +198,17 @@ fn the_local_owner_has_an_explicit_presentation_answer() {
     assert_eq!(snapshot.checks, api.running_checks());
     assert_eq!(snapshot.end_attention, Some(api.end_attention_state()));
 }
+
+#[test]
+fn job217_the_ledger_failure_receipt_is_distinct_from_an_unknown_answer() {
+    let (old, _) = decode_reads(&json!({"running":[]}));
+    assert!(old.ledger_failures.is_none());
+    let (known, _) = decode_reads(&json!({"running":[], "ledger_failures":{"m_synthetic":"The record refused a write."}}));
+    assert_eq!(known.ledger_failures.as_ref().unwrap()["m_synthetic"], "The record refused a write.");
+    assert!(!known.same_presentation(&old));
+    let (empty, _) = decode_reads(&json!({"running":[], "ledger_failures":{}}));
+    assert!(empty.ledger_failures.as_ref().unwrap().is_empty());
+    assert!(!old.same_presentation(&empty));
+    let (bad, _) = decode_reads(&json!({"running":[], "ledger_failures":"wrong"}));
+    assert!(bad.ledger_failures.is_none());
+}

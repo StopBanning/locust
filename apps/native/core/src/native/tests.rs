@@ -1909,6 +1909,9 @@ fn a_record_that_cannot_be_written_mid_run_stops_the_run_and_says_what_is_safe()
     let said = || relay_live_state(&[started.conversation_id.clone()]).notices.into_iter().map(|n| n.message).collect::<Vec<_>>();
     wait("the failure is said", || said().iter().any(|m| m == crate::ledger_failure::TITLE));
     let said = said();
+    let wire = crate::engine_process::answer_chat_loopback(&json!({"op":"reads"}));
+    let receipt = &wire["ok"]["ledger_failures"][&started.conversation_id];
+    assert!(receipt.as_str().is_some_and(crate::ledger_failure::is_start_refusal), "the engine broadcasts the actual failed write in its existing reads response: {wire:?}");
     assert!(said.iter().any(|m| m.ends_with("Locust stopped the run rather than continue without a durable record.")), "{said:?}");
     assert!(said.iter().any(|m| m.starts_with("Not undone: Files the run already changed are still changed.")), "{said:?}");
     assert!(!kinds(&path).iter().any(|k| k == "run.completed"), "nothing more is written: {:?}", kinds(&path));

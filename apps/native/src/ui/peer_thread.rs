@@ -371,7 +371,8 @@ pub(super) fn live_relay_rows(s: &State, p: &Palette) -> Vec<El> {
         );
     }
     for notice in &s.relay_live.notices {
-        if chain_ids.is_empty() || chain_ids.contains(&notice.mission_id.as_str()) {
+        if (chain_ids.is_empty() || chain_ids.contains(&notice.mission_id.as_str()))
+            && !crate::failed_turn_cards::persistence_says_notice(s, notice) {
             let ink = if notice.level == "warning" {
                 p.amber
             } else {
