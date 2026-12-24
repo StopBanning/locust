@@ -539,6 +539,7 @@ struct Inner {
     // task, computer, or creation repository, not unrelated work.
     memory: Arc<CloudTurnMemory>,
     scopes: Scopes,
+    inherited: OnceLock<std::collections::BTreeSet<String>>,
 }
 
 pub struct CloudService(Option<Arc<Inner>>);
@@ -563,12 +564,14 @@ pub(crate) fn owner() -> Result<&'static CloudService, String> {
             electron_turns: store.electron().join("cloud-turns.json"),
             native_turns: store.root().join("cloud-turns.json"),
         };
+        let inherited = crate::cloud_turns::recorded_working_ids(&paths.native_turns);
         let service = CloudService::new(paths, CloudServiceHooks {
             // The sign-in host validates the HTTPS page and proved loopback
             // before invoking this callback. Do not capture or log its URL.
             open_sign_in: Some(Arc::new(open_sign_in_page)),
             ..CloudServiceHooks::default()
         });
+        if let Some(inner) = &service.0 { let _ = inner.inherited.set(inherited); }
         service
         })
     };
@@ -648,6 +651,7 @@ impl CloudService {
                 closed: AtomicBool::new(false),
                 memory: Default::default(),
                 scopes: Scopes::default(),
+                inherited: OnceLock::new(),
             })
         }))
     }
@@ -812,7 +816,7 @@ impl Inner {
         // Startup is an explicit entry for the future app owner. Read the local
         // ledger first without discovering gh just to find there is no recovery.
         if matches!(request, Request::Startup)
-            && !crate::cloud_turns::has_working_turns(&self.paths.native_turns)
+            && self.inherited.get().map_or_else(|| !crate::cloud_turns::has_working_turns(&self.paths.native_turns), |ids| ids.is_empty())
         {
             return Ok(Reply::Done);
         }
@@ -1059,6 +1063,7 @@ impl Inner {
         match request {
             Request::Startup => {
                 turns.settle_leftover_scoped(&cancelled, |mission, task| {
+                    if self.inherited.get().is_some_and(|ids| !ids.contains(mission)) { return None; }
                     let held = self.scopes.hold(Scope::Mission(mission.into()), &cancelled).ok()?;
                     let task = self.scopes.hold(Scope::Task(task.into()), &cancelled).ok()?;
                     held.settling();

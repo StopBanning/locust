@@ -682,6 +682,13 @@ fn last_word(ran: &Ran) -> String {
         .collect()
 }
 
+/// Freeze the inherited working ids before publishing a new owner; never
+/// let its startup sweep mistake a just-admitted mission for a leftover.
+pub(crate) fn recorded_working_ids(file: &Path) -> std::collections::BTreeSet<String> {
+    read_store_at(file).turns.into_iter()
+        .filter_map(|(id, turn)| (turn.state == CloudTurnState::Working).then_some(id)).collect()
+}
+
 pub(crate) fn has_working_turns(file: &Path) -> bool {
     read_store_at(file).turns.values().any(|turn| turn.state == CloudTurnState::Working)
 }

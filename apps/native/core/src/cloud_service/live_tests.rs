@@ -1268,3 +1268,21 @@ pub(crate) fn native_fixture_service(store: &crate::store::Store, folder: &Path,
         base:Fake { available:true, looks:Default::default(), counts:Default::default() }, signed_in
     }))
 }
+
+#[test]
+fn job213_startup_sweep_never_settles_a_newly_admitted_cloud_mission() {
+    let files = Files::new();
+    files.populate();
+    let ports = Arc::new(Fake { available:true, looks:Default::default(), counts:Default::default() });
+    let service = CloudService::with_ports(true,files.paths(),CloudServiceHooks::default(),ports.clone());
+    let path = files.paths().native_turns;
+    service.0.as_ref().unwrap().inherited.set(crate::cloud_turns::recorded_working_ids(&path)).unwrap();
+    // Simulate the newly admitted receipt arriving before the startup worker
+    // is scheduled, not an inherited turn from the previous engine.
+    let mut data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    data["turns"]["mission_prior"]["state"] = json!("working");
+    fs::write(&path,data.to_string()).unwrap();
+    assert!(matches!(completed(service.startup().unwrap()),Ok(Reply::Done)));
+    assert_eq!(ports.counts.load(Ordering::Relaxed),0);
+    assert_eq!(crate::cloud_turns::recorded_state(&path,"mission_prior"),Some(CloudTurnState::Working));
+}
