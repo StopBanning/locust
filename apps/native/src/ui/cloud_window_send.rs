@@ -50,22 +50,31 @@ pub(crate) fn use_old_stand_in(s: &State) -> bool {
 
 /// Preflight is only a local refusal; the engine still checks all authority
 /// and spending on its own worker. In particular, named accounts never go.
+fn shown_cloud_mission(s: &State) -> Option<String> {
+    if !s.cloud_computer.switch { return None; }
+    let conversation = crate::composer_target(s)?.conversation_id()?;
+    crate::send_away::turn_on_screen(s, conversation)
+        .filter(|id| s.cloud_computer.cloud_missions.contains(id))
+        .or_else(|| s.ledger.as_ref().filter(|p| p.conversation.conversation_id.as_deref() == Some(conversation))
+            .map(|p| p.snapshot.tip.clone()).filter(|id| s.cloud_computer.cloud_missions.contains(id)))
+}
 pub(crate) fn queued_runtime(s: &State) -> Option<String> {
+    if let Some(mission) = shown_cloud_mission(s) {
+        if let Some(runtime) = s.ledger.as_ref().and_then(|pane| pane.snapshot.turn_metas.iter()
+            .find(|m| m.mission_id == mission)).map(|m| m.runtime.as_str())
+            .or_else(|| s.flight.as_ref().and_then(|f| f.header.as_ref()).and_then(|h| h.runtime.as_deref()))
+            .filter(|r| matches!(*r, "codex" | "claude" | "opencode")) { return Some(runtime.to_owned()); }
+    }
     selected_agent(s).map(|agent| agent.map_or("opencode", CloudAgent::as_str).to_owned())
 }
 pub(crate) fn queue_route_for_cloud(s: &State) -> (Option<String>, Option<String>) {
     let runtime = queued_runtime(s);
-    let tip = if runtime.is_some() {
-        let conversation = crate::composer_target(s).and_then(|t| t.conversation_id()) ;
-        conversation.and_then(|id| crate::send_away::turn_on_screen(s,id))
-            .or_else(|| s.ledger.as_ref().map(|p| p.snapshot.tip.clone()))
-            .filter(|id| s.cloud_computer.cloud_missions.contains(id))
-    } else { None };
+    let tip = shown_cloud_mission(s);
     (runtime, tip)
 }
 pub(crate) fn queue_admission(s: &State, row: &composer::QueuedRow) -> Result<Option<Admission>, String> {
     let Some(runtime) = &row.cloud_runtime else {
-        if selected_agent(s).is_some() || choice_unknown(s) || pending_here(s) { return Err(CHOICE_UNKNOWN.into()); }
+        if selected_agent(s).is_some() || shown_cloud_mission(s).is_some() || choice_unknown(s) || pending_here(s) { return Err(CHOICE_UNKNOWN.into()); }
         return Ok(None);
     };
     if !s.cloud_computer.switch { return Err(UNAVAILABLE.into()); }
