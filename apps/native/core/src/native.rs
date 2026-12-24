@@ -2373,6 +2373,16 @@ impl Drop for Unsaid {
     }
 }
 
+/// index.ts:2733–2747: carry on is decided before attention and
+/// before the linked chats see the ending. Keep this ordering together
+/// with the gate that owns the exact ended mission.
+fn settle_end_before_chat(unsaid: Unsaid, carry: impl FnOnce()) {
+    let mission = unsaid.0.clone();
+    carry();
+    drop(unsaid);
+    crate::chat_host::on_run_ended(&mission);
+}
+
 /// main/index.ts's 'attention' step, after 'carry on': whether the window may tell of a turn that has left
 /// `running_ids` (its limit, its question, its finish). `None` while its ending has not yet said whether it carries on;
 /// `Some(false)` once it was carried on, so nothing says it stopped and is waiting (`carryOn.carried`); `Some(true)`
@@ -4845,13 +4855,11 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                     hold(&memory_id);
                 }
             }
-            if person_sent && !switching && !panicked {
-                carry_on_without_asking(&memory_store, &memory_id);
-            }
-            // The window may tell of this turn now (main/index.ts: 'attention' runs after 'carry on').
-            drop(unsaid);
-            // The linked chat must see the same settled carry-on decision as attention.
-            crate::chat_host::on_run_ended(&memory_id);
+            settle_end_before_chat(unsaid, || {
+                if person_sent && !switching && !panicked {
+                    carry_on_without_asking(&memory_store, &memory_id);
+                }
+            });
             if let Some(checked_turn) = checked_turn {
                 if let Some(result) = check_result {
                     run_check_fix(

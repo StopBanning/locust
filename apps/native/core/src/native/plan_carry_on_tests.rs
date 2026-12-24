@@ -261,3 +261,49 @@ fn says_whether_a_turn_was_carried_on_before_the_window_may_tell_of_its_limit_an
     let text = fs::read_to_string(path_of(&t, &stayed)).unwrap();
     assert!(text.contains("quota-exhausted"), "the turn did run out of its plan: {text}");
 }
+
+
+// index.ts:2733–2747. Exercise the native ending boundary and the
+// real linked chat's carried option without needing to start a fake
+// agent process. The carry closure represents the receipt of an admitted
+// successor, not an independent copy of the ending implementation.
+#[test]
+fn job218_chat_end_waits_for_carried_receipt_and_gate_without_starting_a_process() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), None);
+    let carried = format!("mission_fixture_carried_{}", crate::invariants::unique_nanos());
+    let stayed = format!("mission_fixture_stayed_{}", crate::invariants::unique_nanos());
+    let (send, read) = std::sync::mpsc::channel();
+    *crate::invariants::lock(&crate::chat_host::TEST_END_OBSERVER) =
+        Some((t.store().root().to_path_buf(), send));
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            crate::invariants::lock(&crate::chat_host::TEST_END_OBSERVER).take();
+            crate::invariants::lock(&CARRIED).retain(|m| m != &self.0);
+        }
+    }
+    let _cleanup = Cleanup(carried.clone());
+
+    let unsaid = Unsaid::begin(&carried);
+    assert_eq!(may_tell_of_end(&carried), None);
+    settle_end_before_chat(unsaid, || {
+        assert!(read.try_recv().is_err(), "a linked chat has not received this end while carry is deciding");
+        remember_carried(&carried);
+        assert_eq!(may_tell_of_end(&carried), None, "even an admitted successor waits for the ending gate");
+        assert!(read.try_recv().is_err());
+    });
+    assert_eq!(read.try_recv().unwrap(), (carried.clone(), Some(false)));
+    assert!(crate::chat_host::test_carried_in_link(&carried), "the actual chat option sees the recorded carried decision");
+
+    // No carry is also an answer. A genuine stopped run must be told to
+    // the linked chat, not hidden by an unrelated carried turn.
+    let unsaid=Unsaid::begin(&stayed);
+    settle_end_before_chat(unsaid, || {
+        assert_eq!(may_tell_of_end(&stayed), None);
+        assert!(read.try_recv().is_err());
+    });
+    assert_eq!(read.try_recv().unwrap(), (stayed.clone(), Some(true)));
+    assert!(!crate::chat_host::test_carried_in_link(&stayed));
+    assert!(read.try_recv().is_err(), "the two endings each reach their chat once");
+}
