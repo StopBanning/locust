@@ -3432,7 +3432,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     let deleted = sidebar::poll_deleting(s);
     let closing = quit_guard_dialog::poll_close(s, tx);
     let copy_removed = own_copies::poll_remove(s);
-    let folders_applied = restored_folders_card::poll_apply(s);
+    let folders_applied = restored_folders_card::poll_apply(s) | restored_folders_card::poll_scan(s,tx);
     let approval_answered = approval_card::poll_replies(s);
     let record_saved = save_record::poll(s, tx);
     let copies_saved = handed_files::poll_copies(s, tx);

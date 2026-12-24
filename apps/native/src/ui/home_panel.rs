@@ -1985,7 +1985,7 @@ fn folded_home_accounts(s: &State, l: &crate::look::controls::Look, shown: &[&lo
     )
 }
 
-fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
+pub(super) fn home_folder_strip(s: &State, l: &crate::look::controls::Look) -> Option<El> {
     let (label, lede, missing) = match (&s.home.folder_path, s.home.folder_invented) {
         (None, _) => (NO_FOLDER_CHOSEN, FOLDER_LEDE.to_owned(), true),
         (Some(path), true) => (MADE_FOLDER, folders::made_folder_note(path), false),

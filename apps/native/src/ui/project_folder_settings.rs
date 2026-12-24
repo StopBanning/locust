@@ -40,12 +40,15 @@ fn choose(s: &mut State, tx: &mut Tx, folder: Option<String>, generation: u64) {
     if s.settings_panel.project_folder.generation != generation || !folder_is_current(s, folder.as_deref()) {
         return;
     }
-    let Some(root) = s.data.as_ref().map(|store| store.root().to_path_buf()) else { return };
+    if s.data.is_none() {return;}
     s.settings_panel.project_folder.notice = None;
-    if crate::restored_folders_card::show(s) {
-        // App.tsx:7265–7267 first lets the person resolve folders from a restored profile.
-        return;
-    }
+    if crate::restored_folders_card::scan_for_settings(s,folder.clone(),generation) {return;}
+    choose_after_restore(s,tx,folder,generation);
+}
+
+pub(super) fn choose_after_restore(s:&mut State,tx:&mut Tx,folder:Option<String>,generation:u64) {
+    if s.settings_panel.project_folder.generation != generation || !folder_is_current(s, folder.as_deref()) {return;}
+    let Some(root) = s.data.as_ref().map(|store| store.root().to_path_buf()) else { return };
     let options = rune::FileDialogOptions {
         title: PICK.into(),
         directory: folder.as_deref().map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from)),
@@ -113,7 +116,7 @@ fn action(l: &Look, key: &str, words: &str, disabled: bool) -> El {
         .child(text(words.to_owned()).font(type_::BODY).color(l.c("text-secondary")))
 }
 
-fn folder_row(s: &State, l: &Look, folder: Option<String>) -> El {
+pub(super) fn folder_row(s: &State, l: &Look, folder: Option<String>) -> El {
     let missing = folder.is_none();
     let (label, words) = match folder.as_deref() {
         Some(path) => (if s.home.folder_invented {"Teammates work in a folder Locust made"} else {"Teammates work in"}, path),

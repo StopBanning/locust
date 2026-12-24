@@ -746,6 +746,11 @@ pub(super) struct State {
     /// "Find your folders on this computer": the restored folders missing here, and what was chosen for each.
     pub(super) restore_folders: crate::restored_folders_card::Finding,
     pub(super) restore_apply: Latest<crate::restored_folders_card::ApplyReceipt>,
+    pub(super) restore_scan: Option<crate::restored_folders_card::Scan>,
+    #[cfg(test)]
+    pub(super) restore_scan_hold: Option<Box<dyn FnOnce()+Send>>,
+    #[cfg(test)]
+    pub(super) restore_scan_home: Option<std::path::PathBuf>,
     pub(super) restore_applying: bool,
     pub(super) inspector_open: bool,
     pub(super) inspector_tab: crate::inspector_panel::Tab,
@@ -1192,6 +1197,11 @@ impl Default for State {
             last_restore: None,
             restore_folders: Default::default(),
             restore_apply: Latest::default().own_workers(),
+            restore_scan: None,
+            #[cfg(test)]
+            restore_scan_hold: None,
+            #[cfg(test)]
+            restore_scan_home: None,
             restore_applying: false,
             inspector_open: false,
             inspector_tab: crate::inspector_panel::Tab::Activity,
