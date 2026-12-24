@@ -201,10 +201,23 @@ def emit(v): print(json.dumps(v),flush=True)
 for line in sys.stdin:
     v=json.loads(line); m=v.get('method'); p=v.get('params',{})
     if m=='initialized': continue
+    if m is None and v.get('id')==900:
+        assert v['result']['decision']=='decline'
+        emit({'jsonrpc':'2.0','id':901,'method':'item/commandExecution/requestApproval','params':{'threadId':'prior-thread','turnId':'new-turn','itemId':'own-item','command':'echo fixture','cwd':'/workspaces/.locust/t_abcdef'}})
+        continue
+    if m is None and v.get('id')==901:
+        assert v['result']['decision']=='accept'
+        emit({'method':'turn/completed','params':{'threadId':'prior-thread','turn':{'id':'new-turn','status':'completed'}}})
+        continue
     if m=='initialize': emit({'id':v['id'],'result':{}})
     elif m=='config/read': emit({'id':v['id'],'result':{'config':{}}})
     elif m=='thread/resume':
         assert p['cwd']=='/workspaces/.locust/t_abcdef' and p['threadId']=='prior-thread'
+        assert scenario!='approval'
+        assert 'locust_browser' not in json.dumps(p) and source not in json.dumps(p)
+        emit({'id':v['id'],'result':{'thread':{'id':'prior-thread'}}})
+    elif m=='thread/start':
+        assert scenario=='approval' and p['cwd']=='/workspaces/.locust/t_abcdef'
         assert 'locust_browser' not in json.dumps(p) and source not in json.dumps(p)
         emit({'id':v['id'],'result':{'thread':{'id':'prior-thread'}}})
     elif m=='thread/goal/get': emit({'id':v['id'],'result':{'goal':None}})
@@ -216,6 +229,8 @@ for line in sys.stdin:
         Path(ready).write_text('ready')
         if scenario=='run':
             emit({'method':'turn/completed','params':{'threadId':'prior-thread','turn':{'id':'new-turn','status':'completed'}}})
+        elif scenario=='approval':
+            emit({'jsonrpc':'2.0','id':900,'method':'item/commandExecution/requestApproval','params':{'threadId':'prior-thread','turnId':'old-turn','itemId':'stale-item','command':'echo stale','cwd':'/workspaces/.locust/t_abcdef'}})
     elif m=='turn/interrupt':
         assert p=={'threadId':'prior-thread','turnId':'new-turn'}
         with Path(interrupt).open('a') as out: out.write('once\n')
@@ -228,7 +243,7 @@ for line in sys.stdin:
         })));
         let mut job = f.send();
         if !missing { job.conversation = Some("mission_prior".into()); }
-        let answer = crate::engine_process::cloud_send_loopback(job, Origin { mode: Some(Mode::Ask), window_send_id: Some("fixture-send".into()), ..Default::default() });
+        let answer = crate::engine_process::cloud_send_loopback(job, Origin { mode: Some(if which=="approval" { Mode::ApproveEach } else { Mode::Ask }), window_send_id: Some("fixture-send".into()), ..Default::default() });
         if missing || which == "sign-in" {
             if missing { assert!(matches!(answer, Err(CloudDispatchError::CloudSetupNeeded { .. }))); }
             else { assert!(matches!(answer, Err(CloudDispatchError::CloudSignInNeeded { .. }))); }
@@ -249,6 +264,21 @@ for line in sys.stdin:
             }
             if which == "stop" { stop("mission_prior").unwrap(); }
             else { shutdown_in_background_for(Duration::from_secs(8)); wait_for_shutdown(); assert!(shutdown_receipt().is_ok()); }
+        }
+        if which == "approval" {
+            let card = loop {
+                let waiting = waiting_approvals_for(&id);
+                if !waiting.is_empty() {
+                    assert_eq!(waiting.len(),1);
+                    break waiting.into_iter().next().unwrap();
+                }
+                assert!(Instant::now() < deadline,"the real cloud approval never reached the channel");
+                std::thread::yield_now();
+            };
+            assert_eq!(card.mission_id,id);
+            assert_eq!(card.cwd.as_deref(),Some("/workspaces/.locust/t_abcdef"));
+            assert!(card.summary.contains("echo fixture") || card.detail.as_deref().is_some_and(|d| d.contains("echo fixture")));
+            decide_approval(&card.approval_id,Decision::ApproveOnce,None).unwrap();
         }
         while TURN_THREADS.load(Ordering::SeqCst) > 0 {
             assert!(Instant::now() < deadline, "The fake native cloud turn never ended");
@@ -277,7 +307,7 @@ for line in sys.stdin:
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once");
-    for which in ["setup","sign-in","run","stop","quit"] {
+    for which in ["setup","sign-in","run","stop","quit","approval"] {
         let output = Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD,which).env("LOCUST_NATIVE_CLOUD","1").output().unwrap();
         assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{which}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     }
