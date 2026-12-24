@@ -674,3 +674,37 @@ fn an_account_change_wakes_the_window_after_leaving_the_agents_page() {
     clear_accounts();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_account_read_leaves_the_window_live_and_wakes_it_when_it_lands() {
+    let _reset = test_guard();
+    let root = scratch("account-first-read-wake");
+    let fixture = Accounts::new(&root, quiet_login(), Box::new(|| None), Box::new(|_, _| false));
+    let id = fixture.add("codex", "Work from the first read").unwrap().id;
+    let mut rt = agents_page(&root, fixture);
+    let (wake, woke) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    rt.state.agent_accounts.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    rt.state.agent_accounts.hold_read = Some(hold);
+    let key = format!("account-{}", &id[8..16]);
+    rt.update(|s, _| {
+        s.agent_accounts.accounts.clear();
+        reload(s);
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find(&key).is_none());
+    assert!(rt.find("account-this-computer-codex").is_some());
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|element| element.focused));
+
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(5)).unwrap();
+    rt.update(|s, _| { assert!(poll(s)); });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(text_in(&rt, &key).contains("Work from the first read"));
+    clear_accounts();
+    let _ = std::fs::remove_dir_all(&root);
+}
