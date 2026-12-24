@@ -269,6 +269,7 @@ fn with_skill(runtime: &str, model: &str) -> (Temp, State) {
     locust_core::teammate_skills::add(&store, "tm_wren", &skill, None).unwrap();
     let mut s = state(Some(mate));
     s.data = Some(store);
+    crate::pages::show(&mut s, crate::pages::Page::Team);
     edit(&mut s, Some("tm_wren"));
     (root, s)
 }
