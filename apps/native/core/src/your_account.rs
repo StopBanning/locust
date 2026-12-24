@@ -439,6 +439,10 @@ impl YourAccount {
 
     /// Presentation may keep the last answer on a damaged/unreadable
     /// profile instead of presenting it as a new account.
+    pub fn check_saved_readable(&self) -> Result<(), String> {
+        self.read_saved_checked().map(|_| ())
+    }
+
     pub fn status_checked(&self) -> Result<YourAccountStatus, String> {
         self.read_saved_checked()?;
         Ok(self.status())

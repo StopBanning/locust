@@ -52,6 +52,7 @@ struct Answer {
 struct AccountOwner {
     profile: PathBuf,
     host: Arc<YourAccount>,
+    source: Arc<dyn Fn() -> Option<AccountLink> + Send + Sync>,
     expected: Arc<Mutex<Option<Identity>>>,
     event: Arc<Mutex<Option<(Option<Identity>, YourAccountStatus)>>>,
 }
@@ -76,6 +77,7 @@ pub(crate) struct AccountPanelState {
     // readings leave the last landed status alone.
     scope: Option<Option<Identity>>,
     job: rune::Latest<Answer>,
+    private_worker: bool,
     running: Option<Work>,
     queued: Option<(Option<Identity>, AccountAction)>,
     refresh: bool,
@@ -103,14 +105,20 @@ impl AccountPanelState {
 }
 
 pub(crate) fn setup(s: &mut State, waker: Waker) {
-    s.settings_panel.account.job.set_waker(waker.clone());
-    *s.settings_panel.account.event_waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
+    let acct = &mut s.settings_panel.account;
+    if !acct.private_worker {
+        acct.job = std::mem::take(&mut acct.job).own_workers();
+        acct.private_worker = true;
+    }
+    acct.job.set_waker(waker.clone());
+    *acct.event_waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
 }
 
 fn owner(s: &State, profile: PathBuf) -> AccountOwner {
     let source = s.phone_anywhere_link.account_link_source();
     let expected = Arc::new(Mutex::new(None::<Identity>));
     let for_link = expected.clone();
+    let live = source.clone();
     let event = Arc::new(Mutex::new(None::<(Option<Identity>, YourAccountStatus)>));
     let for_event = event.clone();
     let event_scope = expected.clone();
@@ -131,7 +139,7 @@ fn owner(s: &State, profile: PathBuf) -> AccountOwner {
         // a new room while this worker waits never redirects a write.
         link: Arc::new(move || {
             let identity = for_link.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-            source().filter(|link| link.room == identity.0 && link.user == identity.1)
+            live().filter(|link| link.room == identity.0 && link.user == identity.1)
         }),
         secrets,
         computer: Arc::new(|| {
@@ -156,7 +164,7 @@ fn owner(s: &State, profile: PathBuf) -> AccountOwner {
         // Bring/Ask buttons are held with this reason below.
         restore: Some(Arc::new(|_| Err(RESTORE_UNAVAILABLE.to_owned()))),
     }));
-    AccountOwner { profile, host, expected, event }
+    AccountOwner { profile, host, source, expected, event }
 }
 
 pub(crate) fn read(s: &mut State) {
@@ -168,6 +176,7 @@ pub(crate) fn read(s: &mut State) {
 fn start_work(acct: &mut AccountPanelState, scope: Option<Identity>, work: Work) {
     let Some(owner) = acct.owner.as_ref() else { return };
     let host = owner.host.clone();
+    let source = owner.source.clone();
     let expected = owner.expected.clone();
     let event = owner.event.clone();
     // The worker owns exactly this identity until its answer. Do not replace
@@ -187,8 +196,15 @@ fn start_work(acct: &mut AccountPanelState, scope: Option<Identity>, work: Work)
             Work::Read { .. } => host.status_checked().map(|status| (status, None)),
             Work::SyncDue => host.sync_if_due().map(|status| (status, None)),
             Work::Action(action) => {
+                // Re-check on this worker before any mutation, including
+                // turnOff/ignore which otherwise do not need a relay read.
+                if !scope.as_ref().zip(source().as_ref()).is_some_and(|(target, link)| {
+                    target.0 == link.room && target.1 == link.user
+                }) {
+                    return Err("Sign in with GitHub first, under Use from anywhere.".into());
+                }
                 // A damaged or unreadable saved key is unknown, not a fresh account.
-                host.status_checked()?;
+                host.check_saved_readable()?;
                 match action {
                     AccountAction::TurnOn => { let answer = host.turn_on(); Ok((answer.status, answer.code)) }
                     AccountAction::TurnOff => Ok((host.turn_off(), None)),
@@ -208,6 +224,8 @@ fn start_work(acct: &mut AccountPanelState, scope: Option<Identity>, work: Work)
 }
 
 fn start_action(s: &mut State, action: AccountAction) {
+    if !crate::pages::is(s, crate::pages::Page::Settings)
+        || crate::settings_panel::shown_page(s) != Some(crate::settings_pages::SettingsPageId::App) { return; }
     let acct = &mut s.settings_panel.account;
     if acct.busy() || acct.stopped || acct.status.signed_in.is_none() { return; }
     if acct.owner.is_none() {
@@ -339,6 +357,15 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return true;
     }
     changed
+}
+
+#[cfg(test)]
+pub(crate) fn test_arm_time(s: &mut State, millis: u64) {
+    s.settings_panel.account.arms.milliseconds = millis;
+}
+#[cfg(test)]
+pub(crate) fn test_idle(s: &State) -> bool {
+    s.settings_panel.account.running.is_none() && s.settings_panel.account.queued.is_none()
 }
 
 pub(crate) fn dispose(s: &mut State) {
