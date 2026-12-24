@@ -219,7 +219,7 @@ Native status evidence: each cell names its module or round notes; the engine is
 | :--- | :--- | :--- | :--- | :--- | :---: |
 | Local MCP teammates/conversations/models/stop/carry-on access | `renderer/src/components/LocustMcpSettings.tsx`, `main/locust-mcp-host.ts`, `main/locust-mcp-tools.ts` | **partial** — native server, tools, bridge and Settings switches; no routines, voice-call copy or editor sessions | yes | 2026-11-12 — door bridge: Auto turn in a named folder, follow-up, stop, refused folder, model choice; live hour 12 Nov: switch turned on in the window; start_conversation and read_reply through --door-bridge; the turn ran in the window in the teammate's own mode | yes |
 | First launch, discovery and starter team setup | `renderer/src/components/FirstLaunch.tsx`, `renderer/src/components/BootScreen.tsx`, `main/start-readiness.ts` | **partial** — boot PATH sweep via `discovery::find_named`, starter templates; install/sign-in/CRT/DiscoveryEvent stream remain (p12-NOTES.md) | yes | no | yes |
-| Folder/project switcher and remembered conversation folders | `renderer/src/components/Sidebar.tsx`, `main/folders.ts`, `main/named-folder.ts` | **done** — native `folders.json` seed-once registry and its own open folder (`workspace.json`); Home's Choose folder opens the system folder dialog; message-named project switch | yes | no | yes |
+| Folder/project switcher and remembered conversation folders | `renderer/src/components/Sidebar.tsx`, `main/folders.ts`, `main/named-folder.ts` | **partial** — native `folders.json` seed-once registry and its own open folder (`workspace.json`); Home's Choose folder opens the system folder dialog. Explicit Folder: brief extension works; general named checkout is tested only through a cfg(test) helper. Fresh local Send before caution, success notice and refusal rollback missing (main/index.ts:10255–10305). | yes | no | yes |
 | Home cover, team, starters and compare entry points | `renderer/src/components/HomeCover.tsx`, `renderer/src/components/HomeTeam.tsx`, `renderer/src/components/StarterList.tsx`, `renderer/src/components/IdleTeammate.tsx` | **done** — cover claim, team/templates, Electron starters; Compare/issue deferred; cover animation remains | yes | no | no |
 | Board of waiting/working/done with actionable approvals | `renderer/src/components/BoardScreen.tsx`, `renderer/src/conversationBoard.ts` | **done** — Needs you / Working / Ready to look at / Done; Allow once / Deny via `approval`; urgent Scout wait cards (`ui/scout_cards.rs`); routine wait cards remain; 27 Nov pages-1: Electron-shaped pieces in `src/conversation_board.rs` (header, columns, two-line card, hidden runs left out), `src/board_shape_tests.rs`; `home_panel.rs board_view` still draws the old shape until the Home lane builds it from them (notes/PAGES-NOTES.md) | yes | 2026-11-12 — live hour 12 Nov: a door turn's card showed under Needs you; Allow once ran the command and the turn completed | yes |
 | Since-you-were-away recap | `renderer/src/components/AwayList.tsx`, `main/away.ts` | **done** — reducer/line/Got it; native `away.json` attention mark; 20-minute minimum | yes | no | yes |
@@ -295,10 +295,10 @@ Computed from Section 1 only; removed claims, engine inventory and native-only u
 | 10 | Calls & Voice Typing | 0 | 5 | 0 | 5 | 5 | 0 |
 | 11 | Settings, Usage, Privacy & Backup | 5 | 3 | 0 | 8 | 8 | 0 |
 | 12 | Cloud, Remote, Phone & Chat Apps | 0 | 7 | 2 | 9 | 6 | 0 |
-| 13 | Onboarding, Home, Updates & CLI | 7 | 6 | 0 | 13 | 13 | 2 |
+| 13 | Onboarding, Home, Updates & CLI | 6 | 7 | 0 | 13 | 13 | 2 |
 | 14 | Pets, Bots & Look / Window Chrome | 3 | 4 | 0 | 7 | 7 | 1 |
 | 15 | Documents, Diagrams & File Viewer | 1 | 6 | 0 | 7 | 7 | 0 |
-| | **TOTAL** | **77** | **79** | **2** | **158** | **155** | **15** |
+| | **TOTAL** | **76** | **80** | **2** | **158** | **155** | **15** |
 
 Source-size context: physical lines including blanks/comments; TypeScript excludes test/spec/declaration files. Rust production lines stop before each trailing cfg(test) module. Files serve multiple areas, so the draft's exact per-area allocations and additive engine counts have been withdrawn.
 

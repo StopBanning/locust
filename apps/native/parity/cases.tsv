@@ -708,6 +708,12 @@ apps/desktop/src/main/a-memory-whose-file-changed-may-be-out-of-date.test.ts	the
 apps/desktop/src/main/a-memory-whose-file-changed-may-be-out-of-date.test.ts	and so does the file	yes
 apps/desktop/src/main/a-message-is-delivered-once.test.ts	the same block twice in one reply: one message, one record, one report, one relay	yes
 apps/desktop/src/main/a-message-is-delivered-once.test.ts	the same reply read again delivers nothing new	yes
+apps/desktop/src/main/a-message-that-names-its-project-starts-there.test.ts	reads the paths a message names, without quotes or end punctuation, and not a web address	no
+apps/desktop/src/main/a-message-that-names-its-project-starts-there.test.ts	finds the checkout a path is in, and the repository a worktree shares	no
+apps/desktop/src/main/a-message-that-names-its-project-starts-there.test.ts	from a folder like .claude, a brief inside a worktree starts the conversation in that worktree	no
+apps/desktop/src/main/a-message-that-names-its-project-starts-there.test.ts	from one checkout, a brief inside another worktree of the same repository starts there	no
+apps/desktop/src/main/a-message-that-names-its-project-starts-there.test.ts	stays where it is for another repository, its own checkout, a loose file or a path that is not there	no
+apps/desktop/src/main/a-message-that-names-its-project-starts-there.test.ts	never moves into a folder that is itself no place for a project	no
 apps/desktop/src/main/a-message-waits-until-its-runtime-starts.test.ts	leaves an instantly refused relay message waiting and quotes it on the next run	yes
 apps/desktop/src/main/a-message-waits-until-its-runtime-starts.test.ts	keeps delivery after a relay started and failed, without quoting it again	yes
 apps/desktop/src/main/a-message-waits-until-its-runtime-starts.test.ts	an Antigravity CLI diagnostic leaves the relay message for the next real turn	yes
