@@ -3714,6 +3714,7 @@ apps/desktop/src/main/your-github-is-connected-through-gh.test.ts	shows the code
 apps/desktop/src/main/your-github-is-connected-through-gh.test.ts	runs one sign-in at a time, and Stop ends it	yes
 apps/desktop/src/main/your-github-is-connected-through-gh.test.ts	stops waiting when the code runs out	yes
 apps/desktop/src/main/your-github-is-connected-through-gh.test.ts	says what gh said when GitHub refused	yes
+apps/desktop/src/main/your-line-breaks-are-kept.test.ts	keep their line breaks in a conversation, as in a room	yes
 apps/desktop/src/main/your-locust-ask-reaches-your-phone-while-the-pc-is-off.test.ts	goes to your phone at once, sealed, ringing it	yes
 apps/desktop/src/main/your-locust-ask-reaches-your-phone-while-the-pc-is-off.test.ts	does nothing for anyone else’s comment, or one that asks Locust nothing	yes
 apps/desktop/src/main/your-locust-ask-reaches-your-phone-while-the-pc-is-off.test.ts	leaves it to Locust when your computer is on	yes
