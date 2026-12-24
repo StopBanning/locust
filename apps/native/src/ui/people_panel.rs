@@ -95,6 +95,9 @@ pub(super) struct SkillRead {
 
 #[derive(Default)]
 pub(super) struct Panel {
+    remove_action: Option<RemoveAction>,
+    #[cfg(test)]
+    remove_hold: Option<Box<dyn FnOnce()+Send>>,
     pub model_open: bool,
     pub route_changed: bool,
     pub(super) month_job: Latest<TeamActivity>,
@@ -285,7 +288,7 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
     s.people_panel.removing = None;
 }
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = poll_rule_removals(s) | poll_share_card(s);
+    let mut changed = poll_rule_removals(s) | poll_share_card(s) | poll_remove(s);
     changed |= refresh_edit_lessons(s);
     changed |= refresh_edit_skills(s);
     // What a finished reply did to memory (memory-reader.ts `memory-changed`): the newest says the Memory screen's notice.
@@ -404,6 +407,9 @@ fn read_profile(store: &crate::store::Store, kind: ReadKind, folder: Option<&str
 fn poll_profile(s: &mut State) -> bool {
     let Some(receipt) = s.people_panel.month_job.take() else { return false };
     s.people_panel.read_kind = None;
+    land_profile(s,receipt)
+}
+fn land_profile(s:&mut State,receipt:TeamActivity)->bool {
     if ReadScope::current(s).as_ref() != Some(&receipt.scope) {
         // Never land folder-derived facts after the project/profile changed.
         // The newly shown team/thread gets its own answer through this same reader.
@@ -2425,30 +2431,121 @@ fn confirm_team_removal(s: &mut State, id: &str, tx: &Tx) {
     });
     if !settled { return; }
     disarm_team_removal(s, id);
-    let result = remove_and_stop(s, id);
-    done(s, result);
+    request_remove(s,id);
 }
 
 /// App.tsx:7157-7172: a teammate removed mid-run is stopped first, then taken off the roster. As there, the removal does
 /// not wait for the stops to be answered. The Team page and the roster's right-click menu both remove through here.
-pub(crate) fn remove_and_stop(s: &State, id: &str) -> Result<(), String> {
-    let store = s.data.as_ref().ok_or("No native data folder")?;
+fn remove_on_disk(store:&crate::store::Store,id:&str,demo:bool)->Result<bool,String> {
     let file = people::team(store)?;
     let own = file["teammates"].as_array().is_some_and(|rows| rows.iter().any(|r| r["teammateId"] == id && r["ownBrowser"] == true));
     let theirs: std::collections::HashSet<String> = file["missionOwners"].as_object().into_iter().flatten()
         .filter(|(_, who)| who.as_str() == Some(id)).map(|(mission, _)| mission.clone()).collect();
-    if !s.demo && !theirs.is_empty() {
+    if !demo && !theirs.is_empty() {
         // The engine may be another process: asked off the window's thread, with the names read before they are gone.
         std::thread::spawn(move || {
             let engine = locust_core::engine_api::api();
-            for run in engine.running_now().unwrap_or_default().iter().filter(|run| theirs.contains(*run)) {
-                let _ = engine.stop(run);
+            // A refused/unavailable Stop does not make a removal wait
+            // (App.tsx:7157–7172); an unknown list is not a known idle one.
+            if let Ok(running)=engine.running_now() {
+                for run in running.iter().filter(|run| theirs.contains(*run)) {
+                    let _ = engine.stop(run);
+                }
             }
         });
     }
     people::remove_teammate(store, id)?;
-    if own { crate::browser_panel::forget_sign_ins(s, id); }
+    Ok(own)
+}
+
+/// Compatibility for the protected context-menu caller until its one-line
+/// substitution with request_remove. Both roads use the same transaction.
+pub(crate) fn remove_and_stop(s:&State,id:&str)->Result<(),String> {
+    let store=s.data.as_ref().ok_or("No native data folder")?;
+    if remove_on_disk(store,id,s.demo)? {crate::browser_panel::forget_sign_ins(s,id);}
     Ok(())
+}
+struct RemoveAction {
+    id:String,
+    scope:ReadScope,
+    team_revision:u64,
+    from_team:bool,
+    job:Latest<Result<RemoveAnswer,String>>,
+}
+struct RemoveAnswer {
+    own:bool,
+    profile:TeamActivity,
+    team:Option<(Value,Vec<Teammate>)>,
+    org:crate::org::OrgState,
+}
+
+/// Shared worker entry for the Team and context menu. Capture the full
+/// profile reload on the same worker after the once-accepted removal.
+pub(crate) fn request_remove(s:&mut State,id:&str) {
+    if s.people_panel.remove_action.is_some() || !s.teammates.iter().any(|mate|mate.id==id) {return;}
+    let (Some(store),Some(scope))=(s.data.clone(),ReadScope::current(s)) else {s.people_panel.error="No native data folder".into();return;};
+    let team_revision=s.people_panel.team_revision;
+    let routine_revision=s.routines.read_revision;
+    let rule_revision=s.people_panel.rule_removals.revision;
+    let note_at_press=s.people_panel.note.text.clone();
+    let demo=s.demo;
+    let who=id.to_owned();
+    let asked=scope.clone();
+    let job=s.waiting.sibling().own_workers();
+    #[cfg(test)]
+    let hold=s.people_panel.remove_hold.take();
+    job.request((),move |()| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            #[cfg(test)]
+            if let Some(hold)=hold {hold();}
+            let own=remove_on_disk(&store,&who,demo)?;
+            let answer=read_profile(&store,ReadKind::Full,asked.folder.as_deref());
+            let team=answer.profile.as_ref().and_then(|p|p.as_ref().ok()).and_then(|p|
+                native::parse_roster(&p.team.to_string()).ok().map(|members|(p.team.clone(),members)));
+            let org=crate::org::load_org(&store);
+            Ok(RemoveAnswer {own,team,org,profile:TeamActivity {scope:asked,kind:ReadKind::Full,
+                routine_revision,rule_revision,team_revision,note_at_press,answer:Ok(answer)}})
+        })).unwrap_or_else(|_|Err("The teammate removal could not be confirmed. Read Team again before retrying.".into()))
+    });
+    s.people_panel.remove_action=Some(RemoveAction {id:id.into(),scope,team_revision,from_team:team_is_shown(s),job});
+}
+fn poll_remove(s:&mut State)->bool {
+    let Some(pending)=&s.people_panel.remove_action else {return false;};
+    let Some(answer)=pending.job.take() else {return false;};
+    let pending=s.people_panel.remove_action.take().unwrap();
+    let Some(current)=ReadScope::current(s) else {return false;};
+    if current.root!=pending.scope.root||current.electron!=pending.scope.electron {return false;}
+    match answer {
+        Ok(removed)=>{
+            if removed.own {crate::browser_panel::forget_sign_ins(s,&pending.id);}
+            s.mission_owners.retain(|_,owner|owner!=&pending.id);
+            let fresh=current==pending.scope&&s.people_panel.team_revision==pending.team_revision;
+            if fresh {
+                land_profile(s,removed.profile);
+                if let Some((loaded,team))=removed.team {
+                    s.org=removed.org;
+                    apply_team_loaded(s,team,loaded);
+                } else {forget_drawn_teammate(s,&pending.id);}
+            } else {
+                // Removal itself is confirmed, but a newer project/roster
+                // must not inherit this older full reload.
+                forget_drawn_teammate(s,&pending.id);
+                request_profile(s);
+            }
+        }
+        Err(words)=>{
+            if pending.from_team {s.people_panel.error=words;}
+            else {s.status=words;s.status_tone=StatusTone::Amber;}
+        }
+    }
+    true
+}
+fn forget_drawn_teammate(s:&mut State,id:&str) {
+    let mut loaded=s.people_panel.team.clone();
+    if let Some(rows)=loaded["teammates"].as_array_mut(){rows.retain(|r|r["teammateId"]!=id);}
+    if let Some(owners)=loaded["missionOwners"].as_object_mut(){owners.retain(|_,owner|owner!=id);}
+    let team=s.teammates.iter().filter(|mate|mate.id!=id).cloned().collect();
+    apply_team_loaded(s,team,loaded);
 }
 
 fn team_age(s: &State, iso: &str) -> Option<String> {
@@ -2509,7 +2606,9 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
             .on_press(move |s: &mut State| {
                 if team_has(s, &edit_id) { s.people_panel.removing = None; edit(s, Some(&edit_id)); }
             }));
-    let remove_button = if panel.removing.as_deref() == Some(id) {
+    let remove_button = if panel.remove_action.is_some() {
+        team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}")).disabled(true).hit()
+    } else if panel.removing.as_deref() == Some(id) {
         let routine_count = s.org.routines.iter().filter(|routine| routine.teammate.as_deref() == Some(id)).count();
         let question = if routine_count == 0 { format!("Remove {name}?") } else {
             format!("Remove, with {routine_count} {}?", if routine_count == 1 { "routine" } else { "routines" })
@@ -2522,7 +2621,7 @@ fn team_card(s: &State, p: &Palette, l: &crate::look::controls::Look, t: &Value,
     } else {
         team_icon(l, &crate::look::icons::CLOSE, format!("Remove {name}")).help("Remove teammate")
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                if team_has(s, &remove_id) {
+                if team_has(s, &remove_id) && s.people_panel.remove_action.is_none() {
                     s.people_panel.removing = Some(remove_id.clone());
                     s.people_panel.removing_at = Some(roster_press(s, tx));
                 }
