@@ -245,10 +245,13 @@ fn job211_quit_question_waits_off_the_window_and_does_not_quit_on_an_unknown() {
     let mut rt = rune::Runtime::new(s, |s,_| col().child(field(s)).children(s.quit_guard.open.then(|| quit_guard_dialog::view(s, &Palette::new(true)))),(900., 600.),rune::Env::new(true,1.));
     rt.on_key = Some(crate::on_key);
     let quit = rune::KeyEvent { key:rune::Key::Command('q'), mods:rune::Mods{cmd:true,..Default::default()} };
+    settle(&mut rt);
     rt.key(quit.clone());
+    settle(&mut rt);
     rig.read();
     type_while_held(&mut rt, "held-action-field");
     rt.key(quit.clone());
+    settle(&mut rt);
     assert!(rig.calls.try_recv().is_err());
     rig.drain();
     rig.answers.send(Reply::Read(Err("No fresh engine answer".into()))).unwrap();
@@ -257,6 +260,7 @@ fn job211_quit_question_waits_off_the_window_and_does_not_quit_on_an_unknown() {
     assert!(words(&rt,"No fresh engine answer"));
     press(&mut rt,"quit-guard-cancel");
     rt.key(quit);
+    settle(&mut rt);
     rig.read();
     rig.drain();
     rig.answers.send(Reply::Read(Ok(vec![ID.into()]))).unwrap();

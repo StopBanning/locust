@@ -345,6 +345,7 @@ mod startup_settings_port_tests;
 
 #[cfg(test)]
 pub(crate) fn wait_for_close_test(rt: &mut rune::Runtime<State>) {
+    rt.frame(0.0); // dispatch a queued real key before waiting for its receipt
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while rt.state.quit_guard.close_waiting {
         rt.update_if(poll_close);

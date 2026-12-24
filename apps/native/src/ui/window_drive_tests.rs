@@ -84,6 +84,7 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_up(x, y);
     if key.starts_with("org-delete-") { crate::sidebar::wait_for_delete_test(rt); }
     if key.starts_with("own-copy-remove-") || key.starts_with("own-copy-delete-") {
+        rt.frame(0.0);
         rt.update(|s, _| crate::own_copies::wait_for_remove_test(s));
     }
     settle(rt);

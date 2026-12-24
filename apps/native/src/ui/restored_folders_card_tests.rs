@@ -59,6 +59,7 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key} on screen"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    rt.frame(0.0);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while rt.state.restore_applying {
         rt.update_if(|s, _| poll_apply(s));
