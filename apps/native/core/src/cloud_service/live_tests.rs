@@ -1352,3 +1352,29 @@ fn job214_d3_working_and_settled_receipts_advance_the_owner_revision_only_when_s
     assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::There));
     assert_eq!(service.revision(), Some(2));
 }
+
+/// In a process of its own: the wake is the whole process's.
+#[test]
+fn a_saved_cloud_receipt_wakes_the_window_and_reading_one_does_not() {
+    const CHILD: &str = "LOCUST_TEST_CLOUD_RECEIPT_WAKES";
+    if std::env::var_os(CHILD).is_some() {
+        let files = Files::new();
+        files.populate();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let woken = wakes.clone();
+        crate::engine_api::wake_for_test(Arc::new(move || { woken.fetch_add(1, Ordering::SeqCst); }));
+        let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+        let runtime = Arc::new(Runtime { ended: true, notes: Default::default(), blocked: None });
+        let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks { dispatch: Some(runtime), ..Default::default() }, ports);
+        let _ = completed(service.request(Request::Of("mission_prior".into())).unwrap());
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        assert!(matches!(completed(service.request(dispatch(&files)).unwrap()), Ok(Reply::Dispatch(Ok(())))));
+        assert_eq!(wakes.load(Ordering::SeqCst), 2, "once when it starts working and once when it settles");
+        return;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::a_saved_cloud_receipt_wakes_the_window_and_reading_one_does_not");
+    let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD, "1").output().unwrap();
+    assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+        "{}\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+}

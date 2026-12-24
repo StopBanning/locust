@@ -781,3 +781,85 @@ fn a_queued_cloud_message_goes_only_behind_its_own_turn_and_an_unconfirmed_send_
     });
     assert_eq!(world.sends.load(Ordering::SeqCst), 0);
 }
+
+/// Where a reopened conversation last ran is not known yet: the send is refused, never quietly started on this computer.
+#[test]
+fn a_send_is_refused_while_its_conversations_place_is_unknown() {
+    let (_world, rt) = window("codex", true, false, Some("last"));
+    assert!(super::choice_unknown(&rt.state));
+    assert_eq!(super::admission(&rt.state).err().as_deref(), Some(super::CHOICE_UNKNOWN));
+}
+
+#[test]
+fn a_named_account_never_goes_to_the_cloud_computer() {
+    let (_world, mut rt, _landed) = cloud_box_with_queue(serde_json::json!([]));
+    assert!(super::admission(&rt.state).unwrap().is_some());
+    rt.update(|s, _| s.teammates[0].account = Some("work".into()));
+    assert_eq!(super::admission(&rt.state).err().as_deref(),
+        Some("Not sent: Added accounts run on this computer. Choose This PC's sign-in for a cloud turn."));
+}
+
+/// The set-up question a refused send opens: the permission page when that is what is missing, over the folder it was sent for.
+#[test]
+fn a_send_refused_for_permission_opens_the_permission_page_for_its_own_folder() {
+    use locust_core::{cloud_turn_dispatch::CloudDispatchError, cloud_turns::CloudSetup};
+    let (world, mut rt, _landed) = cloud_box_with_queue(serde_json::json!([]));
+    let cloud = super::admission(&rt.state).unwrap().unwrap();
+    let said = cloud.report(CloudDispatchError::CloudSetupNeeded {
+        message: "GitHub needs your permission.".into(),
+        setup: CloudSetup { repo: "example/fixture".into(), branch: None, permission: true },
+    });
+    rt.update(|s, _| {
+        s.cloud_computer.check_path = None;
+        super::refused(s, &cloud, "older", crate::composer::BoxDraft { words: "Try".into(), files: vec![], why: None }, &said);
+        assert_eq!(s.cloud_computer.setup.as_ref().map(|d| d.phase), Some(crate::cloud_setup::Phase::Permission));
+        assert_eq!(s.cloud_computer.check_path, Some(world.root.join("folder")));
+    });
+}
+
+/// The person has gone to another conversation by the time a cloud send is named. The new conversation stays on the cloud,
+/// and the message queued behind it is addressed to that very turn.
+#[test]
+fn a_cloud_send_named_off_screen_keeps_its_place_and_its_queued_message() {
+    use std::{sync::{mpsc, Mutex}, time::Duration};
+    let (_world, mut rt, landed) = cloud_box_with_queue(serde_json::json!([]));
+    let wait = Duration::from_secs(30);
+    let cloud = super::admission(&rt.state).unwrap().unwrap();
+    rt.update(|s, _| {
+        super::admitted(s, "new-draft", &cloud, "named", Some("turn"));
+        assert!(s.cloud_computer.choices.get("named") == Some(&Some(super::ChatChoice::Computer)));
+    });
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let (called, admitted) = mpsc::channel();
+    let (start_wake, start_landed) = mpsc::channel();
+    rt.update(|s, _| {
+        s.conversations.get_mut("codec").unwrap().turns = vec![
+            ("You".into(), "An earlier local message".into()), ("Codec".into(), "Earlier reply".into())];
+        s.cloud_computer.test_admission = Some(Arc::new(move |_, _| {
+            called.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(wait).unwrap();
+            Ok(crate::Started { conversation_id: "older".into(), mode: "ask".into(), turn: Some("first_cloud".into()) })
+        }));
+        s.sending.set_waker(Arc::new(move || { let _ = start_wake.send(()); }));
+    });
+    press(&mut rt, "composer");
+    rt.paste("Use the cloud");
+    press(&mut rt, "send");
+    admitted.recv_timeout(wait).expect("cloud admission is held");
+    press(&mut rt, "composer");
+    rt.paste("Follow it there");
+    press(&mut rt, "send");
+    landed.recv_timeout(wait).expect("the Queue Add lands");
+    rt.update_if(|s, tx| crate::composer_wiring::poll_queue_io(s, tx));
+    press(&mut rt, "teammate-scout");
+    assert_eq!(rt.state.detached_sends.len(), 1);
+    release.send(()).unwrap();
+    start_landed.recv_timeout(wait).expect("the cloud start answers");
+    rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
+    landed.recv_timeout(wait).expect("the named queue address is saved");
+    rt.update_if(|s, tx| crate::composer_wiring::poll_queue_io(s, tx));
+    let rows = crate::composer::read_queue(rt.state.data.as_ref().unwrap()).unwrap();
+    assert_eq!(rows[0].key, "older");
+    assert_eq!(rows[0].cloud_after.as_deref(), Some("first_cloud"));
+}

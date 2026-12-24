@@ -354,6 +354,42 @@ fn says_cancelled_only_after_the_stop_was_sent_and_sends_it_once() {
     }
 }
 
+#[test]
+fn a_stop_heard_while_the_first_is_still_on_its_way_is_not_sent_again() {
+    let controller = Abort::new();
+    let (polled, first_poll) = std::sync::mpsc::channel::<()>();
+    let (go, late) = std::sync::mpsc::channel::<()>();
+    let (polled, go, seen) = (Mutex::new(polled), Mutex::new(go), controller.clone());
+    let stops = Arc::new(AtomicUsize::new(0));
+    let asked = stops.clone();
+    let app = fake_app(move |name, _| {
+        if name == "cli/poll" {
+            let _ = polled.lock().unwrap().send(());
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while !seen.aborted() && std::time::Instant::now() < until { std::thread::yield_now(); }
+            return Answer::Json(json!({"turn": {"phase": "running"}, "events": [], "approvals": [], "cursor": 0}));
+        }
+        // The stop's answer is held while the prompt's own listener hears the abort, with time for a second stop to come.
+        if name == "cli/cancel" && asked.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = go.lock().unwrap().send(());
+            let until = std::time::Instant::now() + Duration::from_millis(500);
+            while asked.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+        }
+        ok()
+    }, 20_000);
+    // Runs before the prompt's own listener, and lets it go only once the first stop is on its way.
+    controller.on_abort(Box::new(move || { let _ = late.recv_timeout(Duration::from_secs(20)); }));
+    let interrupt = controller.clone();
+    let aborter = std::thread::spawn(move || {
+        first_poll.recv_timeout(Duration::from_secs(10)).unwrap();
+        interrupt.abort();
+    });
+    let ended = app.client.prompt(&session(), "Start", Some(&controller), &mut nothing, None, Duration::from_secs(30));
+    aborter.join().unwrap();
+    assert_eq!(ended, Ok(Ended::Cancelled));
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+}
+
 // case: does not start an already-cancelled prompt
 #[test]
 fn does_not_start_an_already_cancelled_prompt() {

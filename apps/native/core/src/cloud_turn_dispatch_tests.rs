@@ -430,3 +430,22 @@ fn is_refused_for_a_model_of_the_persons_own_which_answers_from_this_computer() 
     }
     assert!(hooks.prepare_calls.borrow().is_empty());
 }
+
+/// The cloud receipt already exists in both: the words are never handed back as unsent, and nothing starts.
+#[test]
+fn a_turn_already_admitted_or_with_no_agent_there_is_uncertain_and_starts_nothing() {
+    let admitted = CloudPrepared::Err { message: crate::cloud_turns::ALREADY_ADMITTED.into(), setup: None, sign_in: None };
+    for prepared in [admitted, default_ok(None)] {
+        let hooks = FakeHooks::new(prepared);
+        let res = dispatch_cloud_turn(
+            CloudDispatchInput {
+                mission_id: "mission_1", folder: Path::new("/safe-workspace"), runtime: "codex", cli_version: Some("0.153.0"),
+                model: None, prompt: "Add a greeting file.", follows: None, side: false, set_up: false,
+            },
+            &hooks,
+            &mut |_| {},
+        );
+        assert!(matches!(res, Err(CloudDispatchError::AdmissionUncertain { .. })), "{res:?}");
+        assert!(hooks.recorded.borrow().is_empty() && hooks.codex_spawns.borrow().is_empty());
+    }
+}

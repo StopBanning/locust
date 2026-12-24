@@ -12,9 +12,9 @@ fn refused(message: impl Into<String>) -> CloudDispatchError {
 // The next start may join the service's cancellable settling wait; an
 // unrelated unknown Working receipt never earns that permission.
 static SETTLING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-struct Settling(String);
+pub(super) struct Settling(String);
 impl Settling {
-    fn begin(id: &str) -> Self {
+    pub(super) fn begin(id: &str) -> Self {
         crate::invariants::lock(&SETTLING).get_or_insert_with(HashSet::new).insert(id.into());
         Self(id.into())
     }

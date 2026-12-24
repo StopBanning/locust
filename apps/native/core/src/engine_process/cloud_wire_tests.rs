@@ -73,6 +73,19 @@ fn job213_cloud_wire_held_sign_in_does_not_hold_another_request_and_stop_is_exac
 }
 
 #[test]
+fn a_cloud_request_stopped_before_it_reached_the_engine_is_never_written() {
+    let (a, mut b) = socket();
+    let ticket = Ticket::remote(|_| {}).unwrap();
+    ticket.cancel();
+    let refused = exchange(a, request_value(CloudRequest::Remove("one".into())), &ticket);
+    assert!(matches!(refused, Err(CloudComputerError::Other(words)) if words.contains("stopped before it started")));
+    let mut sent = String::new();
+    b.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    b.read_to_string(&mut sent).unwrap();
+    assert_eq!(sent, "");
+}
+
+#[test]
 fn job213_old_engine_names_the_cloud_operation_and_no_local_send_follows() {
     let (a, mut b) = socket();
     let seen = Arc::new(AtomicUsize::new(0));

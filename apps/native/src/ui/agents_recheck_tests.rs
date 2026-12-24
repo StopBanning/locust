@@ -151,9 +151,12 @@ fn a_refused_look_retries_at_fifteen_seconds_without_window_input() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     clock.send(Duration::from_secs(15)).unwrap();
     woke.recv_timeout(timeout).unwrap();
-    rt.update(|s, _| { poll(s); });
+    // This look asks again, and a quick answer can already land in it; otherwise it lands in the next one.
+    let mut landed = false;
+    rt.update(|s, _| landed = poll(s));
     woke.recv_timeout(timeout).unwrap();
-    rt.update(|s, _| { assert!(poll(s)); });
+    rt.update(|s, _| landed |= poll(s));
+    assert!(landed);
     rt.frame(0.0);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(rt.state.settings_panel.agent_sweeps, 1);

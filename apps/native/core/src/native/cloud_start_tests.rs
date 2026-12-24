@@ -125,6 +125,10 @@ fn a_cloud_send_checks_the_real_native_gates_and_never_falls_through_to_local() 
         let mut own_model = f.send();
         own_model.model = Some("own-fixture".into());
         assert_eq!(refusal(send_cloud(own_model, Origin::default())), "A model of your own answers from this computer, so it cannot go to your cloud computer. Pick an OpenCode model, or turn Cloud off.");
+        assert_eq!(refusal(send_cloud(f.send(), Origin { account: Some(Some("work".into())), ..Default::default() })),
+            "Added accounts run on this computer. Choose This PC's sign-in for a cloud turn.");
+        // The window may not ask the engine to prepare a copy that no admitted turn owns.
+        assert!(matches!(crate::cloud_service::owner_request(crate::cloud_service::Request::Startup), Err(why) if why.contains("unadmitted cloud turns")));
         // Codex-mission.ts:1954–1956, the transport is not attached yet.
         assert_eq!(refusal(send_cloud(f.send(), Origin::default())), "Cloud is not available in this window.");
         f.no_local_launch(&store);
@@ -178,6 +182,7 @@ fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once
         let begins = begun.clone();
         cloud_native::BEGIN.with(|begin| *begin.borrow_mut() = Some(Box::new(move |input, stop, say| {
             begins.fetch_add(1, Ordering::SeqCst);
+            if scenario == "settling" { return Err(CloudDispatchError::RuntimeStartFailed { message: "reached the copy".into() }); }
             // The reservation exists, but its new ledger must not exist before prepare.
             assert!(owns(&input.mission_id));
             assert_eq!(input.folder, source);
@@ -277,6 +282,33 @@ for line in sys.stdin:
             cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
             return;
         }
+        if which == "settling" {
+            // The earlier turn's receipt still says Working. Only its own known ending, still being counted, lets a reply through.
+            let receipts = store.root().join("cloud-turns.json");
+            let working = fs::read_to_string(&receipts).unwrap().replace(r#""state":"none""#, r#""state":"working""#);
+            fs::write(&receipts, working).unwrap();
+            assert_eq!(crate::cloud_turns::recorded_state(&receipts, "mission_prior"), Some(crate::cloud_turns::CloudTurnState::Working));
+            let again = || { let mut job = f.send(); job.conversation = Some("mission_prior".into()); refusal(send_cloud(job, Origin { mode: Some(Mode::Ask), ..Default::default() })) };
+            assert_eq!(again(), "The preceding cloud turn's ending has not been confirmed.");
+            assert_eq!(begun.load(Ordering::SeqCst), 0);
+            let ending = cloud_native::Settling::begin("mission_prior");
+            assert_eq!(again(), "reached the copy");
+            drop(ending);
+            assert_eq!(again(), "The preceding cloud turn's ending has not been confirmed.");
+            assert_eq!(begun.load(Ordering::SeqCst), 1);
+            cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
+            return;
+        }
+        if which == "busy-elsewhere" {
+            // The newest turn is still going in the other app, which holds no slot here.
+            fs::write(f.root.join("electron/mission-ledger/mission_elsewhere.jsonl"), format!("{}\n", json!({"schemaVersion":27,"recordType":"mission.created",
+                "metadata":{"missionId":"mission_elsewhere","prompt":"still going","runtime":"codex","model":"synthetic-model","mode":"ask","createdAt":chrono::Utc::now().to_rfc3339()}}))).unwrap();
+            job.conversation = Some("mission_elsewhere".into());
+            assert_eq!(refusal(send_cloud(job, Origin { mode: Some(Mode::Ask), ..Default::default() })), "A turn is still running in that conversation. Wait for it or stop it first.");
+            assert_eq!(begun.load(Ordering::SeqCst), 0);
+            cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
+            return;
+        }
         let answer = crate::engine_process::cloud_send_loopback(job, Origin { mode: Some(if which=="approval" { Mode::ApproveEach } else { Mode::Ask }), window_send_id: Some("fixture-send".into()), ..Default::default() });
         if missing || which == "sign-in" {
             if missing { assert!(matches!(answer, Err(CloudDispatchError::CloudSetupNeeded { .. }))); }
@@ -335,6 +367,14 @@ for line in sys.stdin:
             assert!(matches!(crate::engine_process::cloud_send_loopback(duplicate, Origin {
                 mode:Some(Mode::Ask), window_send_id:Some("fixture-send".into()), ..Default::default()
             }),Err(CloudDispatchError::AdmissionUncertain{..})), "the exact send marker must never mint a second mission");
+            // Its record alone says the same, should the cloud receipt be lost.
+            fs::copy(store.electron().join("cloud-turns.json"), store.root().join("cloud-turns.json")).unwrap();
+            let before = begun.load(Ordering::SeqCst);
+            let mut duplicate = f.send();
+            duplicate.conversation = Some("mission_prior".into());
+            assert!(matches!(send_cloud(duplicate, Origin { mode:Some(Mode::Ask), window_send_id:Some("fixture-send".into()), ..Default::default() }),
+                Err(CloudDispatchError::AdmissionUncertain{..})));
+            assert_eq!(begun.load(Ordering::SeqCst), before);
         }
         cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
         assert_eq!(launches.load(Ordering::SeqCst), 1);
@@ -359,7 +399,7 @@ for line in sys.stdin:
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once");
-    for which in ["setup","sign-in","origins","moved-copy","stop-preparing","run","stop","quit","approval"] {
+    for which in ["setup","sign-in","origins","settling","busy-elsewhere","moved-copy","stop-preparing","run","stop","quit","approval"] {
         let output = Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD,which).env("LOCUST_NATIVE_CLOUD","1").output().unwrap();
         assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{which}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     }

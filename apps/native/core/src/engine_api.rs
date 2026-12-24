@@ -465,6 +465,12 @@ pub fn changed() {
     }
 }
 
+/// The wake alone, without the watch `on_change` starts on the other app's own folder.
+#[cfg(test)]
+pub(crate) fn wake_for_test(wake: Wake) {
+    *crate::invariants::lock(&ON_CHANGE) = Some(wake);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
