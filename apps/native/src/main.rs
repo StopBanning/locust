@@ -1233,6 +1233,8 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.model_job.set_waker(waker.clone());
     s.picker_usage_job.set_waker(waker.clone());
     s.settings_panel.agents_job.set_waker(waker.clone());
+    s.settings_panel.door_job.set_waker(waker.clone());
+    s.claude_app_job.set_waker(waker.clone());
     s.own_models.set_waker(waker.clone());
     s.runtime_commands_job.set_waker(waker.clone());
     s.setup_card_job.set_waker(waker.clone());
@@ -3228,6 +3230,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
     changed |= github_section::poll(s);
     changed |= skills_from_github::poll(s);
     changed |= claude_app_card::poll(s);
+    changed |= settings_panel::poll_door(s);
     changed |= link_open::poll(s);
     changed |= folder_line_pick::poll(s, tx);
     changed |= remote_control_card::poll(s, now, tx);
@@ -4635,36 +4638,37 @@ static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Set when the window was started with `--scene`: it draws a made-up scene, never the computer it runs on.
 static SCENE_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The host for a door request, captured on the window thread before dispatch. Transport errors must not
+/// masquerade as a successful reply with all switches off (LocustMcpSettings.tsx:18–29).
+pub(crate) type DoorRequest = Arc<dyn Fn(locust_core::engine_api::DoorChange) -> Result<locust_core::door::State, String> + Send + Sync>;
+
 #[cfg(test)]
 thread_local! {
-    /// A test's own door, on its thread only: it hears each change a press asks for and answers as the host would.
-    pub(crate) static TEST_DOOR: std::cell::RefCell<Option<Box<dyn FnMut(locust_core::engine_api::DoorChange) -> locust_core::door::State>>> =
-        std::cell::RefCell::new(None);
+    /// A test's own door. Capture its worker-safe host on the test thread; never touch the real door in these tests.
+    pub(crate) static TEST_DOOR: std::cell::RefCell<Option<DoorRequest>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The door for other apps, wherever it is served: by the shared engine, which runs the door's turns (E4), else by
-/// this window. None when there is no door at all.
-pub(crate) fn door_now(change: locust_core::engine_api::DoorChange) -> Option<locust_core::door::State> {
+#[cfg(test)]
+pub(crate) fn door_request() -> Option<DoorRequest> {
+    TEST_DOOR.with_borrow(Clone::clone)
+}
+
+#[cfg(not(test))]
+pub(crate) fn door_request() -> Option<DoorRequest> {
     use locust_core::engine_api::DoorChange;
-    #[cfg(test)]
-    if let Some(state) = TEST_DOOR.with(|d| d.borrow_mut().as_mut().map(|answer| answer(change.clone()))) {
-        return Some(state);
-    }
     if locust_core::engine_api::shared() {
-        return match locust_core::engine_api::api().door(change) {
-            Ok(state) => Some(state),
-            Err(why) => Some(locust_core::door::State { message: Some(why), ..Default::default() }),
-        };
+        Some(Arc::new(|change| locust_core::engine_api::api().door(change)))
+    } else {
+        let door = DOOR.get()?;
+        Some(Arc::new(move |change| Ok(match change {
+            DoorChange::Load => door.load(),
+            DoorChange::Read => door.state(None),
+            DoorChange::Enabled(on) => door.set_enabled(on),
+            DoorChange::OwnMode(on) => door.set_own_mode(on),
+            DoorChange::Conversations(on) => door.set_conversations(on),
+            DoorChange::EditorAnswers(on) => door.set_editor_answers(on),
+        })))
     }
-    let door = DOOR.get()?;
-    Some(match change {
-        DoorChange::Load => door.load(),
-        DoorChange::Read => door.state(None),
-        DoorChange::Enabled(on) => door.set_enabled(on),
-        DoorChange::OwnMode(on) => door.set_own_mode(on),
-        DoorChange::Conversations(on) => door.set_conversations(on),
-        DoorChange::EditorAnswers(on) => door.set_editor_answers(on),
-    })
 }
 
 /// Open the door as the person left it, once the window is on the native engine: the shared engine serves it, or,
@@ -4680,8 +4684,13 @@ fn open_door() {
             let _ = DOOR.set(door);
         }
     }
-    if let Some(why) = door_now(locust_core::engine_api::DoorChange::Load).and_then(|d| d.message) {
-        eprintln!("Locust's door: {why}");
+    if let Some(request) = door_request() {
+        if let Some(why) = match request(locust_core::engine_api::DoorChange::Load) {
+            Ok(state) => state.message,
+            Err(why) => Some(why),
+        } {
+            eprintln!("Locust's door: {why}");
+        }
     }
 }
 

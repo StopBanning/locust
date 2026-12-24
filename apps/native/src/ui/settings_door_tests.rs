@@ -105,26 +105,31 @@ fn says_who_answers_approvals_when_own_mode_is_on() {
 /// The door section drawn in a runtime of its own, with presses answered by `answer` and every change kept.
 struct Pressing {
     rt: Runtime<State>,
-    asked: std::rc::Rc<std::cell::RefCell<Vec<locust_core::engine_api::DoorChange>>>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<locust_core::engine_api::DoorChange>>>,
+    wake: std::sync::mpsc::Receiver<()>,
 }
 
 impl Pressing {
-    fn new(first: door::State, mut answer: impl FnMut(locust_core::engine_api::DoorChange) -> door::State + 'static) -> Self {
-        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    fn new(first: door::State, answer: impl Fn(locust_core::engine_api::DoorChange) -> door::State + Send + Sync + 'static) -> Self {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = asked.clone();
         crate::TEST_DOOR.with(|d| {
-            *d.borrow_mut() = Some(Box::new(move |change| {
-                kept.borrow_mut().push(change);
-                answer(change)
+            *d.borrow_mut() = Some(std::sync::Arc::new(move |change| {
+                kept.lock().unwrap().push(change);
+                Ok(answer(change))
             }))
         });
         let mut state = State::default();
+        crate::pages::show_without_draft(&mut state, crate::pages::Page::Settings);
+        state.settings_panel.page = Some(SettingsPageId::App);
+        let (wake, heard) = std::sync::mpsc::channel();
+        state.settings_panel.door_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
         state.settings_panel.door = Some(first);
         state.settings_panel.folds.toggle(BY_HAND_KEY);
         open_every_switch_more(&mut state);
         let mut rt = Runtime::new(state, view, (900.0, 1400.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        Pressing { rt, asked }
+        Pressing { rt, asked, wake: heard }
     }
 
     fn press(&mut self, label: &str) {
@@ -139,6 +144,8 @@ impl Pressing {
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);
         self.rt.frame(0.016);
+        self.wake.recv_timeout(std::time::Duration::from_secs(30)).expect("the door worker answered");
+        self.rt.update(|s, _| assert!(poll_door(s)));
         self.rt.frame(1.0);
     }
 
@@ -166,7 +173,7 @@ fn loads_the_actual_setting_makes_no_enable_request_on_mount_and_shows_no_setup_
     assert!(p.said().contains("No local server is listening."));
     assert!(!p.on(DOOR_HEADING));
     assert!(!p.said().contains("mcp_servers"));
-    assert!(p.asked.borrow().is_empty(), "drawing asked the door for {:?}", p.asked.borrow());
+    assert!(p.asked.lock().unwrap().is_empty(), "drawing asked the door for {:?}", p.asked.lock().unwrap());
 }
 
 // case: enables only after a press, then shows the exact host-owned command/config and tradeoff
@@ -175,7 +182,7 @@ fn enables_only_after_a_press_then_shows_the_exact_host_owned_command_config_and
     use locust_core::engine_api::DoorChange;
     let mut p = Pressing::new(door::State::default(), |_| enabled_door());
     p.press(DOOR_HEADING);
-    assert_eq!(*p.asked.borrow(), vec![DoorChange::Enabled(true)]);
+    assert_eq!(*p.asked.lock().unwrap(), vec![DoorChange::Enabled(true)]);
     assert!(p.on(DOOR_HEADING));
     let said = p.said();
     for words in [
@@ -204,7 +211,7 @@ fn turns_the_server_off_and_removes_the_setup_text_when_the_host_confirms_it() {
     let mut p = Pressing::new(enabled_door(), |_| door::State::default());
     assert!(p.said().contains("[mcp_servers.locust]"));
     p.press(DOOR_HEADING);
-    assert_eq!(*p.asked.borrow(), vec![DoorChange::Enabled(false)]);
+    assert_eq!(*p.asked.lock().unwrap(), vec![DoorChange::Enabled(false)]);
     assert!(!p.said().contains("[mcp_servers.locust]"));
     assert!(!p.on(DOOR_HEADING));
 }
@@ -219,7 +226,7 @@ fn turns_own_mode_on_only_after_a_press_and_says_who_answers_approvals() {
         next
     });
     p.press("Use each teammate's own mode");
-    assert_eq!(*p.asked.borrow(), vec![DoorChange::OwnMode(true)], "own mode only; the door itself untouched");
+    assert_eq!(*p.asked.lock().unwrap(), vec![DoorChange::OwnMode(true)], "own mode only; the door itself untouched");
     let said = p.said();
     assert!(said.contains("New turns use each teammate's own mode"), "{said}");
     assert!(said.contains("only you can answer them"), "{said}");
@@ -251,10 +258,10 @@ fn shows_the_editor_switch_only_once_an_editor_has_connected_off_until_a_press_a
     let said = p.said();
     assert!(said.contains("Cards for a turn an editor starts wait in this window, and only you answer them."), "{said}");
     assert!(said.contains("only you can answer them"), "{said}");
-    assert!(p.asked.borrow().is_empty(), "drawing asked the door for {:?}", p.asked.borrow());
+    assert!(p.asked.lock().unwrap().is_empty(), "drawing asked the door for {:?}", p.asked.lock().unwrap());
 
     p.press(EDITORS);
-    assert_eq!(*p.asked.borrow(), vec![DoorChange::EditorAnswers(true)], "the editor switch only; own mode untouched");
+    assert_eq!(*p.asked.lock().unwrap(), vec![DoorChange::EditorAnswers(true)], "the editor switch only; own mode untouched");
     assert!(p.on(EDITORS));
     let said = p.said();
     assert!(said.contains("An editor that starts a turn can approve or deny that turn\u{2019}s cards there."), "{said}");

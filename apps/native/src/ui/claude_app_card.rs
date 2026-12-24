@@ -22,7 +22,7 @@ pub(super) struct Card {
 
 pub(super) enum Answer {
     Read(Connection),
-    Pressed(Connection, Option<String>),
+    Pressed(Connection, Option<String>, Option<locust_core::door::State>),
 }
 
 #[cfg(not(test))]
@@ -30,6 +30,7 @@ static CONNECTOR: Mutex<Option<Arc<Connector>>> = Mutex::new(None);
 
 #[cfg(test)]
 type DoorOn = dyn Fn() -> Option<locust_core::door::State> + Send + Sync;
+type DoorEnable = dyn Fn() -> Result<Option<locust_core::door::State>, String> + Send + Sync;
 #[cfg(test)]
 thread_local! {
     static TEST_HOST: std::cell::RefCell<Option<(Arc<Connector>, Arc<DoorOn>)>> = const { std::cell::RefCell::new(None) };
@@ -83,13 +84,15 @@ pub(super) fn use_connector(connector: Connector, door_on: Arc<DoorOn>) {
 }
 
 #[cfg(test)]
-fn door_on() -> Option<locust_core::door::State> {
-    TEST_HOST.with_borrow(|host| host.as_ref().and_then(|(_, on)| on()))
+fn door_on() -> Option<Arc<DoorEnable>> {
+    let on = TEST_HOST.with_borrow(|host| host.as_ref().map(|(_, on)| on.clone()))?;
+    Some(Arc::new(move || Ok(on())))
 }
 
 #[cfg(not(test))]
-fn door_on() -> Option<locust_core::door::State> {
-    crate::door_now(locust_core::engine_api::DoorChange::Enabled(true))
+fn door_on() -> Option<Arc<DoorEnable>> {
+    let request = crate::door_request()?;
+    Some(Arc::new(move || request(locust_core::engine_api::DoorChange::Enabled(true)).map(Some)))
 }
 
 /// Read where Locust stands in the Claude app, as Settings opens.
@@ -106,7 +109,8 @@ pub(super) fn poll(s: &mut State) -> bool {
     let Some(answer) = s.claude_app_job.take() else { return false };
     match answer {
         Answer::Read(connection) => s.claude_app.connection = Some(connection),
-        Answer::Pressed(connection, said) => {
+        Answer::Pressed(connection, said, door) => {
+            if let Some(door) = door { crate::settings_panel::door_confirmed_by_claude(s, door); }
             s.claude_app.connection = Some(connection);
             s.claude_app.said = said.unwrap_or_default();
             s.claude_app.busy = false;
@@ -136,7 +140,8 @@ fn policy_refuses_add() -> bool {
 fn press(s: &mut State, what: Press, drawn: &Connection) {
     // LocustMcpSettings.tsx:100,116–119: these presses only belong to the mounted row and its current action.
     if !crate::pages::is(s, crate::pages::Page::Settings) || crate::settings_panel::shown_page(s) != Some(crate::settings_pages::SettingsPageId::App)
-        || s.claude_app.busy || s.claude_app_job.is_pending() || s.claude_app.connection.as_ref() != Some(drawn)
+        || s.claude_app.busy || crate::settings_panel::door_mutating(s) || s.claude_app_job.is_pending()
+        || s.claude_app.connection.as_ref() != Some(drawn)
         || (what.needs_door() && (s.claude_app.managed || policy_refuses_add()))
     {
         return;
@@ -147,31 +152,38 @@ fn press(s: &mut State, what: Press, drawn: &Connection) {
         return;
     };
     s.claude_app.said.clear();
-    if what.needs_door() {
-        // Add turns the door on first; when it cannot, the Claude app is not changed.
-        let state = door_on();
-        let on = state.as_ref().is_some_and(|d| d.settings.enabled);
-        let message = state.as_ref().and_then(|d| d.message.clone());
-        if let Some(state) = state {
-            s.settings_panel.door = Some(state);
-        }
-        if !on {
-            s.claude_app.said = message.unwrap_or_else(|| "The local server could not be turned on, so the Claude app was not changed.".into());
-            return;
-        }
-    }
+    crate::settings_panel::before_claude_door_press(s);
     s.claude_app.busy = true;
-    s.claude_app_job.request((connector, what, drawn.clone()), |(c, what, drawn)| {
-        let current = c.status();
-        if current != drawn {
-            return Answer::Pressed(current, None);
-        }
-        let done = match what {
-            Press::Add | Press::Update => c.add(),
-            Press::Remove => c.remove(),
-            Press::Restart => c.restart(),
-        };
-        Answer::Pressed(c.status(), done.err())
+    let enable = what.needs_door().then(door_on).flatten();
+    s.claude_app_job.request((connector, what, drawn.clone(), enable), |(c, what, drawn, enable)| {
+        let before = drawn.clone();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // A stale file is still checked before acting; both this and enabling the listener belong on this worker.
+            // Electron LocustMcpSettings.tsx:36–48 awaits the one combined action.
+            let current = c.status();
+            if current != drawn {
+                return Answer::Pressed(current, None, None);
+            }
+            let mut door = None;
+            if what.needs_door() {
+                door = match enable.map_or(Ok(None), |enable| enable()) {
+                    Ok(state) => state,
+                    Err(_) => return Answer::Pressed(current, Some("The Claude app was not changed.".into()), None),
+                };
+                if !door.as_ref().is_some_and(|d| d.settings.enabled) {
+                    let message = door.as_ref().and_then(|d| d.message.clone());
+                    return Answer::Pressed(current,
+                        Some(message.unwrap_or_else(|| "The local server could not be turned on, so the Claude app was not changed.".into())),
+                        door);
+                }
+            }
+            let done = match what {
+                Press::Add | Press::Update => c.add(),
+                Press::Remove => c.remove(),
+                Press::Restart => c.restart(),
+            };
+            Answer::Pressed(c.status(), done.err(), door)
+        })).unwrap_or_else(|_| Answer::Pressed(before, Some("The Claude app was not changed.".into()), None))
     });
 }
 
@@ -242,7 +254,8 @@ fn claude_app_line(s: &State, l: &crate::look::controls::Look, connection: &Conn
     }
     let restart = matches!(connection, Connection::Added { restart: true, .. } | Connection::NotAdded { restart: true });
     let mut acts = row().shrink_weight(0.0).gap(l.t.px("space-2")).center_y().key("claude-app-acts");
-    let locked = managed || card.busy;
+    let busy = card.busy || crate::settings_panel::door_mutating(s);
+    let locked = managed || busy;
     if matches!(connection, Connection::NotAdded { .. }) {
         acts = acts.child(button(l, "Add to the Claude app", "claude-app-add", true, locked, Press::Add, connection));
     }
@@ -250,10 +263,10 @@ fn claude_app_line(s: &State, l: &crate::look::controls::Look, connection: &Conn
         acts = acts.child(button(l, "Update", "claude-app-update", true, locked, Press::Update, connection));
     }
     if restart {
-        acts = acts.child(button(l, "Restart Claude", "claude-app-restart", true, card.busy, Press::Restart, connection));
+        acts = acts.child(button(l, "Restart Claude", "claude-app-restart", true, busy, Press::Restart, connection));
     }
     if added {
-        acts = acts.child(button(l, "Remove", "claude-app-remove", false, card.busy, Press::Remove, connection));
+        acts = acts.child(button(l, "Remove", "claude-app-remove", false, busy, Press::Remove, connection));
     }
     // shell.css:13221–13225 is the scoped margin, padding and hairline; :23697–23699 spaces the controls themselves.
     row().w_full().gap(24.0).min_h(24.0).mt(14.0).pt(14.0).center_y()
