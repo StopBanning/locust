@@ -422,6 +422,10 @@ fn picture_window() -> (Box<rune::Runtime<State>>, Folder, std::sync::mpsc::Rece
     // discovery, browser host, or provider is needed for this thread.
     s.demo = true;
     crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    // Static fixture decoding is waited for by the existing image path.
+    // Observe only the revision reader's wake, not another decode's wake
+    // which could race the initial frame.
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
     s.demo = false;
     s.browser.initialized = true;
     s.settings_panel.agents = Some(vec![]);
@@ -505,6 +509,7 @@ fn job216_a_held_picture_revision_does_not_block_the_composer_and_wakes_its_thre
     })));
     ::image::RgbaImage::from_pixel(17,8,::image::Rgba([255,0,0,255])).save(dir.0.join("chart.png")).unwrap();
     rt.update_if(|s,tx| crate::poll_data(s, 1.0, tx));
+    assert!(rt.state.picture_checks.held_read.is_none(), "the actual data poll asked its revision reader");
     assert_ne!(entered.recv_timeout(Duration::from_secs(30)).expect("revision scan starts"), window,
         "the actual data poll cannot stat on the window thread");
     rt.frame(0.0);
