@@ -2668,7 +2668,7 @@ fn on_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(id) = selected_conversation(s).map(|(t, _)| t.id.clone()) else { return };
         s.mode_menu = false;
         s.reference_menu = false;
-        s.plus_menu = false;
+        thread_view::close_plus(s);
         if s.model_menu.as_ref() != Some(&id) {
             live_handoff::model_chip_pressed(s, id);
         }
@@ -3051,6 +3051,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= rail::poll(s, now, tx);
     changed |= messages::poll_plan_peek(s, now, tx);
     changed |= activity_drawers::poll_shell_output_copies(s, now, tx);
+    thread_view::poll_plus_dip(s, now, tx);
     changed |= row_notices::poll(s, now, tx);
     if data {
         // Read the updated org (including Snooze and Bring back) before

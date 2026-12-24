@@ -76,6 +76,10 @@ pub const ORB_STILL_SAMPLE_SECONDS: f64 = 0.6;
 pub const PET_FACE_MIN_FRAME_SPACING_SECONDS: f64 = 0.016;
 pub const PLAN_DOT_CYCLE_FPS: f32 = 30.0;
 pub const PLAN_DOT_CYCLE_SECONDS: f32 = 1.6;
+/// PlusMenu.tsx:41,124–134 and shell.css:21969,22105–22120.
+pub const PLUS_ANTICIPATION_SECONDS: f64 = 0.7;
+pub const PLUS_ANTICIPATION_PEAK: f32 = 0.30;
+pub const PLUS_ANTICIPATION_EASE: rune::Easing = rune::Easing::cubic(0.22, 1.0, 0.36, 1.0);
 pub const PROMPT_RAIL_HIT_FLASH_MS: u64 = 2400;
 /// tokens.css:586 (--lc-motion-hover).
 pub const PULL_REQUEST_CHIP_HOVER_SECONDS: f32 = 0.14;

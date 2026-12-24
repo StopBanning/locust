@@ -2595,6 +2595,86 @@ const DROPLET_ICON: f32 = 16.0;
 const PLUS_OPEN_TURN: f32 = std::f32::consts::FRAC_PI_4;
 /// `.lc-plusmenu__button:disabled { opacity: 0.4 }` (shell.css:21998).
 const PLUS_DISABLED: f32 = 0.4;
+/// shell.css:21968,22110–22120: the surface and main droplet dip 5px
+/// at 30% of the closing anticipation, then settle in their original seat.
+const PLUS_ANTICIPATION_DIP: f32 = 5.0;
+
+enum DipPhase {
+    NextFrame,
+    Started(f64),
+}
+
+pub(super) struct PlusDip {
+    phase: Option<DipPhase>,
+    offset: rune::Live<[f32; 2]>,
+}
+
+impl Default for PlusDip {
+    fn default() -> Self {
+        Self { phase: None, offset: rune::Live::new([0.0, 0.0]) }
+    }
+}
+
+impl PlusDip {
+    fn clear(&mut self) {
+        self.phase = None;
+        self.offset.snap([0.0, 0.0]);
+    }
+}
+
+// PlusMenu.tsx:124–134,153–155: a person's close (including an outside
+// press, Escape or a satellite) plays anticipation; becoming disabled merely
+// unmounts its menu. The keyed main droplet keeps its layout and moves only
+// with its own Live transform, so the field and Send do not ride the dip.
+pub(super) fn close_plus(s: &mut State) {
+    if !std::mem::take(&mut s.plus_menu) {
+        return;
+    }
+    s.plus_dip.clear();
+    if !s.reduced_motion.get() && !plus_disabled(s) {
+        s.plus_dip.phase = Some(DipPhase::NextFrame);
+    }
+}
+
+pub(super) fn poll_plus_dip(s: &mut State, now: f64, tx: &mut Tx) {
+    let Some(phase) = &s.plus_dip.phase else { return };
+    let page = crate::page_shown(s);
+    let visible = matches!(page, crate::pages::Page::Home | crate::pages::Page::Conversation)
+        || page == crate::pages::Page::Compare && crate::compare_view::on_screen(s).is_some();
+    if !visible || crate::composer_target(s).is_none() || s.reduced_motion.get()
+        || (s.load_error.is_some() && s.ledger.is_none())
+    {
+        s.plus_dip.clear();
+        return;
+    }
+    let began = match phase {
+        DipPhase::NextFrame => {
+            s.plus_dip.phase = Some(DipPhase::Started(now));
+            now
+        }
+        DipPhase::Started(began) => *began,
+    };
+    let elapsed = (now - began).max(0.0);
+    let total = crate::look::motion::PLUS_ANTICIPATION_SECONDS;
+    if elapsed >= total {
+        s.plus_dip.clear();
+        return;
+    }
+    let fraction = (elapsed / total) as f32;
+    let peak = crate::look::motion::PLUS_ANTICIPATION_PEAK;
+    let easing = crate::look::motion::PLUS_ANTICIPATION_EASE;
+    let amount = if fraction <= peak {
+        easing.eval(fraction / peak)
+    } else {
+        1.0 - easing.eval((fraction - peak) / (1.0 - peak))
+    };
+    s.plus_dip.offset.snap([0.0, PLUS_ANTICIPATION_DIP * amount]);
+    if tx.shown() {
+        // Like the CSS animation: visual frames only, never another data poll
+        // for the sake of an idle menu. Do not ask for a frame past the end.
+        tx.paint_after(Duration::from_secs_f64((1.0 / 60.0_f64).min(total - elapsed)));
+    }
+}
 /// `.lc-plusmenu { top: -104px }` (shell.css:21959): the liquid's room above the seat, where the satellites go.
 const LIQUID_ABOVE: f32 = 104.0;
 /// `.lc-plusmenu__label[data-satellite]` (shell.css:22082, 22087): each word's left and middle from the seat's corner
@@ -2633,7 +2713,7 @@ fn droplet(l: &crate::look::controls::Look) -> El {
 pub(super) fn close_composer_menus(s: &mut State) {
     s.model_menu = None;
     s.mode_menu = false;
-    s.plus_menu = false;
+    close_plus(s);
     s.reference_menu = false;
     s.compare.mode_menu = false;
     s.compare.model_menu = None;
@@ -2705,6 +2785,21 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
         .expanded(open)
         .focusable(!disabled)
         .disabled(disabled);
+    if !s.reduced_motion.get() {
+        plus = plus.live_offset(&s.plus_dip.offset);
+    }
+    if matches!(&s.plus_dip.phase, Some(DipPhase::NextFrame)) {
+        // A close_composer_menus caller may have no Tx at hand (switching
+        // mode, for example). When the main droplet is still mounted, ask
+        // for the animation's first sample on the next paint frame.
+        plus = plus.child(el().key("plus-anticipation-start")
+            .absolute(0.0, 0.0).size(0.0, 0.0).a11y_hidden()
+            .on_layout_tx(|s: &mut State, _, tx| {
+                if matches!(&s.plus_dip.phase, Some(DipPhase::NextFrame)) {
+                    tx.paint_after(Duration::ZERO);
+                }
+            }));
+    }
     if disabled {
         // Off, it keeps its press from the box behind it (Composer.tsx:1403).
         plus = plus.opacity(PLUS_DISABLED).hit();
@@ -2726,7 +2821,7 @@ fn plus_seat(s: &State, l: &crate::look::controls::Look) -> El {
             // separately anchored satellites are part of the same seat.
             plus = plus.on_press_outside(|s: &mut State, target, _| {
                 if !target.is_some_and(|path| path.split('/').any(|part| part == "plus-menu")) {
-                    s.plus_menu = false;
+                    close_plus(s);
                 }
             });
         }
@@ -2753,7 +2848,7 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
             if !plus_is_open(s) {
                 return;
             }
-            s.plus_menu = false;
+            close_plus(s);
             s.attaching = true;
             let options = rune::FileDialogOptions {
                 title: "Attach a file".into(),
@@ -2776,7 +2871,7 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
         if !plus_is_open(s) {
             return;
         }
-        s.plus_menu = false;
+        close_plus(s);
         crate::restored_folders_card::choose_workspace(s, tx);
     };
     let size = WORDS_SIZE;

@@ -490,6 +490,7 @@ pub(super) struct State {
     pub(super) mode_menu: bool,
     /// The message box's + menu (Attach files, Choose a folder).
     pub(super) plus_menu: bool,
+    pub(super) plus_dip: crate::thread_view::PlusDip,
     /// The Attach files picker still owns its answer (including cancellation).
     pub(super) attaching: bool,
     pub(super) layout_pref: String,
@@ -947,6 +948,7 @@ impl Default for State {
             composer_mode: None,
             mode_menu: false,
             plus_menu: false,
+            plus_dip: Default::default(),
             attaching: false,
             layout_pref: "auto".into(),
             layout_compact: std::cell::Cell::new(false),
