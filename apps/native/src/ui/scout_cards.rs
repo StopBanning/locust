@@ -80,6 +80,8 @@ pub(super) struct Panel {
     pub goal_pending: Option<String>,
     pub notes_draft: Option<TextEdit>,
     pub notes_pending: Option<String>,
+    #[cfg(test)]
+    pub(super) notes_work_for_test: Option<Arc<dyn Fn(String) -> ScoutState + Send + Sync>>,
     pub post_edits: HashMap<String, TextEdit>,
     pub post_busy: HashSet<String>,
     // FixLine in Electron keeps an independent busy interval per card.
@@ -127,6 +129,8 @@ impl Default for Panel {
             goal_pending: None,
             notes_draft: None,
             notes_pending: None,
+            #[cfg(test)]
+            notes_work_for_test: None,
             post_edits: HashMap::new(),
             post_busy: HashSet::new(),
             fix_jobs: HashMap::new(),
@@ -548,6 +552,13 @@ pub(super) fn apply_change(s: &mut State, change: ScoutChange) {
 }
 
 pub(super) fn save_notes(s: &mut State, text: String) {
+    #[cfg(test)]
+    if let Some(work) = s.scout.notes_work_for_test.clone() {
+        s.scout.setting_busy = true;
+        s.scout.setting_message = None;
+        s.scout.action_job.request(text, move |text| ActionOutcome::State(work(text)));
+        return;
+    }
     let Some(host) = ensure_host(s) else { return };
     s.scout.setting_busy = true;
     s.scout.setting_message = None;

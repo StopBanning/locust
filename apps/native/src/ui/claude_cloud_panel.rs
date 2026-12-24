@@ -926,8 +926,16 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
             .grow(1.0)
             .h(30.0)
             .border(1.0, p.hairline)
-            .on_edit(move |s: &mut State| &mut s.cloud.rows.entry(one.clone()).or_default().draft)
-            .on_submit(move |s: &mut State, _: &mut Tx| tell_more(s, &sent));
+            // CloudTasks.tsx:508: while its own send is waiting, this field
+            // is disabled, not just the Send button. An edit binding itself
+            // can grant focus in Rune, so remove it for that interval.
+            .disabled(state.sending)
+            .read_only(state.sending)
+            .focusable(!state.sending);
+        let more = if state.sending { more } else {
+            more.on_edit(move |s: &mut State| &mut s.cloud.rows.entry(one.clone()).or_default().draft)
+                .on_submit(move |s: &mut State, _: &mut Tx| tell_more(s, &sent))
+        };
         let one = id.clone();
         let busy = state.sending || state.draft.text.trim().is_empty();
         el = el.child(

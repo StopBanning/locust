@@ -74,6 +74,7 @@ fn save_goal(s: &mut State) {
 }
 
 fn save_notes_draft(s: &mut State) {
+    if s.scout.setting_busy { return; }
     let Some(text) = s.scout.notes_draft.as_ref().map(|e| e.text.clone()) else {
         return;
     };
@@ -683,48 +684,54 @@ pub(super) fn section_at(
         .notes_draft
         .as_ref()
         .is_some_and(|e| e.text != saved_notes);
+    let notes_field = text_input(notes_edit, type_::BODY.lh(l.t.px("text-body") * 1.5))
+        .key("scout-notes-input")
+        .w_full()
+        .min_h((l.t.px("text-body") * 1.5 * 4.0 + 18.0).max(64.0))
+        .mt(l.t.px("space-2"))
+        .px(11.0)
+        .py(8.0)
+        .radius(l.t.px("radius-button"))
+        .border(1.0, l.c("border-card"))
+        .border_layout()
+        .fill(l.c("bg-raised"))
+        .color(l.c("text-primary"))
+        .placeholder(SCOUT_NOTES_PLACEHOLDER, p.muted)
+        .role("textbox")
+        .label(if saved_notes.is_empty() {
+            SCOUT_NOTES_PLACEHOLDER
+        } else {
+            "Scout’s notes"
+        })
+        // ScoutSetting.tsx:273: the textarea, not just Save, is disabled
+        // throughout the outstanding settings action.
+        .disabled(busy)
+        .read_only(busy)
+        .focusable(!busy);
+    let notes_field = if !busy {
+        notes_field.on_edit(|s: &mut State| {
+            let saved = s
+                .scout
+                .notes_pending
+                .clone()
+                .unwrap_or_else(|| {
+                    s.scout
+                        .state
+                        .as_ref()
+                        .map(|st| st.notes.join("\n"))
+                        .unwrap_or_default()
+                });
+            s.scout
+                .notes_draft
+                .get_or_insert_with(|| TextEdit::new(&saved))
+        })
+    } else { notes_field };
     let mut notes_col = col().w_full().gap(1.0)
         .child(scout_heading(&l, view::notes_heading(st.notes.len())))
         .child(scout_note(&l, format!(
             "What Scout keeps from its looks, one line each, and reads on every look. Change or clear them here. It keeps the newest {MAX_SCOUT_NOTES} lines, each up to {MAX_SCOUT_NOTE} characters."
         )))
-        .child(
-            text_input(notes_edit, type_::BODY.lh(l.t.px("text-body") * 1.5))
-                .key("scout-notes-input")
-                .w_full()
-                .min_h((l.t.px("text-body") * 1.5 * 4.0 + 18.0).max(64.0))
-                .mt(l.t.px("space-2"))
-                .px(11.0)
-                .py(8.0)
-                .radius(l.t.px("radius-button"))
-                .border(1.0, l.c("border-card"))
-                .border_layout()
-                .fill(l.c("bg-raised"))
-                .color(l.c("text-primary"))
-                .placeholder(SCOUT_NOTES_PLACEHOLDER, p.muted)
-                .role("textbox")
-                .label(if saved_notes.is_empty() {
-                    SCOUT_NOTES_PLACEHOLDER
-                } else {
-                    "Scout’s notes"
-                })
-                .on_edit(|s: &mut State| {
-                    let saved = s
-                        .scout
-                        .notes_pending
-                        .clone()
-                        .unwrap_or_else(|| {
-                            s.scout
-                                .state
-                                .as_ref()
-                                .map(|st| st.notes.join("\n"))
-                                .unwrap_or_default()
-                        });
-                    s.scout
-                        .notes_draft
-                        .get_or_insert_with(|| TextEdit::new(&saved))
-                }),
-        );
+        .child(notes_field);
     if notes_dirty {
         notes_col = notes_col.child(
             row()
@@ -1245,6 +1252,63 @@ mod tests {
         empty.scout.state = Some(on_state(|_| {}, |_| {}));
         let empty_rt = render_state(empty, draw_no_cmd);
         assert!(collect_rt_text(&empty_rt).contains(SCOUT_NOTES_PLACEHOLDER));
+    }
+
+    // ScoutSetting.tsx:219–223,273–279: the notes textarea is disabled
+    // while its save is outstanding. Actual key and button presses exercise
+    // the same editor and action-job receipt as the Settings page.
+    #[test]
+    fn job210_scout_notes_cannot_be_typed_in_during_their_save() {
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::Duration;
+        fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool { scout_cards::poll(s) }
+        let mut s = State::default();
+        s.scout.state = Some(on_state(|_| {}, |_| {}));
+        let (started, began) = mpsc::channel();
+        let (release, hold) = mpsc::channel();
+        let hold = Mutex::new(hold);
+        s.scout.notes_work_for_test = Some(Arc::new(move |text| {
+            started.send(text.clone()).unwrap();
+            hold.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("release notes save");
+            on_state(|_| {}, |st| st.notes = vec![text])
+        }));
+        let (wake, heard) = mpsc::channel();
+        s.scout.action_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        let mut rt = render_state(s, draw_no_cmd);
+        rt.poll = Some(poll);
+        let field = "scout-notes-input";
+        let words = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(field))
+            .and_then(|e| e.text).unwrap_or_default();
+        let disabled = |rt: &rune::Runtime<State>| rt.accessibility_tree().nodes.into_iter()
+            .find(|(_, n)| n.author_id() == Some(field)).expect("the real notes field").1.is_disabled();
+        rt.update(|_, tx| tx.scroll_into_view(field));
+        rt.frame(0.0);
+        click_key(&mut rt, field);
+        rt.key(Key::Text("kept note".into()).into());
+        rt.frame(0.0);
+        assert_eq!(words(&rt), "kept note");
+        rt.update(|_, tx| tx.scroll_into_view("scout-notes-save"));
+        rt.frame(0.0);
+        click_key(&mut rt, "scout-notes-save");
+        assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "kept note");
+        rt.update(|_, tx| tx.scroll_into_view(field));
+        rt.frame(0.0);
+        click_key(&mut rt, field);
+        rt.key(Key::Text(" wrong".into()).into());
+        rt.frame(0.0);
+        assert_eq!(words(&rt), "kept note", "the actual notes box refuses keys while saving");
+        assert!(disabled(&rt), "its disabled state is told to assistive technology");
+        assert!(began.try_recv().is_err(), "one save only");
+        release.send(()).unwrap();
+        heard.recv_timeout(Duration::from_secs(30)).expect("the worker wakes its owner");
+        rt.frame(0.0);
+        assert!(!disabled(&rt), "the actual textarea reopens on its answer");
+        assert_eq!(words(&rt), "kept note");
+        click_key(&mut rt, field);
+        rt.key(Key::End.into());
+        rt.key(Key::Text(" again".into()).into());
+        rt.frame(0.0);
+        assert!(words(&rt).contains("again"), "can type again when the save is over");
     }
 
     // case: offer the folder’s check only once the folder has a check command, and say which
