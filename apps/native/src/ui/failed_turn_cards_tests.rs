@@ -570,8 +570,13 @@ fn job217_a_failed_write_offers_only_its_own_ledger_folder() {
     let (path, worker) = received.recv_timeout(Duration::from_secs(30)).unwrap();
     assert_eq!(path, store.ledger_dir().unwrap());
     assert_ne!(worker, window_thread, "the reveal never waits on the window");
-    rt.update(|s,_| { s.ledger.as_mut().unwrap().snapshot.tip = "m_other".into(); });
+    // Queue the real press on the old drawing, then replace the conversation
+    // before the next look runs that callback. No request may be submitted.
+    let (x,y) = rt.find("show-ledger-folder").unwrap();
+    rt.pointer_down(x,y); rt.pointer_up(x,y);
+    rt.state.ledger.as_mut().unwrap().snapshot.tip = "m_other".into();
     rt.frame(0.0);
+    assert_eq!(rt.state.ledger_reveal_test_requests, 1, "the old real press did not submit a worker for another mission");
     assert!(rt.find("show-ledger-folder").is_none(), "the other mission has no write failure");
 }
 

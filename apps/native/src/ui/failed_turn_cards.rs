@@ -338,7 +338,7 @@ pub(super) fn persistence_card(s: &State, p: &Palette) -> Option<El> {
                     || s.data.as_ref().is_none_or(|current| current.root() != root) { return; }
                 let store = store.clone();
                 #[cfg(test)]
-                let capture = s.ledger_reveal_test.clone();
+                let capture = { s.ledger_reveal_test_requests += 1; s.ledger_reveal_test.clone() };
                 std::thread::spawn(move || {
                     let Ok(folder) = store.ledger_dir() else { return; };
                     #[cfg(test)]
