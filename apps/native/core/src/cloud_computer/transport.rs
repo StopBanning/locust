@@ -22,6 +22,7 @@ pub struct AgentTransport {
     argv: Vec<String>,
     target: CloudTarget,
     open_code_password: Option<String>,
+    open_code_port: Option<u16>,
     agent: Option<CloudAgent>,
 }
 
@@ -39,6 +40,7 @@ impl AgentTransport {
             ],
             target: target.clone(),
             open_code_password: None,
+            open_code_port: None,
             agent: Some(agent),
         })
     }
@@ -74,6 +76,24 @@ impl AgentTransport {
         let mut command = runner::gh_command(gh, &self.argv);
         runtime::claude::Claude::spawn_cloud(&mut command, self.target.dir.into())
             .map_err(|_| "The connection to your cloud computer could not be started.".into())
+    }
+
+    /// The ordinary legacy server driver, using ONLY the exact forwarded
+    /// loopback port and the generated server password (cloud-computer.ts:482–503).
+    /// It starts its transport after native admission, never a local OpenCode.
+    pub(crate) fn start_open_code(
+        self,
+        host: &CloudComputerHost<'_>,
+        gh: &Path,
+    ) -> Result<runtime::opencode_serve::Serve, String> {
+        host.reload_receipts()?;
+        host.require_owned(&self.target.codespace, None)?;
+        let (Some(port), Some(password)) = (self.open_code_port, self.open_code_password) else {
+            return Err("That is not an OpenCode connection.".into());
+        };
+        Ok(runtime::opencode_serve::Serve::new_cloud(
+            runner::gh_command(gh, &self.argv), port, password, self.target.dir.into(),
+        ))
     }
 
     /// Connect (once) to the agent on the owned computer. The caller retains
@@ -156,7 +176,7 @@ impl CloudComputerHost<'_> {
         let args = ["serve", "--port", "0", "--hostname", "127.0.0.1"].map(str::to_owned);
         let argv = cloud_serve_args(&target.codespace, &target.dir, port, &args, &env)?;
         Ok(AgentTransport {
-            argv, target: target.clone(), open_code_password: Some(password), agent: None,
+            argv, target: target.clone(), open_code_password: Some(password), open_code_port: Some(port), agent: None,
         })
     }
 }

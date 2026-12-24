@@ -1,0 +1,231 @@
+//! The legacy OpenCode driver speaking to a fake guarded, forwarded server.
+//! No real provider command is ever constructed by these tests.
+use super::*;
+use crate::cloud_computer::CloudComputerHost;
+use crate::cloud_turn_dispatch::CloudTarget;
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+
+const SERVER: &str = r#"#!/usr/bin/env python3
+import base64, json, re, sys, threading, time
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+root=Path(__file__).parent
+scenario=(root/'scenario').read_text()
+with (root/'launches').open('a') as f: f.write('launch\n')
+assert sys.argv[1:7] == ['codespace','ssh','-c','owned-space','--','-L']
+port=int(sys.argv[7].split(':')[0])
+assert sys.argv[7]==f'{port}:127.0.0.1:{port}'
+line=sys.argv[8]
+assert line.startswith("cd '/workspaces/.locust/t_abcdef' && ")
+assert "'serve' '--port' '%d' '--hostname' '127.0.0.1'" % port in line
+assert 'GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=' in line
+assert 'env -u GITHUB_TOKEN -u GH_TOKEN -u GITHUB_CODESPACE_TOKEN -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY' in line
+def assigned(key):
+    return base64.b64decode(re.search(re.escape(key)+r'=\$\(printf %s ([^ ]+) \| base64 -d\)',line).group(1)).decode()
+config=json.loads(assigned('OPENCODE_CONFIG_CONTENT'))
+assert config['permission']['edit']=='deny' and 'plugin' not in config and 'mcp' not in config
+password=assigned('OPENCODE_SERVER_PASSWORD')
+auth='Basic '+base64.b64encode(('opencode:'+password).encode()).decode()
+assert len(password)==32
+assert 'OPENCODE_SERVER_PASSWORD' not in __import__('os').environ
+if scenario=='busy':
+    print('database is locked',file=sys.stderr,flush=True)
+    sys.exit(2)
+prompted=threading.Event()
+aborted=threading.Event()
+def wait_file(name):
+    deadline=time.monotonic()+30
+    while not (root/name).exists():
+        if time.monotonic()>=deadline: raise TimeoutError(name)
+        time.sleep(.01)
+def mark(name): (root/name).write_text('yes')
+class H(BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.1'
+    def log_message(self,*a): pass
+    def answer(self,v,status=200):
+        data=b'' if v is None else json.dumps(v).encode()
+        self.send_response(status)
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        self.wfile.flush()
+    def do_POST(self):
+        assert self.headers.get('Authorization')==auth
+        v=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path=='/session':
+            mark('new-session')
+            return self.answer({'id':'fixture-session'})
+        if self.path=='/session/fixture-session/prompt_async':
+            assert v['parts'][0]['text']=='fixture prompt'
+            assert v['model']=={'providerID':'fixture','modelID':'model'}
+            assert v['variant']=='high'
+            mark('prompt')
+            if scenario=='stop': wait_file('release')
+            prompted.set()
+            self.answer(None,204)
+            return
+        if self.path=='/session/fixture-session/abort':
+            assert prompted.is_set()
+            mark('abort')
+            self.answer(True)
+            aborted.set()
+            return
+        raise AssertionError(self.path)
+    def do_GET(self):
+        assert self.headers.get('Authorization')==auth
+        assert self.path=='/event'
+        mark('stream')
+        self.send_response(200)
+        self.send_header('Content-Type','text/event-stream')
+        self.send_header('Connection','close')
+        self.end_headers()
+        self.wfile.flush()
+        assert prompted.wait(30)
+        def send(kind,p):
+            self.wfile.write(('data: '+json.dumps({'type':kind,'properties':p})+'\n\n').encode())
+            self.wfile.flush()
+        # A stale idle and a foreign idle are not this turn's receipt.
+        send('session.idle',{'sessionID':'fixture-session'})
+        send('session.idle',{'sessionID':'other-session'})
+        send('message.updated',{'sessionID':'fixture-session','info':{'id':'user-1','role':'user','sessionID':'fixture-session'}})
+        if scenario=='stop':
+            assert aborted.wait(30)
+            send('session.idle',{'sessionID':'fixture-session'})
+        elif scenario=='close':
+            mark('working')
+            assert aborted.wait(30)
+        elif scenario=='lost':
+            # An unconfirmed EOF does not certify a remote end.
+            mark('working')
+            return
+        else:
+            send('message.updated',{'sessionID':'fixture-session','info':{'id':'assistant-1','role':'assistant','sessionID':'fixture-session'}})
+            for part in [
+                {'id':'part-1','type':'step-start'},
+                {'id':'part-2','type':'text','text':'answer from the cloud','time':{'end':1}},
+                {'id':'part-3','type':'step-finish','reason':'stop','tokens':{},'cost':0},
+            ]:
+                part.update({'messageID':'assistant-1','sessionID':'fixture-session'})
+                send('message.part.updated',{'sessionID':'fixture-session','part':part})
+            send('session.idle',{'sessionID':'fixture-session'})
+        threading.Event().wait(30)
+
+class Server(ThreadingHTTPServer):
+    daemon_threads=True
+    def handle_error(self,*a): pass
+httpd=Server(('127.0.0.1',0 if scenario=='wrong-port' else port),H)
+print(f'listening on http://127.0.0.1:{httpd.server_address[1]}',flush=True)
+httpd.serve_forever()
+"#;
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new(scenario: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("locust-forward-{}", crate::invariants::unique_nanos()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("scenario"), scenario).unwrap();
+        fs::write(root.join("fake-gh"), SERVER).unwrap();
+        fs::set_permissions(root.join("fake-gh"), fs::Permissions::from_mode(0o700)).unwrap();
+        Self(root)
+    }
+    fn launch(&self) -> Serve {
+        let host = CloudComputerHost::new(&|_| panic!("real gh"), &|_| panic!("real git"),
+            [("owned-space".into(), "acme/hearth".into())]);
+        let target = CloudTarget { codespace:"owned-space".into(), dir:"/workspaces/.locust/t_abcdef".into() };
+        host.open_code_transport(&target, Mode::Ask, crate::cloud_computer::runner::free_port().unwrap()).unwrap()
+            .start_open_code(&host, &self.0.join("fake-gh")).unwrap()
+    }
+    fn waits(&self, name: &str) {
+        crate::load_waits::wait_for(name, || self.0.join(name).exists());
+    }
+    fn count(&self) -> usize { fs::read_to_string(self.0.join("launches")).unwrap_or_default().lines().count() }
+}
+impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+fn turn() -> Turn {
+    Turn { prompt:"fixture prompt".into(), folder:"/workspaces/.locust/t_abcdef".into(),
+        model:Some("fixture/model".into()), effort:Some("high".into()), resume:None,
+        mode:Mode::Ask, approvals:None, mission_id:"fixture".into(), run_id:"fixture-run".into() }
+}
+fn terminal(serve: &mut Serve) -> (Event, String) {
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut text = String::new();
+    loop {
+        if let Some(event) = serve.next_event().unwrap() {
+            if matches!(event.kind.as_str(),"run.completed"|"run.cancelled"|"run.failed") { return (event,text); }
+            text.push_str(&event.payload.to_string());
+        }
+        assert!(Instant::now() < until, "the stand-in cloud server did not end");
+    }
+}
+
+#[test]
+fn job215_c_forwarded_legacy_server_uses_guarded_password_and_own_terminal() {
+    let f = Fixture::new("finish");
+    let mut serve = f.launch();
+    serve.start(&turn()).unwrap();
+    let (end,text) = terminal(&mut serve);
+    assert_eq!(end.kind, "run.completed", "{:?}", end.payload);
+    assert!(text.contains("answer from the cloud"), "{text}");
+    assert_eq!(serve.close_cloud_connection(), super::super::codex::CloudEnd::Confirmed);
+    assert_eq!(f.count(),1);
+    assert!(f.0.join("new-session").exists() && f.0.join("prompt").exists());
+    assert!(!f.0.join("abort").exists());
+}
+
+#[test]
+fn job215_c_forwarded_server_never_restarts_or_accepts_a_different_port_or_folder() {
+    for scenario in ["busy","wrong-port","wrong-folder"] {
+        let f = Fixture::new(scenario);
+        let mut serve = f.launch();
+        let mut t = turn();
+        if scenario=="wrong-folder" { t.folder="/workspaces/not-owned".into(); }
+        serve.start(&t).unwrap();
+        let (end,_) = terminal(&mut serve);
+        assert_eq!(end.kind,"run.failed");
+        assert_eq!(end.payload["runtimeTerminal"],"missing");
+        assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Unknown);
+        assert_eq!(f.count(),usize::from(scenario!="wrong-folder"),"{scenario}");
+        assert!(!f.0.join("stream").exists() && !f.0.join("prompt").exists());
+    }
+}
+
+#[test]
+fn job215_c_stop_waits_for_prompt_admission_and_remote_idle() {
+    let f = Fixture::new("stop");
+    let mut serve = f.launch();
+    serve.start(&turn()).unwrap();
+    f.waits("prompt");
+    serve.stop().unwrap();
+    assert!(!serve.cloud.as_ref().unwrap().abort_sent);
+    assert!(!f.0.join("abort").exists());
+    fs::write(f.0.join("release"),"yes").unwrap();
+    let (end,_) = terminal(&mut serve);
+    assert_eq!(end.kind,"run.cancelled","{:?}",end.payload);
+    assert!(f.0.join("abort").exists());
+    assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Confirmed);
+    assert_eq!(f.count(),1);
+}
+
+#[test]
+fn job215_c_quit_and_lost_forward_do_not_certify_or_abort_a_remote_turn() {
+    static CLOSING: AtomicBool = AtomicBool::new(false);
+    let f = Fixture::new("close");
+    let mut serve = f.launch().with_cloud_closing(&CLOSING);
+    serve.start(&turn()).unwrap();
+    f.waits("working");
+    CLOSING.store(true,Ordering::Release);
+    serve.stop().unwrap(); // cannot accidentally emit /abort on close
+    assert!(!serve.cloud.as_ref().unwrap().abort_sent);
+    assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Unknown);
+    CLOSING.store(false,Ordering::Release);
+    assert!(!f.0.join("abort").exists());
+    let f = Fixture::new("lost");
+    let mut serve = f.launch();
+    serve.start(&turn()).unwrap();
+    let (end,_) = terminal(&mut serve);
+    assert_eq!(end.kind,"run.failed");
+    assert_eq!(end.payload["process"]["terminationUnconfirmed"],true);
+    assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Unknown);
+    assert!(!f.0.join("abort").exists());
+}
