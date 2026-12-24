@@ -508,6 +508,7 @@ fn a_refused_cloud_send_does_not_leave_its_scout_card_for_the_next_send() {
 }
 
 #[test]
+// case: says each step of readying it on the live line
 // Electron 3f8b2e0b2 shared/start-phase.ts:27–34 and ThreadItems.tsx:1277–1278.
 // The existing start clock supplies the normal thread's swept headline, first
 // under the actual Send marker, then under the admitted mission as well.
