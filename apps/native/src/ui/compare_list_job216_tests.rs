@@ -105,22 +105,32 @@ fn job216_a_refused_or_older_list_cannot_erase_a_newer_comparison_receipt() {
     }));
     rt.update(|s,_|reload_compares(s));
     entry.recv_timeout(Duration::from_secs(30)).unwrap();
-    let latest=add(&store,&old,"Fourth choice");
-    rt.update(|s,_|merge_admission(s,latest.clone()));
+    // A comparison has at most three models. Record another turn in
+    // the first column rather than invent an inadmissible fourth one.
+    let latest=locust_core::compare::CompareStore::from_store(&store).unwrap()
+        .add_turn(&old.compare_id,CompareSlotId::A,"m_newer_answer").unwrap();
+    rt.update(|s,_|{
+        s.compare.snapshots.insert("m_newer_answer".into(),ledger::Snapshot{
+            tip:"m_newer_answer".into(),items:vec![ledger::Item::Assistant{item_id:"final".into(),text:"The newer answer".into(),r#final:true}],
+            ..Default::default()
+        });
+        merge_admission(s,latest.clone());
+    });
+    let newer = |rt:&rune::Runtime<State>|rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref().is_some_and(|t|t.contains("The newer answer")));
     frames(&mut rt);
-    assert!(shown(&rt,"compare-name-text-d") || shown(&rt,"compare-name-text-D"));
+    assert!(newer(&rt));
     release.send(()).unwrap();
     let deadline=Instant::now()+Duration::from_secs(30);
     while rt.state.compare.list_job.is_pending() {
         assert!(Instant::now()<deadline); std::thread::yield_now();
     }
     rt.update_if(|s,_|poll_compare_list(s)); frames(&mut rt);
-    assert!(shown(&rt,"compare-name-text-d") || shown(&rt,"compare-name-text-D"),"a late old list does not undo the new receipt");
+    assert!(newer(&rt),"a late old list does not undo the new receipt");
     rt.update(|s,_|wait_for_compares(s));
     std::fs::write(store.root().join("compares.json"),b"{bad comparison file").unwrap();
     rt.update(|s,_|{ reload_compares(s); wait_for_compares(s); });
     frames(&mut rt);
-    assert!(shown(&rt,"compare-name-text-d") || shown(&rt,"compare-name-text-D"),"unknown is not empty");
+    assert!(newer(&rt),"unknown is not empty");
     assert_eq!(on_screen(&rt.state).unwrap(),&latest);
 }
 
