@@ -1362,9 +1362,15 @@ fn job217_setup_buttons_hold_one_worker_and_quit_waits_for_its_receipt() {
         rt.update(|s,_|s.setup_hold=Some(Box::new(||panic!("second write"))));
         rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
         assert!(rt.state.setup_hold.is_some());
+        // An already captured handler can be dispatched before the next
+        // disabled drawing; the action itself must also reject a repeat.
+        rt.update(|s,_|request_setup(s,add));
+        assert!(rt.state.setup_hold.is_some(),"an already captured Add/Remove handler cannot replace the accepted worker");
         let (x,y)=rt.find("buddy-setup-cancel").expect("Cancel stays in view");
         rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
         assert_eq!(rt.state.panel,Panel::Setup);
+        rt.update(|s,_|back_pressed(s));
+        assert_eq!(rt.state.panel,Panel::Setup,"an already captured Cancel handler also waits");
         rt.update(|s,_|{
             s.setup_hold=None;
             assert_eq!(dot_picked(s,"quit",None),DotEffect::Nothing,"the real menu Quit cannot interrupt an accepted transaction");
