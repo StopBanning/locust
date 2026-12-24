@@ -1587,6 +1587,7 @@ fn pick_composer_mode(s: &mut State, mode: String) {
 }
 
 fn can_send(s: &State) -> bool {
+    if recent_owner_waiting(s) { return false; }
     if compare_view::asked(s).is_some() {
         return !s.demo && s.data.is_some() && !compare_view::file_work_busy(s)
             && (!s.draft.text.trim().is_empty() || !s.attached.is_empty() || !s.page_points.chips.is_empty());
@@ -1619,7 +1620,7 @@ fn can_send(s: &State) -> bool {
 }
 
 fn can_queue(s: &State) -> bool {
-    !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
+    !recent_owner_waiting(s) && !background_runs::chosen(s) && !background_runs::pending(s) && compare_view::asked(s).is_none()
         && composer_wiring::composer_queue_waiting(s)
         && composer_target(s).is_some()
         && queue_front(s).is_none()
@@ -2524,6 +2525,7 @@ fn recent_run_owner<'a>(s: &'a State, mission_id: &str) -> Option<&'a str> {
 }
 
 fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
+    s.pending_open_owner = None;
     let previous_draft = conversation_draft_key(s);
     crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
     home_panel::opened(s, &row.id);
@@ -2534,9 +2536,12 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
     }
     if let Some(summary) = s.ledger_summaries.get(&row.id).cloned() {
         // status.ts:1077–1099, App.tsx:7631–7637: the shown run's owner is fresher than
-        // the saved owner map. Capture it before detaching the observer for the old view.
+        // the renderer's already held missionOwnersRef. Capture it before detaching
+        // the observer, but never make a new blocking profile read on the press.
         let owner = recent_run_owner(s, &row.id).map(str::to_owned)
-            .or_else(|| s.data.as_ref().and_then(|store| locust_core::people::owner_of(store, &row.id)));
+            .or_else(|| sidebar::known_owner(s, &row.id).map(str::to_owned));
+        let owner_unknown = owner.is_none() && !s.mission_owners_known && s.data.is_some();
+        let pending_owner = owner_unknown.then(|| (row.id.clone(), !s.recents.is_pending()));
         let header = recent_header(s, &summary, owner.as_deref());
         detach_keeping_reader(s);
         s.own_turn = None;
@@ -2550,6 +2555,7 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         // An unowned conversation must not leave the previous teammate selected.
         s.selected = s.teammates.iter().position(|mate| mate.id == header.id).unwrap_or(usize::MAX);
         begin_ledger(s, row.id, row.title, header, None, tx);
+        s.pending_open_owner = pending_owner;
         switch_recent_draft(s, previous_draft);
         return;
     }
@@ -2598,6 +2604,48 @@ fn open_recent(s: &mut State, mut row: ConversationRow, tx: &mut Tx) {
         s.opening_conversation = Some(row.id.clone());
         s.opening
             .request(row.id, |id| Engine::local()?.reply(&id, 0));
+    }
+}
+
+/// An unknown owner is not the same as a known unowned conversation.
+fn recent_owner_waiting(s: &State) -> bool {
+    crate::pages::is(s, crate::pages::Page::Conversation)
+        && s.pending_open_owner.as_ref().is_some_and(|(id, _)| {
+            s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()) == Some(id.as_str())
+        })
+}
+
+/// The ordinary history answer gives the owner to an open whose first frame
+/// was made before that profile arrived. No second reader and no navigation.
+fn land_pending_open_owner(s: &mut State) {
+    if !s.mission_owners_known { return; }
+    let Some((id, _)) = s.pending_open_owner.take() else { return };
+    let Some(pane) = s.ledger.as_ref().filter(|pane| pane.conversation.conversation_id.as_deref() == Some(id.as_str())) else { return };
+    let owner = recent_run_owner(s, &id).or_else(|| sidebar::known_owner(s, &id));
+    let Some(index) = owner.and_then(|owner| s.teammates.iter().position(|mate| mate.id == owner)) else { return };
+    let old = &pane.header;
+    let mut owner = s.teammates[index].clone();
+    owner.runtime = old.runtime.clone().or(owner.runtime);
+    owner.model = old.model.clone().or(owner.model);
+    owner.busy = old.busy;
+    let folder_changed = old.folder != owner.folder;
+    let pane = s.ledger.as_mut().unwrap();
+    pane.header = owner.clone();
+    s.selected = index;
+    if let Some(flight) = s.flight.as_mut().filter(|flight|
+        flight.conversation_id.as_deref() == Some(id.as_str()) && flight.teammate_id == LEDGER_TARGET)
+    {
+        flight.teammate_id = owner.id.clone();
+        flight.header = Some(owner.clone());
+    }
+    if folder_changed {
+        // The old Session was opened without this owner's folder. Keep the
+        // drawn words until its correct workspace reader answers.
+        s.ledger_job.cancel();
+        s.ledger_disk_job.cancel();
+        pane.worker = Some(bench_replay(native::session_for(pane.dir.clone(), id.clone(), owner.folder.as_deref()), &id).with_history_projection());
+        pane.due = 0.0;
+        pane.loading = true;
     }
 }
 
@@ -3184,6 +3232,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
     };
     let warmed = ledger_warming::take(s);
     if let Some(result) = landed {
+        if let Some((_, ask)) = &mut s.pending_open_owner { *ask = false; }
         // The core's first read of the data folder has reached the window (`--startup-times`' first poll).
         startup_mark!(startup_times::FIRST_POLL);
         match result {
@@ -3216,6 +3265,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                     }
                 }
                 s.mission_owners = batch.mission_owners;
+                land_pending_open_owner(s);
                 s.relay_hop_cap = batch.relay_hop_cap;
                 s.ledger_available = batch.local;
                 s.recent_total = batch.total;
@@ -3238,6 +3288,14 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
             }
         }
         return true;
+    }
+    // If no already-asked history result exists, this explicit open asks
+    // the existing list reader once. A failed read is never an automatic retry.
+    if !s.recents.is_pending() && recent_owner_waiting(s)
+        && s.pending_open_owner.as_ref().is_some_and(|(_, ask)| *ask)
+    {
+        if let Some((_, ask)) = &mut s.pending_open_owner { *ask = false; }
+        refresh_recent(s);
     }
     warmed
 }

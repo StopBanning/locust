@@ -22,6 +22,11 @@ fn window(owners: serde_json::Value) -> (Profile, native::hooks::Guard, State) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!("locust-shown-owner-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let electron = dir.join("electron");
+    // Electron's renderer has already received this profile when its row
+    // is drawn. Seed the same recorded owner map, not the old synchronous
+    // fallback to reading the profile again on every open.
+    let known: HashMap<String,String> = owners.as_object().into_iter().flatten()
+        .filter_map(|(id, who)| who.as_str().map(|who| (id.clone(), who.to_owned()))).collect();
     std::fs::create_dir_all(electron.join("mission-ledger")).unwrap();
     std::fs::write(electron.join("teammates.json"), serde_json::to_vec(&serde_json::json!({
         "missionOwners": owners
@@ -31,12 +36,14 @@ fn window(owners: serde_json::Value) -> (Profile, native::hooks::Guard, State) {
     let mut s = State::default();
     s.teammates = vec![teammate("tm_wren", "Wren"), teammate("tm_booty", "Booty")];
     s.data = Some(store);
+    s.mission_owners = known;
+    s.mission_owners_known = true;
     s.route_can_run = true;
     s.selected = 0;
     (Profile(dir), hook, s)
 }
 
-fn open(s: &mut State, mission: &str) {
+fn list_owner_row(s: &mut State, mission: &str) {
     let date = "2026-12-10T01:00:00Z";
     s.ledger_summaries.insert(mission.into(), ledger::Summary {
         mission_id: mission.into(), title: "Prove the target".into(), runtime: "codex".into(),
@@ -47,6 +54,10 @@ fn open(s: &mut State, mission: &str) {
         id: mission.into(), teammate: "Codex".into(), title: "Prove the target".into(),
         started_by: "ledger".into(), state: "completed".into(), updated: date.into(),
     });
+}
+
+fn open(s: &mut State, mission: &str) {
+    list_owner_row(s, mission);
     let row = recent_as_missions(s).into_iter().find(|r| r.mission_id == mission).expect("listed row");
     open_sidebar_mission(s, &row, &mut Tx::default());
 }
@@ -241,4 +252,123 @@ fn draw_job158_conversation_header() {
     let tree = std::path::Path::new(&path).with_extension("json");
     let args = ["--snap", &path, "--tree", tree.to_str().unwrap(), "--at", "0.6", "--scale", "1", "--theme", &theme];
     rune::tooling::headless(app, rune::tooling::Args::parse_from(args.into_iter().map(str::to_owned).collect()));
+}
+
+
+fn recent_owner_child(name: &str) -> bool {
+    const CHILD: &str = "LOCUST_JOB217_OWNER_CHILD";
+    if std::env::var_os(CHILD).is_some() { return true; }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("shown_conversation_owner_tests::{name}"), "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1").output().unwrap();
+    let words = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && words.contains("1 passed"), "{words}\n{}", String::from_utf8_lossy(&out.stderr));
+    false
+}
+
+fn owner_window(mut s: State) -> Box<rune::Runtime<State>> {
+    s.browser.initialized = true;
+    s.ledger_available = true;
+    s.reduced_motion.set(true);
+    let fonts = rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES);
+    let mut rt = Box::new(rune::Runtime::with_text(s, crate::view, (1219.,800.), rune::Env::new(true,1.), fonts));
+    for _ in 0..12 { rt.frame(0.016); }
+    rt
+}
+
+fn press_owner(rt: &mut rune::Runtime<State>, key: &str) {
+    let (x,y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+}
+
+// App.tsx:7631–7637: the renderer's held missionOwnersRef, rather than
+// another read of the profile at the point of the click.
+#[test]
+fn job217_recent_open_uses_the_landed_owner_even_when_the_disk_has_changed() {
+    if !recent_owner_child("job217_recent_open_uses_the_landed_owner_even_when_the_disk_has_changed") { return; }
+    let (profile,_hook,mut s) = window(serde_json::json!({"mission_booty":"tm_booty"}));
+    list_owner_row(&mut s, "mission_booty");
+    std::fs::write(profile.0.join("electron/teammates.json"), serde_json::to_vec(&serde_json::json!({
+        "missionOwners": {"mission_booty":"tm_wren"}
+    })).unwrap()).unwrap();
+    s.demo = true;
+    let mut rt = owner_window(s);
+    press_owner(&mut rt, "recent-mission_booty");
+    assert_owner(&rt.state,"mission_booty",Some(("tm_booty","Booty")));
+    assert_eq!(heading(&rt,"thread-header-name"),"Booty");
+}
+
+// An already pending history worker may have no owner answer yet. The
+// thread and draft remain, Send is unavailable until that existing receipt
+// says owned or definitely unowned, and the owner lands without reopening.
+#[test]
+fn job217_recent_open_waits_for_the_existing_unknown_owner_answer_before_sending() {
+    if !recent_owner_child("job217_recent_open_waits_for_the_existing_unknown_owner_answer_before_sending") { return; }
+    use std::sync::mpsc;
+    let (_profile,_hook,mut s) = window(serde_json::json!({"mission_late":"tm_booty"}));
+    s.mission_owners_known = false;
+    s.mission_owners.clear();
+    list_owner_row(&mut s, "mission_late");
+    let summary = s.ledger_summaries.get("mission_late").unwrap().clone();
+    let header = recent_header(&s,&summary,None);
+    begin_ledger(&mut s,"mission_late".into(),summary.title.clone(),header,None,&mut Tx::default());
+    let pane = s.ledger.as_mut().unwrap();
+    pane.items = vec![ledger::Item::User("Previously read question".into())];
+    pane.snapshot.tip = "mission_late".into();
+    pane.snapshot.items = pane.items.clone();
+    pane.loading = false;
+    park_ledger(&mut s);
+    s.selected_ready = true;
+    s.route_can_run = true;
+    s.nothing_installed = false;
+    let (wake,woke) = mpsc::channel();
+    s.recents.set_waker(Arc::new(move || {let _=wake.send(());}));
+    let (began,entered)=mpsc::channel();
+    let (release,held)=mpsc::channel();
+    let rows=s.recent.clone();
+    s.recents.request((),move |()| {
+        began.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).expect("release the one history reader");
+        Ok(RecentBatch {
+            rows,
+            summaries: HashMap::from([("mission_late".into(),summary)]),
+            mission_owners: HashMap::from([("mission_late".into(),"tm_booty".into())]),
+            workroom_messages: HashMap::new(),
+            relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
+            local:true,total:None,damage:native::ListDamage::default(),
+        })
+    });
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    let mut rt=owner_window(s);
+    press_owner(&mut rt,"recent-mission_late");
+    assert_owner(&rt.state,"mission_late",None);
+    press_owner(&mut rt,"composer");
+    rt.key(rune::Key::Text("Words while the profile waits".into()).into());
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text,"Words while the profile waits");
+    // The row's known transcript is already in view. Only the unresolved
+    // authority blocks dispatch, never a guessed unowned send.
+    assert!(!rt.state.ledger.as_ref().unwrap().loading);
+    let button = rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some("send")).unwrap();
+    assert!(!button.focusable,"unknown ownership must not be actionable");
+    press_owner(&mut rt,"send");
+    assert!(!rt.state.sending.is_pending());
+    assert_eq!(rt.state.draft.text,"Words while the profile waits");
+    rt.update_if(|s,tx|land_recent(s,tx,1.0));
+    assert!(rt.state.recents.is_pending(),"the press did not replace the held collection");
+    // The history result can land in the look that asked for it.
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx|land_recent(s,tx,1.0));
+        rt.frame(0.016);
+        if rt.state.mission_owners_known { break; }
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("owner result wakes the open thread");
+    }
+    assert_owner(&rt.state,"mission_late",Some(("tm_booty","Booty")));
+    assert_eq!(heading(&rt,"thread-header-name"),"Booty");
+    assert_eq!(rt.state.draft.text,"Words while the profile waits");
+    let button=rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some("send")).unwrap();
+    assert!(button.focusable,"a known route can be used again");
 }

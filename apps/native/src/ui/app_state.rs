@@ -771,6 +771,9 @@ pub(super) struct State {
     pub(super) live_faces: crate::teammate_faces::LiveFaces,
     pub(super) mission_owners: HashMap<String, String>,
     pub(super) mission_owners_known: bool,
+    /// The recent row opened before the profile owner answer. The boolean
+    /// asks for the existing history reader only if no answer was underway.
+    pub(super) pending_open_owner: Option<(String, bool)>,
     pub(super) relay_live: native::RelayLiveState,
     pub(super) ledger_failures: std::collections::BTreeMap<String, String>,
     #[cfg(test)]
@@ -1199,6 +1202,7 @@ impl Default for State {
             live_faces: Default::default(),
             mission_owners: HashMap::new(),
             mission_owners_known: false,
+            pending_open_owner: None,
             relay_live: native::RelayLiveState::default(),
             ledger_failures: Default::default(),
             #[cfg(test)]
