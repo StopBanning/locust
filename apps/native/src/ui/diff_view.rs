@@ -342,7 +342,11 @@ fn painted_code_row(
                 ink_spans.push(if w == 1 { span.bg(word, 0.0) } else { span });
             } else {
                 let t = text(line[x..y].to_owned()).font(style).color(c).wrap_anywhere().shrink().selectable(true);
-                spans = spans.child(if w == 1 { t.fill(word).radius(crate::look::shape::DIFF_VIEW_CODE_ROW_CORNER) } else { t });
+                // One changed word can be several colours: only its two outer ends are rounded, so its ground has no
+                // notches between them.
+                let round = |outer: bool| if outer { crate::look::shape::DIFF_VIEW_CODE_ROW_CORNER } else { f32::default() };
+                let (first, last) = (round(x == marked.0), round(y == marked.1));
+                spans = spans.child(if w == 1 { t.fill(word).corners([first, last, last, first]) } else { t });
             }
         }
         spans
