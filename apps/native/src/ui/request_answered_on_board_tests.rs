@@ -93,6 +93,9 @@ fn job210_board_answer_waits_away_from_the_window_and_keeps_a_refused_card() {
         waiting: Mutex<Vec<approval::Request>>,
     }
     impl EngineApi for HeldAnswer {
+        fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+            Some(locust_core::engine_api::PresentationReads::from_local(self))
+        }
         fn send(&self, _: native::Send, _: native::Origin) -> Result<locust_core::engine::Started, String> { unreachable!() }
         fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
         fn owns(&self, _: &str) -> bool { false }

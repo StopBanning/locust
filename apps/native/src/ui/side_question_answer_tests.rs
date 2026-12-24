@@ -10,6 +10,9 @@ struct QuestionEngine {
 }
 
 impl EngineApi for QuestionEngine {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, _: Send, _: Origin) -> Result<locust_core::engine::Started, String> { panic!("a question answer is not a new turn") }
     fn stop(&self, _: &str) -> Result<String, String> { panic!("a question answer is not Stop") }
     fn owns(&self, _: &str) -> bool { true }

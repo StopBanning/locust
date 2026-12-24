@@ -311,6 +311,9 @@ fn a_window_with_its_own_engine_process_asks_that_engine_for_the_estimate() {
     use locust_core::{approval::{Decision, Request}, approval_rules::RuleEffect, engine::Started, engine_api::{self, EngineApi}, native::{Origin, Send}};
     struct Separate(Mutex<Vec<String>>);
     impl EngineApi for Separate {
+        fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+            Some(locust_core::engine_api::PresentationReads::from_local(self))
+        }
         fn send(&self, _: Send, _: Origin) -> Result<Started, String> { panic!("reading an estimate starts no turn") }
         fn stop(&self, _: &str) -> Result<String, String> { panic!("reading an estimate stops nothing") }
         fn owns(&self, _: &str) -> bool { false }

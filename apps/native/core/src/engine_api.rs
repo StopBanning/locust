@@ -41,8 +41,31 @@ impl PresentationReads {
         if unsaid.iter().any(|id| id == mission) { return None; }
         Some(!carried.iter().any(|id| id == mission))
     }
+    pub fn start_label(&self, id: &str) -> Option<&str> {
+        self.start_labels.get(id).map(String::as_str)
+    }
     pub fn takes_mid_turn(&self, mission: &str) -> bool {
         !mission.is_empty() && self.mid_turn.iter().any(|id| id == mission)
+    }
+
+    /// Whether a new answer changes what a data pass paints. The wire
+    /// fingerprint includes card wording (including optional tool metadata).
+    /// Local stand-ins have no wire fingerprint, so compare their live fields.
+    pub fn same_presentation(&self, other: &Self) -> bool {
+        if self.fingerprint != 0 && other.fingerprint != 0 {
+            return self.fingerprint == other.fingerprint && self.mid_turn == other.mid_turn;
+        }
+        self.running == other.running && self.mid_turn == other.mid_turn && self.checks == other.checks
+            && self.chat_changes == other.chat_changes && self.start_labels == other.start_labels
+            && self.end_attention == other.end_attention
+            && self.waiting.len() == other.waiting.len()
+            && self.waiting.iter().zip(&other.waiting).all(|(a,b)|
+                a.approval_id == b.approval_id && a.mission_id == b.mission_id && a.kind == b.kind
+                && a.runtime == b.runtime && a.summary == b.summary && a.detail == b.detail
+                && a.cwd == b.cwd && a.requested_at == b.requested_at && a.always_covers == b.always_covers
+                && a.always_key == b.always_key && a.data_sent_says == b.data_sent_says
+                && a.reversible_says == b.reversible_says && a.patch == b.patch && a.claude_input == b.claude_input
+                && a.skippable == b.skippable && a.answer_in == b.answer_in && a.questions == b.questions)
     }
 
     /// Only for an in-memory engine: the local owner and explicit stand-ins

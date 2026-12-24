@@ -1690,7 +1690,7 @@ pub(super) fn quiet_minutes(s: &State, live: &locust_core::thread_view::LiveLine
 /// projection without copying the words or plan on each poll.
 fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLine>> {
     let provisional = || {
-        let label = send_away::phase_id(s).and_then(|id| locust_core::engine_api::api().start_label(id));
+        let label = send_away::phase_id(s).and_then(|id| send_away::shown_start_label(s, id));
         locust_core::thread_view::live_line_starting(
             &[], true, &chrono::Utc::now().to_rfc3339(), false, label.as_deref(),
         ).map(Cow::Owned)
@@ -1712,7 +1712,7 @@ fn live_for_thread(s: &State) -> Option<Cow<'_, locust_core::thread_view::LiveLi
         Some(pane) if !(pane.loading && pane.items.is_empty() && s.flight.is_some()) => {
             let live = pane.snapshot.live.as_ref()?;
             if live.register == "starting"
-                && let Some(label) = locust_core::engine_api::api().start_label(&pane.snapshot.tip)
+                && let Some(label) = send_away::shown_start_label(s, &pane.snapshot.tip)
                 && label != live.label
             {
                 let mut shown = live.clone();

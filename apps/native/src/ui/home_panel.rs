@@ -436,8 +436,8 @@ pub(super) fn away_said_for(summary: &AwaySummary, events_of: impl Fn(&str) -> O
 }
 
 pub(super) fn sync_board_asks(s: &mut State) -> bool {
-    let waiting = locust_core::engine_api::api().waiting();
-    update_board_asks(s, &waiting)
+    let Some(answer) = crate::read_engine_presentation(s) else { return false };
+    update_board_asks(s, &answer.waiting)
 }
 
 fn update_board_asks(s: &mut State, waiting: &[approval::Request]) -> bool {
@@ -497,12 +497,7 @@ fn answer_board(s: &mut State, approval_id: &str, approve: bool) {
     };
     crate::approval_card::reply_on_worker(s, approval_id, move |id| {
         let api = locust_core::engine_api::api();
-        let answer = api.decide(&id, decision, None);
-        // The original Board press immediately refreshed the waiting cards.
-        // Warm the engine's read receipt here too, not in the press after
-        // the changed call invalidates it.
-        let _ = api.waiting();
-        answer
+        api.decide(&id, decision, None)
     });
 }
 

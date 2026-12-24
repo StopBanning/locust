@@ -175,7 +175,9 @@ fn can_delete(s: &State) -> bool {
 }
 
 pub(crate) fn refresh_running(s: &mut State) {
-    s.missions.running = locust_core::engine_api::api().running().into_iter().collect();
+    if let Some(answer) = crate::read_engine_presentation(s) {
+        s.missions.running = answer.running.iter().cloned().collect();
+    }
 }
 
 /// Ctrl 1 and the palette's Conversations: everyone's, or the teammate it was last narrowed to.

@@ -777,13 +777,53 @@ fn label_wall_seconds(now: f64) -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
+// Only these optional answers may be used to draw the engine's state.
+// A missing answer cannot drive an ending or authorize an action.
+fn read_engine_presentation(s: &mut State) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+    if s.engine_presentation_poll {
+        return s.engine_presentation_known.then(|| s.engine_presentation.as_ref().expect("known presentation").clone());
+    }
+    let answer = locust_core::engine_api::api().presentation_snapshot();
+    s.engine_presentation_known = answer.is_some();
+    if let Some(known) = &answer {
+        s.engine_presentation = Some(known.clone());
+    }
+    answer
+}
+
+fn drawn_engine_presentation(s: &State) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+    if s.engine_presentation_poll {
+        s.engine_presentation.clone()
+    } else if locust_core::engine_api::shared() {
+        // Do not draw a newer generation before the same poll has applied it
+        // to the cards, ledger and Board.
+        s.engine_presentation.clone()
+    } else {
+        // The local owner also needs just one copy per data pass. A newly
+        // constructed fixture can read its short memory register before setup.
+        s.engine_presentation.clone().or_else(|| locust_core::engine_api::api().presentation_snapshot())
+    }
+}
+
 fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let before_known = s.engine_presentation_known;
+    let engine = read_engine_presentation(s);
+    if !before_known && engine.is_some() && s.engine == Some(Kind::Native) {
+        // A terminal ledger may have landed while the engine's answer was
+        // unknown. Re-read once on recovery, even without another ledger write.
+        if let Some(pane) = s.ledger.as_mut() { pane.due = now; }
+    }
     if let Some(result) = s.ledger_job.take() {
         match result {
             Ok((worker, mut snapshot, cold, calls)) => {
                 // The ledger terminal event precedes native checkpoint/memory persistence.
-                if s.engine == Some(Kind::Native) && locust_core::engine_api::api().owns(worker.anchor()) {
+                let was_live = s.ledger.as_ref().is_some_and(|pane|
+                    pane.conversation.conversation_id.as_deref() == Some(worker.anchor()) && pane.snapshot.running);
+                let held_live = engine.as_ref().map_or_else(
+                    || was_live || s.engine_presentation.as_ref().is_some_and(|last| last.owns(worker.anchor()) || last.owns(&snapshot.tip)),
+                    |known| known.owns(worker.anchor()) || known.owns(&snapshot.tip));
+                if s.engine == Some(Kind::Native) && held_live {
                     snapshot.running = true;
                     if !snapshot.tip.is_empty() {
                         snapshot.turn_edits.insert(snapshot.tip.clone(), None);
@@ -815,6 +855,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     // Bound after_tip waiting to 30 s, then show "No new reply yet" and unlock Send.
                     let mut timed_out = false;
                     if pane.after_tip.is_some() && pane.after_tip_deadline.is_some_and(|d| now >= d)
+                        && (s.engine != Some(Kind::Native) || engine.is_some())
                     {
                         pane.after_tip = None;
                         pane.after_tip_deadline = None;
@@ -979,18 +1020,18 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    let checks: HashMap<String, String> = locust_core::engine_api::api()
-        .running_checks()
-        .into_iter()
-        .collect();
-    let check_just_finished = s.ledger.as_ref().is_some_and(|pane| {
-        !pane.snapshot.tip.is_empty()
-            && s.running_checks.contains_key(&pane.snapshot.tip)
-            && !checks.contains_key(&pane.snapshot.tip)
-    });
-    if s.running_checks != checks {
-        s.running_checks = checks;
-        changed = true;
+    let mut check_just_finished = false;
+    if let Some(answer) = &engine {
+        let checks: HashMap<String, String> = answer.checks.iter().cloned().collect();
+        check_just_finished = s.ledger.as_ref().is_some_and(|pane| {
+            !pane.snapshot.tip.is_empty()
+                && s.running_checks.contains_key(&pane.snapshot.tip)
+                && !checks.contains_key(&pane.snapshot.tip)
+        });
+        if s.running_checks != checks {
+            s.running_checks = checks;
+            changed = true;
+        }
     }
 
     if !s.sending.is_pending()
@@ -1009,7 +1050,7 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 .conversation
                 .conversation_id
                 .as_deref()
-                .is_some_and(|id| locust_core::engine_api::api().owns(id));
+                .is_some_and(|id| engine.as_ref().or(s.engine_presentation.as_ref()).is_some_and(|answer| answer.owns(id)));
         if engine_owns && pane.due == f64::INFINITY {
             pane.due = now;
         }
@@ -2984,7 +3025,14 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
         // The core's first read of the data folder has reached the window (`--startup-times`' first poll).
         startup_mark!(startup_times::FIRST_POLL);
         match result {
-            Ok(batch) => {
+            Ok(mut batch) => {
+                if s.engine == Some(Kind::Native) && !s.engine_presentation_known {
+                    for row in &mut batch.rows {
+                        if s.recent.iter().any(|old| old.id == row.id && old.state == "running") {
+                            row.state = "running".into();
+                        }
+                    }
+                }
                 home_panel::record_finishes(s, &batch.rows);
                 teammate_faces::note_finished(s, &batch.rows, &batch.mission_owners, now);
                 s.recent = batch.rows;
@@ -3120,8 +3168,24 @@ fn live_word_moving(s: &State) -> bool {
 }
 
 fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let before_known = s.engine_presentation_known;
+    let before = s.engine_presentation.clone();
+    let answer = if !s.demo { read_engine_presentation(s) } else { None };
+    let presentation_changed = before_known != s.engine_presentation_known;
+    let visible_changed = answer.as_ref().is_some_and(|answer|
+        before.as_ref().is_none_or(|before| !answer.same_presentation(before)));
+    // All consumers of this data pass see exactly the same generation. A
+    // reply arriving during it owns the next data wake, not half this frame.
+    s.engine_presentation_poll = true;
+    let changed = poll_data_in_generation(s, now, tx, presentation_changed) | visible_changed;
+    s.engine_presentation_poll = false;
+    changed
+}
+
+fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_changed: bool) -> bool {
     #[cfg(test)]
     DATA_POLLS.with(|count| count.set(count.get() + 1));
+    let engine = read_engine_presentation(s);
     #[cfg(any(test, target_os = "macos"))]
     let tray_changed = menu_bar::window::poll(s, now, tx);
     #[cfg(not(any(test, target_os = "macos")))]
@@ -3139,7 +3203,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if s.demo {
         return seen;
     }
-    let mut changed = routines_panel::poll(s) | seen;
+    let mut changed = routines_panel::poll(s) | seen | presentation_changed;
     changed |= live_handoff::poll(s, tx);
     changed |= home_panel::poll_templates(s);
     // The shared engine had stopped and was started again (E5): said once, where the window says what it is doing.
@@ -3180,7 +3244,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     failed_turn_cards::note_live(s);
     changed |= own_commands_ui::poll(s, tx);
     // The Mac stays awake while a turn runs, or always when the person asked it to (powerSaveBlocker).
-    os_hosts::keep_awake(locust_core::engine_api::api().running().len(), s.settings_panel.stay_awake);
+    // Preserve the last count across loss of the engine's read connection.
+    os_hosts::keep_awake(s.engine_presentation.as_ref().map_or(0, |answer| answer.running.len()), s.settings_panel.stay_awake);
     changed |= connectors_section::poll(s);
     changed |= issue_list::poll(s);
     changed |= attention_watch::poll(s);
@@ -3234,24 +3299,40 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= sync_approvals(s);
     changed |= home_panel::sync_board_asks(s);
     // A turn started or ended outside this window's own send (the door, a carry-on): read the list again.
-    let mut live = locust_core::engine_api::api().running();
-    live.extend(locust_core::engine_api::api().waiting().into_iter().map(|card| card.mission_id));
-    live.sort();
-    live.dedup();
-    let live_changed = live != s.seen_live;
+    let live = engine.as_ref().map(|answer| {
+        let mut live = answer.running.clone();
+        live.extend(answer.waiting.iter().map(|card| card.mission_id.clone()));
+        live.sort();
+        live.dedup();
+        live
+    });
+    let live_changed = live.as_ref().is_some_and(|live| live != &s.seen_live);
     let started = locust_core::engine_api::take_conversation_starts();
     if started || live_changed {
-        s.seen_live = live;
+        if let Some(live) = live { s.seen_live = live; }
         refresh_recent(s);
-        if live_changed {
+        if live_changed || presentation_changed {
             wake_ledger_pane(s, now, tx);
             room_screen::refresh(s);
         }
         changed = true;
-    } else if s.unlisted_runs.read_again(&s.seen_live, &s.mission_owners, s.recents.is_pending(), now) {
-        // A live run the last read was too early to know (live_list.rs): read the list again.
+    } else if engine.is_some() && s.unlisted_runs.read_again(&s.seen_live, &s.mission_owners, s.recents.is_pending(), now) {
         refresh_recent(s);
         changed = true;
+    }
+    if let Some(answer) = &engine
+        && crate::pages::is(s, crate::pages::Page::Missions)
+    {
+        let running: std::collections::HashSet<_> = answer.running.iter().cloned().collect();
+        if s.missions.running != running { s.missions.running = running; changed = true; }
+    }
+    if presentation_changed && engine.is_some() {
+        // Recovery can have the same names but a settled ledger or new check.
+        if !started && !live_changed { refresh_recent(s); }
+        wake_ledger_pane(s, now, tx);
+        if crate::pages::is(s, crate::pages::Page::Missions) {
+            missions_screen::refresh_running(s);
+        }
     }
     let mut watched_ids: Vec<String> = s.seen_live.clone();
     if let Some(pane) = &s.ledger {
@@ -5314,6 +5395,10 @@ mod a_conversation_opens_at_once_tests;
 #[cfg(test)]
 #[path = "ui/native_window_tests.rs"]
 mod native_window_tests;
+#[cfg(test)]
+#[path = "ui/engine_presentation_window_tests.rs"]
+mod engine_presentation_window_tests;
+
 #[cfg(test)]
 #[path = "ui/window_drive_tests.rs"]
 mod window_drive_tests;

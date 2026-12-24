@@ -4,6 +4,9 @@ use std::{sync::{Arc, mpsc}, time::Duration};
 
 struct Capture(mpsc::Sender<(native::Send, native::Origin)>);
 impl EngineApi for Capture {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, send: native::Send, origin: native::Origin) -> Result<engine::Started, String> {
         self.0.send((send, origin)).unwrap();
         Err("The test stops here, at the app-to-engine boundary.".into())

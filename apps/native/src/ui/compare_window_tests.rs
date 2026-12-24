@@ -1882,6 +1882,9 @@ struct KeepStopEngine {
 }
 
 impl locust_core::engine_api::EngineApi for KeepStopEngine {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, _: native::Send, _: native::Origin) -> Result<locust_core::engine::Started, String> {
         panic!("Keep never starts a run")
     }

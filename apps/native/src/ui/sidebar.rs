@@ -1426,8 +1426,9 @@ pub(super) fn shimmering(s: &State) -> bool {
     if may_run && drawn_missions(s).iter().any(|item| item.phase == "running") {
         return true;
     }
-    let running = locust_core::engine_api::api().running();
-    !running.is_empty() && s.rooms.rooms.iter().any(|room| room_working(room, &running))
+    let known = crate::drawn_engine_presentation(s);
+    let running = known.as_ref().map_or(s.seen_live.as_slice(), |answer| answer.running.as_slice());
+    !running.is_empty() && s.rooms.rooms.iter().any(|room| room_working(room, running))
 }
 
 /// `.lc-project__head` (shell.css:20415 at 3f8b2e0b2): `padding: var(--lc-space-4) var(--lc-space-6) var(--lc-space-2)`

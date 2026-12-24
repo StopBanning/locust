@@ -42,18 +42,20 @@ pub(super) fn sync_approvals(s: &mut State) -> bool {
     }
     // App.tsx:9062 selects all requests for the shown run. App.tsx:4082–4097
     // retires exactly the successfully answered request; a failed call leaves it available.
-    let waiting = locust_core::engine_api::api().waiting();
+    let Some(answer) = crate::read_engine_presentation(s) else { return changed };
+    let waiting = &answer.waiting;
     s.approval_delivered.retain(|id| waiting.iter().any(|card| &card.approval_id == id));
     s.approval_forms.retain(|id, _| waiting.iter().any(|card| &card.approval_id == id));
     let mission = s.ledger.as_ref().map(|pane| pane.snapshot.tip.as_str());
-    let next: Vec<_> = waiting.into_iter().filter(|request| Some(request.mission_id.as_str()) == mission
-        && !s.approval_delivered.contains(&request.approval_id)).collect();
+    let next: Vec<_> = waiting.iter().filter(|request| Some(request.mission_id.as_str()) == mission
+        && !s.approval_delivered.contains(&request.approval_id)).cloned().collect();
     if !s.pending_approvals.iter().map(|card| &card.approval_id).eq(next.iter().map(|card| &card.approval_id)) {
         for card in &next {
             s.approval_forms.entry(card.approval_id.clone()).or_default();
         }
         changed = true;
     }
+    changed |= s.pending_approvals.iter().zip(&next).any(|(was, new)| was.detail != new.detail || was.summary != new.summary);
     s.pending_approvals = next;
     if !s.pending_approvals.is_empty() {
         let status = approval::needs_you_status(s.pending_approvals.len());

@@ -299,6 +299,9 @@ fn the_receipt_line_opens_the_rest_of_the_record() {
 struct CarryAccountEngine(std::sync::mpsc::Sender<(String, String, Option<String>)>);
 
 impl locust_core::engine_api::EngineApi for CarryAccountEngine {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, _: native::Send, _: native::Origin) -> Result<engine::Started, String> { unreachable!() }
     fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
     fn owns(&self, _: &str) -> bool { false }

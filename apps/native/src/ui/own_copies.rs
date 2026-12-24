@@ -107,8 +107,11 @@ fn name_of(s: &State, teammate_id: &str) -> String {
 }
 
 /// A run is live in this copy: its teammate owns a running turn.
+fn known_busy(s: &State, teammate_id: &str) -> Option<bool> {
+    running_missions(s, false).ok().map(|missions| owns_running_mission(s, teammate_id, &missions))
+}
 pub(super) fn busy(s: &State, teammate_id: &str) -> bool {
-    running_missions(s, false).is_ok_and(|missions| owns_running_mission(s, teammate_id, &missions))
+    known_busy(s, teammate_id).unwrap_or(true)
 }
 
 fn owns_running_mission(s: &State, teammate_id: &str, missions: &[String]) -> bool {
@@ -134,7 +137,10 @@ fn running_missions(_s: &State, fresh: bool) -> Result<Vec<String>, String> {
         }
     }
     let engine = locust_core::engine_api::api();
-    if fresh { engine.running_now() } else { Ok(engine.running()) }
+    if fresh { engine.running_now() } else {
+        crate::drawn_engine_presentation(_s).map(|answer| answer.running.clone())
+            .ok_or_else(|| "The engine has not answered yet.".to_owned())
+    }
 }
 
 /// The note under a row whose Remove found uncommitted work (Electron's WorktreeRow, word for word).
@@ -219,7 +225,8 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
         let id = tree.teammate_id.clone();
         let who = name_of(s, &id);
         let answer = copies.answers.get(&id);
-        let in_use = busy(s, &id);
+        let known = known_busy(s, &id);
+        let in_use = known == Some(true);
         // `.lc-worktreerow` (shell.css:3989-3994): the name, the branch and the actions on 1 : 1.4 : their own width, 6
         // apart; the name in primary at the body's 13.5, the branch muted at 11 in the code font, on one line, its
         // folder on hover (WorktreeRow.tsx:51).
@@ -242,9 +249,11 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             None => {
                 let remove_id = id.clone();
                 let folder = copies.folder.clone();
-                let mut button = ghost(&l, format!("own-copy-remove-{id}"), if in_use { "In use" } else { "Remove" }, false, in_use)
-                    .help(if in_use { "A run is live in this worktree".to_owned() } else { format!("Remove the worktree; the branch {} stays", tree.branch) });
-                if !in_use {
+                let mut button = ghost(&l, format!("own-copy-remove-{id}"), if in_use { "In use" } else { "Remove" }, false, known != Some(false))
+                    .help(if in_use { "A run is live in this worktree".to_owned() } else if known.is_none() {
+                        "The engine has not answered yet.".into()
+                    } else { format!("Remove the worktree; the branch {} stays", tree.branch) });
+                if known == Some(false) {
                     button = button.on_press(move |s: &mut State| {
                         if still_shown(s, &folder, &remove_id, None) {
                             remove(s, &remove_id, None);

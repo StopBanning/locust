@@ -721,7 +721,7 @@ fn poll_at(s: &mut State, tx: &mut Tx, now_ms: i64) -> bool {
     let mut changed = false;
     let mut need_refresh = false;
 
-    let notices = locust_core::engine_api::api().room_notices();
+    let notices = locust_core::engine_api::api().presentation_room_notices();
     if !notices.is_empty() {
         heard_room_notices(s, notices, std::time::Instant::now());
         need_refresh = true;

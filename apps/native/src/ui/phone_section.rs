@@ -577,20 +577,21 @@ fn app_update_json(st: &locust_core::updates::AppUpdateState) -> serde_json::Val
 }
 
 /// The engine's waiting cards and running checks, read once per poll while a browser holds the window.
-fn desk_engine_heard(s: &State) -> (Vec<locust_core::approval::Request>, Vec<(String, String)>) {
+fn desk_engine_heard(s: &State) -> Option<(Vec<locust_core::approval::Request>, Vec<(String, String)>)> {
     #[cfg(test)]
     if let Some(engine) = &s.phone_anywhere_link.desk_engine {
-        return engine();
+        return Some(engine());
     }
-    let _ = s;
-    let api = locust_core::engine_api::api();
-    (api.waiting(), api.running_checks())
+    crate::drawn_engine_presentation(s).map(|answer| (answer.waiting.clone(), answer.checks.clone()))
 }
 
 fn desk_heard(s: &State) -> DeskHeard {
-    let (waiting, checks) = desk_engine_heard(s);
+    let (cards, checks) = desk_engine_heard(s).map(|(waiting, checks)| (
+        waiting.iter().filter(|r| !s.approval_delivered.contains(&r.approval_id))
+            .map(|r| (r.approval_id.clone(), waiting_card(r))).collect(), checks
+    )).unwrap_or_else(|| (s.phone_anywhere_link.desk_mirror.heard.cards.clone(), s.phone_anywhere_link.desk_mirror.heard.checks.clone()));
     DeskHeard {
-        cards: waiting.iter().map(|r| (r.approval_id.clone(), waiting_card(r))).collect(),
+        cards,
         checks,
         notices: s.relay_live.notices.clone(),
         starting: s.relay_live.starting.clone(),

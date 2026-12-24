@@ -12,6 +12,9 @@ impl Drop for Dirs {
 #[derive(Default)]
 struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>);
 impl EngineApi for FakeEngine {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, job: native::Send, origin: Origin) -> Result<locust_core::engine::Started, String> {
         let mut calls = self.0.lock().unwrap();
         calls.push((job, origin));

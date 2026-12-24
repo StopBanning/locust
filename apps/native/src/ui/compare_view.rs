@@ -2587,19 +2587,31 @@ pub(super) fn poll(s: &mut State) -> bool {
         }
     }
     keep_sessions_for(s, &ids);
-    let owned: HashSet<_> = locust_core::engine_api::api().running().into_iter().collect();
+    let answer = crate::read_engine_presentation(s);
+    let owned = answer.as_ref().or(s.engine_presentation.as_ref()).cloned();
     let mut ended = false;
     for id in ids {
         let Some(mut snap) = load_mission(s, &id) else { continue };
+        if answer.is_none() && !snap.running && !s.compare.snapshots.contains_key(&id) {
+            // First terminal-looking read has not yet been confirmed. Keep
+            // this column loading; otherwise its count-changes receipt is lost.
+            continue;
+        }
         // A quiet ledger can look interrupted while its engine still owns the turn. A terminal
         // receipt takes precedence even while the engine is finishing its bookkeeping.
-        if snap.interrupted && (owned.contains(&id) || owned.contains(&snap.tip)) {
+        if answer.is_none() && !snap.running && s.compare.snapshots.get(&id).is_some_and(|was| was.running) {
+            // Keep the last live card until the engine's next real answer.
+            snap.running = true;
+            snap.interrupted = false;
+            snap.recovery = None;
+        }
+        if snap.interrupted && owned.as_ref().is_some_and(|owned| owned.owns(&id) || owned.owns(&snap.tip)) {
             snap.running = true;
             snap.interrupted = false;
             snap.recovery = None;
         }
         if s.compare.snapshots.get(&id) != Some(&snap) {
-            ended |= !snap.running && s.compare.snapshots.get(&id).is_none_or(|was| was.running);
+            ended |= answer.is_some() && !snap.running && s.compare.snapshots.get(&id).is_none_or(|was| was.running);
             s.compare.snapshots.insert(id, snap);
             changed = true;
         }

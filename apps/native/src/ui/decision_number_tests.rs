@@ -163,6 +163,9 @@ fn a_number_sends_the_decision_reply_to_the_same_conversation_once() {
     }
     struct Capture(mpsc::Sender<Send>, std::sync::Mutex<mpsc::Receiver<()>>);
     impl EngineApi for Capture {
+        fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+            Some(locust_core::engine_api::PresentationReads::from_local(self))
+        }
         fn send(&self, job: Send, _: Origin) -> Result<Started, String> {
             self.0.send(job).unwrap();
             self.1.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();

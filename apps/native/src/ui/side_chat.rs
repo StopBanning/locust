@@ -432,12 +432,16 @@ fn decide_live(s: &mut State, mission: &str, id: &str, decision: Decision) {
 
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = poll_stops(s);
-    let engine = api();
+    if s.side_chat.is_none() { return changed; }
+    // SideChat.tsx:115–128 maps the waiting requests for this panel's own
+    // turns. No separate per-turn engine read, and no withdrawal from None.
     #[cfg(test)]
-    let engine = s.side_question_engine.as_deref().unwrap_or(engine);
-    let Some(side) = s.side_chat.as_mut() else {
-        return changed;
-    };
+    let reads = if let Some(engine) = s.side_question_engine.as_deref() {
+        engine.presentation_snapshot()
+    } else { crate::read_engine_presentation(s) };
+    #[cfg(not(test))]
+    let reads = crate::read_engine_presentation(s);
+    let Some(side) = s.side_chat.as_mut() else { return changed };
     changed |= hear_ask(side, s.data.as_ref());
     for turn in &mut side.turns {
         if let Some(session) = turn.session.as_mut()
@@ -463,7 +467,9 @@ pub(super) fn poll(s: &mut State) -> bool {
             let stopped = matches!(snap.run_end, Some(ledger::RunEnd::Cancelled)) || turn.items.iter().any(|item| {
                 matches!(item, ledger::Item::Note { text, .. } if text == "Stopped")
             });
-            let next_phase = if snap.running {
+            let next_phase = if reads.is_none() && is_going(&turn.phase) {
+                turn.phase.as_str()
+            } else if snap.running {
                 if turn.phase == "cancelling" {
                     "cancelling"
                 } else {
@@ -488,17 +494,15 @@ pub(super) fn poll(s: &mut State) -> bool {
         side.stop_refusal = None;
         changed = true;
     }
-    let raw_waiting: Vec<Request> = side
-        .turns
-        .iter()
-        .flat_map(|t| engine.waiting_for(&t.mission_id))
-        .collect();
-    if apply_waiting_approvals(side, raw_waiting) {
-        changed = true;
+    if let Some(reads) = &reads {
+        let raw_waiting: Vec<Request> = reads.waiting.iter()
+            .filter(|card| side.turns.iter().any(|t| t.mission_id == card.mission_id))
+            .cloned().collect();
+        if apply_waiting_approvals(side, raw_waiting) { changed = true; }
+        s.side_question_answers.retain(|(mission, id), _| {
+            live_question_on(side, mission, id).is_some_and(|request| request.answer_in.is_none())
+        });
     }
-    s.side_question_answers.retain(|(mission, id), _| {
-        live_question_on(side, mission, id).is_some_and(|request| request.answer_in.is_none())
-    });
     changed
 }
 
@@ -558,7 +562,8 @@ fn apply_waiting_approvals(side: &mut SideChatState, raw_waiting: Vec<Request>) 
             .iter()
             .zip(side.approvals.iter())
             .all(|(a, b)| a.approval_id == b.approval_id && a.mission_id == b.mission_id && a.kind == b.kind
-                && a.questions == b.questions && a.skippable == b.skippable && a.answer_in == b.answer_in);
+                && a.questions == b.questions && a.skippable == b.skippable && a.answer_in == b.answer_in
+                && a.detail == b.detail && a.summary == b.summary);
     if !same_approvals {
         side.approvals = waiting;
         return true;
@@ -1137,3 +1142,11 @@ mod tests {
 #[cfg(test)]
 #[path = "side_chat_port_tests.rs"]
 mod side_chat_port_tests;
+
+
+#[cfg(test)]
+pub(crate) fn presentation_side_fixture(mission: &str) -> SideChatState {
+    let mut side = tests::sample_side("running", vec![]);
+    side.turns[0].mission_id = mission.into();
+    side
+}

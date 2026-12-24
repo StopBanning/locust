@@ -466,6 +466,11 @@ pub(super) struct State {
     /// The turns running or waiting in this process at the last look: when the set changes (a turn another app started
     /// through the door, one ending), the recent list is read again so the sidebar and Board show it.
     pub(super) seen_live: Vec<String>,
+    /// The engine's last *known* presentation answer. Invalidating a read
+    /// never invalidates the drawing or counts as a turn ending.
+    pub(crate) engine_presentation: Option<std::sync::Arc<locust_core::engine_api::PresentationReads>>,
+    pub(crate) engine_presentation_known: bool,
+    pub(crate) engine_presentation_poll: bool,
     /// The window's clock at its last poll, in seconds (the `now` Rune hands poll), taken to the start of its step
     /// (`working_shimmer::on_step`): where a working row's band and the live word's sweep stand.
     pub(crate) frame_clock: f64,
@@ -937,6 +942,9 @@ impl Default for State {
             open_when_listed: None,
             finishes_due: None,
             seen_live: Vec::new(),
+            engine_presentation: None,
+            engine_presentation_known: false,
+            engine_presentation_poll: false,
             frame_clock: 0.0,
             scene_live_now_ms: None,
             band_wake: None,

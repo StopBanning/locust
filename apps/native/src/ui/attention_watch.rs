@@ -13,13 +13,15 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     let tell = attention::should_notify(s.window_focused, crate::notify::supported());
     let mut show = |title: &str, body: &str, opens: Option<&str>| crate::notify::show(title, body, opens);
-    // A card raised since the last look.
-    for card in locust_core::engine_api::api().waiting() {
-        say_card(s, &card, tell, &mut show);
+    if let Some(snapshot) = crate::read_engine_presentation(s) {
+        for card in &snapshot.waiting {
+            if !s.approval_delivered.contains(&card.approval_id) {
+                say_card(s, card, tell, &mut show);
+            }
+        }
+        let now = snapshot.running.iter().cloned().collect();
+        poll_ended_from(s, now, tell, &mut show, native::turn_records, &snapshot);
     }
-    // A turn this process ran that has ended since the last look.
-    let now: std::collections::HashSet<String> = locust_core::engine_api::api().running().into_iter().collect();
-    poll_ended(s, now, tell, &mut show, native::turn_records);
     say_finishes(s, std::time::Instant::now(), tell, &mut show);
     false
 }
@@ -27,6 +29,7 @@ pub(super) fn poll(s: &mut State) -> bool {
 /// The turns that were running at the last look and are not now, read from their records: a limit or a question is
 /// said at once, and a finish is gathered for `say_finishes`. Only a turn this process ran is ever looked at (it was in
 /// `live_turns`), so a run restored from the records is not told as a finish.
+#[cfg(test)]
 pub(super) fn poll_ended(
     s: &mut State,
     now: std::collections::HashSet<String>,
@@ -34,12 +37,25 @@ pub(super) fn poll_ended(
     show: &mut impl FnMut(&str, &str, Option<&str>),
     records: impl Fn(&str) -> Option<native::TurnRecords>,
 ) {
+    if let Some(snapshot) = crate::read_engine_presentation(s) {
+        poll_ended_from(s, now, tell, show, records, &snapshot);
+    }
+}
+
+fn poll_ended_from(
+    s: &mut State,
+    now: std::collections::HashSet<String>,
+    tell: bool,
+    show: &mut impl FnMut(&str, &str, Option<&str>),
+    records: impl Fn(&str) -> Option<native::TurnRecords>,
+    snapshot: &locust_core::engine_api::PresentationReads,
+) {
     let ended: Vec<String> = s.live_turns.difference(&now).cloned().collect();
     s.live_turns = now;
     for id in ended {
         // main/index.ts runs 'carry on' before 'attention', and attention says nothing for a turn carried on: a turn
         // whose ending has not yet said so is looked at again next time, and one carried on is not told of.
-        match locust_core::engine_api::api().may_tell_of_end(&id) {
+        match snapshot.may_tell_of_end(&id) {
             None => {
                 s.live_turns.insert(id);
                 continue;

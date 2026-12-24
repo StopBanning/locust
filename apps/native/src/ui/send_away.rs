@@ -127,11 +127,14 @@ pub(super) fn phase_id(s: &State) -> Option<&str> {
 /// reopened from Recent). A data wake that changes just this word must still
 /// invalidate the mounted view, not merely animate its previous glyphs.
 pub(super) fn visible_phase(s: &State) -> Option<String> {
-    let engine = locust_core::engine_api::api();
-    if let Some(id) = phase_id(s) { return engine.start_label(id); }
+    if let Some(id) = phase_id(s) { return shown_start_label(s, id); }
     let pane = s.ledger.as_ref()?;
     if pane.snapshot.live.as_ref()?.register != "starting" { return None; }
-    engine.start_label(&pane.snapshot.tip)
+    shown_start_label(s, &pane.snapshot.tip)
+}
+
+pub(super) fn shown_start_label(s: &State, id: &str) -> Option<String> {
+    crate::drawn_engine_presentation(s)?.start_label(id).map(str::to_owned)
 }
 
 pub(super) fn starting_queue_key(s: &State) -> Option<&str> {

@@ -496,6 +496,9 @@ mod job210_exchange_stop_tests {
     }
 
     impl EngineApi for HeldStop {
+        fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+            Some(locust_core::engine_api::PresentationReads::from_local(self))
+        }
         fn send(&self, _: native::Send, _: native::Origin) -> Result<locust_core::engine::Started, String> {
             panic!("Stop must not send another turn")
         }

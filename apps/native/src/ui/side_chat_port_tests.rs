@@ -28,6 +28,9 @@ struct HeldStop {
     release: Mutex<mpsc::Receiver<Result<(), String>>>,
 }
 impl EngineApi for Recording {
+    fn presentation_snapshot(&self) -> Option<std::sync::Arc<locust_core::engine_api::PresentationReads>> {
+        Some(locust_core::engine_api::PresentationReads::from_local(self))
+    }
     fn send(&self, send: Send, origin: Origin) -> Result<locust_core::engine::Started, String> {
         self.asks.lock().unwrap().push((send, origin));
         if let Some(hold) = self.hold.as_ref() {
