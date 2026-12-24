@@ -134,6 +134,9 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         "a cloud reply keeps its own session except when the OpenCode protocols differ");
     assert!(!root.join("local-launched").exists());
     assert!(!record().contains("OPENCODE_SERVER_PASSWORD") && !record().contains("codespace ssh"));
+    for word in fs::read_to_string(remote.join("secret")).unwrap().lines() {
+        assert!(!record().contains(word),"the forwarded credential reached the ledger");
+    }
     let state=recorded_state(&store.root().join("cloud-turns.json"),&id);
     if scenario=="quit" {
         assert!(!remote.join("abort").exists());

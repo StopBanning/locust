@@ -179,10 +179,31 @@ struct Part {
 struct CloudConnection {
     base: String,
     password: String,
+    encoded_password: String,
+    encoded_auth: String,
     folder: std::path::PathBuf,
     confirmed: bool,
     closing: Option<&'static AtomicBool>,
     abort_sent: bool,
+}
+
+impl CloudConnection {
+    // A server can include its own password in an error, a tool result or
+    // a text part. Scrub the exact per-run credential as well as the shared
+    // normalizer's ordinary provider-key patterns, before any event is written.
+    fn redact(&self, text: &str) -> String {
+        text.replace(&self.password, "[redacted]")
+            .replace(&self.encoded_password, "[redacted]")
+            .replace(&self.encoded_auth, "[redacted]")
+    }
+    fn redact_value(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => *text = self.redact(text),
+            Value::Array(values) => values.iter_mut().for_each(|v| self.redact_value(v)),
+            Value::Object(values) => values.values_mut().for_each(|v| self.redact_value(v)),
+            _ => (),
+        }
+    }
 }
 
 pub struct Serve {
@@ -284,7 +305,10 @@ impl Serve {
     ) -> Self {
         let mut serve = Self::new(command, Arc::new(AtomicBool::new(false)));
         serve.cloud = Some(CloudConnection {
-            base: format!("http://127.0.0.1:{port}"), password, folder,
+            base: format!("http://127.0.0.1:{port}"),
+            encoded_password: base64(password.as_bytes()),
+            encoded_auth: base64(format!("opencode:{password}").as_bytes()),
+            password, folder,
             confirmed: false, closing: None, abort_sent: false,
         });
         serve
@@ -644,6 +668,7 @@ impl Serve {
             record["type"].as_str().unwrap_or("").to_owned(),
             record["part"]["id"].as_str().unwrap_or("").to_owned(),
         ));
+        if let Some(cloud) = &self.cloud { cloud.redact_value(&mut record); }
         self.queued.extend(self.normal.accept(&record));
     }
     fn partial(&mut self, id: &str, force: bool) {
@@ -705,6 +730,7 @@ impl Serve {
             asked["always"] = p["always"].clone();
         }
         let folder = t.folder.to_string_lossy().into_owned();
+        if let Some(cloud) = &self.cloud { cloud.redact_value(&mut asked); }
         let req = crate::approval::open_code_permission_request(&asked, &folder);
         let reply = if t.mode == Mode::Auto {
             json!("once")

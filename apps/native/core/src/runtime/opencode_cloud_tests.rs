@@ -31,6 +31,7 @@ assert config['permission']['edit']=='deny' and 'plugin' not in config and 'mcp'
 password=assigned('OPENCODE_SERVER_PASSWORD')
 auth='Basic '+base64.b64encode(('opencode:'+password).encode()).decode()
 assert len(password)==32
+(root/'secret').write_text(password+'\n'+auth+'\n'+base64.b64encode(password.encode()).decode())
 assert 'OPENCODE_SERVER_PASSWORD' not in __import__('os').environ
 assert 'OPENCODE_CONFIG_CONTENT' not in __import__('os').environ
 if scenario=='busy':
@@ -108,7 +109,7 @@ class H(BaseHTTPRequestHandler):
             send('message.updated',{'sessionID':'fixture-session','info':{'id':'assistant-1','role':'assistant','sessionID':'fixture-session'}})
             for part in [
                 {'id':'part-1','type':'step-start'},
-                {'id':'part-2','type':'text','text':'answer from the cloud','time':{'end':1}},
+                {'id':'part-2','type':'text','text':'answer from the cloud '+password+' '+auth+' '+base64.b64encode(password.encode()).decode(),'time':{'end':1}},
                 {'id':'part-3','type':'step-finish','reason':'stop','tokens':{},'cost':0},
             ]:
                 part.update({'messageID':'assistant-1','sessionID':'fixture-session'})
@@ -189,7 +190,10 @@ fn job215_c_forwarded_legacy_server_uses_guarded_password_and_own_terminal() {
     serve.start(&turn()).unwrap();
     let (end,text) = terminal(&mut serve);
     assert_eq!(end.kind, "run.completed", "{:?}", end.payload);
-    assert!(text.contains("answer from the cloud"), "{text}");
+    assert!(text.contains("answer from the cloud") && text.contains("[redacted]"), "{text}");
+    for word in fs::read_to_string(f.0.join("secret")).unwrap().lines() {
+        assert!(!text.contains(word),"the forwarded credential reached an event");
+    }
     assert_eq!(serve.close_cloud_connection(), super::super::codex::CloudEnd::Confirmed);
     assert_eq!(f.count(),1);
     assert!(f.0.join("new-session").exists() && f.0.join("prompt").exists());
