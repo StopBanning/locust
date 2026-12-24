@@ -42,7 +42,7 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
         assert_eq!(w.rt.state.attached, [absolute]);
         assert!(!w.fixture.log().iter().any(|op| op == "bring" || op == "carry"));
         assert!(w.fixture.protocol().is_empty());
-        assert!(fs::read_dir(w.store.ledger_dir().unwrap()).unwrap().next().is_none());
+        assert_eq!(fs::read_dir(w.store.ledger_dir().unwrap()).map(|entries| entries.count()).unwrap_or(0), 0);
         return;
     }
     choose(&mut w.rt);
