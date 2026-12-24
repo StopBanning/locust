@@ -958,3 +958,158 @@ fn a_chat_app_still_answers_after_a_panic_under_turn_lock() {
         sent.last().unwrap().text
     );
 }
+
+fn approval_request(approval_id: &str, mission_id: &str) -> Request {
+    Request {
+        approval_id: approval_id.into(),
+        mission_id: mission_id.into(),
+        runtime: "claude".into(),
+        kind: Kind::Command,
+        summary: format!("Run {approval_id}"),
+        detail: format!("echo {approval_id}"),
+        cwd: None,
+        requested_at: "2026-11-17T00:00:00Z".into(),
+        always_covers: None,
+        always_key: None,
+        data_sent_says: None,
+        reversible_says: None,
+        patch: None,
+        skippable: false,
+        answer_in: None,
+        claude_input: None,
+        questions: vec![],
+    }
+}
+
+#[test]
+fn card_posts_stops_growing_for_settled_cards_while_keeping_live_and_newest() {
+    let h = make_harness("card-posts-bound", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "100", Some("/ada check"), now));
+
+    // One card whose receipt was lost but is still waiting on the person.
+    let lost = approval_request("appr_still_waiting", "m_1");
+    h.waiting.lock().unwrap().push((lost.clone(), Some("t_ada".into())));
+    h.app.transport.lose_receipt.store(true, Ordering::SeqCst);
+    h.link.card_raised(&lost, Some("Ada"));
+    h.app.transport.lose_receipt.store(false, Ordering::SeqCst);
+
+    // One posted card that stays open and unanswered.
+    let open = approval_request("appr_still_open", "m_1");
+    h.waiting.lock().unwrap().push((open.clone(), Some("t_ada".into())));
+    h.link.card_raised(&open, Some("Ada"));
+
+    // 220 other cards are raised and settled through the real road.
+    for i in 0..220 {
+        let req = approval_request(&format!("appr_done_{i:03}"), "m_1");
+        h.waiting.lock().unwrap().push((req.clone(), Some("t_ada".into())));
+        h.link.card_raised(&req, Some("Ada"));
+        h.waiting.lock().unwrap().retain(|(r, _)| r.approval_id != req.approval_id);
+        h.link.card_settled(&req.approval_id, crate::chat_link::SettledHow::Allowed);
+    }
+
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(h.dir.join("fake-chat.json")).unwrap()).unwrap();
+    let posts: Vec<&str> = kept["cardPosts"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    assert_eq!(posts.len(), 200, "cardPosts must stop growing past 200 entries once old cards are settled");
+    assert!(posts.contains(&"appr_still_waiting"), "still-waiting lost-receipt card must be kept");
+    assert!(posts.contains(&"appr_still_open"), "still-open card must be kept");
+    assert!(posts.contains(&"appr_done_219"), "newest card must be kept");
+    assert!(!posts.contains(&"appr_done_000"), "oldest settled card should have been shed");
+}
+
+#[test]
+fn a_still_open_or_waiting_card_is_not_forgotten_before_it_is_answered_or_edited() {
+    let h = make_harness("card-posts-live", two_mates());
+    pair_chat(&h);
+    let now = h.clock.load(Ordering::SeqCst);
+    h.link.handle_message(incoming("user_1", "chat_1", "101", Some("/ada check"), now));
+
+    let lost = approval_request("appr_lost_live", "m_1");
+    h.waiting.lock().unwrap().push((lost.clone(), Some("t_ada".into())));
+    h.app.transport.lose_receipt.store(true, Ordering::SeqCst);
+    h.link.card_raised(&lost, Some("Ada"));
+    h.app.transport.lose_receipt.store(false, Ordering::SeqCst);
+
+    let open = approval_request("appr_open_live", "m_1");
+    h.waiting.lock().unwrap().push((open.clone(), Some("t_ada".into())));
+    h.link.card_raised(&open, Some("Ada"));
+
+    for i in 0..210 {
+        let req = approval_request(&format!("appr_other_{i:03}"), "m_1");
+        h.waiting.lock().unwrap().push((req.clone(), Some("t_ada".into())));
+        h.link.card_raised(&req, Some("Ada"));
+        h.waiting.lock().unwrap().retain(|(r, _)| r.approval_id != req.approval_id);
+        h.link.card_settled(&req.approval_id, crate::chat_link::SettledHow::Denied);
+    }
+
+    // Re-raising the still-waiting lost-receipt card must still be deduplicated (not double-posted).
+    let before_sent = h.app.transport.sent.lock().unwrap().len();
+    h.link.card_raised(&lost, Some("Ada"));
+    assert_eq!(h.app.transport.sent.lock().unwrap().len(), before_sent, "still-waiting card must not be double-posted");
+
+    // Settling the still-open card must still edit its original chat message.
+    h.waiting.lock().unwrap().retain(|(r, _)| r.approval_id != open.approval_id);
+    h.link.card_settled(&open.approval_id, crate::chat_link::SettledHow::Allowed);
+    assert!(
+        h.app.transport.edited.lock().unwrap().iter().any(|m| m.text.contains("appr_open_live") && m.text.contains("Allowed in Locust.")),
+        "still-open card must still be editable when settled"
+    );
+}
+
+#[test]
+fn wrong_code_at_prunes_expired_places_while_keeping_active_cooldowns() {
+    let h = make_harness("wrong-code-bound", two_mates());
+    assert!(h.link.set_token(TokenInput::Single("tok_good".into())).connected);
+    let start = h.clock.load(Ordering::SeqCst);
+
+    for i in 0..150 {
+        h.link.handle_message(incoming(
+            &format!("stranger_{i}"),
+            &format!("place_{i:03}"),
+            &format!("m_{i}"),
+            Some("/start wrong"),
+            start,
+        ));
+    }
+
+    // Advance past the 60-second reply cooldown, then send from two active places.
+    let later = start + 60_000;
+    h.clock.store(later, Ordering::SeqCst);
+    h.link.handle_message(incoming("fresh_a", "place_fresh_a", "f_1", Some("/start wrong"), later));
+    h.link.handle_message(incoming("fresh_b", "place_fresh_b", "f_2", Some("/start wrong"), later));
+
+    assert_eq!(
+        h.link.wrong_code_at_len(),
+        2,
+        "expired places must be pruned from wrong_code_at while keeping active cooldowns"
+    );
+}
+
+#[test]
+fn wrong_code_cooldown_is_not_forgotten_early_within_sixty_seconds() {
+    let h = make_harness("wrong-code-window", two_mates());
+    assert!(h.link.set_token(TokenInput::Single("tok_good".into())).connected);
+    let start = h.clock.load(Ordering::SeqCst);
+
+    h.link.handle_message(incoming("stranger", "place_busy", "w_1", Some("/start wrong"), start));
+    let replies_for_busy = || {
+        h.app.transport.sent.lock().unwrap().iter().filter(|m| m.place == "place_busy").count()
+    };
+    assert_eq!(replies_for_busy(), 1);
+
+    // 30s later (< 60s), other places trigger wrong_code, then place_busy tries again: still throttled.
+    let mid = start + 30_000;
+    h.clock.store(mid, Ordering::SeqCst);
+    for i in 0..20 {
+        h.link.handle_message(incoming(&format!("other_{i}"), &format!("other_place_{i}"), &format!("o_{i}"), Some("/start wrong"), mid));
+    }
+    h.link.handle_message(incoming("stranger", "place_busy", "w_2", Some("/start wrong"), mid));
+    assert_eq!(replies_for_busy(), 1, "active 60s wrong-code cooldown must not be forgotten early");
+
+    // Once 60s has elapsed, place_busy gets a reply again.
+    let after = start + 60_000;
+    h.clock.store(after, Ordering::SeqCst);
+    h.link.handle_message(incoming("stranger", "place_busy", "w_3", Some("/start wrong"), after));
+    assert_eq!(replies_for_busy(), 2);
+}
