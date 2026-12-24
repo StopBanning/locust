@@ -572,4 +572,15 @@ fn job218_workspace_receipt_refuses_same_path_reselection_and_damaged_revision()
     assert!(crate::native::open_folder_receipt(&store).is_err());
     assert!(crate::native::set_open_folder_if_receipt(&store,&receipt,&before).is_err());
     assert_eq!(read_remembered_workspace(&store.root().join("workspace.json")).as_deref(),selected.to_str());
+
+    // The valid nonce can have landed before a failed first write. It
+    // must not turn back into an unchosen folder and accept the old None.
+    let other=crate::store::Store::new(dir.0.join("other-native"),dir.0.join("electron")).unwrap();
+    let absent=crate::native::open_folder_receipt(&other).unwrap();
+    assert!(absent.is_none());
+    crate::native::set_open_folder(&other,&selected).unwrap();
+    std::fs::remove_file(other.root().join("workspace.json")).unwrap();
+    assert!(crate::native::open_folder_receipt(&other).is_err());
+    assert!(crate::native::set_open_folder_if_receipt(&other,&absent,&before).is_err());
+    assert!(!other.root().join("workspace.json").exists());
 }

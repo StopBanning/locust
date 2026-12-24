@@ -784,7 +784,8 @@ fn read_open_folder_receipt(store:&Store,gate:&mut std::fs::File)->Result<Option
     let path=store.check(&store.root().join("workspace.json")).map_err(|e|e.to_string())?;
     let file=match std::fs::File::open(path) {
         Ok(file)=>file,
-        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound && revision.is_none()=>return Ok(None),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Err("The remembered folder could not be read.".into()),
         Err(e)=>return Err(e.to_string()),
     };
     let mut bytes=Vec::new();
