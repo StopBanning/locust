@@ -956,7 +956,11 @@ pub(super) fn section_at(
         },
     ));
 
-    crate::settings_panel::components::settings_box(&l, "scout-setting", root)
+    let mut out = crate::settings_panel::components::settings_box(&l, "scout-setting", root);
+    if crate::phone_section::away_mount_needed(s) {
+        out = out.on_layout_tx(|s: &mut State, _, tx| crate::phone_section::arm_away_mount(s, tx));
+    }
+    out
 }
 
 fn l_ref(l: &Look) -> &Look {

@@ -88,7 +88,9 @@ pub(crate) struct PhoneAnywhereLink {
     away_gone: bool,
     away_check_at: Option<f64>,
     away_visible: bool,
+    away_mount_wake: bool,
     pairing_clock: Option<PairingClock>,
+    pairing_mount_wake: bool,
     pairing_asked: bool,
     copied_link: Option<CopiedLink>,
     #[cfg(test)]
@@ -973,9 +975,28 @@ fn phone_settings_showing(s: &State) -> bool {
         && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::App)
 }
 
+pub(super) fn away_mount_needed(s: &State) -> bool {
+    phone_settings_showing(s) && !s.demo && s.data.is_some()
+        && s.scout.state.as_ref().is_some_and(|state| state.settings.on)
+        && !s.phone_anywhere_link.away_visible && !s.phone_anywhere_link.away_mount_wake
+}
+
+pub(super) fn arm_away_mount(s: &mut State, tx: &mut Tx) {
+    if tx.shown() && away_mount_needed(s) {
+        s.phone_anywhere_link.away_mount_wake = true;
+        tx.wake_after(Duration::ZERO);
+    }
+    tx.live_only();
+}
+
 fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<&mut Tx>) -> bool {
     let showing = phone_settings_showing(s) && tx.as_ref().is_none_or(|tx| tx.shown())
         && s.scout.state.as_ref().is_some_and(|state| state.settings.on);
+    if !showing {
+        s.phone_anywhere_link.away_visible = false;
+        s.phone_anywhere_link.away_mount_wake = false;
+        s.phone_anywhere_link.away_check_at = None;
+    }
     if s.phone_anywhere_link.away.is_none() && !showing { return false; }
     let Some(away) = ensure_scout_away(s) else { return false };
     let room_gone = s.data.as_ref().is_some_and(|store| {
@@ -983,10 +1004,6 @@ fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     });
     let link = &mut s.phone_anywhere_link;
-    if !showing {
-        link.away_visible = false;
-        link.away_check_at = None;
-    }
     let result = link.away_job.take();
     let mut changed = false;
     if let Some(status) = result {
@@ -1228,6 +1245,7 @@ fn poll_link_clocks(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if !enabled {
         link.copied_link = None;
         link.pairing_clock = None;
+        link.pairing_mount_wake = false;
         link.pairing_asked = false;
         return was_copied;
     }
@@ -2000,7 +2018,22 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         }
         section = section.child(code_row.child(side));
     }
-    settings_box(&l, "phone-settings-box", section.child(phone_help(s, &l, has_browser_paragraph)))
+    let mut box_el = settings_box(&l, "phone-settings-box", section.child(phone_help(s, &l, has_browser_paragraph)));
+    // Poll runs before a navigation press. A newly mounted code needs its first
+    // data look even if the reader leaves the window perfectly still afterwards.
+    if on && mode == PhoneMode::Anywhere && s.phone_anywhere_link.live.is_some()
+        && s.phone_anywhere_link.pairing_clock.is_none() && !s.phone_anywhere_link.pairing_mount_wake
+    {
+        box_el = box_el.on_layout_tx(|s: &mut State, _, tx| {
+            let link = &mut s.phone_anywhere_link;
+            if tx.shown() && link.live.is_some() && link.pairing_clock.is_none() && !link.pairing_mount_wake {
+                link.pairing_mount_wake = true;
+                tx.wake_after(Duration::ZERO);
+            }
+            tx.live_only();
+        });
+    }
+    box_el
 }
 
 fn phone_help(s: &State, l: &crate::look::controls::Look, after_paragraph: bool) -> El {
@@ -3938,9 +3971,15 @@ mod tests {
         // A code already within the floor gets the one-second grace period of :97.
         rt.update(|s, _| {
             s.phone_anywhere_link.pairing_clock = None;
+            s.phone_anywhere_link.pairing_mount_wake = false;
             s.phone_anywhere.as_mut().unwrap().code.as_mut().unwrap().until =
                 (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
         });
+        // A drawn code in a navigation frame does not get a free second data poll.
+        rt.poll = None;
+        rt.frame(0.0);
+        assert!(rt.has_pending_input() || rt.wake_deadline().is_some_and(|at| at <= 0.0),
+            "the actual phone row requests a clock-owning frame");
         rt.poll = Some(poll_window);
         rt.frame(0.0);
         let count = sent(&relay, "pair-open");
