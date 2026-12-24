@@ -527,7 +527,7 @@ fn a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again() {
 /// App.tsx:5245-5265 awaits the host with judgingCompare true, and
 /// CompareView.tsx:750-761 leaves its criteria field usable while the button
 /// says Asking…. The draft path has its own pending state (:720-733,782-795).
-fn held_judge_or_draft(test: &str, draft: bool) {
+fn held_judge_or_draft(test: &str, draft: bool, leave_with_refusal: bool) {
     const CHILD: &str = "LOCUST_JOB210_JUDGE_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let name = format!("{}::{test}", module_path!());
@@ -577,6 +577,11 @@ fn held_judge_or_draft(test: &str, draft: bool) {
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-judge-criteria") && e.focused));
     assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("I can still type"));
     assert_eq!(engine.0.lock().unwrap().len(), 1);
+    if leave_with_refusal {
+        engine.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        press(&mut rt, "sidebar-home-button");
+        assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
+    }
     release.send(()).unwrap();
 
     // The actual setup waker receives the answer. Just the poll due to that
@@ -585,6 +590,18 @@ fn held_judge_or_draft(test: &str, draft: bool) {
     rt.update(|s, _| { poll(s); });
     settle(&mut rt);
     let got = store.get(&id).unwrap().unwrap();
+    if leave_with_refusal {
+        assert!(got.judge.is_none());
+        // The original comparison still exists; the global problem is drawn
+        // on returning, exactly as Electron's compareProblem prop.
+        rt.update(|s, _| {
+            crate::pages::show(s, crate::pages::Page::Compare);
+            s.compare.active_id = Some(id.clone());
+        });
+        settle(&mut rt);
+        assert!(words(&rt).contains("The fixture judge refused the draft."));
+        return;
+    }
     if draft {
         assert_eq!(got.point_drafts, vec!["fixture_judge_1"]);
         assert_eq!(rt.state.compare.draft_mission_id.as_deref(), Some("fixture_judge_1"));
@@ -598,10 +615,16 @@ fn held_judge_or_draft(test: &str, draft: bool) {
 
 #[test]
 fn job210_judge_admission_does_not_hold_the_window() {
-    held_judge_or_draft("job210_judge_admission_does_not_hold_the_window", false);
+    held_judge_or_draft("job210_judge_admission_does_not_hold_the_window", false, false);
 }
 
 #[test]
 fn job210_draft_points_admission_does_not_hold_the_window() {
-    held_judge_or_draft("job210_draft_points_admission_does_not_hold_the_window", true);
+    held_judge_or_draft("job210_draft_points_admission_does_not_hold_the_window", true, false);
+}
+
+// App.tsx:5258,9892: a judge refusal stays in the global comparison problem.
+#[test]
+fn job210_late_judge_refusal_is_still_said_when_the_person_returns() {
+    held_judge_or_draft("job210_late_judge_refusal_is_still_said_when_the_person_returns", false, true);
 }

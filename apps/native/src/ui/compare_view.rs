@@ -1402,7 +1402,6 @@ fn checks_running(s: &State, cmp: &Compare) -> bool {
 struct Admission<T: Send + 'static> {
     store: crate::store::Store,
     compare_id: String,
-    visit: u64,
     job: rune::Latest<Result<T, String>>,
 }
 
@@ -1410,9 +1409,6 @@ impl<T: Send + 'static> Admission<T> {
     fn same_store(&self, s: &State) -> bool {
         s.data.as_ref().is_some_and(|store| store.root() == self.store.root()
             && store.electron() == self.store.electron())
-    }
-    fn still_here(&self, s: &State) -> bool {
-        self.visit == s.page_visit && s.compare.active_id.as_ref() == Some(&self.compare_id)
     }
 }
 
@@ -1499,7 +1495,7 @@ pub(super) fn ask_judge(s: &mut State) {
                 admit_judge(&store, &id, folder, routes, teammates, &criteria, spoken)
             })).unwrap_or_else(|_| Err("The judge could not be asked. Nothing was started.".into()))
         });
-    s.compare.judge_admission = Some(Admission { store: here, compare_id: id, visit: s.page_visit, job });
+    s.compare.judge_admission = Some(Admission { store: here, compare_id: id, job });
 }
 
 /// Disk validation, diffs, brief preparation, admission and comparison
@@ -1677,7 +1673,7 @@ pub(super) fn draft_points(s: &mut State) {
             admit_draft(&store, &id, tm, route, folder)
         })).unwrap_or_else(|_| Err("The points could not be drafted. Write them yourself.".into()))
     });
-    s.compare.draft_admission = Some(Admission { store: here, compare_id: id, visit: s.page_visit, job });
+    s.compare.draft_admission = Some(Admission { store: here, compare_id: id, job });
 }
 
 fn admit_draft(
@@ -1718,7 +1714,8 @@ fn admit_draft(
 
 /// The worker wakes the window once with its answer; nothing polls an
 /// unfinished admission. A launched turn keeps its own receipt if the
-/// reader has switched comparisons, and a refusal cannot affect a new box.
+/// reader has switched comparisons. Electron also retains the global judge
+/// refusal; a draft's notes belong to its own comparison.
 fn poll_admissions(s: &mut State) -> bool {
     let mut changed = false;
     if s.compare.judge_admission.as_ref().is_some_and(|held| !held.job.is_pending()) {
@@ -1727,9 +1724,10 @@ fn poll_admissions(s: &mut State) -> bool {
         if held.same_store(s) {
             match answer {
                 Some(Ok(compare)) => merge_admission(s, compare),
-                Some(Err(why)) if held.still_here(s) => s.compare.problem = Some(why),
-                None if held.still_here(s) => s.compare.problem = Some("The judge could not be asked. Nothing was started.".into()),
-                _ => {}
+                // App.tsx:5258,9892: the judge's refusal is the window's
+                // compareProblem, even if the requester has navigated away.
+                Some(Err(why)) => s.compare.problem = Some(why),
+                None => s.compare.problem = Some("The judge could not be asked. Nothing was started.".into()),
             }
         }
         changed = true;
