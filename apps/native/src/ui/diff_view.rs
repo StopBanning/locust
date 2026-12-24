@@ -268,6 +268,13 @@ pub(super) fn changed_ground(l: &Look, dark: bool, added: bool, words: bool) -> 
     }
 }
 
+/// The most rows of text a line can wrap onto.
+pub(super) fn most_lines(line: &str) -> usize {
+    const NARROWEST_WRAP: usize = 24;
+    const MOST_LINES: usize = 200;
+    (line.len() / NARROWEST_WRAP + 1).min(MOST_LINES)
+}
+
 fn edge(l: &Look, added: bool, line: &str) -> El {
     let bar = row().key("diff-edge").pin(Some(0.0), Some(0.0), None, Some(0.0)).w(EDGE).a11y_hidden();
     if added {
@@ -275,10 +282,8 @@ fn edge(l: &Look, added: bool, line: &str) -> El {
     }
     // A wrapped line is a whole number of lines tall, so the hatch meets the next removed line's without a step. It is
     // drawn for the most lines this text can wrap onto and cut at the row's own foot.
-    const NARROWEST_WRAP: usize = 24;
-    const MOST_LINES: usize = 200;
     let step = diff_font(l).line_height / HATCHES_A_LINE as f32;
-    let lines = (line.len() / NARROWEST_WRAP + 1).min(MOST_LINES);
+    let lines = most_lines(line);
     let mut hatch = rune::Shape::new();
     for k in 0..=(lines * HATCHES_A_LINE) {
         let top = k as f32 * step - EDGE;
