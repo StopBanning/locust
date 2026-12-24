@@ -229,9 +229,12 @@ fn job210_leaving_the_composer_cancels_its_retry_and_a_new_view_keeps_the_budget
     rt.pointer_up(x, y);
     rt.frame(0.0);
     assert!(rt.find("model-chip").is_some(), "the conversation's real composer is back");
-    assert!(rt.wake_deadline().is_some_and(|due| due <= 25.02),
-        "reopening the composer asks for a first data look");
-    rt.frame(0.0);
+    let ready = |rt: &rune::Runtime<State>| rt.has_pending_input()
+        || rt.wake_deadline().is_some_and(|due| due <= 25.02);
+    assert!(ready(&rt), "reopening the composer asks for a first data look");
+    for _ in 0..4 { if ready(&rt) { rt.frame(0.0); } }
+    assert!(rt.wake_deadline().is_some_and(|due| (due - 30.001).abs() < 0.03),
+        "the remounted composer owns its real five-second deadline");
     rt.frame(4.99);
     assert_eq!(host.calls(), 1);
     rt.frame(0.02);
