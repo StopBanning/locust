@@ -399,7 +399,11 @@ fn job215_c_reader_does_not_certify_a_replayed_user_then_idle() {
     let frame=|v:&Value|format!("data: {v}\n\n").into_bytes();
     for fresh in [false,true] {
         let witness=Arc::new(CloudReadWitness::default());
-        let mut after=frame(&user("old-user"));
+        let mut foreign=user("foreign-user");
+        foreign["properties"]["sessionID"]=json!("another-session");
+        foreign["properties"]["info"]["sessionID"]=json!("another-session");
+        let mut after=frame(&foreign);
+        after.extend(frame(&user("old-user")));
         after.extend(frame(&idle));
         if fresh {
             after.extend(frame(&user("new-user")));
@@ -420,7 +424,7 @@ fn job215_c_reader_does_not_certify_a_replayed_user_then_idle() {
         serve.session="fixture-session".into();
         serve.prompted=true;
         drop(tx);
-        for _ in 0..3 {
+        for _ in 0..4 {
             serve.accept(&rx.recv().unwrap().unwrap()).unwrap();
             assert!(serve.prompt_id.is_none());
             assert!(!serve.ended);
@@ -432,4 +436,20 @@ fn job215_c_reader_does_not_certify_a_replayed_user_then_idle() {
             assert!(serve.ended);
         }
     }
+}
+
+#[test]
+fn job215_c_the_reader_bounds_remembered_user_ids_as_well_as_waiting_events() {
+    let witness=CloudReadWitness::default();
+    let mut bytes=Vec::new();
+    for i in 0..=MAX_QUEUED_EVENTS {
+        let user=json!({"type":"message.updated","properties":{"sessionID":"old","info":{"id":format!("u{i}"),"role":"user","sessionID":"old"}}});
+        bytes.extend(format!("data: {user}\n\n").into_bytes());
+    }
+    // Bigger than the normal event queue on purpose: it proves the bound
+    // on *remembered* user IDs even when none were lost to a full queue.
+    let (tx,_rx)=mpsc::sync_channel(MAX_QUEUED_EVENTS+2);
+    let overflow=AtomicBool::new(false);
+    read_events_inner(std::io::Cursor::new(bytes),&tx,&AtomicBool::new(false),&Mutex::new(Some("own".into())),&overflow,Some(&witness));
+    assert!(overflow.load(Ordering::Relaxed));
 }
