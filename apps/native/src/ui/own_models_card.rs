@@ -135,7 +135,8 @@ fn test_kept(s: &mut State, own_id: String) {
 fn test_draft(s: &mut State) {
     let card = &mut s.own_models;
     let (address, model) = (card.address.text.trim(), card.model.text.trim());
-    if address.is_empty() || model.is_empty() || card.pending_draft.is_some() {
+    // OwnModels.tsx:213 excludes Test while the Add request owns busy.
+    if address.is_empty() || model.is_empty() || card.pending_draft.is_some() || card.pending_add.is_some() {
         return;
     }
     let address = locust_core::own_models::own_model_address(address);
@@ -460,7 +461,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
             row().key("own-model-actions").w_full().justify_end().gap(l.t.px("space-3"))
                 .child(crate::look::controls::button(
                     &l, "Test", crate::look::controls::Tone::Neutral,
-                    card.model.text.trim().is_empty() || card.address.text.trim().is_empty() || card.pending_draft.is_some(),
+                    card.model.text.trim().is_empty() || card.address.text.trim().is_empty() || card.pending_draft.is_some() || card.pending_add.is_some(),
                 ).border_layout().key("own-model-test-draft").on_press(test_draft))
                 .child(crate::look::controls::primary_button(&l, "Add model", !filled || card.pending_add.is_some())
                     .opacity(if filled && card.pending_add.is_none() { 1.0 } else { 0.38 })

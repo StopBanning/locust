@@ -398,13 +398,22 @@ fn job216_adding_an_own_model_holds_the_submit_while_its_save_waits() {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
     }
+    // OwnModels.tsx:213: the same busy request holds the draft Test too,
+    // including a Test queued from the stale, still-enabled frame.
+    let (x, y) = rt.find("own-model-test-draft").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
     settle(&mut rt);
     assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), owner);
     let button = element(&rt, "own-model-add");
     assert!(!button.focusable);
     assert!((button.opacity - 0.38).abs() < 0.01);
     assert_eq!(button.label.as_deref(), Some("Add model"));
+    assert!(!element(&rt, "own-model-test-draft").focusable);
+    assert!(rt.state.own_models.pending_draft.is_none(), "stale Test started no endpoint request");
     press(&mut rt, "own-model-add");
+    press(&mut rt, "own-model-test-draft");
+    assert!(rt.state.own_models.pending_draft.is_none(), "disabled Test started no endpoint request");
     rt.update_if(|s, _| poll(s));
     settle(&mut rt);
     assert_eq!(store(&rt.state).unwrap().list().unwrap().len(), 1);
