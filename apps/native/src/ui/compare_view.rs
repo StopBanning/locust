@@ -7453,6 +7453,16 @@ mod compare_startup_recovery_job217_tests {
         drop(woke);
 
         let mut rt = build();
+        // Keep this worker occupied to force startup recovery to be queued.
+        // A refresh while it is queued must not erase the cleanup request.
+        let (list_entered,list_started) = mpsc::channel();
+        let (list_release,list_held)=mpsc::channel();
+        rt.state.compare.list_test_gate=Some(Box::new(move || {
+            list_entered.send(()).unwrap();
+            list_held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        rt.update(|s,_| reload_compares(s));
+        list_started.recv_timeout(Duration::from_secs(30)).unwrap();
         let (entered,started) = mpsc::channel();
         let (release,held) = mpsc::channel();
         let caller = std::thread::current().id();
@@ -7464,14 +7474,13 @@ mod compare_startup_recovery_job217_tests {
         }));
         let (wake,woke) = mpsc::channel();
         rt.update(|s,_| crate::setup_presentation(s, Arc::new(move || {let _=wake.send(());}), true));
-        started.recv_timeout(Duration::from_secs(30)).expect("startup itself must ask the owner");
+        rt.update(|s,_| reload_compares(s));
+        list_release.send(()).unwrap();
+        started.recv_timeout(Duration::from_secs(30)).expect("a queued startup recovery survives the explicit refresh");
         rt.frame(0.05);
         assert!(rt.find("app-body").is_some(),"the window still draws while the owner is held");
         assert!(copy(&ended).is_dir());
         assert!(!cmp_store.get(&ended.compare_id).unwrap().unwrap().settled);
-        rt.update(|s,_| reload_compares(s));
-        assert!(rt.state.compare.startup_recovery && rt.state.compare.list_again,
-            "a refresh follows the queued settlement, never replaces it");
         while woke.try_recv().is_ok() {}
         release.send(()).unwrap();
         let until=Instant::now()+Duration::from_secs(30);
