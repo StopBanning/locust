@@ -318,29 +318,40 @@ fn cancels_only_this_prompt_when_interrupted_while_its_start_request_is_pending(
 
 #[test]
 fn says_cancelled_only_after_the_stop_was_sent_and_sends_it_once() {
-    let (polled, first_poll) = std::sync::mpsc::channel::<()>();
-    let polled = Mutex::new(polled);
-    let app = fake_app(move |name, _| {
-        if name != "cli/poll" { return ok(); }
-        let _ = polled.lock().unwrap().send(());
-        Answer::Json(json!({"turn": {"phase": "running"}, "events": [], "approvals": [], "cursor": 0}))
-    }, 2_000);
-    let controller = Abort::new();
-    // The flag is up, but the prompt's own listener waits behind this one until the prompt has answered.
-    let (answered, wait) = std::sync::mpsc::channel::<()>();
-    controller.on_abort(Box::new(move || { let _ = wait.recv_timeout(Duration::from_secs(10)); }));
-    let interrupt = controller.clone();
-    let aborter = std::thread::spawn(move || {
-        first_poll.recv_timeout(Duration::from_secs(10)).unwrap();
-        interrupt.abort();
-    });
-    let ended = app.client.prompt(&session(), "Start", Some(&controller), &mut nothing, None, Duration::from_millis(5));
-    assert_eq!(ended, Ok(Ended::Cancelled));
-    let sent = app.names().iter().filter(|n| *n == "cli/cancel").count();
-    let _ = answered.send(());
-    aborter.join().unwrap();
-    assert_eq!(sent, 1, "the turn was called cancelled before Locust was told to stop it");
-    assert_eq!(app.names().iter().filter(|n| *n == "cli/cancel").count(), 1, "the late listener asked again");
+    // The abort lands while Locust is answering a read, then while the prompt rests between two reads.
+    for while_reading in [true, false] {
+        let controller = Abort::new();
+        let (polled, first_poll) = std::sync::mpsc::channel::<()>();
+        let (polled, seen) = (Mutex::new(polled), controller.clone());
+        let app = fake_app(move |name, _| {
+            if name != "cli/poll" { return ok(); }
+            let _ = polled.lock().unwrap().send(());
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while while_reading && !seen.aborted() && std::time::Instant::now() < until { std::thread::yield_now(); }
+            Answer::Json(json!({"turn": {"phase": "running"}, "events": [], "approvals": [], "cursor": 0}))
+        }, 20_000);
+        // The flag is up, but the prompt's own listener waits behind this one until the prompt has answered.
+        let (answered, wait) = std::sync::mpsc::channel::<()>();
+        controller.on_abort(Box::new(move || { let _ = wait.recv_timeout(Duration::from_secs(20)); }));
+        let interrupt = controller.clone();
+        let aborter = std::thread::spawn(move || {
+            first_poll.recv_timeout(Duration::from_secs(10)).unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while !while_reading && interrupt.0.sleep_wakes.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                assert!(std::time::Instant::now() < until, "the prompt never rested");
+                std::thread::yield_now();
+            }
+            interrupt.abort();
+        });
+        let ended = app.client.prompt(&session(), "Start", Some(&controller), &mut nothing, None, Duration::from_secs(30));
+        assert_eq!(ended, Ok(Ended::Cancelled));
+        let stops = || app.names().iter().filter(|n| *n == "cli/cancel").count();
+        let sent = stops();
+        let _ = answered.send(());
+        aborter.join().unwrap();
+        assert_eq!(sent, 1, "the turn was called cancelled before Locust was told to stop it");
+        assert_eq!(stops(), 1, "the late listener asked again");
+    }
 }
 
 // case: does not start an already-cancelled prompt
