@@ -1148,3 +1148,25 @@ fn job217_lesson_remove_worker_rechecks_its_own_comparison_after_press() {
     assert_eq!(lessons.len(),1);assert_eq!(lessons[0].lesson_id,saved.lesson_id); assert_eq!(lessons[0].compare_id,"another_tune");
     assert!(keyed_opt(&rt,"tune-saved-lesson").is_none());
 }
+
+#[test]
+fn job217_late_held_kept_sources_cannot_bring_back_a_removed_lesson() {
+    let (_dir,store)=wren("opencode","opencode/example-free");
+    let lesson=locust_core::tune::TuneLessonDraft { when:"reviewing patches".into(), r#do:"check the caller".into(), because:"the comparison found a change".into(), confidence:locust_core::tune::TuneLessonConfidence::Low };
+    locust_core::tune_lesson_store::add(&store,locust_core::tune_lesson_store::NewTuneLesson {teammate_id:"tm_wren",compare_id:"cmp_tune",lesson:&lesson}).unwrap();
+    let mut rt=Box::new(strip_of(&store,noting_tune(),rune::FontSmoothing::default()));
+    // The worker reads the still-present lesson, then waits before publishing.
+    let (entered,wait)=std::sync::mpsc::channel();let (release,held)=std::sync::mpsc::channel();
+    rt.state.compare.kept_read_gate=Some(Box::new(move||{entered.send(()).unwrap();held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();}));
+    let mut team=locust_core::people::team(&store).unwrap();team["teammates"][0]["name"]=serde_json::json!("Updated name");store.save_json("teammates.json",&team).unwrap();
+    rt.update(|s,_|{poll_kept_sources(s);});wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    press(&rt,"tune-lesson-remove")(&mut rt);settle(&mut rt);
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty(){rt.update_if(|s,_|poll_kept_sources(s));assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    assert!(locust_core::tune_lesson_store::list(&store,Some("tm_wren")).is_empty());
+    release.send(()).unwrap();
+    while rt.state.compare.kept_read_job.is_pending(){assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    rt.update(|s,_|{poll_kept_sources(s);});settle(&mut rt);
+    assert!(keyed_opt(&rt,"tune-saved-lesson").is_none(),"the pre-removal source receipt did not bring the lesson back");
+    assert!(keyed(&rt,"tune-note-lesson").focusable);
+}

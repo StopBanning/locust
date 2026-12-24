@@ -157,6 +157,8 @@ pub(super) struct PanelLedgerReader {
     sessions: Arc<Mutex<(Option<(PathBuf, PathBuf)>, HashMap<String, ledger::Session>)>>,
     #[cfg(test)]
     pub(super) gate: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    pub(super) requested: usize,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -204,6 +206,7 @@ impl PanelLedgerReader {
         let known = self.raw.clone();
         #[cfg(test)]
         let gate = self.gate.take();
+        #[cfg(test)] { self.requested += 1; }
         self.job.request_opt(scope.clone(), move |scope| {
             #[cfg(test)]
             if let Some(gate) = gate { gate(); }
@@ -336,6 +339,8 @@ pub(super) struct CompareState {
     kept_read_asked: Option<KeptSourceKey>,
     #[cfg(test)]
     kept_read_gate: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    kept_read_requested: usize,
     kept_writes: Vec<KeptWrite>,
     #[cfg(test)]
     kept_write_gate: Option<Box<dyn FnOnce() + Send>>,
@@ -6054,9 +6059,8 @@ fn poll_kept_sources_impl(s: &mut State, request: bool) -> bool {
         let worker = s.compare.kept_read_worker.clone();
         #[cfg(test)]
         let gate = s.compare.kept_read_gate.take();
+        #[cfg(test)] { s.compare.kept_read_requested += 1; }
         s.compare.kept_read_job.request_opt(key, move |key| {
-            #[cfg(test)]
-            if let Some(gate) = gate { gate(); }
             let mut worker = worker.lock().unwrap_or_else(|err| err.into_inner());
             let reset = worker.as_ref().is_none_or(|cache| cache.key != key);
             if reset { *worker = Some(KeptSourceWorker { key: key.clone(), teammate: Default::default(), skills: Default::default(), lessons: Default::default() }); }
@@ -6065,6 +6069,8 @@ fn poll_kept_sources_impl(s: &mut State, request: bool) -> bool {
             let refreshed = cache.teammate.refresh(&crate::draw_cache::profile_paths(&store, "teammates.json"), || Some(read_kept_teammate(&store, id)))
                 | cache.skills.refresh(&crate::draw_cache::profile_paths(&store, "teammate-skills/skills.json"), || Some(locust_core::teammate_skills::list_checked(&store, Some(id))))
                 | cache.lessons.refresh(&crate::draw_cache::profile_paths(&store, crate::draw_cache::LESSONS_FILE), || Some(locust_core::tune_lesson_store::list_checked(&store, Some(id))));
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
             (needs || changed || reset || refreshed).then(|| KeptSourceReceipt {
                 key, teammate: cache.teammate.value().clone(), skills: cache.skills.value().clone(), lessons: cache.lessons.value().clone(),
                 #[cfg(test)] reads: [cache.teammate.reads, cache.skills.reads, cache.lessons.reads],
@@ -6613,7 +6619,9 @@ mod tests {
         record_answer(&store,"m_a","New answer arrives later");
         rt.update(|s,_| { poll(s); });
         wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        let requested=rt.state.compare.ledger_reader.requested;
         for _ in 0..5 { rt.update(|s,_| { poll(s); }); rt.frame(0.05); }
+        assert_eq!(rt.state.compare.ledger_reader.requested,requested,"same panel requests no second read while held");
         assert!(panel_shows(&rt,"Old answer remains visible"));
         assert!(!panel_shows(&rt,"New answer arrives later"));
         release.send(()).unwrap();
@@ -6668,7 +6676,9 @@ mod tests {
         assert_eq!(kept_node(&rt,"tune-use-instructions").label.as_deref(),Some("Use these instructions for Wren"));
         kept_press(&mut rt,"tune-review-summary");
         assert!(rt.find("tune-review-words").is_some());
+        let requested=rt.state.compare.kept_read_requested;
         for _ in 0..4 { rt.update(|s,_| { poll_kept_sources(s); }); }
+        assert_eq!(rt.state.compare.kept_read_requested,requested,"one kept-source request while held");
         release.send(()).unwrap(); woken.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         rt.update(|s,_| { poll_kept_sources(s); }); for _ in 0..4 { rt.frame(0.05); }
         assert_eq!(kept_node(&rt,"tune-use-instructions").label.as_deref(),Some("Use these instructions for Reed"));
