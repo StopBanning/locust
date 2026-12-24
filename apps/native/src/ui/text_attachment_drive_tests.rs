@@ -7,6 +7,7 @@ const CLIPBOARD_LIMIT: u64 = 24 * 1024 * 1024; // Electron shared/attachments.ts
 fn drop_into_composer(rt: &mut Runtime<State>, path: PathBuf) {
     click(rt, "composer");
     rt.drop_files(vec![path], rt.find("composer"));
+    pump(rt, "attachment copy settles", |s| !s.attaching);
     settle(rt);
 }
 
@@ -15,6 +16,7 @@ fn pick_in_composer(rt: &mut Runtime<State>, path: PathBuf) {
     click(rt, "plus-attach");
     assert_eq!(rt.file_dialog().unwrap().0, rune::FileDialogKind::Open);
     rt.resolve_file_dialog(Some(path)).unwrap();
+    pump(rt, "attachment copy settles", |s| !s.attaching);
     settle(rt);
 }
 
@@ -85,6 +87,7 @@ fn text_attachment_from_clipboard_over_the_limit_is_refused_without_changing_the
     rt.paste("Keep this draft.");
     settle(&mut rt);
     rt.paste_content(rune::ClipboardContent::new("The clipboard path is not a typed message").with_files([outside]));
+    pump(&mut rt, "attachment copy settles", |s| !s.attaching);
     settle(&mut rt);
     assert_eq!(rt.state.draft.text, "Keep this draft.");
     assert!(rt.state.attached.is_empty());
@@ -130,6 +133,7 @@ fn text_attachment_from_clipboard_at_the_limit_is_copied_as_bytes() {
     std::fs::File::create(&outside).unwrap().set_len(CLIPBOARD_LIMIT).unwrap();
     click(&mut rt, "composer");
     rt.paste_content(rune::ClipboardContent::new("Not typed").with_files([outside]));
+    pump(&mut rt, "attachment copy settles", |s| !s.attaching);
     settle(&mut rt);
     assert!(rt.state.draft.text.is_empty());
     assert_eq!(rt.state.attached, [".locust/attachments/limit.txt"]);
@@ -161,6 +165,7 @@ fn file_paste_in_the_running_box_leaves_the_clipboard_text_alone() {
         click(&mut rt, "composer");
         assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer") && e.focused));
         rt.paste_content(rune::ClipboardContent::new("clipboard words").with_files([outside]));
+        pump(&mut rt, "attachment copy settles", |s| !s.attaching);
         settle(&mut rt);
         let copied = dirs.0.join("work/.locust/attachments/paste.txt");
         if running {
@@ -173,4 +178,54 @@ fn file_paste_in_the_running_box_leaves_the_clipboard_text_alone() {
             assert!(rt.state.draft.text.is_empty(), "the file press consumes the paste, not its text alias");
         }
     }
+}
+
+// Composer.tsx:1733–1773, 2274: the + is held while the copy goes on,
+// not the text input. The host's reply wakes the window without another key.
+#[test]
+fn job211_text_attachment_copy_is_off_window_and_lands_on_its_draft() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let (dirs, _store, mut rt) = window_without_browser_bridge("ask");
+    let source = dirs.0.join("held.txt");
+    std::fs::write(&source, TEXT).unwrap();
+    let here = std::thread::current().id();
+    let (started, observed) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    crate::composer_wiring::TEST_TEXT_ATTACHMENT.with(|slot| *slot.borrow_mut() = Some(Arc::new(move |folder, source, pasted| {
+        let thread = std::thread::current().id();
+        started.send((folder.to_owned(), source.to_owned(), pasted, thread)).unwrap();
+        if thread == here { return Err("It waited on the window."); }
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        locust_core::attachments_for_run::take_text_attachment(folder, source, pasted)
+    })));
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { crate::composer_wiring::TEST_TEXT_ATTACHMENT.with(|slot| slot.borrow_mut().take()); } }
+    let _reset = Reset;
+    let (wake, woke) = mpsc::channel();
+    rt.state.waiting.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    click(&mut rt, "plus");
+    click(&mut rt, "plus-attach");
+    rt.resolve_file_dialog(Some(source.clone())).unwrap();
+    let (folder, path, pasted, worker) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(folder.canonicalize().unwrap(), dirs.0.join("work").canonicalize().unwrap());
+    assert_eq!(path, source);
+    assert!(!pasted);
+    assert_ne!(worker, here);
+    settle(&mut rt);
+    click(&mut rt, "plus");
+    assert!(rt.find("plus-attach").is_none());
+    click(&mut rt, "composer");
+    rt.key(rune::Key::Text("still typing".into()).into());
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "still typing");
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("copy wakes the window");
+    rt.update_if(|s, _| crate::composer_wiring::poll_text_attachments(s));
+    settle(&mut rt);
+    assert_eq!(rt.state.attached, [".locust/attachments/held.txt"]);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(".locust/attachments/held.txt")));
+    assert_eq!(rt.state.draft.text, "still typing");
 }

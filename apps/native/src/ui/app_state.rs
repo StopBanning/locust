@@ -401,6 +401,7 @@ pub(super) struct State {
     pub(super) usage_panel: crate::usage_panel::Panel,
     pub(super) keyboard_sheet: crate::keyboard_sheet::Panel,
     pub(super) save_record: crate::save_record::Panel,
+    pub(super) record_writes: Vec<crate::save_record::RecordWrite>,
     pub(super) import_dialog: crate::import_dialog::Panel,
     pub(super) feedback_dialog: crate::feedback_dialog::Panel,
     /// The cloud computer in the window, off unless LOCUST_NATIVE_CLOUD=1 (cloud_window.rs).
@@ -500,6 +501,7 @@ pub(super) struct State {
     pub(super) plus_dip: crate::thread_view::PlusDip,
     /// The Attach files picker still owns its answer (including cancellation).
     pub(super) attaching: bool,
+    pub(super) text_attachment_jobs: Vec<crate::composer_wiring::TextAttachmentJob>,
     pub(super) layout_pref: String,
     pub(super) layout_compact: std::cell::Cell<bool>,
     pub(super) rail_open: Option<String>,
@@ -722,6 +724,7 @@ pub(super) struct State {
     pub(super) next_steps_gone: std::collections::HashSet<String>,
     /// Last handed-file reveal refusal, keyed by message scope.
     pub(super) handed_file_refusal: Option<(String, String)>,
+    pub(super) handed_copy_jobs: Vec<crate::handed_files::CopyJob>,
     /// Post-edit checks currently running on the engine: `mission_id -> command`.
     pub(super) running_checks: HashMap<String, String>,
     /// Expanded "What Locust sent" disclosures on `CheckFixLine` items.
@@ -827,6 +830,7 @@ impl Default for State {
             usage_panel: crate::usage_panel::Panel::default(),
             keyboard_sheet: crate::keyboard_sheet::Panel::default(),
             save_record: crate::save_record::Panel::default(),
+            record_writes: Vec::new(),
             import_dialog: crate::import_dialog::Panel::default(),
             feedback_dialog: crate::feedback_dialog::Panel::default(),
             cloud_computer: crate::cloud_window::CloudWindow::default(),
@@ -974,6 +978,7 @@ impl Default for State {
             plus_menu: false,
             plus_dip: Default::default(),
             attaching: false,
+            text_attachment_jobs: Vec::new(),
             layout_pref: "auto".into(),
             layout_compact: std::cell::Cell::new(false),
             rail_open: None,
@@ -1138,6 +1143,7 @@ impl Default for State {
             folder_empty_seen: std::cell::RefCell::new(None),
             next_steps_gone: std::collections::HashSet::new(),
             handed_file_refusal: None,
+            handed_copy_jobs: Vec::new(),
             running_checks: HashMap::new(),
             open_check_fix_prompts: std::collections::HashSet::new(),
             last_restore: None,

@@ -42,6 +42,16 @@ fn settle(window: &mut Runtime<State>) {
     }
 }
 
+pub(crate) fn until(window: &mut Runtime<State>, ready: impl Fn(&Runtime<State>) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !ready(window) {
+        assert!(std::time::Instant::now() < deadline, "record worker did not land");
+        window.update_if(|s, tx| super::poll(s, tx));
+        window.frame(0.02);
+        std::thread::yield_now();
+    }
+}
+
 fn press(window: &mut Runtime<State>, key: &str) {
     let (x, y) = window.find(key).unwrap_or_else(|| panic!("missing {key}"));
     window.pointer_down(x, y);
@@ -113,6 +123,7 @@ fn recorded_turn(store: &Store) -> PathBuf {
 
 fn save(window: &mut Runtime<State>, target: &Path) {
     press(window, "save-record-submit");
+    until(window, |rt| rt.file_dialog().is_some());
     let (kind, options) = window.file_dialog().expect("opens the native save dialog");
     assert_eq!(kind, rune::FileDialogKind::Save);
     assert_eq!(options.title, "Save the record");
@@ -123,6 +134,7 @@ fn save(window: &mut Runtime<State>, target: &Path) {
     window
         .resolve_file_dialog(Some(target.to_path_buf()))
         .unwrap();
+    until(window, |rt| !rt.state.save_record.busy);
     settle(window);
     let status = format!("Saved to {}.", target.canonicalize().unwrap().display());
     assert!(
@@ -260,6 +272,7 @@ fn save_record_pending_chooser_keeps_the_name_and_disables_save() {
             assert!(rt.state.save_record.said.is_none(), "cancellation does not say it wrote a file");
         } else {
             press(&mut rt, "save-record-submit");
+            until(&mut rt, |rt| rt.file_dialog().is_some());
         }
     }
     let tree = rt.accessibility_json();
@@ -292,8 +305,10 @@ fn save_record_announces_success_and_failure_as_the_same_secondary_status() {
         if expected == saved.as_str() {
             // Selecting a new file in a missing directory produces the native writer's refusal.
             press(&mut rt, "save-record-submit");
+            until(&mut rt, |rt| rt.file_dialog().is_some());
             assert!(rt.file_dialog().is_some());
             rt.resolve_file_dialog(Some(fixture.dir.join("missing/failure.md"))).unwrap();
+            until(&mut rt, |rt| !rt.state.save_record.busy);
             settle(&mut rt);
         }
     }
@@ -316,6 +331,7 @@ fn the_pending_record_save_refuses_a_retained_button_action_and_writes_only_once
     // An assistive client retains the actionable key from before pressing Save.
     assert!(rt.accessibility_action(key, Action::Click, None), "the enabled Save dispatches");
     settle(&mut rt);
+    until(&mut rt, |rt| rt.file_dialog().is_some());
     let (kind, options) = rt.file_dialog().expect("the first Save reached the file chooser");
     assert_eq!(kind, rune::FileDialogKind::Save);
     let first_title = options.title.clone();
@@ -339,6 +355,7 @@ fn the_pending_record_save_refuses_a_retained_button_action_and_writes_only_once
     assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 0);
 
     rt.resolve_file_dialog(Some(target.clone())).unwrap();
+    until(&mut rt, |rt| !rt.state.save_record.busy);
     settle(&mut rt);
     assert!(rt.file_dialog().is_none(), "there is no second chooser after the first write");
     assert!(!rt.state.save_record.busy);
@@ -346,4 +363,69 @@ fn the_pending_record_save_refuses_a_retained_button_action_and_writes_only_once
     assert_eq!(rt.state.save_record.said.as_deref(), Some(receipt.as_str()));
     assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1, "only the first chooser wrote its file");
     assert_eq!(fs::read(ledger).unwrap(), original, "the original conversation remains unchanged");
+}
+
+
+// SaveRecordDialog.tsx:35–46, 73–75: Save holds until the write answers;
+// closing the dialog does not put an old receipt in a new dialog.
+#[test]
+fn job211_record_writer_does_not_hold_the_window_and_wakes_its_receipt() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let fixture = Fixture::new();
+    recorded_turn(&fixture.store);
+    let _hooks = native::hooks::install(fixture.store.clone(), None);
+    let here = std::thread::current().id();
+    let (started, observed) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    TEST_WRITER.with(|slot| *slot.borrow_mut() = Some(Arc::new(move |path| {
+        let thread = std::thread::current().id();
+        started.send((path.to_owned(), thread)).unwrap();
+        if thread == here { return FAILED.into(); }
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        fs::write(path, b"fixture").unwrap();
+        format!("Saved to {}.", path.display())
+    })));
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { TEST_WRITER.with(|slot| slot.borrow_mut().take()); } }
+    let _reset = Reset;
+    let (wake, woke) = mpsc::channel();
+    let mut s = State::default();
+    s.demo = true;
+    s.browser.initialized = true;
+    s.data = Some(fixture.store.clone());
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    open(&mut s, "mission_one");
+    let mut rt = Runtime::new(s, |s, _| {
+        col().w_full().children(s.save_record.open.then(|| view(s, &Palette::new(true))))
+            .child(rune::text_input(&s.draft, type_::BODY).key("held-record-draft").w(320.0).on_edit(|s: &mut State| &mut s.draft))
+    }, (1000.0, 760.0), Env::new(true, 1.0));
+    settle(&mut rt);
+    press(&mut rt, "save-record-submit");
+    until(&mut rt, |rt| rt.file_dialog().is_some());
+    let target = fixture.dir.join("chosen/held.md");
+    rt.resolve_file_dialog(Some(target.clone())).unwrap();
+    settle(&mut rt);
+    let (path, worker) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(path, target);
+    assert_ne!(worker, here, "the real chooser must not write on the window");
+    let tree = rt.accessibility_json();
+    let save = export_a11y(&tree, "save-record-submit").unwrap();
+    assert!(save["states"].as_array().unwrap().iter().any(|state| state == "disabled"));
+    press(&mut rt, "save-record-submit");
+    assert!(rt.file_dialog().is_none());
+    assert!(observed.try_recv().is_err());
+    press(&mut rt, "held-record-draft");
+    rt.key(rune::Key::Text("still typing".into()).into());
+    rt.frame(0.02);
+    assert_eq!(rt.state.draft.text, "still typing");
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the write wakes this window");
+    rt.update_if(|s, tx| crate::poll_data(s, 0.3, tx));
+    rt.frame(0.02);
+    assert_eq!(fs::read(&target).unwrap(), b"fixture");
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("save-record-status") && e.text.as_deref() == Some(format!("Saved to {}.", target.display()).as_str())));
+    assert!(!rt.state.save_record.busy);
 }

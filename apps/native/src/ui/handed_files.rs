@@ -109,24 +109,80 @@ fn copy_handed_file(s: &mut State, tx: &mut Tx, scope: &str, path: &str) {
 /// Save a copy where the person picks, in the system's save dialog; the file itself is never opened or run.
 pub(super) fn save_handed_copy(s: &mut State, tx: &mut Tx, scope: &str, path: &str) {
     let Some(file) = resolved(s, scope, path, Asked::Save) else { return };
-    save_resolved_copy(tx, scope, file);
+    save_resolved_copy(s, tx, scope, file);
 }
 
-fn save_resolved_copy(tx: &mut Tx, scope: &str, file: PathBuf) {
+#[derive(Clone, PartialEq, Eq)]
+struct CopyOrigin {
+    conversation: Option<String>,
+    viewer: Option<(String, Option<PathBuf>)>,
+}
+impl CopyOrigin {
+    fn current(s: &State, scope: &str) -> Self {
+        Self {
+            conversation: crate::composer_wiring::conversation_draft_key(s),
+            viewer: if scope == "file-reader" {
+                s.file_view.as_ref().map(|(target, _)| (target.path.clone(), crate::reply_actions::viewer_folder(s)))
+            } else { None },
+        }
+    }
+}
+
+pub(super) struct CopyJob {
+    scope: String,
+    origin: CopyOrigin,
+    job: rune::Latest<Result<(), String>>,
+}
+
+const SAVE_FAILED: &str = "The copy could not be saved. Nothing was changed.";
+
+pub(super) fn poll_copies(s: &mut State) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.handed_copy_jobs.len() {
+        let Some(answer) = s.handed_copy_jobs[at].job.take() else { at += 1; continue };
+        let copy = s.handed_copy_jobs.swap_remove(at);
+        // Thread.tsx:190–204 / FileViewer.tsx:192–202: the result belongs to the
+        // original row/viewer, not an unrelated conversation or another file.
+        if CopyOrigin::current(s, &copy.scope) == copy.origin {
+            s.handed_file_refusal = answer.err().map(|why| (copy.scope, why));
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn save_resolved_copy(s: &mut State, tx: &mut Tx, scope: &str, file: PathBuf) {
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
     let scope = scope.to_owned();
+    let origin = CopyOrigin::current(s, &scope);
     let options = rune::FileDialogOptions { title: "Save a copy".into(), file_name: name, ..Default::default() };
     tx.save_file(options, move |s: &mut State, answer, _tx| match answer {
         Ok(None) => {}
         Ok(Some(dest)) => {
-            s.handed_file_refusal = match std::fs::copy(&file, &dest) {
-                Ok(_) => None,
-                Err(_) => Some((scope.clone(), "The copy could not be saved. Nothing was changed.".into())),
-            };
+            // Once the destination is picked, finish the accepted copy even if
+            // the person has moved elsewhere. Only the status is scoped.
+            let job = s.waiting.sibling();
+            #[cfg(test)]
+            let stand_in = TEST_COPY.with(|slot| slot.borrow().clone());
+            job.request((file, dest), move |(file, dest)| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    if let Some(copy) = stand_in { return copy(&file, &dest); }
+                    std::fs::copy(&file, &dest).map(|_| ()).map_err(|_| SAVE_FAILED.into())
+                })).unwrap_or_else(|_| Err(SAVE_FAILED.into()))
+            });
+            s.handed_copy_jobs.push(CopyJob { scope, origin, job });
         }
-        Err(_) => s.handed_file_refusal = Some((scope.clone(), "The copy could not be saved. Nothing was changed.".into())),
+        Err(_) if CopyOrigin::current(s, &scope) == origin => s.handed_file_refusal = Some((scope, SAVE_FAILED.into())),
+        Err(_) => {}
     });
 }
+
+#[cfg(test)]
+type TestCopy = std::sync::Arc<dyn Fn(&Path, &Path) -> Result<(), String> + Send + Sync>;
+#[cfg(test)]
+thread_local! { static TEST_COPY: std::cell::RefCell<Option<TestCopy>> = const { std::cell::RefCell::new(None) }; }
 
 /// FileViewer.tsx:186–206 asks only about its exact opened path. The alternate
 /// edited-file route may have opened it in a different worktree; do not re-root
@@ -148,7 +204,7 @@ fn resolved_viewer_file(s: &mut State) -> Option<PathBuf> {
 
 pub(super) fn save_viewer_copy(s: &mut State, tx: &mut Tx) {
     let Some(file) = resolved_viewer_file(s) else { return };
-    save_resolved_copy(tx, "file-reader", file);
+    save_resolved_copy(s, tx, "file-reader", file);
 }
 
 pub(super) fn reveal_viewer_file(s: &mut State) {

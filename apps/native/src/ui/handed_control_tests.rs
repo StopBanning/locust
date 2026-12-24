@@ -165,3 +165,77 @@ fn the_handed_file_copy_owns_its_read_refusal_and_title() {
     assert_eq!(info(&rt, "handed-file-copy-r1-1").help.as_deref(), Some("Copy"), "the adjacent file gets no receipt");
     assert_eq!(rt.elements().into_iter().filter(|e| !e.exiting && e.text.as_deref() == Some("Not copied")).count(), 1);
 }
+
+// Thread.tsx:190–204 / FileViewer.tsx:192–202: the save dialog owns
+// this file; a completed copy must not wait on the window's own thread.
+#[test]
+fn job211_handed_and_viewer_save_copy_keeps_window_alive() {
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+    let dir = std::env::temp_dir().join(format!("locust-copy-{}", locust_core::invariants::unique_nanos()));
+    std::fs::create_dir_all(dir.join("docs")).unwrap();
+    let source = dir.join("docs/report.md");
+    std::fs::write(&source, "fixture").unwrap();
+    let here = std::thread::current().id();
+    for viewer in [false, true] {
+        let (started, observed) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        TEST_COPY.with(|slot| *slot.borrow_mut() = Some(Arc::new(move |from, to| {
+            let thread = std::thread::current().id();
+            started.send((from.to_owned(), to.to_owned(), thread)).unwrap();
+            if thread == here { return Err(SAVE_FAILED.into()); }
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            Err(SAVE_FAILED.into())
+        })));
+        struct Reset;
+        impl Drop for Reset { fn drop(&mut self) { TEST_COPY.with(|slot| slot.borrow_mut().take()); } }
+        let _reset = Reset;
+        let (wake, woke) = mpsc::channel();
+        let mut s = State::default();
+        s.demo = true;
+        s.browser.initialized = true;
+        s.teammates.push(crate::Teammate { id: "tm".into(), name: "Codec".into(), role: "Custom".into(), model: None, runtime: Some("codex".into()), folder: Some(dir.display().to_string()), runs_in: "ask".into(), account: None, busy: false });
+        s.conversations.insert("tm".into(), Default::default());
+        if viewer {
+            crate::pages::show(&mut s, crate::pages::Page::Conversation);
+            crate::reply_actions::install_view(&mut s, crate::reply_actions::FileTarget { path: "docs/report.md".into(), start: 0, end: 0 }, Ok("fixture".into()), Some(&dir));
+        }
+        crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+        let mut rt = rune::Runtime::new(s, |s, _| {
+            row().w_full().child(if s.file_view.is_some() {
+                crate::reply_actions::viewer(s, &Palette::new(true)).unwrap()
+            } else { col().w(560.0).child(view(s, &[report()], &[], "r1", &Palette::new(true)).unwrap()) })
+                .child(rune::text_input(&s.draft, type_::BODY).key("copy-draft").w(320.0).on_edit(|s: &mut State| &mut s.draft))
+        }, (1000.0, 900.0), rune::Env::new(true, 1.0));
+        let press = |rt: &mut rune::Runtime<State>, key| {
+            for _ in 0..5 { rt.frame(0.05); }
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.05);
+        };
+        let key = if viewer { "file-reader/save" } else { "handed-file-save-r1-0" };
+        press(&mut rt, key);
+        let target = dir.join("chosen.md");
+        rt.resolve_file_dialog(Some(target.clone())).unwrap();
+        let (from, to, worker) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(from.canonicalize().unwrap(), source.canonicalize().unwrap());
+        assert_eq!(to, target);
+        assert_ne!(worker, here);
+        // Electron has no disabled state for these buttons.
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && e.focusable));
+        press(&mut rt, "copy-draft");
+        rt.key(rune::Key::Text("still typing".into()).into());
+        rt.frame(0.02);
+        assert_eq!(rt.state.draft.text, "still typing");
+        while woke.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        woke.recv_timeout(Duration::from_secs(30)).expect("the copy answer wakes the window");
+        rt.update_if(|s, tx| crate::poll_data(s, 0.3, tx));
+        rt.frame(0.05);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some(SAVE_FAILED)), "the refusal is drawn beside that copy");
+        assert!(!target.exists());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

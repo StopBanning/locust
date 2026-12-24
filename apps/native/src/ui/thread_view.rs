@@ -2849,17 +2849,18 @@ fn plus_menu(s: &State, l: &crate::look::controls::Look, teammate: &Teammate) ->
                 return;
             }
             close_plus(s);
+            let Some(origin) = crate::composer_wiring::attachment_origin(s) else { return };
             s.attaching = true;
             let options = rune::FileDialogOptions {
                 title: "Attach a file".into(),
                 directory: folder.clone().map(std::path::PathBuf::from),
                 ..Default::default()
             };
-            tx.open_file(options, |s: &mut State, answer, _tx| {
+            tx.open_file(options, move |s: &mut State, answer, _tx| {
                 // Composer.tsx:1773 clears attaching on every answer.
                 s.attaching = false;
                 match answer {
-                    Ok(Some(path)) => crate::composer_wiring::attach_dropped_paths(s, &[path]),
+                    Ok(Some(path)) => crate::composer_wiring::attach_paths_at(s, &[path], false, origin),
                     Ok(None) => {} // Cancelling the picker does not say that it failed.
                     // Composer.tsx:1772: the rejected picker leaves the message untouched.
                     Err(_) => s.composer_note = Some("Those files could not be attached. Your message is untouched.".into()),

@@ -696,51 +696,107 @@ pub(super) fn attach_pasted_paths(s: &mut State, paths: &[std::path::PathBuf]) {
     attach_selected_paths(s, paths, true);
 }
 
-fn attach_selected_paths(s: &mut State, paths: &[std::path::PathBuf], pasted: bool) {
-    let text_file = |path: &std::path::Path| path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
-    let display_path = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
-    if !paths.iter().any(|path| text_file(path)) {
-        // Leave the existing PDF, photo and other attachment intake alone.
-        attach_files(s, &paths.iter().map(|path| display_path(path)).collect::<Vec<_>>());
-        return;
-    }
-    // Electron picks relative to the open project even when the run uses a worktree or a
-    // teammate's folder. Native can run with a teammate folder and no open project.
-    let workspace = s.home.folder_path.as_ref().map(std::path::PathBuf::from).or_else(|| {
+pub(super) struct AttachmentOrigin {
+    target: composer::DraftTarget,
+    workspace: Option<std::path::PathBuf>,
+}
+
+fn attachment_workspace(s: &State) -> Option<std::path::PathBuf> {
+    s.home.folder_path.as_ref().map(std::path::PathBuf::from).or_else(|| {
         let teammate = selected_conversation(s).map(|(teammate, _)| teammate);
         let (current, new) = crate::thread_view::conversation_folders(s, teammate);
         match if crate::pages::is(s, crate::pages::Page::Home) { new } else { current } {
             native::RunFolder::Here(path) if path.is_absolute() => Some(path),
             _ => None,
         }
-    });
-    let mut placed = Vec::new();
-    let mut note = None;
-    for source in paths.iter().take(locust_core::attachments::MAX_ATTACHMENTS) {
-        if text_file(source) {
-            let result = workspace.as_ref().ok_or("Choose the folder your teammates work in first.").and_then(|folder| {
-                locust_core::attachments_for_run::take_text_attachment(folder, source, pasted)
-            });
-            match result {
-                Ok(path) => placed.push(path),
-                Err(why) => note = Some(why),
+    })
+}
+
+pub(super) fn attachment_origin(s: &mut State) -> Option<AttachmentOrigin> {
+    let workspace = attachment_workspace(s);
+    Some(AttachmentOrigin { target: capture_draft_key(s)?, workspace })
+}
+
+fn attach_selected_paths(s: &mut State, paths: &[std::path::PathBuf], pasted: bool) {
+    let Some(origin) = attachment_origin(s) else { return };
+    attach_paths_at(s, paths, pasted, origin);
+}
+
+pub(super) fn attach_paths_at(s: &mut State, paths: &[std::path::PathBuf], pasted: bool, origin: AttachmentOrigin) {
+    let text_file = |path: &std::path::Path| path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
+    let display_path = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
+    if !paths.iter().any(|path| text_file(path)) {
+        // Leave the existing PDF, photo and other attachment intake alone.
+        let placed = paths.iter().map(|path| display_path(path)).collect::<Vec<_>>();
+        land_attachment(s, &origin, &placed, None);
+        return;
+    }
+    let workspace = origin.workspace.clone();
+    s.attaching = true;
+    let job = s.waiting.sibling();
+    #[cfg(test)]
+    let stand_in = TEST_TEXT_ATTACHMENT.with(|slot| slot.borrow().clone());
+    job.request((paths.to_vec(), workspace, pasted), move |(paths, workspace, pasted)| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut placed = Vec::new();
+            let mut note = None;
+            for source in paths.iter().take(locust_core::attachments::MAX_ATTACHMENTS) {
+                if text_file(source) {
+                    let result = workspace.as_ref().ok_or("Choose the folder your teammates work in first.").and_then(|folder| {
+                        #[cfg(test)]
+                        if let Some(attach) = stand_in.as_ref() { return attach(folder, source, pasted); }
+                        locust_core::attachments_for_run::take_text_attachment(folder, source, pasted)
+                    });
+                    match result {
+                        Ok(path) => placed.push(path),
+                        Err(why) => note = Some(why.to_owned()),
+                    }
+                } else { placed.push(display_path(source)); }
             }
-        } else {
-            placed.push(display_path(source));
-        }
+            (placed, note)
+        }));
+        result.unwrap_or_else(|_| (Vec::new(), Some("Those files could not be attached. Your message is untouched.".into())))
+    });
+    s.text_attachment_jobs.push(TextAttachmentJob { origin, pasted, job });
+}
+
+pub(super) struct TextAttachmentJob {
+    origin: AttachmentOrigin,
+    pasted: bool,
+    job: rune::Latest<(Vec<String>, Option<String>)>,
+}
+
+pub(super) fn poll_text_attachments(s: &mut State) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.text_attachment_jobs.len() {
+        let Some((placed, mut note)) = s.text_attachment_jobs[at].job.take() else { at += 1; continue };
+        let job = s.text_attachment_jobs.remove(at);
+        if !placed.is_empty() && !job.pasted { note = None; }
+        land_attachment(s, &job.origin, &placed, note);
+        changed = true;
     }
-    if !placed.is_empty() {
-        attach_files(s, &placed);
-        // The local picker returns the successful paths if any copied; paste
-        // reports each refusal even when another file was attached.
-        if !pasted {
-            return;
-        }
-    }
-    if let Some(note) = note {
-        s.composer_note = Some(note.to_owned());
+    if changed && s.text_attachment_jobs.is_empty() { s.attaching = false; }
+    changed
+}
+
+fn land_attachment(s: &mut State, origin: &AttachmentOrigin, placed: &[String], note: Option<String>) {
+    // A relative workspace path must never name a file in a replacement
+    // project. The accepted copy stays at the original destination.
+    if attachment_workspace(s) != origin.workspace { return; }
+    let key = resolve_draft_key(s, &origin.target);
+    if fill_destination(s) == key {
+        if !placed.is_empty() { attach_files(s, placed); }
+        if let Some(note) = note { s.composer_note = Some(note); }
+    } else {
+        s.drafts.return_to(&key, "", placed, note.as_deref());
     }
 }
+
+#[cfg(test)]
+pub(super) type TestTextAttachment = std::sync::Arc<dyn Fn(&std::path::Path, &std::path::Path, bool) -> Result<String, &'static str> + Send + Sync>;
+#[cfg(test)]
+thread_local! { pub(super) static TEST_TEXT_ATTACHMENT: std::cell::RefCell<Option<TestTextAttachment>> = const { std::cell::RefCell::new(None) }; }
 
 /// Files going with the next message, kept to a message's limit. A PDF among the new ones starts being opened for the
 /// agent at once (Electron's `readAttachedPdfs`), in the folder the turn will run in (`native::folder_for`: the

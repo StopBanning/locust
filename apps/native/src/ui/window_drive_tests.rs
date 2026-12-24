@@ -786,6 +786,7 @@ fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
 
     // Save Markdown only.
     click(&mut rt, "save-record-submit");
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| rt.file_dialog().is_some());
     let (kind, options) = rt.file_dialog().expect("system save dialog opens");
     assert_eq!(kind, rune::FileDialogKind::Save);
     assert_eq!(options.title, "Save the record");
@@ -800,6 +801,7 @@ fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
     std::fs::create_dir_all(&out_dir).unwrap();
     let target = out_dir.join("saved-record.md");
     rt.resolve_file_dialog(Some(target.clone())).unwrap();
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| !rt.state.save_record.busy);
     settle(&mut rt);
 
     let written = std::fs::read_to_string(&target).expect("markdown saved on disk");
@@ -833,9 +835,11 @@ fn save_the_record_writes_markdown_matching_ledger_and_optional_raw_json() {
     // Toggle raw JSON on and save beside a second path without overwriting Markdown.
     click(&mut rt, "save-record-include-raw");
     click(&mut rt, "save-record-submit");
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| rt.file_dialog().is_some());
     let _ = rt.file_dialog().expect("second save dialog opens");
     let target2 = out_dir.join("with-raw.md");
     rt.resolve_file_dialog(Some(target2.clone())).unwrap();
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| !rt.state.save_record.busy);
     settle(&mut rt);
 
     let raw_path = out_dir.join("with-raw.json");
@@ -868,6 +872,7 @@ fn save_the_record_cancel_writes_nothing_and_command_palette_opens_it() {
     assert!(rt.state.save_record.open);
 
     click(&mut rt, "save-record-submit");
+    crate::save_record::save_record_persistence_tests::until(&mut rt, |rt| rt.file_dialog().is_some());
     let (kind, _) = rt.file_dialog().expect("system save dialog opens");
     assert_eq!(kind, rune::FileDialogKind::Save);
     rt.resolve_file_dialog(None).unwrap();
