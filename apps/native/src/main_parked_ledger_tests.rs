@@ -559,3 +559,22 @@ fn job216_the_ordinary_reread_retires_the_previous_stamp_check() {
     rt.frame(0.016);
     assert!(thread_says(&rt, "m_a's question"));
 }
+
+// A local read which cannot return a new snapshot is not an empty thread.
+// The metadata check asks the existing reader and keeps the old words.
+#[test]
+fn job216_a_missing_ledger_probe_never_replaces_the_last_drawn_thread_with_nothing() {
+    if !in_disk_probe_child("job216_a_missing_ledger_probe_never_replaces_the_last_drawn_thread_with_nothing") { return; }
+    let (dirs, _hook, mut rt, woke) = probe_window();
+    std::fs::remove_file(ledger_folder(&dirs).join("m_a.jsonl")).unwrap();
+    rt.update_if(|s,tx| ledger_tick(s, 1.0, tx));
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx| ledger_tick(s, 1.25, tx));
+        rt.frame(0.016);
+        assert!(thread_says(&rt, "m_a's question"), "a failed reread is not a withdrawn conversation");
+        if rt.state.status == "Local conversation could not be read." { break; }
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the read refusal wakes");
+    }
+    assert!(rt.state.ledger.as_ref().unwrap().worker.is_some(), "the real reader is retained for a later recovery");
+}

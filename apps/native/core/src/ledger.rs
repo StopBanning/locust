@@ -4829,10 +4829,16 @@ mod tests {
         write(&temp.path("child"), &[child, event(1, "run.completed", json!({}))]);
         assert!(probe.changed_on_disk());
         assert!(session.changed_on_disk());
+        age_folder(&temp.0, Duration::from_secs(5));
         session.poll().unwrap();
         let probe = session.disk_probe();
         assert!(session.holds_disk_probe(&probe));
+        assert!(!probe.changed_on_disk());
+        let folder_time = fs::metadata(&temp.0).unwrap().modified().unwrap();
         fs::remove_file(temp.path("root")).unwrap();
+        // Hold the folder stamp unchanged: the missing-file clause itself,
+        // not the new directory mtime, must cause the probe to ask again.
+        fs::File::open(&temp.0).unwrap().set_modified(folder_time).unwrap();
         assert!(probe.changed_on_disk(), "a missing file asks for a real reread, never an empty snapshot");
         assert_eq!(probe.changed_on_disk(), session.changed_on_disk());
     }
