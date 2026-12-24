@@ -81,30 +81,13 @@ pub trait CloudTurnHooks {
     fn spawn_cloud_opencode(&self, target: &CloudTarget, args: &[String]);
 }
 
-/// Extracts `.locust/attachments/...` file paths listed in a message's attachment header.
+/// Only the real composer's leading attachment preamble belongs to this
+/// message. Use its shared reader (including "Read these N files"), not a
+/// scan of the person's prose. The cloud's anchored carry still validates
+/// each path and its bytes at the disk boundary.
 pub fn prompt_attachment_files(prompt: &str) -> Vec<String> {
-    let mut files = Vec::new();
-    let mut in_header = false;
-    for line in prompt.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("Read this file in the workspace before you answer:")
-            || trimmed.starts_with("Read these files in the workspace before you answer:")
-        {
-            in_header = true;
-            continue;
-        }
-        if in_header {
-            if let Some(rest) = trimmed.strip_prefix("- ") {
-                let candidate = rest.trim();
-                if carried_path(candidate) {
-                    files.push(candidate.to_string());
-                }
-            } else if trimmed.is_empty() {
-                in_header = false;
-            }
-        }
-    }
-    files
+    crate::attachments::split_attachments(prompt).1.into_iter()
+        .filter(|path| carried_path(path)).collect()
 }
 
 /// Builds the Claude Code CLI arguments for a cloud turn: never includes local-computer

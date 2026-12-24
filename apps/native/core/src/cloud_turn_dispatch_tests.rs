@@ -449,3 +449,21 @@ fn a_turn_already_admitted_or_with_no_agent_there_is_uncertain_and_starts_nothin
         assert!(hooks.recorded.borrow().is_empty() && hooks.codex_spawns.borrow().is_empty());
     }
 }
+
+
+// The real composer writes a numbered plural header (attachments.rs).
+// Electron codex-mission.ts:2874 carries the placed files of this message,
+// not a similar-looking paragraph in its prose.
+#[test]
+fn job215_d4_carry_reads_the_composers_numbered_header_and_only_its_files() {
+    let names = vec![
+        ".locust/attachments/report.txt".into(),
+        ".locust/attachments/figure.bin".into(),
+        "src/project.txt".into(),
+        ".locust/attachments/../../outside.txt".into(),
+    ];
+    let body = "Please explain the sample:\nRead this file in the workspace before you answer:\n- .locust/attachments/unpicked.txt";
+    let prompt = crate::attachments::with_attachments(body, &names);
+    assert_eq!(super::prompt_attachment_files(&prompt), names[..2]);
+    assert!(super::prompt_attachment_files(body).is_empty(), "a header quoted in prose is not the message's attachment list");
+}
