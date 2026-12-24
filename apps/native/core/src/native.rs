@@ -1310,6 +1310,7 @@ pub(crate) fn choose_auto_compact(
 }
 
 pub struct Prior {
+    pub cloud: bool,
     pub runtime: String,
     pub account: Option<String>,
     /// Its newest turn is still running (written to within the last 15 minutes, no terminal record).
@@ -1574,6 +1575,7 @@ pub fn prior_from_records(records: &[Value], fresh: bool) -> Result<Prior, Strin
             .collect::<Vec<_>>()
     });
     Ok(Prior {
+        cloud: meta["cloudComputer"] == true,
         runtime,
         account,
         running: transcript.running && fresh,
@@ -1707,11 +1709,21 @@ pub fn account_launch_env(
     accounts_for(store).launch_env(runtime, Some(account))
 }
 
+// Protected by the same RUNNING lock whenever a flag is inserted or removed.
+// Aliases of a cloud mission share the exact flag, so shutdown must not stop
+// either its mission id or its conversation anchor.
+static CLOUD_RUN_FLAGS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
 struct Registered(Vec<String>, Option<String>, Option<(String, String)>);
 impl Drop for Registered {
     fn drop(&mut self) {
         with_running(|m| {
-            self.0.iter().for_each(|k| drop(m.remove(k)));
+            let mut cloud = crate::invariants::lock(&CLOUD_RUN_FLAGS);
+            self.0.iter().for_each(|k| {
+                if let Some(flag) = m.remove(k) {
+                    if let Some(cloud) = cloud.as_mut() { cloud.remove(&(Arc::as_ptr(&flag) as usize)); }
+                }
+            });
             if let Some((_, mission)) = &self.2 { live_handoff::unregistered(mission); }
         });
         if let Some(id) = &self.1 {
@@ -1728,6 +1740,66 @@ impl Drop for Registered {
             }
         }
     }
+}
+
+/// Reserve the ordinary native slot: both transports compete for the same
+/// mission/anchor and pool, before a cloud computer is prepared.
+#[allow(clippy::too_many_arguments)]
+fn register_turn(id: &str, anchor: &str, teammate: &Teammate, folder: &Path,
+    runtime_name: &str, effective_account: Option<&str>, side_slot: Option<&str>,
+    compare_slot: Option<&str>, flag: &Arc<AtomicBool>, handoff: Option<&live_handoff::Reservation>, cloud: bool) -> Result<Registered, String> {
+    with_running(|m| {
+        if let Some(slot) = side_slot {
+            if m.contains_key(slot) {
+                return Err("A side question is already running in this conversation.".to_owned());
+            }
+        } else if let Some(slot) = compare_slot {
+            if m.contains_key(slot) {
+                return Err("A turn is already running in this conversation.".to_owned());
+            }
+        } else if m.contains_key(anchor) || live_handoff::blocks(anchor, handoff) {
+            return Err("A turn is already running in this conversation.".to_owned());
+        }
+        if live_turns(m) >= MAX_LIVE_TURNS {
+            return Err(too_many_live());
+        }
+        let mut keys = Vec::new();
+        let register_teammate = side_slot.is_none() && compare_slot.is_none();
+        if let Some(slot) = side_slot {
+            m.insert(slot.to_owned(), flag.clone());
+            keys.push(slot.to_owned());
+        } else if let Some(slot) = compare_slot {
+            m.insert(slot.to_owned(), flag.clone());
+            keys.push(slot.to_owned());
+        } else {
+            m.insert(anchor.to_owned(), flag.clone());
+            keys.push(anchor.to_owned());
+        }
+        m.insert(id.to_owned(), flag.clone());
+        keys.push(id.to_owned());
+        let account_key = if let (Some(agent), Some(acc)) = (
+            crate::agent_accounts::Agent::parse(runtime_name),
+            effective_account,
+        ) {
+            with_running_accounts(|am| am.insert(id.to_owned(), (agent, acc.to_owned())));
+            Some(id.to_owned())
+        } else {
+            None
+        };
+        let teammate_key = if register_teammate {
+            live_handoff::registered(id, anchor);
+            crate::invariants::lock(&ACTIVE_TEAMMATES).push((
+                teammate.id.clone(),
+                id.to_owned(),
+                folder.to_path_buf(),
+            ));
+            Some((teammate.id.clone(), id.to_owned()))
+        } else {
+            None
+        };
+        if cloud { crate::invariants::lock(&CLOUD_RUN_FLAGS).get_or_insert_with(HashSet::new).insert(Arc::as_ptr(flag) as usize); }
+        Ok(Registered(keys, account_key, teammate_key))
+    })
 }
 
 /// Every turn (and conversation anchor) this process is running now.
@@ -1850,12 +1922,21 @@ fn start_shutdown(limit: Duration, stop_chat: bool) {
         // Dispose probes only in the process that owns them; admission closes
         // before the worker waits on any turn or transport.
         CLOSING.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
+        crate::cloud_service::close_owner();
         crate::invariants::lock(&SHUTDOWN_FAILURES).clear();
         // codex-mission.ts dispose names the turns before asking them to stop,
         // since each leaves the running list as it settles.
         let cut_short = with_running(|m| {
-            m.values().for_each(|f| f.store(true, Ordering::Relaxed));
-            running_turn_ids(m)
+            let cloud = crate::invariants::lock(&CLOUD_RUN_FLAGS);
+            let mut local = HashMap::new();
+            for (key, flag) in m.iter() {
+                if !cloud.as_ref().is_some_and(|cloud| cloud.contains(&(Arc::as_ptr(flag) as usize))) {
+                    flag.store(true, Ordering::Relaxed);
+                    local.insert(key.clone(), flag.clone());
+                }
+            }
+            running_turn_ids(&local)
         });
         move || {
             // No login is owned by the window in split mode. Cancel the
@@ -3233,24 +3314,30 @@ pub fn send_from(job: Send, origin: Origin) -> Result<Started, String> {
 }
 
 fn send_inner(job: Send, origin: Origin, handoff: Option<&mut live_handoff::Reservation>) -> Result<Started, String> {
-    send_inner_with_place(job, origin, handoff, false)
+    send_inner_with_place(job, origin, handoff, None)
 }
 
 /// An explicitly addressed cloud send never falls through to the local
 /// engine. This entry crosses exactly the normal route, policy, spend and
-/// live-turn gates. Until the remote admission/driver is attached, it refuses
-/// before preparation, local discovery, worktree creation or ledger creation.
+/// live-turn gates. Its remote branch shares the registered native run slot
+/// and only creates a ledger after cloud preparation has succeeded.
 /// The enabled switch is checked before anything is read.
 pub fn send_cloud(job: Send, origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
     use crate::cloud_turn_dispatch::CloudDispatchError;
     if !cfg!(unix) || !std::env::var_os("LOCUST_NATIVE_CLOUD").is_some_and(|value| value == "1") {
         return Err(CloudDispatchError::RuntimeStartFailed { message: crate::cloud_service::OFF_REASON.into() });
     }
-    send_inner_with_place(job, origin, None, true)
-        .map_err(|message| CloudDispatchError::RuntimeStartFailed { message })
+    let mut cloud_error = None;
+    send_inner_with_place(job, origin, None, Some(&mut cloud_error))
+        .map_err(|message| cloud_error.unwrap_or(CloudDispatchError::RuntimeStartFailed { message }))
 }
 
-fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud: bool) -> Result<Started, String> {
+#[cfg(unix)]
+#[path = "native/cloud_native.rs"]
+mod cloud_native;
+
+fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<&mut live_handoff::Reservation>, cloud_error: Option<&mut Option<crate::cloud_turn_dispatch::CloudDispatchError>>) -> Result<Started, String> {
+    let cloud = cloud_error.is_some();
     if CLOSING.load(Ordering::SeqCst) {
         return Err(SHUTTING_DOWN.into());
     }
@@ -3452,9 +3539,11 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
             return Err("A model of your own answers from this computer, so it cannot go to your cloud computer. Pick an OpenCode model, or turn Cloud off.".into());
         }
         if effective_account.is_some() { return Err("Added accounts run on this computer. Choose This PC's sign-in for a cloud turn.".into()); }
-        // Electron :1954–1956; do NOT start the ordinary native driver
-        // until the engine-owned remote transport can share its admission,
-        // ledger, and completion lifecycle. Nothing has been sent.
+        #[cfg(unix)]
+        if let Some(error) = cloud_error {
+            return cloud_native::send(job, origin, store, mode, clock, effective_account, conversation_route.as_ref().map(|(tip, _)| tip.as_str()))
+                .map_err(|failure| { *error = Some(failure); "Cloud start was refused.".into() });
+        }
         return Err("Cloud is not available in this window.".into());
     }
     // codex-mission.ts: whether the runtime is ready is asked before anything is recorded or started, and a start on
@@ -3588,7 +3677,18 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                         .into(),
                 );
             }
-            if prior.runtime != runtime_name || prior.account != effective_account {
+            // A session on the cloud computer is not a session on this
+            // machine. Electron codex-mission.ts:2209–2216 clears the resume
+            // id on either direction of that switch. The native ledger's
+            // mark permits this even with cloud features switched off.
+            let was_cloud = prior.cloud;
+            if was_cloud {
+                if origin.started_by.is_some() {
+                    return Err("Choose where to continue this cloud conversation before sending another turn.".into());
+                }
+                cold = Some((cold_earlier(tip, &job.prompt), false));
+                (Some(Continuation { mission_id: tip.to_owned(), thread: None }), None, Some(tip_owned))
+            } else if prior.runtime != runtime_name || prior.account != effective_account {
                 switched = Some(route_switch(&store, tip, &job.prompt, &origin.left_out_by_you, true)?);
                 (None, None, Some(tip_owned))
             } else {
@@ -4051,57 +4151,8 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     let side_slot = side_req.as_ref().map(|s| format!("side:{}", s.of));
     let compare_slot = origin.slot.as_ref().map(|s| s.key.clone());
     let flag = Arc::new(AtomicBool::new(false));
-    let registered = with_running(|m| {
-        if let Some(slot) = &side_slot {
-            if m.contains_key(slot) {
-                return Err("A side question is already running in this conversation.".to_owned());
-            }
-        } else if let Some(slot) = &compare_slot {
-            if m.contains_key(slot) {
-                return Err("A turn is already running in this conversation.".to_owned());
-            }
-        } else if m.contains_key(&anchor) || live_handoff::blocks(&anchor, handoff.as_deref()) {
-            return Err("A turn is already running in this conversation.".to_owned());
-        }
-        if live_turns(m) >= MAX_LIVE_TURNS {
-            return Err(too_many_live());
-        }
-        let mut keys = Vec::new();
-        let register_teammate = side_slot.is_none() && compare_slot.is_none();
-        if let Some(slot) = side_slot {
-            m.insert(slot.clone(), flag.clone());
-            keys.push(slot);
-        } else if let Some(slot) = compare_slot {
-            m.insert(slot.clone(), flag.clone());
-            keys.push(slot);
-        } else {
-            m.insert(anchor.clone(), flag.clone());
-            keys.push(anchor.clone());
-        }
-        m.insert(id.clone(), flag.clone());
-        keys.push(id.clone());
-        let account_key = if let (Some(agent), Some(acc)) = (
-            crate::agent_accounts::Agent::parse(runtime_name),
-            effective_account.as_deref(),
-        ) {
-            with_running_accounts(|am| am.insert(id.clone(), (agent, acc.to_owned())));
-            Some(id.clone())
-        } else {
-            None
-        };
-        let teammate_key = if register_teammate {
-            live_handoff::registered(&id, &anchor);
-            crate::invariants::lock(&ACTIVE_TEAMMATES).push((
-                job.teammate.id.clone(),
-                id.clone(),
-                folder.clone(),
-            ));
-            Some((job.teammate.id.clone(), id.clone()))
-        } else {
-            None
-        };
-        Ok(Registered(keys, account_key, teammate_key))
-    })?;
+    let registered = register_turn(&id, &anchor, &job.teammate, &folder, runtime_name, effective_account.as_deref(),
+        side_slot.as_deref(), compare_slot.as_deref(), &flag, handoff.as_deref(), false)?;
     drop(account_starting);
     let channel = approvals_channel();
     // Claude Code asks through the bridge in every mode but Auto, as Electron's host has it: a connector, a web fetch
@@ -5530,6 +5581,27 @@ fn drive_runtime_with(
     store: &Store,
     pipe: Pipe,
 ) {
+    let _ = drive_runtime_controlled(runtime, writer, flag, registered, channel, mission_id, store, pipe, None);
+}
+
+/// Cloud runs distinguish an orderly disconnect from the person's Stop.
+/// A normalized terminal alone cannot settle the remote copy: the driver
+/// must also confirm that its own raw provider turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DriveEnd { DurableTerminal, Unknown, Detached }
+
+#[allow(clippy::too_many_arguments)]
+fn drive_runtime_controlled(
+    runtime: &mut dyn Runtime,
+    writer: &mut LedgerWriter,
+    flag: &Arc<AtomicBool>,
+    registered: &mut Option<Registered>,
+    channel: &Channel,
+    mission_id: &str,
+    store: &Store,
+    pipe: Pipe,
+    closing: Option<&AtomicBool>,
+) -> DriveEnd {
     let ledger = RunLedger(Mutex::new(writer));
     std::thread::scope(|scope| {
         let (to, batches) = std::sync::mpsc::channel::<Vec<crate::runtime::Event>>();
@@ -5546,8 +5618,8 @@ fn drive_runtime_with(
             }
         });
         let mut disk = LedgerDisk { to, back };
-        drive_loop(runtime, ledger, &mut disk, flag, registered, channel, mission_id, store, pipe.max_waiting);
-    });
+        drive_loop(runtime, ledger, &mut disk, flag, registered, channel, mission_id, store, pipe.max_waiting, closing)
+    })
 }
 
 /// The run loop (codex-mission.ts `consume`): reads the runtime's events, and writes them through `disk`, one append in
@@ -5563,7 +5635,8 @@ fn drive_loop(
     mission_id: &str,
     store: &Store,
     max_waiting: usize,
-) {
+    closing: Option<&AtomicBool>,
+) -> DriveEnd {
     if runtime.can_steer() {
         crate::invariants::lock(&STEER_CAPABLE)
             .get_or_insert_with(std::collections::HashSet::new)
@@ -5589,6 +5662,15 @@ fn drive_loop(
     // The last pass, with an append on the disk, found nothing ready in the runtime.
     let mut quiet = false;
     loop {
+        // An orderly cloud quit keeps the last known events and does not
+        // send turn/interrupt or invent a provider terminal event.
+        if closing.is_some_and(|closing| closing.load(Ordering::Acquire)) {
+            let _ = text.flush_on(disk);
+            finish_steer();
+            release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
+            drop(registered.take());
+            return DriveEnd::Detached;
+        }
         // A card is next (codex-mission.ts:2312-2315, flushBeforeApproval): what the agent said before asking is on disk
         // before the card shows, not after the window it is held for, which a card waiting on a person holds open.
         let mut late = if runtime.asks_next() {
@@ -5626,7 +5708,7 @@ fn drive_loop(
             finish_steer();
             release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
             drop(registered.take());
-            return;
+            return DriveEnd::Unknown;
         }
         pass_on_denials(runtime, channel, mission_id);
         if !stopped && flag.load(Ordering::Relaxed) {
@@ -5712,7 +5794,7 @@ fn drive_loop(
                     finish_steer();
                     release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                     drop(registered.take());
-                    return;
+                    return if done && written.is_ok() { DriveEnd::DurableTerminal } else { DriveEnd::Unknown };
                 }
             }
             Ok(None) => {
@@ -5728,7 +5810,7 @@ fn drive_loop(
                     finish_steer();
                     release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                     drop(registered.take());
-                    return;
+                    return DriveEnd::Unknown;
                 }
             }
             Err(e) => {
@@ -5741,7 +5823,7 @@ fn drive_loop(
                 finish_steer();
                 release_and_flush_approvals(&mut ledger.writer(), channel, mission_id);
                 drop(registered.take());
-                return;
+                return DriveEnd::Unknown;
             }
         }
     }

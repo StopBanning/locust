@@ -141,3 +141,92 @@ fn a_cloud_send_checks_the_real_native_gates_and_never_falls_through_to_local() 
         assert!(output.status.success() && printed.contains("1 passed"), "{printed}\n{}", String::from_utf8_lossy(&output.stderr));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once() {
+    use std::sync::atomic::AtomicUsize;
+    const CHILD: &str = "LOCUST_TEST_NATIVE_CLOUD_ROUTE";
+    if std::env::var_os(CHILD).is_some() {
+        let f = Fixture::new();
+        let store = f.store();
+        let root = f.root.join("work").canonicalize().unwrap();
+        let _installed = hooks::install(store.clone(), Some((PathBuf::from("/bin/sh"), vec!["-c".into(), "exit 99".into()])));
+        let _free_routes = crate::model_lists::hold_free_routes_for_test(false);
+        let _policy = Policy::with(json!({}));
+        let launches = Arc::new(AtomicUsize::new(0));
+        let service = crate::cloud_service::native_fixture_service(&store, &root, true);
+        // The synthetic previous ledger and its native cloud receipt agree.
+        let mut prior = LedgerWriter::create_runtime_with(&store, "mission_prior", "previous words", "synthetic-model", "codex", "codex", &["app-server".into()], None,
+            &json!({"cwd":root,"workspaceId":crate::workspace_settings::workspace_id_for(&root),"mode":"ask","cloudComputer":true})).unwrap();
+        prior.append("run.completed", json!({"runtimeThreadId":"prior-thread"}), Some("prior-thread")).unwrap();
+        drop(prior);
+        let store_launch = store.clone();
+        let launch_count = launches.clone();
+        let service_store = store.clone();
+        let source = root.clone();
+        cloud_native::BEGIN.with(|begin| *begin.borrow_mut() = Some(Box::new(move |input, stop, say| {
+            // The reservation exists, but its new ledger must not exist before prepare.
+            assert!(owns(&input.mission_id));
+            assert_eq!(input.folder, source);
+            let path = service_store.write_path(&input.mission_id).unwrap();
+            assert!(!path.exists());
+            let launch_count = launch_count.clone();
+            let store_launch = store_launch.clone();
+            let source = source.clone();
+            let id = input.mission_id.clone();
+            crate::cloud_service::test_begin_native_codex(&service, input, stop, say, Arc::new(move |_, target, _, _, _| {
+                assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
+                let ledger = store_launch.write_path(&id).unwrap();
+                assert!(fs::read_to_string(ledger).unwrap().contains("mission.created"));
+                launch_count.fetch_add(1, Ordering::SeqCst);
+                let mut command = Command::new("python3");
+                command.args(["-u", "-c", r#"
+import json,sys
+source=sys.argv[1]
+def emit(v): print(json.dumps(v),flush=True)
+for line in sys.stdin:
+    v=json.loads(line); m=v.get('method'); p=v.get('params',{})
+    if m=='initialized': continue
+    if m=='initialize': emit({'id':v['id'],'result':{}})
+    elif m=='config/read': emit({'id':v['id'],'result':{'config':{}}})
+    elif m=='thread/resume':
+        assert p['cwd']=='/workspaces/.locust/t_abcdef' and p['threadId']=='prior-thread'
+        assert 'locust_browser' not in json.dumps(p) and source not in json.dumps(p)
+        emit({'id':v['id'],'result':{'thread':{'id':'prior-thread'}}})
+    elif m=='thread/goal/get': emit({'id':v['id'],'result':{'goal':None}})
+    elif m=='turn/start':
+        prompt=p['input'][0]['text']; assert 'Do work on the cloud computer' in prompt and source not in prompt
+        emit({'id':v['id'],'result':{'turn':{'id':'new-turn'}}})
+        emit({'method':'turn/started','params':{'threadId':'prior-thread','turn':{'id':'new-turn'}}})
+        emit({'method':'item/completed','params':{'threadId':'prior-thread','turnId':'new-turn','item':{'id':'reply','type':'agentMessage','text':'fixture answered on cloud'}}})
+        emit({'method':'turn/completed','params':{'threadId':'prior-thread','turn':{'id':'new-turn','status':'completed'}}})
+    else: raise RuntimeError(m)
+"#]).arg(&source);
+                Codex::spawn_cloud(&mut command, target.dir.clone().into()).map_err(|_| "fake driver could not start".into())
+            }))
+        })));
+        let mut job = f.send();
+        job.conversation = Some("mission_prior".into());
+        let started = send_cloud(job, Origin { mode: Some(Mode::Ask), window_send_id: Some("fixture-send".into()), ..Default::default() }).unwrap();
+        cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
+        let id = started.turn.unwrap();
+        assert_eq!(started.conversation_id, "mission_prior");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while TURN_THREADS.load(Ordering::SeqCst) > 0 {
+            assert!(Instant::now() < deadline, "The fake native cloud turn never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(launches.load(Ordering::SeqCst), 1);
+        let record = fs::read_to_string(store.write_path(&id).unwrap()).unwrap();
+        assert!(record.contains("fixture answered on cloud") && record.contains("run.completed") && record.contains("fixture-send"));
+        assert!(!record.contains("codespace ssh"));
+        assert_ne!(crate::cloud_turns::recorded_state(&store.root().join("cloud-turns.json"), &id), Some(crate::cloud_turns::CloudTurnState::Working));
+        assert!(!owns(&id));
+        return;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once");
+    let output = Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD,"1").env("LOCUST_NATIVE_CLOUD","1").output().unwrap();
+    assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}

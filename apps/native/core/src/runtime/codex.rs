@@ -1,4 +1,4 @@
-type ApprovalLifecycle = Arc<Mutex<Option<(Arc<Channel>, String, Option<String>)>>>;
+type ApprovalLifecycle = Arc<Mutex<Option<(Arc<Channel>, String, Option<String>, Option<String>)>>>;
 use super::process::Control;
 use super::{Event, Runtime, Steer, Turn, events::Normalizer};
 use crate::approval::{Channel, Mode};
@@ -55,6 +55,7 @@ struct CloudWire {
     early_bytes: usize,
     awaiting: bool,
     end: CloudEnd,
+    closing: Option<&'static AtomicBool>,
 }
 
 pub struct Codex {
@@ -161,7 +162,7 @@ impl Codex {
     pub(crate) fn spawn_cloud(command: &mut Command, folder: std::path::PathBuf) -> io::Result<Self> {
         Self::spawn_inner(command, Some(CloudWire {
             folder, turn: None, early: Vec::new(), early_bytes: 0, awaiting: false,
-            end: CloudEnd::Unknown,
+            end: CloudEnd::Unknown, closing: None,
         }))
     }
     fn spawn_inner(command: &mut Command, cloud: Option<CloudWire>) -> io::Result<Self> {
@@ -239,13 +240,14 @@ impl Codex {
                 {
                     crate::invariants::lock(&changes_reader).insert(id, changes);
                 }
-                if let Some((channel, mission, thread)) =
+                if let Some((channel, mission, thread, turn)) =
                     crate::invariants::lock(&lifecycle).as_ref()
                 {
                     let own_end = matches!(&value, Ok(Wire::Message(v)) if v["method"] == "turn/completed"
                             && thread.as_ref().is_some_and(|id| {
                                 super::events::thread_id(&v["params"]).as_ref() == Some(id)
-                            }));
+                            }) && (!remote || (turn.as_deref().is_some() && turn.as_deref() == v["params"]["turn"]["id"].as_str()
+                                && matches!(v["params"]["turn"]["status"].as_str(), Some("completed" | "failed" | "interrupted")))));
                     if terminal || own_end {
                         channel.release(mission);
                     }
@@ -325,8 +327,13 @@ impl Codex {
         self.cancel = Some(flag);
         self
     }
+    pub(crate) fn with_cloud_closing(mut self, flag: &'static AtomicBool) -> Self {
+        if let Some(cloud) = &mut self.cloud { cloud.closing = Some(flag); }
+        self
+    }
     fn cancelled(&self) -> bool {
-        crate::run_cli::interrupted()
+        self.cloud.as_ref().and_then(|c| c.closing).is_some_and(|f| f.load(Ordering::Acquire))
+            || crate::run_cli::interrupted()
             || self
                 .cancel
                 .as_ref()
@@ -419,7 +426,7 @@ impl Codex {
         let said = said.trim();
         if said.is_empty() { why.to_owned() } else { format!("{why}\n{said}") }
     }
-    fn notification(&mut self, v: Value) -> io::Result<()> {
+    fn notification(&mut self, mut v: Value) -> io::Result<()> {
         if let Some(cloud) = &mut self.cloud {
             // The reply to turn/start identifies this turn. Notifications may
             // arrive before that reply, including the terminal one. Keep them
@@ -431,6 +438,24 @@ impl Codex {
                 }
                 cloud.early.push(v);
                 return Ok(());
+            }
+            if !v["id"].is_null() && matches!(v["method"].as_str(), Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "item/tool/requestUserInput")) {
+                let p = &v["params"];
+                let own = super::events::thread_id(p).is_some_and(|id| self.normal.thread.as_ref() == Some(&id))
+                    && cloud.turn.as_deref().is_some() && p["turnId"].as_str() == cloud.turn.as_deref();
+                let cwd_ok = p["cwd"].as_str().is_none_or(|cwd| {
+                    let at = std::path::Path::new(cwd);
+                    at.starts_with(&cloud.folder) && !at.components().any(|c| matches!(c, std::path::Component::ParentDir))
+                });
+                if !own || !cwd_ok {
+                    // A remote card never borrows this computer's folder or
+                    // another turn's authority. Refuse before raising it.
+                    let result = if v["method"] == "item/tool/requestUserInput" {
+                        crate::approval::codex_unanswered_questions(&crate::approval::questions_of(p))
+                    } else { crate::approval::codex_refusal() };
+                    return self.send(json!({"jsonrpc":"2.0","id":v["id"],"result":result}));
+                }
+                if v["params"]["cwd"].is_null() { v["params"]["cwd"] = json!(cloud.folder); }
             }
             if v["id"].is_null() {
                 let p = &v["params"];
@@ -528,7 +553,8 @@ impl Codex {
             return Ok(crate::approval::codex_unanswered_questions(&questions));
         };
         let (mission, run, cancel) = (self.mission_id.clone(), self.run_id.clone(), self.cancel.clone());
-        let is_cancelled = move || crate::run_cli::interrupted() || cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed));
+        let closing = self.cloud.as_ref().and_then(|c| c.closing);
+        let is_cancelled = move || closing.is_some_and(|f| f.load(Ordering::Acquire)) || crate::run_cli::interrupted() || cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed));
         match channel.ask_codex_with_changes(
             &run,
             &mission,
@@ -574,8 +600,9 @@ impl Codex {
         let mission = self.mission_id.clone();
         let run = self.run_id.clone();
         let cancel = self.cancel.clone();
+        let closing = self.cloud.as_ref().and_then(|c| c.closing);
         let is_cancelled = move || {
-            crate::run_cli::interrupted()
+            closing.is_some_and(|f| f.load(Ordering::Acquire)) || crate::run_cli::interrupted()
                 || cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
         };
         match channel.ask_codex_with_changes(
@@ -791,14 +818,14 @@ impl Runtime for Codex {
             // Local approval/file callbacks and command guards do not have
             // authority over paths in the copy. Do not send their config.
             if cloud.folder != turn.folder || self.thread_config.is_some() || self.fork || self.slash.is_some()
-                || self.sealed || turn.approvals.is_some() || turn.mode == Mode::ApproveEach {
+                || self.sealed {
                 return Err(err("That turn cannot use this cloud connection."));
             }
         }
         *crate::invariants::lock(&self.approval_lifecycle) = turn
             .approvals
             .as_ref()
-            .map(|ch| (ch.clone(), turn.mission_id.clone(), None));
+            .map(|ch| (ch.clone(), turn.mission_id.clone(), None, None));
         self.approvals = turn.approvals.clone();
         self.mission_id = turn.mission_id.clone();
         self.run_id = turn.run_id.clone();
@@ -890,7 +917,7 @@ impl Runtime for Codex {
         // The model Codex started or reopened the thread on, for a plan mode's settings when the turn names none.
         let thread_model = result["model"].as_str().filter(|m| !m.trim().is_empty()).map(str::to_owned);
         self.normal.thread = Some(thread.clone());
-        if let Some((_, _, id)) = crate::invariants::lock(&self.approval_lifecycle).as_mut() {
+        if let Some((_, _, id, _)) = crate::invariants::lock(&self.approval_lifecycle).as_mut() {
             *id = Some(thread.clone());
         }
         // A new thread holds no standing goal; a reopened one asks after the goal it holds, before its turn, so what
@@ -962,6 +989,7 @@ impl Runtime for Codex {
             // An absent id cannot establish that a later event belongs to us.
             cloud.turn = result["turn"]["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned);
             if cloud.turn.is_none() { return Err(err("Codex did not return the cloud turn's ID.")); }
+            if let Some((_, _, _, id)) = crate::invariants::lock(&self.approval_lifecycle).as_mut() { *id = cloud.turn.clone(); }
             let early = std::mem::take(&mut cloud.early);
             cloud.early_bytes = 0;
             for event in early { self.notification(event)?; }
