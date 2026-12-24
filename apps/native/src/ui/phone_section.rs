@@ -3734,11 +3734,11 @@ mod tests {
         pump_until(&mut rt, "Full window off receipt", |s| !s.phone_anywhere_link.phone_busy()
             && s.phone_anywhere.as_ref().unwrap().devices.iter().any(|d| d.id == device && d.desk != Some(true)));
         assert!(by_key(&rt.elements(), &desk_key).is_some());
-        assert!(!all_text(&rt.elements()).contains(FULL_WINDOW));
+        assert!(rt.find("phone-full-window-note").is_none(), "the current Full window note is unmounted");
         click_key(&mut rt, &desk_key);
         pump_until(&mut rt, "Full window on receipt", |s| !s.phone_anywhere_link.phone_busy()
             && s.phone_anywhere.as_ref().unwrap().devices.iter().any(|d| d.id == device && d.desk == Some(true)));
-        assert!(all_text(&rt.elements()).contains(FULL_WINDOW));
+        assert!(rt.find("phone-full-window-note").is_some(), "the current Full window note returns");
 
         let (entered, enter) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel();
@@ -3771,7 +3771,7 @@ mod tests {
             rt.update(|s, tx| { crate::poll(s, 0.0, tx); });
             rt.frame(0.0);
             if !rt.state.phone_anywhere_link.phone_busy()
-                && by_key(&rt.elements(), &remove_key).is_none() { break; }
+                && rt.find(&remove_key).is_none() { break; }
             assert!(std::time::Instant::now() < end, "the removed row is still on screen");
         }
         assert_eq!(sent(&relay, "remove"), 1);
