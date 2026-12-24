@@ -244,7 +244,7 @@ fn a_tune_draft_receipt_keeps_the_whole_skill_beside_current_or_falls_back_witho
         card.current_instructions.replace_text(CURRENT);
         state.data = Some(store);
         state.tune_card = Some(card);
-        assert!(poll(&mut state), "the real tune receipt is consumed");
+        assert!(poll_draft_answer(&mut state), "the real tune receipt is consumed");
         state.tune_card.take().unwrap()
     };
     for raw in [valid.to_string(), format!("Here are the drafts: {valid}"), format!("<think>{{not JSON}}</think>Here are the drafts:\n```json\n{valid}\n```")] {
