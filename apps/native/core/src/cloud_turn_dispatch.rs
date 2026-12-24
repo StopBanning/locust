@@ -93,6 +93,7 @@ pub fn prompt_attachment_files(prompt: &str) -> Vec<String> {
 /// A file name with a control character is JSON-quoted by the composer.
 /// Recognize that representation too, without granting disk authority to a
 /// word in the prompt. Only the actual leading attachment list is checked.
+#[cfg(any(unix, test))]
 pub(crate) fn has_unplaced_absolute_attachment(prompt: &str) -> bool {
     crate::attachments::split_attachments(prompt).1.iter().any(|file| {
         Path::new(file).is_absolute()
