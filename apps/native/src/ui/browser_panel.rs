@@ -285,12 +285,22 @@ fn keep_up(s: &mut State) -> Duration {
         let mut previous = h.profiles.clone();
         // A missing store is not a new profile. Retain the previously
         // identified namespace so an unconfirmed read cannot sign anyone out.
+        let changed_namespace = s.data.as_ref().is_some_and(|store| {
+            h.data_root.as_deref() != Some(store.root()) || h.namespace != store.root().to_string_lossy()
+        });
         if let Some(store) = &s.data {
             h.data_root = Some(store.root().to_path_buf());
             h.namespace = store.root().to_string_lossy().into_owned();
         }
+        // The previously listed ids belong to their own namespace. A fresh
+        // list for another Store cannot revoke (and delete cookies for) them.
+        if changed_namespace {
+            previous.clear();
+            h.profiles.clear();
+            s.browser.hues.clear();
+        }
         h.occluded = occluded(s);
-        let due = s.browser.profile_refresh.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
+        let due = changed_namespace || s.browser.profile_refresh.is_none_or(|t| t.elapsed() > Duration::from_secs(1));
         if due {
             #[cfg(test)]
             READS.with(|n| n.set(n.get() + 1));
