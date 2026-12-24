@@ -339,27 +339,50 @@ fn job218_named_project_newer_same_folder_choice_survives_the_older_refusal(){
 // must not replace the newer workspace choice.
 #[test]
 fn job218_named_project_newer_choice_before_switch_keeps_its_durable_folder(){
-    let w=world();let mut rt=window(&w,&w.settings);
+    // The old project is an ordinary checkout, not .claude: a second
+    // fresh Send would be enabled without the pending-switch guard, and
+    // no folder caution can accidentally stop that press instead.
+    let w=world();let mut rt=window(&w,&w.repo);
     let (entered,seen)=mpsc::channel();let(release,wait)=mpsc::channel();let wait=Mutex::new(wait);
     rt.state.named_project.switch_gate=Some(Arc::new(move||{
         entered.send(()).unwrap();wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
     }));
     let (sent,arrived)=mpsc::channel();
-    rt.state.test_send=Some(Arc::new(move|_,_|{
-        sent.send(()).unwrap();
-        Ok(Started{conversation_id:"m_named_fixture".into(),mode:"ask".into(),turn:Some("m_named_fixture".into())})
+    rt.state.test_send=Some(Arc::new(move|_,prompt|{
+        let id=if prompt=="Another independent draft"{"m_independent_fixture"}else{"m_named_fixture"};
+        sent.send(prompt).unwrap();
+        Ok(Started{conversation_id:id.into(),mode:"ask".into(),turn:Some(id.into())})
     }));
-    enter(&mut rt,&words(&w));read_until(&mut rt);
+    let named=words(&w);
+    enter(&mut rt,&named);read_until(&mut rt);
     seen.recv_timeout(Duration::from_secs(30)).unwrap();
     // A second fresh Send would read the old disk choice while the new
     // named-project switch is still held. Keep its words unsent instead.
     let home=if rt.find("sidebar-home-button").is_some(){"sidebar-home-button"}else{"rail-home-button"};
     press(&mut rt,home);
-    press(&mut rt,"composer");rt.paste("Another independent draft");frames(&mut rt);press(&mut rt,"send");
+    press(&mut rt,"composer");rt.paste("Another independent draft");frames(&mut rt);
+    assert!(rt.state.flight.is_none(),"Home left the first start in its own slot");
+    assert!(crate::composer_wiring::selected_ready_now(&rt.state)&&rt.state.route_can_run
+        && !rt.state.team.is_pending()&&!crate::composer_wiring::composer_queue_waiting(&rt.state),
+        "the fresh Home route has no other gate");
+    let send_button=|rt:&Runtime<State>|rt.elements().into_iter()
+        .find(|e|!e.exiting&&e.key.as_deref()==Some("send")).expect("the mounted Send control");
+    let disabled=send_button(&rt);
+    assert_eq!(disabled.label.as_deref(),Some("Send"));
+    press(&mut rt,"send");
+    assert!(!disabled.focusable,"the mounted second Send is disabled while the project switch waits");
+    assert_eq!(rt.state.draft.text,"Another independent draft","the actual press did not consume the words");
     assert!(arrived.try_recv().is_err(),"the second Send must not escape while the workspace switch is held");
     choose_folder(&mut rt,w.other.clone());
+    assert_eq!(rt.state.draft.text,"Another independent draft");
+    // Prove the real button and worker are otherwise available now: the
+    // deliberate newer folder choice lifts that one held gate, even
+    // though the first named Send is still stuck on its own worker.
+    assert!(send_button(&rt).focusable,"choosing the other folder enables Send");
+    press(&mut rt,"send");
+    assert_eq!(arrived.recv_timeout(Duration::from_secs(30)).unwrap(),"Another independent draft");
     release.send(()).unwrap();
-    arrived.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(arrived.recv_timeout(Duration::from_secs(30)).unwrap(),named);
     let end=Instant::now()+Duration::from_secs(30);
     while !rt.state.detached_sends.is_empty(){
         rt.update(|s,_|{crate::send_away::poll(s);});assert!(Instant::now()<end);std::thread::yield_now();
