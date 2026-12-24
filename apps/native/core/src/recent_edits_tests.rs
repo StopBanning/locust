@@ -143,3 +143,43 @@ fn a_teammates_brief_carries_the_note_for_its_own_folder() {
     assert!(note < briefed.find("Tidy app.ts.").unwrap());
     assert!(ashs.contains("- Wren changed src/app.ts (last"), "{ashs}");
 }
+
+#[test]
+fn recent_edits_prunes_expired_folders_and_paths_while_keeping_recent_ones() {
+    let mut edits = RecentEdits::default();
+    let step_ms = 30 * 60_000; // 30 minutes per folder -> 12 folders fit in the 6h window.
+    for i in 0..200i64 {
+        let folder = format!("C:/work/tree-{i}");
+        let at = T0 + i * step_ms;
+        edits.record(&folder, "tm_wren", "Wren", &paths(&[&format!("src/f{i}.ts")]), at);
+        edits.record(&folder, "tm_ash", "Ash", &paths(&[&format!("src/f{i}.ts")]), at);
+    }
+    let last_at = T0 + 199 * step_ms;
+    // Only the last 6 hours of folders (at most 13: 0..=12 half-hour steps) should remain.
+    assert!(
+        edits.folders.len() <= 13,
+        "expired folders must be pruned instead of growing to {}",
+        edits.folders.len()
+    );
+    assert!(
+        edits.overlap_for("C:/work/tree-199", "tm_wren", last_at + 60_000).unwrap().contains("Ash changed src/f199.ts"),
+        "newest folder's overlap must stay"
+    );
+    assert!(!edits.folders.contains_key("C:/work/tree-0"), "expired folder must be gone");
+}
+
+#[test]
+fn edits_still_inside_the_overlap_window_are_not_forgotten_early() {
+    let mut edits = RecentEdits::default();
+    edits.record(FOLDER, "tm_wren", "Wren", &paths(&["src/app.ts"]), T0);
+    edits.record(FOLDER, "tm_ash", "Ash", &paths(&["src/app.ts"]), T0);
+    // Record many unrelated folders right up to the exact edge of the 6-hour window.
+    for i in 0..50i64 {
+        edits.record(&format!("C:/work/other-{i}"), "tm_other", "Other", &paths(&["x.ts"]), T0 + OVERLAP_WINDOW_MS);
+    }
+    let note = edits.overlap_for(FOLDER, "tm_wren", T0 + OVERLAP_WINDOW_MS);
+    assert!(
+        note.as_deref().is_some_and(|n| n.contains("Ash changed src/app.ts")),
+        "an edit still within OVERLAP_WINDOW_MS must not be dropped early: {note:?}"
+    );
+}
