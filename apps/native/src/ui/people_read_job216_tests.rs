@@ -338,6 +338,9 @@ fn job218_interview_save_outdates_a_profile_read_already_held() {
     const NEW: &str = "The instructions just saved from this interview.";
     let (_dir, store) = scratch();
     let mut team = saved_team("Ada");
+    // This is an editable complete route, not just the roster-read fixture
+    // used by the surrounding tests: people.rs:699–703 requires a mode.
+    team["teammates"][0]["route"] = json!({"runtime":"codex","model":"account-default","mode":"ask"});
     team["teammates"][0]["instructions"] = json!(PRIOR);
     store.save_json("teammates.json",&team).unwrap();
     store.save_json("memories.json",&memory("Fixture memory")).unwrap();
