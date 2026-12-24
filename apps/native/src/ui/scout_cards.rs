@@ -232,7 +232,7 @@ pub(super) fn ensure_host(s: &mut State) -> Option<Arc<ScoutHost>> {
     if s.scout.host.is_some() && s.scout.host_root.as_deref() == Some(store.root()) {
         if let Some(host) = &s.scout.host {
             let folder = workspace_folder(s);
-            if host.deps.workspace_folder() != folder {
+            if host.deps.workspace_folder_override() != folder {
                 host.deps.set_folder(folder);
             }
         }
@@ -258,7 +258,7 @@ pub(super) fn poll(s: &mut State) -> bool {
     }
     if let Some(host) = &s.scout.host {
         let folder = workspace_folder(s);
-        if host.deps.workspace_folder() != folder {
+        if host.deps.workspace_folder_override() != folder {
             host.deps.set_folder(folder);
         }
     }
@@ -1796,6 +1796,36 @@ pub(super) mod tests {
     use locust_core::engine::Model;
     use locust_core::scout::types::{ScoutChip, ScoutFact, ScoutTune, ScoutWatchKey};
     use rune::{Env, Runtime};
+
+    #[test]
+    fn job217_scout_idle_poll_compares_the_override_without_reading_the_saved_workspace() {
+        let root = std::env::temp_dir().join(format!("scout-override-{}", locust_core::invariants::unique_nanos()));
+        let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        store.save_json("workspace.json", &serde_json::json!({"path": project})).unwrap();
+        let mut s = State::default();
+        s.demo = true;
+        s.data = Some(store);
+        let host = ensure_host(&mut s).unwrap();
+        assert_eq!(host.deps.workspace_folder(), Some(project.clone()));
+        let before = host.deps.workspace_fallback_reads_for_test();
+        let mut rt = Box::new(render_state(s, home_sec_el));
+        for _ in 0..3 {
+            rt.update(|s, _| { poll(s); ensure_host(s); });
+            rt.frame(0.0);
+        }
+        assert_eq!(host.deps.workspace_fallback_reads_for_test(), before, "idle window does not resolve the stored fallback");
+        rt.update(|s, _| { s.home.folder_path = Some(project.to_string_lossy().into_owned()); poll(s); });
+        assert_eq!(host.deps.workspace_folder_override(), Some(project.clone()));
+        rt.update(|s, _| { s.home.folder_path = None; poll(s); });
+        assert_eq!(host.deps.workspace_folder_override(), None);
+        assert_eq!(host.deps.workspace_fallback_reads_for_test(), before);
+        assert_eq!(host.deps.workspace_folder(), Some(project), "a real Scout action can still resolve the saved fallback");
+        drop(rt);
+        drop(host);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     fn home_sec_el(s: &State, _: &mut Cx<State>) -> El {
         col()
