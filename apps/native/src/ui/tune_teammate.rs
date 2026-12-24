@@ -361,46 +361,79 @@ fn poll_launch(s: &mut State) -> bool {
     changed
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct DraftScope {
+    opening: u128,
+    mission: String,
+    root: std::path::PathBuf,
+    electron: std::path::PathBuf,
+}
+struct DraftRead {
+    scope: DraftScope,
+    raw: String,
+    failed: bool,
+}
+#[derive(Default)]
+pub(super) struct DraftLedger {
+    scope: Option<DraftScope>,
+    job: Latest<DraftRead>,
+    reader: Arc<std::sync::Mutex<Option<locust_core::ledger::Session>>>,
+    #[cfg(test)]
+    gate: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+impl DraftLedger {
+    pub(super) fn set_waker(&self, waker: rune::Waker) { self.job.set_waker(waker); }
+}
+fn draft_scope(s: &State) -> Option<DraftScope> {
+    let card = s.tune_card.as_ref()?;
+    let store = s.data.as_ref()?;
+    Some(DraftScope { opening: card.opening, mission: card.draft_mission_id.clone()?, root: store.root().to_owned(), electron: store.electron().to_owned() })
+}
 pub(super) fn poll(s: &mut State) -> bool {
     let changed = poll_launch(s);
-    let Some(mid) = s
-        .tune_card
-        .as_ref()
-        .and_then(|c| c.draft_mission_id.clone())
-    else {
-        return changed;
-    };
-    let Some(store) = s.data.as_ref() else {
-        return changed;
-    };
-    let Ok(ledger_dir) = store.ledger_dir() else {
-        return changed;
-    };
-    let electron_ledger = store.electron().join("mission-ledger");
-    let Ok(snap) = locust_core::ledger::Session::new(ledger_dir, mid)
-        .also_read(electron_ledger)
-        .poll()
-    else {
-        return changed;
-    };
-    if snap.running {
+    let scope = draft_scope(s);
+    let read = &mut s.tune_ledger;
+    if read.scope != scope {
+        read.job.cancel();
+        read.scope = scope.clone();
+        read.reader = Default::default();
+    }
+    let Some(scope) = scope else { return changed; };
+    if let Some(answer) = read.job.take() {
+        if answer.scope == scope {
+            return land_draft(s, answer) || changed;
+        }
         return changed;
     }
-    let Some(card) = s.tune_card.as_mut() else {
-        return changed;
-    };
-    let raw = snap
-        .items
-        .iter()
-        .rev()
-        .find_map(|it| match it {
-            locust_core::ledger::Item::Assistant { text, .. } if !text.trim().is_empty() => {
-                Some(text.clone())
+    if !read.job.is_pending() {
+        let store = s.data.as_ref().unwrap().clone();
+        let reader = read.reader.clone();
+        #[cfg(test)]
+        let gate = read.gate.clone();
+        read.job.request_opt(scope, move |scope| {
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            let mut reader = reader.lock().unwrap_or_else(|e| e.into_inner());
+            if reader.is_none() {
+                let dir = store.ledger_dir().ok()?;
+                *reader = Some(locust_core::ledger::Session::new(dir, scope.mission.clone()).also_read(store.electron().join("mission-ledger")));
             }
-            _ => None,
-        })
-        .unwrap_or_default();
-    if !snap.failed && let Some(parsed) = parse_tune_drafts(&raw, card.takes_skills) {
+            let snap = reader.as_mut()?.poll().ok()?;
+            if snap.running || snap.damaged || snap.turn_metas.is_empty() { return None; }
+            let raw = snap.items.iter().rev().find_map(|it| match it {
+                locust_core::ledger::Item::Assistant { text, .. } if !text.trim().is_empty() => Some(text.clone()),
+                _ => None,
+            }).unwrap_or_default();
+            Some(DraftRead { scope, raw, failed: snap.failed })
+        });
+    }
+    changed
+}
+
+fn land_draft(s: &mut State, answer: DraftRead) -> bool {
+    if draft_scope(s).as_ref() != Some(&answer.scope) { return false; }
+    let Some(card) = s.tune_card.as_mut() else { return false; };
+    if !answer.failed && let Some(parsed) = parse_tune_drafts(&answer.raw, card.takes_skills) {
         card.summary = parsed.summary;
         card.work_inst.replace_text(parsed.work.instructions);
         card.work_why = parsed.work.why;

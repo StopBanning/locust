@@ -761,6 +761,7 @@ pub(super) struct State {
     pub(super) tune_preparing: Option<(u128, Latest<Option<crate::tune_teammate::Prepared>>)>,
     pub(super) tune_admissions: Vec<crate::tune_teammate::Admission>,
     pub(super) tune_stops: Vec<Latest<()>>,
+    pub(super) tune_ledger: crate::tune_teammate::DraftLedger,
     #[cfg(test)]
     pub(super) tune_test_engine: Option<std::sync::Arc<dyn locust_core::engine_api::EngineApi>>,
     pub(super) compare: crate::compare_view::CompareState,
@@ -1201,6 +1202,7 @@ impl Default for State {
             tune_preparing: None,
             tune_admissions: Vec::new(),
             tune_stops: Vec::new(),
+            tune_ledger: Default::default(),
             #[cfg(test)]
             tune_test_engine: None,
             compare: crate::compare_view::CompareState::default(),

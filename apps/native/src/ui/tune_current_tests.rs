@@ -331,6 +331,17 @@ fn tuning_receipt(raw: &str, current: &str) -> (Temp, State) {
     (dir, state)
 }
 
+fn poll_draft_answer(s: &mut State) -> bool {
+    let changed = poll(s);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while s.tune_ledger.job.is_pending() {
+        assert!(std::time::Instant::now() < deadline, "tune ledger read did not end");
+        std::thread::yield_now();
+    }
+    if let Some(answer) = s.tune_ledger.job.take() { return land_draft(s, answer) || changed; }
+    changed
+}
+
 const DRAFTS: &str = r#"{"how":{"instructions":"Check your work.","why":"The previous answer stopped before checking its result."},"knows":{"instructions":"Name the assumptions behind each conclusion.","why":"The previous answer treated an assumption as a fact."}}"#;
 
 // apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx:54
@@ -340,7 +351,7 @@ fn an_ask_edit_preserves_the_completed_drafts_on_the_mounted_tune_card() {
     let (_dir, s) = tuning_receipt(DRAFTS, "Be concise.");
     let mut rt = window(s);
     replace(&mut rt, "tune-ask", "A revised ask.");
-    rt.update(|s, _| assert!(poll(s)));
+    rt.update(|s, _| assert!(poll_draft_answer(s)));
     settle(&mut rt);
     let card = rt.state.tune_card.as_ref().unwrap();
     assert_eq!(card.ask.text, "A revised ask.", "the draft receipt never replaces the person’s ask");
@@ -349,6 +360,53 @@ fn an_ask_edit_preserves_the_completed_drafts_on_the_mounted_tune_card() {
     assert_eq!(card.know_inst.text, "Name the assumptions behind each conclusion.");
     assert_eq!(card.know_why, "The previous answer treated an assumption as a fact.");
     assert!(!card.drafting);
+}
+
+// App.tsx:4936–4944 supplies the completed draft later. The mounted
+// user can edit Ask while the worker holds its receipt; unknown is not done.
+#[test]
+fn job217_tune_ledger_worker_keeps_the_editable_draft_until_a_known_end() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (_dir, s) = tuning_receipt(DRAFTS, "Be concise.");
+    let path = s.data.as_ref().unwrap().root().join("mission-ledger/m_tune_parity_draft.jsonl");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let mut rt = Box::new(window(s));
+    let (entered, started) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let caller = std::thread::current().id();
+    rt.state.tune_ledger.gate = Some(Arc::new(move || {
+        assert_ne!(caller, std::thread::current().id());
+        entered.send(()).unwrap();
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    rt.update(|s, _| { poll(s); });
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    replace(&mut rt, "tune-ask", "A revised ask.");
+    assert!(rt.state.tune_card.as_ref().unwrap().drafting);
+    release.send(()).unwrap();
+    rt.state.tune_ledger.gate = None;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.tune_ledger.job.is_pending() {
+        assert!(std::time::Instant::now() < deadline, "unknown tune read did not end");
+        std::thread::yield_now();
+    }
+    rt.update(|s, _| {
+        if let Some(answer) = s.tune_ledger.job.take() { land_draft(s, answer); }
+    });
+    assert!(rt.state.tune_card.as_ref().unwrap().drafting, "unknown cannot settle Tune");
+    std::fs::write(path, bytes).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.tune_card.as_ref().unwrap().drafting {
+        assert!(std::time::Instant::now() < deadline, "known tune end did not land");
+        rt.update(|s, _| { poll(s); });
+        std::thread::yield_now();
+    }
+    settle(&mut rt);
+    let card = rt.state.tune_card.as_ref().unwrap();
+    assert_eq!(card.ask.text, "A revised ask.");
+    assert_eq!(card.work_inst.text, "Check your work.");
 }
 
 // apps/desktop/src/renderer/src/tuning-never-applies-instructions-by-itself.test.tsx:70
@@ -360,7 +418,7 @@ fn the_real_tune_receipt_rejects_untrusted_drafts_as_copies_of_current() {
     let current = "Be concise.";
     for raw in [DRAFTS.to_owned(), format!("```json\n{DRAFTS}\n```")] {
         let (_dir, mut s) = tuning_receipt(&raw, current);
-        assert!(poll(&mut s));
+        assert!(poll_draft_answer(&mut s));
         let card = s.tune_card.unwrap();
         assert_eq!(card.work_inst.text, "Check your work.");
         assert_eq!(card.know_inst.text, "Name the assumptions behind each conclusion.");
@@ -372,7 +430,7 @@ fn the_real_tune_receipt_rejects_untrusted_drafts_as_copies_of_current() {
         json!({"how":{"instructions":"a\0b","why":"Null."},"knows":good["knows"]}).to_string(), "x".repeat(32_001),
     ] {
         let (_dir, mut s) = tuning_receipt(&raw, current);
-        assert!(poll(&mut s));
+        assert!(poll_draft_answer(&mut s));
         let card = s.tune_card.unwrap();
         assert_eq!(card.work_inst.text, current);
         assert_eq!(card.know_inst.text, current);
@@ -383,7 +441,7 @@ fn the_real_tune_receipt_rejects_untrusted_drafts_as_copies_of_current() {
     let (_dir, mut s) = tuning_receipt(&json!({
         "how":{"instructions":"","why":TUNE_FALLBACK}, "knows":{"instructions":"","why":TUNE_FALLBACK}
     }).to_string(), "");
-    assert!(poll(&mut s));
+    assert!(poll_draft_answer(&mut s));
     let card = s.tune_card.unwrap();
     assert_eq!((&card.work_inst.text, &card.know_inst.text), (&initial.work.instructions, &initial.know.instructions));
     assert_eq!((card.work_why.as_str(), card.know_why.as_str()), (TUNE_FALLBACK, TUNE_FALLBACK));
@@ -494,7 +552,7 @@ fn current_edited_while_drafting_survives_into_the_fallback_trials() {
     assert!(card.drafting, "editing Current does not prematurely settle the draft");
     assert_eq!(card.current_instructions.text, edited);
 
-    rt.update(|s, _| assert!(poll(s), "the mounted card receives the malformed draft"));
+    rt.update(|s, _| assert!(poll_draft_answer(s), "the mounted card receives the malformed draft"));
     settle(&mut rt);
     let card = rt.state.tune_card.as_ref().unwrap();
     assert!(!card.drafting);
