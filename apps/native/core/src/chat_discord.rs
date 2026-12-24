@@ -1323,5 +1323,21 @@ mod tests {
             "stop_beats() must end a 41 s Discord heartbeat wait immediately"
         );
         h2.join().unwrap();
+
+        // 3. The heartbeat a real hello starts listens to its own connection's stop: its thread lets the transport go.
+        let t3 = make();
+        t3.received(1, &json!({"op": 10, "d": {"heartbeat_interval": 41_250}}).to_string());
+        assert_eq!(Arc::strong_count(&t3), 2, "the heartbeat holds the transport while it waits");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(Arc::strong_count(&t3), 2, "and is still waiting");
+        {
+            let mut gw = crate::invariants::lock(&t3.gw);
+            t3.stop_beats(&mut gw);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&t3) > 1 {
+            assert!(std::time::Instant::now() < deadline, "a closed connection's heartbeat waits out its 41 s");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }

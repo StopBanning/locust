@@ -118,6 +118,7 @@ fn owns_running_mission(s: &State, teammate_id: &str, missions: &[String]) -> bo
 
 /// The running turns asked of the engine now, for a press that deletes or replaces what they write. The list the window
 /// draws from can still be missing a turn another window or the phone just started.
+#[cfg(test)]
 pub(super) fn running_now(s: &State) -> Result<Vec<String>, String> {
     running_missions(s, true)
 }

@@ -357,6 +357,19 @@ struct State {
     disposed: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a link started by this test's thread looks at the refusal and its commands.
+    static TICKER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(60)) };
+}
+
+fn ticker_period() -> Duration {
+    #[cfg(test)]
+    return TICKER.get();
+    #[cfg(not(test))]
+    Duration::from_secs(60)
+}
+
 #[derive(Default)]
 struct StopSignal {
     stopped: Mutex<bool>,
@@ -1385,8 +1398,9 @@ impl ChatLink {
         }
         let _ = (secret, bot);
         let weak = Arc::downgrade(self);
+        let every = ticker_period();
         std::thread::spawn(move || {
-            while stop_signal.wait(Duration::from_secs(60)) {
+            while stop_signal.wait(every) {
                 let Some(link) = weak.upgrade() else { return };
                 let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if let Some(refused) = (link.options.refusal)() {
@@ -2646,6 +2660,68 @@ mod typing_loop_tests {
             self.transport.clone()
         }
         fn words(&self) -> &ChatWords { &self.words }
+    }
+
+    // chat-link.ts: once a minute a connected link asks whether chat is still allowed, and lets go when it is not.
+    #[test]
+    fn a_connected_link_lets_go_at_its_next_tick_once_chat_is_refused() {
+        TICKER.set(Duration::from_millis(20));
+        let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dir = std::env::temp_dir().join(format!("locust-chat-ticker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let typing_calls = Arc::new(AtomicUsize::new(0));
+        let transport = Arc::new(PanickingTypingTransport { typing_calls: typing_calls.clone() });
+        let app = Arc::new(TypingTestApp {
+            words: ChatWords {
+                address: |cmd, _| format!("/{cmd}"),
+                own: |cmd| format!("/{cmd}"),
+                who_line: |cmd, name, role| format!("/{cmd} {name}, {role}"),
+                carry_on: "Reply to carry on.",
+                reply_to_card_or_own: "Reply.",
+                reply_to_card_only: "Reply.",
+                wrong_code: "Wrong code.",
+                help_more: None,
+                no_token: "No token.",
+                unreadable: "Unreadable.",
+            },
+            transport,
+        });
+        let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        let link = create_chat_link(
+            app,
+            ChatLinkOptions {
+                directory: dir.clone(),
+                secrets: Arc::new(PlainSecretBox),
+                refusal: { let refused = refused.clone(); Arc::new(move || refused.load(Ordering::SeqCst).then(|| "Turned off here.".to_owned())) },
+                computer: Arc::new(|| "DESK-PC".into()),
+                team: Arc::new(|| vec![ChatTeammate { teammate_id: "t_ada".into(), name: "Ada".into(), role: "Research".into() }]),
+                start: Arc::new(|_, _, _| ChatStart::Ok { mission_id: "mission_1".into() }),
+                read: Arc::new(|_| None),
+                live: Arc::new(|id| id == "mission_1"),
+                carried: Arc::new(|_| false),
+                waiting: Arc::new(|| vec![]),
+                decide: Arc::new(|_| false),
+                changed: None,
+                note: None,
+                now: Some(Arc::new(move || now_ms)),
+                typing_ms: Some(20),
+            },
+        );
+        link.set_token(TokenInput::Single("tok".into()));
+        let connected = || crate::invariants::lock(&link.state).transport.is_some();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(connected(), "an allowed link stays connected over its ticks");
+        refused.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while connected() {
+            assert!(std::time::Instant::now() < deadline, "the link never looked again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(crate::invariants::lock(&link.state).message.as_deref(), Some("Turned off here."));
+        link.dispose();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -228,3 +228,24 @@ fn job209_cancel_does_not_let_an_older_run_answer_close_the_next_dialog() {
     assert_eq!(value(&rt, TONE), "Brief", "a late success cannot replace another dialog's words");
     assert!(observed.try_recv().is_err());
 }
+
+// A fault while a routine starts is an answer too: without one the dialog says Starting… for good, and no scheduled
+// routine runs again, since the schedule waits for the answer.
+#[test]
+fn a_fault_while_a_routine_starts_is_said_in_its_dialog_and_frees_the_schedule() {
+    use std::time::{Duration, Instant};
+    let (mut rt, _cleanup, _observed, _answer) = held_input_window("fault");
+    rt.state.routines.run_inputs_stand_in = Some(std::sync::Arc::new(|_, _| panic!("a fault while starting")));
+    press(&mut rt, TONE);
+    press(&mut rt, "routine-run-choice-0-1");
+    press(&mut rt, RUN);
+    let limit = Instant::now() + Duration::from_secs(30);
+    while !rt.elements().iter().any(|e| e.text.as_deref() == Some("The routine could not be started.")) {
+        assert!(Instant::now() < limit, "the fault never answered the dialog");
+        rt.update(|s, _| { poll(s); });
+        frame(&mut rt);
+        std::thread::yield_now();
+    }
+    assert!(named(&rt, RUN).focusable, "it can be tried again");
+    assert_eq!(rt.state.routines.pending_input_runs, 0);
+}

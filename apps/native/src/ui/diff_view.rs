@@ -285,7 +285,7 @@ fn edge(l: &Look, added: bool, line: &str) -> El {
         hatch = hatch.fill([[0.0, top + EDGE], [EDGE, top], [EDGE, top + step / 2.0], [0.0, top + EDGE + step / 2.0]],
             l.c("diff-del-mark"));
     }
-    bar.clip_rounded(0.0).shape(hatch)
+    bar.clip_rounded(crate::look::shape::DIFF_VIEW_EDGE_CLIP).shape(hatch)
 }
 
 pub(super) fn code_row(

@@ -926,3 +926,46 @@ fn the_window_is_woken_when_a_privacy_job_ends() {
     assert!(poll(&mut s));
     assert!(matches!(&s.settings_panel.privacy.backup, BackupUiState::BackedUp(_)));
 }
+
+#[cfg(test)]
+#[test]
+fn a_finished_prune_measures_the_storage_again_and_a_preview_for_other_days_is_dropped() {
+    let root = std::env::temp_dir().join(format!("locust-prune-done-{}", locust_core::invariants::unique_nanos()));
+    let mut s = State::default();
+    s.data = Some(Store::new(root.join("native"), root.join("electron")).unwrap());
+    let preview = |days| move || PrivacyAnswer::Retention(RetentionUiState::Preview {
+        days, summary: "Two turns.".into(), ids: vec![],
+    });
+    s.settings_panel.privacy.retention_days = 90;
+    // The person picked 90 days while the count for 30 was still being made.
+    start(&mut s, PrivacyWork::Retention, preview(30));
+    finish_privacy_test_work(&mut s);
+    assert!(matches!(s.settings_panel.privacy.retention, RetentionUiState::Idle), "an answer about other days is not shown");
+    start(&mut s, PrivacyWork::Retention, preview(90));
+    finish_privacy_test_work(&mut s);
+    assert!(matches!(s.settings_panel.privacy.retention, RetentionUiState::Preview { days: 90, .. }));
+    assert!(s.settings_panel.privacy.storage.is_none(), "a preview deletes nothing, so nothing is measured");
+
+    start(&mut s, PrivacyWork::Retention, || PrivacyAnswer::Retention(RetentionUiState::Done("Deleted 2 turns.".into())));
+    finish_privacy_test_work(&mut s);
+    assert!(matches!(s.settings_panel.privacy.storage, Some(Ok(_))), "the storage lines are read again");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(test)]
+#[test]
+fn a_failed_backup_is_said_in_red() {
+    for dark in [true, false] {
+        let mut s = State::default();
+        s.settings_panel.privacy.backup = BackupUiState::Error("The folder is full.".into());
+        let view: fn(&State, &mut Cx<State>) -> El = if dark {
+            |s, _| backup_section(s, &Palette::new(true))
+        } else {
+            |s, _| backup_section(s, &Palette::new(false))
+        };
+        let mut rt = rune::Runtime::new(s, view, (680.0, 800.0), rune::Env::new(dark, 1.0));
+        rt.frame(0.0);
+        let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("backup-error")).unwrap();
+        assert_eq!(said.text_color, Some(crate::look::tokens(dark).color("red-text")));
+    }
+}

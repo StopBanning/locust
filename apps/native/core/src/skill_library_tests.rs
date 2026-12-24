@@ -598,3 +598,16 @@ fn remove_waits_for_a_keep_in_another_library_instance() {
 fn two_keeps_share_the_lock_even_if_the_folder_is_created_between_instances() {
     overlapping_library_writes(false);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_library_reached_through_a_link_shares_the_real_folders_lock() {
+    let home = std::env::temp_dir().join(format!("locust-library-link-{}", crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(home.join("real")).unwrap();
+    std::os::unix::fs::symlink(home.join("real"), home.join("link")).unwrap();
+    let real = library_lock(&home.join("real/library"));
+    // The library itself is not there yet: only the folder above it is a link.
+    assert!(Arc::ptr_eq(&real, &library_lock(&home.join("link/library"))));
+    assert!(!Arc::ptr_eq(&real, &library_lock(&home.join("real/other"))));
+    let _ = std::fs::remove_dir_all(home);
+}

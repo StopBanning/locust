@@ -739,6 +739,9 @@ fn retry_does_not_reach_the_store_while_keep_is_waiting_for_its_receipt() {
     assert!(rt.state.compare.problem.is_none());
     press(&mut rt, "compare-retry-b");
     assert!(rt.state.compare.problem.is_none(), "the blocked press must not call retry");
+    // A press already on its way when the Keep began finds the button gone but the call made.
+    rt.update(|s, _| retry_column(s, CompareSlotId::B));
+    assert!(rt.state.compare.problem.is_none(), "a retry that arrives anyway is held too");
     assert!(in_state(&rt, "compare-retry-b", "disabled"));
     assert!(in_state(&rt, "compare-keep-a", "disabled"));
     let id = rt.state.compare.active_id.clone().unwrap();
