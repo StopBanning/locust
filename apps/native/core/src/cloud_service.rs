@@ -777,7 +777,9 @@ impl Inner {
                 .computers(CloudComputerHost::list)
                 .map(Reply::Computers),
             Request::ForFolder(folder) => turns.for_folder(&folder).map(Reply::Folder),
-            Request::Of(id) => Ok(Reply::Of(turns.of(&id))),
+            Request::Of(id) => crate::cloud_turns::checked_recorded_of(
+                &self.paths.native_turns, &self.paths.electron_turns, &id,
+            ).map(Reply::Of).map_err(other),
             Request::Turns(ids) => Ok(Reply::Turns(turns.turns(&strs(&ids)))),
             Request::Patch(id) => Ok(Reply::Patch(turns.patch(&id))),
             Request::Apply(id) => Ok(Reply::TurnAction(turns.apply(&id))),

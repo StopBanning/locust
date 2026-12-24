@@ -936,3 +936,48 @@ fn dispatch_does_not_claim_a_settlement_whose_receipt_could_not_be_saved() {
     assert!(matches!(completed(service.startup().unwrap()), Ok(Reply::Done)));
     assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::There));
 }
+
+#[test]
+fn attribution_never_calls_an_unreadable_cloud_receipt_local() {
+    let files = Files::new();
+    let ports = Arc::new(Fake { available: false, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+    let paths = files.paths();
+    let where_ran = || completed(service.request(Request::Of("mission_prior".into())).unwrap());
+    assert!(matches!(where_ran(), Ok(Reply::Of(None))));
+    // Native damage cannot be mistaken for an unchosen/local conversation.
+    fs::write(&paths.native_turns, "{broken").unwrap();
+    assert!(matches!(where_ran(), Err(CloudComputerError::Other(_))));
+    assert_eq!(fs::read(&paths.native_turns).unwrap(), b"{broken");
+    fs::remove_file(&paths.native_turns).unwrap();
+    // A directory occupying the receipt name is unreadable, not NotFound.
+    fs::create_dir(&paths.native_turns).unwrap();
+    assert!(matches!(where_ran(), Err(CloudComputerError::Other(_))));
+    fs::remove_dir(&paths.native_turns).unwrap();
+    // Valid Native absence is not enough if the companion file is damaged.
+    fs::write(&paths.electron_turns, "{broken").unwrap();
+    assert!(matches!(where_ran(), Err(CloudComputerError::Other(_))));
+    assert!(!paths.native_turns.exists());
+    assert!(!paths.receipt_file.exists());
+    assert_eq!(ports.looks.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn attribution_reads_an_electron_cloud_turn_without_importing_its_copy() {
+    let files = Files::new();
+    files.populate();
+    let paths = files.paths();
+    fs::remove_file(&paths.native_turns).unwrap();
+    let before = fs::read(&paths.electron_turns).unwrap();
+    let ports = Arc::new(Fake { available: false, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+    // cloud-turns.ts:334-338: of returns the task and computer for the old turn.
+    assert!(matches!(completed(service.request(Request::Of("mission_prior".into())).unwrap()),
+        Ok(Reply::Of(Some((task, computer)))) if task == "t_abcdef" && computer == "owned-space"));
+    assert!(matches!(completed(service.request(Request::Of("mission_other".into())).unwrap()),
+        Ok(Reply::Of(None))));
+    assert_eq!(fs::read(paths.electron_turns).unwrap(), before);
+    assert!(!paths.native_turns.exists(), "attribution is not a copy migration");
+    assert!(!paths.receipt_file.exists(), "attribution is not proof of current provider ownership");
+    assert_eq!(ports.looks.load(Ordering::Relaxed), 0);
+}

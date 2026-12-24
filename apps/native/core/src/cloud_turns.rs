@@ -734,6 +734,27 @@ pub fn recorded_of(file: &Path, mission_id: &str) -> Option<(String, String)> {
     Some((task.task_id.clone(), task.codespace.clone()))
 }
 
+/// Admission-facing attribution, unlike the historical display projection.
+/// An old Electron receipt proves where that earlier turn ran; it does not
+/// transfer its copy or give the Native engine permission to launch on it.
+pub(crate) fn checked_recorded_of(
+    native: &Path, electron: &Path, mission_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    const UNREADABLE: &str = "Locust could not tell where this cloud turn was recorded.";
+    for file in [native, electron] {
+        let store = read_for_admission(file).map_err(|_| UNREADABLE.to_owned())?;
+        let Some(turn) = store.turns.get(mission_id) else { continue };
+        let task = store.tasks.get(&turn.task_id).ok_or(UNREADABLE)?;
+        if task.task_id != turn.task_id || !task_id_re().is_match(&task.task_id)
+            || !safe_computer_identity(&task.codespace)
+        {
+            return Err(UNREADABLE.into());
+        }
+        return Ok(Some((task.task_id.clone(), task.codespace.clone())));
+    }
+    Ok(None)
+}
+
 pub(crate) fn recorded_state(file: &Path, mission_id: &str) -> Option<CloudTurnState> {
     let stored = read_store_at(file);
     let turn = stored.turns.get(mission_id)?;
