@@ -5,7 +5,17 @@ pub(super) struct Panel {
     pub(super) test_resume: Option<Result<(), String>>,
 
     pub open: bool,
-    pub tabs: Vec<terminal::Terminal>,
+    pub tabs: Vec<Tab>,
+    closing_tabs: Vec<ClosingTab>,
+    resume_jobs: Vec<ResumeJob>,
+    command_jobs: Vec<CommandJob>,
+    #[cfg(test)]
+    test_resume_work: Option<std::sync::Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>>,
+    #[cfg(test)]
+    test_bang: Option<std::sync::Arc<dyn Fn(&str, &terminal::TerminalContext) -> Result<own_command::Running, String> + Send + Sync>>,
+    #[cfg(test)]
+    test_close: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+
     pub active: usize,
     /// TerminalPanel.tsx:55–71 creates once at mount; hiding the panel keeps that mount and any pending shell.
     mounted: bool,
@@ -38,6 +48,40 @@ pub(super) struct Panel {
     /// The shell chooser under the arrow (TerminalPanel.tsx `menuOpen`).
     pub menu: bool,
 }
+/// The panel keeps the mounted tab and its scrollback while the child
+/// is being ended on a worker. Only the process handle moves away.
+pub(super) struct Tab {
+    term: Option<terminal::Terminal>,
+    pub folder: std::path::PathBuf,
+    pub screen: std::sync::Arc<std::sync::Mutex<vt100::Parser>>,
+    pub exit: Option<u32>,
+}
+impl From<terminal::Terminal> for Tab {
+    fn from(term: terminal::Terminal) -> Self {
+        Self { folder: term.folder.clone(), screen: term.screen.clone(), exit: term.exit, term: Some(term) }
+    }
+}
+impl Tab {
+    fn input(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.term.as_mut().map_or(Ok(()), |term| term.input(bytes))
+    }
+    fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
+        self.term.as_mut().map_or(Ok(()), |term| term.resize(cols, rows))
+    }
+    fn poll(&mut self) -> Result<(), String> {
+        if let Some(term) = self.term.as_mut() { term.poll()?; self.exit = term.exit; }
+        Ok(())
+    }
+}
+type ScreenId = std::sync::Arc<std::sync::Mutex<vt100::Parser>>;
+struct ClosingTab { screen: ScreenId, job: Latest<()> }
+struct ResumeJob { mission: String, offer: Option<TerminalOffer>, job: Latest<Result<(), String>> }
+struct CommandJob {
+    index: usize,
+    stopping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    job: Latest<(Result<own_command::Running, String>, OpenPermit)>,
+}
+
 type OpenTerminal = Result<(terminal::Terminal, String), String>;
 #[cfg(test)]
 type TestOpen = dyn Fn(&terminal::TerminalContext, &Shell) -> Result<terminal::Terminal, String> + Send + Sync;
@@ -55,9 +99,10 @@ struct OpenLifecycle {
 #[derive(Default)]
 struct Opening {
     pending: usize,
+    spawning: usize,
     closing: bool,
 }
-struct OpenPermit(OpenHost);
+struct OpenPermit(OpenHost, bool);
 
 impl OpenHost {
     fn reserve(&self, mounted: usize) -> Result<OpenPermit, &'static str> {
@@ -65,13 +110,20 @@ impl OpenHost {
         if opening.closing {
             return Err("Locust is closing. No terminal was started.");
         }
-        if mounted.saturating_add(opening.pending) >= MOST_TABS {
+        if mounted.saturating_add(opening.spawning) >= MOST_TABS {
             return Err("Close a terminal tab before opening another.");
         }
         opening.pending += 1;
-        Ok(OpenPermit(self.clone()))
+        opening.spawning += 1;
+        Ok(OpenPermit(self.clone(), true))
     }
 
+    fn track(&self) -> Result<OpenPermit, &'static str> {
+        let mut opening = crate::invariants::lock(&self.0.opening);
+        if opening.closing { return Err("Locust is closing. No terminal was started."); }
+        opening.pending += 1;
+        Ok(OpenPermit(self.clone(), false))
+    }
     fn close(&self) {
         crate::invariants::lock(&self.0.opening).closing = true;
     }
@@ -90,6 +142,7 @@ impl Drop for OpenPermit {
     fn drop(&mut self) {
         let mut opening = crate::invariants::lock(&self.0.0.opening);
         opening.pending -= 1;
+        if self.1 { opening.spawning -= 1; }
         self.0.0.settled.notify_all();
     }
 }
@@ -157,6 +210,7 @@ fn terminal_context(s: &State) -> terminal::TerminalContext {
     }
 }
 
+#[cfg(test)]
 fn folder(s: &State) -> Option<std::path::PathBuf> {
     resolve_folder(s.data.clone(), &terminal_context(s))
 }
@@ -269,7 +323,7 @@ fn poll_open(s: &mut State) -> bool {
     match answer {
         Ok((term, shell)) => {
             s.terminal.meta.resize_with(s.terminal.tabs.len(), TabMeta::default);
-            s.terminal.tabs.push(term);
+            s.terminal.tabs.push(term.into());
             s.terminal.meta.push(TabMeta { shell, exit_written: false });
             s.terminal.active = s.terminal.tabs.len() - 1;
             s.terminal.selection = None;
@@ -287,20 +341,52 @@ fn tab_shell(s: &State, i: usize) -> String {
 /// TerminalPanel.tsx's close: the tab goes and, if it was the open one, the last tab left opens (`next.at(-1)`); a tab
 /// before the open one closing leaves the same tab open.
 pub(super) fn close_tab(s: &mut State, i: usize) {
-    if i >= s.terminal.tabs.len() {
-        return;
+    let Ok(permit) = s.terminal.opening.track() else { return };
+    let Some(tab) = s.terminal.tabs.get_mut(i) else { return };
+    let Some(term) = tab.term.take() else { return };
+    let screen = tab.screen.clone();
+    let job = s.review_job.sibling();
+    #[cfg(test)]
+    let hold = s.terminal.test_close.clone();
+    job.request((term, permit), move |(term, _permit)| {
+        #[cfg(test)]
+        if let Some(hold) = hold { hold(); }
+        drop(term);
+    });
+    s.terminal.closing_tabs.push(ClosingTab { screen, job });
+}
+
+fn poll_close_tabs(s: &mut State) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.terminal.closing_tabs.len() {
+        if s.terminal.closing_tabs[at].job.take().is_none() { at += 1; continue; }
+        let closed = s.terminal.closing_tabs.swap_remove(at);
+        if let Some(i) = s.terminal.tabs.iter().position(|tab| std::sync::Arc::ptr_eq(&tab.screen, &closed.screen)) {
+            finish_close_tab(s, i);
+        }
+        changed = true;
     }
+    changed
+}
+
+#[cfg(test)]
+fn wait_closed(s: &mut State) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !s.terminal.closing_tabs.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the shell did not close");
+        poll_close_tabs(s);
+        std::thread::yield_now();
+    }
+}
+fn finish_close_tab(s: &mut State, i: usize) {
     s.terminal.tabs.remove(i);
-    if i < s.terminal.meta.len() {
-        s.terminal.meta.remove(i);
-    }
+    if i < s.terminal.meta.len() { s.terminal.meta.remove(i); }
     let left = s.terminal.tabs.len();
     if i == s.terminal.active {
         s.terminal.active = left.saturating_sub(1);
         s.terminal.selection = None;
-    } else if i < s.terminal.active {
-        s.terminal.active -= 1;
-    }
+    } else if i < s.terminal.active { s.terminal.active -= 1; }
 }
 /// App.tsx:3030,9379–9380,10383 at 3f8b2e0b2: the title-bar gate is the
 /// run held for the shown key, including a settled run reopened in the thread.
@@ -387,37 +473,110 @@ pub(super) fn run_command(s: &mut State) {
     let command = own_command::bang(&s.draft.text)
         .unwrap_or_default()
         .to_owned();
-    let folder = folder(s);
-    let result = own_command::validate(&command, folder.as_deref())
-        .and_then(|_| {
-            folder
-                .as_deref()
-                .ok_or_else(|| "Choose a folder first. Nothing was run.".to_owned())
-        })
-        .and_then(|folder| own_command::Running::start(&command, folder));
-    match result {
-        Ok(r) => {
-            s.terminal.commands.push(Entry {
-                key: key(s),
-                command,
-                running: Some(r),
-                result: None,
-                carried: false,
-            });
-            s.draft.clear();
-        }
-        Err(e) => s.composer_note = Some(e),
-    }
+    let Ok(permit) = s.terminal.opening.track() else { return };
+    let index = s.terminal.commands.len();
+    let origin = key(s);
+    let store = s.data.clone();
+    let context = terminal_context(s);
+    let stopping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stopping.clone();
+    let job = s.review_job.sibling();
+    #[cfg(test)]
+    let stand_in = s.terminal.test_bang.clone();
+    job.request((command.clone(), store, context, permit), move |(command, store, context, permit)| {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if permit.0.closing() { return Err("Locust is closing. Nothing was run.".into()); }
+            #[cfg(test)]
+            let result = if let Some(run) = stand_in { run(&command, &context) } else { start_bang(&command, store, &context, &stopped) };
+            #[cfg(not(test))]
+            let result = start_bang(&command, store, &context, &stopped);
+            let mut r = result?;
+            if permit.0.closing() { drop(r); return Err("Locust is closing. The command was ended.".into()); }
+            if stopped.load(std::sync::atomic::Ordering::Acquire) { r.stop(); }
+            Ok(r)
+        })).unwrap_or_else(|_| Err("That command could not be started. Nothing was run.".into()));
+        (answer, permit)
+    });
+    s.terminal.commands.push(Entry { key: origin, command, running: None, result: None, carried: false });
+    s.terminal.command_jobs.push(CommandJob { index, stopping, job });
+    s.draft.clear();
 }
+
+fn start_bang(command: &str, store: Option<locust_core::store::Store>, context: &terminal::TerminalContext, stopped: &std::sync::atomic::AtomicBool) -> Result<own_command::Running, String> {
+    let folder = resolve_folder(store, context);
+    own_command::validate(command, folder.as_deref())?;
+    let folder = folder.as_deref().ok_or_else(|| "Choose a folder first. Nothing was run.".to_owned())?;
+    if stopped.load(std::sync::atomic::Ordering::Acquire) { return Err("That command could not be started. Nothing was run.".into()); }
+    own_command::Running::start(command, folder)
+}
+
+fn stop_command(s: &mut State, index: usize) {
+    use std::sync::atomic::Ordering;
+    if let Some(held) = s.terminal.command_jobs.iter().find(|worked| worked.index == index) {
+        held.stopping.store(true, Ordering::Release);
+        return;
+    }
+    let Ok(permit) = s.terminal.opening.track() else { return };
+    let Some(running) = s.terminal.commands.get_mut(index).and_then(|e| e.running.take()) else { return };
+    let job = s.review_job.sibling();
+    job.request((running, permit), |(mut running, permit)| {
+        let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { running.stop(); running }))
+            .map_err(|_| "That command could not be stopped.".into());
+        (answer, permit)
+    });
+    s.terminal.command_jobs.push(CommandJob { index, stopping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)), job });
+}
+
+fn poll_command_jobs(s: &mut State) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.terminal.command_jobs.len() {
+        let Some((answer, _permit)) = s.terminal.command_jobs[at].job.take() else { at += 1; continue; };
+        let held = s.terminal.command_jobs.swap_remove(at);
+        match answer {
+            Ok(running) => {
+                let needs_stop = held.stopping.load(std::sync::atomic::Ordering::Acquire) && !running.stopped;
+                s.terminal.commands[held.index].running = Some(running);
+                if needs_stop { stop_command(s, held.index); }
+            }
+            Err(why) => {
+                let stopped = held.stopping.load(std::sync::atomic::Ordering::Acquire);
+                s.terminal.commands[held.index].result = Some(own_command::ResultRow {
+                    output: if stopped { String::new() } else { why }, omitted: None,
+                    exit: if stopped { None } else { Some(1) }, stopped, elapsed: 0,
+                });
+            }
+        }
+        changed = true;
+    }
+    changed
+}
+/// A recovery redraw keeps the same owned terminal host and outstanding receipts.
+pub(super) fn keep_workers(old: &mut Panel, fresh: &mut Panel) {
+    fresh.tabs = std::mem::take(&mut old.tabs);
+    fresh.commands = std::mem::take(&mut old.commands);
+    fresh.meta = std::mem::take(&mut old.meta);
+    fresh.active = old.active;
+    fresh.open_job = old.open_job.take();
+    fresh.opening = std::mem::take(&mut old.opening);
+    fresh.closing_tabs = std::mem::take(&mut old.closing_tabs);
+    fresh.resume_jobs = std::mem::take(&mut old.resume_jobs);
+    fresh.command_jobs = std::mem::take(&mut old.command_jobs);
+    fresh.mounted = old.mounted;
+}
+
 /// End every tab and bang command (Electron `createTerminalHost(...).dispose`).
 pub(super) fn dispose(s: &mut State) {
+    s.terminal.opening.close();
     for entry in &mut s.terminal.commands {
         if let Some(running) = &mut entry.running {
             running.stop();
         }
     }
     s.terminal.commands.clear();
-    s.terminal.opening.close();
+    s.terminal.command_jobs.clear();
+    s.terminal.closing_tabs.clear();
+    s.terminal.resume_jobs.clear();
     // Clear any queued/landed result before waiting; a spawn already on a worker
     // still holds its permit until its PTY has been ended on that worker.
     s.terminal.open_job = None;
@@ -459,8 +618,11 @@ fn ask_terminal_back(s: &mut State, can_ask: bool) {
     }
 }
 
+pub(super) fn poll_workers(s: &mut State) -> bool {
+    poll_open(s) | poll_close_tabs(s) | poll_command_jobs(s)
+}
 pub(super) fn poll(s: &mut State) -> bool {
-    let mut changed = poll_open(s) || s.terminal.open;
+    let mut changed = poll_workers(s) | s.terminal.open;
     // Take a landed answer before sending another request. Latest would otherwise drop it.
     let can_ask = !s.terminal.catchup.is_pending();
     if can_ask && let Some(result) = s.terminal.catchup.take() {
@@ -614,11 +776,7 @@ pub(super) fn commands(s: &State, p: &Palette) -> El {
             bar = bar.child(
                 crate::look::controls::button(&l, "Stop", crate::look::controls::Tone::Neutral, false)
                     .key(format!("command-stop-{i}")).label("Stop this command")
-                    .on_press(move |s: &mut State| {
-                        if let Some(r) = s.terminal.commands.get_mut(i).and_then(|e| e.running.as_mut()) {
-                            r.stop();
-                        }
-                    }),
+                    .on_press(move |s: &mut State| stop_command(s, i)),
             );
         }
         let entry = entry.child(bar);
@@ -946,6 +1104,7 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
                 s.terminal.selection = None;
             });
         let tab = if on { tab.fill(l.c("bg-selected")) } else { tab };
+        let screen = t.screen.clone();
         let close = row()
             .key(format!("terminal-close-{i}"))
             .padding(8.)
@@ -955,7 +1114,11 @@ pub(super) fn view_in(s: &State, p: &Palette, window: Option<f32>) -> El {
             .help("Close terminal and end its shell")
             .focusable(true)
             .cursor(rune::Cursor::Pointer)
-            .on_press(move |s: &mut State| close_tab(s, i));
+            .on_press(move |s: &mut State| {
+                if let Some(index) = s.terminal.tabs.iter().position(|tab| std::sync::Arc::ptr_eq(&tab.screen, &screen)) {
+                    close_tab(s, index);
+                }
+            });
         tabs = tabs.child(row().child(tab).child(close));
     }
     let (cell_w, cell_h) = cell_size();
@@ -1197,16 +1360,59 @@ pub(super) fn shown_terminal(s: &State) -> Option<TerminalOffer> {
 /// Open in terminal, from the More actions menu: the conversation's session resumed in its runtime's own interface.
 /// Whether it opens, and the reason when it does not, is Electron's `terminalRequestFor`
 /// (`runtime_terminal::terminal_request_for`), over what this window knows of the conversation.
-pub(super) fn open_in_terminal(s: &mut State, tx: &mut Tx) {
+pub(super) fn open_in_terminal(s: &mut State, _tx: &mut Tx) {
     let Some(open_id) = s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()) else { return };
+    if s.terminal.resume_jobs.iter().any(|job| job.mission == open_id) { return; }
     s.row_notices.begin_terminal();
     let offer = shown_terminal(s);
     let running = turn_running(s);
     let owner = selected_conversation(s).map(|(t, _)| (t.id.clone(), t.name.clone()));
-    let place = folder(s).map(|f| f.to_string_lossy().into_owned());
+    let context = terminal_context(s);
+    let store = s.data.clone();
+    #[cfg(test)]
+    let answer = s.terminal.test_resume.clone();
+    #[cfg(test)]
+    let stand_in = s.terminal.test_resume_work.clone();
+    let job = s.review_job.sibling();
+    job.request((open_id.clone(), running, owner, context, store), move |(open_id, running, owner, context, store)| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(answer) = answer { return answer; }
+            #[cfg(test)]
+            if let Some(resume) = stand_in { return resume(&open_id); }
+            resume_terminal(open_id, running, owner, context, store)
+        })).unwrap_or_else(|_| Err("The terminal could not be opened. The conversation is here, as it was.".into()))
+    });
+    s.terminal.resume_jobs.push(ResumeJob { mission: open_id, offer, job });
+}
+
+pub(super) fn poll_resume(s: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.terminal.resume_jobs.len() {
+        let Some(answer) = s.terminal.resume_jobs[at].job.take() else { at += 1; continue; };
+        let held = s.terminal.resume_jobs.swap_remove(at);
+        match answer {
+            Ok(()) => s.row_notices.success(held.offer.as_ref().map(|o| o.opened("Terminal")).unwrap_or_else(|| "Opened in Terminal.".into()), tx),
+            Err(e) => s.row_notices.refuse_terminal(e, tx),
+        }
+        changed = true;
+    }
+    changed
+}
+
+fn resume_terminal(open_id: String, running: bool, owner: Option<(String, String)>,
+    context: terminal::TerminalContext, store: Option<locust_core::store::Store>) -> Result<(), String> {
+    // index.ts:5469–5484: the host's active set is the authority,
+    // not just the window's last running picture. The old shown-live
+    // check still refuses a press made while the shown run was active.
+    let newest = native::real_tip(&open_id).ok();
+    let live = locust_core::engine_api::api().running();
+    let running = running || live.iter().any(|id| id == &open_id || newest.as_ref() == Some(id));
+    let place = if running { None } else { resolve_folder(store, &context).map(|f| f.to_string_lossy().into_owned()) };
     // The conversation's newest run, read from the ledger once, and only when it is asked for.
     let loaded = std::cell::OnceCell::new();
-    let ledger = || loaded.get_or_init(|| native::real_tip(&open_id).and_then(|newest| runtime_terminal::mission(&newest)).ok()).as_ref();
+    let ledger = || loaded.get_or_init(|| newest.as_ref().and_then(|newest| runtime_terminal::mission(newest).ok())).as_ref();
     let resume = || {
         let request = runtime_terminal::terminal_request_for(
             &open_id,
@@ -1249,14 +1455,7 @@ pub(super) fn open_in_terminal(s: &mut State, tx: &mut Tx) {
         let script = dir.join(format!("terminal-{}.command", native::uuid_v4().map_err(|e| e.to_string())?));
         runtime_terminal::open_with_env(file, &args, std::path::Path::new(&request.cwd), &script, &store, &env_pairs)
     };
-    #[cfg(test)]
-    let result = s.terminal.test_resume.clone().unwrap_or_else(resume);
-    #[cfg(not(test))]
-    let result = resume();
-    match result {
-        Ok(()) => s.row_notices.success(offer.as_ref().map(|o| o.opened("Terminal")).unwrap_or_else(|| "Opened in Terminal.".into()), tx),
-        Err(e) => s.row_notices.refuse_terminal(e, tx),
-    }
+    resume()
 }
 
 #[cfg(test)]

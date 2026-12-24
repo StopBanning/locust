@@ -82,8 +82,9 @@ fn close_and_app_disposal_end_only_tabs_owned_by_that_request() {
     let (first, first_pid) = owned_shell(&temp.0, "first.pid");
     let (second, second_pid) = owned_shell(&temp.0, "second.pid");
     let mut state = State::default();
-    state.terminal.tabs.extend([first, second]);
+    state.terminal.tabs.extend([first.into(), second.into()]);
     close_tab(&mut state, 0);
+    super::wait_closed(&mut state);
     assert!(!listed(&first_pid), "close must end and reap the specified shell");
     assert!(listed(&second_pid), "close must leave the other shell running");
     crate::on_quit(&mut state, &mut Tx::default());

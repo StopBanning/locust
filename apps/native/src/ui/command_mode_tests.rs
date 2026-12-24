@@ -75,6 +75,12 @@ fn shows_the_persons_command_its_output_and_its_exit_code_and_stop_only_while_it
     for _ in 0..6 {
         rt.frame(0.016);
     }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !rt.state.terminal.command_jobs.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the Stop worker did not answer");
+        rt.update_if(|s, _| poll_command_jobs(s));
+        std::thread::yield_now();
+    }
     assert!(rt.state.terminal.commands[0].running.as_ref().is_some_and(|r| r.stopped), "the press reached Stop");
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while rt.state.terminal.commands[0].result.is_none() {

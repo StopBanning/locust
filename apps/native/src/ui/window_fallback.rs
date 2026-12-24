@@ -80,8 +80,7 @@ fn reload(s: &mut State) {
     crate::invariants::lock(&fresh.browser.host).open = false;
     fresh.phone_anywhere = s.phone_anywhere.take();
     fresh.phone_anywhere_link = std::mem::take(&mut s.phone_anywhere_link);
-    fresh.terminal.tabs = std::mem::take(&mut s.terminal.tabs);
-    fresh.terminal.commands = std::mem::take(&mut s.terminal.commands);
+    crate::terminal_panel::keep_workers(&mut s.terminal, &mut fresh.terminal);
     crate::settings_panel::keep_update_service(s, &mut fresh);
     *s = fresh;
     // Normal startup reloads the profile from disk, restarts presentation jobs, and wires their wakeups.

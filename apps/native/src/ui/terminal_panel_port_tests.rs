@@ -234,7 +234,7 @@ fn at_eight_tabs_new_terminal_is_disabled() {
     let mut rt = panel(1600.0, true, |s| {
         for _ in 0..8 {
             let (t, dir) = shell("sleep 30");
-            s.terminal.tabs.push(t);
+            s.terminal.tabs.push(t.into());
             dirs.push(dir);
         }
     });
@@ -261,7 +261,7 @@ fn a_tab_says_its_shell_and_folder_and_its_close_names_the_shell() {
     let leaf = dir.file_name().unwrap().to_string_lossy().into_owned();
     let full = t.folder.to_string_lossy().into_owned();
     let mut rt = panel(1600.0, true, move |s| {
-        s.terminal.tabs.push(t);
+        s.terminal.tabs.push(t.into());
         s.terminal.meta = vec![crate::terminal_panel::TabMeta { shell: "zsh".into(), exit_written: false }];
     });
     let tab = info(&rt, "terminal-tab-0");
@@ -290,8 +290,8 @@ fn the_open_tab_is_on_the_selected_ground_and_the_others_muted() {
     let (a, d1) = shell("sleep 30");
     let (b, d2) = shell("sleep 30");
     let mut rt = panel(1600.0, true, move |s| {
-        s.terminal.tabs.push(a);
-        s.terminal.tabs.push(b);
+        s.terminal.tabs.push(a.into());
+        s.terminal.tabs.push(b.into());
         s.terminal.active = 1;
     });
     let open = info(&rt, "terminal-tab-1");
@@ -322,18 +322,21 @@ fn closing_the_open_tab_opens_the_last_and_closing_another_keeps_the_open_one() 
     let mut dirs = vec![];
     for name in ["a", "b", "c", "d"] {
         let (t, dir) = shell("sleep 30");
-        s.terminal.tabs.push(t);
+        s.terminal.tabs.push(t.into());
         s.terminal.meta.push(crate::terminal_panel::TabMeta { shell: name.into(), exit_written: false });
         dirs.push(dir);
     }
     s.terminal.active = 2;
     crate::terminal_panel::close_tab(&mut s, 0);
+    super::wait_closed(&mut s);
     assert_eq!(s.terminal.meta[s.terminal.active].shell, "c", "the same tab stays open");
     let open = s.terminal.active;
     crate::terminal_panel::close_tab(&mut s, open);
+    super::wait_closed(&mut s);
     assert_eq!(s.terminal.meta[s.terminal.active].shell, "d", "the last tab left opens");
     s.terminal.active = 0;
     crate::terminal_panel::close_tab(&mut s, 0);
+    super::wait_closed(&mut s);
     assert_eq!(s.terminal.meta[s.terminal.active].shell, "d");
     s.terminal.tabs.clear();
     for d in dirs {
@@ -361,7 +364,7 @@ fn the_message_and_an_error_are_secondary_at_thirteen_with_twelve_of_padding() {
 fn a_shell_that_ends_says_so_in_its_own_screen() {
     let (t, dir) = shell("exit 3");
     let mut s = State::default();
-    s.terminal.tabs.push(t);
+    s.terminal.tabs.push(t.into());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while s.terminal.tabs[0].exit.is_none() || !s.terminal.meta.first().is_some_and(|m| m.exit_written) {
         crate::terminal_panel::poll(&mut s);
@@ -423,7 +426,7 @@ fn the_cursor_is_primary_and_a_selection_has_primary_letters() {
     let (t, dir) = shell("printf 'xy'; sleep 30");
     wait_for(&t.screen, "xy");
     let rt = panel(1600.0, true, move |s| {
-        s.terminal.tabs.push(t);
+        s.terminal.tabs.push(t.into());
         s.terminal.selection = Some((0, 1));
     });
     let x = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("x")).unwrap();
@@ -450,7 +453,7 @@ fn ctrl_c_with_nothing_selected_goes_to_the_shell() {
     wait_for(&t.screen, "ready");
     let mut s = State::default();
     s.terminal.open = true;
-    s.terminal.tabs.push(t);
+    s.terminal.tabs.push(t.into());
     let mut rt = rune::Runtime::new(s, |s, _| crate::terminal_panel::view(s, &Palette::new(true)), (1200.0, 600.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
     let (x, y) = rt.find("terminal-screen").unwrap();
@@ -481,7 +484,7 @@ fn the_wheel_moves_through_the_scrollback() {
     let (t, dir) = shell("seq 1 300; printf done; sleep 30");
     wait_for(&t.screen, "done");
     let screen = t.screen.clone();
-    let mut rt = panel(1600.0, true, move |s| s.terminal.tabs.push(t));
+    let mut rt = panel(1600.0, true, move |s| s.terminal.tabs.push(t.into()));
     let e = info(&rt, "terminal-screen");
     rt.pointer_move(e.rect[0] + 40.0, e.rect[1] + 40.0);
     rt.wheel_xy(e.rect[0] + 40.0, e.rect[1] + 40.0, 0.0, 200.0);

@@ -3209,6 +3209,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
     let rail_flash = prompt_rail::poll(s, now, tx);
     let exchange_stopped = exchange_strip::poll(s);
     let folder_opened = header_menu::poll_folder_open(s);
+    let terminal_resumed = terminal_panel::poll_resume(s, tx) | terminal_panel::poll_workers(s);
     let deleted = sidebar::poll_deleting(s);
     let closing = quit_guard_dialog::poll_close(s, tx);
     let copy_removed = own_copies::poll_remove(s);
@@ -3217,7 +3218,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
     let record_saved = save_record::poll(s, tx);
     let copies_saved = handed_files::poll_copies(s, tx);
     let text_attached = composer_wiring::poll_text_attachments(s);
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached;
+    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened | terminal_resumed | approval_answered | deleted | closing | copy_removed | folders_applied | record_saved | copies_saved | text_attached;
     if s.demo {
         return seen;
     }
