@@ -4,8 +4,12 @@
 //! `locust_core::agent_accounts`'s.
 
 use super::*;
-use locust_core::agent_accounts::{Account, AccountState, Accounts, Agent, Change, Snapshot};
-use std::sync::{Arc, mpsc};
+use locust_core::agent_accounts::{Account, AccountState, Agent, Change, Snapshot};
+#[cfg(any(test, feature = "tooling"))]
+use locust_core::agent_accounts::Accounts;
+use std::sync::mpsc;
+#[cfg(any(test, feature = "tooling"))]
+use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

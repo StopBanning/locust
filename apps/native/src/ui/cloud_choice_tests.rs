@@ -687,8 +687,9 @@ fn job214_d4_a_pending_cloud_conversion_has_its_own_queue_address_until_the_rece
 }
 
 /// A box on the cloud with its queue read from disk, in a conversation whose last turn ran on this computer.
-fn cloud_box_with_queue(rows: serde_json::Value) -> (World, Runtime<State>, std::sync::mpsc::Receiver<()>) {
-    let (world, mut rt) = cloud_send_box("codex");
+fn cloud_box_with_queue(rows: serde_json::Value) -> (World, Box<Runtime<State>>, std::sync::mpsc::Receiver<()>) {
+    let (world, rt) = cloud_send_box("codex");
+    let mut rt = Box::new(rt); // a whole window by value in every caller is too much for a test thread
     let (wake, landed) = std::sync::mpsc::channel();
     rt.update(|s, _| {
         s.engine = Some(crate::Kind::Native);
