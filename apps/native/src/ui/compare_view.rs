@@ -193,6 +193,8 @@ pub(super) struct CompareState {
     draft_admission: Option<Admission<DraftReceipt>>,
     retry_admission: Option<(CompareSlotId, Admission<ColumnReceipt>)>,
     add_admission: Option<Admission<ColumnReceipt>>,
+    tune_admission: Option<(bool, Admission<String>)>,
+    tune_note_save: Option<Admission<locust_core::tune::PublicTuneLesson>>,
     pub(super) drafting: bool,
     pub(super) draft_mission_id: Option<String>,
     draft_compare_id: Option<String>,
@@ -846,6 +848,8 @@ pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
     if let Some(admission) = &s.compare.draft_admission { admission.job.set_waker(waker.clone()); }
     if let Some((_, admission)) = &s.compare.retry_admission { admission.job.set_waker(waker.clone()); }
     if let Some(admission) = &s.compare.add_admission { admission.job.set_waker(waker.clone()); }
+    if let Some((_, admission)) = &s.compare.tune_admission { admission.job.set_waker(waker.clone()); }
+    if let Some(admission) = &s.compare.tune_note_save { admission.job.set_waker(waker.clone()); }
     s.compare.file_work.set_waker(waker);
 }
 
@@ -1775,6 +1779,44 @@ fn land_column_admission(s: &mut State, held: Admission<ColumnReceipt>, fallback
 
 fn poll_admissions(s: &mut State) -> bool {
     let mut changed = false;
+    if s.compare.tune_note_save.as_ref().is_some_and(|held| !held.job.is_pending()) {
+        let held = s.compare.tune_note_save.take().unwrap();
+        let answer = held.job.take();
+        if held.same_store(s) {
+            match answer {
+                Some(Ok(saved)) => {
+                    s.compare.tune_note_saved = Some(saved);
+                    s.compare.tune_note_status = None;
+                }
+                Some(Err(why)) => s.compare.tune_note_error = Some(why),
+                None => s.compare.tune_note_error = Some(locust_core::tune::TUNE_LESSON_FALLBACK.into()),
+            }
+        }
+        changed = true;
+    }
+    if s.compare.tune_admission.as_ref().is_some_and(|(_, held)| !held.job.is_pending()) {
+        let (combine, held) = s.compare.tune_admission.take().unwrap();
+        let answer = held.job.take();
+        if held.same_store(s) {
+            let answer = answer.unwrap_or_else(|| Err(if combine {
+                locust_core::tune::TUNE_COMBINE_FALLBACK
+            } else { locust_core::tune::TUNE_LESSON_FALLBACK }.into()));
+            if combine {
+                s.compare.tune_combine_compare_id = Some(held.compare_id);
+                match answer {
+                    Ok(id) => { s.compare.tune_combine_mission_id = Some(id); s.compare.tune_combine_error = None; }
+                    Err(why) => s.compare.tune_combine_error = Some(why),
+                }
+            } else {
+                s.compare.tune_note_compare_id = Some(held.compare_id);
+                match answer {
+                    Ok(id) => { s.compare.tune_note_mission_id = Some(id); s.compare.tune_note_error = None; }
+                    Err(why) => s.compare.tune_note_error = Some(why),
+                }
+            }
+        }
+        changed = true;
+    }
     if s.compare.retry_admission.as_ref().is_some_and(|(_, held)| !held.job.is_pending()) {
         let (_, held) = s.compare.retry_admission.take().unwrap();
         land_column_admission(s, held, "That column could not be asked again. Nothing was started.");
@@ -1834,7 +1876,7 @@ fn poll_admissions(s: &mut State) -> bool {
 fn await_admissions(s: &mut State) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while s.compare.judge_admission.is_some() || s.compare.draft_admission.is_some()
-        || s.compare.retry_admission.is_some() || s.compare.add_admission.is_some() {
+        || s.compare.retry_admission.is_some() || s.compare.add_admission.is_some() || s.compare.tune_admission.is_some() {
         assert!(std::time::Instant::now() < deadline, "the comparison's host receipt never arrived");
         poll_admissions(s);
         std::thread::yield_now();
@@ -2694,26 +2736,22 @@ pub(super) fn poll(s: &mut State) -> bool {
         match parsed {
             Some(parsed) if parsed.ok => {
                 s.compare.tune_note_edits = parsed.edits;
-                let saved = if let Some(lesson) = parsed.lesson.as_ref()
-                    && let Some(ref cmp) = cmp_opt
-                    && let Some(ref store) = s.data
-                    && let Some(tm_id) = cmp.teammate_id.as_deref()
+                s.compare.tune_note_status = parsed.message.map(str::to_owned);
+                if let Some(lesson) = parsed.lesson
+                    && let Some(cmp) = cmp_opt
+                    && let Some(store) = s.data.clone()
+                    && let Some(tm_id) = cmp.teammate_id
                 {
-                    locust_core::tune_lesson_store::add(
-                        store,
-                        locust_core::tune_lesson_store::NewTuneLesson {
-                            teammate_id: tm_id,
-                            compare_id: &cmp.compare_id,
-                            lesson,
-                        },
-                    )
-                    .map_err(|why| s.compare.tune_note_error = Some(why))
-                    .ok()
-                } else {
-                    None
-                };
-                s.compare.tune_note_status = if saved.is_none() { parsed.message.map(str::to_owned) } else { None };
-                s.compare.tune_note_saved = saved;
+                    let job = s.compare.file_work.sibling().own_workers();
+                    let here = store.clone();
+                    let id = cmp.compare_id;
+                    job.request((store, tm_id, id.clone(), lesson), |(store, tm_id, id, lesson)| {
+                        locust_core::tune_lesson_store::add(&store, locust_core::tune_lesson_store::NewTuneLesson {
+                            teammate_id: &tm_id, compare_id: &id, lesson: &lesson,
+                        })
+                    });
+                    s.compare.tune_note_save = Some(Admission { store: here, compare_id: id, job });
+                }
             }
             _ => {
                 s.compare.tune_note_status = Some(locust_core::tune::TUNE_LESSON_FALLBACK.to_owned());
@@ -5297,57 +5335,61 @@ pub(super) fn use_tune_skill(
         .map_err(|_| "That skill could not be saved. The teammate is unchanged.".to_owned())
 }
 
-pub(super) fn start_tune_combine(s: &mut State, cmp: &Compare) {
-    let Some(store) = s.data.clone() else { return };
+fn tune_side_busy(s: &State) -> bool {
+    s.compare.tune_admission.is_some() || s.compare.tune_note_save.is_some() || s.compare.tune_note_mission_id.is_some() || s.compare.tune_combine_mission_id.is_some()
+}
+
+fn start_tune_admission(
+    s: &mut State, store: crate::store::Store, cmp: &Compare, combine: bool,
+    prompt: impl FnOnce(&crate::store::Store) -> String + Send + 'static,
+) {
+    if tune_side_busy(s) { return }
     let Some(tm_id) = cmp.teammate_id.as_deref() else { return };
+    let Some(slot) = cmp.kept.as_ref().and_then(|kept| cmp.slots.iter().find(|slot| slot.slot == kept.slot)) else { return };
+    let tm = synthetic_teammate(s, Some(tm_id), &slot.route);
+    let folder = active_folder(s);
+    let route = slot.route.clone();
+    let here = store.clone();
+    let id = cmp.compare_id.clone();
+    let job = s.compare.file_work.sibling().own_workers();
+    job.request((store, cmp.clone(), tm, route, folder), move |(store, cmp, tm, route, folder)| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let tm_id = cmp.teammate_id.as_deref().ok_or("This teammate could not be read. Nothing was started.")?;
+            check_teammate_route_matches_tune(&store, &cmp, tm_id)?;
+            // The visible lesson may have been saved elsewhere between paint and press.
+            if !combine && locust_core::tune_lesson_store::list(&store, Some(tm_id)).iter().any(|lesson| lesson.compare_id == cmp.compare_id) {
+                return Err(locust_core::tune::TUNE_LESSON_FALLBACK.into());
+            }
+            let prompt = prompt(&store);
+            let model = (route.model != "account-default").then(|| route.model.clone());
+            let started = locust_core::engine_api::api().send(
+                native::Send { teammate: tm, conversation: None, prompt, model, effort: route.effort.clone() },
+                Origin { mode: Some(locust_core::approval::Mode::Ask), folder,
+                    runtime: Some(route.runtime.clone()), account: Some(route.account.clone()),
+                    slot: Some(SlotOrigin {
+                        key: format!("{}:{}", if combine { "tune-combine" } else { "tune-note" }, cmp.compare_id),
+                        cwd: None, instructions: None, skill: None, sealed: true,
+                    }), ..Default::default() },
+            )?;
+            Ok(started.conversation_id)
+        })).unwrap_or_else(|_| Err(if combine { locust_core::tune::TUNE_COMBINE_FALLBACK } else { locust_core::tune::TUNE_LESSON_FALLBACK }.into()))
+    });
+    s.compare.tune_admission = Some((combine, Admission { store: here, compare_id: id, job }));
+}
+
+pub(super) fn start_tune_combine(s: &mut State, cmp: &Compare) {
+    if tune_side_busy(s) { return }
+    let Some(store) = s.data.clone() else { return };
     let Some(setups) = locust_core::tune::combine_setups(cmp) else {
         s.compare.tune_combine_error = Some("No two edits are available to combine.".into());
         return;
     };
-    if let Err(why) = check_teammate_route_matches_tune(&store, cmp, tm_id) {
-        s.compare.tune_combine_error = Some(why);
-        return;
-    }
-    let Some(kept_slot) = cmp.kept.as_ref().and_then(|k| cmp.slots.iter().find(|s| s.slot == k.slot)) else {
-        return;
-    };
-    let prompt = locust_core::tune::tune_combine_prompt(&cmp.prompt, &setups);
-    let tm = synthetic_teammate(s, Some(tm_id), &kept_slot.route);
-    let folder = active_folder(s);
-    let model_opt = (kept_slot.route.model != "account-default").then(|| kept_slot.route.model.clone());
-    match locust_core::engine_api::api().send(
-        native::Send {
-            teammate: tm,
-            conversation: None,
-            prompt,
-            model: model_opt,
-            effort: kept_slot.route.effort.clone(),
-        },
-        Origin {
-            mode: Some(locust_core::approval::Mode::Ask),
-            folder,
-            runtime: Some(kept_slot.route.runtime.clone()),
-            account: Some(kept_slot.route.account.clone()),
-            slot: Some(SlotOrigin {
-                key: format!("tune-combine:{}", cmp.compare_id),
-                cwd: None,
-                instructions: None,
-                skill: None,
-                sealed: true,
-            }),
-            ..Default::default()
-        },
-    ) {
-        Ok(started) => {
-            s.compare.tune_combine_mission_id = Some(started.conversation_id);
-            s.compare.tune_combine_compare_id = Some(cmp.compare_id.clone());
-            s.compare.tune_combine_error = None;
-        }
-        Err(e) => s.compare.tune_combine_error = Some(e),
-    }
+    let ask = cmp.prompt.clone();
+    start_tune_admission(s, store, cmp, true, move |_| locust_core::tune::tune_combine_prompt(&ask, &setups));
 }
 
 pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
+    if tune_side_busy(s) { return }
     let Some(store) = s.data.clone() else { return };
     let Some(tm_id) = cmp.teammate_id.as_deref() else { return };
     let Some(kept) = cmp.kept.as_ref().map(|k| k.slot) else { return };
@@ -5361,10 +5403,6 @@ pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
         .is_some_and(|snap| !snap.running);
     if !kept_done {
         s.compare.tune_note_error = Some("Wait for the kept run to finish first. Nothing was started.".into());
-        return;
-    }
-    if let Err(why) = check_teammate_route_matches_tune(&store, cmp, tm_id) {
-        s.compare.tune_note_error = Some(why);
         return;
     }
     // A TUNE, MEASURED (0.811): each setup's record over every run, as its benchmark shows it, when it was run again.
@@ -5404,55 +5442,18 @@ pub(super) fn start_tune_note(s: &mut State, cmp: &Compare) {
         .collect();
     let kept_column = cmp.slots.iter().find(|c| c.slot == kept);
     let kept_name = kept_column.map(locust_core::compare::setup_name).unwrap_or_else(|| format!("Column {}", kept.upper()));
-    // Electron: the kept setup's words are the teammate's already (Use these instructions was pressed), Current aside.
-    let saved_instructions = crate::tune_teammate::read_teammate_saved(&store, tm_id).map(|t| t.1).unwrap_or_default();
-    let used_instructions = kept_name != "Current"
-        && kept_column.and_then(|c| c.route.instructions.as_deref()) == Some(saved_instructions.as_str());
-    let prompt = locust_core::tune::tune_lesson_prompt(&locust_core::tune::TuneLessonPromptInput {
-        ask: cmp.prompt.clone(),
-        setups,
-        kept: kept_name,
-        used_instructions,
-        changed_files: cmp.changes,
+    // Electron: the kept setup's words are the teammate's already (Use was pressed), Current aside.
+    let kept_instructions = kept_column.and_then(|c| c.route.instructions.clone());
+    let tm_id = tm_id.to_owned();
+    let ask = cmp.prompt.clone();
+    let changed_files = cmp.changes;
+    start_tune_admission(s, store, cmp, false, move |store| {
+        let saved = crate::tune_teammate::read_teammate_saved(store, &tm_id).map(|t| t.1).unwrap_or_default();
+        let used_instructions = kept_name != "Current" && kept_instructions.as_deref() == Some(saved.as_str());
+        locust_core::tune::tune_lesson_prompt(&locust_core::tune::TuneLessonPromptInput {
+            ask, setups, kept: kept_name, used_instructions, changed_files,
+        })
     });
-    let kept_slot = cmp
-        .slots
-        .iter()
-        .find(|c| c.slot == kept)
-        .unwrap_or(&cmp.slots[0]);
-    let tm = synthetic_teammate(s, Some(tm_id), &kept_slot.route);
-    let folder = active_folder(s);
-    let model_opt = (kept_slot.route.model != "account-default").then(|| kept_slot.route.model.clone());
-    match locust_core::engine_api::api().send(
-        native::Send {
-            teammate: tm,
-            conversation: None,
-            prompt,
-            model: model_opt,
-            effort: kept_slot.route.effort.clone(),
-        },
-        Origin {
-            mode: Some(locust_core::approval::Mode::Ask),
-            folder,
-            runtime: Some(kept_slot.route.runtime.clone()),
-            account: Some(kept_slot.route.account.clone()),
-            slot: Some(SlotOrigin {
-                key: format!("tune-note:{}", cmp.compare_id),
-                cwd: None,
-                instructions: None,
-                skill: None,
-                sealed: true,
-            }),
-            ..Default::default()
-        },
-    ) {
-        Ok(started) => {
-            s.compare.tune_note_mission_id = Some(started.conversation_id);
-            s.compare.tune_note_compare_id = Some(cmp.compare_id.clone());
-            s.compare.tune_note_error = None;
-        }
-        Err(e) => s.compare.tune_note_error = Some(e),
-    }
 }
 
 /// KeptInstructions.tsx's own state (3f8b2e0b2), which lives as long as the strip does: App.tsx keys the comparison
@@ -5711,8 +5712,8 @@ fn kept_strip_from(
         setups: tune_combine_names(cmp),
         combined,
         lesson,
-        noting: s.compare.tune_note_mission_id.is_some(),
-        combining: s.compare.tune_combine_mission_id.is_some(),
+        noting: s.compare.tune_note_mission_id.is_some() || s.compare.tune_note_save.is_some() || s.compare.tune_admission.as_ref().is_some_and(|(combine, _)| !*combine),
+        combining: s.compare.tune_combine_mission_id.is_some() || s.compare.tune_admission.as_ref().is_some_and(|(combine, _)| *combine),
         note_message: noted_here.then(|| s.compare.tune_note_error.clone().or_else(|| s.compare.tune_note_status.clone())).flatten(),
         combine_message: combined_here.then(|| s.compare.tune_combine_error.clone()).flatten(),
         state,
@@ -5928,11 +5929,11 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
         let combine_cid = cid.clone();
         let label = if now.combining { "Combining the two edits…" } else { "Combine both edits" };
         tune_ghost(l, "tune-combine-edits", label, busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
-            let Some(now) = kept_strip_of(s, &combine_cid, scope) else { return };
+            let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == combine_cid).cloned() else { return };
+            let Some(now) = kept_strip_drawn(s, &cmp, scope) else { return };
             if now.side_busy() || now.setups.is_none() || now.combined.is_some() {
                 return;
             }
-            let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == combine_cid).cloned() else { return };
             kept_offer_mut(s, &now.key, scope).problem = None;
             s.compare.tune_combine_compare_id = Some(combine_cid.clone());
             s.compare.tune_combine_instructions = None;
@@ -5984,11 +5985,11 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
         let note_cid = cid.clone();
         let label = if now.noting { "Noting what this tune showed…" } else { now.offer.note_label.as_str() };
         let note = tune_ghost(l, "tune-note-lesson", label, busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
-            let Some(now) = kept_strip_of(s, &note_cid, scope) else { return };
+            let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == note_cid).cloned() else { return };
+            let Some(now) = kept_strip_drawn(s, &cmp, scope) else { return };
             if now.side_busy() || now.lesson.is_some() {
                 return;
             }
-            let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == note_cid).cloned() else { return };
             kept_offer_mut(s, &now.key, scope).problem = None;
             s.compare.tune_note_compare_id = Some(note_cid.clone());
             s.compare.tune_note_saved = None;

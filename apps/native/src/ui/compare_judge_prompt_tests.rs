@@ -859,3 +859,78 @@ fn job211_ask_every_column_does_not_hold_the_box() {
 fn job211_all_columns_refuse_and_the_words_return_to_the_box() {
     held_ask_every_column("job211_all_columns_refuse_and_the_words_return_to_the_box", true);
 }
+
+/// KeptInstructions.tsx:120–143,277–303 and App.tsx:5003–5026:
+/// while the side turn is being admitted, both actions stay held.
+fn held_tune_side(test: &str, combine: bool) {
+    const CHILD: &str = "LOCUST_JOB211_TUNE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::{test}", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    engine.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    let window_thread = std::thread::current().id();
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: window_thread, entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = window(true);
+    let id = rt.state.compare.active_id.clone().unwrap();
+    rt.state.data.as_ref().unwrap().save_json("teammates.json", &serde_json::json!({
+        "schemaVersion": 1, "teammates": [{"teammateId":"tm_wren","name":"Fixture","role":"Review",
+            "instructions":"Be concise.","route":{"runtime":"opencode","model":"opencode/example-free","mode":"accept-edits"}}],
+        "missionOwners":{},"settings":{}
+    })).unwrap();
+    store.keep(&id, CompareSlotId::B, None).unwrap();
+    rt.update(|s, _| {
+        s.browser.initialized = true;
+        s.compare.compares = vec![store.get(&id).unwrap().unwrap()];
+        s.compare.loaded = true;
+        poll_kept_sources(s);
+    });
+    settle(&mut rt);
+    let key = if combine { "tune-combine-edits" } else { "tune-note-lesson" };
+    let (wake, woken) = mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    press(&mut rt, key);
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), window_thread);
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    assert!(woken.try_recv().is_err());
+    for key in ["tune-combine-edits", "tune-note-lesson"] {
+        let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+        assert!(!button.focusable);
+        press(&mut rt, key);
+    }
+    assert!(words(&rt).contains(if combine { "Combining the two edits…" } else { "Noting what this tune showed…" }));
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    press(&mut rt, "compare-judge-criteria");
+    rt.key(rune::Key::Text("Still typing".into()).into());
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-judge-criteria") && e.focused));
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the refused host answer wakes the window");
+    rt.update(|s, _| { poll(s); });
+    settle(&mut rt);
+    assert!(words(&rt).contains("The fixture judge refused the draft."));
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("Still typing"));
+    let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+    assert!(button.focusable, "the actual control is usable again after refusal");
+}
+
+#[test]
+fn job211_combine_both_edits_does_not_hold_the_window() {
+    held_tune_side("job211_combine_both_edits_does_not_hold_the_window", true);
+}
+
+#[test]
+fn job211_note_what_this_tune_showed_does_not_hold_the_window() {
+    held_tune_side("job211_note_what_this_tune_showed_does_not_hold_the_window", false);
+}
