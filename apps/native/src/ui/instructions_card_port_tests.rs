@@ -560,3 +560,18 @@ fn job216_an_unread_profile_in_a_roster_reply_does_not_replace_the_last_one() {
     assert_eq!(rt.state.people_panel.team["teammates"][0]["instructions"], PRIOR);
     assert!(said(&rt, "They take the place of the instructions Ada has now."));
 }
+
+#[test]
+fn job216_the_interview_initial_saved_state_uses_the_landed_teammate_prop() {
+    let (_root, mut rt) = window(Some(WRITTEN));
+    let store = rt.state.data.as_ref().unwrap().clone();
+    assert!(said(&rt,"Saved as Ada’s instructions."));
+    std::fs::write(store.root().join("teammates.json"),b"{bad profile").unwrap();
+    rt.update(|s,_| {
+        s.instructions_card = Default::default();
+        sync_state(s);
+    });
+    frame(&mut rt);
+    assert!(said(&rt,"Saved as Ada’s instructions."));
+    assert!(rt.find("instructions-card-save").is_none());
+}

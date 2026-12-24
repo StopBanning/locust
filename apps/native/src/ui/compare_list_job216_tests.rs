@@ -123,3 +123,67 @@ fn job216_a_refused_or_older_list_cannot_erase_a_newer_comparison_receipt() {
     assert!(shown(&rt,"compare-name-text-d") || shown(&rt,"compare-name-text-D"),"unknown is not empty");
     assert_eq!(on_screen(&rt.state).unwrap(),&latest);
 }
+
+#[test]
+fn job216_the_compare_poll_asks_once_and_leaves_a_cold_refusal_unknown() {
+    let (_dir,store)=crate::org::tests::temp_store();
+    let old=compare_fixture(&store);
+    let mut rt=window(store.clone(),&old);
+    rt.update(|s,_| {s.compare.loaded=false; s.compare.compares.clear();});
+    let (entered,entry)=mpsc::channel();
+    let (release,held)=mpsc::channel();
+    let (wake,woke)=mpsc::channel();
+    let caller=std::thread::current().id();
+    set_file_work_waker(&rt.state,Arc::new(move || {let _=wake.send(());}));
+    rt.state.compare.list_test_gate=Some(Box::new(move||{
+        assert_ne!(std::thread::current().id(),caller,"the real poll must not read the list on its thread");
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    // The window's production Compare poll, not a direct invocation of its reader.
+    rt.update_if(|s,_|poll(s));
+    entry.recv_timeout(Duration::from_secs(30)).expect("poll asked on its worker");
+    frames(&mut rt);
+    assert!(!shown(&rt,"compare-heads"));
+    rt.update_if(|s,_|poll(s));
+    assert!(rt.state.compare.list_reading.is_some());
+    assert!(!rt.state.compare.list_again,"an idle look does not ask a second reader");
+    release.send(()).unwrap();
+    if rt.state.compare.list_job.is_pending(){woke.recv_timeout(Duration::from_secs(30)).unwrap();}
+    let deadline=Instant::now()+Duration::from_secs(30);
+    while rt.state.compare.list_reading.is_some(){
+        rt.update_if(|s,_|poll(s));frames(&mut rt);assert!(Instant::now()<deadline);std::thread::yield_now();
+    }
+    assert!(shown(&rt,"compare-heads"));
+}
+
+#[test]
+fn job216_a_list_from_the_previous_profile_is_not_a_receipt_for_the_new_one() {
+    let (_old_dir,old_store)=crate::org::tests::temp_store();
+    let (_new_dir,new_store)=crate::org::tests::temp_store();
+    let old=compare_fixture(&old_store);
+    let new=compare_fixture(&new_store);
+    let mut rt=window(old_store.clone(),&old);
+    let (entered,entry)=mpsc::channel();
+    let (release,held)=mpsc::channel();
+    rt.state.compare.list_test_gate=Some(Box::new(move||{
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    let updated_old=add(&old_store,&old,"Old third choice");
+    rt.update(|s,_|reload_compares(s));entry.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_|{
+        s.data=Some(new_store.clone());
+        s.compare.active_id=Some(new.compare_id.clone());
+        // The new profile's already displayed answer must not be replaced
+        // by the old profile's late list.
+        s.compare.compares=vec![new.clone()];
+    });
+    frames(&mut rt);assert!(shown(&rt,"compare-heads"));
+    release.send(()).unwrap();
+    let deadline=Instant::now()+Duration::from_secs(30);
+    while rt.state.compare.list_job.is_pending(){assert!(Instant::now()<deadline);std::thread::yield_now();}
+    rt.update_if(|s,_|poll_compare_list(s));frames(&mut rt);
+    assert!(shown(&rt,"compare-heads"),"late answer never replaces the new profile");
+    assert!(!rt.state.compare.compares.iter().any(|c|c.compare_id==updated_old.compare_id));
+    rt.update(|s,_|wait_for_compares(s));
+    assert_eq!(on_screen(&rt.state).unwrap(),&new);
+}

@@ -241,3 +241,28 @@ fn job216_routine_step_words_use_the_landed_owner_instead_of_the_profile_file() 
     assert_eq!(text.as_deref(), Some("step 2 of 3"),
         "Sidebar.tsx runningStep reads the renderer's roster, not a second file read");
 }
+
+#[test]
+fn job216_a_missing_import_is_empty_but_an_unreadable_import_is_unknown() {
+    let (_dir, store)=crate::org::tests::temp_store();
+    let own=serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren"}],
+        "missionOwners":{"m_own":"tm_wren","m_both":"tm_wren"}});
+    store.save_json("teammates.json",&own).unwrap();
+    let without=crate::recent_owner_answer(Some(&store),Default::default());
+    assert_eq!(without.0.get("m_own").map(String::as_str),Some("tm_wren"));
+    std::fs::create_dir_all(store.electron()).unwrap();
+    let path=store.electron().join("teammates.json");
+    std::fs::write(&path,serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_else","name":"Else"}],
+        "missionOwners":{"m_imported":"tm_else","m_both":"tm_else"}}).to_string()).unwrap();
+    let merged=crate::recent_owner_answer(Some(&store),without);
+    assert_eq!(merged.0.get("m_both").map(String::as_str),Some("tm_wren"));
+    assert_eq!(merged.1.get("m_imported").map(String::as_str),Some("Else"));
+    std::fs::write(&path,b"{bad source").unwrap();
+    let held=crate::recent_owner_answer(Some(&store),merged.clone());
+    assert_eq!(held,merged,"a damaged import is not evidence its owners vanished");
+    let mut s=state(vec![mate("tm_else","Else")],vec![conv("m_imported","completed",None,"")]);
+    s.data=Some(store);
+    s.mission_owners=held.0;
+    let rt=draw(s);
+    assert!(rt.find("conversation-owner-m_imported").is_some());
+}
