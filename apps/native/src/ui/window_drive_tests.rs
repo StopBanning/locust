@@ -1911,6 +1911,8 @@ fn own_copy_is_turned_on_in_the_card_and_a_copy_is_removed_only_after_its_change
         s.settings_panel.page = crate::settings_pages::SettingsPageId::from_str("workspace");
     });
     settle(&mut rt);
+    rt.update(|s, _| crate::own_copies::wait_for_list_test(s));
+    settle(&mut rt);
     let row = text_in(&rt, "own-copies").join(" ");
     assert!(row.contains("OWN COPIES") && row.contains("Codec") && row.contains("locust/codec") && row.contains("Removing one keeps its branch"), "{row}");
     click(&mut rt, "own-copy-remove-tm_codec");

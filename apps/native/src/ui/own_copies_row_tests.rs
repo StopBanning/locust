@@ -171,6 +171,7 @@ fn in_use_is_disabled_and_says_why() {
         store
             .save_json("teammates.json", &serde_json::json!({"schemaVersion": 1, "teammates": [], "missionOwners": {"m_codec": "tm_codec"}, "settings": {}}))
             .unwrap();
+        s.mission_owners = locust_core::people::roster_owners(&store, &locust_core::people::team(&store).unwrap());
         s.data = Some(store);
     });
     rt.frame(0.016);
@@ -243,7 +244,9 @@ fn another_failure_on_a_copy_with_changes_is_shown_as_itself() {
     let changes = manager.uncommitted("tm_codec").unwrap();
     assert_eq!(changes, vec!["draft.txt".to_owned()]);
     let mut s = State::default();
+    s.home.folder_path = Some(work.to_string_lossy().into());
     reload(&mut s, Some(work.to_string_lossy().into()));
+    wait_for_list_test(&mut s);
     s.settings_panel.own_copies.as_mut().unwrap().live_fixture = Some(std::sync::Arc::new(std::sync::Mutex::new(vec![])));
     remove(&mut s, "tm_codec", Some(changes));
     wait_for_remove_test(&mut s);
