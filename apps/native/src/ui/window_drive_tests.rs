@@ -4486,7 +4486,7 @@ fn tune_note_lesson_stores_lesson_and_next_tune_draft_prompt_includes_it() {
     rt.update(|s, _| { crate::people_panel::open(s); crate::people_panel::wait_for_profile_test(s); });
     settle(&mut rt);
     click(&mut rt, "team-edit-tm_codec");
-    rt.update(|_, tx| tx.scroll_key_to("team-tune-lessons", 0.0));
+    rt.update(|s, tx| { crate::people_panel::wait_for_lessons_test(s); tx.scroll_key_to("team-tune-lessons", 0.0); });
     settle(&mut rt);
     let listed = text_in(&rt, "team-tune-lessons").join(" ");
     assert!(listed.contains("When editing core modules, check tests before replying."), "{listed}");

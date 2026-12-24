@@ -114,15 +114,17 @@ const UNREADABLE: &str = "The tune lesson record on disk could not be read.";
 /// schemaVersion or without a lessons array is UNREADABLE, so a write that follows refuses instead of saving over it.
 fn read_lessons(store: &Store) -> Result<Vec<StoredTuneLesson>, String> {
     let native_path = store.root().join(FILE_NAME);
-    let path = if native_path.exists() {
-        native_path
-    } else {
-        let electron_path = store.electron().join(FILE_NAME);
-        if electron_path.exists() {
-            electron_path
-        } else {
-            return Ok(Vec::new());
+    let path = match std::fs::metadata(&native_path) {
+        Ok(_) => native_path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let electron_path = store.electron().join(FILE_NAME);
+            match std::fs::metadata(&electron_path) {
+                Ok(_) => electron_path,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(_) => return Err(UNREADABLE.to_owned()),
+            }
         }
+        Err(_) => return Err(UNREADABLE.to_owned()),
     };
     let meta = std::fs::metadata(&path).map_err(|_| UNREADABLE.to_owned())?;
     if meta.len() as usize > MAX_FILE_BYTES {
@@ -196,6 +198,16 @@ pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<Publ
 
 pub fn list(store: &Store, teammate_id: Option<&str>) -> Vec<PublicTuneLesson> {
     list_checked(store, teammate_id).unwrap_or_default()
+}
+
+/// A presentation read distinguishes an unreadable file from a known empty list.
+pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<PublicTuneLesson>, String> {
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(read_lessons(store)?
+        .into_iter()
+        .filter(|l| teammate_id.is_none_or(|id| l.teammate_id == id))
+        .map(PublicTuneLesson::from)
+        .collect())
 }
 
 pub fn add(store: &Store, input: NewTuneLesson<'_>) -> Result<PublicTuneLesson, String> {

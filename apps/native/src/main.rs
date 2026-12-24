@@ -1360,6 +1360,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.pet_picks.remove_job.set_waker(waker.clone());
     *s.pet_faces.waker.borrow_mut() = Some(waker.clone());
     s.people_panel.month_job.set_waker(waker.clone());
+    s.people_panel.lesson_job.set_waker(waker.clone());
     s.people_panel.share_card_job.set_waker(waker.clone());
     people_panel::set_voice_preview_waker(s, waker.clone());
     s.rooms.load_job.set_waker(waker.clone());
