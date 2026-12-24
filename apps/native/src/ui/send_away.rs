@@ -323,6 +323,9 @@ pub(super) fn unconfirmed_note(error: &str) -> String {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
+    // The full data pass already captured its generation. A standalone
+    // mounted poll (including the local owner) must read its new answer too.
+    let _ = crate::read_engine_presentation(s);
     let before_admitted = s.send_admitted_rows.len();
     s.send_admitted_rows.retain(|row| !row.listed_in(&s.recent));
     let phase = visible_phase(s);

@@ -7,6 +7,21 @@ use std::thread;
 
 const LIMIT: Duration = Duration::from_secs(30);
 
+// These replies also populate the existing process-wide approval-word
+// cache. Keep that cache out of other tests' shared process, as the older
+// card-wire witnesses do.
+fn isolated(name: &str) -> bool {
+    const CHILD: &str = "LOCUST_PRESENTATION_WIRE_CHILD";
+    if std::env::var_os(CHILD).is_some() { return true; }
+    let name = format!("{}::{name}", module_path!());
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name.split_once("::").unwrap().1, "--test-threads=1"])
+        .env(CHILD, "1").output().unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}");
+    false
+}
+
 struct Wire {
     next: Receiver<(Value, TcpStream)>,
     window: Arc<Client>,
@@ -67,6 +82,7 @@ fn snapshot(mission: &str) -> Value {
 
 #[test]
 fn the_first_presentation_read_returns_unknown_while_one_reader_is_held() {
+    if !isolated("the_first_presentation_read_returns_unknown_while_one_reader_is_held") { return; }
     let w = Wire::new(Duration::from_secs(3600));
     let client = Arc::clone(&w.window);
     let (done, heard) = mpsc::channel();
@@ -91,6 +107,7 @@ fn the_first_presentation_read_returns_unknown_while_one_reader_is_held() {
 
 #[test]
 fn a_change_during_a_held_first_reply_does_not_publish_it_but_delivers_its_notice() {
+    if !isolated("a_change_during_a_held_first_reply_does_not_publish_it_but_delivers_its_notice") { return; }
     let w = Wire::new(Duration::from_millis(20));
     assert!(w.window.presentation_snapshot().is_none());
     let held = w.request("reads");
@@ -114,6 +131,7 @@ fn a_change_during_a_held_first_reply_does_not_publish_it_but_delivers_its_notic
 
 #[test]
 fn a_failed_or_invalidated_answer_wakes_once_on_unknown_and_once_on_recovery() {
+    if !isolated("a_failed_or_invalidated_answer_wakes_once_on_unknown_and_once_on_recovery") { return; }
     let w = Wire::new(Duration::from_millis(20));
     assert!(w.window.presentation_snapshot().is_none());
     reply(w.request("reads"), json!({"ok":snapshot("mission_fixture")}));
@@ -146,6 +164,7 @@ fn a_failed_or_invalidated_answer_wakes_once_on_unknown_and_once_on_recovery() {
 
 #[test]
 fn an_old_generation_never_erases_a_new_answer_or_restores_its_card_words() {
+    if !isolated("an_old_generation_never_erases_a_new_answer_or_restores_its_card_words") { return; }
     let client = Client::chat_loopback("127.0.0.1:1".parse().unwrap());
     client.inner.changes.store(1, Ordering::Relaxed);
     let mut new = snapshot("mission_new");
