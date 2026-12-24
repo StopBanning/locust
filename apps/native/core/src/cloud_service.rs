@@ -4,7 +4,8 @@
 //!
 //! On quit Electron bounds its shutdown flush (main/index.ts:11514–11544),
 //! does not delete or stop a Codespace, and reconciles working turns at the next
-//! start (6179). Here close cancels sign-in/dispatch and skips waiting requests;
+//! start (6179). Here close cancels sign-in and not-yet-admitted dispatch,
+//! skips waiting requests, and detaches admitted runtimes without a Stop;
 //! an admitted mutation already on the wire can finish and save its local receipt,
 //! not be reissued. The caller can poll active() without blocking. Wait for local
 //! ledger/receipt writes within the app's bounded quit budget, not a long remote
@@ -76,9 +77,24 @@ pub struct Dispatch {
     pub side: bool,
 }
 
+/// Distinguish a person's explicit Stop from the window closing. A prepared
+/// worker may be refused before launch for either signal, but an admitted
+/// runtime must NEVER send remote Stop just because Locust is closing.
+pub struct CloudRunControl<'a> {
+    stop_requested: &'a dyn Fn() -> bool,
+    closing: &'a dyn Fn() -> bool,
+}
+
+impl CloudRunControl<'_> {
+    pub fn stop_requested(&self) -> bool { (self.stop_requested)() }
+    pub fn closing(&self) -> bool { (self.closing)() }
+}
+
 /// Admission/ledger lives in the caller. The spawn callbacks run the remote
-/// turn to completion with the existing guarded provider, or return false if
-/// interrupted; they must close owned transports when cancellation is set.
+/// turn to confirmed completion with the existing guarded provider, including
+/// explicit Stop, and then return true. On close they must detach rather than
+/// send Stop. Return false for an unknown ending; startup will reconcile it.
+/// The runtime must inspect both signals before its first launch.
 pub trait DispatchRuntime: Send + Sync {
     /// The exact prepared mission must be durably admitted before a runtime
     /// is allowed to receive the person's prompt.
@@ -89,7 +105,7 @@ pub trait DispatchRuntime: Send + Sync {
         host: &CloudComputerHost<'_>,
         target: &CloudTarget,
         call: CloudSpawnCall,
-        cancelled: &dyn Fn() -> bool,
+        control: &CloudRunControl<'_>,
     ) -> bool;
     fn codex(
         &self,
@@ -97,14 +113,14 @@ pub trait DispatchRuntime: Send + Sync {
         target: &CloudTarget,
         bin: &str,
         args: &[String],
-        cancelled: &dyn Fn() -> bool,
+        control: &CloudRunControl<'_>,
     ) -> bool;
     fn opencode(
         &self,
         host: &CloudComputerHost<'_>,
         target: &CloudTarget,
         args: &[String],
-        cancelled: &dyn Fn() -> bool,
+        control: &CloudRunControl<'_>,
     ) -> bool;
 }
 
@@ -486,8 +502,12 @@ impl CloudService {
         let Some(inner) = &self.0 else { return };
         let jobs = inner.jobs.lock().unwrap_or_else(|e| e.into_inner());
         inner.closed.store(true, Ordering::Release);
-        for (_, job) in &*jobs {
-            if let Some(job) = job.upgrade() {
+        for (request, job) in &*jobs {
+            // Closing still interrupts a dispatch's preparation via
+            // inner.closed. Do not manufacture an explicit remote Stop.
+            if !matches!(request, Request::Dispatch(_))
+                && let Some(job) = job.upgrade()
+            {
                 job.cancelled.store(true, Ordering::Release);
             }
         }
@@ -538,8 +558,9 @@ fn other(words: impl Into<String>) -> CloudComputerError {
 
 impl Inner {
     fn run(&self, request: Request, job: &Job) -> Result<Reply, CloudComputerError> {
-        let cancelled =
-            || self.closed.load(Ordering::Acquire) || job.cancelled.load(Ordering::Acquire);
+        let closing = || self.closed.load(Ordering::Acquire);
+        let stop_requested = || job.cancelled.load(Ordering::Acquire);
+        let cancelled = || closing() || stop_requested();
         if cancelled() {
             return Err(other(CLOSED));
         }
@@ -839,6 +860,7 @@ impl Inner {
                     turns: &turns,
                     runtime: runtime.as_ref(),
                     cancelled: &cancelled,
+                    control: CloudRunControl { stop_requested: &stop_requested, closing: &closing },
                     scopes: &self.scopes,
                     git: &turn_git,
                     held_task: existing.as_ref().map(|(task, _)| task.as_str()),
@@ -966,6 +988,7 @@ struct ServiceDispatch<'a, 'host> {
     turns: &'a CloudTurns<'a, CloudComputerHost<'host>>,
     runtime: &'a dyn DispatchRuntime,
     cancelled: &'a dyn Fn() -> bool,
+    control: CloudRunControl<'a>,
     ended: std::cell::Cell<bool>,
     settled_receipt: std::cell::Cell<bool>,
     scopes: &'a Scopes,
@@ -1048,7 +1071,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
             return;
         }
         self.ended
-            .set(self.runtime.claude(self.host, target, call, self.cancelled));
+            .set(self.runtime.claude(self.host, target, call, &self.control));
     }
     fn spawn_cloud_codex(&self, target: &CloudTarget, bin: &str, args: &[String]) {
         if (self.cancelled)() {
@@ -1056,7 +1079,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
         }
         self.ended.set(
             self.runtime
-                .codex(self.host, target, bin, args, self.cancelled),
+                .codex(self.host, target, bin, args, &self.control),
         );
     }
     fn spawn_cloud_opencode(&self, target: &CloudTarget, args: &[String]) {
@@ -1065,7 +1088,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
         }
         self.ended.set(
             self.runtime
-                .opencode(self.host, target, args, self.cancelled),
+                .opencode(self.host, target, args, &self.control),
         );
     }
 }

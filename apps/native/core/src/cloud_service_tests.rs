@@ -356,7 +356,7 @@ impl DispatchRuntime for NoDispatch {
         _: &CloudComputerHost<'_>,
         _: &CloudTarget,
         _: CloudSpawnCall,
-        _: &dyn Fn() -> bool,
+        _: &CloudRunControl<'_>,
     ) -> bool {
         panic!("a refused dispatch must not spawn Claude")
     }
@@ -366,7 +366,7 @@ impl DispatchRuntime for NoDispatch {
         _: &CloudTarget,
         _: &str,
         _: &[String],
-        _: &dyn Fn() -> bool,
+        _: &CloudRunControl<'_>,
     ) -> bool {
         panic!("a refused dispatch must not spawn Codex")
     }
@@ -375,7 +375,7 @@ impl DispatchRuntime for NoDispatch {
         _: &CloudComputerHost<'_>,
         _: &CloudTarget,
         _: &[String],
-        _: &dyn Fn() -> bool,
+        _: &CloudRunControl<'_>,
     ) -> bool {
         panic!("a refused dispatch must not spawn OpenCode")
     }

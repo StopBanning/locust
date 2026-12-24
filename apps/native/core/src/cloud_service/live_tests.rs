@@ -152,7 +152,7 @@ impl DispatchRuntime for Runtime {
         _: &CloudComputerHost<'_>,
         _: &CloudTarget,
         _: CloudSpawnCall,
-        _: &dyn Fn() -> bool,
+        _: &CloudRunControl<'_>,
     ) -> bool {
         panic!("wrong runtime")
     }
@@ -162,7 +162,7 @@ impl DispatchRuntime for Runtime {
         _: &CloudTarget,
         _: &str,
         _: &[String],
-        _: &dyn Fn() -> bool,
+        _: &CloudRunControl<'_>,
     ) -> bool {
         panic!("wrong runtime")
     }
@@ -172,9 +172,10 @@ impl DispatchRuntime for Runtime {
         _: &CloudComputerHost<'_>,
         target: &CloudTarget,
         args: &[String],
-        cancelled: &dyn Fn() -> bool,
+        control: &CloudRunControl<'_>,
     ) -> bool {
-        assert!(!cancelled());
+        assert!(!control.stop_requested());
+        assert!(!control.closing());
         assert_eq!(target.codespace, "owned-space");
         assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
         assert_eq!(args, ["serve", "--port", "0"]);
@@ -1000,15 +1001,15 @@ impl DispatchRuntime for HeldFailedAdmission {
     fn brief_hint(&self, folder: Option<&str>) {
         assert_eq!(folder, Some("/workspaces/.locust/t_abcdef"));
     }
-    fn claude(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: CloudSpawnCall, _: &dyn Fn() -> bool) -> bool {
+    fn claude(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: CloudSpawnCall, _: &CloudRunControl<'_>) -> bool {
         self.launches.fetch_add(1, Ordering::SeqCst);
         false
     }
-    fn codex(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &str, _: &[String], _: &dyn Fn() -> bool) -> bool {
+    fn codex(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &str, _: &[String], _: &CloudRunControl<'_>) -> bool {
         self.launches.fetch_add(1, Ordering::SeqCst);
         false
     }
-    fn opencode(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &[String], _: &dyn Fn() -> bool) -> bool {
+    fn opencode(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &[String], _: &CloudRunControl<'_>) -> bool {
         self.launches.fetch_add(1, Ordering::SeqCst);
         false
     }
@@ -1050,4 +1051,66 @@ fn a_cloud_mission_that_could_not_be_recorded_starts_no_agent_and_is_not_retried
     assert!(matches!(completed(service.request(dispatch(&files)).unwrap()),
         Err(CloudComputerError::Other(words)) if words == crate::cloud_turns::ALREADY_ADMITTED));
     assert_eq!(runtime.launches.load(Ordering::SeqCst), 0);
+}
+
+struct HeldRunControl {
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    seen: Mutex<Vec<(bool, bool)>>,
+}
+impl DispatchRuntime for HeldRunControl {
+    fn record_mission(&self, _: &str, _: &CloudTarget, _: &str) -> Result<(), String> { Ok(()) }
+    fn brief_hint(&self, _: Option<&str>) {}
+    fn claude(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: CloudSpawnCall, _: &CloudRunControl<'_>) -> bool { panic!("wrong runtime") }
+    fn codex(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &str, _: &[String], _: &CloudRunControl<'_>) -> bool { panic!("wrong runtime") }
+    fn opencode(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &[String], control: &CloudRunControl<'_>) -> bool {
+        assert!(!control.stop_requested() && !control.closing());
+        self.entered.send(()).unwrap();
+        self.release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        let (stop, closing) = (control.stop_requested(), control.closing());
+        self.seen.lock().unwrap().push((stop, closing));
+        // The stand-in acknowledges a real Stop. Quit merely detaches,
+        // leaving its eventual outcome to the next startup sweep.
+        stop
+    }
+}
+
+#[test]
+fn explicit_cloud_stop_ends_the_turn_but_close_only_detaches_it() {
+    use std::sync::mpsc::sync_channel;
+    // Electron codex-mission.ts:3441–3442 settles completion, while main/index.ts:6179
+    // reconciles the inherited working records without stopping their computers.
+    for explicit_stop in [true, false] {
+        let files = Files::new();
+        files.populate();
+        let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+        let (entered, wait) = sync_channel(1);
+        let (resume, release) = sync_channel(1);
+        let runtime = Arc::new(HeldRunControl { entered, release: Mutex::new(release), seen: Default::default() });
+        let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks {
+            dispatch: Some(runtime.clone()), ..Default::default()
+        }, ports.clone());
+        let job = service.request(dispatch(&files)).unwrap();
+        wait.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(job.poll().is_none());
+        if explicit_stop { job.cancel(); } else { service.close(); }
+        assert!(job.poll().is_none());
+        resume.send(()).unwrap();
+        let result = completed(job);
+        let state = || crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow");
+        assert_eq!(*runtime.seen.lock().unwrap(), [(explicit_stop, !explicit_stop)]);
+        if explicit_stop {
+            assert!(matches!(result, Ok(Reply::Dispatch(Ok(())))));
+            assert_eq!(state(), Some(CloudTurnState::There));
+            assert!(matches!(completed(service.request(Request::Settled("mission_follow".into())).unwrap()), Ok(Reply::Done)));
+        } else {
+            assert!(matches!(result, Err(CloudComputerError::Other(words)) if words.contains("did not finish here")));
+            assert_eq!(state(), Some(CloudTurnState::Working));
+            assert_eq!(ports.counts.load(Ordering::SeqCst), 0);
+            let reopened = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+            assert!(matches!(completed(reopened.startup().unwrap()), Ok(Reply::Done)));
+            assert_eq!(state(), Some(CloudTurnState::There));
+        }
+        assert_eq!(ports.counts.load(Ordering::SeqCst), 1);
+    }
 }
