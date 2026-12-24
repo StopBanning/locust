@@ -56,7 +56,7 @@ pub(super) struct Move {
 #[derive(Default)]
 enum Selection {
     #[default] Pending,
-    Switched(native::OpenFolderReceipt),
+    Switched,
     Superseded,
     RolledBack,
     Failed,
@@ -78,7 +78,7 @@ impl Move {
                 return Err(format!("Not sent: the project folder could not be changed. ({error})"));
             }
         };
-        *invariants::lock(&self.selection)=installed.clone().map_or(Selection::Superseded,Selection::Switched);
+        *invariants::lock(&self.selection)=if installed.is_some(){Selection::Switched}else{Selection::Superseded};
         if let Some(wake)=wake{wake();}
         let result=send();
         // The lack of an answer is not response.ok=false. It never switches
@@ -218,7 +218,7 @@ pub(super) fn chosen_folder(s:&mut State){
 pub(super) fn switching(s:&State)->bool{
     s.named_project.active.as_ref().is_some_and(|m|same_profile(s,m)
         && s.home.folder_path.as_deref()==m.from.to_str()
-        && matches!(*invariants::lock(&m.selection),Selection::Pending|Selection::Switched(_)))
+        && matches!(*invariants::lock(&m.selection),Selection::Pending|Selection::Switched))
 }
 fn poll_selection(s:&mut State)->bool{
     let Some(moved)=s.named_project.active.clone() else{return false};
@@ -226,7 +226,7 @@ fn poll_selection(s:&mut State)->bool{
     let (folder,invented)={
         let selection=invariants::lock(&moved.selection);
         match &*selection {
-            Selection::Switched(_) | Selection::RollbackFailed(_)
+            Selection::Switched | Selection::RollbackFailed(_)
                 if s.home.folder_path.as_deref()==moved.from.to_str()=>(&moved.to,false),
             Selection::RolledBack
                 if s.home.folder_path.as_deref()==moved.to.to_str()=>(&moved.from,moved.from_invented),
@@ -252,7 +252,7 @@ pub(super) fn land_move(s:&mut State,moved:&Move,refusal:Option<&str>){
 
 const UNCERTAIN:&str="Your message may already have been sent. Check the conversation before pressing Send again.";
 pub(super) fn hold_unknown(s:&mut State,moved:Move,origin:&crate::send_away::Origin){
-    let folder=if matches!(*invariants::lock(&moved.selection),Selection::Switched(_)|Selection::RollbackFailed(_)){
+    let folder=if matches!(*invariants::lock(&moved.selection),Selection::Switched|Selection::RollbackFailed(_)){
         moved.to.clone()
     }else{moved.from.clone()};
     s.named_project.unknown.push(Unknown{id:locust_core::invariants::unique_nanos(),key:origin.draft_key.clone(),
