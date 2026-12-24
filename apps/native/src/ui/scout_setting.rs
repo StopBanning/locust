@@ -1371,7 +1371,10 @@ mod tests {
             }
         }
         assert_eq!(rt.state.scout.state.as_ref().unwrap().notes, ["kept note"], "the held fake's receipt landed");
-        assert!(rt.state.scout.notes_draft.is_none(), "a clean caret draft does not mask the new saved notes");
+        // Rune may materialise a new clean caret draft on the next draw;
+        // only an old/dirty draft masking the receipt would be a fault.
+        assert!(rt.state.scout.notes_draft.as_ref().is_none_or(|edit| edit.text == "kept note"),
+            "a clean caret draft follows the new saved notes");
         rt.settle_all();
         rt.frame(1.0);
         assert_eq!(words(&rt), "kept note");
