@@ -115,6 +115,12 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
 
 /// Cloud admission uses the same exact start that moves between windows.
 pub(super) fn set_cloud(s: &mut State, cloud: Option<crate::cloud_window::Admission>) {
+    if cloud.is_some() && let Some(origin) = &mut s.send_origin
+        && !origin.draft_key.starts_with("pending:") {
+        // The existing conversation may already have rows waiting on a
+        // different turn. Do not relabel them as this new cloud start.
+        origin.queue_key = Some(composer::queue_store::starting_key(&origin.draft_key));
+    }
     s.send_start.cloud = cloud;
 }
 
@@ -162,7 +168,27 @@ pub(super) fn shown_start_label(s: &State, id: &str) -> Option<String> {
     crate::drawn_engine_presentation(s)?.start_label(id).map(str::to_owned)
 }
 
+/// While this exact cloud admission has no receipt, queue only behind its
+/// private start address, not the conversation's previous (possibly local) tip.
+pub(super) fn cloud_queue_waiting(s: &State) -> Option<(&str, Option<locust_core::cloud_turns::CloudAgent>)> {
+    if !s.cloud_computer.switch { return None; }
+    let key = conversation_draft_key(s)?;
+    if let Some(origin) = &s.send_origin
+        && origin.draft_key == key
+        && let Some(cloud) = &s.send_start.cloud {
+        return Some((origin.queue_key.as_deref()?, cloud.agent()));
+    }
+    // A fresh draft can share its old origin's name, but an existing
+    // conversation has a stable distinct address across page changes.
+    if key.starts_with("pending:") { return None; }
+    s.detached_sends.iter().find_map(|send| {
+        if send.origin.draft_key != key { return None; }
+        Some((send.origin.queue_key.as_deref()?, send.start.cloud.as_ref()?.agent()))
+    })
+}
+
 pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
+    if let Some((key, _)) = cloud_queue_waiting(s) { return Some(key); }
     if !on_starting_row(s) { return None; }
     s.send_origin.as_ref()?.queue_key.as_deref()
 }

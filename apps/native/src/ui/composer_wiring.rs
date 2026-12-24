@@ -184,7 +184,7 @@ pub(super) fn queue_key_now(s: &State) -> Option<String> {
 fn queue_route(s: &State) -> (Option<String>, Option<String>) {
     let Some(target) = composer_target(s) else { return (None, None); };
     // A starting row is itself the live run on screen (App.tsx:7443 `liveOnScreen`), before it has an id.
-    if crate::send_away::on_starting_row(s) { return (queue_key_now(s), None); }
+    if crate::send_away::on_starting_row(s) || crate::send_away::cloud_queue_waiting(s).is_some() { return (queue_key_now(s), None); }
     let shown = target.conversation_id();
     let shown_live = shown.filter(|_| target.ledger.is_some_and(|p| p.snapshot.running || p.after_tip.is_some())
         || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == shown)
@@ -246,6 +246,7 @@ pub(super) fn queue_verdict_for(s: &State, row: &composer::QueuedRow) -> (bool, 
 }
 
 pub(super) fn composer_queue_waiting(s: &State) -> bool {
+    if crate::send_away::cloud_queue_waiting(s).is_some() { return true; }
     let (destination, waits_for) = queue_route(s);
     queue_on_screen_running(s) || waits_for.is_some() || (destination != queue_key_now(s)
         && destination.as_ref().is_some_and(|key| s.seen_live.contains(key)

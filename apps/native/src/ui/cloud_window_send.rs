@@ -27,6 +27,7 @@ pub(crate) struct Admission {
 
 impl Admission {
     pub(crate) fn folder(&self) -> PathBuf { self.folder.clone() }
+    pub(crate) fn agent(&self) -> Option<CloudAgent> { self.agent }
 
     pub(crate) fn report(&self, error: CloudDispatchError) -> String {
         let message = match &error {
@@ -68,6 +69,9 @@ fn queued_runtime(s: &State) -> Option<String> {
     selected_agent(s).map(|agent| agent.map_or("opencode", CloudAgent::as_str).to_owned())
 }
 pub(crate) fn queue_route_for_cloud(s: &State) -> (Option<String>, Option<String>) {
+    if let Some((_, agent)) = crate::send_away::cloud_queue_waiting(s) {
+        return (Some(agent.map_or("opencode", CloudAgent::as_str).to_owned()), None);
+    }
     let runtime = queued_runtime(s);
     let tip = shown_cloud_mission(s);
     (runtime, tip)

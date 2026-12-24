@@ -629,3 +629,58 @@ fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
     assert!(received.try_recv().is_err());
     assert_eq!(world.sends.load(Ordering::SeqCst),0);
 }
+
+#[test]
+// App.tsx:5715–5735,7351–7390: the message behind an unnamed cloud
+// admission belongs to that start, not to an older tip in the conversation.
+fn job214_d4_a_pending_cloud_conversion_has_its_own_queue_address_until_the_receipt() {
+    use std::{sync::{mpsc, Mutex}, time::Duration};
+    let (_world, mut rt) = cloud_send_box("codex");
+    let wait = Duration::from_secs(30);
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let (called, admitted) = mpsc::channel();
+    let (wake, landed) = mpsc::channel();
+    let (start_wake, start_landed) = mpsc::channel();
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        s.conversations.get_mut("codec").unwrap().turns = vec![
+            ("You".into(), "An earlier local message".into()), ("Codec".into(), "Earlier reply".into())];
+        s.cloud_computer.test_admission = Some(Arc::new(move |job, _| {
+            assert_eq!(job.conversation.as_deref(),Some("older"));
+            called.send(()).unwrap();
+            held.lock().unwrap().recv_timeout(wait).unwrap();
+            Ok(crate::Started { conversation_id:"older".into(),mode:"ask".into(),turn:Some("first_cloud".into()) })
+        }));
+        s.sending.set_waker(Arc::new(move || { let _ = start_wake.send(()); }));
+        s.queue_io.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        crate::composer_wiring::begin_queue_for_test(s);
+    });
+    landed.recv_timeout(wait).unwrap();
+    rt.update_if(|s,tx| crate::composer_wiring::poll_queue_io(s,tx));
+    press(&mut rt,"composer");
+    rt.paste("Use the cloud");
+    press(&mut rt,"send");
+    admitted.recv_timeout(wait).expect("cloud admission is held");
+    let pending = crate::composer_wiring::queue_key_now(&rt.state).unwrap();
+    assert!(pending.starts_with("pending-start:"));
+    assert!(pending.ends_with(":older"));
+    press(&mut rt,"composer");
+    rt.paste("Follow it there");
+    settle(&mut rt);
+    assert_eq!(row(&rt,"send").help.as_deref(),Some(crate::composer::QUEUE_SEND_TITLE));
+    press(&mut rt,"send");
+    landed.recv_timeout(wait).expect("the Queue Add lands");
+    rt.update_if(|s,tx| crate::composer_wiring::poll_queue_io(s,tx));
+    let rows = crate::composer::read_queue(rt.state.data.as_ref().unwrap()).unwrap();
+    assert_eq!(rows[0].key,pending);
+    assert!(rows[0].cloud_after.is_none());
+    release.send(()).unwrap();
+    start_landed.recv_timeout(wait).expect("the cloud start answers");
+    rt.update_if(|s,tx| crate::poll_data(s,0.0,tx));
+    landed.recv_timeout(wait).expect("the named queue address is saved");
+    rt.update_if(|s,tx| crate::composer_wiring::poll_queue_io(s,tx));
+    let rows = crate::composer::read_queue(rt.state.data.as_ref().unwrap()).unwrap();
+    assert_eq!(rows[0].key,"older");
+    assert_eq!(rows[0].cloud_after.as_deref(),Some("first_cloud"));
+}

@@ -35,10 +35,14 @@ pub(crate) fn recover_starting_keys(rows: &mut [QueuedRow]) {
     for row in rows {
         let Some((nonce, origin)) = row.key.strip_prefix("pending-start:")
             .and_then(|rest| rest.split_once(':')) else { continue; };
-        if !nonce.starts_with("q-") || !origin.starts_with("pending:") { continue; }
+        if !nonce.starts_with("q-") || !(origin.starts_with("pending:")
+            || (row.cloud_runtime.is_some() && locust_core::ledger::safe_id(origin))) { continue; }
         row.key = origin.to_owned();
         // A crash can happen before or after the host starts it: never dispatch on a guess.
         row.restored = true;
+        if row.cloud_runtime.is_some() {
+            row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+        }
     }
 }
 
@@ -477,4 +481,34 @@ fn job214_d4_queue_never_combines_different_cloud_missions_or_local_words() {
     assert_eq!(rest, rows[1..]);
     let borrowed: Vec<_> = rows.iter().collect();
     assert_eq!(crate::composer::queue::displayed_queue(&borrowed), vec![&rows[0]]);
+}
+
+#[test]
+fn job214_d4_reopened_existing_cloud_pending_address_is_held_at_its_origin() {
+    let mut rows = saved_queued_messages(&serde_json::json!([
+        {"id":"q1","key":"pending-start:q-fixture:existing","text":"words","cloudRuntime":"codex"},
+        {"id":"q2","key":"existing","text":"unrelated"},
+        {"id":"q3","key":"pending-start:q-local:existing","text":"not a cloud address"}
+    ])).unwrap();
+    recover_starting_keys(&mut rows);
+    assert_eq!(rows[0].key, "existing");
+    assert!(rows[0].restored);
+    assert_eq!(rows[0].held.as_deref(), Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+    assert!(rows[0].cloud_after.is_none());
+    assert_eq!(rows[1].key,"existing");
+    assert!(rows[1].held.is_none());
+    assert_eq!(rows[2].key,"pending-start:q-local:existing");
+}
+
+#[test]
+fn job214_d4_pending_conversion_binds_only_its_own_new_words() {
+    let mut rows = saved_queued_messages(&serde_json::json!([
+        {"id":"q1","key":"pending-start:q-fixture:existing","text":"words","cloudRuntime":"codex"},
+        {"id":"q2","key":"existing","text":"old local"}
+    ])).unwrap();
+    crate::composer::queue::rekey_start_rows(&mut rows,"pending-start:q-fixture:existing","existing",false,Some("first_cloud"));
+    assert_eq!(rows[0].key,"existing");
+    assert_eq!(rows[0].cloud_after.as_deref(),Some("first_cloud"));
+    assert_eq!(rows[1].key,"existing");
+    assert!(rows[1].cloud_after.is_none());
 }
