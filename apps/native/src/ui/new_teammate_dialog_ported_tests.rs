@@ -353,6 +353,15 @@ fn job217_skill_poll_keeps_rows_while_the_worker_is_held_and_index_is_unknown() 
     rt.invalidate();
     rt.frame(0.05);
     assert!(texts(&rt).iter().any(|t| t == "check-the-cause"), "unknown cannot remove a drawn skill");
+    let mut fern = wren();
+    fern["teammateId"] = json!("tm_fern");
+    fern["name"] = json!("Fern");
+    rt.state.people_panel.team["teammates"].as_array_mut().unwrap().push(fern);
+    edit(&mut rt.state, Some("tm_fern"));
+    wait_for_skills_test(&mut rt.state);
+    rt.invalidate();
+    rt.frame(0.05);
+    assert!(!texts(&rt).iter().any(|t| t == "check-the-cause"), "a new teammate never inherits the prior skill");
     edit(&mut rt.state, None);
     rt.invalidate();
     rt.frame(0.05);
