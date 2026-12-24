@@ -71,6 +71,28 @@ pub(super) struct LessonRead {
     reads: usize,
 }
 
+type SkillResult = Result<Vec<locust_core::tune::PublicTeammateSkill>, String>;
+#[derive(Default)]
+struct ShownSkills {
+    value: Option<SkillResult>,
+    #[cfg(test)]
+    body_reads: usize,
+}
+impl ShownSkills {
+    fn value(&self) -> &Option<SkillResult> { &self.value }
+}
+#[derive(Default)]
+struct SkillWorker {
+    index: crate::draw_cache::DiskValue<Option<Result<locust_core::teammate_skills::EditIndex, String>>>,
+    skills: crate::draw_cache::DiskValue<Option<SkillResult>>,
+}
+pub(super) struct SkillRead {
+    scope: LessonScope,
+    value: SkillResult,
+    #[cfg(test)]
+    body_reads: usize,
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub model_open: bool,
@@ -102,8 +124,12 @@ pub(super) struct Panel {
     lesson_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     skill_teammate: Option<String>,
     skill_problem: Option<String>,
-    skill_index: crate::draw_cache::DiskValue<Option<Result<locust_core::teammate_skills::EditIndex, String>>>,
-    skills: crate::draw_cache::DiskValue<Option<Result<Vec<locust_core::tune::PublicTeammateSkill>, String>>>,
+    skill_scope: Option<LessonScope>,
+    pub(super) skill_job: Latest<SkillRead>,
+    skill_worker: std::sync::Arc<std::sync::Mutex<SkillWorker>>,
+    skills: ShownSkills,
+    #[cfg(test)]
+    skill_gate: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     pub team: Value,
     pub(super) team_revision: u64,
     pub memories: Value,
@@ -261,9 +287,7 @@ pub(super) fn open_edit(s: &mut State, id: &str) {
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = poll_rule_removals(s) | poll_share_card(s);
     changed |= refresh_edit_lessons(s);
-    if crate::pages::is(s, crate::pages::Page::Team) && s.people_panel.form_open {
-        changed |= refresh_edit_skills(s);
-    }
+    changed |= refresh_edit_skills(s);
     // What a finished reply did to memory (memory-reader.ts `memory-changed`): the newest says the Memory screen's notice.
     for update in locust_core::engine_api::api().memory_changes() {
         heard_memory_changed(s, &update);
@@ -2009,18 +2033,8 @@ fn refresh_edit_lessons(s: &mut State) -> bool {
     }
     let Some(scope) = scope else { return changed_scope; };
     // Take before asking: a reply may already be ready on this look.
-    if let Some(answer) = panel.lesson_job.take() {
-        if answer.scope != scope {
-            return changed_scope;
-        }
-        #[cfg(test)]
-        { panel.lessons.reads = answer.reads; }
-        if let Some(lessons) = answer.value {
-            let changed = panel.lessons.value != lessons;
-            panel.lessons.value = lessons;
-            return changed || changed_scope;
-        }
-        return changed_scope;
+    if let Some(changed) = land_lesson_read(panel, &scope) {
+        return changed || changed_scope;
     }
     if !panel.lesson_job.is_pending() {
         let store = s.data.as_ref().unwrap().clone();
@@ -2048,6 +2062,19 @@ fn refresh_edit_lessons(s: &mut State) -> bool {
     changed_scope
 }
 
+fn land_lesson_read(panel: &mut Panel, scope: &LessonScope) -> Option<bool> {
+    let answer = panel.lesson_job.take()?;
+    if &answer.scope != scope { return Some(false); }
+    #[cfg(test)]
+    { panel.lessons.reads = answer.reads; }
+    if let Some(lessons) = answer.value {
+        let changed = panel.lessons.value != lessons;
+        panel.lessons.value = lessons;
+        return Some(changed);
+    }
+    Some(false)
+}
+
 #[cfg(test)]
 pub(super) fn wait_for_lessons_test(s: &mut State) {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -2055,7 +2082,8 @@ pub(super) fn wait_for_lessons_test(s: &mut State) {
         assert!(std::time::Instant::now() < deadline, "lesson read did not end");
         std::thread::yield_now();
     }
-    refresh_edit_lessons(s);
+    let panel = &mut s.people_panel;
+    if let Some(scope) = panel.lesson_scope.clone() { land_lesson_read(panel, &scope); }
 }
 
 /// Tune lessons (NewTeammateDialog.tsx:1013-1033): `.lc-field--lessons` (shell.css:25073-25074), each line with a ghost Remove.
@@ -2090,30 +2118,82 @@ fn lessons_field(panel: &Panel, tm_id: &str, l: &crate::look::controls::Look) ->
     Some(col().key("team-tune-lessons").w_full().gap(l.t.px("space-3")).mt(l.t.px("space-5")).child(field_label(l, "Tune lessons")).child(list))
 }
 
-/// Sample the index on open and poll, then just the validated body paths.
-/// Both index paths are watched because the native index can replace the shared one.
+/// NewTeammateDialog.tsx:1035–1068 consumes the held skill list. Index and
+/// body stamps are sampled only on the worker, including external edits.
 fn refresh_edit_skills(s: &mut State) -> bool {
     use locust_core::teammate_skills::{EDIT_INDEX_PATH, edit_index};
+    let visible = teammate_dialog_open(s);
     let panel = &mut s.people_panel;
-    let Some((id, store)) = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty()).zip(s.data.as_ref()) else {
-        let changed = panel.skill_teammate.take().is_some();
-        panel.skill_index = Default::default();
-        panel.skills = Default::default();
-        return changed;
-    };
-    if panel.skill_teammate.as_deref() != Some(id) {
-        panel.skill_teammate = Some(id.to_owned());
-        panel.skill_index = Default::default();
-        panel.skills = Default::default();
-    }
-    let indexes = crate::draw_cache::profile_paths(store, EDIT_INDEX_PATH);
-    let changed = panel.skill_index.refresh(&indexes, || Some(edit_index(store, id)));
-    let Some(index) = panel.skill_index.value().as_ref() else { return changed; };
-    let paths: Vec<_> = indexes.into_iter().chain(index.iter().flat_map(|index| index.body_paths())).collect();
-    if changed {
+    let scope = visible.then(|| {
+        let id = panel.entry["teammateId"].as_str().filter(|id| !id.is_empty())?;
+        let store = s.data.as_ref()?;
+        Some(LessonScope { root: store.root().to_owned(), electron: store.electron().to_owned(), teammate: id.to_owned() })
+    }).flatten();
+    let changed_scope = panel.skill_scope != scope;
+    if changed_scope {
+        panel.skill_job.cancel();
+        panel.skill_worker = Default::default();
+        panel.skill_scope = scope.clone();
+        panel.skill_teammate = scope.as_ref().map(|scope| scope.teammate.clone());
         panel.skills = Default::default();
     }
-    panel.skills.refresh(&paths, || Some(index.as_ref().map(|index| index.read()).map_err(Clone::clone))) || changed
+    let Some(scope) = scope else { return changed_scope; };
+    if let Some(changed) = land_skill_read(panel, &scope) {
+        return changed || changed_scope;
+    }
+    if !panel.skill_job.is_pending() {
+        let store = s.data.as_ref().unwrap().clone();
+        let worker = panel.skill_worker.clone();
+        #[cfg(test)]
+        let gate = panel.skill_gate.clone();
+        panel.skill_job.request_opt(scope, move |scope| {
+            #[cfg(test)]
+            if let Some(gate) = gate { gate(); }
+            #[cfg(test)]
+            locust_core::teammate_skills::take_skill_body_reads();
+            let mut worker = worker.lock().unwrap_or_else(|e| e.into_inner());
+            let SkillWorker { index, skills } = &mut *worker;
+            let indexes = crate::draw_cache::profile_paths(&store, EDIT_INDEX_PATH);
+            let changed = index.refresh(&indexes, || Some(edit_index(&store, &scope.teammate)));
+            let index = index.value().as_ref()?;
+            let paths: Vec<_> = indexes.into_iter().chain(index.iter().flat_map(|index| index.body_paths())).collect();
+            if changed { *skills = Default::default(); }
+            let changed = skills.refresh(&paths, || Some(index.as_ref().map(|index| index.read()).map_err(Clone::clone))) || changed;
+            let value = skills.value().clone()?;
+            changed.then(|| SkillRead {
+                scope, value,
+                #[cfg(test)]
+                body_reads: locust_core::teammate_skills::take_skill_body_reads(),
+            })
+        });
+    }
+    changed_scope
+}
+
+fn land_skill_read(panel: &mut Panel, scope: &LessonScope) -> Option<bool> {
+    let answer = panel.skill_job.take()?;
+    if &answer.scope != scope { return Some(false); }
+    #[cfg(test)]
+    { panel.skills.body_reads += answer.body_reads; }
+    // Keep a known list through a refusal. There is no evidence of removal.
+    if answer.value.is_ok() || panel.skills.value.as_ref().is_none_or(Result::is_err) {
+        let changed = panel.skills.value.as_ref() != Some(&answer.value);
+        panel.skills.value = Some(answer.value);
+        return Some(changed);
+    }
+    Some(false)
+}
+
+#[cfg(test)]
+fn wait_for_skills_test(s: &mut State) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while s.people_panel.skill_job.is_pending() {
+        assert!(std::time::Instant::now() < deadline, "skill read did not end");
+        std::thread::yield_now();
+    }
+    let panel = &mut s.people_panel;
+    let Some(scope) = panel.skill_scope.clone() else { return false; };
+    land_skill_read(panel, &scope).unwrap_or(false)
 }
 
 /// Skills (NewTeammateDialog.tsx:1035-1068): each skill's name in mono and when to use it, a ghost Remove, then the note.
@@ -2152,7 +2232,16 @@ fn skills_field(s: &State, tm_id: &str, l: &crate::look::controls::Look) -> Opti
                         .and_then(|st| locust_core::teammate_skills::remove(st, &sid)
                             .map_err(|_| "That skill could not be removed. The teammate’s skills are unchanged."));
                     match result {
-                        Ok(_) => { refresh_edit_skills(s); reload(s); }
+                        Ok(_) => {
+                            let panel = &mut s.people_panel;
+                            panel.skill_job.cancel();
+                            panel.skill_worker = Default::default();
+                            if let Some(Ok(skills)) = &mut panel.skills.value {
+                                skills.retain(|skill| skill.skill_id != sid);
+                            }
+                            refresh_edit_skills(s);
+                            reload(s);
+                        }
                         Err(why) => s.people_panel.skill_problem = Some(why.to_owned()),
                     }
                 })),
