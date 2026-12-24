@@ -12,7 +12,7 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
     let Some(scenario) = std::env::var(CHILD).ok() else {
         let (_, module) = module_path!().split_once("::").unwrap();
         let test = format!("{module}::job215_c_native_open_code_send_prepares_records_drives_and_settles_once");
-        for which in ["run","stop","quit","v2","off","moved-copy","bad-effort"] {
+        for which in ["run","stop","quit","v2","off","moved-copy","bad-effort","switched-protocol"] {
             let mut child = Command::new(std::env::current_exe().unwrap());
             child.args(["--exact", &test]).env(CHILD,which).env_remove("LOCUST_NATIVE_CLOUD")
                 .env("OPENCODE_SERVER_PASSWORD","local-fixture-password")
@@ -42,7 +42,7 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
     let fake=remote.join("fake-gh");
     fs::write(&fake,crate::runtime::opencode_serve::CLOUD_TEST_SERVER).unwrap();
     fs::set_permissions(&fake,fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(remote.join("scenario"),match scenario.as_str() {"stop"=>"stop","quit"=>"close",_=>"finish"}).unwrap();
+    fs::write(remote.join("scenario"),match scenario.as_str() {"stop"=>"stop","quit"=>"close","switched-protocol"=>"switched-protocol",_=>"finish"}).unwrap();
     let store=Store::new(root.join("native"),root.join("electron")).unwrap();
     let _installed=hooks::install(store.clone(),Some((PathBuf::from("/bin/sh"),vec![
         "-c".into(),"printf local > \"$1\"".into(),"fixture".into(),root.join("local-launched").to_string_lossy().into(),
@@ -70,17 +70,18 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
     }
     let mut prior=LedgerWriter::create_runtime_with(&store,"mission_prior","earlier words","fixture/model","opencode","opencode",
         &["serve".into()],None,&json!({"cwd":source,"workspaceId":crate::workspace_settings::workspace_id_for(&source),
-        "mode":"ask","cloudComputer":true,"cliVersion":"1.18.27"})).unwrap();
+        "mode":"ask","cloudComputer":true,"cliVersion":if scenario=="switched-protocol" {"2.0.0"} else {"1.18.27"}})).unwrap();
     prior.append("run.completed",json!({"runtimeThreadId":"fixture-session"}),Some("fixture-session")).unwrap();
     drop(prior);
     let (service,settlements)=crate::cloud_service::native_fixture_open_code_service(&store,&source,fake.clone());
     let begin_store=store.clone();
     let moved=scenario=="moved-copy";
+    let switched=scenario=="switched-protocol";
     cloud_native::BEGIN_DRIVER.with(|hook| *hook.borrow_mut()=Some(Box::new(move |input,stop,say,mode,effort,resume| {
         begin_count.fetch_add(1,Ordering::SeqCst);
         assert_eq!(input.runtime,"opencode");
         assert_eq!(input.version.as_deref(),Some("1.18.27"));
-        assert_eq!(resume.as_deref(),Some("fixture-session"));
+        assert_eq!(resume.as_deref(),(!switched).then_some("fixture-session"));
         assert!(!begin_store.write_path(&input.mission_id).unwrap().exists(),"prepare has to precede local ledger write");
         crate::cloud_service::test_begin_native_driver(&service,input,stop,say,mode,effort,resume)
             .map(|mut run| { if moved { run.target.codespace="another-computer".into(); } run })
@@ -129,7 +130,8 @@ fn job215_c_native_open_code_send_prepares_records_drives_and_settles_once() {
         std::thread::yield_now();
     }
     assert_eq!(fs::read_to_string(remote.join("launches")).unwrap().lines().count(),1);
-    assert!(!remote.join("new-session").exists(),"a native cloud continuation uses its own previous session");
+    assert_eq!(remote.join("new-session").exists(),scenario=="switched-protocol",
+        "a cloud reply keeps its own session except when the OpenCode protocols differ");
     assert!(!root.join("local-launched").exists());
     assert!(!record().contains("OPENCODE_SERVER_PASSWORD") && !record().contains("codespace ssh"));
     let state=recorded_state(&store.root().join("cloud-turns.json"),&id);

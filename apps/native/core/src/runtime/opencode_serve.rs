@@ -1237,7 +1237,7 @@ impl Runtime for Serve {
         Ok(self.queued.pop_front())
     }
     fn stop(&mut self) -> io::Result<()> {
-        if self.ended || self.stopping.is_some() {
+        if self.cloud_closing() || self.ended || self.stopping.is_some() {
             return Ok(());
         }
         self.cancel.store(true, Ordering::Relaxed);

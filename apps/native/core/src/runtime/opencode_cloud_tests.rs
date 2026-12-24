@@ -61,6 +61,7 @@ class H(BaseHTTPRequestHandler):
             return self.answer({'id':'fixture-session'})
         if self.path=='/session/fixture-session/prompt_async':
             assert 'fixture prompt' in v['parts'][0]['text'] and str(root.parent) not in v['parts'][0]['text']
+            if scenario=='switched-protocol': assert 'earlier words' in v['parts'][0]['text']
             assert v['model']=={'providerID':'fixture','modelID':'model'}
             assert v['variant']=='high'
             mark('prompt')
@@ -167,6 +168,20 @@ fn terminal(serve: &mut Serve) -> (Event, String) {
 }
 
 #[test]
+fn job215_c_open_code_transport_rechecks_its_owned_computer_and_task() {
+    let target=CloudTarget { codespace:"owned-space".into(), dir:"/workspaces/.locust/t_abcdef".into() };
+    let host=CloudComputerHost::new(&|_| panic!("gh"),&|_| panic!("git"),[("owned-space".into(),"acme/hearth".into())]);
+    let foreign=CloudComputerHost::new(&|_| panic!("gh"),&|_| panic!("git"),[]);
+    let transport=host.open_code_transport(&target,Mode::Ask,1234).unwrap();
+    assert!(transport.start_open_code(&foreign,std::path::Path::new("/fixture/gh")).is_err());
+    assert!(foreign.open_code_transport(&target,Mode::Ask,1234).is_err());
+    let mut outside=target.clone(); outside.dir="/workspaces/other".into();
+    assert!(host.open_code_transport(&outside,Mode::Ask,1234).is_err());
+    let wrong=host.codex_transport(&target,"/home/fixture/.locust/npm/bin/codex",None).unwrap();
+    assert!(wrong.start_open_code(&host,std::path::Path::new("/fixture/gh")).is_err());
+}
+
+#[test]
 fn job215_c_forwarded_legacy_server_uses_guarded_password_and_own_terminal() {
     let f = Fixture::new("finish");
     let mut serve = f.launch();
@@ -224,6 +239,7 @@ fn job215_c_quit_and_lost_forward_do_not_certify_or_abort_a_remote_turn() {
     CLOSING.store(true,Ordering::Release);
     serve.stop().unwrap(); // cannot accidentally emit /abort on close
     assert!(!serve.cloud.as_ref().unwrap().abort_sent);
+    assert!(!serve.cancel.load(Ordering::Relaxed));
     assert_eq!(serve.close_cloud_connection(),super::super::codex::CloudEnd::Unknown);
     CLOSING.store(false,Ordering::Release);
     assert!(!f.0.join("abort").exists());
