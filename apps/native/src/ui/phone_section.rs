@@ -4397,6 +4397,32 @@ mod tests {
         assert_eq!(sent(&relay, "pair-open"), count + 1, "hidden code does not renew");
     }
 
+    // PhoneSettings.tsx:92–95 (`asked`): with no phone paired and no code, one is asked for, and only one. If that one
+    // goes too, the person presses New code; the page does not keep asking the relay.
+    #[test]
+    fn a_missing_phone_code_is_asked_for_once_and_not_again_when_it_goes() {
+        let (_root, store) = temp_store("phone-code-asked-once");
+        let relay = FakeRelay::new();
+        let mut rt = headless_phone_window(store, &relay);
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected with a code", |s| !s.phone_anywhere_link.phone_busy()
+            && s.phone_anywhere.as_ref().is_some_and(|a| a.connected && a.code.is_some()));
+        rt.poll = Some(poll_window);
+        let before = sent(&relay, "pair-open");
+        rt.update(|s, _| {
+            s.phone_anywhere_link.pairing_asked = false;
+            s.phone_anywhere.as_mut().unwrap().code = None;
+        });
+        rt.frame(0.05);
+        pump_until(&mut rt, "the code asked for", |s| !s.phone_anywhere_link.phone_busy()
+            && s.phone_anywhere.as_ref().unwrap().code.is_some());
+        assert_eq!(sent(&relay, "pair-open"), before + 1, "the missing code was asked for");
+        rt.update(|s, _| s.phone_anywhere.as_mut().unwrap().code = None);
+        for _ in 0..4 { rt.frame(0.05); }
+        assert!(!rt.state.phone_anywhere_link.phone_busy(), "no second request is on its way");
+        assert_eq!(sent(&relay, "pair-open"), before + 1, "and none was sent");
+    }
+
     // ScoutSetting.tsx:66–78: one initial read, then a single 20s deadline
     // while the first PR awaits merge. A merged answer stops the cadence.
     #[test]
@@ -4444,6 +4470,22 @@ mod tests {
         rt.frame(20.0);
         assert_eq!(gh.calls.lock().unwrap().len(), settled_calls, "settled Scout has no merge poll");
         assert!(all_text(&rt.elements()).contains("On for acme/app."));
+
+        // The effect runs again with each mount: coming back to the page asks once more, with nothing waiting on a merge.
+        let home = |s: &mut State| crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::App);
+        assert!(home(&mut rt.state));
+        rt.update(|s, _| {
+            s.phone_anywhere_link.away_status = None;
+            s.page = crate::pages::Page::Conversation;
+        });
+        rt.frame(0.05);
+        settle(&mut rt);
+        assert!(rt.state.phone_anywhere_link.away_status.is_none(), "nothing is asked away from the page");
+        rt.update(|s, _| s.page = crate::pages::Page::Settings);
+        rt.frame(0.05);
+        assert!(home(&mut rt.state));
+        settle(&mut rt);
+        assert!(matches!(rt.state.phone_anywhere_link.away_status, Some(ScoutAwayStatus::On { .. })), "opening the page asks again");
     }
 
     // PhoneSettings.tsx:76–83,159–160: keep the button's words, hold the request,

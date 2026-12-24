@@ -202,9 +202,10 @@ fn settings_shows_three_notes_from_the_newest_run_that_said_anything() {
     rt.state.settings_panel.page = Some(crate::settings_pages::SettingsPageId::Runtimes);
     let (wake, woke) = std::sync::mpsc::channel();
     rt.state.agent_setup_notes.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
-    rt.update(|s, _| { poll_setup_notes(s); });
+    // Through the section's own poll, the one the window runs.
+    rt.update(|s, _| { poll(s); });
     woke.recv_timeout(Duration::from_secs(5)).unwrap();
-    rt.update(|s, _| { assert!(poll_setup_notes(s)); });
+    rt.update(|s, _| { assert!(poll(s)); });
     rt.settle_all();
     rt.frame(0.0);
     let drawn: Vec<_> = rt.elements().into_iter()
