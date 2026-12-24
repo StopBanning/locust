@@ -590,3 +590,78 @@ fn job218_p191_an_unreadable_post_import_roster_keeps_its_last_known_cards() {
     assert!(rt.find("team-edit-tm_wren").is_some(),"an unreadable roster is not an empty roster");
     assert_eq!(rt.state.teammates[0].name,"Held");
 }
+
+#[test]
+fn job218_p191_a_superseded_roster_is_read_again_without_importing_twice() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.people_panel.import_after_read_hold=Some(Box::new(move||{
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    press(&mut rt,"team-import-image");
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    let mut renamed=people::team(&dest).unwrap();
+    renamed["teammates"][0]["name"]=json!("Renamed");
+    dest.save_json("teammates.json",&renamed).unwrap();
+    rt.update(|s,_| {
+        s.people_panel.team_revision=s.people_panel.team_revision.wrapping_add(1);
+        s.people_panel.team["teammates"][0]["name"]=json!("Renamed");
+        s.teammates[0].name="Renamed".into();
+    });
+    release.send(()).unwrap();
+    job218_import_poll(&mut rt,&woke);
+    assert_eq!(rt.state.teammates.len(),3,"one import and one fresh roster");
+    assert_eq!(rt.state.teammates[0].name,"Renamed");
+    assert_eq!(people::team(&dest).unwrap(),renamed,"refresh never imports a second time");
+    assert!(texts(&rt).iter().any(|text|text=="Renamed"));
+}
+#[test]
+fn job218_p191_a_home_import_does_not_take_a_later_visit_back_to_team() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    let mut empty=people::team(&dest).unwrap();
+    empty["teammates"]=json!([]);
+    dest.save_json("teammates.json",&empty).unwrap();
+    rt.update(|s,_| {
+        s.teammates.clear();s.people_panel.team=empty;
+        crate::scenes::seed_picture_agents(s);
+        crate::pages::show(s,crate::pages::Page::Home);
+    });
+    for _ in 0..12{rt.frame(0.05);}
+    // The Home button can be below the fold, so put it in view by the
+    // same wheel path as the older Home export/import drive.
+    let mut dy=120.0; let mut last_y=f32::MAX; let mut clicked=false;
+    for _ in 0..40 {
+        let (x,y)=rt.find("home-team-from-image").expect("the offered Home import");
+        if rt.element_at(x,y).is_some_and(|hit| hit.key()==Some("home-team-from-image")||hit.path().contains("/home-team-from-image")) {
+            rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);clicked=true;break;
+        }
+        if y>=last_y {dy=-dy;}last_y=y;
+        let (hx,hy)=rt.find("home-cover").map_or((x,360.0),|(hx,hy)|(hx,hy+40.0));
+        rt.wheel(hx,hy,dy);rt.frame(0.3);
+    }
+    assert!(clicked && rt.file_dialog().is_some());
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    let (entered,began)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.people_panel.import_hold=Some(Box::new(move||{
+        entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.update(|s,_|{
+        crate::pages::show(s,crate::pages::Page::Team);
+        crate::pages::show(s,crate::pages::Page::Home);
+    });
+    rt.frame(0.05);
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Home));
+    release.send(()).unwrap();
+    job218_import_poll(&mut rt,&woke);
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Home),"an older Home press cannot take over a newer visit");
+    assert_eq!(rt.state.teammates.len(),2);
+    assert_eq!(rt.state.people_panel.team_notice.as_deref(),Some("Added Wren, Otto from the team card."));
+}

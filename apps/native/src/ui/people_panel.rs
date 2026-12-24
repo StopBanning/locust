@@ -204,6 +204,8 @@ pub(super) struct Panel {
     import_hold: Option<Box<dyn FnOnce() + Send>>,
     #[cfg(test)]
     import_read_hold: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    import_after_read_hold: Option<Box<dyn FnOnce() + Send>>,
 }
 // Electron SavedApprovalRules.tsx:164–172 limits user edits on this field, not submitted commands elsewhere.
 struct RuleTrial(TextEdit);
@@ -4085,6 +4087,7 @@ fn draw_share_card(picture: &ShareCardPicture, path: &std::path::Path) -> std::i
 
 struct TeamImport {
     scope: ReadScope,
+    notice_scope: ReadScope,
     visit: u64,
     from_home: bool,
     revision: u64,
@@ -4095,6 +4098,25 @@ struct TeamImportAnswer {
     accepted: bool,
     profile: Option<TeamActivity>,
     roster: Option<(Value,Vec<Teammate>)>,
+}
+// A confirmed import is not repeated if a subsequent profile read is
+// refused or if its answer is too old. The receipt still says what was added.
+fn read_import_profile(store:&store::Store, scope:ReadScope, team_revision:u64, routine_revision:u64,
+    rule_revision:u64,note_at_press:String,notice:Option<String>)->TeamImportAnswer {
+    let read=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+        let loaded=people::team(store);
+        let roster=loaded.as_ref().ok().and_then(|team|
+            native::parse_roster(&team.to_string()).ok().map(|members|(team.clone(),members)));
+        let answer=read_profile_with_team(store,ReadKind::Full,scope.folder.as_deref(),Some(loaded));
+        (roster,answer)
+    }));
+    let (roster,answer)=match read {
+        Ok((roster,answer))=>(roster,Ok(answer)),
+        Err(_)=>(None,Err("The saved team and memory could not be read.".into())),
+    };
+    TeamImportAnswer {notice,accepted:true,roster,profile:Some(TeamActivity {
+        scope,kind:ReadKind::Full,routine_revision,rule_revision,team_revision,note_at_press,answer
+    })}
 }
 pub(super) fn team_import_busy(s:&State)->bool {
     s.people_panel.team_import_picking || s.people_panel.team_import.is_some()
@@ -4131,36 +4153,37 @@ pub(super) fn import_team_from_image(s: &mut State, tx: &mut Tx) {
         let hold = s.people_panel.import_hold.take();
         #[cfg(test)]
         let read_hold = s.people_panel.import_read_hold.take();
+        #[cfg(test)]
+        let after_read_hold = s.people_panel.import_after_read_hold.take();
         // An accepted import owns its store, not the window's later screen.
         job.request(path,move |path| {
             let failed = |why| TeamImportAnswer {notice:Some(why),accepted:false,profile:None,roster:None};
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 #[cfg(test)]
                 if let Some(hold)=hold {hold();}
-                let result = match locust_core::team_card::import_team_card_file(&store,&store,ws.as_deref(),&path) {
-                    Ok(result) => result,
-                    Err(why) => return failed(why),
-                };
-                let notice = team_notice_words(&result);
-                #[cfg(test)]
-                if let Some(hold)=read_hold {hold();}
-                // Same read supplies both the shared roster and Team pane.
-                let loaded = people::team(&store);
-                let roster = loaded.as_ref().ok().and_then(|team|
-                    native::parse_roster(&team.to_string()).ok().map(|members|(team.clone(),members)));
-                let answer = read_profile_with_team(&store,ReadKind::Full,asked.folder.as_deref(),Some(loaded));
-                TeamImportAnswer {notice,accepted:true,roster,profile:Some(TeamActivity {
-                    scope:asked,kind:ReadKind::Full,routine_revision,rule_revision,team_revision,note_at_press,answer:Ok(answer)
-                })}
-            })).unwrap_or_else(|_|failed("That image could not be read as a Locust team card.".into()))
+                locust_core::team_card::import_team_card_file(&store,&store,ws.as_deref(),&path)
+            }));
+            let result=match result {
+                Ok(Ok(result))=>result,
+                Ok(Err(why))=>return failed(why),
+                Err(_)=>return failed("That image could not be read as a Locust team card.".into())
+            };
+            let notice=team_notice_words(&result);
+            #[cfg(test)]
+            if let Some(hold)=read_hold {hold();}
+            // Same read supplies both the shared roster and Team pane.
+            let answer=read_import_profile(&store,asked,team_revision,routine_revision,rule_revision,note_at_press,notice);
+            #[cfg(test)]
+            if let Some(hold)=after_read_hold {hold();}
+            answer
         });
-        s.people_panel.team_import = Some(TeamImport {scope,visit,from_home,revision:team_revision,job});
+        s.people_panel.team_import = Some(TeamImport {notice_scope:scope.clone(),scope,visit,from_home,revision:team_revision,job});
     });
 }
 pub(super) fn poll_team_import(s:&mut State)->bool {
     let Some(pending)=&s.people_panel.team_import else {return false;};
     let Some(answer)=pending.job.take() else {return false;};
-    let pending=s.people_panel.team_import.take().unwrap();
+    let mut pending=s.people_panel.team_import.take().unwrap();
     let Some(current)=ReadScope::current(s) else {return true;};
     if current.root!=pending.scope.root || current.electron!=pending.scope.electron {return true;}
     let same_scope=current==pending.scope && s.people_panel.team_revision==pending.revision;
@@ -4179,13 +4202,22 @@ pub(super) fn poll_team_import(s:&mut State)->bool {
             }
         } else {
             // Our import is confirmed, but newer profile/folder facts win.
-            // Ask the ordinary readers, never land the old full snapshot.
-            request_profile(s);
-            let engine=s.engine;
-            load_team_for(s,engine);
+            // Re-read once on this same lane, never import again or start
+            // a parallel roster reader with the same data.
+            let store=s.data.clone().expect("the current scope has a store");
+            pending.scope=current.clone();
+            pending.revision=s.people_panel.team_revision;
+            let (scope,team_revision)=(pending.scope.clone(),pending.revision);
+            let routine_revision=s.routines.read_revision;
+            let rule_revision=s.people_panel.rule_removals.revision;
+            let note_at_press=s.people_panel.note.text.clone();
+            pending.job.request((),move|()|read_import_profile(&store,scope,team_revision,
+                routine_revision,rule_revision,note_at_press,answer.notice));
+            s.people_panel.team_import=Some(pending);
+            return true;
         }
     }
-    if current==pending.scope && let Some(notice)=answer.notice {
+    if current==pending.notice_scope && let Some(notice)=answer.notice {
         if pending.from_home && s.page_visit==pending.visit && crate::pages::is(s,crate::pages::Page::Home) {
             crate::pages::show(s,crate::pages::Page::Team);
             s.people_panel.tried_rule=RuleTrial::default();
