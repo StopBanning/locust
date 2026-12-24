@@ -611,3 +611,51 @@ fn a_library_reached_through_a_link_shares_the_real_folders_lock() {
     assert!(!Arc::ptr_eq(&real, &library_lock(&home.join("real/other"))));
     let _ = std::fs::remove_dir_all(home);
 }
+
+// Job 218, batch 1240 fault 1: a confirmation belongs to the pack
+// displayed when it was requested, even if a later keep replaced it.
+#[test]
+fn job218_old_skill_removal_confirmation_cannot_remove_the_replaced_pack() {
+    let t = scratch();
+    let github = fake(vec![("acme/kit", repo(vec![(SHA_A, repo_at_a())]))]);
+    let lib = library(&t.0, &github);
+    let first = lib.preview("acme/kit").unwrap();
+    let seen = lib.install(&first.keep(&["pdf"])).unwrap().pop().unwrap();
+    github.repos.lock().unwrap()[0].1.commits.push((SHA_B.into(), repo_at_b()));
+    let replacement = lib.preview("acme/kit").unwrap();
+    let now = lib.install(&replacement.keep(&["pdf"])).unwrap().pop().unwrap();
+    let script = lib.skills_folder().join("pdf/scripts/fill.py");
+    let bytes = std::fs::read(&script).unwrap();
+    assert_ne!(seen.sha, now.sha);
+    assert_eq!(now.sha, SHA_B);
+    assert_eq!(lib.remove_kept(&seen).unwrap_err(), "Nothing was removed. Try again.");
+    assert_eq!(lib.list_checked().unwrap(), [now.clone()]);
+    assert_eq!(std::fs::read(&script).unwrap(), bytes, "the replacement's file is still here");
+    // A fresh confirmation for that very pack can still remove it.
+    assert!(lib.remove_kept(&now).unwrap().is_empty());
+    assert!(!script.exists());
+}
+
+// Job 218, batch 1240 fault 2: only an absent record is an empty
+// library. Use a directory at its file path so the read fails even
+// for an administrator (no chmod or platform-dependent permissions).
+#[test]
+fn job218_unreadable_skill_record_is_not_an_empty_library() {
+    let t = scratch();
+    let github = fake(vec![("acme/kit", repo(vec![(SHA_A, repo_at_a())]))]);
+    let lib = library(&t.0, &github);
+    assert!(lib.list_checked().unwrap().is_empty(), "a genuinely missing record is empty");
+    let looked = lib.preview("acme/kit").unwrap();
+    let seen = lib.install(&looked.keep(&["pdf"])).unwrap().pop().unwrap();
+    let script = lib.skills_folder().join("pdf/scripts/fill.py");
+    let bytes = std::fs::read(&script).unwrap();
+    let parked = t.0.join("parked-library.json");
+    std::fs::rename(lib.record_file(), &parked).unwrap();
+    std::fs::create_dir(lib.record_file()).unwrap();
+    assert_eq!(lib.list_checked().unwrap_err(), "Locust could not read the kept skills.");
+    assert_eq!(lib.remove_kept(&seen).unwrap_err(), "Nothing was removed. Try again.");
+    assert_eq!(std::fs::read(&script).unwrap(), bytes);
+    std::fs::remove_dir(lib.record_file()).unwrap();
+    std::fs::rename(parked, lib.record_file()).unwrap();
+    assert_eq!(lib.list_checked().unwrap(), [seen]);
+}
