@@ -777,50 +777,41 @@ pub(super) fn pull_link_chip(link: &LinkedPullRequest, p: &Palette) -> El {
     chip
 }
 
-/// Renders a person's message words, turning bare GitHub pull-request/issue URLs and markdown links into clickable links.
+/// A person's message words, with web links they wrote pressable where they stand (ThreadItems.tsx `LinkedWords`). One
+/// text, not a box for each piece: `.lc-bubble` is `white-space: pre-line` (shell.css:949-960), and a line break beside
+/// a link has to break the line there too. Links look and open as a reply's do (KNOWN-DIFFERENCES: the words' own ink,
+/// and the host only when the words do not name it).
 pub(super) fn linked_words(body: &str, style: rune::TextStyle, p: &Palette) -> El {
-    let pieces = conversation_pieces(body);
-    let has_link = pieces.iter().any(|piece| matches!(piece, ConversationPiece::Link { .. }));
-    if !has_link {
-        return text(body.to_owned())
-            .font(style)
-            .color(p.text)
-            .shrink()
-            .wrap_anywhere()
-            .selectable(true);
-    }
-    let l = crate::look::controls::Look::of(p);
-    let mut line = row().flex_wrap().shrink();
-    for piece in pieces {
+    let (ink, rule) = crate::reply_link_ink(p);
+    let mut words = String::with_capacity(body.len());
+    let mut spans = Vec::new();
+    let mut links = Vec::new();
+    for piece in conversation_pieces(body) {
         match piece {
-            ConversationPiece::Text(words) => {
-                line = line.child(
-                    text(words)
-                        .font(style)
-                        .color(p.text)
-                        .shrink()
-                        .wrap_anywhere()
-                        .selectable(true),
-                );
-            }
+            ConversationPiece::Text(plain) => words.push_str(&plain),
             ConversationPiece::Link { text: label, href, .. } => {
-                let url = href.clone();
-                line = line.child(
-                    text(label)
-                        .key("user-link")
-                        .font(style)
-                        .color(l.c("blue"))
-                        .shrink()
-                        .wrap_anywhere()
-                        .role("link")
-                        .label(href)
-                        .on_press(move |s: &mut State| open_github_url(s, &url)),
-                );
+                let start = words.len();
+                words.push_str(&label);
+                spans.push(rune::Span::new(start, words.len()).color(ink).underline(rule));
+                if let Some(note) = crate::markdown_prep::link_host_note(&label, &href) {
+                    let at = words.len();
+                    words.push_str(&note);
+                    // `.lc-link__host` (shell.css:16393-16397): mono, 0.86em, muted.
+                    spans.push(rune::Span::new(at, words.len()).mono().size(style.size * LINK_HOST_EM).color(p.muted));
+                }
+                links.push(rune::Link::new(start..words.len(), href.clone()).hover(crate::reply_actions::reply_link_hover(p)).help(href));
             }
         }
     }
-    line
+    let mut drawn = text(words).font(style).color(p.text).shrink().wrap_anywhere().selectable(true);
+    if !links.is_empty() {
+        drawn = drawn.spans(spans).on_link(|s: &mut State, url, _| crate::published_cards::open_web_link(s, url));
+    }
+    links.into_iter().fold(drawn, El::link)
 }
+
+/// `.lc-link__host`'s `font-size: 0.86em` (shell.css:16395).
+const LINK_HOST_EM: f32 = 0.86;
 
 /// Chip for a linked GitHub issue in a conversation reply.
 pub(super) fn issue_link_chip(link: &LinkedIssue, p: &Palette) -> El {
@@ -1183,19 +1174,31 @@ mod tests {
     fn a_bare_issue_in_the_persons_message_is_a_link_as_a_pull_request_is() {
         let words = |body: &'static str| {
             let rt = render_tree(move |_| linked_words(body, type_::BODY, &Palette::new(true)));
-            let all = rt.elements();
-            let links: Vec<(Option<String>, Option<String>)> =
-                all.iter().filter(|e| e.role == "link").map(|e| (e.text.clone(), e.label.clone())).collect();
-            let plain: Vec<String> = all.iter().filter(|e| e.role != "link").filter_map(|e| e.text.clone()).collect();
-            (links, plain)
+            let drawn: Vec<String> = rt.elements().iter().filter_map(|e| e.text.clone()).collect();
+            (drawn, rt.find(ISSUE_URL).is_some())
         };
-        let (links, plain) = words("See https://github.com/acme/app/issues/3 today");
-        assert_eq!(links, [(Some(ISSUE_URL.to_owned()), Some(ISSUE_URL.to_owned()))]);
-        assert_eq!(plain, ["See ", " today"]);
-        let (links, _) = words("See [the issue](https://github.com/acme/app/issues/3).");
-        assert_eq!(links, [(Some("the issue".to_owned()), Some(ISSUE_URL.to_owned()))]);
+        // One text, so what was typed around the link stays around it.
+        let typed = "See https://github.com/acme/app/issues/3 today";
+        assert_eq!(words(typed), (vec![typed.to_owned()], true));
+        // A label that hides where it goes says so after itself (ThreadItems.tsx:85-93).
+        assert_eq!(words("See [the issue](https://github.com/acme/app/issues/3)."), (vec!["See the issue (github.com).".to_owned()], true));
+        assert_eq!(words("The first thing"), (vec!["The first thing".to_owned()], false));
         // No answer has arrived yet, so no chip is worn.
         assert!(link_chips_for_text(&State::default(), "See https://github.com/acme/app/issues/3 today", &Palette::new(true)).is_none());
+    }
+
+    // case: keep their line breaks in a conversation, as in a room
+    #[test]
+    fn a_line_break_beside_a_link_breaks_the_line_as_it_does_in_plain_words() {
+        let tall = |body: &'static str| {
+            let rt = render_tree(move |_| col().items_start().child(linked_words(body, type_::BODY, &Palette::new(true)).key("said")));
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("said")).expect("the words").rect[3]
+        };
+        let three = tall("one\ntwo\nthree");
+        assert!(three > tall("one") * 2.5, "plain words keep their breaks");
+        assert_eq!(tall("one\nhttps://github.com/acme/app/issues/3\nthree"), three, "a link on a line of its own");
+        assert_eq!(tall("https://github.com/acme/app/issues/3 one\ntwo\nthree"), three, "a link before the breaks");
+        assert_eq!(tall("one\ntwo\nthree https://github.com/acme/app/issues/3"), three, "a link after them");
     }
 
     /// A `gh` that answers `issue view` with `answer` (None: no gh on the machine), counting the asks; no other call
@@ -1275,8 +1278,7 @@ mod tests {
         rt.frame(0.0);
         rt.frame(0.05);
         let all = rt.elements();
-        let link = all.iter().find(|e| e.key.as_deref() == Some("user-link")).expect("the link");
-        assert_eq!(link.label.as_deref(), Some(ISSUE_URL));
+        assert!(rt.find(ISSUE_URL).is_some(), "the link");
         let chip = all.iter().find(|e| e.key.as_deref() == Some("issue-link-chip")).expect("the chip is worn once read");
         assert_eq!(chip.label.as_deref(), Some("Open · The cart forgets"));
         // The minute itself, on the watch's own clock (Electron's test moves its clock the same way).
