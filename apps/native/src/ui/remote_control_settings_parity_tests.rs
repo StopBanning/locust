@@ -295,6 +295,7 @@ fn job210_remote_status_read_does_not_freeze_the_window_behind_a_held_launch() {
     woken.recv_timeout(Duration::from_secs(30)).unwrap();
     rt.frame(0.0);
     assert!(rt.accessibility_action("remote-control-switch", rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
     entered.recv_timeout(Duration::from_secs(30)).expect("real toggle reached the stand-in launcher");
     // The launcher owns the snapshot lock for this entire interval. The UI
     // cannot demand a synchronous snapshot; the read must wait off-thread.

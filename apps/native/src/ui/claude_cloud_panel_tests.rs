@@ -252,7 +252,7 @@ fn job210_expanded_cloud_row_age_ticks_and_hiding_stops_its_deadline() {
     rt.set_system_reduced_motion(true);
     rt.poll = Some(crate::poll);
     rt.frame(0.0);
-    let age = |rt: &Runtime<State>| rt.elements().iter().find_map(|e|
+    let age = |rt: &Runtime<State>| rt.elements().iter().filter(|e| !e.exiting).find_map(|e|
         e.text.as_ref().filter(|words| words.starts_with("Updated ")).cloned());
     let words = |rt: &Runtime<State>| age(rt).expect("the mounted reading's age");
     assert!(age(&rt).is_none());
@@ -273,6 +273,7 @@ fn job210_expanded_cloud_row_age_ticks_and_hiding_stops_its_deadline() {
     assert!(rt.accessibility_action(&format!("cloud-session-hide-{ID}"), rune::accesskit::Action::Click, None));
     rt.frame(0.0);
     assert!(age(&rt).is_none());
+    assert!(rt.find(&format!("cloud-session-updated-{ID}")).is_none(), "the mounted receipt is gone");
     rt.frame(60.0);
     assert!(rt.wake_deadline().is_none(), "collapsed row has no recurring minute wake");
 }

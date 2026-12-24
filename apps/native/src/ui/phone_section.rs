@@ -1025,13 +1025,15 @@ fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<
     let waiting = showing && matches!(link.away_status,
         Some(ScoutAwayStatus::Waiting { .. } | ScoutAwayStatus::On { update: Some(_), .. }));
     let due = waiting && link.away_check_at.is_some_and(|at| at <= now);
-    if !waiting {
+    let check = entered || due;
+    // Do not arm another check while the worker may return a merged answer.
+    // Only a still-waiting answer owns the next 20-second look.
+    if !waiting || refresh || check {
         link.away_check_at = None;
-    } else if link.away_check_at.is_none() || due {
+    } else if link.away_check_at.is_none() {
         link.away_check_at = Some(now + SCOUT_MERGE_CHECK_SECONDS);
         if let Some(tx) = tx { tx.wake_after(Duration::from_secs_f64(SCOUT_MERGE_CHECK_SECONDS)); }
     }
-    let check = entered || due;
     if refresh || check {
         link.away_job.request((), move |()| {
             if refresh { away.refresh(); }
@@ -2025,6 +2027,7 @@ pub(crate) fn section(s: &State, p: &Palette) -> El {
         && s.phone_anywhere_link.pairing_clock.is_none() && !s.phone_anywhere_link.pairing_mount_wake
     {
         box_el = box_el.on_layout_tx(|s: &mut State, _, tx| {
+            if !phone_settings_showing(s) { tx.live_only(); return; }
             let link = &mut s.phone_anywhere_link;
             if tx.shown() && link.live.is_some() && link.pairing_clock.is_none() && !link.pairing_mount_wake {
                 link.pairing_mount_wake = true;
@@ -4055,6 +4058,7 @@ mod tests {
         assert!(all_text(&rt.elements()).contains("On for acme/app."));
         assert!(gh.calls.lock().unwrap().len() > now_calls, "the real PR was checked");
         let settled_calls = gh.calls.lock().unwrap().len();
+        assert!(rt.wake_deadline().is_none_or(|at| at > 40.01), "a merged answer arms no next Scout deadline");
         rt.frame(20.0);
         assert_eq!(gh.calls.lock().unwrap().len(), settled_calls, "settled Scout has no merge poll");
         assert!(all_text(&rt.elements()).contains("On for acme/app."));
