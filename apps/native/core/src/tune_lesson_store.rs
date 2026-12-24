@@ -200,16 +200,6 @@ pub fn list(store: &Store, teammate_id: Option<&str>) -> Vec<PublicTuneLesson> {
     list_checked(store, teammate_id).unwrap_or_default()
 }
 
-/// A presentation read distinguishes an unreadable file from a known empty list.
-pub fn list_checked(store: &Store, teammate_id: Option<&str>) -> Result<Vec<PublicTuneLesson>, String> {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(read_lessons(store)?
-        .into_iter()
-        .filter(|l| teammate_id.is_none_or(|id| l.teammate_id == id))
-        .map(PublicTuneLesson::from)
-        .collect())
-}
-
 pub fn add(store: &Store, input: NewTuneLesson<'_>) -> Result<PublicTuneLesson, String> {
     let field = |text: &str, max| checked_field(Some(&Value::String(text.to_owned())), max);
     let (Some(teammate_id), Some(compare_id), Some(when), Some(action), Some(because)) = (
