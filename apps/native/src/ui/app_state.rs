@@ -198,6 +198,14 @@ impl std::ops::Deref for ModelCatalogues {
 }
 
 impl ModelCatalogues {
+    /// The catalogue as the runtime listed it, before hiding retired free models.
+    /// App.tsx:2749–2754 tests the catalogue itself, not the filtered picker.
+    pub(super) fn listed_runtime_has_models(&self, id: &str, runtime: &str) -> bool {
+        self.listed.get(id).is_some_and(|rows| rows.iter().any(|row| {
+            row.runtime == runtime && !row.models.is_empty()
+        }))
+    }
+
     pub(super) fn insert(&mut self, id: String, models: Vec<engine::Models>) {
         self.scout_route.take();
         self.visible.insert(id.clone(), self.visible_models(models.clone()));

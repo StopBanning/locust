@@ -1835,6 +1835,7 @@ fn request_native_thread_models(s: &mut State, request: impl FnOnce(&mut State, 
 fn request_models(s: &mut State, id: String) {
     // On the native engine the list is this computer's own (models.rs), in the door's words, read off the UI thread.
     let native_list = s.engine == Some(Kind::Native);
+    runtime_commands_ui::model_retry_superseded(s);
     s.model_job.request(id, move |id| {
         let teammate = if id == LEDGER_TARGET || id == CARRY_TARGET { None } else { Some(id.as_str()) };
         let result = if native_list {
@@ -3290,6 +3291,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     if let Some((id, result)) = s.model_job.take() {
         changed = true;
+        let retry = runtime_commands_ui::model_retry_answered(s, &id);
         match result {
             Ok(models) => {
                 s.models.insert(id, models);
@@ -3300,6 +3302,9 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
+            // App.tsx:2724–2727: a refused background catalogue read
+            // keeps the old list and the account-default route available.
+            Err(_) if retry => {}
             Err(error) => {
                 s.models.insert(id.clone(), Vec::new());
                 if s.model_menu.as_ref() == Some(&id) {
@@ -3346,6 +3351,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             if s.engine.is_some() && !s.demo && free_offer::failed_free_model(s).is_some() {
                 request_models(s, id);
             } else if id != LEDGER_TARGET && s.engine != Some(Kind::Native) {
+                runtime_commands_ui::model_retry_superseded(s);
                 s.model_job.request(id, |id| {
                     let result = Engine::local().and_then(|e| e.list_models(Some(&id)));
                     (id, result)
@@ -3611,6 +3617,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::composer_wiring::poll_queue_io(s, tx);
     drain_queue_after_turn(s, tx);
     changed |= handoff_divider::refresh_preview(s, now, tx);
+    changed |= runtime_commands_ui::poll_model_retries(s, now, tx);
     // Words that read the clock in whole minutes ("3m ago", "resets in 2h", a put-away row coming back) rode on the
     // band's rebuilds while anything worked. They keep that, once a minute, only while a band or sweep is drawn: a
     // window at rest still asks for no wakes, and its labels were never live at rest.
@@ -4082,7 +4089,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(backup_section::restore_notice_banner(s, &p))
         .children(remote_mcp_card::card(s, &p))
         .children(background_runs::header_badge(s, &p))
-        .child(body);
+        .child(body)
+        .children(runtime_commands_ui::model_retry_mount(s));
     if !compact {
         // The sidebar's Conversation source list, open (sidebar.rs `source_menu_layer`).
         app = app.children(sidebar::source_menu_layer(s, &p));

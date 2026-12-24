@@ -22,6 +22,10 @@ pub(super) struct Commands {
     /// The engine's `list_changes` and `catalog_changes` as this window last read them.
     seen_lists: u64,
     seen_catalog: u64,
+    /// App.tsx:2755 keeps this budget for the window, not for one menu opening.
+    model_retries: u8,
+    model_retry: Option<(String, f64)>,
+    retry_request: Option<String>,
     /// The context ring's menu is open.
     pub ring_open: bool,
     /// Claude Code's own `/context` estimate for the conversation's last finished turn (0.806), read when the menu
@@ -108,6 +112,98 @@ fn read_models_again(s: &mut State) {
     }
     if let Some(id) = shown.filter(|id| s.models.contains_key(id)) {
         crate::model_request()(s, id);
+    }
+}
+
+// App.tsx:2749–2766: a usable runtime may finish discovering its models long
+// after it became usable. Keep the displayed list, and ask again for the
+// catalogue only while the composer that can show it is mounted. A real
+// request owns the existing model_job; its answer wakes the next data poll.
+const MODEL_RETRY_DELAY: Duration = Duration::from_secs(5);
+const MODEL_RETRY_LIMIT: u8 = 12;
+
+/// A new catalogue answer restarts the effect's dependency on models.
+pub(super) fn model_retry_answered(s: &mut State, id: &str) -> bool {
+    if s.runtime_commands.model_retry.as_ref().is_some_and(|(owner, _)| owner == id) {
+        s.runtime_commands.model_retry = None;
+    }
+    s.runtime_commands.retry_request.take().as_deref() == Some(id)
+}
+
+/// A new explicit catalogue request supersedes the previous Latest request.
+pub(super) fn model_retry_superseded(s: &mut State) {
+    s.runtime_commands.retry_request = None;
+}
+
+fn catalogue_waiting_here(s: &State) -> Option<String> {
+    if s.demo || s.engine.is_none() || (s.load_error.is_some() && s.ledger.is_none()) {
+        return None;
+    }
+    let page = crate::page_shown(s);
+    if !matches!(page, crate::pages::Page::Home | crate::pages::Page::Conversation)
+        && !(page == crate::pages::Page::Compare && crate::compare_view::on_screen(s).is_some())
+    {
+        return None;
+    }
+    let id = crate::composer_target(s)?.teammate.id.as_str();
+    let awaiting = s.settings_panel.agents.as_deref()?.iter().any(|agent| {
+        // status.ts:131–133 and shared/runtimes.ts:25–27. Apple is also
+        // a mission runtime, though route_at_start's unaddressed picker
+        // never selects it as a fresh default.
+        agent.ready && agent.status == locust_core::agents::Probe::Ready
+            && (locust_core::route_at_start::is_mission_runtime(&agent.id) || agent.id == "apple")
+            && !s.models.listed_runtime_has_models(id, &agent.id)
+    });
+    awaiting.then(|| id.to_owned())
+}
+
+fn retry_candidate(s: &State) -> Option<String> {
+    catalogue_waiting_here(s).filter(|_| {
+        s.runtime_commands.model_retries < MODEL_RETRY_LIMIT && !s.model_job.is_pending()
+    })
+}
+
+fn retry_mount_needed(s: &State) -> Option<String> {
+    retry_candidate(s).filter(|id| {
+        s.runtime_commands.model_retry.as_ref().is_none_or(|(owner, _)| owner != id)
+    })
+}
+
+/// Rune polls before handling queued input. Opening the composer can be
+/// the final event in a reduced-motion window, so its first mounted frame
+/// asks for one data look, only until a deadline owns it.
+pub(super) fn model_retry_mount(s: &State) -> Option<El> {
+    let id = retry_mount_needed(s)?;
+    Some(el().key(format!("model-retry-mounted-{id}"))
+        .absolute(0.0, 0.0).size(0.0, 0.0).a11y_hidden()
+        .on_layout_tx(|s: &mut State, _, tx| {
+            if retry_mount_needed(s).is_some() {
+                tx.wake_after(Duration::ZERO);
+            }
+        }))
+}
+
+pub(super) fn poll_model_retries(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let Some(id) = retry_candidate(s) else {
+        s.runtime_commands.model_retry = None;
+        return false;
+    };
+    match s.runtime_commands.model_retry.as_ref() {
+        Some((held, due)) if held == &id => {
+            if now < *due {
+                return false;
+            }
+            s.runtime_commands.model_retry = None;
+            s.runtime_commands.model_retries += 1;
+            crate::model_request()(s, id.clone());
+            s.runtime_commands.retry_request = Some(id);
+            false
+        }
+        _ => {
+            s.runtime_commands.model_retry = Some((id, now + MODEL_RETRY_DELAY.as_secs_f64()));
+            tx.wake_after(MODEL_RETRY_DELAY);
+            false
+        }
     }
 }
 
