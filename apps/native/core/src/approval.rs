@@ -997,6 +997,10 @@ impl RunAlways {
     }
 }
 
+/// Ended turns remembered so a late question from one is refused. One entry a turn for as long as the engine runs, so
+/// the oldest go first. A question from a turn older than all of these would be asked on a card, never allowed.
+const ENDED_KEPT: usize = 2_000;
+
 /// In-process approval channel: raise a card, wait for decide(), release on turn end.
 pub struct Channel {
     inner: Mutex<Inner>,
@@ -1627,6 +1631,11 @@ impl Channel {
     pub fn release(&self, mission_id: &str) {
         let mut guard = crate::invariants::lock(&self.inner);
         guard.ended.insert(mission_id.to_owned(), Instant::now());
+        if guard.ended.len() > ENDED_KEPT
+            && let Some(oldest) = guard.ended.iter().min_by_key(|(_, at)| **at).map(|(id, _)| id.clone())
+        {
+            guard.ended.remove(&oldest);
+        }
         guard.always.release(mission_id);
         guard.teammates.remove(mission_id);
         guard.declined.retain(|_, (mission, _)| mission != mission_id);
