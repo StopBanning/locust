@@ -7065,6 +7065,14 @@ mod tests {
         }));
         store.save_json("teammates.json", &team).unwrap();
         kept_press(&mut rt, "tune-use-instructions");
+        // The save runs off the window; its refusal is drawn when it lands.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !rt.state.compare.kept_writes.is_empty() {
+            assert!(std::time::Instant::now() < until, "the save never answered");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            rt.update(|s, _| { poll_kept_sources(s); });
+        }
+        rt.frame(0.016);
         let error = kept_node(&rt, "tune-problem");
         assert_eq!(error.role, "alert");
         assert_eq!(error.text.as_deref(), Some("The instructions could not be saved. The teammate is unchanged."));
