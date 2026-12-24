@@ -205,6 +205,8 @@ fn says_why_the_host_would_not_show_a_file_under_the_rows() {
     let reveal = keys(&rt).into_iter().find(|k| k.ends_with("/reveal")).expect("a Show control");
     assert!(!keys(&rt).iter().any(|k| k.ends_with("/notice")), "nothing is said before a Show is refused");
     press(&mut rt, &reveal);
+    rt.update(|s,tx| crate::handed_files::wait_for_file_actions_test(s,tx));
+    rt.frame(0.016);
     let electron = "That file is outside the folders your teammates work in, and no teammate wrote it or handed it over, so Locust will not open it.";
     assert!(said(&rt).contains(electron), "{}", said(&rt));
     // Under the rows, keyed by the row that asked.
