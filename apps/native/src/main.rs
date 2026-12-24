@@ -1200,6 +1200,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.files_job.set_waker(waker.clone());
     s.stopping.set_waker(waker.clone());
     s.exchange_stop_job.set_waker(waker.clone());
+    header_menu::set_folder_open_waker(s, waker.clone());
     s.handoff_job.set_waker(waker.clone());
     s.handoff_preview_clock.set_waker(waker.clone());
     s.import_dialog.list_job.set_waker(waker.clone());
@@ -3104,7 +3105,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let _answering = locust_core::diagnostic_log::answering();
     let rail_flash = prompt_rail::poll(s, now, tx);
     let exchange_stopped = exchange_strip::poll(s);
-    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped;
+    let folder_opened = header_menu::poll_folder_open(s);
+    let seen = home_panel::mark_seen_if_looking(s) | tray_changed | rail_flash | exchange_stopped | folder_opened;
     if s.demo {
         return seen;
     }
