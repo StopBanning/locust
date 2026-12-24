@@ -157,10 +157,14 @@ fn wait_pdf(rt: &mut rune::Runtime<State>, wake: &std::sync::mpsc::Receiver<()>,
     let until = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         rt.update_if(|s,tx| crate::poll_data(s, now, tx));
-        rt.frame(0.0);
-        if pdf_says(rt, text) { break; }
+        if rt.state.pdf_cards.files.borrow().values().any(|slot|
+            slot.known.as_ref().is_some_and(|file| pdf_meta(file.reading.pages) == text)) { break; }
+        // Do not build a frame before this receipt is present: paint's
+        // own first capture could mask a missing data-poll call site.
         wake.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the card reader wakes the window");
     }
+    rt.frame(0.0);
+    assert!(pdf_says(rt, text));
 }
 
 fn wait_pdf_jobs(rt: &rune::Runtime<State>) {
@@ -295,4 +299,35 @@ fn job217_the_first_pdf_card_reader_has_its_own_presentation_wake() {
     release.send(()).unwrap();
     woke.recv_timeout(Duration::from_secs(30)).expect("the PDF card worker itself wakes the window");
     assert_eq!(card_reading(&s, "Report.pdf").pages, Some(2));
+}
+
+// The paint path, not just poll, retires old card requests. Reopening
+// the same named attachment in a new page scope asks for its own file.
+#[test]
+fn job217_a_new_pdf_draw_scope_asks_while_the_old_card_read_is_held() {
+    let (entered, starts) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let (mut rt, dir, wake) = live_pdf_window(move |key| {
+        entered.send(()).unwrap(); held.recv_timeout(Duration::from_secs(30)).unwrap();
+        source_stamp(key.0.as_deref(), &key.1)
+    });
+    rt.frame(0.0);
+    starts.recv_timeout(Duration::from_secs(30)).unwrap();
+    std::fs::write(dir.0.join("Report.pdf"), b"new known source in the next visit").unwrap();
+    keep(&dir.0, "Report.pdf", crate::pdf::ReadablePdf {
+        pdf: "Report.pdf".into(), text: None, pictures: vec![], pages: 4,
+    });
+    let (entered, starts) = std::sync::mpsc::channel();
+    rt.update(move |s,_| {
+        s.page_visit += 1;
+        *s.pdf_cards.read_stamp.get_mut() = Some(Box::new(move |key| {
+            entered.send(()).unwrap(); source_stamp(key.0.as_deref(), &key.1)
+        }));
+    });
+    rt.frame(0.0);
+    starts.recv_timeout(Duration::from_secs(30)).expect("the new picture's worker does not wait for the retired page");
+    wait_pdf(&mut rt, &wake, 1.0, "PDF · 4 pages");
+    release.send(()).unwrap();
+    rt.frame(0.0);
+    assert!(pdf_says(&rt, "PDF · 4 pages"));
 }

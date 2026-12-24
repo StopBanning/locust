@@ -331,7 +331,8 @@ fn a_columns_file_menu_offers_no_message_where_there_is_none() {
 // worker, and a column kept away while that proof waits has no picture.
 #[test]
 fn job217_a_first_comparison_picture_uses_the_columns_copy_and_checks_a_late_keep() {
-    for kept_away in [false, true] {
+    for scenario in ["accepted", "kept-away", "other-comparison"] {
+        let kept_away = scenario == "kept-away";
         let (f, mut rt) = window();
         let name = "chart.png";
         ::image::RgbaImage::from_pixel(17, 8, ::image::Rgba([32, 123, 200, 255])).save(f.worktree.join(name)).unwrap();
@@ -361,6 +362,16 @@ fn job217_a_first_comparison_picture_uses_the_columns_copy_and_checks_a_late_kee
         rt.frame(0.0);
         assert_ne!(starts.recv_timeout(Duration::from_secs(30)).unwrap(), caller);
         assert!(rt.find("viewer-picture:chart.png").is_none());
+        if scenario == "other-comparison" {
+            rt.update(|s,_| { s.compare.active_id = None; });
+            rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
+            assert!(!crate::step_pictures::column_reader_for_test(&rt.state, column.as_ref().unwrap(), name),
+                "retire the held column's worker as soon as its old comparison leaves the window");
+            release.send(()).unwrap();
+            rt.frame(0.0);
+            assert!(rt.find("viewer-picture:chart.png").is_none());
+            continue;
+        }
         if kept_away {
             // The view has not yet read the changed durable comparison;
             // only the worker's actual authority can catch this.

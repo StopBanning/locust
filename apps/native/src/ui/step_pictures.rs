@@ -243,6 +243,12 @@ fn poll_first(s: &State) -> bool {
 }
 
 #[cfg(test)]
+pub(super) fn column_reader_for_test(s: &State, column: &super::compare_view::ColumnFiles, path: &str) -> bool {
+    column.folder().is_some_and(|folder| s.picture_checks.first.borrow().contains_key(
+        &(PictureKind::Column(column.menu_key()), (folder.to_path_buf(), path.to_owned()))))
+}
+
+#[cfg(test)]
 pub(super) fn column_receipt_for_test(s: &State, column: &super::compare_view::ColumnFiles, path: &str) -> Option<bool> {
     let key = (column.menu_key(), (column.folder()?.to_path_buf(), path.to_owned()));
     s.picture_checks.columns.borrow().get(&key).map(Option::is_some)
