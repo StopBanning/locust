@@ -29,10 +29,6 @@ pub(super) struct PictureStamp {
     identity: (u64, u64, i64, i64),
 }
 
-pub(super) fn picture_stamp(path: &Path) -> Option<PictureStamp> {
-    checked_picture_stamp(path).ok().flatten()
-}
-
 /// A revision poll must distinguish an absent/non-file from an answer it
 /// could not read: the latter cannot withdraw an already drawn image.
 pub(super) fn checked_picture_stamp(path: &Path) -> std::io::Result<Option<PictureStamp>> {

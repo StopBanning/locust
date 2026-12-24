@@ -242,6 +242,12 @@ fn poll_first(s: &State) -> bool {
     changed
 }
 
+#[cfg(test)]
+pub(super) fn hold_first_for_test(s: &mut State, before: impl FnOnce() + Send + 'static) {
+    s.picture_checks.live_capture = true;
+    *s.picture_checks.first_before.get_mut() = Some(Box::new(before));
+}
+
 pub(super) fn set_waker(s: &State, waker: Waker) {
     s.picture_checks.scan.set_waker(waker);
 }

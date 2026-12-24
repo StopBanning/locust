@@ -403,3 +403,50 @@ fn a_refused_file_save_keeps_the_open_pdf_at_its_scroll_position() {
     assert!(texts(&rt).iter().any(|t| t == "Locust could not reach that file. Nothing was changed."));
     assert!((measure(&rt).0 - scrolled).abs() < 1.0, "the refusal is a sibling, not a replacement for the reader");
 }
+
+// FileViewer.tsx:350–352, PdfPages.tsx:39–55: a page remains in its
+// waiting frame while the host reads the picture from the viewer's own
+// folder. The draw must not resolve that local PNG on the window thread.
+#[test]
+fn job217_the_first_pdf_page_waits_for_its_own_folder_picture_worker() {
+    let dir = temp("job217");
+    ::image::RgbaImage::from_pixel(4, 2, ::image::Rgba([32, 123, 200, 255])).save(dir.0.join("page.png")).unwrap();
+    keep(&dir.0, "Report.pdf", crate::pdf::ReadablePdf {
+        pdf: "Report.pdf".into(), text: None, pictures: vec!["page.png".into()], pages: 1,
+    });
+    let mut s = State::default();
+    crate::scenes::thread_rich_scene(&mut s);
+    s.ledger.as_mut().unwrap().header.folder = Some(dir.0.to_string_lossy().into_owned());
+    let (wake, woke) = std::sync::mpsc::channel();
+    let waker: Waker = Arc::new(move || { let _ = wake.send(()); });
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(waker.clone())));
+    crate::step_pictures::set_waker(&s, waker);
+    let caller = std::thread::current().id();
+    let (entered, starts) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    crate::step_pictures::hold_first_for_test(&mut s, move || {
+        let thread = std::thread::current().id(); entered.send(thread).unwrap();
+        if thread != caller { held.recv_timeout(Duration::from_secs(30)).unwrap(); }
+    });
+    crate::reply_actions::install_view(&mut s, crate::reply_actions::FileTarget {
+        path: "Report.pdf".into(), start: 1, end: 1,
+    }, Ok("the recorded words".into()), Some(&dir.0));
+    let mut rt = Box::new(rune::Runtime::new(s,
+        |s,_| crate::reply_actions::viewer_on(s, &Palette::new(false), "darwin", &[]).unwrap(),
+        (1200.0, 1000.0), rune::Env::new(false, 1.0)));
+    rt.frame(0.0);
+    assert_ne!(starts.recv_timeout(Duration::from_secs(30)).unwrap(), caller);
+    let says = |rt: &rune::Runtime<State>, word: &str| rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some(word));
+    assert!(says(&rt, "Page 1, being drawn"));
+    assert_eq!(pages_drawn(&rt), 1);
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
+        rt.frame(0.0);
+        if says(&rt, "Report.pdf, page 1") { break; }
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the PDF page worker wakes the window");
+    }
+    assert_eq!(pages_drawn(&rt), 1);
+}

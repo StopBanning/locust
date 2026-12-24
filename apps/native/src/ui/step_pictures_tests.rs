@@ -883,3 +883,39 @@ fn job217_a_held_first_picture_is_retired_when_the_conversation_changes() {
     assert!(!rt.state.picture_checks.stamps.lock().unwrap().contains_key(&key));
     assert!(newer(&rt));
 }
+
+// Isolate the setup hook and the actual first request (no unrelated
+// decoder nor another worker has a chance to masquerade as this wake).
+#[test]
+fn job217_the_initial_picture_reader_has_its_own_presentation_wake() {
+    let (mut s, _dir) = state_in_folder();
+    s.demo = true;
+    let (waker, wakes) = std::sync::mpsc::channel();
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = waker.send(()); }), false);
+    let (start, started) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    hold_first_for_test(&mut s, move || {
+        start.send(()).unwrap(); held.recv_timeout(Duration::from_secs(30)).unwrap();
+    });
+    while wakes.try_recv().is_ok() {}
+    assert!(matches!(link_picture(&s, "missing.png"), LinkPicture::Decoding));
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(wakes.try_recv().is_err());
+    release.send(()).unwrap();
+    wakes.recv_timeout(Duration::from_secs(30)).expect("a refused initial picture must wake the window itself");
+    assert!(poll_first(&s), "the real presentation poll lands the refused answer");
+    assert!(matches!(link_picture(&s, "missing.png"), LinkPicture::Refused("No such file.")));
+}
+
+// A cache decoder's completion must register a changed presentation on
+// the data wake; otherwise the window can remain on the waiting frame.
+#[test]
+fn job217_a_decode_receipt_changes_the_presentation_without_a_second_read() {
+    let (s, dir) = state_in_folder();
+    let cache = s.image_cache.as_ref().unwrap();
+    let image = cache.file(dir.0.join("chart.png"), PICTURE_MAX_HEIGHT, 2.0);
+    image.wait().unwrap();
+    s.picture_checks.decoding.borrow_mut().push((PictureKind::Direct, (dir.0.clone(), "chart.png".into()), image));
+    assert!(poll_first(&s));
+    assert!(!poll_first(&s), "a decoder's wake is consumed only once");
+}

@@ -105,8 +105,11 @@ fn pdf_attachments_do_not_check_files_on_redraw_but_notice_replacements_on_poll(
     assert!(!has(&rt, "PDF · 2 pages"), "the data poll must drop a replaced source");
     assert!(has(&rt, "PDF · 3 pages") && has(&rt, "PDF · 4 pages"), "unmodified attachments remain");
     FILE_CHECKS.with(|n| n.set(0));
+    rt.update(|s,_| *s.pdf_cards.read_stamp.get_mut() = Some(Box::new(|_| panic!("a premature card check ran"))));
     rt.update_if(|s, tx| crate::poll_data(s, 2.25, tx));
     assert_eq!(FILE_CHECKS.with(|n| n.replace(0)), 0, "PDF stamp checks must not follow every data wake");
+    assert!(rt.state.pdf_cards.read_stamp.borrow().is_some(), "no premature background check either");
+    rt.update(|s,_| { s.pdf_cards.read_stamp.get_mut().take(); });
     rt.update_if(|s, tx| {
         crate::pages::show(s, crate::pages::Page::Settings);
         crate::poll_data(s, 3.25, tx)
@@ -263,4 +266,33 @@ fn job217_a_held_pdf_card_read_is_retired_with_its_conversation() {
     assert!(!pdf_says(&rt, "PDF · 2 pages"));
     assert_eq!(*rt.state.pdf_cards.scope.borrow(), old, "no new card was requested");
     drop(wake);
+}
+
+// With only the card reader started, the setup waker must be inherited
+// by its first request. This avoids a mistaken wake from other panels.
+#[test]
+fn job217_the_first_pdf_card_reader_has_its_own_presentation_wake() {
+    let folder = LivePdfFolder(std::env::temp_dir().join(format!("pdf-wake-{}", locust_core::invariants::unique_nanos())));
+    std::fs::create_dir_all(&folder.0).unwrap();
+    std::fs::write(folder.0.join("Report.pdf"), b"known source").unwrap();
+    keep(&folder.0, "Report.pdf", crate::pdf::ReadablePdf { pdf: "Report.pdf".into(), text: None, pictures: vec![], pages: 2 });
+    let mut s = State::default();
+    crate::scenes::composer_base_scene(&mut s, false);
+    s.teammates[s.selected].folder = Some(folder.0.to_string_lossy().into_owned());
+    s.demo = true;
+    let (wake, woke) = std::sync::mpsc::channel();
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    s.pdf_cards.live_capture = true;
+    let (entered, starts) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    *s.pdf_cards.read_stamp.get_mut() = Some(Box::new(move |key| {
+        entered.send(()).unwrap(); held.recv_timeout(Duration::from_secs(30)).unwrap(); source_stamp(key.0.as_deref(), &key.1)
+    }));
+    while woke.try_recv().is_ok() {}
+    assert_eq!(card_reading(&s, "Report.pdf").pages, None);
+    starts.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(woke.try_recv().is_err());
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the PDF card worker itself wakes the window");
+    assert_eq!(card_reading(&s, "Report.pdf").pages, Some(2));
 }

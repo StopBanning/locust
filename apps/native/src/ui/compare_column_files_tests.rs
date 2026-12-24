@@ -35,7 +35,7 @@ impl Drop for Fixture {
     }
 }
 
-fn window() -> (Fixture, Runtime<State>) {
+fn window() -> (Fixture, Box<Runtime<State>>) {
     use locust_core::activity_entries::Patch;
     let folder = std::env::temp_dir().join(format!("locust-column-worktree-{}", locust_core::invariants::unique_nanos()));
     let conversation = folder.join("conversation");
@@ -90,7 +90,7 @@ fn window() -> (Fixture, Runtime<State>) {
     }
     crate::pages::show(&mut s, crate::pages::Page::Compare);
     s.compare.active_id = Some(compare.clone());
-    let mut rt = Runtime::new(s, crate::view, (1450.0, 1350.0), Env::new(true, 1.0));
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1450.0, 1350.0), Env::new(true, 1.0)));
     settle(&mut rt);
     (Fixture { folder, worktree: worktree.canonicalize().unwrap(), compare, store }, rt)
 }
@@ -323,5 +323,65 @@ fn a_columns_file_menu_offers_no_message_where_there_is_none() {
         settle(&mut rt);
         let menu = rt.state.row_menu.as_ref().expect("the file's menu");
         assert_eq!(menu.items.iter().any(|item| item.label == "Add to my next message"), conversation);
+    }
+}
+
+// CompareView.tsx:436–448: the column viewer resolves its picture in
+// the recorded copy. The first proof reads the durable comparison on a
+// worker, and a column kept away while that proof waits has no picture.
+#[test]
+fn job217_a_first_comparison_picture_uses_the_columns_copy_and_checks_a_late_keep() {
+    for kept_away in [false, true] {
+        let (f, mut rt) = window();
+        let name = "chart.png";
+        ::image::RgbaImage::from_pixel(17, 8, ::image::Rgba([32, 123, 200, 255])).save(f.worktree.join(name)).unwrap();
+        ::image::RgbaImage::from_pixel(4, 2, ::image::Rgba([232, 23, 20, 255])).save(f.folder.join("conversation").join(name)).unwrap();
+        let (wake, woke) = std::sync::mpsc::channel();
+        let waker: Waker = Arc::new(move || { let _ = wake.send(()); });
+        let caller = std::thread::current().id();
+        let (entered, starts) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let compare = &f.compare;
+        let root = &f.worktree;
+        let mut column = None;
+        rt.update(|s,_| {
+            s.image_cache = Some(Arc::new(rune::ImageCache::new(waker.clone())));
+            crate::step_pictures::set_waker(s, waker);
+            crate::step_pictures::hold_first_for_test(s, move || {
+                let thread = std::thread::current().id(); entered.send(thread).unwrap();
+                if thread != caller { held.recv_timeout(Duration::from_secs(30)).unwrap(); }
+            });
+            let c = s.compare.compares.iter().find(|c| c.compare_id == *compare).unwrap();
+            let slot = c.slots.iter().find(|slot| slot.slot == CompareSlotId::B).unwrap();
+            let drawn = ColumnFiles::drawn(s, c, slot, "second", s.compare.snapshots.get("second").unwrap());
+            crate::reply_actions::install_view(s, crate::reply_actions::FileTarget { path: name.into(), start: 0, end: 0 }, Ok(String::new()), Some(root));
+            s.compare.file_column = Some(drawn.clone());
+            column = Some(drawn);
+        });
+        rt.frame(0.0);
+        assert_ne!(starts.recv_timeout(Duration::from_secs(30)).unwrap(), caller);
+        assert!(rt.find("viewer-picture:chart.png").is_none());
+        if kept_away {
+            // The view has not yet read the changed durable comparison;
+            // only the worker's actual authority can catch this.
+            f.store.keep(&f.compare, CompareSlotId::A, None).unwrap();
+        }
+        while woke.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let changed = rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
+            rt.frame(0.0);
+            if kept_away && changed { break; }
+            if !kept_away && rt.find("viewer-picture:chart.png").is_some() { break; }
+            woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the column's picture wakes the window");
+        }
+        if kept_away {
+            assert!(rt.find("viewer-picture:chart.png").is_none());
+            assert!(crate::step_pictures::column_picture(&rt.state, column.as_ref().unwrap(), name).is_none());
+        } else {
+            assert!(rt.find("viewer-picture:chart.png").is_some());
+            assert_eq!(crate::step_pictures::column_picture(&rt.state, column.as_ref().unwrap(), name).unwrap().size(), Some([17,8]));
+        }
     }
 }
