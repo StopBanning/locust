@@ -1173,6 +1173,8 @@ for line in sys.stdin:
     v=json.loads(line); m=v.get('method'); p=v.get('params',{})
     if m=='initialized': continue
     if m=='initialize': emit({'id':v['id'],'result':{}})
+    elif m=='config/read': emit({'id':v['id'],'result':{'config':{}}})
+    elif m=='thread/goal/get': emit({'id':v['id'],'result':{'goal':None}})
     elif m=='thread/start':
         assert p['cwd']=='/workspaces/.locust/t_abcdef'
         emit({'id':v['id'],'result':{'thread':{'id':'thread'}}})

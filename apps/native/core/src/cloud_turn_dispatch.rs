@@ -175,6 +175,9 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
             setup,
             sign_in,
         } => {
+            if message == crate::cloud_turns::ALREADY_ADMITTED {
+                return Err(CloudDispatchError::AdmissionUncertain { message });
+            }
             if let Some(sign_in) = sign_in {
                 return Err(CloudDispatchError::CloudSignInNeeded { message, sign_in });
             }

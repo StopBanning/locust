@@ -184,6 +184,17 @@ fn cloud_send_answer(answer: Result<Started, crate::cloud_turn_dispatch::CloudDi
     }
 }
 
+#[cfg(test)]
+pub(crate) fn cloud_send_loopback(job: Send, origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+    let wire: Value = serde_json::from_slice(&serde_json::to_vec(&cloud_send_request(&job, &origin)).unwrap()).unwrap();
+    let response = answer(&InProcess, &wire);
+    let result = match response["error"].as_str() {
+        Some(error) => Err(error.to_owned()),
+        None => Ok(response["ok"].clone()),
+    };
+    cloud_send_result(result)
+}
+
 fn cloud_send_result(answer: Result<Value, String>) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
     use crate::cloud_turn_dispatch::CloudDispatchError;
     let uncertain = || CloudDispatchError::AdmissionUncertain {

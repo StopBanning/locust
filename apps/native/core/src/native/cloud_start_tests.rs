@@ -208,7 +208,7 @@ for line in sys.stdin:
         })));
         let mut job = f.send();
         job.conversation = Some("mission_prior".into());
-        let started = send_cloud(job, Origin { mode: Some(Mode::Ask), window_send_id: Some("fixture-send".into()), ..Default::default() }).unwrap();
+        let started = crate::engine_process::cloud_send_loopback(job, Origin { mode: Some(Mode::Ask), window_send_id: Some("fixture-send".into()), ..Default::default() }).unwrap();
         let id = started.turn.unwrap();
         assert_eq!(started.conversation_id, "mission_prior");
         let deadline = Instant::now() + Duration::from_secs(30);
