@@ -115,7 +115,7 @@ pub(crate) fn setup(s: &mut State, waker: Waker) {
 }
 
 fn owner(s: &State, profile: PathBuf) -> AccountOwner {
-    let source = s.phone_anywhere_link.account_link_source();
+    let source = s.phone_anywhere_link.account_link_source(profile.clone());
     let expected = Arc::new(Mutex::new(None::<Identity>));
     let for_link = expected.clone();
     let live = source.clone();
@@ -258,7 +258,7 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     #[cfg(not(test))]
     if crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) { return false; }
     let profile = s.data.as_ref().map(|store| store.root().to_path_buf());
-    let settled = s.phone_anywhere_link.account_scope(s.phone_anywhere.as_ref());
+    let settled = s.phone_anywhere_link.account_scope(profile.as_deref(), s.phone_anywhere.as_ref());
     let visible = tx.shown() && crate::pages::is(s, crate::pages::Page::Settings)
         && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::App);
     let mut changed = false;

@@ -857,6 +857,10 @@ impl PhoneAnywhere {
     /// An inexpensive stamp for window receipt ownership. No authentication
     /// material leaves the phone owner; an action still reads account_link
     /// afresh through its serial queue on its worker.
+    pub fn belongs_to_profile(&self, profile: &Path) -> bool {
+        self.inner.options.directory == profile
+    }
+
     pub fn account_identity(&self) -> Option<(String, u64)> {
         let st = self.inner.state.lock().unwrap();
         let held = st.saved.as_ref()?;

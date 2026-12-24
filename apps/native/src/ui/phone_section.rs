@@ -385,18 +385,20 @@ impl PhoneAnywhereLink {
 
     /// The same live phone owner used by Settings > Your account (Electron index.ts:10869).
     /// The closure is handed to a worker; it never puts the room token in window state.
-    pub(crate) fn account_link_source(&self) -> Arc<dyn Fn() -> Option<locust_core::your_account::AccountLink> + Send + Sync> {
+    pub(crate) fn account_link_source(&self, profile: std::path::PathBuf) -> Arc<dyn Fn() -> Option<locust_core::your_account::AccountLink> + Send + Sync> {
         let shared = self.shared.clone();
-        Arc::new(move || shared.live().and_then(|link| link.account_link()))
+        Arc::new(move || shared.live().filter(|link| link.belongs_to_profile(&profile)).and_then(|link| link.account_link()))
     }
 
     /// Outer None is an unread/held phone setting, not a signed-out account.
     /// A definite identity change retires the preceding account's receipts.
-    pub(crate) fn account_scope(&self, phone: Option<&PhoneAnywhereSettings>) -> Option<Option<(String, u64)>> {
+    pub(crate) fn account_scope(&self, profile: Option<&std::path::Path>, phone: Option<&PhoneAnywhereSettings>) -> Option<Option<(String, u64)>> {
         let phone = phone?;
         if self.phone_busy() { return None; }
         if phone.github_login.is_none() { return Some(None); }
-        self.shared.live()?.account_identity().map(Some)
+        let live = self.shared.live()?;
+        if !live.belongs_to_profile(profile?) { return None; }
+        live.account_identity().map(Some)
     }
 
     /// Other apps' relay: this window's one phone link.
@@ -4723,6 +4725,7 @@ mod tests {
         held: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         kept: Mutex<Option<String>>,
         seals: AtomicU64,
+        opens: AtomicU64,
     }
     impl locust_core::own_models::SecretBox for AccountSecrets {
         fn available(&self) -> bool { true }
@@ -4734,6 +4737,7 @@ mod tests {
             Ok("opaque-test-seal".into())
         }
         fn open(&self, sealed: &str) -> Result<String, String> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
             if sealed != "opaque-test-seal" { return Err("not kept".into()); }
             self.kept.lock().unwrap().clone().ok_or_else(|| "not kept".into())
         }
@@ -4872,6 +4876,7 @@ mod tests {
         release.send(()).unwrap();
         account_pump(&mut rt, "sealed account answer", |s| crate::your_account_section::test_idle(s)
             && s.settings_panel.account.status.sync==AccountSyncState::On);
+        assert_eq!(secrets.opens.load(Ordering::SeqCst),0,"a queued duplicate did not turn the just-created key on again");
         let code = rt.state.settings_panel.account.code.as_ref().expect("one-time recovery receipt");
         let saved = std::fs::read_to_string(store.root().join(locust_core::your_account::ACCOUNT_SYNC_FILE)).unwrap();
         assert!(!saved.contains(code) && !saved.contains(secrets.kept.lock().unwrap().as_ref().unwrap()),
@@ -4903,7 +4908,19 @@ mod tests {
         assert_eq!(remote.deletes.load(Ordering::SeqCst),1);
         // A separate real phone press runs while the HTTPS answer is held.
         // The old account's code and late receipt cannot land after sign-out.
+        let (closing, requested) = std::sync::mpsc::channel();
+        let (answer, wait) = std::sync::mpsc::channel();
+        let wait = Mutex::new(wait);
+        *relay.pair_open_hold.lock().unwrap() = Some(Arc::new(move || {
+            closing.send(std::thread::current().id()).unwrap();
+            wait.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
         press_key(&mut rt,"phone-github-btn");
+        assert_ne!(requested.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+        rt.update(|s,tx| { crate::your_account_section::poll(s,s.frame_clock,tx); });
+        rt.frame(0.016);
+        assert!(rt.find("account-switch").is_some(),"unknown held phone answer keeps the last signed-in card");
+        answer.send(()).unwrap();
         account_pump(&mut rt,"sign-out is responsive during a held account action",|s| {
             s.phone_anywhere.as_ref().is_some_and(|a| a.github_login.is_none())
                 && s.settings_panel.account.status.signed_in.is_none()

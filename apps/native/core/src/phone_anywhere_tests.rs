@@ -3103,6 +3103,11 @@ fn job217_account_link_is_the_real_signed_in_room_and_never_exposes_a_debug_toke
     assert!(pc.account_link().is_none() && pc.account_identity().is_none());
     pc.dispose();
     assert!(pc.account_link().is_none());
+    let (_another, owner, _) = github_pc(&relay);
+    let _ = tie_github(&relay, &owner);
+    assert!(owner.account_link().is_some());
+    owner.dispose();
+    assert!(owner.account_link().is_none(), "a disposed owner never supplies its saved credentials");
 }
 
 #[test]
