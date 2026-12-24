@@ -413,3 +413,31 @@ fn job210_carry_card_reads_the_held_plan_and_only_the_ready_cli_agents_when_the_
     rt.frame(0.0);
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("carry-on-button")));
 }
+
+/// App.tsx:6561 works the offer out from the setting on every render: a new choice in Settings changes the card.
+#[test]
+fn a_new_choice_in_settings_changes_the_open_carry_on_card() {
+    use locust_core::agents::{Auth, Found, Probe};
+    use locust_core::carry_on::PlanRunsOut;
+    let dir = std::env::temp_dir().join(format!("locust-carry-card-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = locust_core::store::Store::new(dir.join("native"), dir.join("electron")).unwrap();
+    let ready = |id: &str| Found {
+        id: id.into(), display_name: id.into(), installed: true, version: None, auth: Auth::Authenticated, ready: true,
+        status: Probe::Ready, unsupported_note: None, through_cli: true, checking: false,
+    };
+    let mut rt = window(limited_items(), |snapshot, s| {
+        s.data = Some(store);
+        s.settings_panel.agents = Some(vec![ready("codex"), ready("cursor")]);
+        snapshot.items = limited_items();
+    });
+    rt.update(|s, _| {
+        crate::refresh_carry_offer(s);
+    });
+    rt.frame(0.0);
+    assert!(words(&rt.elements()).iter().any(|w| w == "Carry on with Codex"), "{:?}", words(&rt.elements()));
+    rt.update(|s, _| crate::settings_panel::set_plan(s, Some(PlanRunsOut { runtime: "cursor".into(), model: None, automatic: false })));
+    rt.frame(0.0);
+    assert!(words(&rt.elements()).iter().any(|w| w == "Carry on with Cursor"), "{:?}", words(&rt.elements()));
+    let _ = std::fs::remove_dir_all(&dir);
+}

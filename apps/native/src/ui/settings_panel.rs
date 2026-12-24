@@ -933,12 +933,14 @@ fn by_hand_fold(s: &State, l: &crate::look::controls::Look, door: &locust_core::
     by_hand.child(instructions)
 }
 
-fn set_plan(s: &mut State, plan: Option<locust_core::carry_on::PlanRunsOut>) {
+pub(super) fn set_plan(s: &mut State, plan: Option<locust_core::carry_on::PlanRunsOut>) {
     let Some(store) = s.data.clone() else { return };
     match locust_core::people::set_plan_runs_out(&store, plan.as_ref()) {
         Ok(()) => {
             s.settings_panel.plan_runs_out = plan;
             s.settings_panel.error.clear();
+            // App.tsx:6561: the open conversation's carry-on card follows the choice at once.
+            crate::refresh_carry_offer(s);
         }
         Err(e) => s.settings_panel.error = e,
     }
