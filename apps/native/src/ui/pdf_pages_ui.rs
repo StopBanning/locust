@@ -157,9 +157,11 @@ fn card_reading(s: &State, path: &str) -> CardReading {
     });
     // Single-frame capture fixtures wait for the same worker; live paint
     // uses the PDF badge until the actual answer has arrived.
+    #[cfg(not(test))]
     let capture = HEADLESS.load(std::sync::atomic::Ordering::Relaxed);
+    // HEADLESS is the whole process's, and tests that share one set it: a test says for itself.
     #[cfg(test)]
-    let capture = capture || !s.pdf_cards.live_capture;
+    let capture = !s.pdf_cards.live_capture;
     if capture {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while slot.job.is_pending() {

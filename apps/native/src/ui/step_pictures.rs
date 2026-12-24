@@ -147,8 +147,10 @@ fn image_with_stamp(cache: &rune::ImageCache, stamps: &Stamps, key: &PictureKey,
 /// for the *worker*, never by resolving the path on the drawing thread.
 /// A live test explicitly exercises the real nonwaiting draw below.
 fn capture_pictures(#[cfg_attr(not(test), allow(unused_variables))] s: &State) -> bool {
+    // HEADLESS is the whole process's, and tests that share one set it: a test says for itself.
     #[cfg(test)]
-    if !s.picture_checks.live_capture { return true; }
+    return !s.picture_checks.live_capture;
+    #[cfg(not(test))]
     HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
