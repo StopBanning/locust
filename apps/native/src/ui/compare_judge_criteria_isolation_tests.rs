@@ -128,6 +128,7 @@ fn compare_ask_judge_does_not_inherit_another_comparisons_criteria() {
     s.compare.active_id = Some(second.clone());
 
     ask_judge(&mut s);
+    await_admissions(&mut s);
 
     let captured = engine.0.lock().unwrap();
     assert_eq!(captured.len(), 1, "one judge request was sent for the second comparison");

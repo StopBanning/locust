@@ -205,6 +205,10 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     settle(&mut rt);
 
     press(&mut rt, "compare-ask-judge");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     let captured = engine.0.lock().unwrap();
     assert_eq!(captured.len(), 3, "the real Ask press sends to all three distinct judges");
     let names: HashSet<_> = captured.iter().map(|(job, _)| job.model.as_deref().unwrap()).collect();
@@ -225,6 +229,10 @@ fn compare_judges_use_the_points_typed_in_this_comparison() {
     rt.update(|s, _| s.compare.active_id = Some(other.clone()));
     settle(&mut rt);
     press(&mut rt, "compare-draft-points");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     let draft = rt.state.compare.draft_mission_id.clone().expect("Draft the points asked the engine");
     let ledger_dir = rt.state.data.as_ref().unwrap().ledger_dir().unwrap();
     std::fs::create_dir_all(&ledger_dir).unwrap();
@@ -266,6 +274,10 @@ fn the_compare_judge_picker_writes_the_selected_route_and_uses_it() {
     assert_eq!(rt.state.compare.judge_picks[0].as_deref(), Some("opencode:opencode/judge-two"));
     assert!(engine.0.lock().unwrap().is_empty(), "picking a model does not ask it");
     press(&mut rt, "compare-ask-judge");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     let captured = engine.0.lock().unwrap();
     assert_eq!(captured.len(), 1);
     assert_eq!(captured[0].0.model.as_deref(), Some("opencode/judge-two"));
@@ -417,6 +429,10 @@ fn a_refused_rubric_draft_says_why_in_the_judges_section() {
     let (_dir, _store, mut rt) = window(false);
     rt.state.browser.initialized = true;
     press(&mut rt, "compare-draft-points");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     assert_eq!(engine.0.lock().unwrap().len(), 1, "one actual press, one request");
     let elements = rt.elements();
     let note = elements.iter().find(|e| !e.exiting && e.key.as_deref() == Some("compare-draft-problem"))
@@ -437,6 +453,10 @@ fn a_refused_rubric_draft_says_why_in_the_judges_section() {
     rt.frame(0.0);
     assert!(rt.state.compare.criteria.get(&id).is_none_or(|e| e.text.is_empty()));
     press(&mut rt, "compare-draft-points");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     assert_eq!(engine.0.lock().unwrap().len(), 2, "the real retry can be pressed");
     assert!(rt.find("compare-draft-problem").is_none(), "retry clears the refusal");
 }
@@ -476,6 +496,10 @@ fn a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again() {
         settle(rt);
     };
     press(&mut rt, "compare-draft-points");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     assert_eq!(engine.0.lock().unwrap().len(), 1);
     complete(&mut rt, "I have no rubric to offer.");
     let elements = rt.elements();
@@ -487,6 +511,10 @@ fn a_finished_rubric_draft_without_points_says_so_and_can_be_asked_again() {
     assert!(note.rect[1] >= draft.rect[1] + draft.rect[3] - 0.5);
     assert!(rt.state.compare.criteria.get(&id).is_none_or(|edit| edit.text.is_empty()));
     press(&mut rt, "compare-draft-points");
+    // Wait for the promised admission as Electron does; every assertion
+    // below still reads the actual engine request or drawn answer.
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     assert_eq!(engine.0.lock().unwrap().len(), 2);
     assert!(rt.find("compare-draft-problem").is_none());
     complete(&mut rt, "POINT 1: Explains the cause.");

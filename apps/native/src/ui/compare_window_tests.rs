@@ -1547,6 +1547,9 @@ fn a_judge_is_asked_on_the_model_its_choices_offer_first() {
     type_and_send(&mut rt, "Synthetic prompt");
     pump(&mut rt, "both columns to answer", all_slots_answered);
     click(&mut rt, "compare-ask-judge");
+    pump(&mut rt, "the judge admission receipt", |s| {
+        compare_view::on_screen(s).is_some_and(|compare| compare.judge.is_some())
+    });
 
     let cid = rt.state.compare.active_id.clone().unwrap();
     let cmp = locust_core::compare::CompareStore::from_store(&store).unwrap().get(&cid).unwrap().unwrap();

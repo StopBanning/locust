@@ -189,6 +189,8 @@ pub(super) struct CompareState {
     pub(super) judge_picks: [Option<String>; 3],
     judge_picks_for: Option<String>,
     judge_menu: Option<JudgeMenu>,
+    judge_admission: Option<Admission<Compare>>,
+    draft_admission: Option<Admission<DraftReceipt>>,
     pub(super) drafting: bool,
     pub(super) draft_mission_id: Option<String>,
     draft_compare_id: Option<String>,
@@ -824,6 +826,8 @@ pub(super) fn file_work_busy(s: &State) -> bool {
 
 pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
     s.compare.in_place_job.set_waker(waker.clone());
+    if let Some(admission) = &s.compare.judge_admission { admission.job.set_waker(waker.clone()); }
+    if let Some(admission) = &s.compare.draft_admission { admission.job.set_waker(waker.clone()); }
     s.compare.file_work.set_waker(waker);
 }
 
@@ -1392,11 +1396,42 @@ fn checks_running(s: &State, cmp: &Compare) -> bool {
         })
 }
 
+/// An admission belongs to the press until its answer is taken, not just
+/// until the host returns. Never supersede a request that may already have
+/// started a judge (App.tsx:5245–5265,9924–9929).
+struct Admission<T: Send + 'static> {
+    store: crate::store::Store,
+    compare_id: String,
+    visit: u64,
+    job: rune::Latest<Result<T, String>>,
+}
+
+impl<T: Send + 'static> Admission<T> {
+    fn same_store(&self, s: &State) -> bool {
+        s.data.as_ref().is_some_and(|store| store.root() == self.store.root()
+            && store.electron() == self.store.electron())
+    }
+    fn still_here(&self, s: &State) -> bool {
+        self.visit == s.page_visit && s.compare.active_id.as_ref() == Some(&self.compare_id)
+    }
+}
+
+fn merge_admission(s: &mut State, compare: Compare) {
+    if let Some(shown) = s.compare.compares.iter_mut().find(|old| old.compare_id == compare.compare_id) {
+        *shown = compare;
+    } else {
+        s.compare.compares.push(compare);
+        let excess = s.compare.compares.len().saturating_sub(locust_core::compare::MAX_COMPARES);
+        s.compare.compares.drain(..excess);
+    }
+}
+
 pub(super) fn ask_judge(s: &mut State) {
+    if s.compare.judge_admission.is_some() { return }
     let Some(store) = s.data.clone() else { return };
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
-    let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
-    let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
+    if s.compare.drafting && s.compare.draft_compare_id.as_ref() == Some(&cmp_id) { return }
+    let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == cmp_id) else { return };
     let choices: Vec<ModelChoice> = judge_choices(s);
     if choices.is_empty() {
         s.compare.problem = Some("Pick a model to judge.".into());
@@ -1434,15 +1469,52 @@ pub(super) fn ask_judge(s: &mut State) {
         return;
     }
 
-    if checks_running(s, &cmp) {
+    if checks_running(s, cmp) {
         s.compare.judge_waiting = Some(cmp.compare_id.clone());
         s.compare.problem = None;
         return;
     }
     s.compare.judge_waiting = None;
-
-    let copy_root = compare_root(&store);
+    // Capture only the finished words/check the judge can read; cloning a
+    // full ledger snapshot would copy the whole history on the press.
+    let spoken: HashMap<_, _> = cmp.slots.iter().filter_map(|col| {
+        let id = col.mission_ids.last()?;
+        let snap = s.compare.snapshots.get(id)?;
+        if snap.running { return None }
+        let words = snapshot_final_text(snap);
+        if words.is_empty() { return None }
+        Some((id.clone(), (words, snapshot_check(snap, &s.running_checks))))
+    }).collect();
     let folder = active_folder(s);
+    let teammates: Vec<_> = judge_routes.iter().map(|route| synthetic_teammate(s, None, route)).collect();
+    let job = s.compare.file_work.sibling().own_workers();
+    let here = store.clone();
+    let id = cmp_id.clone();
+    s.compare.problem = None;
+    job.request((store, cmp_id, folder, judge_routes, teammates, criteria, spoken),
+        |(store, id, folder, routes, teammates, criteria, spoken)| {
+            // A panic is a receipt too: otherwise an idle window would never
+            // hear the worker has stopped and the control remains held.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                admit_judge(&store, &id, folder, routes, teammates, &criteria, spoken)
+            })).unwrap_or_else(|_| Err("The judge could not be asked. Nothing was started.".into()))
+        });
+    s.compare.judge_admission = Some(Admission { store: here, compare_id: id, visit: s.page_visit, job });
+}
+
+/// Disk validation, diffs, brief preparation, admission and comparison
+/// receipt all run off the rendering thread, like Electron's main-process
+/// request (App.tsx:5251; main/index.ts:8274).
+fn admit_judge(
+    store: &crate::store::Store, id: &str, folder: Option<PathBuf>,
+    judge_routes: Vec<CompareRoute>, teammates: Vec<locust_core::engine::Teammate>,
+    criteria: &str, spoken: HashMap<String, (String, Option<ColumnCheck>)>,
+) -> Result<Compare, String> {
+    const FAIL: &str = "The judge could not be asked. Nothing was started.";
+    let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
+    let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
+    let criteria_opt = (!criteria.is_empty()).then_some(criteria);
+    let copy_root = compare_root(store);
     let mut answers: Vec<JudgedAnswer> = Vec::new();
     // The brief names the check by the command a copy ran, else the folder's, and only beside answers that were
     // checked (Electron index.ts `checkCommand ??=`).
@@ -1450,15 +1522,7 @@ pub(super) fn ask_judge(s: &mut State) {
 
     for col in &cmp.slots {
         let Some(newest) = col.mission_ids.last() else { continue };
-        let Some(snap) = s.compare.snapshots.get(newest) else { continue };
-        if snap.running {
-            continue;
-        }
-        let text = snapshot_final_text(snap);
-        if text.is_empty() {
-            continue;
-        }
-        let mut diff = None;
+        let Some((text, ran)) = spoken.get(newest).cloned() else { continue };        let mut diff = None;
         let mut check = None;
         if cmp.changes && cmp.changes_in != Some(ChangesIn::Folder)
             && let Some(ref f) = folder
@@ -1466,14 +1530,12 @@ pub(super) fn ask_judge(s: &mut State) {
             match copy_diff(f, &cmp.compare_id, col.slot, &copy_root, cmp.base.as_deref()) {
                 Ok(d) => diff = Some(d),
                 Err(_) => {
-                    s.compare.problem = Some(format!(
+                    return Err(format!(
                         "Answer {}'s original changes could not be read. Its copy or starting files may no longer be here. Nothing was sent to a judge.",
                         col.slot.upper()
                     ));
-                    return;
                 }
             }
-            let ran = snapshot_check(snap, &s.running_checks);
             if let Some(c) = ran.as_ref().filter(|c| c.outcome != JudgedCheckOutcome::Running) {
                 check_command.get_or_insert_with(|| c.command.clone());
             }
@@ -1489,8 +1551,7 @@ pub(super) fn ask_judge(s: &mut State) {
     }
 
     if answers.len() < 2 {
-        s.compare.problem = Some("A judge needs at least two finished answers to read.".into());
-        return;
+        return Err("A judge needs at least two finished answers to read.".into());
     }
     if answers.iter().any(|a| a.check.is_some()) {
         for a in &mut answers {
@@ -1505,7 +1566,7 @@ pub(super) fn ask_judge(s: &mut State) {
         if check_command.is_none() {
             check_command = folder.as_ref().and_then(|f| {
                 locust_core::edit_check::check_command_for(
-                    &store,
+                    store,
                     Some(&locust_core::workspace_settings::workspace_id_for(f)),
                 )
             });
@@ -1522,7 +1583,7 @@ pub(super) fn ask_judge(s: &mut State) {
         None
     };
 
-    let brief = match build_judge_brief(
+    let brief = build_judge_brief(
         folder.as_deref(),
         &cmp.prompt,
         &answers,
@@ -1530,16 +1591,9 @@ pub(super) fn ask_judge(s: &mut State) {
         changes_kind,
         check_command.as_deref(),
         has_column_instructions(&cmp),
-    ) {
-        Ok(b) => b,
-        Err(e) => {
-            s.compare.problem = Some(e);
-            return;
-        }
-    };
+    )?;
 
-    let start_one = |route: &CompareRoute, key: String| {
-        let tm = synthetic_teammate(s, None, route);
+    let start_one = |route: &CompareRoute, tm: locust_core::engine::Teammate, key: String| {
         let model_opt = if route.model == "account-default" {
             None
         } else {
@@ -1571,18 +1625,13 @@ pub(super) fn ask_judge(s: &mut State) {
         )
     };
 
+    let mut teammates = teammates.into_iter();
     let first_route = &judge_routes[0];
-    let first_started = match start_one(first_route, format!("judge:{}", cmp.compare_id)) {
-        Ok(started) => started,
-        Err(e) => {
-            s.compare.problem = Some(e);
-            return;
-        }
-    };
+    let first_started = start_one(first_route, teammates.next().ok_or(FAIL)?, format!("judge:{}", cmp.compare_id))?;
 
     let mut panel_members = Vec::new();
-    for (idx, r) in judge_routes.iter().skip(1).enumerate() {
-        if let Ok(started) = start_one(r, format!("judge:{}:{}", cmp.compare_id, idx + 2)) {
+    for (idx, (r, tm)) in judge_routes.iter().skip(1).zip(teammates).enumerate() {
+        if let Ok(started) = start_one(r, tm, format!("judge:{}:{}", cmp.compare_id, idx + 2)) {
             panel_members.push(JudgePanelMember {
                 route: r.clone(),
                 mission_id: started.conversation_id,
@@ -1590,26 +1639,25 @@ pub(super) fn ask_judge(s: &mut State) {
         }
     }
 
-    if let Err(e) = cmp_store.judge(
+    cmp_store.judge(
         &cmp.compare_id,
         first_route.clone(),
         &first_started.conversation_id,
         criteria_opt,
         panel_members,
-    ) {
-        s.compare.problem = Some(e);
-        return;
-    }
-    s.compare.problem = None;
-    reload_compares(s);
+    )
+}
+
+struct DraftReceipt {
+    mission_id: String,
+    compare: Option<Compare>,
 }
 
 pub(super) fn draft_points(s: &mut State) {
+    if s.compare.drafting || s.compare.draft_admission.is_some() { return }
     let Some(store) = s.data.clone() else { return };
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
     s.compare.draft_problem = None;
-    let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
-    let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
     let choices = judge_choices(s);
     let key = three_judges(&choices, judge_picks_for(s), 1).into_iter().next();
     let Some(choice) = key.and_then(|k| choices.into_iter().find(|c| c.key == k)) else {
@@ -1618,9 +1666,29 @@ pub(super) fn draft_points(s: &mut State) {
     let mut route = CompareRoute::new(choice.runtime, choice.model);
     route.account = choice.account;
     let tm = synthetic_teammate(s, None, &route);
-    let prompt = points_draft_request(&cmp.prompt);
     let folder = active_folder(s);
-    match locust_core::engine_api::api().send(
+    let job = s.compare.file_work.sibling().own_workers();
+    let here = store.clone();
+    let id = cmp_id.clone();
+    s.compare.drafting = true;
+    s.compare.draft_compare_id = Some(cmp_id.clone());
+    job.request((store, cmp_id, tm, route, folder), |(store, id, tm, route, folder)| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            admit_draft(&store, &id, tm, route, folder)
+        })).unwrap_or_else(|_| Err("The points could not be drafted. Write them yourself.".into()))
+    });
+    s.compare.draft_admission = Some(Admission { store: here, compare_id: id, visit: s.page_visit, job });
+}
+
+fn admit_draft(
+    store: &crate::store::Store, id: &str, tm: locust_core::engine::Teammate,
+    route: CompareRoute, folder: Option<PathBuf>,
+) -> Result<DraftReceipt, String> {
+    const FAIL: &str = "The points could not be drafted. Write them yourself.";
+    let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
+    let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
+    let prompt = points_draft_request(&cmp.prompt);
+    let started = locust_core::engine_api::api().send(
         native::Send {
             teammate: tm,
             conversation: None,
@@ -1643,15 +1711,64 @@ pub(super) fn draft_points(s: &mut State) {
             }),
             ..Default::default()
         },
-    ) {
-        Ok(started) => {
-            let _ = cmp_store.add_point_draft(&cmp.compare_id, &started.conversation_id);
-            s.compare.drafting = true;
-            s.compare.draft_compare_id = Some(cmp_id);
-            s.compare.draft_mission_id = Some(started.conversation_id);
+    )?;
+    let compare = cmp_store.add_point_draft(&cmp.compare_id, &started.conversation_id).ok();
+    Ok(DraftReceipt { compare, mission_id: started.conversation_id })
+}
+
+/// The worker wakes the window once with its answer; nothing polls an
+/// unfinished admission. A launched turn keeps its own receipt if the
+/// reader has switched comparisons, and a refusal cannot affect a new box.
+fn poll_admissions(s: &mut State) -> bool {
+    let mut changed = false;
+    if s.compare.judge_admission.as_ref().is_some_and(|held| !held.job.is_pending()) {
+        let held = s.compare.judge_admission.take().unwrap();
+        let answer = held.job.take();
+        if held.same_store(s) {
+            match answer {
+                Some(Ok(compare)) => merge_admission(s, compare),
+                Some(Err(why)) if held.still_here(s) => s.compare.problem = Some(why),
+                None if held.still_here(s) => s.compare.problem = Some("The judge could not be asked. Nothing was started.".into()),
+                _ => {}
+            }
         }
-        // main/index.ts:8434 passes the refusal back to CompareView's draftProblem.
-        Err(why) => s.compare.draft_problem = Some((cmp_id, why)),
+        changed = true;
+    }
+    if s.compare.draft_admission.as_ref().is_some_and(|held| !held.job.is_pending()) {
+        let held = s.compare.draft_admission.take().unwrap();
+        let answer = held.job.take();
+        // The existing completion path lends typed points only to the
+        // comparison that asked and only while its textarea remains empty.
+        match answer {
+            Some(Ok(receipt)) if held.same_store(s) => {
+                if let Some(compare) = receipt.compare { merge_admission(s, compare); }
+                s.compare.draft_mission_id = Some(receipt.mission_id);
+            }
+            answer => {
+                s.compare.drafting = false;
+                s.compare.draft_compare_id = None;
+                s.compare.draft_mission_id = None;
+                if held.same_store(s) {
+                    let why = match answer {
+                        Some(Err(why)) => why,
+                        _ => "The points could not be drafted. Write them yourself.".into(),
+                    };
+                    s.compare.draft_problem = Some((held.compare_id, why));
+                }
+            }
+        }
+        changed = true;
+    }
+    changed
+}
+
+#[cfg(test)]
+fn await_admissions(s: &mut State) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while s.compare.judge_admission.is_some() || s.compare.draft_admission.is_some() {
+        assert!(std::time::Instant::now() < deadline, "the comparison's host receipt never arrived");
+        poll_admissions(s);
+        std::thread::yield_now();
     }
 }
 
@@ -2305,14 +2422,15 @@ pub(super) fn stop_benchmark_rerun(s: &mut State) {
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
+    let admissions = poll_admissions(s);
     // The copy receipt's check stands for its hold, then goes: its press asked a wake for the end, and this poll is
     // where that wake lands. Without this the check stayed until something else rebuilt the window.
     let receipt_ended = s.compare.copied.is_some_and(|(_, at)| at.elapsed() >= crate::look::motion::COMPARE_COPY_RECEIPT_HOLD);
     if receipt_ended {
         s.compare.copied = None;
     }
-    let Some(store) = s.data.clone() else { return receipt_ended };
-    let mut changed = compare_benchmark::poll_use_model(s) | receipt_ended;
+    let Some(store) = s.data.clone() else { return receipt_ended | admissions };
+    let mut changed = compare_benchmark::poll_use_model(s) | receipt_ended | admissions;
     if !s.compare.loaded || s.compare.rerun_dirty.swap(false, Ordering::AcqRel) {
         reload_compares(s);
         changed = true;
@@ -2506,6 +2624,7 @@ fn keep_sessions_for(s: &mut State, ids: &[String]) {
 /// A judge asked while a copy's check ran is asked again once every check has said (0.811), and once only: the wait
 /// is cleared before asking, so a refusal (no model to judge, no points for three) is said and not asked every tick.
 pub(super) fn ask_waiting_judge(s: &mut State) -> bool {
+    if s.compare.judge_admission.is_some() { return false }
     let Some(id) = s.compare.judge_waiting.clone() else { return false };
     if s.compare.active_id.as_deref() != Some(id.as_str()) {
         return false;
@@ -4049,7 +4168,7 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
                 .on_edit(move |s: &mut State| s.compare.criteria.entry(criteria_id.clone()).or_insert_with(|| TextEdit::default().max_utf16(1000))),
         );
         let waiting = s.compare.judge_waiting.as_deref() == Some(cmp.compare_id.as_str());
-        let busy = waiting || judge_view_running(cmp, &s.compare.snapshots);
+        let busy = waiting || s.compare.judge_admission.is_some() || judge_view_running(cmp, &s.compare.snapshots);
         // CompareView.tsx:715,720–737,759–760: points are optional for one judge; a
         // panel needs three different choices and written points. Drafting disables
         // the button without changing its label to Asking, and belongs to this compare.
@@ -4065,7 +4184,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             ask_btn = ask_btn.help("Write the points they vote on first");
         }
         if !disabled {
-            ask_btn = ask_btn.on_press(|s: &mut State| ask_judge(s));
+            let id = cmp.compare_id.clone();
+            ask_btn = ask_btn.on_press(move |s: &mut State| {
+                if s.compare.active_id.as_ref() == Some(&id) { ask_judge(s); }
+            });
         }
         ask_box = ask_box.child(judge_row.child(ask_btn));
         if s.compare.three_judges {

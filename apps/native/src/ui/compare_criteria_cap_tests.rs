@@ -124,6 +124,7 @@ fn compare_judge_caps_criteria_at_one_thousand_characters() {
     s.compare.criteria.entry(cmp.compare_id.clone()).or_default().replace_text(&long_criteria);
 
     ask_judge(&mut s);
+    await_admissions(&mut s);
 
     let captured = engine.0.lock().unwrap();
     assert_eq!(captured.len(), 1, "one judge request was sent");
