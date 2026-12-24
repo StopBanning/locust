@@ -255,6 +255,62 @@ fn deleted_and_moved_records_do_not_come_back_from_a_late_reader() {
     assert!(f.state.parked_ledgers.is_empty());
 }
 
+#[test]
+fn job216_warm_adoption_has_exactly_one_validation_phase() {
+    if !in_test_process("job216_warm_adoption_has_exactly_one_validation_phase") { return; }
+    let mut f = Fixture::new();
+    f.write("m_first");
+    let ready = waker(&f.state);
+    let _ = stage(&mut f.state, batch(["m_first"]));
+    ready.recv_timeout(Duration::from_secs(60)).expect("read ends");
+    assert!(!take(&mut f.state), "a warm pane is not admitted before its receipt's stamps are checked");
+    ready.recv_timeout(Duration::from_secs(60)).expect("validation ends");
+    assert!(take(&mut f.state), "it is admitted after exactly one validation");
+    assert_eq!(f.state.parked_ledgers.len(), 1);
+    assert!(!warming(&f.state));
+}
+
+#[test]
+fn job216_an_empty_warm_answer_needs_no_adoption_scan() {
+    if !in_test_process("job216_an_empty_warm_answer_needs_no_adoption_scan") { return; }
+    let mut f = Fixture::new();
+    f.write("m_first");
+    let ready = waker(&f.state);
+    let _ = stage_with(&mut f.state, batch(["m_first"]), |_,_| None);
+    ready.recv_timeout(Duration::from_secs(60)).expect("the read answered");
+    assert!(take(&mut f.state), "no panes to validate means no second request");
+    assert!(f.state.parked_ledgers.is_empty());
+    assert!(!warming(&f.state));
+}
+
+#[test]
+fn job216_a_new_list_cancels_held_validation_and_requires_its_own_stamp_check() {
+    if !in_test_process("job216_a_new_list_cancels_held_validation_and_requires_its_own_stamp_check") { return; }
+    let mut f = Fixture::new();
+    f.write("m_first");
+    f.write("m_second");
+    let ready = waker(&f.state);
+    let (started, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    f.state.recents.warmer.validate_once = Some(Box::new(move |stamp| {
+        started.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+        stamp.holds()
+    }));
+    let _ = stage(&mut f.state, batch(["m_first"]));
+    ready.recv_timeout(Duration::from_secs(60)).expect("first read");
+    assert!(!take(&mut f.state));
+    entered.recv_timeout(Duration::from_secs(30)).expect("old validation held");
+    let _ = stage(&mut f.state, batch(["m_second"]));
+    release.send(()).unwrap();
+    ready.recv_timeout(Duration::from_secs(60)).expect("second read");
+    std::fs::remove_file(f.dir.join("m_second.jsonl")).unwrap();
+    assert!(!take(&mut f.state), "new list needs its own validation, even when replacing that phase");
+    ready.recv_timeout(Duration::from_secs(60)).expect("second validation");
+    assert!(take(&mut f.state));
+    assert!(f.state.parked_ledgers.is_empty(), "neither the stale pane nor newly missing pane was admitted");
+}
+
 // Electron mission-history.ts:897–916,930–943: reading a whole warm
 // history answer is never renderer I/O. Native's late stamp validation
 // likewise belongs on its worker; a sidebar press still opens while held.

@@ -445,6 +445,46 @@ fn drawn_picture(rt: &rune::Runtime<State>) -> bool {
     rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some("picture:chart.png"))
 }
 
+// The existing data poll's cadence is not a second reader. With no
+// pictures, not even an empty background request is queued.
+#[test]
+fn job216_an_empty_picture_scope_starts_no_stamp_read() {
+    let mut s = State::default();
+    s.picture_checks.held_read = Some(Box::new(|_| panic!("no picture was requested")));
+    assert!(!poll_changed(&mut s, 1.0));
+    assert!(s.picture_checks.held_read.is_some(), "an empty scope needs no worker");
+    assert!(!s.picture_checks.scan.is_pending());
+}
+
+// An unchanged list needs no data wake, and the same second cannot
+// queue a new read. A sentinel on the same slot observes completion
+// after the worker has issued any possible wake, without sleeping.
+#[test]
+fn job216_an_unchanged_picture_neither_wakes_nor_rechecks_before_its_old_deadline() {
+    use std::sync::mpsc;
+    let (mut rt, _dir, woke) = picture_window();
+    let (called, calls) = mpsc::channel();
+    rt.update(move |s,_| s.picture_checks.held_read = Some(Box::new(move |path| {
+        called.send(()).unwrap();
+        crate::workspace_image::checked_picture_stamp(path)
+    })));
+    rt.update_if(|s,_| poll_changed(s, 1.0));
+    calls.recv_timeout(Duration::from_secs(30)).expect("one due check");
+    wait_for_scan(&rt.state);
+    let (sentinel, finished) = mpsc::channel();
+    rt.state.picture_checks.scan.request_opt((), move |()| {
+        sentinel.send(()).unwrap();
+        None
+    });
+    finished.recv_timeout(Duration::from_secs(30)).expect("the previous scan and its wake are finished");
+    wait_for_scan(&rt.state);
+    assert!(woke.try_recv().is_err(), "unchanged metadata needs no window wake");
+    rt.update(|s,_| s.picture_checks.held_read = Some(Box::new(|_| panic!("a second scan was started early"))));
+    rt.update_if(|s,_| poll_changed(s, 1.25));
+    assert!(rt.state.picture_checks.held_read.is_some(), "the old one-second cadence is preserved");
+    assert!(drawn_picture(&rt));
+}
+
 // AttachedImage.tsx:7–13,50–54: the host reads out of the renderer.
 // Keep Native's extra revision polling asynchronous too: while one stat
 // is held the image and real message box draw; the answer wakes the window.
