@@ -128,6 +128,7 @@ pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, senten
     }
     let mut body = col().w_full().gap(6.0).child(line).child(
         text("Choose another agent")
+            .key("carry-on-choose-another")
             .disabled(starting)
             .font(l.ty.body)
             .color(l.c("text-muted"))
