@@ -190,15 +190,6 @@ pub(super) fn open_from_state(s: &mut State) {
     });
 }
 
-fn side_engine(s: &State) -> &dyn locust_core::engine_api::EngineApi {
-    #[cfg(test)]
-    if let Some(engine) = s.side_question_engine.as_deref() {
-        return engine;
-    }
-    let _ = s;
-    api()
-}
-
 /// App.tsx:2109 hides the panel without invoking SideChat's explicit Close and Stop (:11443–11449).
 pub(super) fn hide(s: &mut State) {
     s.side_question_answers.clear();
@@ -414,6 +405,55 @@ fn showing_ask(s: &State, mount: &Arc<()>, generation: u64) -> bool {
     showing(s, mount) && s.side_chat.as_ref().is_some_and(|chat| chat.ask_generation == generation)
 }
 
+/// App.tsx:4084–4105,4142: only the answered card is busy until its
+/// answer is delivered; a refusal (or a rejected call) keeps it clickable.
+pub(super) struct ReplyJob {
+    mount: Arc<()>,
+    mission: String,
+    id: String,
+    answer: Latest<Option<Result<(), String>>>,
+}
+
+pub(super) fn reply_pending(s: &State, mission: &str, id: &str) -> bool {
+    s.side_chat.as_ref().is_some_and(|side| s.side_reply_jobs.iter().any(|job|
+        Arc::ptr_eq(&job.mount, &side.mount) && job.mission == mission && job.id == id))
+}
+
+fn request_reply(
+    s: &mut State, mission: &str, id: &str,
+    call: impl FnOnce(&dyn locust_core::engine_api::EngineApi, &str) -> Result<(), String> + std::marker::Send + 'static,
+) {
+    if reply_pending(s, mission, id) { return; }
+    let Some(side) = s.side_chat.as_ref() else { return };
+    let mount = side.mount.clone();
+    let engine = AskEngine::from_state(s).unwrap_or(AskEngine(None));
+    let answer = s.sending.sibling();
+    answer.request(id.to_owned(), move |id|
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(engine.get(), &id))).ok());
+    s.side_reply_jobs.push(ReplyJob { mount, mission: mission.to_owned(), id: id.to_owned(), answer });
+}
+
+fn poll_replies(s: &mut State) -> bool {
+    let mut landed = Vec::new();
+    s.side_reply_jobs.retain(|job| {
+        if job.answer.is_pending() { return true; }
+        if let Some(result) = job.answer.take() {
+            landed.push((job.mount.clone(), job.mission.clone(), job.id.clone(), result));
+        }
+        false
+    });
+    let mut changed = false;
+    for (mount, mission, id, result) in landed {
+        let Some(side) = s.side_chat.as_mut().filter(|side| Arc::ptr_eq(&side.mount, &mount)) else { continue };
+        changed = true; // re-enable on failure, even if nothing else changed
+        if matches!(result, Some(Ok(()))) {
+            side.approvals.retain(|card| card.mission_id != mission || card.approval_id != id);
+            s.side_question_answers.remove(&(mission, id));
+        }
+    }
+    changed
+}
+
 fn decide_live(s: &mut State, mission: &str, id: &str, decision: Decision) {
     let Some(side) = s.side_chat.as_ref() else { return };
     if !side.turns.iter().any(|turn| turn.mission_id == mission && is_going(&turn.phase) && turn.phase != "cancelling")
@@ -422,17 +462,14 @@ fn decide_live(s: &mut State, mission: &str, id: &str, decision: Decision) {
     {
         return;
     }
-    let result = side_engine(s).decide(id, decision, None);
-    let Some(side) = s.side_chat.as_mut() else { return };
-    match result {
-        Ok(()) => side.approvals.retain(|card| card.mission_id != mission || card.approval_id != id),
-        Err(why) => side.problem = Some(why),
-    }
+    request_reply(s, mission, id, move |engine, id| engine.decide(id, decision, None));
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
     let mut changed = poll_stops(s);
-    if s.side_chat.is_none() { return changed; }
+    // Drain a delivered reply even after its mount closes. A waiting list
+    // is applied first, but only when the presentation reader knows it.
+    if s.side_chat.is_none() { return changed | poll_replies(s); }
     // SideChat.tsx:115–128 maps the waiting requests for this panel's own
     // turns. No separate per-turn engine read, and no withdrawal from None.
     #[cfg(test)]
@@ -503,7 +540,7 @@ pub(super) fn poll(s: &mut State) -> bool {
             live_question_on(side, mission, id).is_some_and(|request| request.answer_in.is_none())
         });
     }
-    changed
+    changed | poll_replies(s)
 }
 
 fn live_question_on<'a>(side: &'a SideChatState, mission: &str, id: &str) -> Option<&'a Request> {
@@ -526,20 +563,7 @@ pub(super) fn answer_question(s: &mut State, card: &Request, answers: Vec<(Strin
     if !live_question(s, &card.mission_id, &card.approval_id).is_some_and(|current| current.answer_in.is_none()) {
         return;
     }
-    let engine = api();
-    #[cfg(test)]
-    let engine = s.side_question_engine.as_deref().unwrap_or(engine);
-    let answer = engine.answer(&card.approval_id, answers);
-    let Some(side) = s.side_chat.as_mut() else { return };
-    match answer {
-        Ok(()) => {
-            side.approvals
-                .retain(|request| request.approval_id != card.approval_id || request.mission_id != card.mission_id);
-            s.side_question_answers.remove(&(card.mission_id.clone(), card.approval_id.clone()));
-            side.problem = None;
-        }
-        Err(why) => side.problem = Some(why),
-    }
+    request_reply(s, &card.mission_id, &card.approval_id, move |engine, id| engine.answer(id, answers));
 }
 
 fn apply_waiting_approvals(side: &mut SideChatState, raw_waiting: Vec<Request>) -> bool {
@@ -735,7 +759,7 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
             );
             continue;
         }
-        let disabled = !side.turns.iter().any(|turn| turn.mission_id == req.mission_id
+        let disabled = reply_pending(s, &req.mission_id, &req.approval_id) || !side.turns.iter().any(|turn| turn.mission_id == req.mission_id
             && is_going(&turn.phase) && turn.phase != "cancelling");
         let action = |label: &str, prefix: &str, decision: Decision, tone| {
             let mount = side.mount.clone();

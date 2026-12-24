@@ -294,6 +294,7 @@ pub(super) struct State {
     pub(super) side_chat: Option<crate::side_chat::SideChatState>,
     // Stops outlive an unmounted side panel, but its reply does not.
     pub(super) side_stop_jobs: Vec<crate::side_chat::StopJob>,
+    pub(super) side_reply_jobs: Vec<crate::side_chat::ReplyJob>,
     pub(super) review: Option<crate::review_changes::Review>,
     pub(super) chat_apps: crate::chat_apps_section::ChatAppsState,
     pub(super) github: crate::github_section::Card,
@@ -849,6 +850,7 @@ impl Default for State {
             pr: crate::pull_request_chip::PrState::default(),
             side_chat: None,
             side_stop_jobs: Vec::new(),
+            side_reply_jobs: Vec::new(),
             review: None,
             github: Default::default(),
             claude_app: Default::default(),
