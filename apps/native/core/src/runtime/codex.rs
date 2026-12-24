@@ -235,6 +235,10 @@ impl Codex {
                 };
                 let terminal = value.is_err();
                 if let Ok(Wire::Message(v)) = &value
+                    && (!remote || crate::invariants::lock(&lifecycle).as_ref().is_some_and(|(_, _, thread, turn)| {
+                        thread.is_some() && super::events::thread_id(&v["params"]) == *thread
+                            && turn.as_deref().is_some() && turn.as_deref() == v["params"]["turnId"].as_str()
+                    }))
                     && let Some((id, item)) = crate::approval_patch::item_of(&v["params"])
                     && let Some(changes) = crate::approval_patch::file_changes_of(&item)
                 {
@@ -443,7 +447,7 @@ impl Codex {
                 let p = &v["params"];
                 let own = super::events::thread_id(p).is_some_and(|id| self.normal.thread.as_ref() == Some(&id))
                     && cloud.turn.as_deref().is_some() && p["turnId"].as_str() == cloud.turn.as_deref();
-                let cwd_ok = p["cwd"].as_str().is_none_or(|cwd| {
+                let cwd_ok = p["cwd"].is_null() || p["cwd"].as_str().is_some_and(|cwd| {
                     let at = std::path::Path::new(cwd);
                     at.starts_with(&cloud.folder) && !at.components().any(|c| matches!(c, std::path::Component::ParentDir))
                 });
@@ -475,10 +479,17 @@ impl Codex {
                     }
                     Some("turn/started") if !own_thread || !own_turn => return Ok(()),
                     Some("thread/status/changed") => return Ok(()),
+                    Some(method) if method.starts_with("item/") && (!own_thread || !own_turn) => return Ok(()),
                     _ if from.is_some() && !own_thread => return Ok(()),
                     _ if turn_id.is_some() && !own_turn => return Ok(()),
                     _ => {}
                 }
+                // Early acknowledged notifications were not authoritative at
+                // the reader. Keep their patches now, when both ids match.
+                if own_thread && own_turn
+                    && let Some((id, item)) = crate::approval_patch::item_of(p)
+                    && let Some(changes) = crate::approval_patch::file_changes_of(&item)
+                { crate::invariants::lock(&self.changes_by_item).insert(id, changes); }
             }
         }
         let Some(method) = v["method"].as_str() else {
@@ -732,7 +743,7 @@ impl Codex {
             Ok(Ok(result)) => result,
             Ok(Err(refused)) if super::goal::not_known(&refused) => return GoalAnswer::NoStandingGoals,
             Ok(Err(refused)) => {
-                return GoalAnswer::Refused(refused["message"].as_str().unwrap_or("Codex refused the goal.").to_owned());
+                return GoalAnswer::Refused(if self.cloud.is_some() { "Codex refused the cloud goal.".into() } else { refused["message"].as_str().unwrap_or("Codex refused the goal.").to_owned() });
             }
             Err(e) => return GoalAnswer::Refused(e.to_string()),
         };
