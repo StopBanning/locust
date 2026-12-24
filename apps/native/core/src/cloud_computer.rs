@@ -5,6 +5,8 @@
 mod lines;
 mod reconcile;
 #[cfg(unix)]
+pub mod transport;
+#[cfg(unix)]
 pub mod runner;
 
 pub use lines::{
@@ -26,7 +28,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const MAX_BUNDLE_BYTES: usize = 100 * 1024 * 1024;
-const MAX_CARRY_BYTES: usize = 50 * 1024 * 1024;
+pub(crate) const MAX_CARRY_BYTES: usize = 50 * 1024 * 1024;
 pub(crate) const MISSING_PERMISSION: &str = "GitHub has not let Locust make codespaces yet. Allow it once in your browser, then send again.";
 
 pub struct GhRequest<'a> {

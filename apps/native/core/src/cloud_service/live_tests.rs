@@ -863,3 +863,74 @@ fn closing_releases_a_receipt_wait_before_the_other_request_returns() {
     assert_eq!(ports.detail_calls.load(Ordering::Acquire), 1, "closed refresh must not probe an account or receipt");
     assert_eq!(service.active(), 0);
 }
+
+#[test]
+fn a_second_send_joins_the_running_receipt_but_never_replays_it_afterward() {
+    let files = Files::new();
+    files.populate();
+    let ports = Arc::new(Fake {
+        available: true, looks: Default::default(), counts: Default::default(),
+    });
+    let (entered, wait) = std::sync::mpsc::sync_channel(1);
+    let (release, held) = std::sync::mpsc::sync_channel(1);
+    let runtime = Arc::new(Runtime {
+        ended: true, notes: Default::default(), blocked: Some((entered, Mutex::new(held))),
+    });
+    let service = CloudService::with_ports(
+        true, files.paths(),
+        CloudServiceHooks { dispatch: Some(runtime.clone()), ..Default::default() },
+        ports.clone(),
+    );
+    let first = service.request(dispatch(&files)).unwrap();
+    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+    let second = service.request(dispatch(&files)).unwrap();
+    assert!(first.joins(&second));
+    assert!(first.poll().is_none());
+    // The worker owns the live runtime while the caller remains free.
+    assert_eq!(runtime.notes.lock().unwrap().len(), 3);
+    release.send(()).unwrap();
+    assert!(matches!(completed(first), Ok(Reply::Dispatch(Ok(())))));
+    assert!(matches!(completed(second), Ok(Reply::Dispatch(Ok(())))));
+    // Retain the first receipt; a delayed repeated request must not spawn again.
+    // Send from another service to cover a restart as well as a repeated press.
+    let reopened_runtime = Arc::new(Runtime { ended: true, ..Default::default() });
+    let reopened = CloudService::with_ports(
+        true, files.paths(),
+        CloudServiceHooks { dispatch: Some(reopened_runtime.clone()), ..Default::default() },
+        ports.clone(),
+    );
+    assert!(matches!(completed(reopened.request(dispatch(&files)).unwrap()),
+        Ok(Reply::Dispatch(Err(CloudDispatchError::RuntimeStartFailed { message })))
+            if message == crate::cloud_turns::ALREADY_ADMITTED));
+    assert!(reopened_runtime.notes.lock().unwrap().is_empty());
+    assert_eq!(ports.counts.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn dispatch_does_not_claim_a_settlement_whose_receipt_could_not_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let files = Files::new();
+    files.populate();
+    let (entered, wait) = std::sync::mpsc::sync_channel(1);
+    let (release, held) = std::sync::mpsc::sync_channel(1);
+    let runtime = Arc::new(Runtime {
+        ended: true, notes: Default::default(), blocked: Some((entered, Mutex::new(held))),
+    });
+    let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks {
+        dispatch: Some(runtime), ..Default::default()
+    }, ports.clone());
+    let turn = service.request(dispatch(&files)).unwrap();
+    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+    let folder = files.paths().native_turns.parent().unwrap().to_path_buf();
+    let permissions = fs::metadata(&folder).unwrap().permissions();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    release.send(()).unwrap();
+    let answer = completed(turn);
+    fs::set_permissions(folder, permissions).unwrap();
+    assert!(matches!(answer, Err(CloudComputerError::Other(words)) if words.contains("could not save its changes")));
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::Working));
+    assert!(matches!(completed(service.startup().unwrap()), Ok(Reply::Done)));
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::There));
+}

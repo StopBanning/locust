@@ -810,8 +810,11 @@ impl Inner {
                 for guard in _mission.iter().chain(_task.iter()) {
                     guard.settling();
                 }
-                turns.settled(&id);
-                Ok(Reply::Done)
+                if turns.settled(&id) {
+                    Ok(Reply::Done)
+                } else {
+                    Err(other("The cloud turn ended, but Locust could not save its changes. Locust will read them next time."))
+                }
             }
             Request::Dispatch(input) => {
                 let runtime = self
@@ -831,6 +834,7 @@ impl Inner {
                     task_guard: _task.as_ref(),
                     new_task: std::cell::RefCell::new(None),
                     ended: std::cell::Cell::new(false),
+                    settled_receipt: std::cell::Cell::new(false),
                 };
                 let result = dispatch_cloud_turn(
                     CloudDispatchInput {
@@ -851,6 +855,9 @@ impl Inner {
                     return Err(other(
                         "The cloud turn did not finish here. Locust will read its changes next time.",
                     ));
+                }
+                if result.is_ok() && !adapter.settled_receipt.get() {
+                    return Err(other("The cloud turn ended, but Locust could not save its changes. Locust will read them next time."));
                 }
                 Ok(Reply::Dispatch(result))
             }
@@ -945,6 +952,7 @@ struct ServiceDispatch<'a, 'host> {
     runtime: &'a dyn DispatchRuntime,
     cancelled: &'a dyn Fn() -> bool,
     ended: std::cell::Cell<bool>,
+    settled_receipt: std::cell::Cell<bool>,
     scopes: &'a Scopes,
     git: crate::cloud_tasks::Runner<'a>,
     held_task: Option<&'a str>,
@@ -1006,7 +1014,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
             {
                 guard.settling();
             }
-            self.turns.settled(id);
+            self.settled_receipt.set(self.turns.settled(id));
         }
     }
     fn record_mission(&self, prompt: &str) {
