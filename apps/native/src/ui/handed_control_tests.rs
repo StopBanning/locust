@@ -478,7 +478,7 @@ fn job216_handed_file_proof_and_viewer_reveal_leave_the_window_alive() {
                 if moved { assert!(clipboard.text().is_none(), "the other conversation is not copied through"); }
                 else {
                     for _ in 0..6 { rt.frame(0.05); }
-                    assert_eq!(clipboard.text().as_deref(), Some("outside words from its own record"));
+                    assert_eq!(clipboard.text().as_ref().map(|words| words.as_str()), Some("outside words from its own record"));
                 }
             } else {
                 assert_eq!(reveal_rx.recv_timeout(Duration::from_secs(30)).unwrap().canonicalize().unwrap(), path.canonicalize().unwrap(),
