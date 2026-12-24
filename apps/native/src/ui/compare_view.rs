@@ -283,6 +283,7 @@ pub(super) struct CompareState {
     list_asked: Option<(PathBuf, PathBuf)>,
     list_reading: Option<(PathBuf, PathBuf)>,
     list_again: bool,
+    startup_recovery: bool,
     #[cfg(test)]
     list_test_gate: Option<Box<dyn FnOnce() + Send>>,
     pub(super) active_id: Option<String>,
@@ -2027,6 +2028,13 @@ pub(super) fn reload_compares(s: &mut State) {
 fn request_compares(s: &mut State, recover: bool) {
     let Some(store) = s.data.clone() else { return };
     let scope = (store.root().to_owned(), store.electron().to_owned());
+    // Recovery can tidy files. A normal refresh may follow it, not supersede
+    // the mutation while it is still queued on this same worker.
+    if s.compare.startup_recovery {
+        s.compare.list_again = true;
+        return;
+    }
+    s.compare.startup_recovery = recover;
     // Latest drives this single slot serially; a fresh explicit request
     // supersedes its old generation without starting a second reader.
     s.compare.list_asked = Some(scope.clone());
@@ -2070,6 +2078,7 @@ fn poll_compare_list(s: &mut State) -> bool {
     if s.compare.list_job.is_pending() { return false }
     let answer = s.compare.list_job.take();
     s.compare.list_reading = None;
+    s.compare.startup_recovery = false;
     let same = compare_list_scope(s).as_ref() == Some(&scope);
     let again = std::mem::take(&mut s.compare.list_again);
     if same && !again && let Some(Ok(list)) = answer {
@@ -2808,6 +2817,8 @@ fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
 }
 
 pub(super) fn start_benchmark_rerun(s: &mut State, times: usize) {
+    // No fresh rerun enters the set being tidied at startup.
+    if s.compare.startup_recovery { return; }
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
     if active_folder(s).is_none() {
         s.compare.benchmark_problem = Some((cmp_id, "No conversation folder.".into()));
@@ -7458,6 +7469,9 @@ mod compare_startup_recovery_job217_tests {
         assert!(rt.find("app-body").is_some(),"the window still draws while the owner is held");
         assert!(copy(&ended).is_dir());
         assert!(!cmp_store.get(&ended.compare_id).unwrap().unwrap().settled);
+        rt.update(|s,_| reload_compares(s));
+        assert!(rt.state.compare.startup_recovery && rt.state.compare.list_again,
+            "a refresh follows the queued settlement, never replaces it");
         while woke.try_recv().is_ok() {}
         release.send(()).unwrap();
         let until=Instant::now()+Duration::from_secs(30);
