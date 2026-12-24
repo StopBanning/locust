@@ -342,3 +342,26 @@ fn a_worktree_branch_keeps_its_branch_text_and_uses_the_folder_only_as_help() {
     let spoken = rt.accessibility_json().to_string();
     assert!(spoken.contains("locust/codec-abc"), "the branch is present in the actual accessibility tree: {spoken}");
 }
+
+// index.ts:9711–9716 returns ownership with the host's reading; every frame
+// of the renderer uses that state, never a metadata lookup on each draw.
+#[test]
+fn job216_the_worktree_owner_paint_uses_the_landed_owner_snapshot() {
+    let root = std::env::temp_dir().join(format!("locust-copy-owner-{}", locust_core::invariants::unique_nanos()));
+    struct Clean(std::path::PathBuf);
+    impl Drop for Clean { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+    let _clean = Clean(root.clone());
+    let store = locust_core::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    store.save_json("teammates.json", &serde_json::json!({
+        "schemaVersion":1, "teammates":[], "missionOwners":{"m_codec":"tm_other"}, "settings":{}
+    })).unwrap();
+    let rt = drawn_with(true, copies(&[("tm_codec", "locust/codec", "/w/codec")], vec![], vec!["m_codec".into()]), |s| {
+        s.data = Some(store);
+        // This is the owner from the last successful history answer, while
+        // the replacement disk record is still awaiting its worker read.
+        s.mission_owners.insert("m_codec".into(), "tm_codec".into());
+    });
+    let b = info(&rt, "own-copy-remove-tm_codec");
+    assert_eq!(b.label.as_deref(), Some("In use"));
+    assert!(!b.focusable);
+}

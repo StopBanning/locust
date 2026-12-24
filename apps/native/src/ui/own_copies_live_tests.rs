@@ -351,3 +351,22 @@ fn job216_open_settings_during_remove_reads_the_list_after_its_answer() {
     assert!(rt.find(&format!("own-copy-{CODEC}")).is_none());
     assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|w| w.starts_with("None yet."))));
 }
+
+// A known successful list is delivered by its existing worker wake, not a
+// later input or a repeating poll. A read that returns before that look is
+// fine too; the new row must appear in either order.
+#[test]
+fn job216_a_successful_worktree_refresh_lands_the_new_row_by_its_wake() {
+    let mut f = Box::new(Fixture::new());
+    let gate = HeldCopyList::new();
+    let mut rt = refresh_window(&mut f, gate.waker.clone());
+    Manager::new(&f.work).ensure("tm_other", "Other", None).unwrap();
+    open_settings(&mut rt);
+    gate.started();
+    rt.update_if(|s, _| poll_remove(s));
+    rt.frame(0.05);
+    assert!(rt.find("own-copy-tm_other").is_none(), "the old card stays while the answer is held");
+    gate.release();
+    gate.finish(&mut rt);
+    assert!(rt.find("own-copy-tm_other").is_some(), "the fresh answer appears without a second press");
+}

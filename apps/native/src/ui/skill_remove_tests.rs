@@ -324,11 +324,17 @@ fn job216_confirmed_skill_remove_waits_and_refuses_a_replacement_pack() {
     let mut new: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&index).unwrap()).unwrap();
     new["sources"][0]["sha"] = serde_json::json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     std::fs::write(&index, new.to_string()).unwrap();
+    // Opening Settings while its own removal still waits must not launch a
+    // stale read; the refusal will ask for the current list once.
+    reopen(&mut rt);
+    assert!(rt.state.skills_from_github.listing.is_none(), "no second reader during the mutation");
+    assert_present(&rt, &file);
     gate.release();
     gate.finish(&mut rt);
     assert_eq!(gate.count.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_present(&rt, &file);
     assert!(words(&rt).contains("Nothing was removed. Try again."));
+    assert_eq!(rt.state.skills_from_github.kept[0].sha, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 }
 
 // A valid removal invalidates a list taken before the confirmed press, so a
@@ -356,4 +362,27 @@ fn job216_a_list_taken_before_the_skill_removal_cannot_revive_it() {
     gate.finish(&mut rt);
     assert!(rt.find(REMOVE).is_none());
     assert!(rt.state.skills_from_github.kept.is_empty());
+}
+
+// A good held list must land even if it answers in the first look that asks
+// for it. Polling while it waits never drops the pending slot.
+#[test]
+fn job216_the_skill_shelf_draws_a_new_pack_on_the_wake() {
+    let (_temp, _file, mut old) = page();
+    let gate = SkillGate::new(true);
+    let mut rt = shelf_window(&mut old, gate.waker.clone());
+    let index = rt.state.data.as_ref().unwrap().root().join("skill-library/library.json");
+    let mut record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&index).unwrap()).unwrap();
+    let mut another = record["sources"][0].clone();
+    another["source"] = serde_json::json!("fixture/another");
+    record["sources"].as_array_mut().unwrap().push(another);
+    std::fs::write(index, record.to_string()).unwrap();
+    reopen(&mut rt);
+    gate.started();
+    rt.update_if(|s, _| poll(s));
+    rt.frame(0.05);
+    assert!(rt.find("skills-remove-fixture/another").is_none());
+    gate.release();
+    gate.finish(&mut rt);
+    assert!(rt.find("skills-remove-fixture/another").is_some());
 }
