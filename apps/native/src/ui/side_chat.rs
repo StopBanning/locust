@@ -81,6 +81,8 @@ pub struct SideChatState {
     pub turns: Vec<SideTurn>,
     pub draft: TextEdit,
     pub problem: Option<String>,
+    // A Stop refusal belongs to the run (App.tsx:6373), not the draft.
+    stop_refusal: Option<(String, String)>,
     pub approvals: Vec<Request>,
     pub asking: bool,
     // A drawn form owns one request even if it fails before the next frame.
@@ -179,6 +181,7 @@ pub(super) fn open_from_state(s: &mut State) {
         turns: Vec::new(),
         draft,
         problem: None,
+        stop_refusal: None,
         approvals: Vec::new(),
         asking: false,
         ask_generation: 0,
@@ -207,9 +210,11 @@ pub(super) fn close(s: &mut State) {
     let Some(side) = s.side_chat.take() else {
         return;
     };
+    // App.tsx:11337–11344 starts the Stop requests, then closes without
+    // waiting. These slots are owned by the window, not the discarded panel.
     for turn in &side.turns {
         if is_going(&turn.phase) {
-            let _ = side_engine(s).stop(&turn.mission_id);
+            request_stop(s, side.mount.clone(), turn.mission_id.clone());
         }
     }
 }
@@ -340,24 +345,65 @@ fn hear_ask(side: &mut SideChatState, store: Option<&locust_core::store::Store>)
     true
 }
 
+pub(super) struct StopJob {
+    mount: Arc<()>,
+    mission: String,
+    answer: Latest<Option<Result<String, String>>>,
+}
+
+fn request_stop(s: &mut State, mount: Arc<()>, mission: String) {
+    let engine = AskEngine::from_state(s).unwrap_or(AskEngine(None));
+    // A sibling inherits the send worker's own pool and the window waker.
+    // The slot stays alive even when Hide discards its panel before dispatch.
+    let answer = s.sending.sibling();
+    answer.request(mission.clone(), move |id| {
+        // Electron's rejected Promise is silent. A panic never escapes the
+        // worker or retries an operation whose outcome is unknown.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.get().stop(&id))).ok()
+    });
+    s.side_stop_jobs.push(StopJob { mount, mission, answer });
+}
+
 pub(super) fn stop_latest(s: &mut State) {
-    let Some(latest) = s.side_chat.as_ref().and_then(|side| side.turns.last()) else {
-        return;
-    };
+    let Some(side) = s.side_chat.as_mut() else { return };
+    let Some(latest) = side.turns.last_mut() else { return };
     if !is_going(&latest.phase) || latest.phase == "cancelling" {
         return;
     }
+    // App.tsx:6367–6374 marks cancelling before asking the host.
+    latest.phase = "cancelling".into();
+    latest.error = None;
+    side.stop_refusal = None;
+    let mount = side.mount.clone();
     let mission = latest.mission_id.clone();
-    let result = side_engine(s).stop(&mission);
-    let Some(side) = s.side_chat.as_mut() else { return };
-    match result {
-        Ok(_) => {
-            if let Some(turn) = side.turns.last_mut().filter(|turn| turn.mission_id == mission) {
-                turn.phase = "cancelling".into();
+    request_stop(s, mount, mission);
+}
+
+fn poll_stops(s: &mut State) -> bool {
+    let mut landed = Vec::new();
+    s.side_stop_jobs.retain(|job| {
+        if job.answer.is_pending() {
+            true
+        } else {
+            if let Some(answer) = job.answer.take() {
+                landed.push((job.mount.clone(), job.mission.clone(), answer));
             }
+            false
         }
-        Err(why) => side.problem = Some(why),
+    });
+    let mut changed = false;
+    for (mount, mission, answer) in landed {
+        let Some(Err(why)) = answer else { continue };
+        let Some(side) = s.side_chat.as_mut().filter(|side| Arc::ptr_eq(&side.mount, &mount)) else { continue };
+        // A completed run cannot be brought back by a late Stop refusal,
+        // and a new mount for the same conversation owns none of this reply.
+        if let Some(turn) = side.turns.iter_mut().find(|turn| turn.mission_id == mission && is_going(&turn.phase)) {
+            turn.phase = "running".into();
+            side.stop_refusal = Some((mission, why));
+            changed = true;
+        }
     }
+    changed
 }
 
 fn showing(s: &State, mount: &Arc<()>) -> bool {
@@ -388,10 +434,11 @@ pub(super) fn poll(s: &mut State) -> bool {
     let engine = api();
     #[cfg(test)]
     let engine = s.side_question_engine.as_deref().unwrap_or(engine);
+    let mut changed = poll_stops(s);
     let Some(side) = s.side_chat.as_mut() else {
-        return false;
+        return changed;
     };
-    let mut changed = hear_ask(side, s.data.as_ref());
+    changed |= hear_ask(side, s.data.as_ref());
     for turn in &mut side.turns {
         if let Some(session) = turn.session.as_mut()
             && let Ok(snap) = session.poll()
@@ -434,6 +481,12 @@ pub(super) fn poll(s: &mut State) -> bool {
                 changed = true;
             }
         }
+    }
+    if side.stop_refusal.as_ref().is_some_and(|(mission, _)| !side.turns.iter().any(|turn| {
+        turn.mission_id == *mission && is_going(&turn.phase)
+    })) {
+        side.stop_refusal = None;
+        changed = true;
     }
     let raw_waiting: Vec<Request> = side
         .turns
@@ -706,7 +759,10 @@ fn render_panel(s: &State, side: &SideChatState, p: &Palette) -> El {
             let summary = locust_core::cancellation::summary(&latest.items, &side.runtime, side.teammate.folder.as_deref());
             thread = thread.child(crate::cancellation_card::card(&summary, false, stopped_at.as_deref(), p));
         }
-        if let Some(error) = latest.error.as_deref()
+        let stop_error = side.stop_refusal.as_ref()
+            .filter(|(mission, _)| *mission == latest.mission_id)
+            .map(|(_, why)| why.as_str());
+        if let Some(error) = latest.error.as_deref().or(stop_error)
             && !locust_core::thread_view::error_already_shown(&latest.items, error)
         {
             let red = l.c("red-text");
@@ -906,6 +962,7 @@ mod tests {
             }],
             draft: TextEdit::new(""),
             problem: None,
+            stop_refusal: None,
             approvals,
             asking: false,
             ask_generation: 0,

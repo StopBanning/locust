@@ -14,6 +14,7 @@ struct Recording {
     unreachable: bool,
     hold: Option<HeldAsk>,
     stopped: Option<mpsc::Sender<String>>,
+    hold_stop: Option<HeldStop>,
 }
 
 struct HeldAsk {
@@ -21,6 +22,11 @@ struct HeldAsk {
     release: Mutex<mpsc::Receiver<()>>,
 }
 
+struct HeldStop {
+    window: std::thread::ThreadId,
+    entered: mpsc::Sender<String>,
+    release: Mutex<mpsc::Receiver<Result<(), String>>>,
+}
 impl EngineApi for Recording {
     fn send(&self, send: Send, origin: Origin) -> Result<locust_core::engine::Started, String> {
         self.asks.lock().unwrap().push((send, origin));
@@ -35,6 +41,13 @@ impl EngineApi for Recording {
         Ok(locust_core::engine::Started { conversation_id: "answer".into(), mode: "ask".into(), turn: None })
     }
     fn stop(&self, id: &str) -> Result<String, String> {
+        if let Some(hold) = &self.hold_stop {
+            assert_ne!(std::thread::current().id(), hold.window, "Stop must not wait on the window thread");
+            self.stops.lock().unwrap().push(id.to_owned());
+            hold.entered.send(id.to_owned()).unwrap();
+            return hold.release.lock().unwrap().recv_timeout(Duration::from_secs(30))
+                .expect("release Stop fixture").map(|()| id.to_owned());
+        }
         self.stops.lock().unwrap().push(id.to_owned());
         if let Some(stopped) = &self.stopped { let _ = stopped.send(id.to_owned()); }
         Ok(id.to_owned())
@@ -90,6 +103,12 @@ fn press(rt: &mut Runtime<State>, key: &str) {
 fn item(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
     rt.elements().into_iter().find(|elem| !elem.exiting && elem.key.as_deref() == Some(key))
         .unwrap_or_else(|| panic!("missing {key}"))
+}
+
+fn stop_landing(rt: &Runtime<State>) -> mpsc::Receiver<()> {
+    let (wake, landed) = mpsc::channel();
+    rt.state.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    landed
 }
 
 fn ask_landing(rt: &Runtime<State>) -> mpsc::Receiver<()> {
@@ -206,10 +225,12 @@ fn stop_stops_the_answer_once_and_an_old_stop_cannot_stop_its_replacement() {
     rt.frame(0.3);
     assert!(engine.stops.lock().unwrap().is_empty());
 
+    let landed = stop_landing(&rt);
     let xy = hit(&rt, "side-chat-stop");
     queue(&mut rt, xy);
     queue(&mut rt, xy);
     rt.frame(0.3);
+    landed.recv_timeout(Duration::from_secs(30)).expect("Stop reply");
     assert_eq!(*engine.stops.lock().unwrap(), ["replacement"]);
     assert_eq!(rt.state.side_chat.as_ref().unwrap().turns[0].phase, "cancelling");
 }
@@ -219,8 +240,10 @@ fn stop_stops_the_answer_once_and_an_old_stop_cannot_stop_its_replacement() {
 fn close_stops_the_running_side_copy_and_unmounts_the_pane() {
     let engine = Arc::new(Recording::default());
     let mut rt = window(tests::sample_side("running", Vec::new()), engine.clone());
+    let landed = stop_landing(&rt);
     press(&mut rt, "side-chat-close");
     assert!(rt.state.side_chat.is_none());
+    landed.recv_timeout(Duration::from_secs(30)).expect("Close Stop reply");
     assert_eq!(*engine.stops.lock().unwrap(), ["mission_side"]);
 }
 
@@ -525,9 +548,11 @@ fn close_picks_up_a_press_outside_the_original_nineteen_point_seat() {
     near(close.rect[3], 24.0);
     let seat = item(&rt, "side-chat-close-seat");
     assert!(close.rect[0] + 1.0 < seat.rect[0]);
+    let landed = stop_landing(&rt);
     queue(&mut rt, (close.rect[0] + 1.0, close.rect[1] + close.rect[3] / 2.0));
     rt.frame(0.0);
     assert!(rt.state.side_chat.is_none());
+    landed.recv_timeout(Duration::from_secs(30)).expect("Close Stop reply");
     assert_eq!(*engine.stops.lock().unwrap(), ["mission_side"]);
 }
 
@@ -572,4 +597,97 @@ fn a_side_ask_refusal_and_its_retry_keep_the_mounted_draft_and_caret() {
     assert!(rt.elements().iter().any(|e| !e.exiting && e.role == "alert" && e.text.as_deref() == Some("That copy is unavailable.")));
     check(&rt, "a!b", 2);
     assert_eq!(fake.asks.lock().unwrap().len(), 1);
+}
+
+// App.tsx:6367–6374 and SideChat.tsx:156–166: the actual Stop control
+// becomes disabled before the engine answers; the editor remains usable.
+#[test]
+fn job210_side_stop_does_not_hold_the_window_and_a_refusal_reopens_the_button() {
+    let (entered, began) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let engine = Arc::new(Recording { hold_stop: Some(HeldStop {
+        window: std::thread::current().id(), entered, release: Mutex::new(held),
+    }), ..Default::default() });
+    let mut rt = window(tests::sample_side("running", Vec::new()), engine.clone());
+    let landed = stop_landing(&rt);
+    press(&mut rt, "side-chat-stop");
+    assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "mission_side");
+    assert!(!item(&rt, "side-chat-stop").focusable, "the real Stop button is unavailable while cancelling");
+    let disabled = rt.accessibility_tree().nodes.into_iter().find(|(_, n)| n.author_id() == Some("side-chat-stop")).unwrap().1.is_disabled();
+    assert!(disabled);
+    press(&mut rt, "side-chat-input");
+    rt.key(Key::Text("Keep this question".into()).into());
+    rt.frame(0.0);
+    assert_eq!(item(&rt, "side-chat-input").text.as_deref(), Some("Keep this question"));
+    let xy = rt.find("side-chat-stop").unwrap();
+    queue(&mut rt, xy);
+    rt.frame(0.0);
+    assert_eq!(*engine.stops.lock().unwrap(), ["mission_side"]);
+    release.send(Err("The stop was refused.".into())).unwrap();
+    landed.recv_timeout(Duration::from_secs(30)).expect("the worker wakes the window when the reply lands");
+    rt.update(|s, _| { assert!(poll(s)); });
+    rt.frame(0.3);
+    assert!(item(&rt, "side-chat-stop").focusable, "a refusal restores Stop for this live answer");
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some("The stop was refused.")));
+    assert_eq!(item(&rt, "side-chat-input").text.as_deref(), Some("Keep this question"));
+}
+
+// App.tsx:11337–11344: Close sends Stop to its live answers and unmounts,
+// never awaiting their replies. A new panel is not their old reply's owner.
+#[test]
+fn job210_side_close_unmounts_while_stop_is_held_and_drops_the_old_refusal() {
+    let (entered, began) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let engine = Arc::new(Recording { hold_stop: Some(HeldStop {
+        window: std::thread::current().id(), entered, release: Mutex::new(held),
+    }), ..Default::default() });
+    let mut side = tests::sample_side("running", Vec::new());
+    side.turns.insert(0, SideTurn {
+        mission_id: "finished-answer".into(), phase: "completed".into(),
+        prompt: "Earlier question".into(), items: Vec::new(), session: None, error: None, last_at: None,
+    });
+    let mut rt = window(side, engine.clone());
+    let landed = stop_landing(&rt);
+    press(&mut rt, "side-chat-close");
+    assert!(rt.state.side_chat.is_none());
+    assert!(rt.find("side-chat-panel").is_none() || rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("side-chat-panel")));
+    assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "mission_side");
+    rt.update(|s, _| s.side_chat = Some(tests::sample_side("completed", Vec::new())));
+    rt.frame(0.3);
+    press(&mut rt, "side-chat-input");
+    rt.key(Key::Text("New panel".into()).into());
+    rt.frame(0.0);
+    assert_eq!(item(&rt, "side-chat-input").text.as_deref(), Some("New panel"));
+    release.send(Err("Old panel Stop was refused.".into())).unwrap();
+    landed.recv_timeout(Duration::from_secs(30)).expect("the old Stop reply");
+    rt.update(|s, _| { let _ = poll(s); });
+    rt.frame(0.3);
+    assert!(rt.find("side-chat-send").is_some());
+    assert_eq!(item(&rt, "side-chat-input").text.as_deref(), Some("New panel"));
+    assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("Old panel Stop was refused.")));
+    assert_eq!(*engine.stops.lock().unwrap(), ["mission_side"], "no ended or replacement run is stopped");
+}
+
+// App.tsx:6373's liveRunIsActive check: the answer can finish while
+// Stop is waiting; a late refusal must not give it a new running phase.
+#[test]
+fn job210_a_side_stop_refusal_cannot_bring_back_a_finished_answer() {
+    let (entered, began) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let engine = Arc::new(Recording { hold_stop: Some(HeldStop {
+        window: std::thread::current().id(), entered, release: Mutex::new(held),
+    }), ..Default::default() });
+    let mut rt = window(tests::sample_side("running", Vec::new()), engine);
+    let landed = stop_landing(&rt);
+    press(&mut rt, "side-chat-stop");
+    assert_eq!(began.recv_timeout(Duration::from_secs(30)).unwrap(), "mission_side");
+    rt.update(|s, _| s.side_chat.as_mut().unwrap().turns[0].phase = "completed".into());
+    rt.frame(0.3);
+    release.send(Err("Late Stop refusal".into())).unwrap();
+    landed.recv_timeout(Duration::from_secs(30)).expect("the old Stop reply");
+    rt.update(|s, _| { let _ = poll(s); });
+    rt.frame(0.3);
+    assert!(rt.find("side-chat-send").is_some());
+    assert!(rt.elements().iter().all(|e| e.exiting || e.key.as_deref() != Some("side-chat-stop")));
+    assert!(rt.elements().iter().all(|e| e.text.as_deref() != Some("Late Stop refusal")));
 }
