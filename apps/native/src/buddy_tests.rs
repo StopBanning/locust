@@ -1429,3 +1429,70 @@ fn job217_os_quit_does_not_cut_a_buddy_settings_write_or_start_a_late_one() {
     assert_eq!(std::fs::read(&paths.settings).unwrap(),before);
     assert!(paths.header_file.exists(),"late removal is not begun after the OS quit");
 }
+
+// Native-only Buddy: a failed application lookup says where the session is
+// rather than dismissing it as though its application had come forward.
+#[test]
+fn job218_0c_buddy_open_worker_panics_without_dismissing_its_bubble() {
+    let (wake, woke) = std::sync::mpsc::channel();
+    TEST_OPEN_SESSION.with(|slot| *slot.borrow_mut() = Some(Arc::new(|_, _| panic!("fixture lookup failed"))));
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { TEST_OPEN_SESSION.with(|slot| { slot.borrow_mut().take(); }); } }
+    let _reset = Reset;
+    let mut rt = open_worker_window(Arc::new(move || { let _ = wake.send(()); }));
+    let expected = format!("In {}", rt.state.board.get(&key(SESSION)).unwrap().folder.display());
+    let (x, y) = rt.find("buddy-open").expect("the offered Open");
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.05);
+    let limit = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx| poll(s,0.3,tx));
+        rt.frame(0.05);
+        if rt.state.open_jobs.is_empty() { break; }
+        woke.recv_timeout(limit.saturating_duration_since(std::time::Instant::now())).expect("the failed lookup still answers by wake");
+    }
+    assert!(rt.find("buddy-open").is_some(), "a failed lookup does not dismiss the Open bubble");
+    assert!(words_in(&rt.elements()).iter().any(|w| w.contains(&expected)), "the failed Open says where this session is");
+}
+
+// Two different events may have the same millisecond (the hook listener's
+// clock resolution). A changed ask is itself evidence that the old Open
+// no longer owns the displayed bubble, even when the state/time agree.
+#[test]
+fn job218_0c_buddy_open_same_millisecond_new_ask_is_not_dismissed() {
+    use std::sync::mpsc;
+    let (wake,woke)=mpsc::channel();
+    let (entered,began)=mpsc::channel();
+    let (release,held)=mpsc::channel();
+    let held=Mutex::new(held);
+    TEST_OPEN_SESSION.with(|slot| *slot.borrow_mut()=Some(Arc::new(move|_,_| {
+        entered.send(()).unwrap();
+        held.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("release the old Open");
+        true
+    })));
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { TEST_OPEN_SESSION.with(|slot| { slot.borrow_mut().take(); }); } }
+    let _reset=Reset;
+    let mut rt=open_worker_window(Arc::new(move||{let _=wake.send(());}));
+    let original=rt.state.board.get(&key(SESSION)).unwrap().clone();
+    let (x,y)=rt.find("buddy-open").expect("real Open");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+    began.recv_timeout(Duration::from_secs(30)).unwrap();
+    let mut next=fixture(PERMISSION);
+    next["tool_input"]["command"]=json!("a different command");
+    rt.update(|s,_| { on_event(s,next,Some(4242),&at(T0,NOON)); });
+    rt.frame(0.05);
+    let current=rt.state.board.get(&key(SESSION)).unwrap();
+    assert_eq!((current.state,current.since_ms,current.pid,current.folder.clone(),current.turn_began_ms),
+        (original.state,original.since_ms,original.pid,original.folder,original.turn_began_ms));
+    assert_ne!(current.ask,original.ask);
+    assert!(words_in(&rt.elements()).iter().any(|w|w.contains("a different command")));
+    release.send(()).unwrap();
+    let limit=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx|poll(s,0.3,tx));rt.frame(0.05);
+        if rt.state.open_jobs.is_empty(){break;}
+        woke.recv_timeout(limit.saturating_duration_since(std::time::Instant::now())).expect("the old Open answers by wake");
+    }
+    assert!(rt.find("buddy-open").is_some(),"the new ask still offers its own Open");
+    assert!(words_in(&rt.elements()).iter().any(|w|w.contains("a different command")),"the old answer cannot dismiss the new ask");
+}
