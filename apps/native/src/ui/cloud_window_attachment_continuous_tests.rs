@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     let Ok(scenario) = std::env::var("LOCUST_TEST_CLOUD_CONTINUOUS") else {
-        for scenario in ["attached", "none", "absolute-before-cloud", "off-copy"] {
+        for scenario in ["attached", "none", "absolute-before-cloud", "off-copy", "late-pick"] {
             child(&format!("{}::job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch",
                 module_path!().split_once("::").unwrap().1), scenario);
         }
@@ -24,6 +24,21 @@ fn job215_d4_fresh_cloud_carries_only_this_messages_files_before_launch() {
     // An earlier message has an attachment, but this message did not pick it.
     assert_eq!(locust_core::attachments_for_run::take_text_attachment(&w.folder, &other_source, true).unwrap(),
         ".locust/attachments/unpicked.txt");
+    if scenario == "late-pick" {
+        choose(&mut w.rt);
+        // Capture precisely what the native file picker callback captures,
+        // then change the real chat-kind menu before the file answer arrives.
+        let mut origin = None;
+        w.rt.update(|s, _| origin = crate::composer_wiring::attachment_origin(s));
+        press(&mut w.rt, "compare-mode-chip");
+        press(&mut w.rt, "compare-mode-direct");
+        w.rt.update(|s, _| crate::composer_wiring::attach_paths_at(s, &[second_source.clone()], false, origin.take().unwrap()));
+        pump(&mut w.rt, "the original picker answers", |rt| !rt.state.attaching);
+        assert_eq!(w.rt.state.attached, [second], "a late answer keeps the route of the draft that asked for it");
+        assert_eq!(fs::read(w.folder.join(second)).unwrap(), [0_u8, 1, 2, 255]);
+        assert!(w.fixture.protocol().is_empty());
+        return;
+    }
     if scenario == "off-copy" {
         // The switch-off attachment path stays the ordinary local one even
         // if a previously selected cloud choice remains in window memory.
