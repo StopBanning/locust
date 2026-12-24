@@ -482,9 +482,11 @@ fn job216_carry_on_keeps_starting_disabled_until_its_real_request_answers() {
     };
     click(&mut rt);
     assert_eq!(calls.recv_timeout(std::time::Duration::from_secs(30)).unwrap().0, "mission_8f3a91c2d4");
-    rt.frame(0.0);
-    let button = find(&rt.elements(), "carry-on-button").clone();
-    assert!(!button.focusable && button.opacity < 0.6, "held answer does not let the remedy be pressed twice");
+    for _ in 0..40 { rt.frame(0.016); }
+    let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some("carry-on-button")).expect("the pending remedy stays mounted");
+    assert!(!button.focusable && button.opacity < 0.6, "held answer does not let the remedy be pressed twice: {button:?}");
+    let disabled = rt.accessibility_tree().nodes.into_iter().find(|(_, n)| n.author_id() == Some("carry-on-button")).unwrap().1.is_disabled();
+    assert!(disabled, "the disabled state is also spoken");
     assert!(words(&rt.elements()).iter().any(|word| word == "Starting…"));
     click(&mut rt);
     assert!(calls.try_recv().is_err(), "the second physical press starts nothing");
@@ -496,6 +498,6 @@ fn job216_carry_on_keeps_starting_disabled_until_its_real_request_answers() {
     }
     // The existing receipt road takes the refusal and releases the flight.
     rt.update(|s, tx| { crate::poll_data(s, 0.0, tx); });
-    rt.frame(0.0);
-    assert!(find(&rt.elements(), "carry-on-button").focusable, "on refusal the remedy is available again");
+    for _ in 0..40 { rt.frame(0.016); }
+    assert!(rt.elements().into_iter().any(|e| !e.exiting && e.key.as_deref() == Some("carry-on-button") && e.focusable), "on refusal the remedy is available again");
 }
