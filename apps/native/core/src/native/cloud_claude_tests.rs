@@ -30,9 +30,12 @@ fn job215_b_native_cloud_claude_uses_its_remote_stream_and_its_own_confirmed_end
         }
         let gh = f.root.join("fake-gh");
         let script = format!(r#"#!/usr/bin/env python3
-import json,sys,shlex
+import json,sys,shlex,traceback
 from pathlib import Path
 root=Path(sys.argv[0]).parent
+def failed(kind,error,stack):
+    (root/'fixture-error').write_text(''.join(traceback.format_exception(kind,error,stack)))
+sys.excepthook=failed
 scenario={}
 assert sys.argv[1:6]==['codespace','ssh','-c','owned-space','--']
 argv=shlex.split(sys.argv[6])
@@ -129,7 +132,7 @@ elif scenario!='lost':
         let id=started.turn.unwrap();
         let deadline=Instant::now()+Duration::from_secs(30);
         while !f.root.join("ready").is_file() {
-            assert!(TURN_THREADS.load(Ordering::SeqCst)>0 && Instant::now()<deadline,"remote Claude did not receive its own prompt");
+            assert!(TURN_THREADS.load(Ordering::SeqCst)>0 && Instant::now()<deadline,"remote Claude did not receive its own prompt: {}",fs::read_to_string(f.root.join("fixture-error")).unwrap_or_default());
             std::thread::yield_now();
         }
         if scenario=="stop" || scenario=="stop-lost" { stop("mission_prior").unwrap(); }
