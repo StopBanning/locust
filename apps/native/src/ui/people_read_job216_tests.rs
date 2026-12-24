@@ -341,22 +341,27 @@ fn job218_interview_save_outdates_a_profile_read_already_held() {
     team["teammates"][0]["instructions"] = json!(PRIOR);
     store.save_json("teammates.json",&team).unwrap();
     store.save_json("memories.json",&memory("Fixture memory")).unwrap();
-    let mut rt = fixture(&store, false);
-    rt.update(|s,_| {
-        s.people_panel.team = people::team(&store).unwrap();
-        s.teammates = vec![Teammate {
-            id:"tm_one".into(),name:"Ada".into(),role:"Research & Briefs".into(),runtime:None,
-            model:None,account:None,busy:false,runs_in:"ask".into(),folder:None,
-        }];
-        s.selected=0;
-        s.ledger=None;
-        s.conversations.insert("tm_one".into(),Conversation {
-            conversation_id:Some("interview-one".into()),
-            turns:vec![("You".into(),"Interview me so you can write your own standing instructions.".into()),
-                ("Ada".into(),format!("Thanks.\n\n<locust-instructions>\n{NEW}\n</locust-instructions>"))],
-            ..Default::default()
-        });
+    // Use the plain workroom fixture and viewport of the existing mounted
+    // InstructionsCard tests, not the Team reference scene and its overlays.
+    let mut state=State::default();
+    state.browser.initialized=true;
+    state.data=Some(store.clone());
+    state.people_panel.team=people::team(&store).unwrap();
+    state.teammates=vec![Teammate {
+        id:"tm_one".into(),name:"Ada".into(),role:"Research & Briefs".into(),runtime:None,
+        model:None,account:None,busy:false,runs_in:"ask".into(),folder:None,
+    }];
+    state.selected=0;
+    state.conversations.insert("tm_one".into(),Conversation {
+        turns:vec![("You".into(),"Interview me so you can write your own standing instructions.".into()),
+            ("Ada".into(),format!("Thanks.\n\n<locust-instructions>\n{NEW}\n</locust-instructions>"))],
+        ..Default::default()
     });
+    crate::pages::show(&mut state,crate::pages::Page::Conversation);
+    crate::instructions_card::sync_state(&mut state);
+    let mut rt=Box::new(rune::Runtime::new(state,crate::view,(1280.0,1200.0),rune::Env::new(true,1.0)));
+    rt.on_key=Some(crate::on_key);
+    settle(&mut rt);
     let (wait,release,wake,_) = held(&mut rt);
     command(&mut rt,'2');
     wait.recv_timeout(Duration::from_secs(30)).expect("the real Team key has already read the old instructions");
@@ -368,11 +373,23 @@ fn job218_interview_save_outdates_a_profile_read_already_held() {
     let button=rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some("instructions-card-save")).unwrap();
     let [x,y,w,h]=button.visible;
     assert!(w>1.0 && h>1.0,"the actual Save is reachable");
-    rt.pointer_down(x+w/2.0,y+h/2.0);
-    rt.pointer_up(x+w/2.0,y+h/2.0);
+    let (x,y)=(x+w/2.0,y+h/2.0);
+    let hit=rt.element_at(x,y).expect("the mounted Save hit target");
+    assert!(hit.path()==button.path || hit.path().starts_with(&format!("{}/",button.path)),
+        "the Save target is covered by {}",hit.path());
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
     settle(&mut rt);
-    assert!(rt.find("instructions-card-saved").is_some());
-    assert_eq!(people::team(&store).unwrap()["teammates"][0]["instructions"],NEW);
+    // Save itself writes synchronously. Verify the true receipt before
+    // checking its painted status, not a flag alone or a single old frame.
+    assert_eq!(people::team(&store).unwrap()["teammates"][0]["instructions"],NEW,
+        "real Save returned {:?}",rt.state.instructions_card.problem);
+    let until=std::time::Instant::now()+Duration::from_secs(30);
+    while rt.find("instructions-card-saved").is_none() {
+        rt.frame(0.05);
+        assert!(std::time::Instant::now()<until,"the saved receipt must become a mounted diagnostic");
+        std::thread::yield_now();
+    }
     release.send(()).unwrap();
     landed(&mut rt,&wake);
 
