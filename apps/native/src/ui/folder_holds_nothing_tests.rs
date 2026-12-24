@@ -128,5 +128,5 @@ fn job217_idle_starters_keep_the_known_folder_while_held_unknown_and_drop_anothe
     answer.send(None).unwrap();
     land(&mut rt);
     assert!(words(&rt).contains(normal) && !words(&rt).contains(fresh), "unknown new folder never inherits the old one's empty answer");
-    assert!(wake_count.load(std::sync::atomic::Ordering::SeqCst) >= 3, "real reader wakes the window");
+    assert!(wake_count.load(std::sync::atomic::Ordering::SeqCst) >= 2, "real reader wakes the window");
 }

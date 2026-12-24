@@ -109,7 +109,7 @@ fn is_told_the_folder_is_empty_by_the_window_which_asks_again_after_each_turn() 
     let mut rt = Box::new(rune::Runtime::new(wren_in(&folder), |s, _| crate::thread_view::thread_view(s, &Palette::new(true)),
         (1200.0, 1800.0), rune::Env::new(true, 1.0)));
     rt.frame(0.0);
-    crate::folder_holds_nothing_tests::land(&mut rt);
+    super::folder_holds_nothing_tests::land(&mut rt);
     let empty = words_of(&rt);
     assert!(empty.contains(fresh) && !empty.contains(own), "an empty folder: {empty}");
     // A turn writes the folder's first file.
@@ -121,7 +121,7 @@ fn is_told_the_folder_is_empty_by_the_window_which_asks_again_after_each_turn() 
     // Past them, the next drawing asks again, and the folder now holds something.
     rt.update(|s, _| crate::idle_teammate::folder_due_for_test(s));
     rt.frame(0.032);
-    crate::folder_holds_nothing_tests::land(&mut rt);
+    super::folder_holds_nothing_tests::land(&mut rt);
     let held = words_of(&rt);
     assert!(held.contains(own) && !held.contains(fresh), "asked again after the turn: {held}");
 }
