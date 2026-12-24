@@ -181,7 +181,12 @@ fn job215_d1_real_mounted_send_to_apply_discard_and_pull_request() {
         }
         _ => panic!("unknown fixture case"),
     };
-    pump(&mut w.rt, said, |rt| words(rt).contains(said));
+    pump(&mut w.rt, "a resolved or refused change", |rt| {
+        let shown = words(rt);
+        ["Brought into this folder", "Its change was put back on your cloud computer", "Sent to a pull request on GitHub"]
+            .iter().any(|said| shown.contains(said)) || rt.find(&format!("{key}-problem")).is_some()
+    });
+    assert!(words(&w.rt).contains(said), "a different answer came: {}", words(&w.rt));
     let receipt: Value = serde_json::from_slice(&fs::read(w.store.root().join("cloud-turns.json")).unwrap()).unwrap();
     assert_eq!(receipt["turns"][&mission]["state"], state);
     let operations = w.fixture.log();
@@ -211,7 +216,7 @@ fn job215_d2_real_send_updates_the_hours_drawn_in_settings() {
         crate::pages::show(s, crate::pages::Page::Settings);
         s.settings_panel.page = Some(SettingsPageId::Cloud);
     });
-    pump(&mut w.rt, "hours from the one engine owner", |rt| rt.find("cloud-hours-line").is_some());
+    pump(&mut w.rt, "hours from the one engine owner", |rt| matches!(rt.state.cloud_computer.listing, Listing::Listed(_)));
     let usage = match &w.rt.state.cloud_computer.listing {
         Listing::Listed(reading) => reading.usage.as_ref().unwrap(),
         _ => panic!("hours without a list"),
@@ -256,7 +261,8 @@ fn job215_d3_mounted_both_agents_sign_in_and_stop_through_the_engine_owner() {
     assert!(!w.fixture.is_signed_in(agent));
     press(&mut w.rt, "cloud-setup-StopSignIn");
     let stopped = format!("Signing {} in was stopped.", agent.display_name());
-    pump(&mut w.rt, "the real cancellation", |rt| words(rt).contains(&stopped));
+    pump(&mut w.rt, "the real cancellation", |rt| words(rt).contains("was stopped."));
+    assert!(words(&w.rt).contains(&stopped));
     assert!(!w.fixture.is_signed_in(agent));
     assert!(locust_core::cloud_turns::recorded_agent_states(&w.store.root().join("cloud-turns.json"), "owned-space")
         .get(agent.as_str()) != Some(&locust_core::cloud_turns::CloudAgentState::SignedIn));
