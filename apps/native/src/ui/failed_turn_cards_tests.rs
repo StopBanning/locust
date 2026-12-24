@@ -368,3 +368,46 @@ fn the_limit_card_offers_the_other_signed_in_account_first() {
     assert_eq!(received.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
         ("mission_8f3a91c2d4".into(), "claude".into(), Some(WORK.into())));
 }
+
+/// App.tsx:6543–6568 derives the offer from the discovery and settings the window already holds.
+/// A finished ledger answer mounts the real carry-on button without reading the roster or probing installed tools.
+#[test]
+fn job210_carry_card_reads_the_held_plan_and_only_the_ready_cli_agents_when_the_ledger_lands() {
+    use locust_core::agents::{Found, Auth, Probe};
+    let ready = |id: &str, ready: bool, through_cli: bool| Found {
+        id: id.into(), display_name: id.into(), installed: true, version: None,
+        auth: if ready { Auth::Authenticated } else { Auth::Unauthenticated },
+        ready, status: if ready { Probe::Ready } else { Probe::AuthRequired },
+        unsupported_note: None, through_cli, checking: false,
+    };
+    let mut rt = window(limited_items(), |snapshot, s| {
+        // This is a rendered ledger answer on stand-ins only: no real engine or roster discovery.
+        s.demo = true;
+        crate::take_team_connectors(s, serde_json::json!({"settings":{"planRunsOut":{
+            "runtime":"cursor","model":"sample-model","automatic":false
+        }}}));
+        s.settings_panel.agents = Some(vec![
+            ready("codex", false, true), ready("antigravity", true, false), ready("cursor", true, true)
+        ]);
+        snapshot.items = limited_items();
+    });
+    let snapshot = rt.state.ledger.as_ref().unwrap().snapshot.clone();
+    let (wake, landed) = std::sync::mpsc::channel();
+    rt.state.ledger_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
+    rt.state.ledger_job.request(snapshot, |snapshot| Ok((
+        ledger::Session::new(std::path::PathBuf::new(), snapshot.tip.clone()),
+        snapshot, false, Vec::new()
+    )));
+    landed.recv_timeout(std::time::Duration::from_secs(30)).expect("the ledger answer wakes the window");
+    rt.update(|s, tx| { crate::ledger_tick(s, 0.0, tx); });
+    rt.frame(0.0);
+    assert!(words(&rt.elements()).iter().any(|w| w == "Carry on with sample-model"), "{:?}", words(&rt.elements()));
+    // The agent signs out, the other agent was never ready, and Antigravity does not have its CLI.
+    // The old actionable offer must disappear even though the ledger has not changed.
+    rt.update(|s, _| {
+        s.settings_panel.agents.as_mut().unwrap()[2] = ready("cursor", false, true);
+        crate::refresh_carry_offer(s);
+    });
+    rt.frame(0.0);
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("carry-on-button")));
+}

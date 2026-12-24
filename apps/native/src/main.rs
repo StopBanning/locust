@@ -1710,10 +1710,23 @@ fn carry_offer_for(s: &State, snapshot: &ledger::Snapshot) -> Option<(String, Op
     })?;
     let spent_account = snapshot.turn_metas.iter().find(|m| m.mission_id == snapshot.tip)
         .and_then(|m| locust_core::agent_accounts::account_from_route(&m.resolved_route_id));
-    let chosen = s.data.as_ref().and_then(|store| locust_core::people::team(store).ok())
-        .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
-    let ready = locust_core::carry_on::installed_runtimes();
-    carry_offer_route(s, from, spent_account, chosen.as_ref(), &ready)
+    // App.tsx:6543–6568: use the held discovery and saved plan, never discover or read the roster on a ledger paint.
+    let ready: Vec<String> = s.settings_panel.agents.as_deref().unwrap_or(&[]).iter()
+        .filter(|found| locust_core::agents::connected(found)
+            && locust_core::route_at_start::is_mission_runtime(&found.id)
+            && (found.id != "antigravity" || found.through_cli))
+        .map(|found| found.id.clone()).collect();
+    carry_offer_route(s, from, spent_account, s.settings_panel.plan_runs_out.as_ref(), &ready)
+}
+
+/// Discovery, the added accounts and limit reads can land after the finished ledger. The same card then gets its
+/// new offer; do not wait for a second ledger read or offer a route based on an older answer.
+fn refresh_carry_offer(s: &mut State) -> bool {
+    let Some(pane) = s.ledger.as_ref().filter(|pane| !pane.loading) else { return false };
+    let offer = carry_offer_for(s, &pane.snapshot);
+    if offer == s.carry_offer { return false }
+    s.carry_offer = offer;
+    true
 }
 
 /// App.tsx `carryOnReady` and `carryOnOffer`: an agent at its own limit is no one to hand work to, and another signed-in
@@ -2213,6 +2226,9 @@ fn read_saved_home_setup(team: &serde_json::Value) -> Option<(TurnPick, String)>
 
 fn take_team_connectors(s: &mut State, team: serde_json::Value) {
     s.saved_home_setup = read_saved_home_setup(&team);
+    s.settings_panel.plan_runs_out =
+        locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]);
+    refresh_carry_offer(s);
     let mut map = HashMap::new();
     for entry in team["teammates"].as_array().into_iter().flatten() {
         if let Some(id) = entry["teammateId"].as_str() {
@@ -3121,7 +3137,8 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= reference_chips::poll(s);
-    changed |= agents_section::poll(s);
+    let agent_changed = agents_section::poll(s);
+    changed |= agent_changed;
     changed |= github_section::poll(s);
     changed |= skills_from_github::poll(s);
     changed |= claude_app_card::poll(s);
@@ -3131,14 +3148,18 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= remote_mcp_card::poll(s);
     changed |= phone_section::poll(s);
     changed |= settings_panel::sync_code_font(s, tx);
-    changed |= agent_accounts_card::poll(s);
+    let account_changed = agent_accounts_card::poll(s);
+    changed |= account_changed;
     changed |= home_panel::update_whats_new(s, tx);
     changed |= usage_line::poll(s);
     changed |= usage_panel::poll(s);
     changed |= backup_section::poll(s);
     changed |= agent_card_ui::poll(s);
-    changed |= take_limits(s);
-    changed |= picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
+    let limit_changed = take_limits(s) | picker_limits::poll(s, chrono::Utc::now().timestamp_millis(), tx);
+    changed |= limit_changed;
+    if agent_changed || account_changed || limit_changed {
+        changed |= refresh_carry_offer(s);
+    }
     changed |= people_panel::poll(s);
     changed |= people_panel::poll_voice_preview(s, tx);
     changed |= own_models_card::poll(s);
