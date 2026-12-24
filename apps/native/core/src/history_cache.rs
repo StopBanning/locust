@@ -15,6 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Electron's `MAX_MISSION_FILES` (`packages/mission-store/src/index.ts:217`).
+const MAX_MISSION_FILES: usize = 2_000;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryRow {
     pub summary: Summary,
@@ -147,7 +150,7 @@ impl HistoryCache {
         files.sort_by(|a, b| newest_file_first(&a.1, &b.1));
         let mut read_ids = Vec::new();
         let mut damage = Damage::default();
-        for (at, file) in files.into_iter().take(limit) {
+        for (at, file) in files.into_iter().take(limit.min(MAX_MISSION_FILES)) {
             if let Some(row) = self.row_of(file, &mut damage, true, now, &mut read_ids)
                 && let Some(Ok(rows)) = lists.get_mut(at)
             {
@@ -163,20 +166,22 @@ impl HistoryCache {
     /// `read_history_tracked` as of `now`, which decides whether a running mission still counts as running.
     fn read_history_at(&self, dir: &Path, limit: usize, now: SystemTime) -> io::Result<(Vec<HistoryRow>, Vec<String>, Damage)> {
         let mut files = listed_files(dir)?;
+        // Chosen as `ledger::try_list_recent` chooses: newest file first, capped to Electron's
+        // `MAX_MISSION_FILES` (`packages/mission-store/src/index.ts:2524-2526`).
+        files.sort_by(newest_file_first);
+        files.truncate(MAX_MISSION_FILES);
         let present: HashSet<&Path> = files.iter().map(|file| file.path.as_path()).collect();
 
-        // Forget deleted files so the cache never grows unboundedly.
+        // Forget deleted files and files past the newest `MAX_MISSION_FILES` (`mission-history.ts:628-629`).
         {
             let mut cache = lock(&self.entries);
             cache.retain(|p, _| !p.starts_with(dir) || present.contains(p.as_path()));
         }
 
-        // Chosen as `ledger::try_list_recent` chooses: newest file first, the first `limit` that are conversations.
-        files.sort_by(newest_file_first);
         let mut read_ids = Vec::new();
         let mut rows: Vec<HistoryRow> = Vec::new();
         let mut damage = Damage::default();
-        // Every file is counted, past the list's end too: an older file that recovered is never "could not be read",
+        // Every inspected file is counted, past the list's end too: an older file that recovered is never "could not be read",
         // and one that did not is said however old it is. Each is read once, then only when its size or time moves.
         for file in files {
             let listing = rows.len() < limit;
@@ -758,6 +763,120 @@ mod tests {
         let cached = HistoryCache::new().list_recent_summaries(&dir.0, 10).unwrap();
         assert_eq!(cached[0].mode.as_deref(), Some("plan"));
         assert_eq!(cached[0].workspace_id.as_deref(), Some("ws_test"));
+    }
+
+    fn write_numbered_mission(dir: &Path, index: usize, running: bool, base: SystemTime) -> PathBuf {
+        let id = format!("m_{index:05}");
+        let secs = 1_788_220_800i64 + index as i64 * 60;
+        let created = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
+            .unwrap()
+            .format("%Y-%m-%dT%H:%M:%S.000Z")
+            .to_string();
+        let path = dir.join(format!("{id}.jsonl"));
+        let mut f = fs::File::create(&path).unwrap();
+        let meta = json!({
+            "schemaVersion": 27,
+            "recordType": "mission.created",
+            "metadata": {
+                "missionId": id,
+                "runId": format!("run_{index}"),
+                "prompt": format!("Task {index}"),
+                "runtime": "opencode",
+                "model": "opencode/muse-spark-1.3-contributor-free",
+                "requestedRouteId": "opencode",
+                "resolvedRouteId": "opencode-account:default",
+                "cliVersion": "test",
+                "workspaceId": "ws_test",
+                "sandbox": "read-only",
+                "executionPolicyVersion": 1,
+                "createdAt": created,
+            }
+        });
+        let kind = if running { "run.started" } else { "run.completed" };
+        let ev = json!({
+            "schemaVersion": 27,
+            "recordType": "mission.event",
+            "event": {
+                "id": format!("ev_{index}"),
+                "runId": format!("run_{index}"),
+                "missionId": id,
+                "sequence": 1,
+                "occurredAt": created,
+                "sourceAdapter": "opencode",
+                "type": kind,
+                "payload": {}
+            }
+        });
+        writeln!(f, "{meta}\n{ev}").unwrap();
+        let modified = base + std::time::Duration::from_secs(index as u64);
+        f.set_modified(modified).unwrap();
+        path
+    }
+
+    #[test]
+    fn cache_stops_growing_past_electron_file_limit_and_keeps_newest_and_running() {
+        let dir = temp("locust-history-cap");
+        let now = SystemTime::now();
+        let base = now - std::time::Duration::from_secs(2_500);
+        for index in 0..2_020 {
+            let is_running = index == 2_015;
+            write_numbered_mission(&dir.0, index, is_running, base);
+        }
+        let cache = HistoryCache::new();
+        let (rows, _, _) = cache.read_history_at(&dir.0, 50, now).unwrap();
+        assert_eq!(lock(&cache.entries).len(), 2_000, "cache must stop at Electron's MAX_MISSION_FILES");
+        assert!(lock(&cache.entries).contains_key(&dir.0.join("m_02019.jsonl")));
+        assert!(lock(&cache.entries).contains_key(&dir.0.join("m_02015.jsonl")));
+        assert!(!lock(&cache.entries).contains_key(&dir.0.join("m_00000.jsonl")));
+        assert!(!lock(&cache.entries).contains_key(&dir.0.join("m_00019.jsonl")));
+        let running = rows.iter().find(|r| r.summary.mission_id == "m_02015").expect("running turn listed");
+        assert!(running.summary.running);
+
+        // Adding more finished runs keeps the cache at 2,000 and drops the newly oldest ones.
+        for index in 2_020..2_030 {
+            write_numbered_mission(&dir.0, index, false, base);
+        }
+        let (rows, _, _) = cache.read_history_at(&dir.0, 50, now).unwrap();
+        assert_eq!(lock(&cache.entries).len(), 2_000);
+        assert!(lock(&cache.entries).contains_key(&dir.0.join("m_02029.jsonl")));
+        assert!(!lock(&cache.entries).contains_key(&dir.0.join("m_00025.jsonl")));
+        assert!(rows.iter().any(|r| r.summary.mission_id == "m_02015" && r.summary.running));
+    }
+
+    #[test]
+    fn a_running_conversation_that_writes_again_is_kept_when_history_is_full() {
+        let dir = temp("locust-history-live");
+        let now = SystemTime::now();
+        let base = now - std::time::Duration::from_secs(5_000);
+        for index in 0..2_005 {
+            write_numbered_mission(&dir.0, index, false, base);
+        }
+        let cache = HistoryCache::new();
+        cache.read_history_at(&dir.0, 50, now).unwrap();
+
+        // An older conversation gets a new running event and waiting question: its file time moves to now.
+        let path = dir.0.join("m_00000.jsonl");
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let ev = json!({
+            "schemaVersion": 27,
+            "recordType": "mission.event",
+            "event": {
+                "id": "ev_live",
+                "runId": "run_0",
+                "missionId": "m_00000",
+                "sequence": 2,
+                "occurredAt": "2026-09-25T12:00:00.000Z",
+                "sourceAdapter": "opencode",
+                "type": "run.started",
+                "payload": {}
+            }
+        });
+        writeln!(f, "{ev}").unwrap();
+        f.set_modified(now).unwrap();
+
+        let (rows, read_ids, _) = cache.read_history_at(&dir.0, 50, now).unwrap();
+        assert_eq!(read_ids, vec!["m_00000"], "only the newly updated conversation is re-read");
+        assert!(rows.iter().any(|r| r.summary.mission_id == "m_00000" && r.summary.running));
     }
 }
 
