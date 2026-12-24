@@ -119,51 +119,7 @@ pub(super) struct Panel {
     /// The check command of the folder the routine runs in (Settings > Project folder), read when the editor opens;
     /// None when the folder has none, and then "Keep going until the check passes" cannot be chosen.
     pub check_command: Option<String>,
-    /// Routine-run updates already arrive through poll. Read the file and the
-/// bounded set of offer ledgers away from the window, without a new timer.
-fn request_shelf_refresh(s: &mut State) {
-    let Some(scope) = ShelfScope::current(s) else { return; };
-    let store = s.data.as_ref().unwrap().clone();
-    let panel = &mut s.routines;
-    panel.read_revision = panel.read_revision.wrapping_add(1);
-    let revision = panel.read_revision;
-    let read_saved = panel.read_saved;
-    #[cfg(test)]
-    let gate = panel.shelf_gate.clone();
-    #[cfg(test)]
-    let offer_gate = panel.shelf_offer_gate.clone();
-    panel.shelf_job.request(scope, move |scope| {
-        #[cfg(test)]
-        if let Some(gate) = gate { gate(); }
-        let read = read_for_team(&store);
-        let savable = read.file.as_ref().ok().map(|file| {
-            if file["routines"].as_array().is_some_and(Vec::is_empty) {
-                #[cfg(test)]
-                if let Some(gate) = offer_gate { gate(); }
-                scope.recent.iter().map(|row| SavableRow { row: row.clone(), saved: read_saved(&row.id) }).collect()
-            } else { Vec::new() }
-        });
-        ShelfRead { scope, revision, read, savable }
-    });
-}
-
-fn land_shelf_refresh(s: &mut State) -> bool {
-    let Some(answer) = s.routines.shelf_job.take() else { return false; };
-    let Some(scope) = ShelfScope::current(s) else { return false; };
-    // A newer explicit edit/read or a changed store owns the page now.
-    if answer.revision != s.routines.read_revision || scope.root != answer.scope.root || scope.electron != answer.scope.electron {
-        return false;
-    }
-    if scope.recent != answer.scope.recent && answer.read.file.as_ref().is_ok_and(|file| file["routines"].as_array().is_some_and(Vec::is_empty)) {
-        request_shelf_refresh(s);
-        return false;
-    }
-    land_file(s, answer.read.file, Some(answer.read.names));
-    if let Some(savable) = answer.savable { s.routines.savable = savable; }
-    true
-}
-
-/// The finished conversations an empty shelf offers to save (savableConversations.ts), read when the shelf loads.
+    /// The finished conversations an empty shelf offers to save (savableConversations.ts), read when the shelf loads.
     pub savable: Vec<SavableRow>,
     /// How a finished conversation is read back from the ledger; tests hand it their own turns.
     pub read_saved: fn(&str) -> Option<locust_core::routine_draft::Saved>,
@@ -322,6 +278,50 @@ fn reload(s: &mut State) {
         }
         offer_savable(s);
     }
+}
+
+/// Routine-run updates already arrive through poll. Read the file and the
+/// bounded set of offer ledgers away from the window, without a new timer.
+fn request_shelf_refresh(s: &mut State) {
+    let Some(scope) = ShelfScope::current(s) else { return; };
+    let store = s.data.as_ref().unwrap().clone();
+    let panel = &mut s.routines;
+    panel.read_revision = panel.read_revision.wrapping_add(1);
+    let revision = panel.read_revision;
+    let read_saved = panel.read_saved;
+    #[cfg(test)]
+    let gate = panel.shelf_gate.clone();
+    #[cfg(test)]
+    let offer_gate = panel.shelf_offer_gate.clone();
+    panel.shelf_job.request(scope, move |scope| {
+        #[cfg(test)]
+        if let Some(gate) = gate { gate(); }
+        let read = read_for_team(&store);
+        let savable = read.file.as_ref().ok().map(|file| {
+            if file["routines"].as_array().is_some_and(Vec::is_empty) {
+                #[cfg(test)]
+                if let Some(gate) = offer_gate { gate(); }
+                scope.recent.iter().map(|row| SavableRow { row: row.clone(), saved: read_saved(&row.id) }).collect()
+            } else { Vec::new() }
+        });
+        ShelfRead { scope, revision, read, savable }
+    });
+}
+
+fn land_shelf_refresh(s: &mut State) -> bool {
+    let Some(answer) = s.routines.shelf_job.take() else { return false; };
+    let Some(scope) = ShelfScope::current(s) else { return false; };
+    // A newer explicit edit/read or a changed store owns the page now.
+    if answer.revision != s.routines.read_revision || scope.root != answer.scope.root || scope.electron != answer.scope.electron {
+        return false;
+    }
+    if scope.recent != answer.scope.recent && answer.read.file.as_ref().is_ok_and(|file| file["routines"].as_array().is_some_and(Vec::is_empty)) {
+        request_shelf_refresh(s);
+        return false;
+    }
+    land_file(s, answer.read.file, Some(answer.read.names));
+    if let Some(savable) = answer.savable { s.routines.savable = savable; }
+    true
 }
 
 /// The finished conversations an empty shelf offers (savableConversations.ts), each read back for its turns and
