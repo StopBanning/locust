@@ -86,7 +86,11 @@ pub(crate) struct PhoneAnywhereLink {
     phone_job: Option<PhoneJob>,
     away_pulse: Arc<AtomicBool>,
     away_gone: bool,
-    away_check_at: Option<std::time::Instant>,
+    away_check_at: Option<f64>,
+    away_visible: bool,
+    pairing_clock: Option<PairingClock>,
+    pairing_asked: bool,
+    copied_link: Option<CopiedLink>,
     #[cfg(test)]
     away_gh: Option<Arc<dyn ScoutAwayGh>>,
     rx: Option<std::sync::mpsc::Receiver<PhoneAnywhereSettings>>,
@@ -117,6 +121,31 @@ pub(crate) struct PhoneAnywhereLink {
     #[cfg(test)]
     desk_engine: Option<DeskEngineHeard>,
 }
+
+// PhoneSettings.tsx:87–100. Keep the effect's dependencies together with
+// the one monotonic deadline computed when that particular code was drawn.
+#[derive(PartialEq, Eq)]
+struct PairingInputs {
+    until: Option<String>,
+    connected: bool,
+    devices: usize,
+}
+
+struct PairingClock {
+    inputs: PairingInputs,
+    due: Option<f64>,
+}
+
+struct CopiedLink {
+    visit: u64,
+    url: String,
+    // The clipboard receipt arrives between frames; start its hold on the
+    // next clock turn so headless and real windows use the same time.
+    until: Option<f64>,
+}
+
+const PHONE_COPIED_SECONDS: f64 = 2.5; // PhoneSettings.tsx:146,155
+const SCOUT_MERGE_CHECK_SECONDS: f64 = 20.0; // ScoutSetting.tsx:57
 
 struct PhoneJob {
     answer: rune::Latest<PhoneWorkReply>,
@@ -933,9 +962,19 @@ pub(super) fn set_scout_away(s: &mut State, action: ScoutAwaySet) {
     }
 }
 
+#[cfg(test)]
 fn poll_scout_away(s: &mut State, phone_went_off: bool) -> bool {
-    let showing = crate::pages::is(s, crate::pages::Page::Settings)
-        && s.settings_panel.page == Some(crate::settings_pages::SettingsPageId::App)
+    let now = s.frame_clock;
+    poll_scout_away_at(s, phone_went_off, now, None)
+}
+
+fn phone_settings_showing(s: &State) -> bool {
+    crate::pages::is(s, crate::pages::Page::Settings)
+        && crate::settings_panel::shown_page(s) == Some(crate::settings_pages::SettingsPageId::App)
+}
+
+fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<&mut Tx>) -> bool {
+    let showing = phone_settings_showing(s) && tx.as_ref().is_none_or(|tx| tx.shown())
         && s.scout.state.as_ref().is_some_and(|state| state.settings.on);
     if s.phone_anywhere_link.away.is_none() && !showing { return false; }
     let Some(away) = ensure_scout_away(s) else { return false };
@@ -944,6 +983,10 @@ fn poll_scout_away(s: &mut State, phone_went_off: bool) -> bool {
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     });
     let link = &mut s.phone_anywhere_link;
+    if !showing {
+        link.away_visible = false;
+        link.away_check_at = None;
+    }
     let result = link.away_job.take();
     let mut changed = false;
     if let Some(status) = result {
@@ -957,18 +1000,27 @@ fn poll_scout_away(s: &mut State, phone_went_off: bool) -> bool {
         link.away_job.request((), move |()| away.phone_gone(room_gone));
         return true;
     }
-    let now = std::time::Instant::now();
     let refresh = link.away_pulse.swap(false, Ordering::AcqRel);
-    let check = showing && link.away_check_at.is_none_or(|at| at <= now);
+    // ScoutSetting.tsx:66–78: ask once when mounted, then every 20s only
+    // while the first pull request, or an update, is awaiting a merge.
+    let entered = showing && !link.away_visible;
+    link.away_visible = showing;
+    let waiting = showing && matches!(link.away_status,
+        Some(ScoutAwayStatus::Waiting { .. } | ScoutAwayStatus::On { update: Some(_), .. }));
+    let due = waiting && link.away_check_at.is_some_and(|at| at <= now);
+    if !waiting {
+        link.away_check_at = None;
+    } else if link.away_check_at.is_none() || due {
+        link.away_check_at = Some(now + SCOUT_MERGE_CHECK_SECONDS);
+        if let Some(tx) = tx { tx.wake_after(Duration::from_secs_f64(SCOUT_MERGE_CHECK_SECONDS)); }
+    }
+    let check = entered || due;
     if refresh || check {
-        if check { link.away_check_at = Some(now + Duration::from_secs(8)); }
         link.away_job.request((), move |()| {
             if refresh { away.refresh(); }
             away.status(check)
         });
         changed = true;
-    } else if !showing {
-        link.away_check_at = None;
     }
     changed
 }
@@ -1131,7 +1183,17 @@ pub(crate) fn setup(s: &mut State, waker: Waker) {
 }
 
 /// Drains settings pushed by the live `PhoneAnywhere` into `s.phone_anywhere`.
-pub(crate) fn poll(s: &mut State) -> bool {
+#[cfg(test)]
+fn poll(s: &mut State) -> bool {
+    let now = s.frame_clock;
+    poll_at(s, now, None)
+}
+
+pub(crate) fn poll_window(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    poll_at(s, now, Some(tx))
+}
+
+fn poll_at(s: &mut State, now: f64, mut tx: Option<&mut Tx>) -> bool {
     let before = s.phone_anywhere.clone();
     if !s.phone_anywhere_link.started {
         start_saved(s);
@@ -1149,8 +1211,75 @@ pub(crate) fn poll(s: &mut State) -> bool {
     let covered = poll_desk(s);
     let phone_went_off = before.as_ref().is_some_and(|phone| phone.enabled)
         && s.phone_anywhere.as_ref().is_some_and(|phone| !phone.enabled);
-    let away = poll_scout_away(s, phone_went_off);
-    s.phone_anywhere != before || phone_answer || covered || away
+    let away = poll_scout_away_at(s, phone_went_off, now, tx.as_deref_mut());
+    let clocks = tx.is_some_and(|tx| poll_link_clocks(s, now, tx));
+    s.phone_anywhere != before || phone_answer || covered || away || clocks
+}
+
+// A timer belongs to a mounted General page, not the background phone link.
+// A hidden page leaves the link and the Scout event receiver running, but
+// does not renew a code or wake the window simply to erase a copied label.
+fn poll_link_clocks(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let enabled = tx.shown() && phone_settings_showing(s)
+        && locust_core::org_policy::feature_refusal(Some(&locust_core::org_policy::current()), "phone").is_none()
+        && s.phone_anywhere.as_ref().is_some_and(|a| a.enabled);
+    let link = &mut s.phone_anywhere_link;
+    let was_copied = link.copied_link.is_some();
+    if !enabled {
+        link.copied_link = None;
+        link.pairing_clock = None;
+        link.pairing_asked = false;
+        return was_copied;
+    }
+    let anywhere = s.phone_anywhere.as_ref().expect("enabled anywhere");
+    if let Some(copy) = &mut link.copied_link {
+        if copy.visit != s.page_visit || anywhere.code.as_ref().is_none_or(|code| code.url != copy.url)
+            || copy.until.is_some_and(|until| now >= until)
+        {
+            link.copied_link = None;
+        } else if copy.until.is_none() {
+            copy.until = Some(now + PHONE_COPIED_SECONDS);
+            tx.wake_after(Duration::from_secs_f64(PHONE_COPIED_SECONDS));
+        }
+    }
+    let copied_changed = was_copied && link.copied_link.is_none();
+    // Synthetic Settings fixtures and a failed host do not have a live
+    // relay to renew. Never let a clock create one on its own.
+    if link.live.is_none() {
+        link.pairing_clock = None;
+        return copied_changed;
+    }
+    let inputs = PairingInputs {
+        until: anywhere.code.as_ref().map(|code| code.until.clone()),
+        connected: anywhere.connected,
+        devices: anywhere.devices.len(),
+    };
+    if link.pairing_clock.as_ref().is_none_or(|clock| clock.inputs != inputs) {
+        let due = inputs.until.as_ref().map(|until| {
+            let wall = now_ms();
+            let expires = chrono::DateTime::parse_from_rfc3339(until).map_or(wall, |at| at.timestamp_millis());
+            (expires.saturating_sub(wall)).max(1_000) as f64 / 1_000.0
+        });
+        if let Some(delay) = due {
+            tx.wake_after(Duration::from_secs_f64(delay));
+        }
+        link.pairing_clock = Some(PairingClock { inputs, due: due.map(|delay| now + delay) });
+    }
+    let clock = link.pairing_clock.as_mut().expect("clock for shown pairing code");
+    let renew = if clock.inputs.until.is_none() {
+        if clock.inputs.devices == 0 && !link.pairing_asked {
+            link.pairing_asked = true;
+            true
+        } else { false }
+    } else if clock.due.is_some_and(|due| due <= now) {
+        clock.due = None; // one attempt for these effect dependencies, even if busy
+        true
+    } else { false };
+    if renew {
+        pair_phone(s);
+        return true;
+    }
+    copied_changed
 }
 
 /// Drops the live `PhoneAnywhere` cleanly when the window closes or quits.
@@ -1614,10 +1743,24 @@ fn settings_qr(url: &str, label: &str) -> Option<El> {
 
 // PhoneSettings.tsx:142–156: a successful copy acknowledges only the displayed pairing link.
 fn pairing_copy_button(s: &State, l: &crate::look::controls::Look, link: String) -> El {
-    let key = format!("phone-copy:{link}");
-    let copied = crate::reply_actions::copy_label(s.copy_feedback.as_ref(), &key, std::time::Instant::now()) == "Copied";
+    let visit = s.page_visit;
+    let same = move |s: &State, url: &str| phone_settings_showing(s) && s.page_visit == visit
+        && s.phone_anywhere.as_ref().is_some_and(|a| a.enabled
+            && a.code.as_ref().is_some_and(|code| code.url == url));
+    let copied = s.phone_anywhere_link.copied_link.as_ref().is_some_and(|receipt| receipt.visit == visit && receipt.url == link);
     phone_boxed(l, if copied { "Copied" } else { "Copy the link" }, false).key("phone-copy")
-        .on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy_for(tx, link.clone(), key.clone()))
+        .on_press_tx(move |s: &mut State, tx| {
+            if !same(s, &link) { return; }
+            let url = link.clone();
+            // Refused writes stay silent (PhoneSettings.tsx:146,155); do
+            // not infer success from the old, identical clipboard text.
+            tx.copy_with_status(link.clone(), move |s: &mut State, written, tx| {
+                if written && same(s, &url) {
+                    s.phone_anywhere_link.copied_link = Some(CopiedLink { visit, url, until: None });
+                    tx.wake_after(Duration::ZERO);
+                }
+            });
+        })
 }
 
 pub(crate) fn section(s: &State, p: &Palette) -> El {
@@ -3777,6 +3920,103 @@ mod tests {
         assert_eq!(sent(&relay, "remove"), 1);
         assert!(rt.state.phone_anywhere.as_ref().unwrap().devices.is_empty());
         assert!(by_key(&rt.elements(), "phone-switch").unwrap().focusable);
+    }
+
+    // PhoneSettings.tsx:87–100: a displayed code gets one renewal at its
+    // deadline (at least one second); going elsewhere cancels that effect.
+    #[test]
+    fn job210_visible_phone_code_renews_once_and_hidden_code_does_not() {
+        let (_root, store) = temp_store("phone-code-clock");
+        let relay = FakeRelay::new();
+        let mut rt = headless_phone_window(store, &relay);
+        click_key(&mut rt, "phone-switch");
+        pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|a| a.connected));
+        let (send, wake) = std::sync::mpsc::channel();
+        rt.update(|s, _| setup(s, Arc::new(move || { let _ = send.send(()); })));
+        let before = rt.state.phone_anywhere.as_ref().unwrap().code.as_ref().unwrap().url.clone();
+        // The fake clock crosses the renderer's deadline without waiting ten minutes.
+        // A code already within the floor gets the one-second grace period of :97.
+        rt.update(|s, _| {
+            s.phone_anywhere_link.pairing_clock = None;
+            s.phone_anywhere.as_mut().unwrap().code.as_mut().unwrap().until =
+                (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
+        });
+        rt.poll = Some(poll_window);
+        rt.frame(0.0);
+        let count = sent(&relay, "pair-open");
+        assert!(by_key(&rt.elements(), "phone-code").is_some(), "the actual phone QR is drawn");
+        rt.frame(0.999);
+        assert_eq!(sent(&relay, "pair-open"), count, "no early renewal");
+        rt.frame(0.002);
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while rt.state.phone_anywhere_link.phone_busy()
+            || rt.state.phone_anywhere.as_ref().unwrap().code.as_ref().is_none_or(|c| c.url == before)
+        {
+            wake.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+                .expect("the clock's renewal worker wakes the window");
+            rt.frame(0.0);
+        }
+        assert_eq!(sent(&relay, "pair-open"), count + 1, "renewal opens exactly one new pairing");
+        assert!(by_key(&rt.elements(), "phone-code").is_some(), "renewed code remains a real QR");
+        assert_eq!(by_key(&rt.elements(), "phone-copy").unwrap().label.as_deref(), Some("Copy the link"));
+
+        rt.update(|s, _| {
+            s.phone_anywhere.as_mut().unwrap().code.as_mut().unwrap().until =
+                (chrono::Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
+        });
+        rt.frame(0.0);
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Conversation));
+        rt.frame(0.0);
+        rt.frame(1.001);
+        assert_eq!(sent(&relay, "pair-open"), count + 1, "hidden code does not renew");
+    }
+
+    // ScoutSetting.tsx:66–78: one initial read, then a single 20s deadline
+    // while the first PR awaits merge. A merged answer stops the cadence.
+    #[test]
+    fn job210_scout_away_reads_at_twenty_seconds_only_while_waiting_for_merge() {
+        let gh = Arc::new(ScoutGithubFake::default());
+        let (_root, _store, _relay, mut phone) = away_desk("scout-away-clock", gh.clone());
+        enable_phone_for_scout(&mut phone);
+        request_away(&mut phone, ScoutAwaySet::On);
+        assert!(matches!(phone.state.phone_anywhere_link.away_status, Some(ScoutAwayStatus::Waiting { .. })));
+        let mut s = std::mem::take(&mut phone.state);
+        let mut scout = s.scout.host.as_ref().unwrap().scout.state();
+        scout.settings.on = true;
+        s.scout.state = Some(scout);
+        let (send, wake) = std::sync::mpsc::channel();
+        setup(&mut s, Arc::new(move || { let _ = send.send(()); }));
+        let mut rt = rune::Runtime::new(s, |s, _| crate::scout_setting::section(s, &Palette::new(true), None),
+            (1200.0, 1400.0), rune::Env::new(true, 1.0));
+        rt.poll = Some(poll_window);
+        rt.frame(0.0);
+        let settle = |rt: &mut rune::Runtime<State>| {
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            while rt.state.phone_anywhere_link.away_job.is_pending() {
+                wake.recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+                    .expect("Scout answer wakes the window");
+                rt.frame(0.0);
+            }
+            rt.frame(0.0);
+        };
+        settle(&mut rt);
+        assert!(all_text(&rt.elements()).contains("Merge the pull request in acme/app to start."));
+        let now_calls = gh.calls.lock().unwrap().len();
+        let due = rt.wake_deadline().expect("a waiting PR has its own deadline");
+        assert!((due - 20.0).abs() < 0.01, "waiting PR deadline: {due}");
+
+        gh.merged.store(true, Ordering::Release);
+        rt.frame(19.999);
+        assert_eq!(gh.calls.lock().unwrap().len(), now_calls, "no 8s or per-frame probe");
+        assert!(all_text(&rt.elements()).contains("Merge the pull request in acme/app to start."));
+        rt.frame(0.002);
+        settle(&mut rt);
+        assert!(all_text(&rt.elements()).contains("On for acme/app."));
+        assert!(gh.calls.lock().unwrap().len() > now_calls, "the real PR was checked");
+        let settled_calls = gh.calls.lock().unwrap().len();
+        rt.frame(20.0);
+        assert_eq!(gh.calls.lock().unwrap().len(), settled_calls, "settled Scout has no merge poll");
+        assert!(all_text(&rt.elements()).contains("On for acme/app."));
     }
 
     // PhoneSettings.tsx:76–83,159–160: keep the button's words, hold the request,

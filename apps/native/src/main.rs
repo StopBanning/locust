@@ -3146,7 +3146,7 @@ fn poll_data(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= folder_line_pick::poll(s, tx);
     changed |= remote_control_card::poll(s);
     changed |= remote_mcp_card::poll(s);
-    changed |= phone_section::poll(s);
+    changed |= phone_section::poll_window(s, now, tx);
     changed |= settings_panel::sync_code_font(s, tx);
     let account_changed = agent_accounts_card::poll(s);
     changed |= account_changed;
