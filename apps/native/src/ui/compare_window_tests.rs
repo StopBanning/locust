@@ -288,6 +288,7 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
         crate::compare_view::reload_compares(s);
         crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
     assert!(all_slots_answered(&rt.state), "both columns should read as answered from their ledgers");
@@ -380,6 +381,7 @@ fn three_judges_score_the_answers_and_their_pick_is_marked() {
         crate::compare_view::reload_compares(s);
         crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -462,6 +464,7 @@ fn keep_this_one_brings_column_change_into_folder_and_other_copies_go() {
         crate::compare_view::reload_compares(s);
         crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -521,6 +524,7 @@ fn a_column_run_again_answers_again() {
         crate::compare_view::reload_compares(s);
         crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -631,6 +635,7 @@ fn a_benchmark_of_two_runs_reads_as_one_table() {
         crate::compare_view::reload_compares(s);
         crate::compare_view::wait_for_compares(s);
         poll(s, 1.0, tx);
+        compare_view::await_display_ledgers(s);
     });
     settle(&mut rt);
 
@@ -1423,7 +1428,7 @@ fn reopen_recorded_compare(rt: &mut Runtime<State>, id: String) {
         s.compare.loaded = false;
         compare_view::reload_compares(s);
         compare_view::wait_for_compares(s);
-        compare_view::poll(s);
+        compare_view::await_display_ledgers(s);
     });
     settle(rt);
 }
@@ -1528,11 +1533,11 @@ fn compare_view_keeps_tail_updates_wired_after_each_comparison_reload() {
     assert_eq!(compare_column_ids(&rt.state), ["m_a1", "m_b1"]);
     assert!(rt.state.compare.snapshots["m_a1"].running && rt.state.compare.snapshots["m_b1"].running);
     append_compare_event(&b, recorded_completion("m_b1"));
-    rt.update(|s, _| { compare_view::poll(s); });
+    rt.update(|s, _| { compare_view::await_display_ledgers(s); });
     assert!(rt.state.compare.snapshots["m_a1"].running && !rt.state.compare.snapshots["m_b1"].running);
     reopen_recorded_compare(&mut rt, cmp.compare_id);
     append_compare_event(&a, recorded_completion("m_a1"));
-    rt.update(|s, _| { compare_view::poll(s); });
+    rt.update(|s, _| { compare_view::await_display_ledgers(s); });
     assert!(!rt.state.compare.snapshots["m_a1"].running && !rt.state.compare.snapshots["m_b1"].running);
 }
 

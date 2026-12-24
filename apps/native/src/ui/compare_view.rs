@@ -2976,6 +2976,26 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 
+// Older fixtures wrote a ledger and immediately inspected the synchronous
+// poll. Await the same real reader: settle an outstanding answer (which may
+// predate a fixture's write), ask its next normal look, and take that receipt.
+#[cfg(test)]
+pub(super) fn await_display_ledgers(s: &mut State) {
+    let requested = s.compare.ledger_reader.requested;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        s.compare.ledger_reader.wait_for_answer();
+        poll(s);
+        if s.compare.ledger_reader.scope.is_none() { return; }
+        if s.compare.ledger_reader.requested > requested {
+            s.compare.ledger_reader.wait_for_answer();
+            poll(s);
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "a fresh comparison read did not begin");
+    }
+}
+
 fn cmp_is_not_shown(s: &State) -> bool {
     s.compare.active_id.as_deref().is_none_or(|id| !s.compare.compares.iter().any(|cmp| cmp.compare_id == id))
 }
@@ -6843,6 +6863,13 @@ mod tests {
         let [x, y, w, h] = kept_node(rt, key).rect;
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.016);
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        while !rt.state.compare.kept_writes.is_empty() {
+            rt.update_if(|s,_|poll_kept_sources_test(s));
+            assert!(std::time::Instant::now()<deadline,"kept press did not answer");
+            std::thread::yield_now();
+        }
         rt.frame(0.016);
     }
 
