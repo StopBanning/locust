@@ -372,12 +372,14 @@ fn job217_a_first_comparison_picture_uses_the_columns_copy_and_checks_a_late_kee
         loop {
             let changed = rt.update_if(|s,_| crate::step_pictures::poll_changed(s, 1.0));
             rt.frame(0.0);
-            if kept_away && changed { break; }
+            if kept_away && changed && crate::step_pictures::column_receipt_for_test(&rt.state, column.as_ref().unwrap(), name).is_some() { break; }
             if !kept_away && rt.find("viewer-picture:chart.png").is_some() { break; }
             woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the column's picture wakes the window");
         }
         if kept_away {
             assert!(rt.find("viewer-picture:chart.png").is_none());
+            assert_eq!(crate::step_pictures::column_receipt_for_test(&rt.state, column.as_ref().unwrap(), name), Some(false),
+                "the actual worker refused the retained old column, rather than leaving a decoder in flight");
             assert!(crate::step_pictures::column_picture(&rt.state, column.as_ref().unwrap(), name).is_none());
         } else {
             assert!(rt.find("viewer-picture:chart.png").is_some());

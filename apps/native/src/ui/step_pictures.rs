@@ -243,6 +243,12 @@ fn poll_first(s: &State) -> bool {
 }
 
 #[cfg(test)]
+pub(super) fn column_receipt_for_test(s: &State, column: &super::compare_view::ColumnFiles, path: &str) -> Option<bool> {
+    let key = (column.menu_key(), (column.folder()?.to_path_buf(), path.to_owned()));
+    s.picture_checks.columns.borrow().get(&key).map(Option::is_some)
+}
+
+#[cfg(test)]
 pub(super) fn hold_first_for_test(s: &mut State, before: impl FnOnce() + Send + 'static) {
     s.picture_checks.live_capture = true;
     *s.picture_checks.first_before.get_mut() = Some(Box::new(before));

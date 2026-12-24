@@ -802,7 +802,7 @@ fn job217_a_first_thread_picture_waits_on_its_worker_while_the_message_box_accep
     let (entered, starts) = std::sync::mpsc::channel();
     let (release, held) = std::sync::mpsc::channel();
     let asking = std::thread::current().id();
-    let (mut rt, _dir, wake) = live_first_picture("![Chart](chart.png)", move || {
+    let (mut rt, dir, wake) = live_first_picture("![Chart](chart.png)", move || {
         let thread = std::thread::current().id();
         entered.send(thread).unwrap();
         if thread != asking { held.recv_timeout(Duration::from_secs(30)).unwrap(); }
@@ -821,6 +821,15 @@ fn job217_a_first_thread_picture_waits_on_its_worker_while_the_message_box_accep
     assert_eq!(rt.state.draft.text, "Still typing");
     while wake.try_recv().is_ok() {}
     release.send(()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    let key = (dir.0.clone(), "chart.png".into());
+    loop {
+        rt.update_if(|s,tx| crate::poll_data(s, 1.0, tx));
+        if rt.state.thread_pictures.borrow().contains_key(&key) { break; }
+        // Do not build a frame here, which could itself consume the
+        // reader's completed answer and mask a missing poll call site.
+        wake.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the real data poll takes the first picture");
+    }
     wait_live_picture(&mut rt, &wake, drawn_picture);
     assert_eq!(rt.state.draft.text, "Still typing");
     assert_eq!(crate::workspace_image::take_disk_checks(), 0, "the answering poll did no file work");
@@ -903,7 +912,7 @@ fn job217_the_initial_picture_reader_has_its_own_presentation_wake() {
     assert!(wakes.try_recv().is_err());
     release.send(()).unwrap();
     wakes.recv_timeout(Duration::from_secs(30)).expect("a refused initial picture must wake the window itself");
-    assert!(poll_first(&s), "the real presentation poll lands the refused answer");
+    assert!(poll_changed(&mut s, 1.0), "the real presentation poll lands the refused answer");
     assert!(matches!(link_picture(&s, "missing.png"), LinkPicture::Refused("No such file.")));
 }
 
