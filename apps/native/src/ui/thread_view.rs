@@ -1020,7 +1020,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 .children((!held.files.is_empty()).then(|| text(composer::attachment_label(held.files.len())).font(type_::LABEL).color(p.muted)))
                 .children(crate::cloud_window::restore_handle(s).map(|handle|
                     apart(|| crate::look::controls::ghost_button(&l, "Put back in the box")
-                        .key("cloud-send-restore").on_press_tx(move |s: &mut State, tx| crate::cloud_window::restore_uncertain_here(s, tx, handle)))));
+                        .key("cloud-send-restore").on_press_tx(move |s: &mut State, tx| crate::cloud_window::restore_uncertain_here(s, tx, handle))))));
         }
         if let Some(note) = crate::send_away::refusal(s).or(s.draft_return_note.as_ref()).or(s.composer_note.as_ref()) {
             composer_stack = composer_stack.child(
