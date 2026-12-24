@@ -4983,10 +4983,16 @@ mod tests {
         assert_eq!(remote.puts.load(Ordering::SeqCst),0,"an unknown live list is busy, not empty");
         *running.lock().unwrap()=Ok(Vec::new());
 
+        let wakes=Arc::new(AtomicU64::new(0));
+        let wake=wakes.clone();
+        rt.update(move |s,_|crate::your_account_section::setup(s,Arc::new(move || {
+            wake.fetch_add(1,Ordering::SeqCst);
+        })));
         let (writing,finish)=account_gate(&remote.put_gate);
         wall.fetch_add(SYNC_QUIET_MS,Ordering::SeqCst);
         clock(&mut rt,180.0);
         assert_ne!(writing.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+        assert!(wakes.load(Ordering::SeqCst)>0,"changed woke the window before the held worker could finish");
         clock(&mut rt,180.0);
         assert!(all_text(&rt.elements()).contains("Syncing now."),"the core changed event drew the live sync before the worker receipt");
         assert!(!account_element(&rt,"account-sync-now").focusable);
