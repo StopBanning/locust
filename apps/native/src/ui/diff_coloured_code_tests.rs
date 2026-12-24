@@ -65,6 +65,24 @@ fn diff_keeps_the_removed_words_over_the_syntax_ink_and_whole_comment() {
     }
 }
 
+/// A changed word in several colours is one mark: rounded at its two outer ends and whole in between.
+#[test]
+fn a_changed_word_in_several_colours_has_no_notches_between_them() {
+    let rt = draw(EDIT, true, 820.0, false);
+    let els = rt.elements();
+    let marked = color("#5c2c2f");
+    let pieces: Vec<_> = code(&els, "diff-row-0-2").filter(|e| e.fill == marked).collect();
+    assert!(pieces.len() > 1, "the mark is drawn in pieces: {pieces:?}");
+    let radii = |piece: &ElementInfo| rt.instances.iter()
+        .find(|i| (0..4).all(|k| (i.rect[k] - piece.rect[k]).abs() <= 1.0) && i.radii.iter().any(|r| *r > 0.0))
+        .map(|i| i.radii);
+    let corner = crate::look::shape::DIFF_VIEW_CODE_ROW_CORNER;
+    let (first, last) = (radii(pieces[0]).expect("the start is rounded"), radii(pieces[pieces.len() - 1]).expect("the end is rounded"));
+    assert_eq!(first, [corner, 0.0, 0.0, corner], "the start: its left two");
+    assert_eq!(last, [0.0, corner, corner, 0.0], "the end: its right two");
+    assert!(pieces[1..pieces.len() - 1].iter().all(|piece| radii(piece).is_none()), "nothing between is rounded");
+}
+
 // Electron pins the colored keyword and plain unknown grammar at a-change-is-coloured.test.tsx:55–63.
 // This measures other inks from shell.css:1544–1559,2623–2634, without duplicating that case marker.
 #[test]
