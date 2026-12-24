@@ -123,10 +123,10 @@ fn a_browser_turns_plans_off_and_the_window_shows_it_and_does_not_undo_it() {
 fn a_note_being_written_here_is_not_replaced_by_a_browsers() {
     let mut s = State::default();
     s.people_panel.team = json!({"teammates": [], "settings": {"aboutYou": "Old."}});
-    s.people_panel.note = field("Old. And more");
+    s.people_panel.note = rune::TextEdit::new("Old. And more");
     crate::people_panel::settings_changed_elsewhere(&mut s, &json!({"aboutYou": "New."}));
     assert_eq!(s.people_panel.note.text, "Old. And more");
-    s.people_panel.note = field("New.");
+    s.people_panel.note = rune::TextEdit::new("New.");
     crate::people_panel::settings_changed_elsewhere(&mut s, &json!({"aboutYou": "Newer."}));
     assert_eq!(s.people_panel.note.text, "Newer.");
 }

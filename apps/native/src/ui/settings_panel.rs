@@ -2616,7 +2616,7 @@ mod tests {
         }
         for mode in ["ask", "off", "auto"] {
             s.settings_panel.settings.memory_mode = mode.into();
-            persist(&mut s);
+            persist(&mut s, "memoryMode");
             assert_eq!(
                 workspace_settings::load(s.data.as_ref().unwrap())
                     .unwrap()
@@ -2796,7 +2796,9 @@ mod tests {
         s.settings_panel.settings.relay = false;
         s.settings_panel.settings.interrupt = true;
         s.settings_panel.settings.relay_hop_cap = 24;
-        persist(&mut s);
+        for key in ["relay", "interrupt", "relayHopCap"] {
+            persist(&mut s, key);
+        }
 
         let saved = workspace_settings::load(&store).unwrap();
         assert!(!saved.relay);
