@@ -390,10 +390,13 @@ impl Codex {
         }
     }
     fn transport_failure(&mut self, message: &str) -> Event {
-        let message = if self.cloud.is_some() { "The connection to your cloud computer ended." } else { message };
+        let message = if self.cloud.is_some() {
+            if self.stopping.is_some() { "Your cloud computer did not confirm Stop." }
+            else { "The connection to your cloud computer ended." }
+        } else { message };
         self.queued.clear();
         let diagnostic = self.normal.diagnostic("native.transport", message);
-        let cancelled = self.stopping.is_some();
+        let cancelled = self.stopping.is_some() && self.cloud.is_none();
         let mut terminal = self.normal.finish(cancelled, message);
         if !cancelled {
             // codex-app-server-run.ts `lose`: the server's own last words after ours, so the card's "last word" is its
@@ -686,7 +689,11 @@ impl Codex {
     /// Finishes a rejected handshake through the same normalizer as the rest of the run.
     /// Electron's codex-app-server-run.ts:284–296 keeps the CLI's own last words on loss.
     pub(crate) fn start_failure(&mut self, cancelled: bool, error: &io::Error) -> Event {
-        let why = if self.cloud.is_some() { "The connection to your cloud computer could not start the turn.".into() } else { error.to_string() };
+        let why = if self.cloud.is_some() {
+            if cancelled { "Your cloud computer did not confirm Stop.".into() }
+            else { "The connection to your cloud computer could not start the turn.".into() }
+        } else { error.to_string() };
+        let cancelled = cancelled && self.cloud.is_none();
         let said = if !cancelled && error.kind() == io::ErrorKind::UnexpectedEof {
             self.last_words(&why)
         } else {
@@ -1025,10 +1032,11 @@ impl Runtime for Codex {
             .is_some_and(|t| t.elapsed() >= Duration::from_secs(5))
         {
             self.queued.clear();
-            return Ok(Some(
-                self.normal
-                    .finish(true, "Codex cancellation timed out; process killed"),
-            ));
+            return Ok(Some(if self.cloud.is_some() {
+                self.normal.finish(false, "Your cloud computer did not confirm Stop.")
+            } else {
+                self.normal.finish(true, "Codex cancellation timed out; process killed")
+            }));
         }
         if self.stopping.is_some() {
             self.send_interrupt();

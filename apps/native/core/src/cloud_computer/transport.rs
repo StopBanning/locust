@@ -378,4 +378,16 @@ for line in sys.stdin:
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    #[test]
+    fn job213_remote_stop_without_terminal_receipt_is_not_drawn_as_stopped() {
+        use runtime::{Runtime, codex::CloudEnd};
+        let (mut driver, folder) = fake_codex("pass", "sys.exit(7)");
+        driver.start(&turn()).unwrap();
+        driver.stop().unwrap();
+        let ended = terminal(&mut driver);
+        assert_eq!(ended.kind,"run.failed");
+        assert_eq!(driver.close_cloud_connection(),CloudEnd::Unknown);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
 }
