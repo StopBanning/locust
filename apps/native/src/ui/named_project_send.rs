@@ -14,9 +14,11 @@ struct Scope {
 }
 impl Scope {
     fn current(s:&State,typed:&str,send_now:bool)->Option<Self>{
-        if s.engine!=Some(Kind::Native) || s.compare.composer_mode!=compare_view::CompareComposerMode::Direct
+        if !can_send(s) || s.engine!=Some(Kind::Native) || s.compare.composer_mode!=compare_view::CompareComposerMode::Direct
+            || crate::compare_view::asked(s).is_some() || crate::composer_wiring::composer_queue_waiting(s)
             || crate::cloud_window::selected_agent(s).is_some() || crate::cloud_window::choice_unknown(s)
-            || crate::background_runs::chosen(s) || s.queue_in_flight.is_some() {
+            || (s.cloud.on && crate::claude_cloud_panel::claude_picked(s)) || s.cloud.codex.on
+            || crate::background_runs::chosen(s) || s.queue_in_flight.is_some() || s.terminal.catchup.is_pending() {
             return None;
         }
         let target=composer_target(s)?;
