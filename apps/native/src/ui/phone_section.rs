@@ -5525,7 +5525,7 @@ mod tests {
         let before=std::fs::read(store.root().join("teammates.json")).unwrap();
         let relay=FakeRelay::new();
         let remote=Arc::new(AccountRemote::default());
-        let (_room,_key,code)=restore_copy(&remote);
+        let (_room,key,code)=restore_copy(&remote);
         let running=Arc::new(Mutex::new(Ok(vec!["m_fixture".to_owned()])));
         let rolls=running.clone();
         let run_gate=Arc::new(Mutex::new(None::<Box<dyn FnOnce()+Send>>));
@@ -5588,6 +5588,12 @@ mod tests {
         confirm_bring(&mut rt);
         restore_idle(&mut rt,2.0);
         assert!(pending.is_file(),"the real backup road wrote the pending restore");
+        let pending_words=std::fs::read_to_string(&pending).unwrap();
+        let saved_words=std::fs::read_to_string(store.root().join(locust_core::your_account::ACCOUNT_SYNC_FILE)).unwrap();
+        let plain_key=locust_core::relay_crypto::to_base64url(&key);
+        assert!(!pending_words.contains(&code) && !pending_words.contains(&plain_key)
+            && !saved_words.contains(&code) && !saved_words.contains(&plain_key),
+            "a restore keeps only the sealed key; neither the typed code nor key belongs in its receipts");
         assert!(rt.find("account-bringing").is_some() && all_text(&rt.elements()).contains("Other computer is ready. Restarting"));
         assert!(rt.state.settings_panel.account.recovery_input.text.is_empty());
         assert!(std::fs::read(store.root().join("teammates.json")).unwrap()==before,"only next startup changes the profile");
