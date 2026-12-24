@@ -214,7 +214,10 @@ pub(super) fn append_noted_row(
     }
     if has_note {
         let key = diff_notes::diff_note_key(path, r);
-        row_el = row_el.border_sides([0.0, 0.0, 0.0, 2.0], crate::look::tokens(p.dark).color("lime"))
+        // `box-shadow: inset 2px 0 0 var(--lc-lime)` (shell.css:2538), over a changed line's own edge.
+        let lime = crate::look::tokens(p.dark).color("lime");
+        row_el = row_el.border_sides([0.0, 0.0, 0.0, 2.0], lime)
+            .child(row().key("diff-note-edge").pin(Some(0.0), Some(0.0), None, Some(0.0)).w(2.0).fill(lime).a11y_hidden())
             .key(format!("has-note-{key}"));
     }
     list = list.child(row_el);

@@ -44,7 +44,8 @@ fn diff_keeps_the_removed_words_over_the_syntax_ink_and_whole_comment() {
     for dark in [true, false] {
         let els = draw(EDIT, dark, 820.0, false).elements();
         let removed: Vec<_> = code(&els, "diff-row-0-2").collect();
-        let marked = token("diff-del-word", dark);
+        // KNOWN-DIFFERENCES, 23 Dec: a stronger ground than Electron's in the dark, Electron's own in the light.
+        let marked = if dark { color("#5c2c2f") } else { token("diff-del-word", false) };
         let texts = |only_marked: bool| removed.iter().filter(|e| !only_marked || e.fill == marked)
             .map(|e| e.text.as_deref().unwrap()).collect::<String>();
         assert_eq!(texts(false), "export const total = (items: number[]) => sum(items) * 2");
@@ -132,4 +133,73 @@ fn diff_typescript_module_extensions_keep_the_constant_ink() {
                 .filter_map(|el| el.text_color), ink("constant", dark));
         }
     }
+}
+
+/// The row's own cell with this key.
+fn cell<'a>(els: &'a [ElementInfo], row: &str, key: &str) -> Option<&'a ElementInfo> {
+    let row = els.iter().position(|el| el.key.as_deref() == Some(row)).unwrap();
+    els.iter().find(|el| el.parent == Some(row) && el.key.as_deref() == Some(key))
+}
+
+// KNOWN-DIFFERENCES, 23 Dec: Claude Code's bar down a changed line, whole when added and hatched when removed.
+#[test]
+fn a_changed_line_wears_its_edge_from_top_to_foot_and_an_unchanged_one_none() {
+    let long = "word ".repeat(60);
+    let patch = format!("--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n same\n-old {long}\n+new {long}\n");
+    for dark in [true, false] {
+        let els = draw(&patch, dark, 520.0, false).elements();
+        assert!(cell(&els, "diff-row-0-0", "diff-edge").is_none());
+        for (key, whole) in [("diff-row-0-1", false), ("diff-row-0-2", true)] {
+            let line = els.iter().find(|el| el.key.as_deref() == Some(key)).unwrap();
+            let edge = cell(&els, key, "diff-edge").unwrap();
+            assert!(line.rect[3] > 40.0, "the line wraps: {:?}", line.rect);
+            assert_eq!((edge.rect[0], edge.rect[1], edge.rect[2]), (line.rect[0], line.rect[1], 4.0));
+            assert!((edge.rect[3] - line.rect[3]).abs() < 0.5, "{:?} vs {:?}", edge.rect, line.rect);
+            // Told apart without colour: only the added line's bar is one unbroken fill.
+            assert_eq!(edge.fill == token("diff-add-mark", dark), whole);
+            assert_eq!(edge.fill == Color::TRANSPARENT, !whole);
+        }
+    }
+}
+
+// The sheet a removed line's hatch is drawn on is cut at the row, so it never runs into the line below.
+#[test]
+fn a_removed_lines_hatch_stays_inside_its_own_row() {
+    let patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1 @@\n-one short line, then nothing\n same\n";
+    let rt = draw(patch, true, 820.0, false);
+    let els = rt.elements();
+    let (edge, line) = (cell(&els, "diff-row-0-0", "diff-edge").unwrap(), cell(&els, "diff-row-0-1", "diff-code").unwrap());
+    assert!(edge.rect[1] + edge.rect[3] <= line.rect[1] + 0.5);
+}
+
+#[test]
+fn changed_lines_stand_off_the_panel_in_the_dark_and_keep_electrons_grounds_in_the_light() {
+    let ground = |dark, key| draw(EDIT, dark, 820.0, false).elements().into_iter()
+        .find(|el| el.key.as_deref() == Some(key)).unwrap().fill;
+    assert_eq!(ground(true, "diff-row-0-2"), color("#402121"));
+    assert_eq!(ground(true, "diff-row-0-3"), color("#1f3524"));
+    assert_eq!(ground(true, "diff-row-0-4"), token("diff-surface", true));
+    assert_eq!(ground(false, "diff-row-0-2"), token("diff-del-bg", false));
+    assert_eq!(ground(false, "diff-row-0-3"), token("diff-add-bg", false));
+}
+
+// The quiet inks lift with the dark grounds, and only there.
+#[test]
+fn line_numbers_and_punctuation_stay_readable_on_the_stronger_grounds() {
+    let number = |els: &[ElementInfo], row: &str, key: &str| {
+        let at = els.iter().position(|el| el.key.as_deref() == Some(row)).unwrap();
+        let gutter = els.iter().position(|el| el.parent == Some(at) && el.key.as_deref() == Some(key)).unwrap();
+        els.iter().find(|el| el.parent == Some(gutter)).unwrap().text_color.unwrap()
+    };
+    let equals = |els: &[ElementInfo], row: &str| code(els, row).find(|el| el.text.as_deref() == Some("=")).unwrap()
+        .text_color.unwrap();
+    let dark = draw(EDIT, true, 820.0, false).elements();
+    let light = draw(EDIT, false, 820.0, false).elements();
+    let lifted = color("#a3a5a2");
+    assert_eq!((number(&dark, "diff-row-0-2", "diff-old"), equals(&dark, "diff-row-0-2")), (lifted, lifted));
+    assert_eq!((number(&dark, "diff-row-0-3", "diff-new"), equals(&dark, "diff-row-0-3")), (lifted, lifted));
+    assert_eq!((number(&dark, "diff-row-0-4", "diff-old"), equals(&dark, "diff-row-0-4")),
+        (token("diff-gutter", true), token("text-muted", true)));
+    assert_eq!((number(&light, "diff-row-0-2", "diff-old"), equals(&light, "diff-row-0-2")),
+        (token("diff-gutter", false), token("text-muted", false)));
 }
