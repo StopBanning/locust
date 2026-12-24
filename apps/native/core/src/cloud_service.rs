@@ -122,6 +122,8 @@ pub trait DispatchRuntime: Send + Sync {
     /// Native admission has a separate explicit Stop flag. Closing the
     /// engine does not set it; preparation nevertheless sees both signals.
     fn requested_stop(&self) -> bool { false }
+    /// Local acknowledgement that scopes now represent settlement, not a live agent.
+    fn settlement_started(&self) {}
     /// The engine uses exactly the executable the service resolved for the
     /// owned computer, not a second discovery or a provider-supplied path.
     fn codex_with_gh(
@@ -1337,6 +1339,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
             {
                 guard.settling();
             }
+            self.runtime.settlement_started();
             self.settled_receipt.set(self.turns.settled(id));
         }
     }

@@ -21,6 +21,7 @@ struct NativeRuntime {
     admission: Mutex<Receiver<bool>>,
     driver: Sender<Result<Codex, String>>,
     ended: Mutex<Receiver<bool>>,
+    settling: Sender<()>,
     launch: Launch,
 }
 
@@ -34,6 +35,7 @@ impl DispatchRuntime for NativeRuntime {
         Ok(())
     }
     fn requested_stop(&self) -> bool { self.stop.load(Ordering::Acquire) }
+    fn settlement_started(&self) { let _ = self.settling.send(()); }
     fn record_mission(&self, mission: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
         if mission != self.exact.mission_id || prompt != self.exact.prompt {
             return Err("That is not the prepared cloud mission.".into());
@@ -74,6 +76,7 @@ pub(crate) struct PreparedNativeCloud {
     admission: Option<Sender<bool>>,
     driver: Receiver<Result<Codex, String>>,
     ended: Option<Sender<bool>>,
+    settling: Receiver<()>,
     ticket: Ticket,
 }
 
@@ -88,8 +91,21 @@ impl PreparedNativeCloud {
         self.driver.recv().map_err(|_| "The cloud runtime did not start.".to_owned())?
     }
 
+    /// Wait only for the local scope transition, not the remote change
+    /// read. Native releases its registered run slot AFTER this handshake,
+    /// so a follow-up can never see a still-Active scope on an ended turn.
+    pub(crate) fn report_end(&mut self, confirmed: bool) -> Result<(), String> {
+        if let Some(ended) = self.ended.take() {
+            ended.send(confirmed).map_err(|_| "Locust could not record the cloud ending.")?;
+            if confirmed {
+                self.settling.recv().map_err(|_| "Locust could not confirm that the cloud copy is settling.")?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish(mut self, confirmed: bool) -> Result<(), String> {
-        if let Some(ended) = self.ended.take() { let _ = ended.send(confirmed); }
+        self.report_end(confirmed)?;
         // No reason to hold a quitting engine for an unknown remote end.
         if !confirmed { return Ok(()); }
         let (send, recv) = mpsc::channel();
@@ -137,15 +153,16 @@ pub(crate) fn begin_on(
     let (admit, admission) = mpsc::channel();
     let (driver, runtime) = mpsc::channel();
     let (end, ended) = mpsc::channel();
+    let (settling, settled) = mpsc::channel();
     let bridge = Arc::new(NativeRuntime {
         exact: input.clone(), stop, owner: Arc::downgrade(owner),
-        notices: notices.clone(), admission: Mutex::new(admission), driver, ended: Mutex::new(ended), launch,
+        notices: notices.clone(), admission: Mutex::new(admission), driver, ended: Mutex::new(ended), settling, launch,
     });
     let ticket = service.request_with_dispatch(Request::Dispatch(input), Some(bridge)).map_err(|_| uncertain())?;
     ticket.on_answer(Arc::new(move || { let _ = notices.send(Notice::Changed); }));
     while let Ok(notice) = receive.recv() {
         match notice {
-            Notice::Prepared(target) => return Ok(PreparedNativeCloud { target, admission:Some(admit), driver:runtime, ended:Some(end), ticket }),
+            Notice::Prepared(target) => return Ok(PreparedNativeCloud { target, admission:Some(admit), driver:runtime, ended:Some(end), settling:settled, ticket }),
             Notice::Changed => {
                 if let Some(Progress::Prepare(phase)) = ticket.progress() { say(phase); }
                 if let Some(answer) = ticket.poll() {
