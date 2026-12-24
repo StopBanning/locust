@@ -1370,6 +1370,10 @@ mod tests {
                 let _ = woken.recv_timeout(Duration::from_millis(20));
             }
         }
+        assert_eq!(rt.state.scout.state.as_ref().unwrap().notes, ["kept note"], "the held fake's receipt landed");
+        assert!(rt.state.scout.notes_draft.is_none(), "a disabled textarea did not create a draft");
+        rt.settle_all();
+        rt.frame(1.0);
         assert_eq!(words(&rt), "kept note");
         assert!(!disabled(&rt, look));
     }

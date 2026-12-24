@@ -311,12 +311,16 @@ fn copy_address(s: &State, l: &crate::look::controls::Look, address: String) -> 
     copy.on_press_tx(move |_s: &mut State, tx| crate::reply_actions::request_copy(tx, address.clone()))
 }
 
+pub(super) fn available(s: &State) -> bool {
+    s.remote_mcp.is_some() || s.engine == Some(Kind::Native) || s.data.is_some()
+}
+
 fn section(s: &State, p: &Palette) -> Option<El> {
     let state = s.remote_mcp.as_ref();
     // RemoteMcpSettings.tsx:47–63: when the API exists but its first
     // answer has not arrived, the row is already drawn with a disabled
     // switch. This is not the same state as a known disabled service.
-    if state.is_none() && s.engine != Some(Kind::Native) && s.data.is_none() { return None; }
+    if !available(s) { return None; }
     let l = crate::look::controls::Look::of(p);
     let on = state.is_some_and(|state| state.enabled);
     let busy = s.phone_anywhere_link.remote_mcp_change.is_some();

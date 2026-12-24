@@ -2132,7 +2132,7 @@ fn page_body(s: &State, p: &Palette, page: SettingsPageId) -> El {
                     let local = door_section_at(s, p, first);
                     // Screens.tsx:3480–3489 and shell.css:25620–25637. The local
                     // section still has its group when the remote feature is absent.
-                    let local = if s.remote_mcp.is_none() {
+                    let local = if !crate::remote_mcp_card::available(s) {
                         let l = crate::look::controls::Look::of(p);
                         components::settings_box(&l, "door-local-box", local)
                     } else {
