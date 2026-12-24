@@ -735,7 +735,7 @@ fn a_queued_cloud_message_waits_while_an_earlier_send_is_unconfirmed() {
     assert!(super::queue_admission(&rt.state, &row).is_ok(), "the row could go before the unconfirmed send");
     rt.update(|s, _| {
         let key = super::composer_key(s).unwrap();
-        s.cloud_computer.uncertain_sends.insert(key, crate::composer::BoxDraft { words:"Sent, maybe".into(), files:vec![], why:None });
+        super::send::keep_uncertain_for_test(s, key, crate::composer::BoxDraft { words:"Sent, maybe".into(), files:vec![], why:None });
     });
     assert!(super::queue_admission(&rt.state, &row).err().is_some_and(|why| why.contains("may already have been sent")));
     assert_eq!(world.sends.load(Ordering::SeqCst), 0);
@@ -862,4 +862,212 @@ fn a_cloud_send_named_off_screen_keeps_its_place_and_its_queued_message() {
     let rows = crate::composer::read_queue(rt.state.data.as_ref().unwrap()).unwrap();
     assert_eq!(rows[0].key, "older");
     assert_eq!(rows[0].cloud_after.as_deref(), Some("first_cloud"));
+}
+
+// Job 215 A: the actual press's receipt is the only automatic exit from an
+// unconfirmed send. The fake engine never contacts a provider.
+struct LostCloudStart {
+    world: World,
+    rt: Box<Runtime<State>>,
+    marker: String,
+    release: std::sync::mpsc::Sender<()>,
+    landed: std::sync::mpsc::Receiver<()>,
+    calls: Arc<AtomicUsize>,
+}
+
+fn held_cloud_start() -> LostCloudStart {
+    use locust_core::cloud_turn_dispatch::CloudDispatchError;
+    use std::{sync::{mpsc, Mutex}, time::Duration};
+    let (world, mut rt, _) = cloud_box_with_queue(serde_json::json!([]));
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let (sent, received) = mpsc::channel();
+    let (wake, landed) = mpsc::channel();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = calls.clone();
+    rt.update(|s, _| {
+        s.cloud_computer.test_admission = Some(Arc::new(move |_, origin| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            sent.send(origin.window_send_id.expect("the real Send marks itself")).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            Err(CloudDispatchError::AdmissionUncertain { message: "fixture lost answer".into() })
+        }));
+        s.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    });
+    press(&mut rt, "composer");
+    rt.paste("Original words");
+    rt.update(|s, _| s.attached = vec![".locust/attachments/original.txt".into()]);
+    press(&mut rt, "send");
+    let marker = received.recv_timeout(Duration::from_secs(30)).expect("the real Send reached the fake engine");
+    LostCloudStart { world, rt, marker, release, landed, calls }
+}
+
+fn lose_cloud_answer(f: &mut LostCloudStart) {
+    use std::time::{Duration, Instant};
+    f.release.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        f.rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
+        if f.rt.state.send_origin.is_none() && f.rt.state.detached_sends.is_empty() { break; }
+        assert!(Instant::now() < deadline, "the held start's answer did not land");
+        let _ = f.landed.recv_timeout(Duration::from_millis(50));
+    }
+    settle(&mut f.rt);
+}
+
+fn read_cloud_receipt(rt: &mut Runtime<State>, marker: &str, mission: &str) {
+    use std::time::{Duration, Instant};
+    // Land a real recent-list job; this is the same data wake that an
+    // independent ledger read raises, not a second cloud poller.
+    let (wake, landed) = std::sync::mpsc::channel();
+    let marker = marker.to_owned();
+    let expected = marker.clone();
+    let mission = mission.to_owned();
+    let target = mission.clone();
+    rt.update(|s, _| {
+        s.recents.cancel();
+        s.recents.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        s.recents.request((), move |()| Ok(crate::RecentBatch {
+            rows: vec![],
+            summaries: std::collections::HashMap::from([(mission.clone(), locust_core::ledger::Summary {
+                mission_id: mission, window_send_id: Some(marker), runtime: "codex".into(),
+                title: "Original words".into(), ..Default::default()
+            })]),
+            workroom_messages: Default::default(), mission_owners: Default::default(),
+            relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
+            local: true, total: None, damage: Default::default(),
+        }));
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s, tx| crate::poll_data(s, 0.0, tx));
+        if rt.state.ledger_summaries.get(&target).and_then(|s| s.window_send_id.as_deref()) == Some(expected.as_str()) { break; }
+        assert!(Instant::now() < deadline, "the ledger list did not land");
+        let _ = landed.recv_timeout(Duration::from_millis(50));
+    }
+    settle(rt);
+}
+
+#[test]
+fn job215_a_only_the_exact_ledger_marker_clears_the_held_send_even_if_the_turn_has_a_new_name() {
+    let mut f = held_cloud_start();
+    lose_cloud_answer(&mut f);
+    assert!(f.rt.find("cloud-send-uncertain").is_some());
+    assert!(f.rt.state.draft.text.is_empty());
+    read_cloud_receipt(&mut f.rt, "another_window_press", "other");
+    assert!(f.rt.find("cloud-send-uncertain").is_some(), "the same words and a different marker prove nothing");
+    read_cloud_receipt(&mut f.rt, &f.marker, "newly_named_turn");
+    assert!(f.rt.find("cloud-send-uncertain").is_none(), "the exact marker was read");
+    assert!(f.rt.state.draft.text.is_empty(), "admission does not put sent words back in the box");
+    assert!(f.rt.state.attached.is_empty());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(f.world.sends.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn job215_a_putting_the_uncertain_packet_back_preserves_new_words_and_files_and_never_sends_it() {
+    let mut f = held_cloud_start();
+    lose_cloud_answer(&mut f);
+    for _ in 0..3 { poll_cloud(&mut f.rt); }
+    assert!(f.rt.find("cloud-send-uncertain").is_some(), "elapsed time is not admission");
+    press(&mut f.rt, "composer");
+    f.rt.paste("Newer words");
+    f.rt.update(|s, _| s.attached = vec![".locust/attachments/original.txt".into(), ".locust/attachments/new.txt".into()]);
+    press(&mut f.rt, "cloud-send-restore");
+    assert!(f.rt.find("cloud-send-uncertain").is_none());
+    assert_eq!(f.rt.state.draft.text, "Original words\n\nNewer words");
+    assert_eq!(f.rt.state.attached, [".locust/attachments/original.txt", ".locust/attachments/new.txt"]);
+    assert!(words(&f.rt).iter().any(|text| text.contains("may already have been sent")));
+    // The actual keyboard is back on the composer, not on the removed button.
+    f.rt.paste(" plus");
+    assert!(f.rt.state.draft.text.contains(" plus"));
+    assert!(super::admission(&f.rt.state).unwrap().is_some(), "a new press is allowed");
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(f.world.sends.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn job215_a_a_receipt_read_before_the_lost_answer_clears_only_its_own_send_after_leaving_the_box() {
+    let mut f = held_cloud_start();
+    press(&mut f.rt, "teammate-scout");
+    press(&mut f.rt, "composer");
+    f.rt.paste("Different box");
+    read_cloud_receipt(&mut f.rt, &f.marker, "named_while_away");
+    lose_cloud_answer(&mut f);
+    assert_eq!(f.rt.state.draft.text, "Different box");
+    assert!(f.rt.find("cloud-send-uncertain").is_none());
+    press(&mut f.rt, "teammate-codec");
+    assert!(f.rt.find("cloud-send-uncertain").is_none(), "the previously read exact marker proved it went");
+    assert!(f.rt.state.draft.text.is_empty());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn job215_a_the_unconfirmed_send_and_restore_control_stay_with_their_own_box_and_switch() {
+    let mut f = held_cloud_start();
+    press(&mut f.rt, "teammate-scout");
+    press(&mut f.rt, "composer");
+    f.rt.paste("Other box");
+    lose_cloud_answer(&mut f);
+    assert_eq!(f.rt.state.draft.text, "Other box");
+    assert!(f.rt.find("cloud-send-restore").is_none());
+    press(&mut f.rt, "teammate-codec");
+    assert!(f.rt.find("cloud-send-restore").is_some());
+    f.rt.update(|s, _| s.cloud_computer.switch = false);
+    settle(&mut f.rt);
+    assert!(f.rt.find("cloud-send-uncertain").is_none());
+    assert!(f.rt.find("cloud-send-restore").is_none());
+    f.rt.update(|s, _| s.cloud_computer.switch = true);
+    settle(&mut f.rt);
+    press(&mut f.rt, "cloud-send-restore");
+    assert_eq!(f.rt.state.draft.text, "Original words");
+    assert_eq!(f.rt.state.attached, [".locust/attachments/original.txt"]);
+    press(&mut f.rt, "teammate-scout");
+    assert_eq!(f.rt.state.draft.text, "Other box");
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn job215_a_a_full_existing_ledger_read_proves_a_non_tip_turn_without_a_recent_summary() {
+    use std::time::{Duration, Instant};
+    let mut f = held_cloud_start();
+    lose_cloud_answer(&mut f);
+    assert!(f.rt.find("cloud-send-restore").is_some());
+    let dir = f.world.root.join("ledger");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id, parent, marker, at) in [
+        ("older", None, "previous_press", "2026-01-01T00:00:00Z"),
+        ("received", Some("older"), f.marker.as_str(), "2026-01-01T00:01:00Z"),
+        ("newest", Some("received"), "newer_press", "2026-01-01T00:02:00Z"),
+    ] {
+        let mut record = serde_json::json!({"schemaVersion":27,"recordType":"mission.created",
+            "metadata":{"missionId":id,"runtime":"codex","model":"sample","prompt":"A turn","createdAt":at,"windowSendId":marker}});
+        if let Some(parent) = parent { record["metadata"]["continuesFrom"] = serde_json::json!({"missionId":parent}); }
+        let end = serde_json::json!({"schemaVersion":27,"recordType":"mission.event","event":{"sequence":1,"occurredAt":at,"type":"run.completed","payload":{}}});
+        std::fs::write(dir.join(format!("{id}.jsonl")), format!("{record}\n{end}\n")).unwrap();
+    }
+    let (wake, landed) = std::sync::mpsc::channel();
+    f.rt.update(|s, _| {
+        s.recents.cancel();
+        s.ledger_summaries.clear();
+        s.ledger_job.cancel();
+        s.ledger_job.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+        s.ledger = Some(LedgerPane {
+            header: s.teammates[0].clone(), conversation: Conversation { conversation_id: Some("older".into()), turns: vec![] },
+            items: vec![], snapshot: locust_core::ledger::Snapshot::default(),
+            dir: dir.clone(), worker: Some(locust_core::ledger::Session::new(dir, "older".into())),
+            cold_tip: None, due: 0.0, loading: true, after_tip: None, after_tip_deadline: None, backoff: 0.0,
+        });
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        f.rt.update_if(|s, tx| crate::ledger_tick(s, 0.0, tx));
+        if f.rt.state.ledger.as_ref().is_some_and(|pane| pane.snapshot.tip == "newest") { break; }
+        assert!(Instant::now() < deadline, "the full ledger did not land");
+        let _ = landed.recv_timeout(Duration::from_millis(50));
+    }
+    settle(&mut f.rt);
+    assert!(f.rt.find("cloud-send-restore").is_none(), "the marker of a non-tip turn was read");
+    assert!(f.rt.state.draft.text.is_empty());
+    assert_eq!(f.calls.load(Ordering::SeqCst), 1);
 }

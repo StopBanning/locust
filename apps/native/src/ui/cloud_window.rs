@@ -179,7 +179,7 @@ pub(crate) struct CloudWindow {
     check_path: Option<PathBuf>,
     /// The pull request's message on each change card, lent to its box.
     pending_sends: Vec<send::Pending>,
-    uncertain_sends: std::collections::HashMap<String, crate::composer::BoxDraft>,
+    uncertain_sends: Vec<send::UncertainSend>,
     pub(crate) pull_request_messages: std::collections::HashMap<String, rune::TextEdit>,
 }
 
@@ -1221,7 +1221,7 @@ pub(crate) fn use_stand_in(s: &mut State, make: Make) {
 
 #[path = "cloud_window_send.rs"]
 mod send;
-pub(crate) use send::{queue_route_for_cloud, queue_hold_reason, queue_admission, Admission, admission, admitted, refused, use_old_stand_in, pending_here, phase_words, submit, uncertain_here};
+pub(crate) use send::{queue_route_for_cloud, queue_hold_reason, queue_admission, Admission, admission, admitted, refused, use_old_stand_in, pending_here, phase_words, submit, uncertain_here, restore_handle, restore_uncertain_here, reconcile_uncertain, reconcile_uncertain_read, tracks_receipts};
 
 #[cfg(test)]
 #[path = "cloud_window_stand_in.rs"]

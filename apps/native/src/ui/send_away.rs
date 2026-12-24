@@ -114,14 +114,26 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
 }
 
 /// Cloud admission uses the same exact start that moves between windows.
-pub(super) fn set_cloud(s: &mut State, cloud: Option<crate::cloud_window::Admission>) {
+pub(super) fn set_cloud(s: &mut State, mut cloud: Option<crate::cloud_window::Admission>) {
     if cloud.is_some() && let Some(origin) = &mut s.send_origin
         && !origin.draft_key.starts_with("pending:") {
         // The existing conversation may already have rows waiting on a
         // different turn. Do not relabel them as this new cloud start.
         origin.queue_key = Some(composer::queue_store::starting_key(&origin.draft_key));
     }
+    if let Some(cloud) = &mut cloud { cloud.set_marker(s.send_start.phase_id.clone()); }
     s.send_start.cloud = cloud;
+}
+
+pub(super) fn tracks_cloud_receipts(s: &State) -> bool {
+    s.send_start.cloud.is_some() || s.detached_sends.iter().any(|send| send.start.cloud.is_some())
+}
+
+pub(super) fn observe_cloud_markers(s: &mut State, markers: &[String]) {
+    if let Some(cloud) = &mut s.send_start.cloud { cloud.observe_markers(markers); }
+    for send in &mut s.detached_sends {
+        if let Some(cloud) = &mut send.start.cloud { cloud.observe_markers(markers); }
+    }
 }
 
 fn cloud_refused(s: &mut State, cloud: &crate::cloud_window::Admission, origin: &Origin, error: &str) {

@@ -22,12 +22,18 @@ pub(crate) struct Admission {
     agent: Option<CloudAgent>,
     teammate: String,
     queued: bool,
+    marker: Option<String>,
+    receipt_seen: bool,
     answer: Arc<std::sync::Mutex<Option<CloudDispatchError>>>,
 }
 
 impl Admission {
     pub(crate) fn folder(&self) -> PathBuf { self.folder.clone() }
     pub(crate) fn agent(&self) -> Option<CloudAgent> { self.agent }
+    pub(crate) fn set_marker(&mut self, marker: Option<String>) { self.marker = marker; }
+    pub(crate) fn observe_markers(&mut self, markers: &[String]) {
+        self.receipt_seen |= self.marker.as_ref().is_some_and(|id| markers.contains(id));
+    }
 
     pub(crate) fn report(&self, error: CloudDispatchError) -> String {
         let message = match &error {
@@ -144,7 +150,7 @@ fn admit(s: &State, agent: Option<CloudAgent>) -> Result<Admission, String> {
         return Err("Not sent: OpenCode 2 runs on this computer through ACP. Turn Cloud off for this conversation, or choose an OpenCode 1 installation for the cloud route.".into());
     }
     let folder = folder(s).ok_or_else(|| "Choose the folder your teammates work in first.".to_owned())?;
-    Ok(Admission { folder, agent, teammate: target.teammate.name.clone(), queued: false, answer: Arc::default() })
+    Ok(Admission { folder, agent, teammate: target.teammate.name.clone(), queued: false, marker: None, receipt_seen: false, answer: Arc::default() })
 }
 
 pub(crate) fn admitted(s: &mut State, key: &str, cloud: &Admission, conversation: &str, mission: Option<&str>) {
@@ -161,7 +167,13 @@ pub(crate) fn admitted(s: &mut State, key: &str, cloud: &Admission, conversation
 pub(crate) fn refused(s: &mut State, cloud: &Admission, key: &str, original: crate::composer::BoxDraft, error: &str) {
     use crate::cloud_setup::Phase;
     if crate::send_away::unconfirmed(error) {
-        if !cloud.queued { s.cloud_computer.uncertain_sends.insert(key.to_owned(), original); }
+        if !cloud.queued {
+            if cloud.receipt_seen {
+                clear_uncertain_note(s, key);
+            } else {
+                keep_uncertain(s, key.to_owned(), cloud.marker.clone(), original);
+            }
+        }
         return;
     }
     let answer = locust_core::invariants::lock(&cloud.answer).take();
@@ -332,7 +344,7 @@ fn settle(s: &mut State, pending: Pending, result: Result<Reply, CloudComputerEr
             if composer_key(s).as_deref() == Some(key.as_str()) {
                 s.draft_return_note = Some(UNCERTAIN.into());
             }
-            s.cloud_computer.uncertain_sends.insert(key, pending.original);
+            keep_uncertain(s, key, None, pending.original);
         }
     }
 }
@@ -359,9 +371,107 @@ pub(super) fn poll(s: &mut State) -> bool {
     changed
 }
 
-pub(crate) fn uncertain_here(s: &State) -> Option<&composer::BoxDraft> {
+/// The address of the box is for restoration only; its exact start marker is
+/// the proof of admission. A conversation can be renamed or left behind while
+/// the answer travels. Do not match a title, prompt, root, or latest tip.
+pub(super) struct UncertainSend {
+    key: String,
+    marker: Option<String>,
+    id: u128,
+    packet: composer::BoxDraft,
+}
+
+fn keep_uncertain(s: &mut State, key: String, marker: Option<String>, packet: composer::BoxDraft) {
+    s.cloud_computer.uncertain_sends.push(UncertainSend {
+        key, marker, id: locust_core::invariants::unique_nanos(), packet,
+    });
+    reconcile_uncertain_read(s);
+}
+
+#[cfg(test)]
+pub(super) fn keep_uncertain_for_test(s: &mut State, key: String, packet: composer::BoxDraft) {
+    keep_uncertain(s, key, None, packet);
+}
+
+pub(crate) fn tracks_receipts(s: &State) -> bool {
+    s.cloud_computer.switch && (!s.cloud_computer.uncertain_sends.is_empty()
+        || crate::send_away::tracks_cloud_receipts(s))
+}
+
+fn uncertain_at(s: &State) -> Option<usize> {
     if !s.cloud_computer.switch { return None; }
-    s.cloud_computer.uncertain_sends.get(&composer_key(s)?)
+    let key = composer_key(s)?;
+    s.cloud_computer.uncertain_sends.iter().position(|send| send.key == key)
+}
+
+pub(crate) fn uncertain_here(s: &State) -> Option<&composer::BoxDraft> {
+    Some(&s.cloud_computer.uncertain_sends.get(uncertain_at(s)?)?.packet)
+}
+
+/// The two exits are evidence of this exact press or an explicit handback.
+/// When a different send is starting from the same unnamed slot, wait until
+/// the person returns to that box, rather than restore into the newer draft.
+pub(crate) fn restore_handle(s: &State) -> Option<u128> {
+    if crate::send_away::on_starting_row(s) { return None; }
+    Some(s.cloud_computer.uncertain_sends.get(uncertain_at(s)?)?.id)
+}
+
+const RESTORED_UNCERTAIN: &str =
+    "Your message may already have been sent. Check the conversation before pressing Send again.";
+
+pub(crate) fn restore_uncertain_here(s: &mut State, tx: &mut rune::Tx, handle: u128) {
+    if restore_handle(s) != Some(handle) { return; }
+    let Some(at) = uncertain_at(s) else { return };
+    let packet = s.cloud_computer.uncertain_sends.remove(at);
+    clear_uncertain_note(s, &packet.key);
+    s.draft.replace_text(composer::Drafts::restored_text(&packet.packet.words, &s.draft.text));
+    let mut files = packet.packet.files;
+    composer::drafts::add_unique_files(&mut files, std::mem::take(&mut s.attached));
+    s.attached = files;
+    s.draft_return_note = Some(RESTORED_UNCERTAIN.into());
+    s.draft.focused = true;
+    tx.focus_key("composer");
+}
+
+fn clear_uncertain_note(s: &mut State, key: &str) {
+    if s.send_refusals.get(key).is_some_and(|note| note.starts_with("Send not confirmed. Check the conversation before sending again.")) {
+        s.send_refusals.remove(key);
+    }
+    if composer_key(s).as_deref() == Some(key) {
+        if s.draft_return_note.as_deref() == Some(UNCERTAIN) { s.draft_return_note = None; }
+        if s.composer_note.as_deref() == Some(UNCERTAIN) { s.composer_note = None; }
+    }
+}
+
+pub(crate) fn reconcile_uncertain(s: &mut State, markers: &[String]) -> bool {
+    if !tracks_receipts(s) { return false; }
+    crate::send_away::observe_cloud_markers(s, markers);
+    let mut cleared = Vec::new();
+    s.cloud_computer.uncertain_sends.retain(|send| {
+        let matched = send.marker.as_ref().is_some_and(|id| markers.contains(id));
+        if matched { cleared.push(send.key.clone()); }
+        !matched
+    });
+    for key in &cleared {
+        if !s.cloud_computer.uncertain_sends.iter().any(|send| &send.key == key) {
+            clear_uncertain_note(s, key);
+        }
+    }
+    !cleared.is_empty()
+}
+
+/// The summary and pane reads have already happened. This catches a record
+/// that landed before the refusal, too. No new disk read, worker or timer.
+pub(crate) fn reconcile_uncertain_read(s: &mut State) -> bool {
+    if !tracks_receipts(s) { return false; }
+    let mut markers: Vec<String> = s.ledger_summaries.values()
+        .filter_map(|summary| summary.window_send_id.clone()).collect();
+    for pane in s.ledger.iter().chain(s.parked_ledgers.iter()) {
+        if let Some(worker) = &pane.worker {
+            markers.extend(worker.window_send_ids().map(str::to_owned));
+        }
+    }
+    reconcile_uncertain(s, &markers)
 }
 
 /// shared/start-phase.ts:27–34. Shown only for the exact box whose preparation

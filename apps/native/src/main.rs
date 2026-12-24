@@ -823,6 +823,10 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(result) = s.ledger_job.take() {
         match result {
             Ok((worker, mut snapshot, cold, calls)) => {
+                if cloud_window::tracks_receipts(s) {
+                    let markers: Vec<_> = worker.window_send_ids().map(str::to_owned).collect();
+                    changed |= cloud_window::reconcile_uncertain(s, &markers);
+                }
                 // The ledger terminal event precedes native checkpoint/memory persistence.
                 let was_live = s.ledger.as_ref().is_some_and(|pane|
                     pane.conversation.conversation_id.as_deref() == Some(worker.anchor()) && pane.snapshot.running);
@@ -3093,6 +3097,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                 s.resolved_model_names = locust_core::model_alias::resolved_model_names(batch.summaries.values());
                 s.recent_route_keys = locust_core::recent_routes::recently_used_routes(&batch.summaries.values().cloned().collect::<Vec<_>>());
                 s.ledger_summaries = batch.summaries.into();
+                cloud_window::reconcile_uncertain_read(s);
                 s.agent_setup_notes.history = s.agent_setup_notes.history.wrapping_add(1);
                 let model_runs: Vec<_> = s.ledger_summaries.values()
                     .filter_map(locust_core::connectors_off::RetiredMission::from_summary)
