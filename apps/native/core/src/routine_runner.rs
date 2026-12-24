@@ -426,6 +426,23 @@ impl RoutineRunner {
         !self.lock().active.is_empty()
     }
 
+    /// Presentation may know the runner is following a step without waiting
+    /// for a start or a folder operation holding its inner lock. Contention
+    /// is unknown, never a declaration that there are no followed steps.
+    pub fn following_now(&self) -> Option<bool> {
+        match self.inner.try_lock() {
+            Ok(inner) => Some(!inner.active.is_empty()),
+            Err(std::sync::TryLockError::Poisoned(error)) => Some(!error.into_inner().active.is_empty()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn hold_inner_for_test(&self, f: impl FnOnce()) {
+        let _inner = self.lock();
+        f();
+    }
+
     pub fn reconcile(&self) -> Result<(), String> {
         self.lock().reconcile()
     }
