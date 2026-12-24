@@ -300,6 +300,23 @@ fn window_polls(s: &mut State, now: f64) {
     super::poll(s, now + 0.3, &mut Tx::default());
 }
 
+// The request can already have answered in the look that started it.
+// Requiring its transient pending bit races the worker. Require the actual
+// added words, without advancing to another metadata-check deadline.
+fn wait_for_relay_note(s: &mut State, now: f64, because: &str) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        super::poll(s, now, &mut Tx::default());
+        if s.ledger.as_ref().unwrap().items.iter().any(|item| matches!(item,
+            ledger::Item::Note { text, .. } if text == "Stopped after 2 automatic replies."
+        )) {
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "{because}");
+        std::thread::yield_now();
+    }
+}
+
 // case: Electron's ledger reader re-reads a record it watches when the file changes. A finished conversation left open
 // is read again when its record is written after its last read: a relay's "Stopped after 2 automatic replies." lands
 // after the last run let go (CI 6 Dec 2026, relay_stops_at_hop_cap_and_exchange_strip_stop_ends_live_run timed out
@@ -318,7 +335,7 @@ fn a_finished_open_conversation_is_read_again_when_its_record_is_written_after_i
     locust_core::ledger_write::append_note_with_level(&path, "info", "host.relay_ended", "Stopped after 2 automatic replies.")
         .unwrap();
     window_polls(&mut s, 20.0);
-    assert!(s.ledger_job.is_pending(), "the record changed on disk after its last read, so the open thread reads it again");
+    wait_for_relay_note(&mut s, 20.3, "the record changed on disk after its last read, so the open thread reads it again");
 }
 
 // case: the idle check costs a stat of the record's files at most once a second (locust-cpu-budget: a window at rest
@@ -342,7 +359,7 @@ fn an_idle_open_conversation_checks_its_record_at_most_once_a_second() {
         assert!(!s.ledger_job.is_pending(), "checked again {:.1} s after the last check", now - 10.0);
     }
     window_polls(&mut s, 11.0);
-    assert!(s.ledger_job.is_pending(), "the next check, a second on, sees the change and reads it");
+    wait_for_relay_note(&mut s, 11.3, "the next check, a second on, sees the change and reads it");
 }
 
 // These witnesses own an isolated native store. Never install its hook

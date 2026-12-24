@@ -545,6 +545,30 @@ fn job216_a_held_picture_revision_does_not_block_the_composer_and_wakes_its_thre
     assert_eq!(rt.state.draft.text, "Still typing");
 }
 
+// Isolate the exact presentation hook: unlike a normal conversation look,
+// this fixture starts no other jobs capable of supplying a mistaken wake.
+#[test]
+fn job216_presentation_installs_a_waker_on_the_actual_picture_reader() {
+    let mut s = State::default();
+    s.demo = true;
+    let (wake, woke) = std::sync::mpsc::channel();
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    while woke.try_recv().is_ok() {}
+    let (release, held) = std::sync::mpsc::channel();
+    let (sent, entered) = std::sync::mpsc::channel();
+    s.picture_checks.scan.request((), move |()| {
+        sent.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+        Vec::new()
+    });
+    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(s.picture_checks.scan.is_pending());
+    assert!(woke.try_recv().is_err(), "a held reader has not answered");
+    release.send(()).unwrap();
+    woke.recv_timeout(Duration::from_secs(30)).expect("the picture reader itself wakes presentation");
+    assert_eq!(s.picture_checks.scan.take(), Some(Vec::new()));
+}
+
 // A read refusal is not a disk deletion. Both a held stat and a returned
 // PermissionDenied leave the last known image on screen.
 #[test]
