@@ -1241,3 +1241,88 @@ fn a_pet_from_a_sheet_waves_when_petted_and_goes_back_to_work() {
     step_play(&mut s, T0 + 5_000);
     assert_eq!(shown(&s), PetState::Running);
 }
+
+fn open_worker_window(wake: Waker) -> Box<rune::Runtime<State>> {
+    let mut s = new_state();
+    on_event(&mut s, fixture(PERMISSION), Some(4242), &at(T0, NOON));
+    s.hooks_job.set_waker(wake);
+    let mut rt = Box::new(rune::Runtime::new(s, |s, cx| crate::buddy_view::view(s, cx),
+        SCENE_SIZE, rune::Env::new(true, 1.0)));
+    for _ in 0..5 { rt.frame(0.05); }
+    rt
+}
+
+// Buddy is Native-only. Its Open does not wait on the app's chat-file scan
+// or on opening the owning program. A new hook still appears on the overlay
+// while it waits; the old Open cannot dismiss the new ask.
+#[test]
+fn job216_buddy_open_waits_on_a_worker_once_and_leaves_the_new_ask() {
+    use std::sync::mpsc;
+    for new_ask in [false, true] {
+        let (entered, calls) = mpsc::channel();
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let wait = release.clone();
+        let here = std::thread::current().id();
+        TEST_OPEN_SESSION.with(|slot| *slot.borrow_mut() = Some(Arc::new(move |id, pid| {
+            let worker = std::thread::current().id();
+            entered.send((id.to_owned(), pid, worker)).unwrap();
+            if worker != here {
+                let (lock, cv) = &*wait;
+                let released = cv.wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(30), |go| !*go).unwrap();
+                assert!(*released.0, "release the session lookup");
+            }
+            true
+        })));
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) { TEST_OPEN_SESSION.with(|slot| { slot.borrow_mut().take(); }); }
+        }
+        let _reset = Reset;
+        let (wake, woke) = mpsc::channel();
+        let mut rt = open_worker_window(Arc::new(move || { let _ = wake.send(()); }));
+        let click = |rt: &mut rune::Runtime<State>| {
+            let (x,y) = rt.find("buddy-open").expect("the real Open in the bubble");
+            rt.pointer_down(x,y);
+            rt.pointer_up(x,y);
+            rt.frame(0.05);
+        };
+        click(&mut rt);
+        let (id,pid,worker) = calls.recv_timeout(Duration::from_secs(30)).expect("the real Open asks for its session");
+        assert_eq!((id.as_str(),pid), (SESSION,4242));
+        assert_ne!(worker, here, "the session lookup leaves the overlay thread");
+        assert!(rt.find("buddy-open").is_some(), "the original bubble stays until the answer");
+        click(&mut rt);
+        if new_ask {
+            // A different ask in the same session uses Claude's existing event
+            // path; the new text already paints before the old Open answers.
+            let mut next = fixture(PERMISSION);
+            next["tool_input"]["command"] = json!("another command");
+            rt.update(|s, _| {
+                on_event(s, next, Some(4242), &at(T0 + 1000, NOON));
+            });
+            rt.frame(0.05);
+            assert!(rt.state.bubble.as_ref().is_some_and(|b| b.bubble.body.contains("another command")));
+            assert!(words_in(&rt.elements()).iter().any(|w| w.contains("another command")));
+        }
+        while woke.try_recv().is_ok() {}
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+        let limit = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            rt.update_if(|s, tx| poll(s, 0.3, tx));
+            rt.frame(0.05);
+            if rt.state.open_jobs.is_empty() { break; }
+            woke.recv_timeout(limit.saturating_duration_since(std::time::Instant::now())).expect("the Open answers by wake");
+        }
+        assert!(calls.try_recv().is_err(), "the held button did not start a second lookup");
+        if new_ask {
+            assert!(rt.state.bubble.as_ref().is_some_and(|b| b.bubble.body.contains("another command")),
+                "the previous Open must not dismiss the new ask");
+            assert!(rt.find("buddy-open").is_some());
+        } else {
+            assert!(rt.state.bubble.is_none(), "successful Open dismisses only its own bubble");
+            assert!(rt.find("buddy-open").is_none());
+        }
+    }
+}

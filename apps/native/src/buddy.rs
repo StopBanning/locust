@@ -233,6 +233,7 @@ pub struct State {
     pub chat_titles: HashMap<String, String>,
     sheet_job: Latest<Option<Cells>>,
     hooks_job: Latest<(u64, Status)>,
+    open_jobs: Vec<Opening>,
     /// The menu bar dot and what it last showed: its colour and tooltip, and its menu.
     dot: Option<Box<dyn DotHost>>,
     dot_shown: Option<([u8; 3], String)>,
@@ -308,6 +309,7 @@ impl State {
             chat_titles: HashMap::new(),
             sheet_job: Latest::default(),
             hooks_job: Latest::default(),
+            open_jobs: Vec::new(),
             dot: None,
             dot_shown: None,
             dot_menu_shown: None,
@@ -817,10 +819,15 @@ pub fn pet_dragged(s: &mut State, d: &mut rune::Drag, _tx: &mut Tx) {
 /// as opened ([`open_pressed`]). When there is no pid, no app, or the app would not come forward, the session stays as
 /// it was and a bubble on show for it gains a line saying which folder it is in; with no bubble, a press marks it seen. A second press on the same bubble does too.
 /// `owner` and `bring` are the real ones in the running helper. Whether an app came forward.
+#[cfg(test)]
 pub fn open_in_app(s: &mut State, key: &Key, owner: &dyn Fn(i32) -> Option<i32>, bring: &dyn Fn(i32) -> bool) -> bool {
     let session = s.board.get(key);
     let folder = session.map(|session| session.folder.display().to_string()).unwrap_or_default();
     let brought = session.and_then(|session| session.pid).and_then(owner).is_some_and(bring);
+    finish_open(s, key, &folder, brought)
+}
+
+fn finish_open(s: &mut State, key: &Key, folder: &str, brought: bool) -> bool {
     if brought {
         open_pressed(s, key);
         return true;
@@ -838,13 +845,63 @@ pub fn open_in_app(s: &mut State, key: &Key, owner: &dyn Fn(i32) -> Option<i32>,
     false
 }
 
-/// The Open button and a list row: [`open_in_app`] with the real process table and applications. A session in the
-/// Claude app's Code tab opens at its own chat (Colin, 1 Dec: "actually open the chat that the bubble is for as opposed
-/// to just opening Claude Code"); one in a terminal brings its app forward, as before.
+struct Opening {
+    session: locust_core::buddy::Session,
+    held_event: Option<Value>,
+    job: Latest<bool>,
+}
+
+#[cfg(test)]
+type OpenTest = Arc<dyn Fn(&str, i32) -> bool + Send + Sync>;
+#[cfg(test)]
+thread_local! { static TEST_OPEN_SESSION: std::cell::RefCell<Option<OpenTest>> = const { std::cell::RefCell::new(None) }; }
+
+/// Open can traverse the Claude app's chat tree and wait for a child
+/// process. The Buddy overlay keeps listening while that lookup is out.
 pub fn open_session(s: &mut State, key: &Key) {
+    if s.open_jobs.iter().any(|asked| &asked.session.key == key) { return; }
+    let Some(session) = s.board.get(key).cloned() else { return };
+    let Some(pid) = session.pid else {
+        finish_open(s, key, &session.folder.to_string_lossy(), false);
+        return;
+    };
+    let held_event = held(s, key).map(|ask| ask.event.clone());
+    let job = s.hooks_job.sibling().own_workers();
     let id = key.id.clone();
-    let bring = move |pid: i32| buddy_open::chat_link(&id).is_some_and(|link| buddy_open::open_link(&link)) || buddy_open::bring_forward(pid);
-    open_in_app(s, key, &buddy_open::owner_of, &bring);
+    #[cfg(test)]
+    let stand_in = TEST_OPEN_SESSION.with(|slot| slot.borrow().clone());
+    job.request((id, pid), move |(id, pid)| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(open) = stand_in { return open(&id, pid); }
+            // A session in Claude's Code tab opens its own chat. A terminal
+            // session brings its owning app forward, as before.
+            let bring = |pid| buddy_open::chat_link(&id).is_some_and(|link| buddy_open::open_link(&link)) || buddy_open::bring_forward(pid);
+            buddy_open::owner_of(pid).is_some_and(bring)
+        })).unwrap_or(false)
+    });
+    s.open_jobs.push(Opening { session, held_event, job });
+}
+
+fn poll_open(s: &mut State) -> bool {
+    let mut changed = false;
+    let mut at = 0;
+    while at < s.open_jobs.len() {
+        let Some(brought) = s.open_jobs[at].job.take() else { at += 1; continue };
+        let opened = s.open_jobs.remove(at);
+        let old = opened.session;
+        // The app may already have come forward, but the old press cannot
+        // dismiss a new ask or finish that arrived during its file lookup.
+        let still_this = s.board.get(&old.key).is_some_and(|now| {
+            now.pid == old.pid && now.folder == old.folder && now.since_ms == old.since_ms
+                && now.state == old.state && now.ask == old.ask && now.turn_began_ms == old.turn_began_ms
+        }) && held(s, &old.key).map(|ask| &ask.event) == opened.held_event.as_ref();
+        if still_this {
+            finish_open(s, &old.key, &old.folder.to_string_lossy(), brought);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// The list's last row: what setting up Claude Code adds, for the person to read. Nothing is written. Where Claude
@@ -1457,7 +1514,7 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let now = epoch_ms();
-    let mut changed = false;
+    let mut changed = poll_open(s);
     if let Some(cut) = s.sheet_job.take() {
         if let (Some((cells, rows, tweens)), Some(images)) = (cut, s.images.as_ref()) {
             let cells = cells.into_iter().map(|(at, width, height, rgba)| (at, images.rgba(width, height, rgba))).collect();
