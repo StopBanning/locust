@@ -11,6 +11,9 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 root=Path(__file__).parent
 scenario=(root/'scenario').read_text()
+if (root.parent/'native').is_dir():
+    ledgers=list((root.parent/'native'/'mission-ledger').glob('mission_native_cloud_*.jsonl'))
+    assert len(ledgers)==1 and 'mission.created' in ledgers[0].read_text(), 'launch before durable record'
 with (root/'launches').open('a') as f: f.write('launch\n')
 assert sys.argv[1:7] == ['codespace','ssh','-c','owned-space','--','-L']
 port=int(sys.argv[7].split(':')[0])
