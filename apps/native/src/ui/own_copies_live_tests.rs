@@ -403,3 +403,17 @@ fn job216_worktree_remove_refuses_an_unreadable_fresh_owner_map() {
     assert!(f.tree.exists(),"an unknown owner is not permission to delete the live copy");
     assert!(f.says("That worktree could not be removed."));
 }
+
+
+#[test]
+fn job216_worktree_remove_does_not_repair_a_zero_byte_owner_file_into_permission() {
+    let mut f=Box::new(Fixture::new());
+    assert!(f.says("Remove") && !f.says("In use"));
+    *f.engine.lock().unwrap()=vec!["m_codec".into()];
+    let path=f.rt.state.data.as_ref().unwrap().root().join("teammates.json");
+    std::fs::write(&path,b"").unwrap();
+    f.press("remove");
+    assert!(f.tree.exists(),"a torn owner file is unknown, not nobody");
+    assert!(f.says("That worktree could not be removed."));
+    assert_eq!(std::fs::metadata(&path).unwrap().len(),0,"checking a destructive press never repairs the profile");
+}

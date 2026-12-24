@@ -1177,25 +1177,34 @@ fn owners_from_profiles(electron: Option<&Value>, native: &Value) -> HashMap<Str
     owners
 }
 
-/// The history reader uses a single pair of profile reads for its owner IDs
-/// and names. A missing Electron file is ordinary; an unreadable existing
-/// one is not a known empty import (the window keeps the preceding snapshot).
+/// The history reader and a fresh own-copy decision use one pair of
+/// read-only profile reads for owner IDs and names. Electron's teammate-store.ts:
+/// 469–475,695–708 treats only a missing file as empty. Do not repair a
+/// zero-byte file or use the metadata cache when deciding which turn is live.
 pub fn presentation_owners(store: &Store) -> Result<(HashMap<String, String>, HashMap<String, String>), String> {
-    let native = team(store)?;
-    let path = store.electron().join("teammates.json");
+    use std::io::Read;
     const UNREADABLE: &str = "The teammates file could not be read.";
-    let electron = match std::fs::metadata(&path) {
-        Ok(_) => Some(kept_json(&path).filter(|t| t["teammates"].is_array()
-            && t.get("missionOwners").is_none_or(Value::is_object)).ok_or(UNREADABLE)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return Err(UNREADABLE.into()),
-    };
-    if native.get("missionOwners").is_some_and(|m| !m.is_object()) {
-        return Err(UNREADABLE.into());
+    fn read(path: &Path) -> Result<Option<Value>, String> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(UNREADABLE.into()),
+        };
+        let mut bytes = Vec::new();
+        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
+        if bytes.len() > 2 * 1024 * 1024 { return Err(UNREADABLE.into()); }
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE)?;
+        if value["schemaVersion"] != 1 || !value["teammates"].is_array()
+            || value.get("missionOwners").is_some_and(|m| !m.is_object())
+        { return Err(UNREADABLE.into()); }
+        Ok(Some(value))
     }
-    let ids = owners_from_profiles(electron.as_deref(), &native);
+    let native = read(&store.teammates_json_path().map_err(|_| UNREADABLE)?)?
+        .unwrap_or_else(|| json!({"schemaVersion":1,"teammates":[]}));
+    let electron = read(&store.electron().join("teammates.json"))?;
+    let ids = owners_from_profiles(electron.as_ref(), &native);
     let mut names = HashMap::new();
-    for file in electron.as_deref().into_iter().chain(std::iter::once(&native)) {
+    for file in electron.as_ref().into_iter().chain(std::iter::once(&native)) {
         for row in file["teammates"].as_array().into_iter().flatten() {
             if let (Some(id), Some(name)) = (row["teammateId"].as_str(), row["name"].as_str()) {
                 names.insert(id, name);
