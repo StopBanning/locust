@@ -101,6 +101,8 @@ fn tune_names_the_cost_of_all_three_trials_before_running_them() {
     );
     // Pressing the marked control during the draft cannot start a comparison.
     click(&mut rt, "tune-run-all");
+    rt.update(|s,_| wait_for_run_check_test(s));
+    rt.frame(0.016);
     assert!(rt.state.tune_card.as_ref().unwrap().problem.is_none());
     assert!(rt.state.compare.active_id.is_none());
     rt.update(|s, _| {
@@ -165,6 +167,8 @@ fn tune_runs_the_edited_current_on_the_same_route_and_keeping_it_does_not_save_i
     assert!(rt.state.compare.active_id.is_none(), "editing a draft doesn't launch a trial");
     assert!(!store.root().join("compares.json").exists());
     click(&mut rt, "tune-run-all");
+    rt.update(|s,_| wait_for_run_check_test(s));
+    rt.frame(0.016);
     crate::compare_window_tests::wait_for_compare_file_work(&mut rt);
 
     let cmp_store = locust_core::compare::CompareStore::from_store(&store).unwrap();

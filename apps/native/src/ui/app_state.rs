@@ -759,6 +759,9 @@ pub(super) struct State {
     pub(super) instructions_card: crate::instructions_card::InstructionsCardState,
     pub(super) tune_card: Option<crate::tune_teammate::TuneCardState>,
     pub(super) tune_preparing: Option<(u128, Latest<Option<crate::tune_teammate::Prepared>>)>,
+    pub(super) tune_run_check: Option<crate::tune_teammate::RunCheck>,
+    #[cfg(test)]
+    pub(super) tune_run_hold: Option<Box<dyn FnOnce() + Send>>,
     pub(super) tune_admissions: Vec<crate::tune_teammate::Admission>,
     pub(super) tune_stops: Vec<Latest<()>>,
     pub(super) tune_ledger: crate::tune_teammate::DraftLedger,
@@ -1202,6 +1205,9 @@ impl Default for State {
             instructions_card: crate::instructions_card::InstructionsCardState::default(),
             tune_card: None,
             tune_preparing: None,
+            tune_run_check: None,
+            #[cfg(test)]
+            tune_run_hold: None,
             tune_admissions: Vec::new(),
             tune_stops: Vec::new(),
             tune_ledger: Default::default(),

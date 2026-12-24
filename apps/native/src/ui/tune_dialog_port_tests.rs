@@ -1,11 +1,11 @@
 use super::*;
 use rune::{Env, Runtime};
 
-fn window(card: TuneCardState, store: Option<locust_core::store::Store>) -> Runtime<State> {
+fn window(card: TuneCardState, store: Option<locust_core::store::Store>) -> Box<Runtime<State>> {
     let mut s = State::default();
     s.tune_card = Some(card);
     s.data = store;
-    let mut rt = Runtime::new(s, crate::view, (1280.0, 880.0), Env::new(true, 1.0));
+    let mut rt = Box::new(Runtime::new(s, crate::view, (1280.0, 880.0), Env::new(true, 1.0)));
     settle(&mut rt);
     rt
 }
@@ -84,6 +84,8 @@ fn stale_run_button_does_not_launch_during_a_new_draft() {
     // Press on the old tree after the state changed, before letting the window redraw.
     rt.update(|s, _| s.tune_card.as_mut().unwrap().drafting = true);
     press(&mut rt, "tune-run-all");
+    rt.update(|s,_| wait_for_run_check_test(s));
+    rt.frame(0.016);
     assert!(rt.state.tune_card.as_ref().unwrap().problem.is_none());
     assert!(rt.state.compare.active_id.is_none());
 }
@@ -102,6 +104,8 @@ fn stale_run_button_does_not_run_new_or_changed_words() {
             }
         });
         press(&mut rt, "tune-run-all");
+        rt.update(|s,_| wait_for_run_check_test(s));
+        rt.frame(0.016);
         let card = rt.state.tune_card.as_ref().unwrap();
         // No store is installed; an accidental start reaches the saved-route error.
         assert!(card.problem.is_none(), "an old press reached a card the person had not reviewed");
@@ -139,6 +143,8 @@ fn stale_run_button_rechecks_the_saved_route() {
     assert!(item(&rt, "tune-run-all").focusable);
     save("different");
     press(&mut rt, "tune-run-all");
+    rt.update(|s,_| wait_for_run_check_test(s));
+    rt.frame(0.016);
     let problem = rt.state.tune_card.as_ref().and_then(|c| c.problem.as_deref());
     assert_eq!(problem, Some("That teammate’s model changed. Cancel and open /tune again to review it. Nothing was started."));
     assert!(!store.root().join("compares.json").exists());
@@ -223,5 +229,81 @@ fn tune_covers_the_window_keeps_its_margins_and_fits_a_short_window() {
         assert!(y >= by + 15.5 && y + h <= by + bh - 15.5, "{layout} {size:?}: {y} and {h} in {by} and {bh}");
         assert_eq!(item(&rt, "tune-head").visible[3], 56.0, "{layout} {size:?}: the head");
         assert_eq!(item(&rt, "tune-footer").visible[3], 57.0, "{layout} {size:?}: the foot");
+    }
+}
+
+
+// App.tsx:4968–4983, TuneTeammate.tsx:64–134. The route's real
+// fresh read is held on its worker; one reviewed start, no input while
+// starting, no second press or Cancel, and a refusal stays on its card.
+#[test]
+fn job217_tune_run_holds_the_reviewed_route_checks_off_window_and_refuses_a_change() {
+    use std::sync::mpsc;
+    struct Clean(std::path::PathBuf);
+    impl Drop for Clean { fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); } }
+    for changed_card in [0,1,2] {
+        let root=std::env::temp_dir().join(format!("locust-tune-held-{}",locust_core::invariants::unique_nanos()));
+        let _clean=Clean(root.clone());
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=locust_core::store::Store::new(root.join("native"),root.join("electron")).unwrap();
+        let save=|model:&str| store.save_json("teammates.json",&serde_json::json!({"schemaVersion":1,
+            "teammates":[{"teammateId":"tm_1","name":"Codec","role":"Code & Migrations","route":{"runtime":"codex","model":model,"mode":"ask"}}],
+            "missionOwners":{},"settings":{}})).unwrap();
+        save("sonnet");
+        let mut rt=window(sample_card("codex"),Some(store.clone()));
+        let (wake,woke)=mpsc::channel();
+        rt.state.sending.set_waker(Arc::new(move||{let _=wake.send(());}));
+        let (began,entered)=mpsc::channel();
+        let (release,held)=mpsc::channel();
+        let main=std::thread::current().id();
+        rt.state.tune_run_hold=Some(Box::new(move||{
+            let worker=std::thread::current().id();
+            began.send(worker).unwrap();
+            if worker!=main {held.recv_timeout(Duration::from_secs(30)).expect("release the route read");}
+        }));
+        let ask=rt.state.tune_card.as_ref().unwrap().ask.text.clone();
+        press(&mut rt,"tune-run-all");
+        assert_ne!(entered.recv_timeout(Duration::from_secs(30)).expect("Run all three reached its route reader"),main);
+        assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("Starting…")));
+        for key in ["tune-ask","tune-current-input","tune-work-input","tune-know-input","tune-cancel","tune-close","tune-run-all"] {
+            assert!(!item(&rt,key).focusable,"{key} must be held while starting");
+        }
+        rt.update(|s,_|s.tune_run_hold=Some(Box::new(||panic!("duplicate route check"))));
+        press(&mut rt,"tune-run-all");
+        assert!(rt.state.tune_run_hold.is_some());
+        rt.update(|s,_|s.tune_run_hold=None);
+        press(&mut rt,"tune-cancel");
+        press(&mut rt,"tune-close");
+        rt.key(rune::Key::Escape.into()); rt.frame(0.016);
+        assert!(rt.state.tune_card.is_some(),"a starting card cannot be cancelled");
+        press(&mut rt,"tune-ask");
+        rt.key(rune::Key::Text("these are not reviewed".into()).into()); rt.frame(0.016);
+        assert_eq!(rt.state.tune_card.as_ref().unwrap().ask.text,ask);
+        save("different");
+        if changed_card == 1 {
+            // A stale answer cannot refuse or launch for a replacement card.
+            rt.update(|s,_|s.tune_card=Some(sample_card("codex")));
+            rt.frame(0.016);
+        } else if changed_card == 2 {
+            // A state change that overtook the accepted input cannot be
+            // treated as a reviewed prompt even if its card identity holds.
+            rt.update(|s,_|s.tune_card.as_mut().unwrap().ask.replace_text("Other words"));
+            rt.frame(0.016);
+        }
+        while woke.try_recv().is_ok() {}
+        release.send(()).unwrap();
+        let until=std::time::Instant::now()+Duration::from_secs(30);
+        loop {
+            rt.update_if(|s,_|poll_run_check(s));
+            rt.frame(0.016);
+            if rt.state.tune_run_check.is_none(){break;}
+            woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the route answer woke the modal");
+        }
+        assert!(rt.state.compare.active_id.is_none()&&!crate::compare_view::file_work_busy(&rt.state));
+        assert!(!store.root().join("compares.json").exists(),"no comparison was started");
+        let card=rt.state.tune_card.as_ref().unwrap();
+        assert!(!card.starting&&item(&rt,"tune-run-all").focusable);
+        if changed_card != 0 {assert!(card.problem.is_none());}
+        else {assert_eq!(card.problem.as_deref(),Some("That teammate’s model changed. Cancel and open /tune again to review it. Nothing was started."));}
     }
 }
