@@ -212,7 +212,7 @@ impl Registration {
                     std::thread::spawn(move || {
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                        let result = (|| -> Result<Value, String> {
+                        let result = (|| -> Result<String, String> {
                             let mut line = String::new();
                             BufReader::new(&stream)
                                 .take(262145)
@@ -232,10 +232,11 @@ impl Registration {
                                     || cancel.load(Ordering::Relaxed)
                                     || Instant::now() >= deadline
                             };
-                            call_registered(&target, &mission, &teammate, &folder, &channel, &v, &cancelled)
+                            let call = |v: &Value| call_registered(&target, &mission, &teammate, &folder, &channel, v, &cancelled);
+                            call(&v).map(|answer| spoken(v["name"].as_str().unwrap_or_default(), &v["arguments"], &answer, &call))
                         })();
                         let answer = match result {
-                            Ok(v) => json!({"content":[{"type":"text","text":v.to_string()}]}),
+                            Ok(v) => json!({"content":[{"type":"text","text":v}]}),
                             Err(e) => {
                                 json!({"isError":true,"content":[{"type":"text","text":e}]})
                             }
@@ -277,8 +278,61 @@ fn call_registered(target: &Target, mission: &str, teammate: &str, folder: &Path
         args["url"] = json!(u.as_str());
     }
     let name = v["name"].as_str().unwrap_or_default();
-    target.call(teammate, folder, name, &args,
-        &|title, detail, stopped| channel.ask_browser(mission, title, detail, stopped), cancelled)
+    let ask = |title: &str, detail: &str, stopped: &dyn Fn() -> bool| channel.ask_browser(mission, title, detail, stopped);
+    target.call(teammate, folder, name, &args, &ask, cancelled)
+}
+/// The words a teammate reads: the answer itself, and after a click, a key or typing the page as it then is
+/// (browser-host.ts:873-1016). A page that cannot be read again, as one that is loading, never makes the action that
+/// was done look as if it failed.
+#[cfg(unix)]
+pub(crate) fn spoken(name: &str, args: &Value, answer: &Value, read: &dyn Fn(&Value) -> Result<Value, String>) -> String {
+    let page = |page: &Value| page_text(args["tab_id"].as_str(), page);
+    match name {
+        "browser_read" => page(answer),
+        "browser_click" | "browser_type" | "browser_press" | "browser_select" => {
+            std::thread::sleep(Duration::from_millis(80));
+            read(&json!({"name": "browser_read", "arguments": {"tab_id": args["tab_id"]}}))
+                .map_or_else(|_| "Done. The page is changing. Call browser_read to see it.".into(), |now| page(&now))
+        }
+        "browser_open" => match answer["opened"].as_str() {
+            Some(url) => format!("Opened {url}. Call browser_read to see it."),
+            None => answer.to_string(),
+        },
+        _ => answer.to_string(),
+    }
+}
+/// browser.ts `formatBrowserPageSnapshot`: a page as a teammate reads it, each thing it can use with its ref.
+#[cfg(any(unix, test))]
+pub(crate) fn page_text(tab: Option<&str>, page: &Value) -> String {
+    let said = |of: &Value, key: &str| of[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let mut lines = vec![
+        format!("Title: {}", said(page, "title").unwrap_or_else(|| "(Untitled)".into())),
+        format!("URL: {}", said(page, "url").unwrap_or_else(|| "about:blank".into())),
+    ];
+    lines.extend(tab.map(|tab| format!("Tab: {tab}")));
+    let elements = page["elements"].as_array().map_or(&[][..], Vec::as_slice);
+    lines.push(String::new());
+    lines.push(if elements.is_empty() { "Interactive elements: (none)" } else { "Interactive elements:" }.into());
+    for el in elements {
+        let (role, name) = (said(el, "role").unwrap_or_default(), said(el, "name"));
+        let mut parts = vec![format!("- [ref={}] {role}", el["ref"].as_str().unwrap_or("?"))];
+        parts.extend(name.as_ref().map(|name| format!("\"{name}\"")));
+        parts.extend(said(el, "type").filter(|kind| *kind != role).map(|kind| format!("type={kind}")));
+        parts.extend(said(el, "placeholder").filter(|hint| Some(hint) != name.as_ref()).map(|hint| format!("placeholder=\"{hint}\"")));
+        if el["sensitive"] == true {
+            parts.push("(sensitive field)".into());
+        } else {
+            parts.extend(said(el, "value").map(|value| format!("value=\"{value}\"")));
+        }
+        parts.extend(el["checked"].as_bool().map(|on| if on { "checked" } else { "unchecked" }.into()));
+        if el["disabled"] == true { parts.push("disabled".into()); }
+        if el["submit"] == true { parts.push("submits-form".into()); }
+        parts.extend(said(el, "href").map(|href| format!("-> {href}")));
+        lines.push(parts.join(" "));
+    }
+    lines.extend([String::new(), "Visible text:".into()]);
+    lines.push(page["text"].as_str().map(str::trim).filter(|text| !text.is_empty()).unwrap_or("(empty page)").into());
+    lines.join("\n")
 }
 #[cfg(any(unix, test))]
 fn tab_id(args: &Value, host: &crate::browser::Host, profile: &Profile) -> Result<u64, String> {

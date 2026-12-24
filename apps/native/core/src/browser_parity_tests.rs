@@ -370,3 +370,53 @@ fn forgets_them_the_teammates_tabs_close_and_its_partition_is_cleared_the_shared
     assert!(host.forgotten.contains(&wren));
     assert!(host.clearing.contains(&wren));
 }
+
+// case: formats bounded accessibility snapshots with @eN references for teammate read calls
+#[test]
+fn formats_bounded_accessibility_snapshots_with_en_references_for_teammate_read_calls() {
+    let page = serde_json::json!({"title": "Example Page", "url": "https://example.com", "text": " Welcome to Example Page.\n", "elements": [
+        {"ref": "@e1", "role": "link", "tag": "a", "name": "More information", "href": "https://example.com/more", "type": "", "placeholder": "", "submit": false, "disabled": false, "sensitive": false},
+        {"ref": "@e2", "role": "textbox", "tag": "input", "name": "Email", "type": "email", "placeholder": "you@example.com", "value": "typed here", "submit": true},
+        {"ref": "@e3", "role": "textbox", "name": "Password", "type": "password", "value": "never told", "sensitive": true, "disabled": true},
+        {"ref": "@e4", "role": "checkbox", "name": "Remember me", "type": "checkbox", "checked": false},
+        {"ref": "@e5", "role": "checkbox", "name": "Send news", "type": "checkbox", "checked": true},
+    ]});
+    assert_eq!(crate::browser_tools::page_text(Some("tab_1"), &page), "Title: Example Page
+URL: https://example.com
+Tab: tab_1
+
+Interactive elements:
+- [ref=@e1] link \"More information\" -> https://example.com/more
+- [ref=@e2] textbox \"Email\" type=email placeholder=\"you@example.com\" value=\"typed here\" submits-form
+- [ref=@e3] textbox \"Password\" type=password (sensitive field) disabled
+- [ref=@e4] checkbox \"Remember me\" unchecked
+- [ref=@e5] checkbox \"Send news\" checked
+
+Visible text:
+Welcome to Example Page.");
+    assert_eq!(
+        crate::browser_tools::page_text(None, &serde_json::json!({"title": "", "url": "", "text": "  ", "elements": []})),
+        "Title: (Untitled)\nURL: about:blank\n\nInteractive elements: (none)\n\nVisible text:\n(empty page)"
+    );
+}
+
+/// After a click the teammate reads the page as it now is; a page still loading never reads as a click that failed.
+#[cfg(unix)]
+#[test]
+fn an_action_answers_with_the_page_after_it_and_a_page_still_loading_is_not_a_failure() {
+    use crate::browser_tools::spoken;
+    use serde_json::json;
+    let args = json!({"ref": "@e1", "tab_id": "tab_2"});
+    let done = json!({"ok": true});
+    for name in ["browser_click", "browser_type", "browser_press", "browser_select"] {
+        let asked = std::cell::RefCell::new(json!(null));
+        let after = spoken(name, &args, &done, &|call| { *asked.borrow_mut() = call.clone(); Ok(json!({"title": "Next", "url": "https://example.com/next", "text": "Here."})) });
+        assert!(after.starts_with("Title: Next\nURL: https://example.com/next\nTab: tab_2\n"), "{name}: {after}");
+        assert_eq!(*asked.borrow(), json!({"name": "browser_read", "arguments": {"tab_id": "tab_2"}}), "{name}");
+    }
+    assert_eq!(spoken("browser_click", &args, &done, &|_| Err("The browser action did not complete. Nothing was retried.".into())), "Done. The page is changing. Call browser_read to see it.");
+    // What changed nothing on the page does not read it.
+    let never = |_: &serde_json::Value| -> Result<serde_json::Value, String> { panic!("read the page") };
+    assert_eq!(spoken("browser_tabs", &json!({}), &json!([{"id": "tab_1"}]), &never), r#"[{"id":"tab_1"}]"#);
+    assert_eq!(spoken("browser_open", &json!({}), &json!({"opened": "https://example.com/"}), &never), "Opened https://example.com/. Call browser_read to see it.");
+}
