@@ -4805,10 +4805,14 @@ mod tests {
         puts: AtomicU64,
         deletes: AtomicU64,
         copies: AtomicU64,
+        manifest: Mutex<Option<Vec<u8>>>,
     }
     impl locust_core::profile_sync::SyncRemote for AccountRemote {
-        fn put(&self, _: &str, _: &[u8]) -> Result<(), locust_core::profile_sync::SyncRefused> {
+        fn put(&self, id: &str, bytes: &[u8]) -> Result<(), locust_core::profile_sync::SyncRefused> {
             self.puts.fetch_add(1, Ordering::SeqCst);
+            if id == locust_core::profile_sync::manifest_id() {
+                *self.manifest.lock().unwrap() = Some(bytes.to_vec());
+            }
             let gate = self.put_gate.lock().unwrap().take();
             if let Some(gate) = gate { gate(); }
             Ok(())
@@ -4863,6 +4867,12 @@ mod tests {
     }
     fn account_window(store: locust_core::store::Store, relay: &FakeRelay,
         secrets: Arc<AccountSecrets>, remote: Arc<AccountRemote>) -> Box<rune::Runtime<State>> {
+        account_window_with_clock(store, relay, secrets, remote, None, Arc::new(|| Ok(Vec::new())))
+    }
+    fn account_window_with_clock(store: locust_core::store::Store, relay: &FakeRelay,
+        secrets: Arc<AccountSecrets>, remote: Arc<AccountRemote>,
+        now: Option<Arc<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>>,
+        running: Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>) -> Box<rune::Runtime<State>> {
         let mut s = State::default();
         s.browser.initialized = true;
         s.engine = Some(Kind::Native);
@@ -4880,7 +4890,8 @@ mod tests {
                     "the fake HTTPS relay receives the authenticated phone's own account");
                 remote.clone() as Arc<dyn locust_core::profile_sync::SyncAccountRemote>
             }),
-            busy: Arc::new(|| false),
+            running,
+            now,
         });
         let mut rt = Box::new(rune::Runtime::new(s, |s, _| {
             let p = Palette::new(true);
@@ -4903,6 +4914,122 @@ mod tests {
         account_pump(rt, "the same account appears", |s|
             s.settings_panel.account.status.signed_in.as_ref().is_some_and(|a| a.login=="fixture")
                 && crate::your_account_section::test_idle(s));
+    }
+
+    #[test]
+    fn job217_account_automatically_syncs_only_after_quiet_busy_and_unknown_and_tells_while_held() {
+        use locust_core::profile_sync::{manifest_id,open_file,sync_keys};
+        use locust_core::your_account::{AccountSyncState,ACCOUNT_LOOK_MS};
+        use locust_core::profile_sync::SYNC_QUIET_MS;
+        let (_root, store) = temp_store("account-quiet-clock");
+        let relay = FakeRelay::new();
+        let secrets = Arc::new(AccountSecrets::default());
+        let remote = Arc::new(AccountRemote::default());
+        let wall = Arc::new(AtomicU64::new(1_800_000_000_000));
+        let now = wall.clone();
+        let running = Arc::new(Mutex::new(Ok(vec!["m_fixture".to_owned()])));
+        let runs = running.clone();
+        let lease_gate = Arc::new(Mutex::new(None::<Box<dyn FnOnce() + Send>>));
+        let gate = lease_gate.clone();
+        let mut rt = account_window_with_clock(store, &relay, secrets.clone(), remote.clone(),
+            Some(Arc::new(move || chrono::DateTime::from_timestamp_millis(now.load(Ordering::SeqCst) as i64).unwrap())),
+            Arc::new(move || {
+                let held = gate.lock().unwrap().take();
+                if let Some(held) = held { held(); }
+                runs.lock().unwrap().clone()
+            }));
+        account_sign_in(&mut rt, &relay);
+        press_key(&mut rt,"account-switch");
+        account_pump(&mut rt,"sync turned on",|s| crate::your_account_section::test_idle(s)
+            && s.settings_panel.account.status.sync==AccountSyncState::On);
+        fn clock(rt: &mut rune::Runtime<State>, at: f64) {
+            rt.update(|s,tx| { crate::your_account_section::poll(s, at, tx); });
+            rt.frame(0.016);
+        }
+        fn idle_at(rt: &mut rune::Runtime<State>, at: f64) {
+            let end=std::time::Instant::now()+Duration::from_secs(30);
+            loop {
+                clock(rt, at);
+                if crate::your_account_section::test_idle(&rt.state) { break; }
+                assert!(std::time::Instant::now()<end,"account clock work answered");
+                std::thread::yield_now();
+            }
+        }
+
+        wall.fetch_add(SYNC_QUIET_MS-1,Ordering::SeqCst);
+        idle_at(&mut rt, 59.999);
+        assert_eq!(remote.puts.load(Ordering::SeqCst),0,"the quiet deadline has not arrived");
+        let (reading,release)=account_gate(&lease_gate);
+        wall.fetch_add(1,Ordering::SeqCst);
+        clock(&mut rt,60.0);
+        let end=std::time::Instant::now()+Duration::from_secs(30);
+        let reader=loop {
+            if let Ok(reader)=reading.try_recv() { break reader; }
+            clock(&mut rt,60.0);
+            assert_eq!(remote.puts.load(Ordering::SeqCst),0,"no push before the fresh live-run read");
+            assert!(!crate::your_account_section::test_idle(&rt.state),"the due worker must actually ask the live-run gate");
+            assert!(std::time::Instant::now()<end,"the live-run gate was reached");
+            std::thread::yield_now();
+        };
+        assert_ne!(reader,std::thread::current().id());
+        assert!(rt.find("account-switch").is_some(),"the window still draws while its fresh busy read is held");
+        release.send(()).unwrap();
+        idle_at(&mut rt,60.0);
+        assert_eq!(remote.puts.load(Ordering::SeqCst),0,"an active run delays automatic sync");
+
+        *running.lock().unwrap()=Err("unknown".into());
+        wall.fetch_add(SYNC_QUIET_MS,Ordering::SeqCst);
+        idle_at(&mut rt,120.0);
+        assert_eq!(remote.puts.load(Ordering::SeqCst),0,"an unknown live list is busy, not empty");
+        *running.lock().unwrap()=Ok(Vec::new());
+
+        let (writing,finish)=account_gate(&remote.put_gate);
+        wall.fetch_add(SYNC_QUIET_MS,Ordering::SeqCst);
+        clock(&mut rt,180.0);
+        assert_ne!(writing.recv_timeout(Duration::from_secs(30)).unwrap(),std::thread::current().id());
+        clock(&mut rt,180.0);
+        assert!(all_text(&rt.elements()).contains("Syncing now."),"the core changed event drew the live sync before the worker receipt");
+        assert!(!account_element(&rt,"account-sync-now").focusable);
+        finish.send(()).unwrap();
+        idle_at(&mut rt,180.0);
+        let first=remote.puts.load(Ordering::SeqCst);
+        assert!(first>0 && rt.state.settings_panel.account.status.last_synced.is_some());
+
+        // The actual encrypted manifest names this OS host, without printing
+        // its name or key. A Mac launched from Finder needs no HOSTNAME env.
+        let key=locust_core::relay_crypto::from_base64url(secrets.kept.lock().unwrap().as_ref().unwrap()).unwrap();
+        let keys=sync_keys(&key,42).unwrap();
+        let boxed=remote.manifest.lock().unwrap().clone().unwrap();
+        let clear=open_file(&keys,&manifest_id(),&boxed).unwrap();
+        let manifest:serde_json::Value=serde_json::from_slice(&clear).unwrap();
+        let host=locust_core::build_info::host_name().unwrap_or_else(||"This computer".into());
+        let expected=if host.to_ascii_lowercase().ends_with(".local") { &host[..host.len()-6] } else { &host };
+        assert!(manifest["computer"].as_str()==Some(expected),"the encrypted copy carries the OS host name");
+
+        // The ten-minute account look touches the quiet schedule even though
+        // the first push finished and there is no running job to poll.
+        wall.fetch_add(ACCOUNT_LOOK_MS-3*SYNC_QUIET_MS,Ordering::SeqCst);
+        idle_at(&mut rt,ACCOUNT_LOOK_MS as f64/1000.0);
+        assert_eq!(remote.puts.load(Ordering::SeqCst),first);
+        wall.fetch_add(SYNC_QUIET_MS,Ordering::SeqCst);
+        idle_at(&mut rt, (ACCOUNT_LOOK_MS+SYNC_QUIET_MS) as f64/1000.0);
+        assert!(remote.puts.load(Ordering::SeqCst)>first,"the periodic touch armed the next automatic push");
+
+        // Start a new mounted owner against the already saved 'on' record:
+        // start must arm a push without another user toggle.
+        let before=remote.puts.load(Ordering::SeqCst);
+        let deps=rt.state.settings_panel.account.test_deps.take().unwrap();
+        crate::your_account_section::dispose(&mut rt.state);
+        rt.state.settings_panel.account=Default::default();
+        rt.state.settings_panel.account.test_deps=Some(deps);
+        rt.update(|s,_|crate::your_account_section::setup(s,Arc::new(||{})));
+        idle_at(&mut rt,0.0);
+        assert!(rt.find("account-switch").is_some());
+        wall.fetch_add(SYNC_QUIET_MS,Ordering::SeqCst);
+        idle_at(&mut rt,60.0);
+        assert!(remote.puts.load(Ordering::SeqCst)>before,"the next owner started its saved on-account's quiet schedule");
+        crate::your_account_section::dispose(&mut rt.state);
+        dispose(&mut rt.state);
     }
 
     #[test]

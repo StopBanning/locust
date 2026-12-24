@@ -62,7 +62,8 @@ struct AccountOwner {
 pub(crate) struct TestAccountDeps {
     pub secrets: Arc<dyn SecretBox>,
     pub remote: Arc<dyn Fn(&AccountLink) -> Arc<dyn SyncAccountRemote> + Send + Sync>,
-    pub busy: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub running: Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>,
+    pub now: Option<Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -115,6 +116,25 @@ pub(crate) fn setup(s: &mut State, waker: Waker) {
     *acct.event_waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(waker);
 }
 
+/// The same OS host name Electron uses (index.ts:10874), not a shell
+/// environment variable which Finder-launched apps need not have.
+pub(crate) fn account_computer_name() -> String {
+    let mut name = locust_core::build_info::host_name().unwrap_or_else(|| "This computer".into());
+    if name.as_bytes().get(name.len().saturating_sub(6)..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(b".local")) {
+        name.truncate(name.len() - 6);
+    }
+    name
+}
+
+fn account_now(_s: &AccountPanelState) -> DateTime<Utc> {
+    #[cfg(test)]
+    if let Some(now) = _s.test_deps.as_ref().and_then(|deps| deps.now.as_ref()) {
+        return now();
+    }
+    Utc::now()
+}
+
 fn owner(s: &State, profile: PathBuf) -> AccountOwner {
     let source = s.phone_anywhere_link.account_link_source(profile.clone());
     let expected = Arc::new(Mutex::new(None::<Identity>));
@@ -127,12 +147,13 @@ fn owner(s: &State, profile: PathBuf) -> AccountOwner {
     #[cfg(test)]
     let deps = s.settings_panel.account.test_deps.as_ref().expect("stand-in account owner");
     #[cfg(test)]
-    let (secrets, remote, busy) = (deps.secrets.clone(), Some(deps.remote.clone()), deps.busy.clone());
+    let (secrets, remote, running, now) = (deps.secrets.clone(), Some(deps.remote.clone()), deps.running.clone(), deps.now.clone());
     #[cfg(not(test))]
-    let (secrets, remote, busy) = (
+    let (secrets, remote, running, now) = (
         locust_core::own_models::secrets(),
         None::<Arc<dyn Fn(&AccountLink) -> Arc<dyn SyncAccountRemote> + Send + Sync>>,
-        Arc::new(|| locust_core::engine_api::api().running_now().map_or(true, |runs| !runs.is_empty())) as Arc<dyn Fn() -> bool + Send + Sync>,
+        Arc::new(|| locust_core::engine_api::api().running_now()) as Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>,
+        None,
     );
     let host = Arc::new(YourAccount::new(YourAccountOptions {
         profile: profile.clone(),
@@ -143,15 +164,11 @@ fn owner(s: &State, profile: PathBuf) -> AccountOwner {
             live().filter(|link| link.room == identity.0 && link.user == identity.1)
         }),
         secrets,
-        computer: Arc::new(|| {
-            let name = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"))
-                .unwrap_or_else(|_| "This computer".into());
-            name.strip_suffix(".local").unwrap_or(&name).to_owned()
-        }),
+        computer: Arc::new(account_computer_name),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
-        busy,
+        busy: Arc::new(move || running().map_or(true, |runs| !runs.is_empty())),
         remote,
-        now: None,
+        now,
         quiet_ms: None,
         copies_fresh_ms: if cfg!(test) { Some(0) } else { None },
         ask_for_ms: None,
@@ -359,7 +376,7 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return true;
     }
     if on && let Some(due) = acct.owner.as_ref().unwrap().host.sync_due_at() {
-        let wall = Utc::now().timestamp_millis().max(0) as u64;
+        let wall = account_now(acct).timestamp_millis().max(0) as u64;
         if due <= wall { start_work(acct, scope.clone(), Work::SyncDue); return true; }
         tx.wake_after(Duration::from_millis(due - wall));
     }
