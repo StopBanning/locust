@@ -133,7 +133,10 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.remote_control.take().is_some();
     }
     let answer = if finished {
-        service.answer.lock().unwrap_or_else(|e| e.into_inner()).take()
+        let answer = service.answer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // A toggle that completed after its card unmounted still affected the
+        // server, but this new mount asks afresh (React's effect in :13–24).
+        if first { None } else { answer }
     } else {
         read.job.take()
     };

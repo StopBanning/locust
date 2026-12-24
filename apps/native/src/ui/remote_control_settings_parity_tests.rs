@@ -232,3 +232,71 @@ fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
     rt.frame(0.0);
     assert!(words(&rt).starts_with("Off."));
 }
+
+/// The status interval of RemoteControlSetting.tsx:13–24 awaits the host.
+/// A real server launch may hold the host's snapshot lock. While it does,
+/// the window must still draw and let the Settings search accept input.
+#[test]
+fn job210_remote_status_read_does_not_freeze_the_window_behind_a_held_launch() {
+    use locust_core::remote_control::{Events, Launcher, Owned};
+    use std::sync::mpsc;
+    struct Held {
+        arrive: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Launcher for Held {
+        fn discover(&self) -> Result<Option<PathBuf>, String> { Ok(Some(PathBuf::from("fixture-claude"))) }
+        fn spawn(&self, _: &std::path::Path, _: &[&str], _: &std::path::Path, _: Events) -> Result<Box<dyn Owned>, String> {
+            self.arrive.send(()).unwrap();
+            self.release.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("fixture launch release");
+            Err("fixture ended".into())
+        }
+        fn open_setup(&self, _: &std::path::Path, _: &std::path::Path) -> Result<(), String> { panic!("no real terminal") }
+    }
+    struct Reset(Option<Service>);
+    impl Drop for Reset {
+        fn drop(&mut self) { TEST_SERVICE.with(|slot| slot.replace(self.0.take())); }
+    }
+    let (arrive, entered) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    let control = RemoteControl::new(Arc::new(Held { arrive, release: Mutex::new(gate) }), Box::new(PathBuf::new));
+    let _reset = Reset(TEST_SERVICE.with(|slot| slot.replace(Some(Service {
+        control, folder: Arc::new(Mutex::new(PathBuf::new())), pending: Arc::new(AtomicU8::new(0)), answer: Arc::new(Mutex::new(None)),
+    }))));
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Settings);
+    s.settings_panel.page = Some(SettingsPageId::Runtimes);
+    s.settings_panel.agents = Some(vec![found_claude(true)]);
+    s.window_focused = false;
+    let (wake, woken) = mpsc::channel();
+    set_waker(&mut s, Arc::new(move || { let _ = wake.send(()); }));
+    let mut rt = Runtime::new(s, crate::view, (1219.0, 1400.0), Env::new(true, 1.0));
+    rt.set_system_reduced_motion(true);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.0);
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    rt.frame(0.0);
+    assert!(rt.accessibility_action("remote-control-switch", rune::accesskit::Action::Click, None));
+    entered.recv_timeout(Duration::from_secs(30)).expect("real toggle reached the stand-in launcher");
+    // The launcher owns the snapshot lock for this entire interval. The UI
+    // cannot demand a synchronous snapshot; the read must wait off-thread.
+    rt.frame(1.001);
+    assert!(!get(&rt.elements(), "remote-control-switch").focusable);
+    let (x, y) = rt.find("settings-search").expect("search is still drawn");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.paste("Claude");
+    rt.frame(0.0);
+    assert_eq!(rt.state.settings_panel.search.text, "Claude");
+    assert!(rt.find("remote-control-switch").is_some(), "search still shows the AI agents section");
+    release.send(()).expect("the launcher was still held as input was accepted");
+    // Either the held status read or the direct toggle receipt can wake first.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        woken.recv_timeout(left).expect("the worker wakes a window that received no new input");
+        rt.frame(0.0);
+        if rt.elements().iter().any(|e| e.text.as_deref() == Some("fixture ended"))
+            && get(&rt.elements(), "remote-control-switch").focusable { break; }
+    }
+}
