@@ -466,6 +466,7 @@ fn job218_import_fixture() -> (crate::tests::TempDir,store::Store,PathBuf,Box<Ru
     let mut s=state();
     s.data=Some(dest.clone());
     s.people_panel.team["teammates"][0]["name"]=json!("Held");
+    s.people_panel.team["teammates"][0]["createdAt"]=json!("2026-11-01T00:00:00Z");
     s.people_panel.team["teammates"].as_array_mut().unwrap().truncate(1);
     s.teammates.truncate(1);
     s.teammates[0].name="Held".into();
@@ -664,4 +665,21 @@ fn job218_p191_a_home_import_does_not_take_a_later_visit_back_to_team() {
     assert!(crate::pages::is(&rt.state,crate::pages::Page::Home),"an older Home press cannot take over a newer visit");
     assert_eq!(rt.state.teammates.len(),2);
     assert_eq!(rt.state.people_panel.team_notice.as_deref(),Some("Added Wren, Otto from the team card."));
+}
+
+#[test]
+fn job218_p191_a_refused_image_keeps_the_cards_and_says_why() {
+    let (_dir,dest,path,mut rt)=job218_import_fixture();
+    std::fs::write(&path,b"not a picture").unwrap();
+    let before=people::team(&dest).unwrap();
+    let (wake,woke)=std::sync::mpsc::channel();
+    rt.state.waiting.set_waker(std::sync::Arc::new(move||{let _=wake.send(());}));
+    rt.state.home.first_launch_done=false;
+    press(&mut rt,"team-import-image");
+    rt.resolve_file_dialog(Some(path)).unwrap();rt.frame(0.05);
+    job218_import_poll(&mut rt,&woke);
+    assert_eq!(info(&rt,"team-notice").text.as_deref(),Some("That image is not a Locust team card: it carries no team."));
+    assert!(rt.find("team-edit-tm_wren").is_some());
+    assert_eq!(people::team(&dest).unwrap(),before);
+    assert!(!rt.state.home.first_launch_done,"a refused import does not finish first launch");
 }
