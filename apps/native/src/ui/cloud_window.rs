@@ -146,6 +146,7 @@ pub(crate) struct CloudWindow {
     restore_failed: std::collections::HashMap<String, String>,
     restore_wait: Option<(String, String, Arc<dyn Answer>)>,
     check_owner: Option<String>,
+    check_teammate: Option<String>,
     last_choice_box: Option<String>,
     check_path: Option<PathBuf>,
     /// The pull request's message on each change card, lent to its box.
@@ -560,13 +561,17 @@ fn version_of(s: &State, runtime: &str) -> Option<String> {
 pub(crate) fn check_folder(s: &mut State, agent: Option<CloudAgent>) {
     if !s.cloud_computer.switch { return; }
     let Some(folder) = folder(s) else { return };
-    check_at(s, agent, folder);
+    let owner = composer_key(s);
+    let teammate = crate::composer_target(s).map(|t| t.teammate.name.clone());
+    check_at(s, agent, folder, owner, teammate);
 }
 
-fn check_at(s: &mut State, agent: Option<CloudAgent>, folder: PathBuf) {
+fn check_at(s: &mut State, agent: Option<CloudAgent>, folder: PathBuf,
+    owner: Option<String>, teammate: Option<String>) {
     if !s.cloud_computer.switch || policy_refusal().is_some() { return; }
     s.cloud_computer.generation += 1;
-    s.cloud_computer.check_owner = composer_key(s);
+    s.cloud_computer.check_owner = owner;
+    s.cloud_computer.check_teammate = teammate;
     s.cloud_computer.check_path = Some(folder.clone());
     let generation = s.cloud_computer.generation;
     if let Ok(answer) = ask(s, Request::ForFolder(folder)) {
@@ -630,7 +635,9 @@ pub(crate) fn press(s: &mut State, action: crate::cloud_setup::Action) {
         Action::CheckAgain => {
             let agent = setup.agent;
             if let Some(folder) = setup.folder {
-                check_at(s, agent, folder);
+                let owner = s.cloud_computer.check_owner.clone();
+                let teammate = s.cloud_computer.check_teammate.clone();
+                check_at(s, agent, folder, owner, teammate);
             }
         }
         // :11773-11780; a window still making a computer has no Close (cloud_setup.rs `modal`).
@@ -644,9 +651,16 @@ fn close_setup(s: &mut State) {
     if s.cloud_computer.setup.as_ref().is_some_and(|d| !matches!(d.phase,
         crate::cloud_setup::Phase::Ready | crate::cloud_setup::Phase::SignedIn { .. }))
     {
-        unchoose(s);
+        if let Some(key) = s.cloud_computer.check_owner.clone() {
+            s.cloud_computer.choices.insert(key, None);
+        } else {
+            unchoose(s);
+        }
     }
     s.cloud_computer.setup = None;
+    s.cloud_computer.check_owner = None;
+    s.cloud_computer.check_teammate = None;
+    s.cloud_computer.check_path = None;
     s.cloud_computer.generation += 1;
 }
 
@@ -738,7 +752,11 @@ fn land(s: &mut State, kind: Kind, answer: Result<Reply, CloudComputerError>) {
     use crate::cloud_setup::Phase;
     let current = s.cloud_computer.setup.clone();
     let repo = current.as_ref().and_then(|d| d.repo.clone());
-    let folder = s.cloud_computer.check_path.clone().or_else(|| current.as_ref().and_then(|d| d.folder.clone()));
+    let folder = if matches!(kind, Kind::Check(_)) {
+        s.cloud_computer.check_path.clone()
+    } else {
+        current.as_ref().and_then(|d| d.folder.clone()).or_else(|| s.cloud_computer.check_path.clone())
+    };
     let checked_agent = match kind {
         Kind::Check(agent) => agent,
         _ => current.as_ref().and_then(|d| d.agent),
@@ -792,7 +810,8 @@ pub(crate) fn setup_layer(s: &State, p: &Palette) -> Option<El> {
     let d = s.cloud_computer.setup.as_ref()?;
     let platform = locust_core::machine_words::this_platform();
     let machine = locust_core::machine_words::machine_words(Some(platform)).computer;
-    let teammate = crate::selected_conversation(s).map(|(t, _)| t.name.clone());
+    let teammate = s.cloud_computer.check_teammate.clone()
+        .or_else(|| crate::selected_conversation(s).map(|(t, _)| t.name.clone()));
     Some(crate::cloud_setup::view(
         crate::cloud_setup::Dialog {
             phase: d.phase,

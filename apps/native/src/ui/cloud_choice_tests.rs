@@ -112,7 +112,7 @@ fn kind(rt: &Runtime<State>, expected: &str, hint: &str) {
 
 fn placeholder(rt: &Runtime<State>, expected: &str) {
     let tree = rt.accessibility_tree();
-    let node = tree.nodes.iter().find(|(_, node)| node.author_id() == Some("composer")).unwrap().1;
+    let node = &tree.nodes.iter().find(|(_, node)| node.author_id() == Some("composer")).unwrap().1;
     assert_eq!(node.placeholder(), Some(expected));
 }
 
@@ -145,7 +145,8 @@ fn job212_a_makers_keep_cloud_and_offer_their_agent_on_the_computer_before_backg
         world.cloud.last(check).answer(Ok(ask_reply()));
         poll_cloud(&mut rt);
         // The setup screen names the selected agent, not some other maker.
-        assert_eq!(rt.state.cloud_computer.setup.as_ref().and_then(|d| d.agent), Some(agent));
+        assert!(words(&rt).iter().any(|line| line.starts_with(&format!("{} goes on it, signed in with your ", agent.display_name()))),
+            "the actual setup dialogue names the agent: {:?}", words(&rt));
         assert_eq!(world.cloud.count(|r| matches!(r, Request::Setup { .. })), 0);
     }
 }
@@ -157,8 +158,8 @@ fn job212_a_opencode_cloud_holds_the_check_while_the_composer_still_takes_keys_a
     press(&mut rt, "compare-mode-chip");
     assert!(rt.find("compare-mode-computer").is_none());
     press(&mut rt, "compare-mode-cloud");
-    kind(&rt, "Chat mode: Cloud", COMPUTER_CLOUD_DESC);
-    placeholder(&rt, COMPUTER_PLACEHOLDER);
+    kind(&rt, "Chat mode: Cloud", "Runs on your cloud computer, a GitHub Codespace; watch it here, bring the change home when it is done");
+    placeholder(&rt, "Describe a task for your cloud computer…");
     press(&mut rt, "composer");
     rt.paste("A thought while waiting");
     settle(&mut rt);
@@ -191,7 +192,7 @@ fn job212_a_the_cloud_choice_belongs_to_that_conversation_not_the_next_and_is_re
     assert!(rt.find("cloud-setup-SetUp").is_none());
     rt.update(|s, _| s.conversations.get_mut("codec").unwrap().conversation_id = Some("older".into()));
     poll_cloud(&mut rt);
-    kind(&rt, "Chat mode: Cloud computer", agent_computer_desc(CloudAgent::Codex));
+    kind(&rt, "Chat mode: Cloud computer", "Codex runs it on your cloud computer, a GitHub Codespace; watch it here, bring the change home when it is done");
     press(&mut rt, "compare-mode-chip");
     press(&mut rt, "compare-mode-direct");
     kind(&rt, "Chat mode: Direct", "Chat with one model at a time");
@@ -208,11 +209,11 @@ fn job212_a_a_reopened_conversation_does_not_send_here_while_cloud_attribution_i
     settle(&mut rt);
     press(&mut rt, "send");
     assert_eq!(rt.state.draft.text, "Continue the work");
-    assert!(words(&rt).iter().any(|line| line == CHOICE_UNKNOWN));
+    assert!(words(&rt).iter().any(|line| line == "Locust has not confirmed where this conversation can continue. Choose Direct to work on this computer."));
     assert_eq!(world.sends.load(Ordering::SeqCst), 0);
     held.answer(Ok(Reply::Of(Some(("task".into(), "owned-computer".into())))));
     poll_cloud(&mut rt);
-    kind(&rt, "Chat mode: Cloud computer", agent_computer_desc(CloudAgent::Codex));
+    kind(&rt, "Chat mode: Cloud computer", "Codex runs it on your cloud computer, a GitHub Codespace; watch it here, bring the change home when it is done");
     press(&mut rt, "compare-mode-chip");
     press(&mut rt, "compare-mode-direct");
     for _ in 0..3 { poll_cloud(&mut rt); }
@@ -228,7 +229,7 @@ fn job212_a_managed_cloud_rows_say_who_set_them_and_own_their_disabled_presses()
     assert!(words(&rt).iter().any(|line| line == "Set by your organization"));
     for key in ["compare-mode-cloud", "compare-mode-computer"] {
         let tree = rt.accessibility_tree();
-        let node = tree.nodes.iter().find(|(_, node)| node.author_id() == Some(key)).unwrap().1;
+        let node = &tree.nodes.iter().find(|(_, node)| node.author_id() == Some(key)).unwrap().1;
         assert!(node.is_disabled());
         assert!(node.description().unwrap().contains("Set by your organization"));
         press(&mut rt, key);
@@ -246,6 +247,14 @@ fn job212_a_off_keeps_the_old_maker_menu_and_opencode_absence_with_no_cloud_owne
         press(&mut rt, "compare-mode-chip");
         assert!(rt.find("compare-mode-computer").is_none());
         assert_eq!(rt.find("compare-mode-cloud").is_some(), runtime != "opencode");
+        let mut rows: Vec<_> = rt.elements().into_iter().filter(|e| !e.exiting && e.role == "menuitemradio"
+            && e.key.as_deref().is_some_and(|key| key.starts_with("compare-mode-"))).collect();
+        rows.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+        let mut expected = vec!["Direct", "Compare", "Blind"];
+        if runtime != "opencode" { expected.push("Cloud"); }
+        if runtime == "claude" { expected.push("Background"); }
+        assert_eq!(rows.iter().filter_map(|e| e.label.as_deref()).collect::<Vec<_>>(), expected);
+        assert_eq!(row(&rt, "compare-mode-menu").rect[2], 306.0);
         press(&mut rt, "compare-mode-direct");
         poll_cloud(&mut rt);
         assert_eq!(world.cloud.built.load(Ordering::SeqCst), 0);
