@@ -26,6 +26,15 @@ fn ink(key: &str, dark: bool) -> Color {
     token(key, dark)
 }
 
+/// KNOWN-DIFFERENCES, 23 Dec: the two colours that are not Electron's.
+fn constant(dark: bool) -> Color {
+    color(if dark { "#74d3cf" } else { "#075f5d" })
+}
+
+fn type_ink(dark: bool) -> Color {
+    color(if dark { "#f0a875" } else { "#8f3f0c" })
+}
+
 fn code<'a>(els: &'a [ElementInfo], key: &str) -> impl Iterator<Item = &'a ElementInfo> {
     let row = els.iter().position(|el| el.key.as_deref() == Some(key)).unwrap();
     let cell = els.iter().position(|el| el.parent == Some(row) && el.key.as_deref() == Some("diff-code")).unwrap();
@@ -65,11 +74,12 @@ fn diff_paints_the_css_token_inks_and_keeps_the_two_plain_row_inks() {
         let removed = || code(&els, "diff-row-0-2");
         let unchanged = || code(&els, "diff-row-0-4");
         for (word, css) in [
-            ("export", "keyword"), ("sum", "function"), ("2", "constant"),
+            ("export", "keyword"), ("sum", "function"),
         ] {
             expect_paint(removed().filter(|el| el.text.as_deref() == Some(word)).filter_map(|el| el.text_color),
                 ink(css, dark));
         }
+        expect_paint(removed().filter(|el| el.text.as_deref() == Some("2")).filter_map(|el| el.text_color), constant(dark));
         expect_paint(unchanged().filter(|el| el.text.as_deref() == Some("\"done\"")).filter_map(|el| el.text_color),
             ink("string", dark));
         let plain = draw(&EDIT.replace(".ts", ".txt"), dark, 820.0, false).elements();
@@ -105,9 +115,10 @@ fn diff_colors_at_the_electron_boundary_counting_surrogate_pairs_twice() {
     }
 }
 
-// case: codeColors.ts:26–27,140–143 and shell.css:1552: Shiki's TypeScript built-ins use constant ink
+// KNOWN-DIFFERENCES, 23 Dec: every type is orange, a TypeScript built-in too (codeColors.ts:26–27 scopes those as
+// constants).
 #[test]
-fn diff_typescript_builtin_types_take_the_constant_ink_on_both_sides() {
+fn diff_typescript_builtin_types_take_the_type_ink_on_both_sides() {
     let types = ["any", "bigint", "boolean", "never", "number", "object", "string", "symbol", "unknown"];
     let names = types.join(" | ");
     let patch = format!("--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-type Before = {names}\n+type After = {names}\n");
@@ -116,7 +127,7 @@ fn diff_typescript_builtin_types_take_the_constant_ink_on_both_sides() {
         for key in ["diff-row-0-0", "diff-row-0-1"] {
             for word in types {
                 expect_paint(code(&els, key).filter(|el| el.text.as_deref() == Some(word))
-                    .filter_map(|el| el.text_color), ink("constant", dark));
+                    .filter_map(|el| el.text_color), type_ink(dark));
             }
         }
     }
@@ -124,13 +135,13 @@ fn diff_typescript_builtin_types_take_the_constant_ink_on_both_sides() {
 
 // case: codeColors.ts:59–63,118–125: .mts and .cts use the same grammar as .ts
 #[test]
-fn diff_typescript_module_extensions_keep_the_constant_ink() {
+fn diff_typescript_module_extensions_colour_their_types() {
     for ext in ["mts", "cts"] {
         let patch = EDIT.replace(".ts", &format!(".{ext}"));
         for dark in [true, false] {
             let els = draw(&patch, dark, 820.0, false).elements();
             expect_paint(code(&els, "diff-row-0-2").filter(|el| el.text.as_deref() == Some("number"))
-                .filter_map(|el| el.text_color), ink("constant", dark));
+                .filter_map(|el| el.text_color), type_ink(dark));
         }
     }
 }

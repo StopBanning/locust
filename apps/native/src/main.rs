@@ -3842,6 +3842,7 @@ fn markdown_style(p: &Palette) -> MarkdownStyle {
         .inline_code_pad(type_::INLINE_CODE_PAD)
         .inline_code_font(type_::REPLY_INLINE_CODE_SCALE, type_::INLINE_CODE_WEIGHT)
         .code_block(p.raised, p.hairline)
+        .syntax_theme(look::code_ink::code_theme(p.dark, t.color("text-secondary")))
         .rule(p.hairline)
         .body_font(type_::BODY)
 }

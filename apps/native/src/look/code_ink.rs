@@ -1,0 +1,77 @@
+//! The colours of code, one list for every place that shows it: replies, rooms, Quick Ask, the file viewer and diffs.
+//!
+//! They are Electron's (shell.css:1544-1561) but for two kinds, which Colin asked for on 23 Dec after Claude's diffs
+//! (docs/KNOWN-DIFFERENCES.md): types have an orange of their own, where Electron draws them as keywords, and numbers
+//! and constants are teal, where Electron has amber. Electron has no token for either, so their values are here, each
+//! at least 4.5 to 1 on every ground code sits on, a diff's changed words included.
+use super::{parse_color, tokens};
+use rune::Color;
+use rune_kit::syntax::{Syntax, SyntaxTheme};
+
+const TYPE: [&str; 2] = ["#f0a875", "#8f3f0c"];
+const CONSTANT: [&str; 2] = ["#74d3cf", "#075f5d"];
+
+fn own([on_dark, on_light]: [&str; 2], dark: bool) -> Color {
+    parse_color(if dark { on_dark } else { on_light }).expect("a code colour is a hex colour")
+}
+
+/// The colour of one kind of token; `None` is the plain colour of the code around it.
+pub(crate) fn code_ink(dark: bool, kind: Syntax) -> Option<Color> {
+    let t = tokens(dark);
+    Some(match kind {
+        Syntax::Keyword => t.color("violet-text"),
+        Syntax::Type => own(TYPE, dark),
+        Syntax::Number => own(CONSTANT, dark),
+        Syntax::String | Syntax::Inserted => t.color("green-text"),
+        Syntax::Function => t.color("blue-text"),
+        Syntax::Parameter => t.color("text-primary"),
+        Syntax::Comment | Syntax::Punctuation => t.color("text-muted"),
+        Syntax::Deleted => t.color("red-text"),
+        _ => return None,
+    })
+}
+
+/// The same colours for a fenced block in Markdown, on `plain` words.
+pub(crate) fn code_theme(dark: bool, plain: Color) -> SyntaxTheme {
+    [
+        Syntax::Keyword, Syntax::Type, Syntax::Number, Syntax::String, Syntax::Inserted, Syntax::Function,
+        Syntax::Parameter, Syntax::Comment, Syntax::Punctuation, Syntax::Deleted, Syntax::Property,
+    ]
+    .into_iter()
+    .fold(SyntaxTheme::neutral(dark), |theme, kind| theme.with(kind, code_ink(dark, kind).unwrap_or(plain)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let light = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        let (x, y) = (light(a) + 0.05, light(b) + 0.05);
+        x.max(y) / x.min(y)
+    }
+
+    // KNOWN-DIFFERENCES, 23 Dec.
+    #[test]
+    fn types_and_constants_have_colours_of_their_own_and_stay_readable_on_every_ground() {
+        let changed = ["#1f3524", "#402121", "#2b5033", "#5c2c2f"];
+        for dark in [true, false] {
+            let t = tokens(dark);
+            let mut grounds: Vec<Color> = ["bg-window", "bg-raised", "bg-bubble-user", "diff-surface", "diff-add-bg",
+                "diff-del-bg", "diff-add-word", "diff-del-word"].iter().map(|name| t.color(name)).collect();
+            if dark {
+                grounds.extend(changed.iter().map(|hex| parse_color(hex).unwrap()));
+            }
+            let kinds = [Syntax::Keyword, Syntax::Type, Syntax::Number, Syntax::String, Syntax::Function];
+            let inks: Vec<Color> = kinds.iter().map(|&kind| code_ink(dark, kind).unwrap()).collect();
+            for (at, ink) in inks.iter().enumerate() {
+                assert!(!inks[..at].contains(ink), "{:?} shares its colour, dark={dark}", kinds[at]);
+            }
+            for ink in [inks[1], inks[2]] {
+                for &ground in &grounds {
+                    assert!(contrast(ink, ground) >= 4.5, "{ink:?} on {ground:?}: {}, dark={dark}", contrast(ink, ground));
+                }
+            }
+        }
+    }
+}

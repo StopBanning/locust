@@ -10,6 +10,7 @@
 
 pub mod bot_stage;
 pub mod bots;
+pub(crate) mod code_ink;
 pub mod controls;
 pub mod faces;
 pub mod gallery;
