@@ -4476,12 +4476,12 @@ mod tests {
         assert!(home(&mut rt.state));
         rt.update(|s, _| {
             s.phone_anywhere_link.away_status = None;
-            s.page = crate::pages::Page::Conversation;
+            crate::pages::show(s, crate::pages::Page::Conversation);
         });
         rt.frame(0.05);
         settle(&mut rt);
         assert!(rt.state.phone_anywhere_link.away_status.is_none(), "nothing is asked away from the page");
-        rt.update(|s, _| s.page = crate::pages::Page::Settings);
+        rt.update(|s, _| crate::pages::show(s, crate::pages::Page::Settings));
         rt.frame(0.05);
         assert!(home(&mut rt.state));
         settle(&mut rt);

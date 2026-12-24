@@ -73,12 +73,12 @@ fn skills_pick_all_never_picks_a_held_skill_and_pick_none_clears_the_selection()
     assert!(words(&rt).contains("Keep 0 skills"));
 }
 
-fn keep_ready() -> (super::tests::Temp, rune::Runtime<State>) {
+fn keep_ready() -> (super::tests::Temp, Box<rune::Runtime<State>>) {
     let (temp, mut state) = with_store();
     state.skills_from_github.client = Some(Arc::new(Pack));
     state.skills_from_github.preview = Some(preview());
     state.skills_from_github.picked = vec!["review".into()];
-    (temp, page(state))
+    (temp, Box::new(page(state)))
 }
 
 fn queued_press(rt: &mut rune::Runtime<State>, key: &str) {
@@ -121,7 +121,7 @@ fn skills_keep_press_installs_only_the_selected_pack() {
     ));
 }
 
-fn remove_ready() -> (super::tests::Temp, rune::Runtime<State>, std::path::PathBuf) {
+fn remove_ready() -> (super::tests::Temp, Box<rune::Runtime<State>>, std::path::PathBuf) {
     let (temp, mut rt) = keep_ready();
     click(&mut rt, KEEP);
     settle(&mut rt);

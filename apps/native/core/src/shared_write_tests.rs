@@ -225,24 +225,19 @@ fn a_read_does_not_reseed_a_zero_byte_index_while_a_writer_is_holding_it() {
 }
 
 #[test]
-fn a_writer_waiting_for_one_index_does_not_hold_the_process_wide_legacy_gate() {
-    const CHILD: &str = "LOCUST_SHARED_ORDER_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        // The compatibility mutex is process-wide: observe it without other
-        // tests holding it for their own independent temporary stores.
-        let out = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "shared_write_tests::a_writer_waiting_for_one_index_does_not_hold_the_process_wide_legacy_gate", "--nocapture"])
-            .env(CHILD, "1").output().unwrap();
-        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return;
-    }
+fn a_writer_held_in_one_data_folder_does_not_hold_up_another_folders() {
     let (_fixture, store) = Fixture::new();
-    let held = crate::shared_write::lock(&store, "teammates.json").unwrap();
-    crate::shared_write::on_contention_for_test(|| {
-        assert!(crate::people::legacy_gate_is_available_for_test(),
-            "waiting for one data folder must not monopolize the compatibility gate for all folders");
+    let (_other_fixture, other) = Fixture::new();
+    let held = crate::people::hold_writes_for(&store).unwrap();
+    let other_saved = std::rc::Rc::new(std::cell::Cell::new(false));
+    let saved = other_saved.clone();
+    // While one writer waits its turn in the first folder, the second folder's writer goes straight through.
+    crate::shared_write::on_contention_for_test(move || {
+        crate::people::record_owner(&other, "m_b", "tm_owner").unwrap();
+        saved.set(true);
     });
-    assert!(crate::people::record_owner(&store, "m_a", "tm_owner").is_err());
+    assert!(crate::people::record_owner(&store, "m_a", "tm_owner").is_err(), "the held folder is not written");
+    assert!(other_saved.get());
     drop(held);
     crate::people::record_owner(&store, "m_a", "tm_owner").unwrap();
 }

@@ -49,14 +49,14 @@ impl Drawn {
 }
 
 /// The thread drawn in a window: `turns` in order, on `runtime`, the newest one `cold` if so.
-fn draw(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_continue: bool) -> (rune::Runtime<State>, Drawn) {
+fn draw(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_continue: bool) -> (Box<rune::Runtime<State>>, Drawn) {
     draw_with(turns, runtime, cold, busy_continue, |_| {})
 }
 
 /// The whole conversation view, as the person sees it: the failure card's offers stand under the thread there.
-fn draw_whole(turns: &[Vec<ledger::Item>], runtime: &str, tweak: impl FnOnce(&mut State)) -> (rune::Runtime<State>, Drawn) {
+fn draw_whole(turns: &[Vec<ledger::Item>], runtime: &str, tweak: impl FnOnce(&mut State)) -> (Box<rune::Runtime<State>>, Drawn) {
     let (rt, _) = draw_with(turns, runtime, false, false, tweak);
-    let mut rt = rune::Runtime::new(rt.state, |s, _| crate::thread_view::thread_view(s, &Palette::new(true)), (1200.0, 3000.0), rune::Env::new(true, 1.0));
+    let mut rt = Box::new(rune::Runtime::new(rt.state, |s, _| crate::thread_view::thread_view(s, &Palette::new(true)), (1200.0, 3000.0), rune::Env::new(true, 1.0)));
     rt.frame(0.0);
     rt.frame(0.05);
     let d = drawn(&rt);
@@ -68,7 +68,7 @@ fn drawn(rt: &rune::Runtime<State>) -> Drawn {
     Drawn { texts: els.iter().filter_map(|e| e.text.clone()).collect(), keys: els.iter().filter_map(|e| e.key.clone()).collect() }
 }
 
-fn draw_with(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_continue: bool, tweak: impl FnOnce(&mut State)) -> (rune::Runtime<State>, Drawn) {
+fn draw_with(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_continue: bool, tweak: impl FnOnce(&mut State)) -> (Box<rune::Runtime<State>>, Drawn) {
     let items: Vec<ledger::Item> = turns.concat();
     let metas: Vec<ledger::Metadata> = turns
         .iter()
@@ -92,12 +92,13 @@ fn draw_with(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_contin
         due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
     });
     tweak(&mut s);
-    let mut rt = rune::Runtime::new(
+    // The window's whole state lives on the heap: a test's thread has 2 MB.
+    let mut rt = Box::new(rune::Runtime::new(
         s,
         |s, _| col().w_full().child(message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s)).children(crate::busy_continue::view(s, &Palette::new(true))),
         (800.0, 3000.0),
         rune::Env::new(true, 1.0),
-    );
+    ));
     rt.frame(0.0);
     rt.frame(0.05);
     let d = drawn(&rt);
@@ -234,7 +235,7 @@ fn offers_nothing_of_the_kind_without_it() {
 }
 
 /// A turn on `runtime`/`model` that ended failed with `payload`, its snapshot read as the ledger reads it.
-fn failed_turn(runtime: &str, model: &str, payload: Value, tweak: impl FnOnce(&mut State)) -> (rune::Runtime<State>, Drawn) {
+fn failed_turn(runtime: &str, model: &str, payload: Value, tweak: impl FnOnce(&mut State)) -> (Box<rune::Runtime<State>>, Drawn) {
     let events = [("run.started", json!({})), ("run.failed", payload)];
     let records: Vec<Value> = events.iter().map(|(kind, payload)| json!({ "type": kind, "payload": payload })).collect();
     let (next_model, sign_in) = (locust_core::failure_words::offers_next_model(&records, false), locust_core::failure_words::offers_sign_in(&records, false));

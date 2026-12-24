@@ -5,31 +5,10 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-static WRITES: Mutex<()> = Mutex::new(());
-#[cfg(test)]
-pub(crate) fn legacy_gate_is_available_for_test() -> bool { WRITES.try_lock().is_ok() }
-
-/// This process's half of `hold_writes_for`. Not re-entrant.
-fn hold_writes() -> Result<std::sync::MutexGuard<'static, ()>, String> {
-    use std::sync::TryLockError;
-    use std::time::{Duration, Instant};
-    let until = Instant::now() + Duration::from_secs(2);
-    loop {
-        match WRITES.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
-            Err(TryLockError::WouldBlock) => return Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),
-            Err(TryLockError::Poisoned(e)) => return Err(e.to_string()),
-        }
-    }
-}
 /// Every writer of teammates.json takes this, the window's project-folder settings included, so the window and the
 /// engine never write over each other. Not re-entrant: a holder calls none of this file's writers.
-pub fn hold_writes_for(store: &Store) -> Result<(std::sync::MutexGuard<'static, ()>, std::fs::File), String> {
-    // An unrelated store must not wait for this store's cross-process contention.
-    let shared = crate::shared_write::lock(store, "teammates.json")?;
-    let local = hold_writes()?;
-    Ok((local, shared))
+pub fn hold_writes_for(store: &Store) -> Result<std::fs::File, String> {
+    crate::shared_write::lock(store, "teammates.json")
 }
 
 pub const MEMORY_UNREADABLE: &str =
