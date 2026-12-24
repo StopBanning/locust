@@ -3167,6 +3167,31 @@ fn a_follow_up_to_an_undone_turn_starts_with_what_undo_put_back() {
 }
 
 
+/// codex-mission.ts:2203–2217: this computer and the cloud one each keep their own sessions. A reply here to a turn that
+/// Electron sent there (its record is only in cloud-turns.json) starts again, told what was said, and resumes nothing.
+#[test]
+fn a_reply_here_to_a_turn_electron_ran_on_the_cloud_computer_does_not_resume_its_session() {
+    let t = Temp::new();
+    let _g = hooks::install(t.store(), fake("success"));
+    let first = send(job(&t, None, "Synthetic prompt")).unwrap().conversation_id;
+    finished(&first);
+    std::fs::create_dir_all(t.electron()).unwrap();
+    std::fs::write(t.electron().join("cloud-turns.json"), json!({
+        "tasks": {"t_abc123": {"taskId": "t_abc123", "codespace": "fixture-codespace", "repo": "acme/hearth", "folder": "/work", "base": "main", "createdAt": "2026-01-01T00:00:00Z"}},
+        "turns": {first.as_str(): {"missionId": first, "taskId": "t_abc123", "state": "there", "at": "2026-01-01T00:00:02Z"}}
+    }).to_string()).unwrap();
+    *crate::invariants::lock(&hooks::STATE) = (Some(t.store()), fake("cold"));
+    let reply = send(job(&t, Some(&first), "Synthetic follow-up")).unwrap();
+    finished(&reply.conversation_id);
+    let tip = real_tip(&first).unwrap();
+    assert_ne!(tip, first);
+    let records = ledger_of(&t, &tip);
+    assert_eq!(kinds(&path_of(&t, &tip)).last().map(String::as_str), Some("run.completed"), "{records:?}");
+    let link = &records[0]["metadata"]["continuesFrom"];
+    assert_eq!((&link["missionId"], link.get("runtimeThreadId")), (&json!(first), None), "still in this conversation, with no session resumed");
+    assert_eq!(records[0]["metadata"]["prompt"], "Synthetic follow-up");
+}
+
 /// Two native turns of one conversation (the second resumes the first), their ledgers, and the turn ids.
 fn two_turns_started(t: &Temp) -> (String, String) {
     let first = send(job(t, None, "Synthetic prompt")).unwrap();
@@ -4783,6 +4808,8 @@ fn a_run_holds_its_selected_reference_before_binding_the_conversation() {
 
 #[path = "quit_receipt_tests.rs"]
 mod quit_receipt_tests;
+#[path = "carry_and_kilo_bounds_tests.rs"]
+mod carry_and_kilo_bounds_tests;
 #[test]
 fn job200_keep_schedule_cannot_clear_the_held_receipt_of_a_live_turn() {
     // Owns the process-wide running map briefly, so do not overlap a different test's

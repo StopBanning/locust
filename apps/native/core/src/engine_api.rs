@@ -26,6 +26,7 @@ pub struct PresentationReads {
     pub checks: Vec<(String, String)>,
     pub waiting: Vec<Request>,
     pub chat_changes: u64,
+    pub cloud_revision: Option<u64>,
     pub(crate) acp_capabilities: serde_json::Map<String, serde_json::Value>,
     pub(crate) start_labels: std::collections::BTreeMap<String, String>,
     pub end_attention: Option<(Vec<String>, Vec<String>)>,
@@ -56,7 +57,7 @@ impl PresentationReads {
             return self.fingerprint == other.fingerprint && self.mid_turn == other.mid_turn;
         }
         self.running == other.running && self.mid_turn == other.mid_turn && self.checks == other.checks
-            && self.chat_changes == other.chat_changes && self.start_labels == other.start_labels
+            && self.chat_changes == other.chat_changes && self.cloud_revision == other.cloud_revision && self.start_labels == other.start_labels
             && self.end_attention == other.end_attention
             && self.waiting.len() == other.waiting.len()
             && self.waiting.iter().zip(&other.waiting).all(|(a,b)|
@@ -76,7 +77,7 @@ impl PresentationReads {
             running: engine.running(), mid_turn: engine.taking_mid_turn(),
             checks: engine.running_checks(), waiting: engine.waiting(),
             // ACP has its own accessor; its local store may load/save on disk.
-            chat_changes: engine.chat_changes(), acp_capabilities: Default::default(),
+            chat_changes: engine.chat_changes(), cloud_revision: engine.cloud_revision(), acp_capabilities: Default::default(),
             start_labels: engine.start_labels(),
             end_attention: Some(engine.end_attention_state()),
             fingerprint: 0,
@@ -94,6 +95,16 @@ pub trait EngineApi: std::marker::Send + Sync {
 
     /// Opt the window, not Quick Ask or the MCP bridge, into the engine's push feed of admitted starts.
     fn watch_conversation_starts(&self) {}
+    /// Explicit cloud start; an old/stand-in engine cannot treat it as local.
+    fn cloud_send(&self, _job: Send, _origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+        Err(crate::cloud_turn_dispatch::CloudDispatchError::RuntimeStartFailed {
+            message: "This engine does not know the cloud-send operation.".into(),
+        })
+    }
+    /// Experimental cloud operations are explicit, never a fallback to local Send.
+    fn cloud_request(&self, _request: crate::cloud_service::Request) -> Result<crate::cloud_service::Ticket, String> {
+        Err("This engine does not know the cloud-request operation.".into())
+    }
     /// Start or continue a turn. Returns once its ledger exists; the window follows the ledger file.
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String>;
     /// Switch a live mission by its exact writer and preserve its conversation.
@@ -189,6 +200,7 @@ pub trait EngineApi: std::marker::Send + Sync {
         Err(crate::chat_host::UNSUPPORTED.into())
     }
     fn chat_changes(&self) -> u64 { 0 }
+    fn cloud_revision(&self) -> Option<u64> { None }
     fn chat_away(&self, _away: bool) {}
     fn chat_startup(&self) {}
     fn chat_shutdown(&self) {}
@@ -273,6 +285,12 @@ impl EngineApi for InProcess {
     fn record_acp_capabilities(&self, runtime: &str, said: [bool; 6]) {
         crate::acp_capabilities::record_local(runtime, said);
     }
+    fn cloud_send(&self, job: Send, origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+        native::send_cloud(job, origin)
+    }
+    fn cloud_request(&self, request: crate::cloud_service::Request) -> Result<crate::cloud_service::Ticket, String> {
+        crate::cloud_service::owner_request(request)
+    }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         native::send_from(job, origin)
     }
@@ -337,6 +355,7 @@ impl EngineApi for InProcess {
         crate::chat_host::local_request(app, change)
     }
     fn chat_changes(&self) -> u64 { crate::chat_host::local_changes() }
+    fn cloud_revision(&self) -> Option<u64> { crate::cloud_service::owner_revision() }
     fn chat_away(&self, away: bool) { crate::chat_host::local_away(away); }
     fn chat_startup(&self) {
         // This is the sole owner's startup worker (also used in in-process
@@ -344,10 +363,13 @@ impl EngineApi for InProcess {
         if let Some(store) = native::store() {
             crate::rooms::resume_after_restart(&store);
         }
+        // This is already the engine's startup worker, never a window draw.
+        if crate::cloud_service::enabled() { let _ = crate::cloud_service::owner(); }
         crate::chat_host::start_local();
     }
-    fn chat_shutdown(&self) { crate::chat_host::stop_local(); }
+    fn chat_shutdown(&self) { crate::cloud_service::close_owner(); crate::chat_host::stop_local(); }
     fn shut_down(&self) {
+        crate::cloud_service::close_owner();
         native::shutdown_in_background();
     }
     fn wait_for_shutdown(&self) {
@@ -441,6 +463,12 @@ pub fn changed() {
     if let Some(wake) = wake {
         wake();
     }
+}
+
+/// The wake alone, without the watch `on_change` starts on the other app's own folder.
+#[cfg(test)]
+pub(crate) fn wake_for_test(wake: Wake) {
+    *crate::invariants::lock(&ON_CHANGE) = Some(wake);
 }
 
 #[cfg(test)]

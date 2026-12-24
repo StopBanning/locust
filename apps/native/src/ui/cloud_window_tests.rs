@@ -537,3 +537,128 @@ fn a_folder_not_on_github_is_said_with_ok_and_asks_nothing_more() {
     assert!(w.rt.state.cloud_computer.setup.is_none());
     assert_eq!(w.cloud.count(is_setup), 0);
 }
+
+#[test]
+// CloudSetupDialog.tsx and App.tsx:11771: permission opens GitHub's
+// own terminal and does not set up a computer or attempt an agent sign-in.
+fn job212_d2_setup_allow_is_explicit_and_a_busy_press_does_not_repeat_it() {
+    let mut w = on(None);
+    w.rt.update(|s, _| check_folder(s, Some(CloudAgent::Codex)));
+    w.cloud.last(is_check).answer(Err(CloudComputerError::Permission("Allow codespaces first.".into())));
+    poll(&mut w, true);
+    let before = w.woken.load(Ordering::SeqCst);
+    let folder = std::path::PathBuf::from(w.rt.state.home.folder_path.clone().unwrap());
+    press_twice(&mut w, "cloud-setup-Allow");
+    assert_eq!(w.cloud.count(|r| *r == Request::Allow { folder: folder.clone() }), 1);
+    let held = w.cloud.last(|r| matches!(r, Request::Allow { .. }));
+    assert!(held.poll().is_none());
+    assert!(words(&w).contains("Check again"));
+    held.answer(Err(CloudComputerError::Other("That terminal could not be opened.".into())));
+    assert!(w.woken.load(Ordering::SeqCst) > before);
+    poll(&mut w, true);
+    assert!(words(&w).contains("That terminal could not be opened."));
+    assert!(words(&w).contains("Check again"));
+    assert_eq!(w.cloud.count(is_setup), 0);
+}
+
+#[test]
+// CloudComputers.tsx:119–141. A permission refusal offers a terminal
+// and any refusal of THAT operation is shown in the same Settings section.
+fn job212_d2_settings_allow_keeps_its_place_shows_refusal_and_never_buys() {
+    let mut w = on(Some(SettingsPageId::Cloud));
+    w.cloud.last(is_computers).answer(Err(CloudComputerError::Permission("Ask for codespaces.".into())));
+    poll(&mut w, true);
+    press_twice(&mut w, "cloud-computers-allow");
+    assert_eq!(w.cloud.count(|r| matches!(r, Request::Allow { .. })), 1);
+    let before = w.woken.load(Ordering::SeqCst);
+    assert!(words(&w).contains("Ask for codespaces."));
+    w.cloud.last(|r| matches!(r, Request::Allow { .. })).answer(Err(CloudComputerError::Other("GitHub could not be asked from here. Try again in a moment.".into())));
+    assert!(w.woken.load(Ordering::SeqCst) > before);
+    poll(&mut w, true);
+    assert!(words(&w).contains("GitHub could not be asked from here. Try again in a moment."));
+    assert_eq!(w.cloud.count(is_computers), 1, "permission is not a refresh");
+    assert_eq!(w.cloud.count(is_setup), 0);
+}
+
+#[test]
+// CloudComputers.tsx:94–108,232–247: only the chosen computer's
+// terminal is asked; the list stays visible and is not reloaded.
+fn job212_d3_settings_terminal_is_held_once_and_does_not_reload() {
+    let mut w = on(Some(SettingsPageId::Cloud));
+    // CloudComputers.tsx:182,187: the visible name is the repository's
+    // last component, not the opaque Codespace id.
+    let mut kiln = reading("kiln-a1b2", "Shutdown", None, &[]);
+    kiln.computer.repository = "acme/kiln".into();
+    w.cloud.last(is_computers).answer(Ok(listing(vec![
+        reading("hearth-x7q9", "Available", None, &[]),
+        kiln,
+    ])));
+    poll(&mut w, true);
+    press_twice(&mut w, "cloud-computer-kiln-a1b2-terminal");
+    assert_eq!(w.cloud.count(|r| matches!(r, Request::Terminal { name, .. } if name == "kiln-a1b2")), 1);
+    press(&mut w, "cloud-computer-hearth-x7q9-terminal");
+    assert_eq!(w.cloud.count(|r| matches!(r, Request::Terminal { .. })), 1);
+    let before = w.woken.load(Ordering::SeqCst);
+    w.cloud.last(|r| matches!(r, Request::Terminal { .. })).answer(Ok(Reply::Done));
+    assert!(w.woken.load(Ordering::SeqCst) > before);
+    poll(&mut w, true);
+    assert!(words(&w).contains("kiln"));
+    assert_eq!(w.cloud.count(is_computers), 1);
+}
+
+#[test]
+// CloudComputers.tsx:50–54,110–131,204–221. While that exact agent
+// signs in, the other agents cannot start a sign-in and Stop cancels it.
+fn job212_d4_settings_sign_in_keeps_the_agent_row_and_cancel_is_exact() {
+    let mut w = on(Some(SettingsPageId::Cloud));
+    w.cloud.last(is_computers).answer(Ok(listing(vec![
+        reading("hearth-x7q9", "Available", None, &["claude"]),
+        reading("kiln-a1b2", "Shutdown", None, &[]),
+    ])));
+    poll(&mut w, true);
+    assert!(words(&w).contains("Sign in with ChatGPT"));
+    press_twice(&mut w, "cloud-computer-hearth-x7q9-codex-sign-in");
+    let is_sign_in = |r: &Request| matches!(r, Request::SignIn { name, agent: CloudAgent::Codex, .. } if name == "hearth-x7q9");
+    assert_eq!(w.cloud.count(is_sign_in), 1);
+    press(&mut w, "cloud-computer-hearth-x7q9-claude-sign-out");
+    press(&mut w, "cloud-computer-kiln-a1b2-claude-sign-in");
+    assert_eq!(w.cloud.count(|r| matches!(r, Request::SignIn { .. } | Request::SignOut { .. })), 1);
+    let held = w.cloud.last(is_sign_in);
+    let before = w.woken.load(Ordering::SeqCst);
+    held.step(Progress::SignIn(CloudSignInStep::Waiting));
+    assert!(w.woken.load(Ordering::SeqCst) > before);
+    poll(&mut w, true);
+    assert!(words(&w).contains("Click Authorize on OpenAI's page in your browser"));
+    press(&mut w, "cloud-computer-hearth-x7q9-codex-stop-sign-in");
+    assert!(held.cancelled.load(Ordering::SeqCst));
+    assert!(!held.poll().is_some());
+    held.answer(Ok(Reply::Done));
+    poll(&mut w, true);
+    assert_eq!(w.cloud.count(is_computers), 2);
+    w.cloud.last(is_computers).answer(Ok(listing(vec![reading("hearth-x7q9", "Available", None, &["claude", "codex"])])));
+    poll(&mut w, true);
+    assert!(w.rt.elements().iter().any(|e| e.key.as_deref() == Some("cloud-computer-hearth-x7q9-codex-sign-out")));
+}
+
+#[test]
+// CloudComputers.tsx:122–132,216–217. Sign out belongs to one agent;
+// its row shows Signing out… until its worker answers, then re-reads.
+fn job212_d5_settings_sign_out_waits_for_one_agent_and_says_its_failure() {
+    let mut w = on(Some(SettingsPageId::Cloud));
+    w.cloud.last(is_computers).answer(Ok(listing(vec![
+        reading("hearth-x7q9", "Available", None, &["claude", "codex"]),
+    ])));
+    poll(&mut w, true);
+    press_twice(&mut w, "cloud-computer-hearth-x7q9-claude-sign-out");
+    let is_sign_out = |r: &Request| matches!(r, Request::SignOut { name, agent: CloudAgent::Claude } if name == "hearth-x7q9");
+    assert_eq!(w.cloud.count(is_sign_out), 1);
+    assert!(words(&w).contains("Signing out…"));
+    press(&mut w, "cloud-computer-hearth-x7q9-codex-sign-out");
+    assert_eq!(w.cloud.count(|r| matches!(r, Request::SignOut { .. })), 1);
+    let before = w.woken.load(Ordering::SeqCst);
+    w.cloud.last(is_sign_out).answer(Err(CloudComputerError::Other("Claude Code could not be signed out.".into())));
+    assert!(w.woken.load(Ordering::SeqCst) > before);
+    poll(&mut w, true);
+    assert_eq!(w.cloud.count(is_computers), 2);
+    assert!(words(&w).contains("Claude Code could not be signed out."));
+}

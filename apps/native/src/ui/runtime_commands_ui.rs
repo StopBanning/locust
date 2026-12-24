@@ -48,7 +48,11 @@ pub(super) struct Commands {
 /// its own the first time they are read with it ready (index.ts:6934-6939), and with them the models its picker lists:
 /// once it has, the models are read again (index.ts `models-changed`).
 pub(super) fn poll(s: &mut State) -> bool {
-    poll_with_reader(s, locust_core::runtime_commands::read_for_window)
+    poll_with_reader(s, |store, folder, claude_ready, wake| {
+        // A test's window never starts this computer's Claude Code: its real list would reach every other test in the
+        // process, and make them read their models again.
+        locust_core::runtime_commands::read_for_window(store, folder, claude_ready && !cfg!(test), wake)
+    })
 }
 
 fn poll_with_reader(

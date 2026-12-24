@@ -1051,3 +1051,84 @@ fn a_new_cloud_copy_after_restart_never_reuses_the_old_process_first_name() {
         assert_eq!(ledger["tasks"][held]["folder"], "original-folder");
     });
 }
+
+#[test]
+fn a_damaged_cloud_receipt_is_not_a_new_send() {
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, computers, told, _| {
+        let bytes = b"{\"tasks\":{},\"turns\":{\"mission_1\":null}}";
+        fs::write(&turns.file, bytes).unwrap();
+        assert_eq!(turns.prepare(PrepareInput {
+            mission_id: "mission_1", folder, follows: None, open_code_version: Some("1.18.27"),
+            agent: None, set_up: false,
+        }, &mut |_| {}), CloudPrepared::Err {
+            message: super::PREPARE_RECEIPT_FAILED.into(), setup: None, sign_in: None,
+        });
+        assert!(computers.calls.borrow().is_empty());
+        assert!(told.borrow().is_empty());
+        assert_eq!(fs::read(&turns.file).unwrap(), bytes);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn preparation_does_not_publish_a_turn_it_could_not_save() {
+    use std::os::unix::fs::PermissionsExt;
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, _, told, _| {
+        // Hold the failure at the exact before-publish seam: provider preparation
+        // and its use-meter receipt already finished (codex-mission.ts:2831–2857).
+        let mode = fs::metadata(folder).unwrap().permissions();
+        let result = turns.prepare_scoped(PrepareInput {
+            mission_id: "mission_1", folder, follows: None, open_code_version: Some("1.18.27"),
+            agent: None, set_up: false,
+        }, &mut |_| {}, |_| Ok(()), |_| {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o500)).unwrap();
+            Ok(())
+        });
+        fs::set_permissions(folder, mode).unwrap();
+        assert_eq!(result, CloudPrepared::Err {
+            message: super::PREPARE_RECEIPT_FAILED.into(), setup: None, sign_in: None,
+        });
+        assert!(told.borrow().is_empty());
+        assert!(turns.of("mission_1").is_none());
+    });
+}
+
+#[test]
+fn the_cloud_preparation_phases_use_the_live_lines_own_words() {
+    // start-phase.ts:27–34. This names the words, not a mounted live-line case.
+    assert_eq!(CloudStartPhase::CloudMaking.label("Codex"), "Making your cloud computer, about a minute");
+    assert_eq!(CloudStartPhase::CloudWaking.label("Codex"), "Waking your cloud computer, about a minute and a half");
+    assert_eq!(CloudStartPhase::CloudInstalling.label("Claude Code"), "Setting up Claude Code on your cloud computer");
+    assert_eq!(CloudStartPhase::CloudBringing.label("OpenCode"), "Bringing this folder to your cloud computer");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_carried_attachment_link_cannot_read_a_local_guard_or_an_outside_file() {
+    use std::os::unix::fs::symlink;
+    with_world(FakeOptions::with_existing("Available"), |folder, turns, computers, _, _| {
+        let prepared = turns.prepare(PrepareInput {
+            mission_id: "mission_1", folder, follows: None, open_code_version: Some("1.18.27"),
+            agent: None, set_up: false,
+        }, &mut |_| {});
+        assert!(matches!(prepared, CloudPrepared::Ok { .. }));
+        let attachments = folder.join(".locust/attachments");
+        fs::create_dir_all(&attachments).unwrap();
+        let unrelated = folder.join("not-an-attachment");
+        fs::create_dir(&unrelated).unwrap();
+        fs::write(unrelated.join("private.txt"), "not for the cloud").unwrap();
+        fs::write(attachments.join("picked.txt"), "the person's file").unwrap();
+        symlink(unrelated.join("private.txt"), attachments.join("link.txt")).unwrap();
+        symlink(&unrelated, attachments.join("linked-directory")).unwrap();
+        // cloud-computer.ts:367; only a file in the attachments folder can
+        // come along, not a file the agent has substituted for it.
+        turns.carry("mission_1", folder, &[
+            ".locust/attachments/picked.txt",
+            ".locust/attachments/link.txt",
+            ".locust/attachments/linked-directory/private.txt",
+        ]);
+        let calls = computers.calls.borrow();
+        assert_eq!(calls.iter().filter(|c| c.starts_with("carry:")).map(String::as_str).collect::<Vec<_>>(),
+            ["carry:.locust/attachments/picked.txt"]);
+    });
+}

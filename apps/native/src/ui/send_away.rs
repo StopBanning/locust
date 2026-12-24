@@ -17,6 +17,7 @@ pub(super) struct Start {
     phase_id: Option<String>,
     shown_phase: Option<String>,
     mode: Option<String>,
+    cloud: Option<crate::cloud_window::Admission>,
     /// The conversation and the turn the host named for it, once it is accepted on screen.
     named: Option<(String, String)>,
 }
@@ -107,8 +108,38 @@ pub(super) fn begin(s: &mut State, mut origin: Origin) {
         phase_id: Some(format!("window_{}_{}", std::process::id(), locust_core::invariants::unique_nanos())),
         shown_phase: None,
         mode: s.composer_mode.clone(),
+        cloud: None,
         named: None,
     };
+}
+
+/// Cloud admission uses the same exact start that moves between windows.
+pub(super) fn set_cloud(s: &mut State, cloud: Option<crate::cloud_window::Admission>) {
+    if cloud.is_some() && let Some(origin) = &mut s.send_origin
+        && !origin.draft_key.starts_with("pending:") {
+        // The existing conversation may already have rows waiting on a
+        // different turn. Do not relabel them as this new cloud start.
+        origin.queue_key = Some(composer::queue_store::starting_key(&origin.draft_key));
+    }
+    s.send_start.cloud = cloud;
+}
+
+fn cloud_refused(s: &mut State, cloud: &crate::cloud_window::Admission, origin: &Origin, error: &str) {
+    crate::cloud_window::refused(s, cloud, &origin.draft_key, composer::BoxDraft {
+        words: origin.words.clone(), files: origin.files.clone().unwrap_or_default(), why: None,
+    }, error);
+}
+
+pub(super) fn cloud_refused_on_screen(s: &mut State, origin: &Origin, error: &str) {
+    if let Some(cloud) = s.send_start.cloud.take() {
+        cloud_refused(s, &cloud, origin, error);
+    }
+}
+
+pub(super) fn cloud_admitted_on_screen(s: &mut State, origin: &Origin, started: &Started) {
+    if let Some(cloud) = s.send_start.cloud.take() {
+        crate::cloud_window::admitted(s, &origin.draft_key, &cloud, &started.conversation_id, started.turn.as_deref());
+    }
 }
 
 /// The identity moves with the exact start when its row leaves the screen.
@@ -137,7 +168,27 @@ pub(super) fn shown_start_label(s: &State, id: &str) -> Option<String> {
     crate::drawn_engine_presentation(s)?.start_label(id).map(str::to_owned)
 }
 
+/// While this exact cloud admission has no receipt, queue only behind its
+/// private start address, not the conversation's previous (possibly local) tip.
+pub(super) fn cloud_queue_waiting(s: &State) -> Option<(&str, Option<locust_core::cloud_turns::CloudAgent>)> {
+    if !s.cloud_computer.switch { return None; }
+    let key = conversation_draft_key(s)?;
+    if let Some(origin) = &s.send_origin
+        && origin.draft_key == key
+        && let Some(cloud) = &s.send_start.cloud {
+        return Some((origin.queue_key.as_deref()?, cloud.agent()));
+    }
+    // A fresh draft can share its old origin's name, but an existing
+    // conversation has a stable distinct address across page changes.
+    if key.starts_with("pending:") { return None; }
+    s.detached_sends.iter().find_map(|send| {
+        if send.origin.draft_key != key { return None; }
+        Some((send.origin.queue_key.as_deref()?, send.start.cloud.as_ref()?.agent()))
+    })
+}
+
 pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
+    if let Some((key, _)) = cloud_queue_waiting(s) { return Some(key); }
     if !on_starting_row(s) { return None; }
     s.send_origin.as_ref()?.queue_key.as_deref()
 }
@@ -147,7 +198,7 @@ pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
 pub(super) fn queue_refused(s: &mut State, origin: &Origin, unconfirmed: bool) {
     if let Some(from) = &origin.queue_key && *from != origin.draft_key {
         if s.queue_send_now.as_ref() == Some(from) { s.queue_send_now = None; }
-        move_queue(s, from, &origin.draft_key, unconfirmed);
+        move_queue(s, from, &origin.draft_key, unconfirmed, None);
     }
 }
 
@@ -341,6 +392,10 @@ pub(super) fn poll(s: &mut State) -> bool {
         changed = true;
         match result {
             Ok(started) => {
+                let cloud_mission = send.start.cloud.is_some().then(|| started.turn.as_deref()).flatten();
+                if let Some(cloud) = send.start.cloud.take() {
+                    crate::cloud_window::admitted(s, &send.origin.draft_key, &cloud, &started.conversation_id, started.turn.as_deref());
+                }
                 if send.queued.is_some() {
                     s.queue_io.admitted(send.start.attempt, &send.originals);
                 }
@@ -354,7 +409,7 @@ pub(super) fn poll(s: &mut State) -> bool {
                     scout_cards::sent_comment(s, card, started.conversation_id.clone(), teammate);
                 }
                 if let Some(key) = &send.origin.queue_key {
-                    queue_accepted(s, key, &started.conversation_id);
+                    move_queue(s, key, &started.conversation_id, false, cloud_mission);
                 }
                 if send.stop_when_named.take().is_some() {
                     stop_away(s, &started);
@@ -381,9 +436,12 @@ pub(super) fn poll(s: &mut State) -> bool {
                     refresh_recent(s);
                     s.send_refusals.insert(key.clone(), unconfirmed_note(&error));
                 } else if !held && !send.from_card {
-                    return_draft(s, &send.origin, &error);
+                    return_draft_with_merge(s, &send.origin, &error, send.start.cloud.is_some());
                 } else {
-                    s.send_refusals.insert(key.clone(), error);
+                    s.send_refusals.insert(key.clone(), error.clone());
+                }
+                if let Some(cloud) = send.start.cloud.take() {
+                    cloud_refused(s, &cloud, &send.origin, &error);
                 }
             }
         }
@@ -591,13 +649,24 @@ pub(super) const RETURNED_ELSEWHERE: &str =
 
 /// Composer.tsx:1323–1340 receives the send's original words and files, not the assembled host prompt.
 pub(super) fn return_draft(s: &mut State, origin: &Origin, why: &str) {
+    let merge = s.send_start.cloud.is_some();
+    return_draft_with_merge(s, origin, why, merge);
+}
+
+fn return_draft_with_merge(s: &mut State, origin: &Origin, why: &str, merge: bool) {
     // boxDrafts.ts:142–148: a later start's row is not this send's box, even from the same place.
     let later_start = on_a_starting_row(s, &origin.draft_key);
     if !later_start && conversation_draft_key(s).as_ref() == Some(&origin.draft_key) {
         let text = composer::Drafts::restored_text(&origin.words, &s.draft.text);
         s.draft.replace_text(text);
         // The live box gets the same attachment list that was cleared on Send.
-        if let Some(files) = &origin.files { s.attached.clone_from(files); }
+        if let Some(files) = &origin.files {
+            if merge {
+                let mut original = files.clone();
+                composer::drafts::add_unique_files(&mut original, std::mem::take(&mut s.attached));
+                s.attached = original;
+            } else { s.attached.clone_from(files); }
+        }
         s.draft_return_note = Some(why.to_owned());
     } else {
         let files = origin.files.as_deref().unwrap_or_default();
@@ -621,18 +690,23 @@ pub(super) fn settle_queue_on_screen(s: &mut State) {
 }
 
 pub(super) fn queue_accepted(s: &mut State, from: &str, to: &str) {
-    move_queue(s, from, to, false);
+    move_queue(s, from, to, false, None);
 }
 
-fn move_queue(s: &mut State, from: &str, to: &str, hold: bool) {
+pub(super) fn queue_receipt(s: &mut State, from: &str, started: &Started) {
+    let cloud_mission = s.send_start.cloud.is_some().then(|| started.turn.as_deref()).flatten();
+    move_queue(s, from, &started.conversation_id, false, cloud_mission);
+}
+
+fn move_queue(s: &mut State, from: &str, to: &str, hold: bool, cloud_mission: Option<&str>) {
     if from == to { return; }
     if s.queue_send_now.as_deref() == Some(from) {
         s.queue_send_now = Some(to.to_owned());
     }
     if s.queue_io.managed() {
-        composer_wiring::rekey_queue(s, from, to, hold);
+        composer_wiring::rekey_queue(s, from, to, hold, cloud_mission);
     } else if s.queue_rows.iter().any(|row| row.key == from) {
-        composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, hold);
+        composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, hold, cloud_mission);
         persist_queue(s);
     }
 }

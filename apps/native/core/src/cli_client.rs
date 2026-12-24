@@ -261,23 +261,27 @@ fn unreadable() -> LocalError {
 enum Sent {
     None,
     Running(std::thread::JoinHandle<Result<Value, LocalError>>),
+    Settling,
     Done(Result<(), LocalError>),
 }
 
+/// Waits for the cancel that was sent, if one was, without holding the lock: whoever aborts must not wait on Locust.
 fn settle(sent: &Mutex<Sent>) -> Result<(), LocalError> {
-    let mut held = sent.lock().unwrap_or_else(|e| e.into_inner());
-    match std::mem::replace(&mut *held, Sent::None) {
-        Sent::None => Ok(()),
-        Sent::Running(handle) => {
-            let done = handle.join().unwrap_or_else(|_| Err(local("Locust could not finish. Check the conversation in Locust."))).map(|_| ());
-            *held = Sent::Done(done.clone());
-            done
+    let lock = || sent.lock().unwrap_or_else(|e| e.into_inner());
+    let handle = {
+        let mut held = lock();
+        match std::mem::replace(&mut *held, Sent::Settling) {
+            Sent::Running(handle) => handle,
+            other => {
+                let done = if let Sent::Done(done) = &other { done.clone() } else { Ok(()) };
+                *held = other;
+                return done;
+            }
         }
-        Sent::Done(done) => {
-            *held = Sent::Done(done.clone());
-            done
-        }
-    }
+    };
+    let done = handle.join().unwrap_or_else(|_| Err(local("Locust could not finish. Check the conversation in Locust."))).map(|_| ());
+    *lock() = Sent::Done(done.clone());
+    done
 }
 
 /// The command's connection to Locust.
@@ -506,6 +510,7 @@ impl LocustClient {
             let mut cursor = 0u64;
             loop {
                 if aborted() {
+                    stop(); // the abort is seen before its listener has run: "cancelled" is never said with nothing sent
                     settle(&sent)?;
                     return Ok(Ended::Cancelled);
                 }
@@ -513,6 +518,7 @@ impl LocustClient {
                 args["after"] = json!(cursor);
                 let answer = self.call("cli/poll", args)?;
                 if aborted() {
+                    stop(); // the abort is seen before its listener has run: "cancelled" is never said with nothing sent
                     settle(&sent)?;
                     return Ok(Ended::Cancelled);
                 }

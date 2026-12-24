@@ -174,14 +174,18 @@ pub struct Clock(Arc<Mutex<StartTiming>>, Arc<Mutex<LiveStart>>);
 struct LiveStart {
     runtime: String,
     phase: Option<Phase>,
+    cloud_phase: Option<crate::cloud_turns::CloudStartPhase>,
     setup: bool,
     began: bool,
 }
 impl LiveStart {
     fn label(&self) -> Option<String> {
         if self.began || self.runtime.is_empty() { return None; }
-        let phase = shown_start_phase(self.phase?, self.setup);
         let name = crate::inspector::runtime_display_name(&self.runtime);
+        if let Some(phase) = self.cloud_phase {
+            return Some(phase.label(name));
+        }
+        let phase = shown_start_phase(self.phase?, self.setup);
         (name != self.runtime).then(|| start_phase_label(Some(phase), name))
     }
 }
@@ -238,8 +242,21 @@ impl Clock {
     pub(crate) fn show(&self, phase: Phase) {
         let changed = {
             let mut live = crate::invariants::lock(&self.1);
-            let changed = live.phase != Some(phase);
+            let was_cloud = live.cloud_phase.take().is_some();
+            let changed = live.phase != Some(phase) || was_cloud;
             live.phase = Some(phase);
+            changed
+        };
+        if changed { crate::engine_api::changed(); }
+    }
+
+    /// shared/start-phase.ts:27–34. The same live start registry carries
+    /// cloud preparation, before its ledger exists, then its admitted id.
+    pub fn show_cloud(&self, phase: crate::cloud_turns::CloudStartPhase) {
+        let changed = {
+            let mut live = crate::invariants::lock(&self.1);
+            let changed = live.cloud_phase != Some(phase);
+            live.cloud_phase = Some(phase);
             changed
         };
         if changed { crate::engine_api::changed(); }

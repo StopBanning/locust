@@ -26,7 +26,7 @@ fn running(events: &[serde_json::Value], queued: Option<&str>) -> Vec<rune::Elem
             restored: false,
             held: None,
             retry_at: None,
-            wait_for: None, tries: None,
+            wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
         });
     }
     let mut rt = Runtime::new(s, crate::view, (1215.0, 800.0), Env::new(true, 1.0));

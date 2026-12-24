@@ -13,7 +13,7 @@ use crate::protocol_tags::unwrap_protocol_tags;
 use crate::secrets::scrub_secrets;
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const MAX_ANSWER: usize = 15_000;
 pub const MAX_ANSWERS_KEPT: usize = 200;
 pub const MAX_CARDS_KEPT: usize = 50;
+const MAX_CARD_POSTS_KEPT: usize = 200;
 /// Room kept on a card for the line its answer adds later (`settle`): 'Answered: ' and an option of up to 60.
 const SETTLED_ROOM: usize = 120;
 pub const MAX_TURNS_KEPT: usize = 20;
@@ -310,7 +311,7 @@ struct Saved {
     cards: Vec<SavedCard>,
     // Claim the card before its transport call. No retry if its message id was
     // lost; the remote service may already have accepted the post.
-    card_posts: BTreeSet<String>,
+    card_posts: Vec<String>,
     answered: Vec<SavedAnswered>,
     alerts: bool,
 }
@@ -814,14 +815,24 @@ fn migrated(raw: &Value) -> Option<Saved> {
         })
         .unwrap_or_default();
 
-    let mut card_posts: BTreeSet<String> = raw["cardPosts"]
+    let mut card_posts: Vec<String> = Vec::new();
+    let mut seen_posts: HashSet<String> = HashSet::new();
+    for id in raw["cardPosts"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|id| id.as_str().map(str::to_owned))
-        .collect();
+        .filter_map(|id| id.as_str())
+    {
+        if seen_posts.insert(id.to_owned()) {
+            card_posts.push(id.to_owned());
+        }
+    }
     // Existing saved cards already have a known message receipt.
-    card_posts.extend(cards.iter().map(|card| card.approval_id.clone()));
+    for card in &cards {
+        if seen_posts.insert(card.approval_id.clone()) {
+            card_posts.push(card.approval_id.clone());
+        }
+    }
 
     let answered = raw["answered"]
         .as_array()
@@ -1184,7 +1195,7 @@ impl ChatLink {
                 answers: Vec::new(),
                 turns: Vec::new(),
                 cards: Vec::new(),
-                card_posts: BTreeSet::new(),
+                card_posts: Vec::new(),
                 answered: Vec::new(),
                 alerts: false,
             });
@@ -1343,6 +1354,11 @@ impl ChatLink {
 
     pub fn on_run_ended(&self, mission_id: &str) {
         self.run_ended(mission_id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wrong_code_at_len(&self) -> usize {
+        crate::invariants::lock(&self.state).wrong_code_at.len()
     }
 
     pub fn dispose(&self) {
@@ -1570,7 +1586,7 @@ impl ChatLink {
                     answers: Vec::new(),
                     turns: Vec::new(),
                     cards: Vec::new(),
-                    card_posts: BTreeSet::new(),
+                    card_posts: Vec::new(),
                     answered: Vec::new(),
                     alerts: sv.alerts,
                 };
@@ -1606,6 +1622,7 @@ impl ChatLink {
                 s.message = Some("Too many wrong codes were sent to the bot, so Locust made a new one.".into());
                 rotated = Some(self.settings_from(&s));
             }
+            s.wrong_code_at.retain(|_, at| now.saturating_sub(*at) < 60_000);
             let last = s.wrong_code_at.get(&incoming.place).copied();
             let can_send = !last.is_some_and(|l| now.saturating_sub(l) < 60_000);
             if can_send {
@@ -1824,7 +1841,18 @@ impl ChatLink {
     /// `asked`: the person asked to see what waits (chat-link.ts:707). A post nobody heard back from is never repeated
     /// by itself, but a card they ask for is shown, unless one with its buttons is known to be there already.
     fn post_card(&self, request: &Request, name: Option<&str>, asked: bool) {
-        let (place, transport, snapshot) = {
+        let should_prune = {
+            let s = crate::invariants::lock(&self.state);
+            s.saved.as_ref().is_some_and(|sv| sv.card_posts.len() >= MAX_CARD_POSTS_KEPT)
+        };
+        // Query waiting approvals outside `self.state` so pruning never drops a live waiting approval.
+        let waiting_ids: Option<HashSet<String>> = should_prune.then(|| {
+            (self.options.waiting)()
+                .into_iter()
+                .map(|(req, _)| req.approval_id)
+                .collect()
+        });
+        let (place, transport, snapshot, added_claim) = {
             let mut s = crate::invariants::lock(&self.state);
             // A turn ending and a post starting share this lock; neither waits
             // for the other to return from the transport.
@@ -1832,25 +1860,45 @@ impl ChatLink {
                 return;
             }
             let Some(transport) = s.transport.clone() else { return };
-            let Some(sv) = s.saved.as_mut() else { return };
+            let State { saved, posting, .. } = &mut *s;
+            let Some(sv) = saved.as_mut() else { return };
             let Some(place) = sv.chat.as_ref().map(|c| c.place.clone()) else { return };
             let there = sv.cards.iter().any(|c| c.approval_id == request.approval_id);
-            let claimed = !sv.card_posts.insert(request.approval_id.clone());
+            let claimed = sv.card_posts.iter().any(|id| id == &request.approval_id);
             if there || (claimed && !asked) {
                 return;
             }
-            s.posting.insert(request.approval_id.clone(), PostingCard {
+            if !claimed {
+                sv.card_posts.push(request.approval_id.clone());
+            }
+            // Drop only oldest entries beyond MAX_CARD_POSTS_KEPT that have no open card, no in-flight post, and no waiting approval.
+            if let Some(waiting_ids) = &waiting_ids {
+                let mut i = 0;
+                while sv.card_posts.len() > MAX_CARD_POSTS_KEPT && i < sv.card_posts.len() {
+                    let id = &sv.card_posts[i];
+                    let keep = id == &request.approval_id
+                        || sv.cards.iter().any(|c| c.approval_id == *id)
+                        || posting.contains_key(id)
+                        || waiting_ids.contains(id);
+                    if keep {
+                        i += 1;
+                    } else {
+                        sv.card_posts.remove(i);
+                    }
+                }
+            }
+            posting.insert(request.approval_id.clone(), PostingCard {
                 mission_id: request.mission_id.clone(), settled: None,
             });
-            (place, transport, s.saved.clone())
+            (place, transport, saved.clone(), !claimed)
         };
         // A lost receipt is not a failed post. Record the attempt before the
         // operation. If that write fails, nothing is sent and the claim can go.
         if self.persist_snapshot(snapshot).is_err() {
             let mut s = crate::invariants::lock(&self.state);
             s.posting.remove(&request.approval_id);
-            if let Some(sv) = s.saved.as_mut() {
-                sv.card_posts.remove(&request.approval_id);
+            if added_claim && let Some(sv) = s.saved.as_mut() {
+                sv.card_posts.retain(|id| id != &request.approval_id);
             }
             return;
         }
@@ -1945,7 +1993,7 @@ impl ChatLink {
             let settled = s.posting.remove(&request.approval_id).and_then(|post| post.settled);
             if let Some(sv) = s.saved.as_mut()
                 && sv.chat.as_ref().is_some_and(|chat| chat.place == place)
-                && sv.card_posts.contains(&request.approval_id)
+                && sv.card_posts.iter().any(|id| id == &request.approval_id)
                 && settled.is_none()
             {
                 sv.cards.push(SavedCard {

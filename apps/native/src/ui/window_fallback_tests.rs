@@ -76,7 +76,7 @@ fn saved_row() -> composer::QueuedRow {
         text: "a queued draft stays on disk".into(),
         origin: composer::Origin::Person,
         attachments: Vec::new(), issue: None, restored: false,
-        held: None, retry_at: None, wait_for: None, tries: None,
+        held: None, retry_at: None, wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
     }
 }
 

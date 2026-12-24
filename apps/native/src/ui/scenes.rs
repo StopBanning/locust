@@ -411,7 +411,7 @@ pub(super) fn composer_queue_scene(s: &mut State) {
         restored: false,
         held: None,
         retry_at: None,
-        wait_for: None, tries: None,
+        wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
     }];
     s.draft.replace_text("");
     s.status = "Codec: Working…".into();

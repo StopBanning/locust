@@ -23,7 +23,7 @@ pub struct CloudSpawnCall {
     pub cwd: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudPrepareRequest {
     pub mission_id: String,
     pub folder: String,
@@ -33,7 +33,7 @@ pub struct CloudPrepareRequest {
     pub set_up: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudDispatchError {
     RuntimeStartFailed {
         message: String,
@@ -45,6 +45,11 @@ pub enum CloudDispatchError {
     CloudSignInNeeded {
         message: String,
         sign_in: CloudSignIn,
+    },
+    /// Preparation already published this mission's cloud receipt. A failed
+    /// local admission is not proof that Send can be retried.
+    AdmissionUncertain {
+        message: String,
     },
 }
 
@@ -69,7 +74,7 @@ pub trait CloudTurnHooks {
     ) -> CloudPrepared;
     fn carry(&self, mission_id: &str, folder: &Path, files: &[String]);
     fn settled(&self, mission_id: &str);
-    fn record_mission(&self, prompt: &str);
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String>;
     fn brief_hint(&self, own_folder: Option<&str>);
     fn spawn_cloud_claude(&self, target: &CloudTarget, call: CloudSpawnCall);
     fn spawn_cloud_codex(&self, target: &CloudTarget, bin: &str, args: &[String]);
@@ -170,6 +175,9 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
             setup,
             sign_in,
         } => {
+            if message == crate::cloud_turns::ALREADY_ADMITTED {
+                return Err(CloudDispatchError::AdmissionUncertain { message });
+            }
             if let Some(sign_in) = sign_in {
                 return Err(CloudDispatchError::CloudSignInNeeded { message, sign_in });
             }
@@ -181,8 +189,8 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
     };
 
     if agent.is_some() && bin.is_none() {
-        return Err(CloudDispatchError::RuntimeStartFailed {
-            message: "Your cloud computer did not say where its copy of the agent is. Send again.".into(),
+        return Err(CloudDispatchError::AdmissionUncertain {
+            message: "Your cloud computer did not say where its copy of the agent is. It was not started again.".into(),
         });
     }
 
@@ -194,12 +202,19 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
 
     // Brief stands in the cloud copy, never this computer's folder.
     hooks.brief_hint(Some(&dir));
-    hooks.record_mission(input.prompt);
-
     let target = CloudTarget {
         codespace,
         dir: dir.clone(),
     };
+    // Electron codex-mission.ts:2986–3069: createMission is awaited, and
+    // a persistence failure returns before the provider launch. The cloud
+    // receipt already exists; keep it for reconciliation rather than
+    // presenting this as a known-unsent draft that can be sent twice.
+    if hooks.record_mission(input.mission_id, &target, input.prompt).is_err() {
+        return Err(CloudDispatchError::AdmissionUncertain {
+            message: "Locust could not confirm the cloud mission in the durable local ledger. It was not started again.".into(),
+        });
+    }
     match input.runtime {
         "claude" => {
             let call = CloudSpawnCall {

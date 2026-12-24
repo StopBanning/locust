@@ -296,6 +296,8 @@ pub fn start_room_member(
         room_history,
         rewind: None,
         allow_cut_off: false,
+        cloud_queue: false,
+        cloud_after: None,
         as_runtime_command: false,
     };
     match api().send(job, origin) {

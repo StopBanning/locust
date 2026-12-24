@@ -125,6 +125,7 @@ impl LiveHost {
             })
             .collect();
         if watching.is_empty() {
+            self.turns_seen.lock().unwrap_or_else(|e| e.into_inner()).clear();
             return false;
         }
         let now = self.now().timestamp_millis();
@@ -132,14 +133,21 @@ impl LiveHost {
         // What each turn wrote, from its checkpoint record: none of it is an arrival.
         let mut seen = self.turns_seen.lock().unwrap_or_else(|e| e.into_inner());
         let projects: HashSet<&PathBuf> = watching.iter().map(|w| &w.project).collect();
+        // Drop projects no longer watched; if watched again later, the first poll re-baselines cleanly.
+        seen.retain(|project, _| projects.contains(project));
         for project in projects {
-            let records = crate::checkpoints::records(&self.store, project).unwrap_or_default();
+            // Skip pruning on transient read errors so existing checkpoints are never treated as new on recovery.
+            let Ok(records) = crate::checkpoints::records(&self.store, project) else {
+                continue;
+            };
             let first = !seen.contains_key(project);
             let known = seen.entry(project.clone()).or_default();
-            for (id, record) in records {
-                if known.insert(id) && !first {
+            let current: HashSet<&str> = records.iter().map(|(id, _)| id.as_str()).collect();
+            known.retain(|id| current.contains(id.as_str()));
+            for (id, record) in &records {
+                if known.insert(id.clone()) && !first {
                     let workspace = record["workspace"].as_str().map(PathBuf::from).unwrap_or_else(|| project.clone());
-                    arrivals.wrote(&workspace, &crate::checkpoints::changed(&record));
+                    arrivals.wrote(&workspace, &crate::checkpoints::changed(record));
                 }
             }
         }
@@ -617,6 +625,107 @@ mod tests {
         assert!(host.watch(&routines));
         let id = routines[0]["routineId"].as_str().unwrap();
         assert_eq!(host.arrivals_ready(id, host.now().timestamp_millis()), vec!["invoice.pdf"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn turns_seen_drops_unwatched_projects_and_removed_checkpoints_while_keeping_active_ones() {
+        let (root, store) = fixture();
+        let work_a = root.join("work").canonicalize().unwrap();
+        let work_b = root.join("work-b");
+        std::fs::create_dir_all(work_a.join("inbox")).unwrap();
+        std::fs::create_dir_all(work_b.join("inbox")).unwrap();
+        let work_b = work_b.canonicalize().unwrap();
+        std::fs::write(
+            store.electron().join("teammates.json"),
+            json!({"schemaVersion": 1, "teammates": [
+                {"teammateId": "codec", "name": "Codec", "hue": "blue", "role": "Custom",
+                 "createdAt": "2026-11-01T00:00:00Z", "folder": work_a.to_string_lossy(),
+                 "route": {"runtime": "codex", "model": "synthetic-model", "mode": "ask"}},
+                {"teammateId": "active", "name": "Active", "hue": "teal", "role": "Custom",
+                 "createdAt": "2026-11-01T00:00:00Z", "folder": work_b.to_string_lossy(),
+                 "route": {"runtime": "codex", "model": "synthetic-model", "mode": "ask"}}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        crate::routines::save(&store, json!({"name": "Inbox A", "teammateId": "codec", "steps": ["Read."], "schedule": {"kind": "files", "folder": "inbox"}})).unwrap();
+        crate::routines::save(&store, json!({"name": "Inbox B", "teammateId": "active", "steps": ["Read."], "schedule": {"kind": "files", "folder": "inbox"}})).unwrap();
+        let all = crate::routines::progress::all(&store).unwrap();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let host = LiveHost::new(store.clone(), Utc::now());
+
+        // Write 15 checkpoints in each project through the real checkpoint path.
+        for i in 0..15 {
+            let ta = crate::checkpoints::Turn::begin(&store, &work_a);
+            std::fs::write(work_a.join(format!("a_{i}.txt")), format!("{i}\n")).unwrap();
+            ta.finish_reporting_edits(&store, &format!("mission_a_{i:02}")).unwrap();
+
+            let tb = crate::checkpoints::Turn::begin(&store, &work_b);
+            std::fs::write(work_b.join(format!("b_{i}.txt")), format!("{i}\n")).unwrap();
+            tb.finish_reporting_edits(&store, &format!("mission_b_{i:02}")).unwrap();
+        }
+        assert!(!host.watch(&all));
+        {
+            let seen = host.turns_seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[&work_b].len(), 15);
+        }
+
+        // Remove the oldest 10 checkpoint files from work_b on disk and stop watching work_a.
+        let checkpoints_root = store.root().join("checkpoints");
+        for entry in std::fs::read_dir(&checkpoints_root).unwrap().flatten() {
+            let turns_dir = entry.path().join("turns");
+            for i in 0..10 {
+                let _ = std::fs::remove_file(turns_dir.join(format!("mission_b_{i:02}.json")));
+            }
+        }
+        let active_only: Vec<Value> = all.iter().filter(|r| r["teammateId"] == "active").cloned().collect();
+        assert!(!host.watch(&active_only));
+        {
+            let seen = host.turns_seen.lock().unwrap();
+            assert_eq!(seen.len(), 1, "unwatched project must be dropped from turns_seen");
+            assert!(seen.contains_key(&work_b), "active watched project must stay");
+            assert_eq!(seen[&work_b].len(), 5, "removed checkpoint ids must be pruned from turns_seen");
+            assert!(seen[&work_b].contains("mission_b_14"), "newest active checkpoint must stay");
+        }
+
+        // When no routines watch files, turns_seen is cleared completely.
+        assert!(!host.watch(&[]));
+        assert!(host.turns_seen.lock().unwrap().is_empty(), "turns_seen must clear when nothing is watched");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn turns_seen_keeps_active_checkpoints_so_a_later_person_file_is_not_suppressed() {
+        let (root, store) = fixture();
+        let work = root.join("work").canonicalize().unwrap();
+        std::fs::create_dir_all(work.join("inbox")).unwrap();
+        crate::routines::save(&store, json!({"name": "First", "teammateId": "codec", "steps": ["Read."], "schedule": {"kind": "files", "folder": "inbox"}})).unwrap();
+        let first_only = crate::routines::progress::all(&store).unwrap();
+        let _hook = crate::native::hooks::install(store.clone(), None);
+        let host = LiveHost::new(store.clone(), Utc::now());
+
+        assert!(!host.watch(&first_only));
+        let turn = crate::checkpoints::Turn::begin(&store, &work);
+        std::fs::write(work.join("inbox/report.md"), "from turn\n").unwrap();
+        turn.finish_reporting_edits(&store, "mission_turn_active").unwrap();
+        assert!(!host.watch(&first_only));
+
+        // The file is cleared, then a second routine begins watching the same inbox.
+        std::fs::remove_file(work.join("inbox/report.md")).unwrap();
+        crate::routines::save(&store, json!({"name": "Second", "teammateId": "codec", "steps": ["Read."], "schedule": {"kind": "files", "folder": "inbox"}})).unwrap();
+        let both = crate::routines::progress::all(&store).unwrap();
+        let second_id = both.iter().find(|r| r["name"] == "Second").unwrap()["routineId"].as_str().unwrap().to_owned();
+        assert!(!host.watch(&both));
+
+        // A person now places a new file with the same name: the old turn's checkpoint must still be remembered as seen
+        // so watch() does not re-apply it and suppress the person's arrival.
+        std::fs::write(work.join("inbox/report.md"), "from person\n").unwrap();
+        assert!(!host.watch(&both));
+        host.skew(crate::routine_files::SETTLE_MS + 1);
+        assert!(host.watch(&both));
+        assert_eq!(host.arrivals_ready(&second_id, host.now().timestamp_millis()), vec!["report.md"]);
         let _ = std::fs::remove_dir_all(root);
     }
 }

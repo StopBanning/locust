@@ -110,11 +110,13 @@ pub(crate) struct Owner {
 impl Owner {
     fn answer(&self, request: locust_core::cloud_service::Request) -> Result<locust_core::cloud_service::Reply, String> {
         let answer = self.port.ask(request)?;
+        let (tell, heard) = std::sync::mpsc::channel();
+        answer.on_answer(Arc::new(move || { let _ = tell.send(()); }));
         loop {
             if let Some(answer) = answer.poll() {
                 return answer.map_err(locust_core::cloud_turns::CloudComputerError::words);
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            heard.recv().map_err(|_| DID_NOT_ANSWER.to_owned())?;
         }
     }
 }
@@ -327,24 +329,7 @@ fn count_els(l: &Look, added: u64, removed: u64) -> Vec<El> {
 
 /// `.lc-button` with an icon before its words (`<Icon size={13} />`), drawn as `controls::button` draws one.
 fn icon_button(l: &Look, icon: &'static rune::Icon, label: &str, disabled: bool) -> El {
-    let ink = l.c("text-secondary");
-    let mut e = row()
-        .h(30.0)
-        .px(12.0)
-        .gap(7.0)
-        .center_y()
-        .radius(l.t.px("radius-control"))
-        .fill(l.c("bg-control"))
-        .border(1.0, l.c("border-control"))
-        .child(controls::glyph(l, icon, 13.0, Some(ink)))
-        .child(text(label.to_owned()).font(l.ty.body).color(ink));
-    if disabled {
-        e = e.opacity(0.5);
-    } else {
-        let ease = rune::Curve::tween(crate::look::motion::CLOUD_TURN_CONTROL_HOVER_SECONDS, rune::Easing::EASE);
-        e = e.hover(l.c("hover-surface")).hover_border(l.c("hover-border")).hover_motion(ease, ease).press_scale(0.98);
-    }
-    e.focusable(!disabled).focus_ring(2.0, 2.0, l.c("focus-ring")).role("button").label(label.to_owned()).disabled(disabled)
+    crate::cloud_window::cloud_icon_button(l, icon, label, disabled)
 }
 
 /// The card for one ended cloud turn, or None where Electron draws nothing (`carried`, :73).
@@ -937,7 +922,8 @@ fn stored_turns(s: &State) -> Option<Rc<BTreeMap<String, PublicCloudTurn>>> {
     if store.root() != store.electron() {
         files.push(store.root().join("cloud-turns.json"));
     }
-    Some(recorded(&files))
+    let revision = s.cloud_computer.switch.then(|| crate::drawn_engine_presentation(s).and_then(|reads| reads.cloud_revision)).flatten();
+    Some(recorded(&files, revision))
 }
 
 /// False: a cloud turn whose files are elsewhere. True: a cloud turn whose files are here.
@@ -983,21 +969,21 @@ pub(super) fn in_thread(s: &State, mission_id: &str, p: &Palette) -> Option<El> 
 }
 
 /// The sidecar read again only when one of its files has changed, not every frame.
-fn recorded(files: &[std::path::PathBuf]) -> Rc<BTreeMap<String, PublicCloudTurn>> {
+fn recorded(files: &[std::path::PathBuf], revision: Option<u64>) -> Rc<BTreeMap<String, PublicCloudTurn>> {
     type Seen = Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)>;
     thread_local! {
-        static READ: RefCell<Option<(Seen, Rc<BTreeMap<String, PublicCloudTurn>>)>> = const { RefCell::new(None) };
+        static READ: RefCell<Option<(Seen, Option<u64>, Rc<BTreeMap<String, PublicCloudTurn>>)>> = const { RefCell::new(None) };
     }
     let seen: Seen = files.iter().map(|f| (f.clone(), std::fs::metadata(f).ok().and_then(|m| Some((m.modified().ok()?, m.len()))))).collect();
     READ.with(|read| {
         let mut read = read.borrow_mut();
-        if let Some((was, turns)) = read.as_ref()
-            && *was == seen
+        if let Some((was, prior, turns)) = read.as_ref()
+            && *was == seen && *prior == revision
         {
             return turns.clone();
         }
         let turns = Rc::new(recorded_turns(files));
-        *read = Some((seen, turns.clone()));
+        *read = Some((seen, revision, turns.clone()));
         turns
     })
 }

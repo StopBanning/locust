@@ -440,7 +440,7 @@ fn the_restored_queue_shows_the_original_words_its_hold_reason_and_edit_discard_
         restored: true,
         held: None,
         retry_at: None,
-        wait_for: None, tries: None,
+        wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
     });
     fn view_q(s: &State, _cx: &mut Cx<State>) -> El {
         crate::thread_view(s, &Palette::new(true))

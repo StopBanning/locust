@@ -135,8 +135,14 @@ struct Runtime {
 }
 
 impl DispatchRuntime for Runtime {
-    fn record_mission(&self, prompt: &str) {
+    fn preflight(&self, _: &Dispatch) -> Result<(), CloudDispatchError> { Ok(()) }
+
+    fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+        assert!(matches!(mission_id, "mission_follow" | "mission_next"));
+        assert_eq!(target.codespace, "owned-space");
+        assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
         self.notes.lock().unwrap().push(prompt.into());
+        Ok(())
     }
 
     fn brief_hint(&self, folder: Option<&str>) {
@@ -148,7 +154,7 @@ impl DispatchRuntime for Runtime {
         _: &CloudComputerHost<'_>,
         _: &CloudTarget,
         _: CloudSpawnCall,
-        _: &dyn Fn() -> bool,
+        _: &CloudRunControl<'_>,
     ) -> bool {
         panic!("wrong runtime")
     }
@@ -158,7 +164,7 @@ impl DispatchRuntime for Runtime {
         _: &CloudTarget,
         _: &str,
         _: &[String],
-        _: &dyn Fn() -> bool,
+        _: &CloudRunControl<'_>,
     ) -> bool {
         panic!("wrong runtime")
     }
@@ -168,9 +174,10 @@ impl DispatchRuntime for Runtime {
         _: &CloudComputerHost<'_>,
         target: &CloudTarget,
         args: &[String],
-        cancelled: &dyn Fn() -> bool,
+        control: &CloudRunControl<'_>,
     ) -> bool {
-        assert!(!cancelled());
+        assert!(!control.stop_requested());
+        assert!(!control.closing());
         assert_eq!(target.codespace, "owned-space");
         assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
         assert_eq!(args, ["serve", "--port", "0"]);
@@ -862,4 +869,512 @@ fn closing_releases_a_receipt_wait_before_the_other_request_returns() {
     assert!(matches!(answer, Some(Err(CloudComputerError::Other(words))) if words == CLOSED));
     assert_eq!(ports.detail_calls.load(Ordering::Acquire), 1, "closed refresh must not probe an account or receipt");
     assert_eq!(service.active(), 0);
+}
+
+#[test]
+fn a_second_send_joins_the_running_receipt_but_never_replays_it_afterward() {
+    let files = Files::new();
+    files.populate();
+    let ports = Arc::new(Fake {
+        available: true, looks: Default::default(), counts: Default::default(),
+    });
+    let (entered, wait) = std::sync::mpsc::sync_channel(1);
+    let (release, held) = std::sync::mpsc::sync_channel(1);
+    let runtime = Arc::new(Runtime {
+        ended: true, notes: Default::default(), blocked: Some((entered, Mutex::new(held))),
+    });
+    let service = CloudService::with_ports(
+        true, files.paths(),
+        CloudServiceHooks { dispatch: Some(runtime.clone()), ..Default::default() },
+        ports.clone(),
+    );
+    let first = service.request(dispatch(&files)).unwrap();
+    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+    let second = service.request(dispatch(&files)).unwrap();
+    assert!(first.joins(&second));
+    assert!(first.poll().is_none());
+    // The worker owns the live runtime while the caller remains free.
+    assert_eq!(runtime.notes.lock().unwrap().len(), 3);
+    release.send(()).unwrap();
+    assert!(matches!(completed(first), Ok(Reply::Dispatch(Ok(())))));
+    assert!(matches!(completed(second), Ok(Reply::Dispatch(Ok(())))));
+    // Retain the first receipt; a delayed repeated request must not spawn again.
+    // Send from another service to cover a restart as well as a repeated press.
+    let reopened_runtime = Arc::new(Runtime { ended: true, ..Default::default() });
+    let reopened = CloudService::with_ports(
+        true, files.paths(),
+        CloudServiceHooks { dispatch: Some(reopened_runtime.clone()), ..Default::default() },
+        ports.clone(),
+    );
+    let looked = ports.looks.load(Ordering::Relaxed);
+    assert!(matches!(completed(reopened.request(dispatch(&files)).unwrap()),
+        Err(CloudComputerError::Other(message))
+            if message == crate::cloud_turns::ALREADY_ADMITTED));
+    assert_eq!(ports.looks.load(Ordering::Relaxed), looked, "already admitted must never reach the provider");
+    assert!(reopened_runtime.notes.lock().unwrap().is_empty());
+    assert_eq!(ports.counts.load(Ordering::Relaxed), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn dispatch_does_not_claim_a_settlement_whose_receipt_could_not_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let files = Files::new();
+    files.populate();
+    let (entered, wait) = std::sync::mpsc::sync_channel(1);
+    let (release, held) = std::sync::mpsc::sync_channel(1);
+    let runtime = Arc::new(Runtime {
+        ended: true, notes: Default::default(), blocked: Some((entered, Mutex::new(held))),
+    });
+    let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks {
+        dispatch: Some(runtime), ..Default::default()
+    }, ports.clone());
+    let turn = service.request(dispatch(&files)).unwrap();
+    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+    let folder = files.paths().native_turns.parent().unwrap().to_path_buf();
+    let permissions = fs::metadata(&folder).unwrap().permissions();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    release.send(()).unwrap();
+    let answer = completed(turn);
+    fs::set_permissions(folder, permissions).unwrap();
+    assert!(matches!(answer, Err(CloudComputerError::Other(words)) if words.contains("could not save its changes")));
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::Working));
+    assert!(matches!(completed(service.startup().unwrap()), Ok(Reply::Done)));
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::There));
+}
+
+#[test]
+fn attribution_never_calls_an_unreadable_cloud_receipt_local() {
+    let files = Files::new();
+    let ports = Arc::new(Fake { available: false, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+    let paths = files.paths();
+    let where_ran = || completed(service.request(Request::Of("mission_prior".into())).unwrap());
+    assert!(matches!(where_ran(), Ok(Reply::Of(None))));
+    // Native damage cannot be mistaken for an unchosen/local conversation.
+    fs::write(&paths.native_turns, "{broken").unwrap();
+    assert!(matches!(where_ran(), Err(CloudComputerError::Other(_))));
+    assert_eq!(fs::read(&paths.native_turns).unwrap(), b"{broken");
+    fs::remove_file(&paths.native_turns).unwrap();
+    // A directory occupying the receipt name is unreadable, not NotFound.
+    fs::create_dir(&paths.native_turns).unwrap();
+    assert!(matches!(where_ran(), Err(CloudComputerError::Other(_))));
+    fs::remove_dir(&paths.native_turns).unwrap();
+    // Valid Native absence is not enough if the companion file is damaged.
+    fs::write(&paths.electron_turns, "{broken").unwrap();
+    assert!(matches!(where_ran(), Err(CloudComputerError::Other(_))));
+    assert!(!paths.native_turns.exists());
+    assert!(!paths.receipt_file.exists());
+    assert_eq!(ports.looks.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn attribution_reads_an_electron_cloud_turn_without_importing_its_copy() {
+    let files = Files::new();
+    files.populate();
+    let paths = files.paths();
+    fs::remove_file(&paths.native_turns).unwrap();
+    let before = fs::read(&paths.electron_turns).unwrap();
+    let ports = Arc::new(Fake { available: false, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+    // cloud-turns.ts:334-338: of returns the task and computer for the old turn.
+    assert!(matches!(completed(service.request(Request::Of("mission_prior".into())).unwrap()),
+        Ok(Reply::Of(Some((task, computer)))) if task == "t_abcdef" && computer == "owned-space"));
+    assert!(matches!(completed(service.request(Request::Of("mission_other".into())).unwrap()),
+        Ok(Reply::Of(None))));
+    assert_eq!(fs::read(paths.electron_turns).unwrap(), before);
+    assert!(!paths.native_turns.exists(), "attribution is not a copy migration");
+    assert!(!paths.receipt_file.exists(), "attribution is not proof of current provider ownership");
+    assert_eq!(ports.looks.load(Ordering::Relaxed), 0);
+}
+
+struct HeldFailedAdmission {
+    observed: std::sync::mpsc::SyncSender<(String, CloudTarget, String)>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    launches: AtomicUsize,
+}
+impl DispatchRuntime for HeldFailedAdmission {
+    fn preflight(&self, _: &Dispatch) -> Result<(), CloudDispatchError> { Ok(()) }
+
+    fn record_mission(&self, id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+        self.observed.send((id.into(), target.clone(), prompt.into())).unwrap();
+        self.release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        Err("fake ledger failure; an untrusted diagnostic".into())
+    }
+    fn brief_hint(&self, folder: Option<&str>) {
+        assert_eq!(folder, Some("/workspaces/.locust/t_abcdef"));
+    }
+    fn claude(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: CloudSpawnCall, _: &CloudRunControl<'_>) -> bool {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+    fn codex(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &str, _: &[String], _: &CloudRunControl<'_>) -> bool {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+    fn opencode(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &[String], _: &CloudRunControl<'_>) -> bool {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+}
+
+#[test]
+fn a_cloud_mission_that_could_not_be_recorded_starts_no_agent_and_is_not_retried() {
+    use std::sync::mpsc::sync_channel;
+    let files = Files::new();
+    files.populate();
+    let (seen, observed) = sync_channel(1);
+    let (resume, release) = sync_channel(1);
+    let runtime = Arc::new(HeldFailedAdmission { observed: seen, release: Mutex::new(release), launches: Default::default() });
+    let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks {
+        dispatch: Some(runtime.clone()), ..Default::default()
+    }, ports.clone());
+    let first = service.request(dispatch(&files)).unwrap();
+    let (id, target, prompt) = observed.recv_timeout(Duration::from_secs(30)).unwrap();
+    // The prepare receipt exists before local admission (codex-mission.ts:2831–2857).
+    assert_eq!(id, "mission_follow");
+    assert_eq!(target, CloudTarget { codespace: "owned-space".into(), dir: "/workspaces/.locust/t_abcdef".into() });
+    assert_eq!(prompt, "continue this");
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, &id), Some(CloudTurnState::Working));
+    assert!(first.poll().is_none());
+    assert_eq!(runtime.launches.load(Ordering::SeqCst), 0);
+    let second = service.request(dispatch(&files)).unwrap();
+    assert!(first.joins(&second));
+    resume.send(()).unwrap();
+    // The local persistence result is checked before spawning. Do not leak
+    // the backend diagnostic or present this as a retryable typed refusal.
+    for answer in [completed(first), completed(second)] {
+        assert!(matches!(answer, Err(CloudComputerError::Other(words)) if words ==
+            "Locust could not confirm the cloud mission in the durable local ledger. It was not started again."));
+    }
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, &id), Some(CloudTurnState::Working));
+    assert_eq!(ports.counts.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.launches.load(Ordering::SeqCst), 0);
+    assert!(matches!(completed(service.request(dispatch(&files)).unwrap()),
+        Err(CloudComputerError::Other(words)) if words == crate::cloud_turns::ALREADY_ADMITTED));
+    assert_eq!(runtime.launches.load(Ordering::SeqCst), 0);
+}
+
+struct HeldRunControl {
+    entered: std::sync::mpsc::SyncSender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    seen: Mutex<Vec<(bool, bool)>>,
+}
+impl DispatchRuntime for HeldRunControl {
+    fn preflight(&self, _: &Dispatch) -> Result<(), CloudDispatchError> { Ok(()) }
+
+    fn record_mission(&self, _: &str, _: &CloudTarget, _: &str) -> Result<(), String> { Ok(()) }
+    fn brief_hint(&self, _: Option<&str>) {}
+    fn claude(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: CloudSpawnCall, _: &CloudRunControl<'_>) -> bool { panic!("wrong runtime") }
+    fn codex(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &str, _: &[String], _: &CloudRunControl<'_>) -> bool { panic!("wrong runtime") }
+    fn opencode(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &[String], control: &CloudRunControl<'_>) -> bool {
+        assert!(!control.stop_requested() && !control.closing());
+        self.entered.send(()).unwrap();
+        self.release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        let (stop, closing) = (control.stop_requested(), control.closing());
+        self.seen.lock().unwrap().push((stop, closing));
+        // The stand-in acknowledges a real Stop. Quit merely detaches,
+        // leaving its eventual outcome to the next startup sweep.
+        stop
+    }
+}
+
+#[test]
+fn explicit_cloud_stop_ends_the_turn_but_close_only_detaches_it() {
+    use std::sync::mpsc::sync_channel;
+    // Electron codex-mission.ts:3441–3442 settles completion, while main/index.ts:6179
+    // reconciles the inherited working records without stopping their computers.
+    for explicit_stop in [true, false] {
+        let files = Files::new();
+        files.populate();
+        let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+        let (entered, wait) = sync_channel(1);
+        let (resume, release) = sync_channel(1);
+        let runtime = Arc::new(HeldRunControl { entered, release: Mutex::new(release), seen: Default::default() });
+        let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks {
+            dispatch: Some(runtime.clone()), ..Default::default()
+        }, ports.clone());
+        let job = service.request(dispatch(&files)).unwrap();
+        wait.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(job.poll().is_none());
+        if explicit_stop { job.cancel(); } else { service.close(); }
+        assert!(job.poll().is_none());
+        resume.send(()).unwrap();
+        let result = completed(job);
+        let state = || crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow");
+        assert_eq!(*runtime.seen.lock().unwrap(), [(explicit_stop, !explicit_stop)]);
+        if explicit_stop {
+            assert!(matches!(result, Ok(Reply::Dispatch(Ok(())))));
+            assert_eq!(state(), Some(CloudTurnState::There));
+            assert!(matches!(completed(service.request(Request::Settled("mission_follow".into())).unwrap()), Ok(Reply::Done)));
+        } else {
+            assert!(matches!(result, Err(CloudComputerError::Other(words)) if words.contains("did not finish here")));
+            assert_eq!(state(), Some(CloudTurnState::Working));
+            assert_eq!(ports.counts.load(Ordering::SeqCst), 0);
+            let reopened = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+            assert!(matches!(completed(reopened.startup().unwrap()), Ok(Reply::Done)));
+            assert_eq!(state(), Some(CloudTurnState::There));
+        }
+        assert_eq!(ports.counts.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(unix)]
+struct CodexFixturePorts { base: Fake, signed_in: bool }
+#[cfg(unix)]
+impl Ports for CodexFixturePorts {
+    fn gh_path(&self) -> Option<PathBuf> { self.base.gh_path() }
+    fn gh(&self, exe: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        if req.args.get(1).is_some_and(|arg| arg == "ssh") {
+            let script = req.args.last().unwrap();
+            if script.contains("codex@0.40.0") || script.contains("codex --version") {
+                return output("codex-cli 0.40.0\nLOCUST_HOME=/home/fixture\n");
+            }
+            if script.contains("login status") {
+                return output(if self.signed_in { "Logged in using ChatGPT\nLOCUST_STATUS=0\n" }
+                    else { "Not logged in\nLOCUST_STATUS=1\n" });
+            }
+        }
+        self.base.gh(exe, req)
+    }
+    fn git(&self, req: GitRequest<'_>) -> CommandAnswer { self.base.git(req) }
+    fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> { panic!("no real sign-in") }
+}
+#[cfg(unix)]
+fn native_input(files: &Files) -> Dispatch {
+    let Request::Dispatch(mut input) = dispatch(files) else { unreachable!() };
+    input.runtime = "codex".into();
+    input.version = Some("0.40.0".into());
+    input
+}
+
+#[test]
+#[cfg(unix)]
+fn job213_native_rendezvous_prepares_before_admission_and_launches_once_only_after_the_ledger() {
+    use crate::{ledger_write::LedgerWriter, runtime::{Runtime as _, Turn, codex::{Codex, CloudEnd}}};
+    let files = Files::new();
+    files.populate();
+    let ports = Arc::new(CodexFixturePorts { base: Fake { available:true, looks:Default::default(), counts:Default::default() }, signed_in:true });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+    let store = crate::store::Store::new(files.root.join("native"), files.root.join("electron")).unwrap();
+    let ledger_path = store.write_path("mission_follow").unwrap();
+    let launches = Arc::new(AtomicUsize::new(0));
+    let launch_count = launches.clone();
+    let path = ledger_path.clone();
+    let launch: native_bridge::Launch = Arc::new(move |_, target, bin, _, _| {
+        assert!(path.is_file(), "the ledger must exist before the guarded runtime can launch");
+        assert!(fs::read_to_string(&path).unwrap().contains("mission.created"));
+        assert_eq!(bin, "/home/fixture/.locust/npm/bin/codex");
+        assert_eq!(target.dir, "/workspaces/.locust/t_abcdef");
+        launch_count.fetch_add(1, Ordering::SeqCst);
+        let mut fake = std::process::Command::new("python3");
+        fake.args(["-u", "-c", r#"
+import json,sys
+def emit(x): print(json.dumps(x),flush=True)
+for line in sys.stdin:
+    v=json.loads(line); m=v.get('method'); p=v.get('params',{})
+    if m=='initialized': continue
+    if m=='initialize': emit({'id':v['id'],'result':{}})
+    elif m=='config/read': emit({'id':v['id'],'result':{'config':{}}})
+    elif m=='thread/goal/get': emit({'id':v['id'],'result':{'goal':None}})
+    elif m=='thread/start':
+        assert p['cwd']=='/workspaces/.locust/t_abcdef'
+        emit({'id':v['id'],'result':{'thread':{'id':'thread'}}})
+    elif m=='turn/start':
+        assert p['input'][0]['text']=='continue this'
+        emit({'id':v['id'],'result':{'turn':{'id':'turn'}}})
+        emit({'method':'turn/completed','params':{'threadId':'thread','turn':{'id':'turn','status':'completed'}}})
+    else: raise RuntimeError(m)
+"#]);
+        Codex::spawn_cloud(&mut fake, target.dir.clone().into()).map_err(|_| "fake driver did not start".into())
+    });
+    let input = native_input(&files);
+    let mut run = native_bridge::begin_on(&service, input.clone(), Arc::new(AtomicBool::new(false)), |_| {}, launch.clone()).unwrap();
+    assert_eq!(run.target.dir, "/workspaces/.locust/t_abcdef");
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::Working));
+    assert!(!ledger_path.exists());
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
+    assert!(matches!(native_bridge::begin_on(&service, input, Arc::new(AtomicBool::new(false)), |_| {}, launch), Err(CloudDispatchError::AdmissionUncertain { .. })));
+    assert_eq!(launches.load(Ordering::SeqCst), 0);
+    let mut writer = LedgerWriter::create_runtime(&store,"mission_follow","continue this","account-default",
+        "codex","codex",&["app-server".into()],None).unwrap();
+    run.recorded().unwrap();
+    let mut codex = run.take_codex().unwrap();
+    codex.start(&Turn { prompt:"continue this".into(), folder:run.target.dir.clone().into(),
+        model:None, effort:None, resume:None, mode:crate::approval::Mode::AcceptEdits, approvals:None,
+        mission_id:"mission_follow".into(), run_id:"run_mission_follow".into() }).unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < until, "the fake runtime never ended");
+        if let Some(event) = codex.next_event().unwrap() {
+            let end = event.kind == "run.completed";
+            writer.append(&event.kind, event.payload, event.thread.as_deref()).unwrap();
+            if end { break; }
+        }
+    }
+    assert_eq!(codex.cloud_end(), Some(CloudEnd::Confirmed));
+    drop(writer);
+    run.finish(true).unwrap();
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    assert_eq!(ports.base.counts.load(Ordering::Relaxed), 1);
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::There));
+    assert!(matches!(completed(service.request(Request::Settled("mission_follow".into())).unwrap()), Ok(Reply::Done)));
+    assert_eq!(ports.base.counts.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn job213_native_rendezvous_typed_sign_in_refusal_and_dropped_admission_launch_nothing() {
+    for signed_in in [false,true] {
+        let files = Files::new();
+        files.populate();
+        let ports = Arc::new(CodexFixturePorts { base: Fake { available:true, looks:Default::default(), counts:Default::default() }, signed_in });
+        let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks::default(), ports.clone());
+        let launches = Arc::new(AtomicUsize::new(0));
+        let count = launches.clone();
+        let launch: native_bridge::Launch = Arc::new(move |_,_,_,_,_| {
+            count.fetch_add(1, Ordering::SeqCst); Err("the ledger was not confirmed".into())
+        });
+        let result = native_bridge::begin_on(&service, native_input(&files), Arc::new(AtomicBool::new(false)), |_| {}, launch);
+        if signed_in {
+            // The native writer died after prepare, before the acknowledgement.
+            drop(result.unwrap());
+        } else {
+            assert!(matches!(result, Err(CloudDispatchError::CloudSignInNeeded { .. })));
+        }
+        let until = Instant::now() + Duration::from_secs(30);
+        while service.active() != 0 { assert!(Instant::now() < until); std::thread::yield_now(); }
+        assert_eq!(launches.load(Ordering::SeqCst), 0);
+        assert_eq!(ports.base.counts.load(Ordering::Relaxed), 0);
+        assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"),
+            signed_in.then_some(CloudTurnState::Working));
+    }
+}
+
+/// Native's isolated integration witness uses this very same service and
+/// provider ports, with a known previous task and no real git/gh process.
+#[cfg(unix)]
+pub(crate) fn native_fixture_service(store: &crate::store::Store, folder: &Path, signed_in: bool) -> CloudService {
+    let time = "2026-01-01T00:00:00.000Z";
+    let data = json!({
+        "tasks": {"t_abcdef": {
+            "taskId":"t_abcdef", "codespace":"owned-space", "repo":"acme/hearth",
+            "folder":folder, "base":"a".repeat(40), "createdAt":time
+        }},
+        "turns":{"mission_prior":{"missionId":"mission_prior","taskId":"t_abcdef","state":"none","at":time}}
+    });
+    let paths = CloudServicePaths {
+        receipt_file:store.root().join("cloud-computers.json"),
+        electron_turns:store.electron().join("cloud-turns.json"),
+        native_turns:store.root().join("cloud-turns.json"),
+    };
+    fs::create_dir_all(store.root()).unwrap();
+    fs::write(&paths.electron_turns,data.to_string()).unwrap();
+    fs::write(&paths.native_turns,data.to_string()).unwrap();
+    CloudService::with_ports(true, paths, CloudServiceHooks::default(), Arc::new(CodexFixturePorts {
+        base:Fake { available:true, looks:Default::default(), counts:Default::default() }, signed_in
+    }))
+}
+
+#[test]
+fn job213_startup_sweep_never_settles_a_newly_admitted_cloud_mission() {
+    let files = Files::new();
+    files.populate();
+    let ports = Arc::new(Fake { available:true, looks:Default::default(), counts:Default::default() });
+    let service = CloudService::with_ports(true,files.paths(),CloudServiceHooks::default(),ports.clone());
+    let path = files.paths().native_turns;
+    service.0.as_ref().unwrap().inherited.set(crate::cloud_turns::recorded_working_ids(&path)).unwrap();
+    // Simulate the newly admitted receipt arriving before the startup worker
+    // is scheduled, not an inherited turn from the previous engine.
+    let mut data: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    data["turns"]["mission_prior"]["state"] = json!("working");
+    fs::write(&path,data.to_string()).unwrap();
+    assert!(matches!(completed(service.startup().unwrap()),Ok(Reply::Done)));
+    assert_eq!(ports.counts.load(Ordering::Relaxed),0);
+    assert_eq!(crate::cloud_turns::recorded_state(&path,"mission_prior"),Some(CloudTurnState::Working));
+}
+
+#[cfg(unix)]
+struct MissingComputer(Fake);
+#[cfg(unix)]
+impl Ports for MissingComputer {
+    fn gh_path(&self) -> Option<PathBuf> { self.0.gh_path() }
+    fn gh(&self, _: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        if req.args.first().is_some_and(|arg| arg == "api") {
+            return CommandAnswer { code:1,stdout:vec![],stderr:vec![] };
+        }
+        assert_eq!(req.args.get(1).map(String::as_str),Some("list"),"a Send may not create or install");
+        output("[]")
+    }
+    fn git(&self, req: GitRequest<'_>) -> CommandAnswer { self.0.git(req) }
+    fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> { panic!("Send may not sign in") }
+}
+#[cfg(unix)]
+pub(crate) fn native_fixture_missing_service(store: &crate::store::Store) -> CloudService {
+    CloudService::with_ports(true, CloudServicePaths {
+        receipt_file:store.root().join("cloud-computers.json"),
+        electron_turns:store.electron().join("cloud-turns.json"),
+        native_turns:store.root().join("cloud-turns.json"),
+    }, CloudServiceHooks::default(), Arc::new(MissingComputer(Fake {
+        available:true, looks:Default::default(), counts:Default::default()
+    })))
+}
+
+#[test]
+fn job214_d3_working_and_settled_receipts_advance_the_owner_revision_only_when_saved() {
+    let files = Files::new();
+    files.populate();
+    let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+    let off = CloudService::with_ports(false, files.paths(), CloudServiceHooks::default(), ports.clone());
+    assert_eq!(off.revision(), None);
+    assert_eq!(ports.looks.load(Ordering::Relaxed), 0);
+
+    let (entered, wait) = std::sync::mpsc::sync_channel(1);
+    let (release, held) = std::sync::mpsc::sync_channel(1);
+    let runtime = Arc::new(Runtime {
+        ended: true, notes: Default::default(), blocked: Some((entered, Mutex::new(held))),
+    });
+    let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks {
+        dispatch: Some(runtime), ..Default::default()
+    }, ports);
+    assert_eq!(service.revision(), Some(0));
+    let request = service.request(dispatch(&files)).unwrap();
+    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::Working));
+    let working = service.revision();
+    assert_eq!(working, Some(1));
+    assert!(matches!(completed(service.request(Request::Of("mission_follow".into())).unwrap()), Ok(Reply::Of(Some(_)))));
+    assert_eq!(service.revision(), working, "reading the existing receipt is not a write");
+    release.send(()).unwrap();
+    assert!(matches!(completed(request), Ok(Reply::Dispatch(Ok(())))));
+    assert_eq!(crate::cloud_turns::recorded_state(&files.paths().native_turns, "mission_follow"), Some(CloudTurnState::There));
+    assert_eq!(service.revision(), Some(2));
+}
+
+/// In a process of its own: the wake is the whole process's.
+#[test]
+fn a_saved_cloud_receipt_wakes_the_window_and_reading_one_does_not() {
+    const CHILD: &str = "LOCUST_TEST_CLOUD_RECEIPT_WAKES";
+    if std::env::var_os(CHILD).is_some() {
+        let files = Files::new();
+        files.populate();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let woken = wakes.clone();
+        crate::engine_api::wake_for_test(Arc::new(move || { woken.fetch_add(1, Ordering::SeqCst); }));
+        let ports = Arc::new(Fake { available: true, looks: Default::default(), counts: Default::default() });
+        let runtime = Arc::new(Runtime { ended: true, notes: Default::default(), blocked: None });
+        let service = CloudService::with_ports(true, files.paths(), CloudServiceHooks { dispatch: Some(runtime), ..Default::default() }, ports);
+        let _ = completed(service.request(Request::Of("mission_prior".into())).unwrap());
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        assert!(matches!(completed(service.request(dispatch(&files)).unwrap()), Ok(Reply::Dispatch(Ok(())))));
+        assert_eq!(wakes.load(Ordering::SeqCst), 2, "once when it starts working and once when it settles");
+        return;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::a_saved_cloud_receipt_wakes_the_window_and_reading_one_does_not");
+    let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test]).env(CHILD, "1").output().unwrap();
+    assert!(run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+        "{}\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
 }

@@ -1,10 +1,17 @@
 use super::*;
 
+const EDITED_FROM_THE_CLOUD_QUEUE: &str = "This was waiting for your cloud computer. Check where it goes before you press Send.";
 const QUEUED_SEND_NOT_ACKNOWLEDGED: &str = "not sent — press Send to try again";
 
 #[path = "queue_io.rs"]
 mod queue_io;
 pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit};
+#[cfg(test)]
+pub(crate) fn begin_queue_for_test(s: &mut State) {
+    let store = s.data.clone().expect("fixture store");
+    queue_io::begin(s, store);
+}
+
 
 fn keep_unacknowledged_queue_row(s: &mut State, row: composer::QueuedRow) {
     let originals = std::mem::take(&mut s.queue_originals);
@@ -131,6 +138,7 @@ pub(super) fn switch_draft_box(s: &mut State, previous: Option<String>, next: Op
 
 pub(super) fn promote_draft(s: &mut State, previous: &str, next: &str) {
     s.drafts.promote(previous, next);
+    crate::cloud_window::promote_choice(s, previous, next);
 }
 
 fn fill_destination(s: &State) -> String {
@@ -177,7 +185,7 @@ pub(super) fn queue_key_now(s: &State) -> Option<String> {
 fn queue_route(s: &State) -> (Option<String>, Option<String>) {
     let Some(target) = composer_target(s) else { return (None, None); };
     // A starting row is itself the live run on screen (App.tsx:7443 `liveOnScreen`), before it has an id.
-    if crate::send_away::on_starting_row(s) { return (queue_key_now(s), None); }
+    if crate::send_away::on_starting_row(s) || crate::send_away::cloud_queue_waiting(s).is_some() { return (queue_key_now(s), None); }
     let shown = target.conversation_id();
     let shown_live = shown.filter(|_| target.ledger.is_some_and(|p| p.snapshot.running || p.after_tip.is_some())
         || s.flight.as_ref().is_some_and(|f| f.conversation_id.as_deref() == shown)
@@ -234,11 +242,12 @@ pub(super) fn queue_verdict_for(s: &State, row: &composer::QueuedRow) -> (bool, 
     let (running, phase) = queued_run(s, row);
     (running, composer::queued_verdict(composer::VerdictInput {
         running, phase, on_screen: queue_key_now(s).as_deref() == Some(row.key.as_str()),
-        restored: row.restored, held: row.held.as_deref(),
+        restored: row.restored, held: row.held.as_deref().or_else(|| crate::cloud_window::queue_hold_reason(s, row, running)),
     }))
 }
 
 pub(super) fn composer_queue_waiting(s: &State) -> bool {
+    if crate::send_away::cloud_queue_waiting(s).is_some() { return true; }
     let (destination, waits_for) = queue_route(s);
     queue_on_screen_running(s) || waits_for.is_some() || (destination != queue_key_now(s)
         && destination.as_ref().is_some_and(|key| s.seen_live.contains(key)
@@ -296,8 +305,8 @@ pub(super) fn load_startup_appearance(s: &mut State, store: &store::Store, platf
     crate::window_glass::attach_glass(s);
 }
 
-pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str, hold: bool) {
-    queue_io::rekey(s, from, to, hold);
+pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str, hold: bool, cloud_mission: Option<&str>) {
+    queue_io::rekey(s, from, to, hold, cloud_mission);
 }
 
 pub(super) fn persist_queue(s: &mut State) -> bool {
@@ -343,7 +352,7 @@ fn enqueue_follow_up_with_issue(s: &mut State, text: String, attachments: Vec<St
         held: None,
         retry_at: None,
         wait_for,
-        tries: None,
+        tries: None, cloud_runtime: None, cloud_after: None,
     });
     if !persist_queue(s) {
         s.queue_rows.pop();
@@ -392,6 +401,9 @@ pub(super) fn placeholder_for_target(s: &State, target: Option<&ComposerTarget<'
     // comparison on screen comes before every one of them (`asking === undefined` in each).
     if let Some(cmp) = crate::compare_view::asked(s) {
         return composer::asking_placeholder(crate::compare_view::asked_columns(cmp));
+    }
+    if crate::cloud_window::selected_agent(s).is_some() {
+        return crate::cloud_window::COMPUTER_PLACEHOLDER.into();
     }
     if crate::background_runs::chosen(s) {
         return crate::background_runs::PLACEHOLDER.into();
@@ -471,8 +483,8 @@ pub(super) fn queue_front(s: &State) -> Option<composer::QueuedRow> {
     // Another start's message under the shared key is not this row's to show, edit, discard or send.
     if !crate::send_away::owns_queue(s) { return None; }
     let (key, _) = queue_route(s);
-    let own: Vec<_> = composer::queued_in(&s.queue_rows, key.as_deref())
-        .into_iter()
+    let own = composer::queued_in(&s.queue_rows, key.as_deref());
+    let own: Vec<_> = composer::queue::displayed_queue(&own).into_iter()
         .cloned()
         .collect();
     let mut front = own.first()?.clone();
@@ -489,9 +501,20 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
     let Some(front) = queue_front(s) else {
         return false;
     };
+    if edit && front.cloud_runtime.is_some() {
+        // The box has no pinned previous mission. The words always come back, as Electron's Edit gives them back, and
+        // when the box would no longer send them to the same cloud copy it says so before the person presses Send.
+        let (runtime, mission) = crate::cloud_window::queue_route_for_cloud(s);
+        if !s.cloud_computer.switch || mission.is_none() || mission != front.cloud_after
+            || runtime != front.cloud_runtime || crate::cloud_window::selected_agent(s).is_none() {
+            s.composer_note = Some(EDITED_FROM_THE_CLOUD_QUEUE.into());
+        }
+    }
     if s.queue_io.managed() { return queue_io::remove(s, front, edit); }
     let before = s.queue_rows.clone();
-    s.queue_rows = composer::without_queue_of(&s.queue_rows, Some(&front.key));
+    let own = composer::queued_in(&s.queue_rows, Some(&front.key));
+    let ids: std::collections::HashSet<_> = composer::queue::displayed_queue(&own).into_iter().map(|r| r.id.clone()).collect();
+    s.queue_rows.retain(|row| row.key != front.key || !ids.contains(&row.id));
     if !persist_queue(s) {
         s.queue_rows = before;
         return false;
@@ -1054,6 +1077,7 @@ fn ask_comparison(s: &mut State, typed: &str) {
 pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     // A send from the box is the box's: the card's press, if any, is set again by the card after this returns.
     s.decision_press = None;
+    if crate::cloud_window::pending_here(s) { return; }
     // Nothing goes while the allow card waits (Composer.tsx `submit`'s `commandAsk !== undefined`).
     if s.demo || s.own_commands.ask.is_some() {
         return;
@@ -1096,6 +1120,14 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         return;
     }
     crate::compare_view::leave_kept(s);
+    if crate::cloud_window::choice_unknown(s) {
+        s.composer_note = Some(crate::cloud_window::CHOICE_UNKNOWN.into());
+        return;
+    }
+    // Cloud's exact box belongs to its preparation request until it answers.
+    if crate::cloud_window::pending_here(s) || (crate::cloud_window::use_old_stand_in(s) && crate::cloud_window::submit(s, &typed)) {
+        return;
+    }
     if crate::background_runs::pending(s) {
         return;
     }
@@ -1110,6 +1142,10 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     }
     let here_is_running = queue_on_screen_running(s);
     if composer_queue_waiting(s) {
+        if crate::cloud_window::selected_agent(s).is_some() && !s.queue_io.managed() {
+            s.composer_note = Some("Wait until this cloud turn has finished before sending again.".into());
+            return;
+        }
         // A queued message carries the parts pointed at too; they leave the box only once it is queued.
         let (queued, attached) = crate::page_points_ui::with_points(s, &typed, &s.attached);
         if queue_front(s).is_some() { return; }
@@ -1232,6 +1268,7 @@ pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, 
         s.composer_note = Some("The message before this one has not been answered yet. This one waits for it.".into());
         return;
     }
+    if let Some(front) = queue_front(s) && let Err(why) = crate::cloud_window::queue_admission(s, &front) { s.composer_note = Some(why); return; }
     s.queue_send_now = Some(key.to_owned());
     if stop_now { stop(s); } else { drain_queue_after_turn(s, tx); }
 }
@@ -1263,6 +1300,8 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
         tx.wake_after(std::time::Duration::from_millis(wait));
         return;
     }
+    if crate::cloud_window::queue_admission(s, &front).is_err() { return; }
+    if front.cloud_runtime.is_some() && !s.queue_io.managed() { return; }
     let (going, rest) = composer::take_next(&s.queue_rows, &key);
     let Some(mut going) = going else {
         return;
@@ -1349,6 +1388,7 @@ const APP_QUEUE_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 /// The turn on screen, when it takes a message at its next step now: the mission to give it to (App.tsx@3dd0bca:
 /// 7396-7405 `steerableKey`, and :11199, `queueKey === steerableKey && queueKey === liveOnScreen`).
 pub(super) fn steerable_now(s: &State) -> Option<String> {
+    if crate::cloud_window::selected_agent(s).is_some() || queue_front(s).is_some_and(|r| r.cloud_runtime.is_some()) { return None; }
     let pane = s.ledger.as_ref().filter(|pane| pane.snapshot.running)?;
     if pane.conversation.conversation_id.is_none() || pane.conversation.conversation_id != queue_key_now(s) {
         return None;

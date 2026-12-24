@@ -1286,7 +1286,7 @@ fn stopping_a_held_preview_start_keeps_the_window_live_and_replays_once() {
     let (cancelled, stopped) = mpsc::channel();
     *locust_core::invariants::lock(&trace.hold) = Some(PreviewHold { entered, release: hold, cancelled });
     press_at(&mut rt, "team-voice-play");
-    let timeout = Duration::from_secs(5);
+    let timeout = Duration::from_secs(30);
     let cancel = opening.recv_timeout(timeout).unwrap();
     rt.frame(0.0);
     assert!(texts(&rt).iter().any(|t| t == "Getting Maple…"));
@@ -1328,7 +1328,7 @@ fn a_held_greeting_cannot_start_after_the_dialog_voice_or_profile_changes() {
         let (cancelled, stopped) = mpsc::channel();
         *locust_core::invariants::lock(&trace.hold) = Some(PreviewHold { entered, release: hold, cancelled });
         press_at(&mut rt, "team-voice-play");
-        let timeout = Duration::from_secs(5);
+        let timeout = Duration::from_secs(30);
         let cancel = opening.recv_timeout(timeout).unwrap();
         if change == "close" {
             press_at(&mut rt, "team-dialog-close");

@@ -1590,6 +1590,20 @@ fn send(s: &mut State, tx: &mut Tx) {
 }
 
 fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraft>) {
+    // Every entry including starters and acknowledged queue sends must pass
+    // the same dispatch boundary. No older/local engine receives a cloud send.
+    let cloud = match cloud_window::admission(s) {
+        Ok(cloud) => cloud,
+        Err(why) => {
+            s.scout.pending_send_card_id = None;
+            if let Some(original) = original {
+                s.draft.replace_text(original.words);
+                s.attached = original.files;
+            }
+            s.composer_note = Some(why);
+            return;
+        }
+    };
     if !can_send(s) {
         s.scout.pending_send_card_id = None;
         return;
@@ -1622,6 +1636,15 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     let from_page = page != pages::Page::Conversation;
     let crosses_runtimes = handoff_divider::crosses_runtimes(s);
     let edit = target.ledger.and_then(|_| edit_message::for_send(s));
+    if cloud.is_some() && edit.is_some() {
+        s.scout.pending_send_card_id = None;
+        if let Some(original) = original {
+            s.draft.replace_text(original.words);
+            s.attached = original.files;
+        }
+        s.composer_note = Some("Not sent: An earlier message cannot be edited on your cloud computer yet.".into());
+        return;
+    }
     let picked_mode = target.picked_mode(s).map(str::to_owned);
     let runtime = target.pick(s).and_then(|p| p.runtime.as_deref()).or(header.runtime.as_deref())
         .unwrap_or_else(|| default_composer_runtime(s));
@@ -1668,7 +1691,8 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     );
     let consumes_files = files.is_some();
     send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
-    let message = terminal_panel::carry(s, words);
+    send_away::set_cloud(s, cloud.clone());
+    let message = if cloud.is_some() { words } else { terminal_panel::carry(s, words) };
     // The notes on the changes go with this message, as one block after the person's words.
     let message = diff_notes_ui::take_into(s, message);
     s.own_turn = None;
@@ -1682,7 +1706,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     });
 
     let window_send_id = send_away::phase_id(s).map(str::to_owned);
-    s.window_send_id = if conversation_id.is_none() && s.engine == Some(Kind::Native) { window_send_id.clone() } else { None };
+    s.window_send_id = if (conversation_id.is_none() || cloud.is_some()) && s.engine == Some(Kind::Native) { window_send_id.clone() } else { None };
 
     // An idle ledger result must not clear a new send. Reopen after acceptance.
     if s.ledger.is_some() {
@@ -1709,19 +1733,23 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
     s.stop_when_named = None;
     s.edit.receipt = Arc::default();
     let receipt = s.edit.receipt.clone();
+    let cloud_queue = s.queue_in_flight.as_ref().is_some_and(|row| row.cloud_runtime.is_some());
+    let cloud_after = s.queue_in_flight.as_ref().and_then(|row| row.cloud_after.clone());
     #[cfg(test)]
     let test_send = s.test_send.clone();
+    #[cfg(test)]
+    let test_admission = s.cloud_computer.test_admission.clone();
     s.sending.request(
         (teammate_id, conversation_id, message, pick, native_job),
         move |(id, conversation, message, pick, native_job)| {
             #[cfg(test)]
-            if let Some(send) = test_send {
+            if cloud.is_none() && let Some(send) = test_send {
                 return send(conversation, message);
             }
             let model = pick.as_ref().map(|p| p.model.as_str());
             let effort = pick.as_ref().and_then(|p| p.effort.as_deref());
             let runtime = pick.as_ref().and_then(|p| p.runtime.clone());
-            let account = pick.as_ref().and_then(|p| p.account.clone());
+            let account = if cloud.is_some() { Some(None) } else { pick.as_ref().and_then(|p| p.account.clone()) };
             if let Some(teammate) = native_job {
                 let teammate = teammate
                     .ok_or_else(|| "That teammate is no longer in the team.".to_string())?;
@@ -1734,15 +1762,14 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                     })?;
                     *invariants::lock(&receipt) = Some(edit_message::note_of(&answer));
                 }
-                return locust_core::engine_api::api().send(
-                    native::Send {
+                let job = native::Send {
                         teammate,
                         conversation,
                         prompt: message,
                         model: model.map(str::to_owned),
                         effort: effort.map(str::to_owned),
-                    },
-                    native::Origin {
+                    };
+                let origin = native::Origin {
                         // A direct send from this window, not a host, relay or routine origin.
                         as_runtime_command: true,
                         reference_ids: Some(references),
@@ -1753,9 +1780,19 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         mode,
                         left_out_by_you,
                         rewind,
+                        folder: cloud.as_ref().map(|c| c.folder()),
+                        cloud_queue, cloud_after,
                         ..Default::default()
-                    },
-                );
+                    };
+                if let Some(cloud) = cloud {
+                    #[cfg(test)]
+                    if let Some(send) = test_admission {
+                        return send(job, origin).map_err(|e| cloud.report(e));
+                    }
+                    return locust_core::engine_api::api().cloud_send(job, origin)
+                        .map_err(|e| cloud.report(e));
+                }
+                return locust_core::engine_api::api().send(job, origin);
             }
             let engine = Engine::local()?;
             match conversation {
@@ -3562,7 +3599,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         None => queue_key_now(s),
                     };
                     if let Some(from) = from {
-                        send_away::queue_accepted(s, &from, &started.conversation_id);
+                        send_away::queue_receipt(s, &from, &started);
                     }
                     let same_conv =
                         flight_conv.as_deref() == Some(started.conversation_id.as_str());
@@ -3572,6 +3609,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                     {
                         promote_draft(s, &origin.draft_key, &started.conversation_id);
                     }
+                    if let Some(origin) = &origin { send_away::cloud_admitted_on_screen(s, origin, &started); }
                     let use_ledger =
                         s.ledger_available || s.ledger.is_some() || s.engine == Some(Kind::Native);
                     s.own_turn = if !same_conv {
@@ -3666,6 +3704,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         }
                         set_status(s, &id, &error, StatusTone::Red);
                     }
+                    if let Some(origin) = &origin { send_away::cloud_refused_on_screen(s, origin, &error); }
                     s.flight = None;
                     if let Some(pane) = s.ledger.as_mut() {
                         if pane.worker.is_none()

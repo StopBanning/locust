@@ -130,7 +130,7 @@ fn fixture(queued: bool) {
         let saved = composer::QueuedRow {
             id: "issue_row".into(), key: ANCHOR.into(), wait_for: None, text: WORDS.into(),
             origin: composer::queue::Origin::Person, issue: Some(issue().to_json()),
-            attachments: Vec::new(), restored: false, held: None, retry_at: None, tries: None,
+            attachments: Vec::new(), restored: false, held: None, retry_at: None, tries: None, cloud_runtime: None, cloud_after: None,
         };
         composer::write_queue(&store, &[saved]).unwrap();
         s.queue_io.set_waker(queue_waker);

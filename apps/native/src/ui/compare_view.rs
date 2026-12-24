@@ -3337,16 +3337,23 @@ pub(super) fn asking_label(s: &State) -> Option<String> {
 }
 
 pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> El {
+    let computer = crate::cloud_window::selected_agent(s);
     let cloud_on = s.cloud.on || s.cloud.codex.on;
     let background_on = crate::background_runs::chosen(s);
     let asked = asked(s);
-    let (cloud_on, background_on) = (cloud_on && asked.is_none(), background_on && asked.is_none());
+    let computer = if asked.is_none() { computer } else { None };
+    let (cloud_on, background_on) = (cloud_on && asked.is_none() && computer.is_none(),
+        background_on && asked.is_none() && computer.is_none());
     let mode = asked.map_or(s.compare.composer_mode, |cmp| {
         if cmp.blind { CompareComposerMode::Blind } else { CompareComposerMode::Compare }
     });
-    let label = if background_on { "Background" } else if cloud_on { "Cloud" } else { mode.label() };
+    let label = if computer.is_some_and(|agent| agent.is_some()) { "Cloud computer" }
+        else if computer.is_some() { "Cloud" }
+        else if background_on { "Background" } else if cloud_on { "Cloud" } else { mode.label() };
     // Composer.tsx:504–514,2496: the chip titles the route's description.
-    let help = if background_on {
+    let help = if let Some(agent) = computer {
+        agent.map_or(crate::cloud_window::COMPUTER_CLOUD_DESC, crate::cloud_window::agent_computer_desc)
+    } else if background_on {
         crate::background_runs::DESCRIPTION
     } else if cloud_on {
         if s.cloud.on { CLAUDE_CLOUD_DESC } else { CODEX_CLOUD_DESC }
@@ -3359,7 +3366,11 @@ pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> 
     };
     // Composer.tsx `lc-control--chatmode`: the mode's glyph at 14 (a speech bubble for Direct), its name beside it only
     // when it is not Direct, and a chevron; named "Chat mode: ..." for a screen reader (Colin's look of 28 Nov, row 51).
-    let glyph = if background_on {
+    let glyph = if computer.is_some_and(|agent| agent.is_some()) {
+        &crate::look::icons::SERVER
+    } else if computer.is_some() {
+        &crate::look::icons::CLOUD
+    } else if background_on {
         &crate::look::icons::CLOCK
     } else if cloud_on {
         &crate::look::icons::CLOUD
@@ -3370,7 +3381,7 @@ pub(super) fn composer_mode_chip(s: &State, l: &crate::look::controls::Look) -> 
             CompareComposerMode::Blind => &crate::look::icons::EYE_OFF,
         }
     };
-    let words = if !cloud_on && !background_on && mode == CompareComposerMode::Direct { "" } else { label };
+    let words = if computer.is_none() && !cloud_on && !background_on && mode == CompareComposerMode::Direct { "" } else { label };
     // Composer.tsx:2497 `disabled={running || asking !== undefined}`: the chat mode is not changed while a turn runs or
     // under a comparison on screen, and the chip keeps the muted ink (`.lc-control:disabled`, shell.css:9153-9156).
     let locked = composer_running(s) || asked.is_some();
@@ -3412,11 +3423,12 @@ const CODEX_CLOUD_DESC: &str = "Runs in Codex Cloud on this repository, on the m
 
 /// Composer.tsx:2431–2486: the leading symbol and selected check frame a single column of words.
 fn chat_mode_item(l: &crate::look::controls::Look, key: &str, title: &str, desc: &str,
-                  icon: &'static rune::Icon, chosen: bool) -> El {
-    // shell.css:29,9144–9147,13402–13418,13436–13454; tokens.css:544–545,576,600.
+                  icon: &'static rune::Icon, chosen: bool, disabled: bool) -> El {
+    // shell.css:29,9144–9147,13402–13418,13424–13454; tokens.css:544–545,576,600.
     let tone = l.c("text-secondary");
     let words = col().grow(1.0).shrink().min_w(0.0).gap(2.0)
-        .child(text(title.to_owned()).font(l.ty.control.lh(l.ty.control.size * crate::look::type_::LEADING)).color(l.c("text-primary")))
+        .child(text(title.to_owned()).font(l.ty.control.lh(l.ty.control.size * crate::look::type_::LEADING))
+            .color(l.c(if disabled { "text-muted" } else { "text-primary" })))
         .child(text(desc.to_owned()).font(l.ty.body.lh(l.ty.body.size * 1.4))
             .color(l.c("text-muted")).w_full().pretty_lines());
     let hover = rune::Curve::tween(crate::look::motion::CHAT_MODE_ITEM_HOVER_SECONDS, rune::Easing::EASE);
@@ -3425,8 +3437,14 @@ fn chat_mode_item(l: &crate::look::controls::Look, key: &str, title: &str, desc:
         .child(words)
         .children(chosen.then(|| crate::look::controls::glyph(l, &crate::look::icons::CHECK, 13.0, Some(tone))
             .key(format!("{key}-check"))))
-        .hover(l.c("hover-surface-strong")).hover_motion(hover, hover)
-        .role("menuitemradio").label(title.to_owned()).checked(chosen).focusable(true)
+        .hover(if disabled { rune::Color::TRANSPARENT } else { l.c("hover-surface-strong") }).hover_motion(hover, hover)
+        .role("menuitemradio").label(title.to_owned()).checked(chosen).focusable(!disabled)
+        .disabled(disabled)
+}
+
+fn managed_cloud_press(item: El, managed: Option<&str>, press: impl Fn(&mut State) + 'static) -> El {
+    if let Some(why) = managed { item.help(why.to_owned()).description(why.to_owned()).hit() }
+    else { item.on_press(press) }
 }
 
 pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> Option<El> {
@@ -3434,9 +3452,12 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
     if !s.compare.mode_menu {
         return None;
     }
+    let computer = crate::cloud_window::selected_agent(s);
+    let offered = crate::cloud_window::offered_agent(s);
+    let managed = s.cloud_computer.switch.then(crate::cloud_window::policy_refusal).flatten();
     let cloud_on = s.cloud.on || s.cloud.codex.on;
     let background_on = crate::background_runs::chosen(s);
-    // Composer.tsx:504–514,2430. No Cloud computer callback until its host owns prepare/start/setup.
+    // Composer.tsx:504–524,2430: the cloud rows follow the picked agent.
     let options = [
         (CompareComposerMode::Direct, "compare-mode-direct", "Direct", "Chat with one model at a time", &MESSAGE),
         (CompareComposerMode::Compare, "compare-mode-compare", "Compare", "Two or three models of your choice, side by side", &COLUMNS),
@@ -3444,10 +3465,17 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
     ];
     let mut menu = crate::window_glass::frosted_surface(s, l.dark, crate::thread_view::menu_card(l, "compare-mode-menu", crate::thread_view::MENU_W, "compare-mode-chip"))
         .label("Direct or compare");
+    // Composer.tsx:2429, organizationPolicy.tsx:7–9, shell.css:12872–12876.
+    if managed.is_some() {
+        menu = menu.child(text("Set by your organization").font(l.ty.body)
+            .color(l.c("text-secondary")).pretty_lines());
+    }
+    let managed = managed.as_deref();
     for (mode, key, title, desc, icon) in options {
-        let chosen = !cloud_on && !background_on && s.compare.composer_mode == mode;
-        menu = menu.child(chat_mode_item(l, key, title, desc, icon, chosen).on_press(move |s: &mut State| {
+        let chosen = computer.is_none() && !cloud_on && !background_on && s.compare.composer_mode == mode;
+        menu = menu.child(chat_mode_item(l, key, title, desc, icon, chosen, false).on_press(move |s: &mut State| {
             s.compare.composer_mode = mode;
+            crate::cloud_window::unchoose(s);
             s.compare.mode_menu = false;
             crate::background_runs::choose(s, false);
             crate::claude_cloud_panel::choose(s, false);
@@ -3465,9 +3493,18 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
         }));
     }
     // Cloud (Composer.tsx's fourth choice), while a Claude or Codex model is picked.
-    if crate::claude_cloud_panel::claude_picked(s) {
-        menu = menu.child(chat_mode_item(l, "compare-mode-cloud", "Cloud", CLAUDE_CLOUD_DESC, &CLOUD, s.cloud.on)
-            .on_press(|s: &mut State| {
+    if offered == Some(None) {
+        // App.tsx:11000–11003: OpenCode's Cloud is the person's own computer.
+        menu = menu.child(managed_cloud_press(chat_mode_item(l, "compare-mode-cloud", "Cloud",
+            crate::cloud_window::COMPUTER_CLOUD_DESC, &CLOUD, computer == offered, managed.is_some()),
+            managed, |s: &mut State| crate::cloud_window::choose(s, None)));
+    } else if offered == Some(Some(locust_core::cloud_turns::CloudAgent::Claude))
+        || (!s.cloud_computer.switch && crate::claude_cloud_panel::claude_picked(s))
+    {
+        menu = menu.child(managed_cloud_press(chat_mode_item(l, "compare-mode-cloud", "Cloud", CLAUDE_CLOUD_DESC,
+            &CLOUD, computer.is_none() && s.cloud.on, managed.is_some()), managed, |s: &mut State| {
+                if s.cloud_computer.switch && crate::cloud_window::policy_refusal().is_some() { return; }
+                crate::cloud_window::unchoose(s);
                 s.compare.composer_mode = CompareComposerMode::Direct;
                 s.compare.mode_menu = false;
                 s.compare.picks.clear();
@@ -3477,15 +3514,19 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
                 crate::cloud_tasks::choose(s, false);
                 crate::claude_cloud_panel::choose(s, true);
             }));
-    } else if crate::cloud_tasks::codex_picked(s) {
+    } else if offered == Some(Some(locust_core::cloud_turns::CloudAgent::Codex))
+        || (!s.cloud_computer.switch && crate::cloud_tasks::codex_picked(s))
+    {
         let refusal = crate::cloud_tasks::menu_refusal(s);
         let desc = refusal.unwrap_or(CODEX_CLOUD_DESC);
-        let mut item = chat_mode_item(l, "compare-mode-cloud", "Cloud", desc, &CLOUD, s.cloud.codex.on);
+        let mut item = chat_mode_item(l, "compare-mode-cloud", "Cloud", desc, &CLOUD, computer.is_none() && s.cloud.codex.on, managed.is_some());
         if let Some(why) = refusal {
             item = item.help(why);
         }
-        menu = menu.child(item.on_press(move |s: &mut State| {
+        menu = menu.child(managed_cloud_press(item, managed, move |s: &mut State| {
+            if s.cloud_computer.switch && crate::cloud_window::policy_refusal().is_some() { return; }
             s.compare.mode_menu = false;
+            crate::cloud_window::unchoose(s);
             if let Some(why) = refusal {
                 s.composer_note = Some(why.to_owned());
                 return;
@@ -3507,16 +3548,23 @@ pub(super) fn composer_mode_menu(s: &State, l: &crate::look::controls::Look) -> 
         const REFUSAL: &str = "Cloud runs on Codex, Claude or OpenCode: pick one of their models first.";
         // Composer.tsx:2438,2458–2463,2483: aria-disabled in Electron still
         // takes a press to surface the reason, unlike a disabled HTML button.
-        menu = menu.child(chat_mode_item(l, "compare-mode-cloud", "Cloud", REFUSAL, &CLOUD, false)
-            .help(REFUSAL).on_press(|s: &mut State| {
+        menu = menu.child(managed_cloud_press(chat_mode_item(l, "compare-mode-cloud", "Cloud", REFUSAL, &CLOUD,
+            false, managed.is_some()).help(REFUSAL), managed, |s: &mut State| {
                 s.compare.mode_menu = false;
                 s.composer_note = Some(REFUSAL.to_owned());
             }));
     }
+    // App.tsx:11012–11024 and Composer.tsx:512: beside the makers' Cloud, before Background.
+    if let Some(Some(agent)) = offered {
+        menu = menu.child(managed_cloud_press(chat_mode_item(l, "compare-mode-computer", "Cloud computer",
+            crate::cloud_window::agent_computer_desc(agent), &crate::look::icons::SERVER, computer == offered,
+            managed.is_some()), managed, move |s: &mut State| crate::cloud_window::choose(s, Some(agent))));
+    }
     if crate::background_runs::offered(s) {
         menu = menu.child(chat_mode_item(l, "compare-mode-background", "Background",
-            crate::background_runs::DESCRIPTION, &crate::look::icons::CLOCK, background_on)
+            crate::background_runs::DESCRIPTION, &crate::look::icons::CLOCK, computer.is_none() && background_on, false)
             .on_press(|s: &mut State| {
+                crate::cloud_window::unchoose(s);
                 s.compare.composer_mode = CompareComposerMode::Direct;
                 s.compare.mode_menu = false;
                 s.compare.picks.clear();

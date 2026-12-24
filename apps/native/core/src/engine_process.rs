@@ -48,6 +48,9 @@ mod conversation_starts;
 pub(crate) use conversation_starts::{announce as announce_conversation_started, ended as announce_run_ended, refused as announce_provider_refused, commands_changed as announce_runtime_commands_changed};
 #[cfg(unix)]
 const WATCH_STARTS: &str = "watch-conversation-starts";
+#[cfg(any(unix, test))]
+#[path = "engine_process/cloud_wire.rs"]
+mod cloud_wire;
 
 pub const SOCKET: &str = "engine.sock";
 pub const LOCK: &str = "engine.lock";
@@ -148,6 +151,78 @@ pub(crate) fn origin_json(o: &Origin) -> Value {
     obj
 }
 
+/// A cloud send is its own operation, never a flag an old engine could
+/// overlook on an ordinary Send. Preserve even the uncommon Origin fields.
+fn cloud_origin_json(origin: &Origin) -> Value {
+    let mut json = origin_json(origin);
+    if origin.cloud_queue { json["cloudQueue"] = Value::Bool(true); }
+    if let Some(after) = &origin.cloud_after { json["cloudAfter"] = Value::String(after.clone()); }
+    if origin.allow_cut_off { json["allowCutOff"] = Value::Bool(true); }
+    if let Some(skill) = origin.slot.as_ref().and_then(|slot| slot.skill.as_ref()) {
+        json["slot"]["skill"] = skill.to_json();
+    }
+    json
+}
+
+fn cloud_origin_from(value: &Value) -> Result<Origin, String> {
+    let mut origin = origin_from(value)?;
+    origin.cloud_queue = value["cloudQueue"] == true;
+    if let Some(after) = value.get("cloudAfter") {
+        origin.cloud_after = Some(after.as_str().filter(|id| crate::ledger::safe_id(id) && origin.cloud_queue).ok_or("Invalid queued cloud mission")?.to_owned());
+    }
+    if let Some(skill) = value["slot"].get("skill") {
+        let slot = origin.slot.as_mut().ok_or("Unreadable cloud slot.")?;
+        slot.skill = Some(crate::tune::TuneSkill {
+            name: needed(skill, "name")?, description: needed(skill, "description")?, body: needed(skill, "body")?,
+        });
+    }
+    Ok(origin)
+}
+
+fn cloud_send_request(job: &Send, origin: &Origin) -> Value {
+    json!({"op":"cloud-send", "kind":"cloud-computer", "job":send_json(job), "origin":cloud_origin_json(origin)})
+}
+
+fn cloud_send_answer(answer: Result<Started, crate::cloud_turn_dispatch::CloudDispatchError>) -> Value {
+    match answer {
+        Ok(started) => json!({"started":{"conversationId":started.conversation_id,"missionId":started.turn,"mode":started.mode}}),
+        Err(refusal) => json!({"refused":refusal}),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn cloud_send_loopback(job: Send, origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+    let wire: Value = serde_json::from_slice(&serde_json::to_vec(&cloud_send_request(&job, &origin)).unwrap()).unwrap();
+    let response = answer(&InProcess, &wire);
+    let result = match response["error"].as_str() {
+        Some(error) => Err(error.to_owned()),
+        None => Ok(response["ok"].clone()),
+    };
+    cloud_send_result(result)
+}
+
+fn cloud_send_result(answer: Result<Value, String>) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+    use crate::cloud_turn_dispatch::CloudDispatchError;
+    let uncertain = || CloudDispatchError::AdmissionUncertain {
+        message: "Locust's engine did not confirm the cloud start.".into(),
+    };
+    let value = match answer {
+        Ok(value) => value,
+        Err(message) if message == "The engine does not know the request cloud-send." =>
+            return Err(CloudDispatchError::RuntimeStartFailed { message }),
+        Err(_) => return Err(uncertain()),
+    };
+    if value.get("refused").is_some() && value.get("started").is_some() { return Err(uncertain()); }
+    if let Some(refusal) = value.get("refused") {
+        return Err(serde_json::from_value(refusal.clone()).unwrap_or_else(|_| uncertain()));
+    }
+    let started = &value["started"];
+    let id = text(started, "conversationId").filter(|id| crate::ledger::safe_id(id)).ok_or_else(uncertain)?;
+    let mission = text(started, "missionId").filter(|id| crate::ledger::safe_id(id)).ok_or_else(uncertain)?;
+    let mode = text(started, "mode").filter(|mode| Mode::parse(mode).is_some()).ok_or_else(uncertain)?;
+    Ok(Started { conversation_id:id, turn:Some(mission), mode })
+}
+
 fn room_history_from(v: &Value) -> Option<crate::room_history::RoomHistory> {
     let obj = v.as_object()?;
     let room_name = obj.get("roomName")?.as_str()?.to_owned();
@@ -231,6 +306,8 @@ pub(crate) fn origin_from(v: &Value) -> Result<Origin, String> {
         room_history: v.get("roomHistory").and_then(room_history_from),
         rewind,
         allow_cut_off: v["allowCutOff"] == true,
+        cloud_queue: false,
+        cloud_after: None,
         as_runtime_command: v["asRuntimeCommand"] == true,
     })
 }
@@ -403,11 +480,22 @@ fn strings(v: &Value) -> Vec<String> {
 #[cfg(test)]
 pub(crate) fn answer_chat_loopback(request: &Value) -> Value { answer(&crate::engine_api::InProcess, request) }
 
+fn attach_cloud_revision(reads: &mut Value, revision: Option<u64>) {
+    if let Some(revision) = revision { reads["cloud_revision"] = json!(revision); }
+}
+
 fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
     let result: Result<Value, String> = (|| match request["op"].as_str().unwrap_or("") {
         "send" => {
             let started = engine.send(send_from(&request["job"])?, origin_from(&request["origin"])?)?;
             Ok(json!({"conversationId": started.conversation_id, "missionId": started.turn, "mode": started.mode}))
+        }
+        "cloud-send" => {
+            if request["kind"] != "cloud-computer" {
+                Err("The engine does not know that cloud kind.".into())
+            } else {
+                Ok(cloud_send_answer(engine.cloud_send(send_from(&request["job"])?, cloud_origin_from(&request["origin"])?)))
+            }
         }
         "handoff" => {
             let wire = &request["route"];
@@ -526,6 +614,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             "acp_capabilities": engine.acp_capabilities(),
             "start_labels": engine.start_labels(),
             });
+            attach_cloud_revision(&mut reads, engine.cloud_revision());
             if request["memoryChanges"] == true {
                 reads["memory_changes"] = memory_changes_json(&engine.memory_changes());
             }
@@ -558,6 +647,10 @@ fn serve(engine: &dyn EngineApi, stream: UnixStream, root: &Path, id: u64) {
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(request) if request["op"] == WATCH_STARTS => {
                 conversation_starts::serve(root, id, stream, &mut reader, request["runEvents"] == true, request["commandEvents"] == true);
+                return;
+            }
+            Ok(request) if request["op"] == "cloud-request" => {
+                cloud_wire::serve_unix(engine, &request, stream, reader);
                 return;
             }
             Ok(request) => answer(engine, &request),
@@ -813,6 +906,8 @@ impl Line {
         let mut line = String::new();
         if request["op"] == "handoff" {
             let _ = self.stream.set_read_timeout(Some(native::live_handoff::IPC_WAIT));
+        } else if request["op"] == "cloud-send" {
+            let _ = self.stream.set_read_timeout(Some(Duration::from_secs(30 * 60)));
         }
         self.reader.read_line(&mut line).map_err(|e| format!("Locust's engine did not answer: {e}"))?;
         self.used = std::time::Instant::now();
@@ -841,7 +936,7 @@ impl Clone for Reads {
         WHOLE_READ_COPIES.with(|n| n.set(n.get() + 1));
         Self {
             running: self.running.clone(), mid_turn: self.mid_turn.clone(),
-            checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, fingerprint: self.fingerprint,
+            checks: self.checks.clone(), waiting: self.waiting.clone(), chat_changes: self.chat_changes, cloud_revision: self.cloud_revision, fingerprint: self.fingerprint,
             end_attention: self.end_attention.clone(),
             acp_capabilities: self.acp_capabilities.clone(),
             start_labels: self.start_labels.clone(),
@@ -924,6 +1019,8 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
     }
     let chat_changes = v["chat_changes"].as_u64().unwrap_or_default();
     chat_changes.hash(&mut fingerprint);
+    let cloud_revision = v["cloud_revision"].as_u64();
+    if let Some(cloud_revision) = cloud_revision { cloud_revision.hash(&mut fingerprint); }
     v["end_unsaid"].is_array().hash(&mut fingerprint);
     let acp_capabilities = v["acp_capabilities"].as_object().cloned().unwrap_or_default();
     let mut capability_key: Vec<_> = acp_capabilities.iter().map(|(runtime, said)| (runtime, said.to_string())).collect();
@@ -943,7 +1040,7 @@ fn decode_reads(v: &Value) -> (Reads, Vec<crate::room_tasks::RoomNotice>) {
         waiting: v["waiting"].as_array().into_iter().flatten().filter_map(|wire| {
             card_from(wire).ok()
         }).collect(),
-        chat_changes, fingerprint, acp_capabilities, start_labels,
+        chat_changes, cloud_revision, fingerprint, acp_capabilities, start_labels,
         end_attention: (v["end_unsaid"].is_array() && v["end_carried"].is_array()).then(|| (strings(&v["end_unsaid"]), strings(&v["end_carried"]))),
     };
     (reads, notices_from(&v["room_notices"]))
@@ -1437,6 +1534,19 @@ impl EngineApi for Client {
         handoff_response(self.changing(self.call(handoff_request(route)))?)
     }
 
+    fn cloud_send(&self, job: Send, origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+        use crate::cloud_turn_dispatch::CloudDispatchError;
+        if !crate::cloud_service::enabled() {
+            return Err(CloudDispatchError::RuntimeStartFailed { message: crate::cloud_service::OFF_REASON.into() });
+        }
+        cloud_send_result(self.changing(self.call(cloud_send_request(&job, &origin))))
+    }
+    fn cloud_request(&self, request: crate::cloud_service::Request) -> Result<crate::cloud_service::Ticket, String> {
+        #[cfg(unix)]
+        { cloud_wire::ask(self.inner.clone(), request) }
+        #[cfg(not(unix))]
+        { let _ = request; Err(crate::cloud_service::OFF_REASON.into()) }
+    }
     fn send(&self, job: Send, origin: Origin) -> Result<Started, String> {
         let v = self.changing(self.call(json!({"op": "send", "job": send_json(&job), "origin": origin_json(&origin)})))?;
         Ok(Started { conversation_id: needed(&v, "conversationId")?, mode: text(&v, "mode").unwrap_or_default(), turn: text(&v, "missionId") })

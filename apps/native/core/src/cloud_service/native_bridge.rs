@@ -1,0 +1,178 @@
+//! The engine's native admission rendezvous. The service keeps the same
+//! mission/task scopes from prepare through the ordinary driver's ending.
+//! A native ledger acknowledgement, not target preparation, permits launch.
+//! There is no retry: losing either side leaves the durable Working receipt.
+use super::*;
+use crate::runtime::codex::Codex;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+enum Notice {
+    Prepared(CloudTarget),
+    Changed,
+}
+
+pub(crate) type Launch = Arc<dyn Fn(&CloudComputerHost<'_>, &CloudTarget, &str, Option<&str>, &Path) -> Result<Codex, String> + Send + Sync>;
+
+struct NativeRuntime {
+    exact: Dispatch,
+    stop: Arc<AtomicBool>,
+    owner: Weak<Inner>,
+    notices: Sender<Notice>,
+    admission: Mutex<Receiver<bool>>,
+    driver: Sender<Result<Codex, String>>,
+    ended: Mutex<Receiver<bool>>,
+    settling: Sender<()>,
+    launch: Launch,
+}
+
+impl DispatchRuntime for NativeRuntime {
+    fn preflight(&self, input: &Dispatch) -> Result<(), CloudDispatchError> {
+        // Only native admission can construct this private per-request bridge,
+        // after common policy/spend/slot gates, and only for its exact Send.
+        if input != &self.exact || input.runtime != "codex" || self.requested_stop() {
+            return Err(CloudDispatchError::RuntimeStartFailed { message: CLOSED.into() });
+        }
+        Ok(())
+    }
+    fn requested_stop(&self) -> bool { self.stop.load(Ordering::Acquire) }
+    fn settlement_started(&self) { let _ = self.settling.send(()); }
+    fn record_mission(&self, mission: &str, target: &CloudTarget, prompt: &str) -> Result<(), String> {
+        if mission != self.exact.mission_id || prompt != self.exact.prompt {
+            return Err("That is not the prepared cloud mission.".into());
+        }
+        self.notices.send(Notice::Prepared(target.clone())).map_err(|_| CLOSED)?;
+        // Native's ordinary ledger writer must confirm the record first.
+        // There is no provider launch if the local write fails or disappears.
+        let admission = self.admission.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if self.requested_stop() || self.owner.upgrade().is_none_or(|owner| owner.closed.load(Ordering::Acquire)) {
+                return Err(CLOSED.into());
+            }
+            match admission.recv_timeout(Duration::from_millis(25)) {
+                Ok(true) => return Ok(()),
+                Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => return Err("The cloud mission was not confirmed in the local ledger.".into()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+    fn brief_hint(&self, _: Option<&str>) {} // the native brief uses PreparedNativeCloud::target
+    fn claude(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: CloudSpawnCall, _: &CloudRunControl<'_>) -> bool { false }
+    fn codex(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &str, _: &[String], _: &CloudRunControl<'_>) -> bool { false }
+    fn opencode(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &[String], _: &CloudRunControl<'_>) -> bool { false }
+    fn codex_with_gh(&self, host: &CloudComputerHost<'_>, target: &CloudTarget, bin: &str, _: &[String], gh: &Path, control: &CloudRunControl<'_>) -> bool {
+        if control.closing() || control.stop_requested() { return false; }
+        let driver = (self.launch)(host, target, bin, self.exact.version.as_deref(), gh);
+        let launched = driver.is_ok();
+        if self.driver.send(driver).is_err() || !launched { return false; }
+        // Once the driver is handed to the native turn, only that driver
+        // can establish a terminal notification AND its durable ledger write.
+        // A disconnected or panicking native worker drops the sender: unknown.
+        self.ended.lock().unwrap_or_else(|e| e.into_inner()).recv().unwrap_or(false)
+    }
+}
+
+pub(crate) struct PreparedNativeCloud {
+    pub(crate) target: CloudTarget,
+    admission: Option<Sender<bool>>,
+    driver: Receiver<Result<Codex, String>>,
+    ended: Option<Sender<bool>>,
+    settling: Receiver<()>,
+    ticket: Ticket,
+}
+
+impl PreparedNativeCloud {
+    pub(crate) fn recorded(&mut self) -> Result<(), CloudDispatchError> {
+        self.admission.take().ok_or_else(uncertain)?.send(true).map_err(|_| uncertain())
+    }
+
+    /// Only the ordinary native runtime worker may wait here, after the
+    /// durable ledger acknowledgement. Never called by a window.
+    pub(crate) fn take_codex(&mut self) -> Result<Codex, String> {
+        self.driver.recv().map_err(|_| "The cloud runtime did not start.".to_owned())?
+    }
+
+    /// Wait only for the local scope transition, not the remote change
+    /// read. Native releases its registered run slot AFTER this handshake,
+    /// so a follow-up can never see a still-Active scope on an ended turn.
+    pub(crate) fn report_end(&mut self, confirmed: bool) -> Result<(), String> {
+        if let Some(ended) = self.ended.take() {
+            ended.send(confirmed).map_err(|_| "Locust could not record the cloud ending.")?;
+            if confirmed {
+                self.settling.recv().map_err(|_| "Locust could not confirm that the cloud copy is settling.")?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self, confirmed: bool) -> Result<(), String> {
+        self.report_end(confirmed)?;
+        // No reason to hold a quitting engine for an unknown remote end.
+        if !confirmed { return Ok(()); }
+        let (send, recv) = mpsc::channel();
+        self.ticket.on_answer(Arc::new(move || { let _ = send.send(()); }));
+        loop {
+            if let Some(answer) = self.ticket.poll() {
+                return match answer {
+                    Ok(Reply::Dispatch(Ok(()))) => Ok(()),
+                    Err(error) => Err(error.words()),
+                    _ => Err("Locust could not confirm the cloud change.".into()),
+                };
+            }
+            recv.recv().map_err(|_| "Locust could not confirm the cloud change.".to_owned())?;
+        }
+    }
+}
+
+impl Drop for PreparedNativeCloud {
+    fn drop(&mut self) {
+        if let Some(sender) = self.admission.take() { let _ = sender.send(false); }
+        if let Some(sender) = self.ended.take() { let _ = sender.send(false); }
+    }
+}
+
+fn uncertain() -> CloudDispatchError {
+    CloudDispatchError::AdmissionUncertain { message: "Locust could not confirm the cloud mission. It was not started again.".into() }
+}
+
+pub(crate) fn begin_native_codex(
+    input: Dispatch, stop: Arc<AtomicBool>, say: impl Fn(CloudStartPhase) + Send + Sync + 'static,
+) -> Result<PreparedNativeCloud, CloudDispatchError> {
+    let service = owner().map_err(|message| CloudDispatchError::RuntimeStartFailed { message })?;
+    begin_on(service, input, stop, say, Arc::new(|host, target, bin, version, gh|
+        host.codex_transport(target, bin, version)?.start_codex(host, gh)))
+}
+
+pub(crate) fn begin_on(
+    service: &CloudService, input: Dispatch, stop: Arc<AtomicBool>,
+    say: impl Fn(CloudStartPhase) + Send + Sync + 'static, launch: Launch,
+) -> Result<PreparedNativeCloud, CloudDispatchError> {
+    let Some(owner) = &service.0 else {
+        return Err(CloudDispatchError::RuntimeStartFailed { message: OFF_REASON.into() });
+    };
+    let (notices, receive) = mpsc::channel();
+    let (admit, admission) = mpsc::channel();
+    let (driver, runtime) = mpsc::channel();
+    let (end, ended) = mpsc::channel();
+    let (settling, settled) = mpsc::channel();
+    let bridge = Arc::new(NativeRuntime {
+        exact: input.clone(), stop, owner: Arc::downgrade(owner),
+        notices: notices.clone(), admission: Mutex::new(admission), driver, ended: Mutex::new(ended), settling, launch,
+    });
+    let ticket = service.request_with_dispatch(Request::Dispatch(input), Some(bridge)).map_err(|_| uncertain())?;
+    ticket.on_answer(Arc::new(move || { let _ = notices.send(Notice::Changed); }));
+    while let Ok(notice) = receive.recv() {
+        match notice {
+            Notice::Prepared(target) => return Ok(PreparedNativeCloud { target, admission:Some(admit), driver:runtime, ended:Some(end), settling:settled, ticket }),
+            Notice::Changed => {
+                if let Some(Progress::Prepare(phase)) = ticket.progress() { say(phase); }
+                if let Some(answer) = ticket.poll() {
+                    return match answer {
+                        Ok(Reply::Dispatch(Err(error))) => Err(error),
+                        _ => Err(uncertain()),
+                    };
+                }
+            }
+        }
+    }
+    Err(uncertain())
+}

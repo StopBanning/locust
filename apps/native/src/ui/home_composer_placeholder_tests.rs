@@ -89,7 +89,7 @@ fn the_home_invitation_offers_to_edit_when_its_target_already_has_words() {
         s.queue_rows.push(composer::QueuedRow {
             id: "first".into(), key: "live_codec".into(), wait_for: None, text: "One more thing".into(),
             origin: composer::queue::Origin::Person, attachments: vec![], issue: None,
-            restored: false, held: None, retry_at: None, tries: None,
+            restored: false, held: None, retry_at: None, tries: None, cloud_runtime: None, cloud_after: None,
         });
     });
     says(&rt, "Edit the queued message to change it…");
@@ -318,7 +318,7 @@ fn home_with_an_unaddressed_queue_keeps_the_neutral_composer_invitation() {
         s.queue_rows.push(composer::QueuedRow {
             id: "held-draft".into(), key: "elsewhere".into(), text: "Send after that run".into(),
             origin: composer::queue::Origin::Person, attachments: vec![], issue: None,
-            wait_for: None, restored: false, held: None, retry_at: None, tries: None,
+            wait_for: None, restored: false, held: None, retry_at: None, tries: None, cloud_runtime: None, cloud_after: None,
         });
     });
     assert!(crate::pages::is(&rt.state, crate::pages::Page::Home));
@@ -416,7 +416,7 @@ fn the_working_composer_keeps_the_edit_invitation_once_a_message_is_queued() {
     state.queue_rows.push(composer::QueuedRow {
         id: "codec-follow-up".into(), key: "synthetic-ledger".into(), wait_for: None,
         text: "Read the result next".into(), origin: composer::queue::Origin::Person,
-        attachments: vec![], issue: None, restored: false, held: None, retry_at: None, tries: None,
+        attachments: vec![], issue: None, restored: false, held: None, retry_at: None, tries: None, cloud_runtime: None, cloud_after: None,
     });
     let rt = mounted_working(state);
     assert_eq!(queue_front(&rt.state).unwrap().id, "codec-follow-up");

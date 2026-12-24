@@ -21,6 +21,8 @@ use crate::folder_commit::branch_from_subject;
 
 pub const CLOUD_TASK_ROOT: &str = "/workspaces/.locust";
 const MAX_TURNS: usize = 500;
+const PREPARE_RECEIPT_FAILED: &str = "Locust could not save this cloud turn. Nothing was sent.";
+pub(crate) const ALREADY_ADMITTED: &str = "That cloud turn was already recorded. It was not sent again.";
 const READY_FOR: Duration = Duration::from_secs(10 * 60);
 const CLOUD_IDLE_MS: i64 = 600_000;
 
@@ -61,7 +63,7 @@ pub fn carried_path(path: &str) -> bool {
         .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudComputerState {
     Available,
     Starting,
@@ -80,7 +82,7 @@ pub fn cloud_state_of(state: &str) -> CloudComputerState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudAgent {
     Claude,
     Codex,
@@ -102,7 +104,7 @@ impl CloudAgent {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudStartPhase {
     CloudMaking,
     CloudWaking,
@@ -111,6 +113,16 @@ pub enum CloudStartPhase {
 }
 
 impl CloudStartPhase {
+    /// Electron shared/start-phase.ts:27–34, used by the starting live line.
+    pub fn label(self, runtime: &str) -> String {
+        match self {
+            Self::CloudMaking => "Making your cloud computer, about a minute".into(),
+            Self::CloudWaking => "Waking your cloud computer, about a minute and a half".into(),
+            Self::CloudInstalling => format!("Setting up {runtime} on your cloud computer"),
+            Self::CloudBringing => "Bringing this folder to your cloud computer".into(),
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::CloudMaking => "cloud-making",
@@ -121,7 +133,7 @@ impl CloudStartPhase {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Codespace {
     pub name: String,
     pub display_name: String,
@@ -130,7 +142,7 @@ pub struct Codespace {
     pub last_used_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudChangeFile {
     pub path: String,
     pub added: u64,
@@ -144,14 +156,14 @@ pub struct CloudChange {
     pub files: Vec<CloudChangeFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudPullRequest {
     pub number: u64,
     pub url: String,
     pub into: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudTurnState {
     Working,
     There,
@@ -191,7 +203,7 @@ impl CloudTurnState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudTurnOutcome {
     Home,
     Pr,
@@ -217,7 +229,7 @@ impl CloudTurnOutcome {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PublicCloudTurn {
     pub mission_id: String,
     pub codespace: String,
@@ -239,14 +251,14 @@ pub fn cloud_files_here(turn: Option<&PublicCloudTurn>) -> bool {
         || (turn.state == CloudTurnState::Carried && turn.outcome == Some(CloudTurnOutcome::Home)))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudSetup {
     pub repo: String,
     pub branch: Option<String>,
     pub permission: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CloudSignIn {
     pub computer: String,
     pub repo: String,
@@ -254,7 +266,7 @@ pub struct CloudSignIn {
 }
 
 /// Public progress from the explicit sign-in operation, not a background UI refresh.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudSignInStep {
     Waking,
     Installing,
@@ -262,7 +274,7 @@ pub enum CloudSignInStep {
     Waiting,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudAgentState {
     SignedIn,
     SignedOut,
@@ -292,7 +304,7 @@ pub struct CloudSignInInput<'a> {
     pub cancelled: &'a dyn Fn() -> bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudPrepared {
     Ok {
         dir: String,
@@ -349,7 +361,7 @@ pub struct AgentInstalled {
 
 /// A cloud provider distinguishes permission from an ordinary failure: only permission opens the
 /// cloud-setup recovery flow, never arbitrary text from a failed command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudComputerError {
     Permission(String),
     /// The folder has no GitHub repository to copy (cloud-turns.ts:274-277): said, with nothing to try again.
@@ -439,13 +451,13 @@ pub struct PrepareInput<'a> {
     pub set_up: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudTurnAction {
     Ok { turn: PublicCloudTurn },
     Err { message: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudPullRequestAction {
     Ok { turn: PublicCloudTurn, added: bool },
     Err { message: String },
@@ -497,7 +509,7 @@ struct CloudStore {
 type UsageSpan = (String, String);
 type UsageMonths = BTreeMap<String, BTreeMap<String, Vec<UsageSpan>>>;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CloudUsage {
     pub hours: f64,
     pub words: String,
@@ -540,7 +552,7 @@ fn hours(spans: &[UsageSpan], now: DateTime<Utc>) -> f64 {
     counted as f64 / 3_600_000.0
 }
 
-fn hours_words(hours: f64) -> String {
+pub fn hours_words(hours: f64) -> String {
     if hours < 0.1 {
         "a few minutes".into()
     } else if hours < 1.0 {
@@ -553,27 +565,27 @@ fn hours_words(hours: f64) -> String {
 }
 
 /// Cloud Settings and setup use owned provider records, never arbitrary names.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CloudComputerReading {
     pub computer: Codespace,
     pub agents: BTreeMap<String, CloudAgentState>,
     pub hours_this_month: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CloudComputerListing {
     pub computers: Vec<CloudComputerReading>,
     pub usage: Option<CloudUsage>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CloudFolder {
     pub repo: String,
     pub branch: Option<String>,
     pub computer: Option<CloudComputerReading>,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloudSetupStep {
     Making,
     Readying,
@@ -670,8 +682,44 @@ fn last_word(ran: &Ran) -> String {
         .collect()
 }
 
+/// Freeze the inherited working ids before publishing a new owner; never
+/// let its startup sweep mistake a just-admitted mission for a leftover.
+pub(crate) fn recorded_working_ids(file: &Path) -> std::collections::BTreeSet<String> {
+    read_store_at(file).turns.into_iter()
+        .filter_map(|(id, turn)| (turn.state == CloudTurnState::Working).then_some(id)).collect()
+}
+
 pub(crate) fn has_working_turns(file: &Path) -> bool {
     read_store_at(file).turns.values().any(|turn| turn.state == CloudTurnState::Working)
+}
+
+// Admission cannot infer "new send" from an unreadable or malformed receipt
+// file. The ordinary display projection may still fall back to no records.
+fn read_for_admission(file: &Path) -> Result<CloudStore, String> {
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(CloudStore::default()),
+        Err(_) => return Err(PREPARE_RECEIPT_FAILED.into()),
+    };
+    let value: Value = serde_json::from_str(&text).map_err(|_| PREPARE_RECEIPT_FAILED.to_owned())?;
+    if !value.is_object() || !value["turns"].is_object() || !value["tasks"].is_object() {
+        return Err(PREPARE_RECEIPT_FAILED.into());
+    }
+    let parsed = store_from_json(&value);
+    // Do not discard a receipt whose data could not be parsed.
+    if parsed.turns.len() != value["turns"].as_object().unwrap().len()
+        || parsed.tasks.len() != value["tasks"].as_object().unwrap().len()
+        || parsed.turns.iter().any(|(id, turn)| id != &turn.mission_id || !parsed.tasks.contains_key(&turn.task_id))
+    {
+        return Err(PREPARE_RECEIPT_FAILED.into());
+    }
+    Ok(parsed)
+}
+
+/// Only an admitted receipt is proof a previously sent mission cannot be
+/// replayed. Corrupt records do not prove it is new.
+pub(crate) fn recorded_admission(file: &Path, mission: &str) -> Result<bool, String> {
+    read_for_admission(file).map(|store| store.turns.contains_key(mission))
 }
 
 fn read_store_at(file: &Path) -> CloudStore {
@@ -691,6 +739,27 @@ pub fn recorded_of(file: &Path, mission_id: &str) -> Option<(String, String)> {
     let turn = store.turns.get(mission_id)?;
     let task = store.tasks.get(&turn.task_id)?;
     Some((task.task_id.clone(), task.codespace.clone()))
+}
+
+/// Admission-facing attribution, unlike the historical display projection.
+/// An old Electron receipt proves where that earlier turn ran; it does not
+/// transfer its copy or give the Native engine permission to launch on it.
+pub(crate) fn checked_recorded_of(
+    native: &Path, electron: &Path, mission_id: &str,
+) -> Result<Option<(String, String)>, String> {
+    const UNREADABLE: &str = "Locust could not tell where this cloud turn was recorded.";
+    for file in [native, electron] {
+        let store = read_for_admission(file).map_err(|_| UNREADABLE.to_owned())?;
+        let Some(turn) = store.turns.get(mission_id) else { continue };
+        let task = store.tasks.get(&turn.task_id).ok_or(UNREADABLE)?;
+        if task.task_id != turn.task_id || !task_id_re().is_match(&task.task_id)
+            || !safe_computer_identity(&task.codespace)
+        {
+            return Err(UNREADABLE.into());
+        }
+        return Ok(Some((task.task_id.clone(), task.codespace.clone())));
+    }
+    Ok(None)
 }
 
 pub(crate) fn recorded_state(file: &Path, mission_id: &str) -> Option<CloudTurnState> {
@@ -769,6 +838,7 @@ pub fn recorded_places(file: &Path) -> BTreeMap<String, CloudPlace> {
 
 #[derive(Default)]
 pub(crate) struct CloudTurnMemory {
+    pub(crate) revision: std::sync::Arc<AtomicU64>,
     ready: std::sync::Arc<Mutex<HashMap<String, ReadyEntry>>>,
     store_lock: std::sync::Arc<Mutex<()>>,
 }
@@ -782,6 +852,7 @@ pub struct CloudTurns<'a, C: CloudComputers> {
     now: Box<dyn Fn() -> String + 'a>,
     ready: std::sync::Arc<Mutex<HashMap<String, ReadyEntry>>>,
     store_lock: std::sync::Arc<Mutex<()>>,
+    revision: Option<std::sync::Arc<AtomicU64>>,
 }
 
 impl<'a, C: CloudComputers> CloudTurns<'a, C> {
@@ -800,12 +871,14 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             now: Box::new(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
             ready: Default::default(),
             store_lock: Default::default(),
+            revision: None,
         }
     }
 
     pub(crate) fn with_memory(mut self, memory: std::sync::Arc<CloudTurnMemory>) -> Self {
         self.ready = std::sync::Arc::clone(&memory.ready);
         self.store_lock = std::sync::Arc::clone(&memory.store_lock);
+        self.revision = Some(std::sync::Arc::clone(&memory.revision));
         self
     }
 
@@ -838,7 +911,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         }
         let month = cloud_month(begin);
         let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut store = self.read_store();
+        let Ok(mut store) = read_for_admission(&self.file) else { return };
         let newest = store.usage.keys().next_back().map_or(month.as_str(), |s| s.as_str().max(month.as_str()));
         let newest = newest.to_owned();
         let previous = time(&format!("{newest}-01T00:00:00Z"))
@@ -862,10 +935,10 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         if store.use_since.as_deref().and_then(time).is_none_or(|at| begin < at) {
             store.use_since = Some(iso(begin));
         }
-        let _ = self.write_store(&store);
+        let _ = self.write_store(&store, false);
     }
 
-    fn write_store(&self, store: &CloudStore) -> Result<(), String> {
+    fn write_store(&self, store: &CloudStore, turn_change: bool) -> Result<(), String> {
         let mut turns: Vec<StoredTurn> = store.turns.values().cloned().collect();
         turns.sort_by(|a, b| a.at.cmp(&b.at));
         if turns.len() > MAX_TURNS {
@@ -902,7 +975,15 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         fs::rename(&tmp_path, &self.file).map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
             e.to_string()
-        })
+        })?;
+        // The owner publishes only a durable turn receipt, never an attempted
+        // write or a usage/sign-in-only write. The existing generation wakes
+        // its window; no new poller, even for startup reconciliation.
+        if turn_change && let Some(revision) = &self.revision {
+            revision.fetch_add(1, Ordering::AcqRel);
+            crate::engine_api::changed();
+        }
+        Ok(())
     }
 
     fn tell(&self, store: &CloudStore, mission_id: &str) {
@@ -925,9 +1006,10 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             return Err(CloudComputerError::Other("That cloud computer is not on GitHub any more.".into()));
         }
         let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stored = self.read_store();
+        let mut stored = read_for_admission(&self.file).map_err(|_|
+            CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))?;
         stored.agents.entry(name.into()).or_default().insert(agent.as_str().into(), state);
-        self.write_store(&stored).map_err(|_|
+        self.write_store(&stored, false).map_err(|_|
             CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))
     }
 
@@ -1099,7 +1181,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = self.read_store();
         store.agents.remove(name);
-        self.write_store(&store).map_err(|_|
+        self.write_store(&store, false).map_err(|_|
             CloudComputerError::Other("Locust could not save the cloud computer's sign-in status.".into()))
     }
 
@@ -1118,6 +1200,11 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         hold_computer: impl FnOnce(&str) -> Result<G, String>,
         before_publish: impl FnOnce(&str) -> Result<(), String>,
     ) -> CloudPrepared {
+        let receipt = match read_for_admission(&self.file) {
+            Ok(store) if !store.turns.contains_key(input.mission_id) => store,
+            Ok(_) => return CloudPrepared::Err { message: ALREADY_ADMITTED.into(), setup: None, sign_in: None },
+            Err(message) => return CloudPrepared::Err { message, setup: None, sign_in: None },
+        };
         let began = (self.now)();
         let (agent_rt, version_opt) = match input.agent {
             Some((rt, v)) => (Some(rt), v),
@@ -1155,7 +1242,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         let branch = where_gh.branch;
         let folder_str = input.folder.to_string_lossy().to_string();
 
-        let store = self.read_store();
+        let store = receipt;
         let earlier = input
             .follows
             .and_then(|f| store.turns.get(f))
@@ -1349,12 +1436,20 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             }
         };
 
+        let dir = match cloud_task_dir(&task.task_id) {
+            Ok(d) => d,
+            Err(message) => return CloudPrepared::Err { message, setup: None, sign_in: None },
+        };
         if let Err(message) = before_publish(&task.task_id) {
             return CloudPrepared::Err { message, setup: None, sign_in: None };
         }
         {
             let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut current = self.read_store();
+            let mut current = match read_for_admission(&self.file) {
+                Ok(store) if !store.turns.contains_key(input.mission_id) => store,
+                Ok(_) => return CloudPrepared::Err { message: ALREADY_ADMITTED.into(), setup: None, sign_in: None },
+                Err(message) => return CloudPrepared::Err { message, setup: None, sign_in: None },
+            };
             if new_task && current.tasks.contains_key(&task.task_id) {
                 return CloudPrepared::Err {
                     message: "Locust could not name a new cloud copy. Send again.".into(),
@@ -1377,20 +1472,12 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                     at: (self.now)(),
                 },
             );
-            let _ = self.write_store(&current);
+            if self.write_store(&current, true).is_err() {
+                return CloudPrepared::Err { message: PREPARE_RECEIPT_FAILED.into(), setup: None, sign_in: None };
+            }
             self.tell(&current, input.mission_id);
         }
 
-        let dir = match cloud_task_dir(&task.task_id) {
-            Ok(d) => d,
-            Err(message) => {
-                return CloudPrepared::Err {
-                    message,
-                    setup: None,
-                    sign_in: None,
-                };
-            }
-        };
         CloudPrepared::Ok {
             dir,
             codespace: space.name,
@@ -1411,16 +1498,16 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         None
     }
 
-    pub fn settled(&self, mission_id: &str) {
-        let store = self.read_store();
+    pub fn settled(&self, mission_id: &str) -> bool {
+        let Ok(store) = read_for_admission(&self.file) else { return false };
         let Some(turn) = store.turns.get(mission_id).cloned() else {
-            return;
+            return true;
         };
         let Some(task) = store.tasks.get(&turn.task_id).cloned() else {
-            return;
+            return false;
         };
         if turn.state != CloudTurnState::Working {
-            return;
+            return true;
         }
         if let Some(began) = &turn.began {
             self.note_use(&task.codespace, began, &(self.now)());
@@ -1446,7 +1533,10 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             },
         };
         let _guard = self.store_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut current = self.read_store();
+        let Ok(mut current) = read_for_admission(&self.file) else { return false };
+        if !current.turns.get(mission_id).is_some_and(|latest| latest.state == CloudTurnState::Working) {
+            return current.turns.contains_key(mission_id);
+        }
         let mut carried_ids = Vec::new();
         for other in current.turns.values_mut() {
             if other.task_id == task.task_id
@@ -1458,11 +1548,14 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             }
         }
         current.turns.insert(mission_id.to_string(), next);
-        let _ = self.write_store(&current);
+        if self.write_store(&current, true).is_err() {
+            return false;
+        }
         for other_id in &carried_ids {
             self.tell(&current, other_id);
         }
         self.tell(&current, mission_id);
+        true
     }
 
     fn computer_reading(
@@ -1631,7 +1724,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
             latest.state = if files.is_empty() { CloudTurnState::None } else { CloudTurnState::There };
             latest.files = Some(files);
             latest.at = (self.now)();
-            if self.write_store(&current).is_ok() {
+            if self.write_store(&current, true).is_ok() {
                 self.tell(&current, &turn.mission_id);
             }
         }
@@ -1705,7 +1798,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 ..turn
             },
         );
-        let _ = self.write_store(&current);
+        let _ = self.write_store(&current, true);
         for other_id in &resolved_ids {
             self.tell(&current, other_id);
         }
@@ -1748,7 +1841,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 ..turn
             },
         );
-        let _ = self.write_store(&current);
+        let _ = self.write_store(&current, true);
         for other_id in &resolved_ids {
             self.tell(&current, other_id);
         }
@@ -1871,7 +1964,7 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
                 ..turn
             },
         );
-        let _ = self.write_store(&current);
+        let _ = self.write_store(&current, true);
         for other_id in &resolved_ids {
             self.tell(&current, other_id);
         }
@@ -1895,19 +1988,41 @@ impl<'a, C: CloudComputers> CloudTurns<'a, C> {
         let Some(task) = store.tasks.get(&turn.task_id) else {
             return;
         };
+        // A lexical .locust/attachments path can still point outside the
+        // folder through a symlink. Never send a local guard or credential in
+        // its place; anchor the read, and bound the total before allocation.
+        use std::io::Read;
+        #[cfg(unix)]
+        let Ok(root) = fs::File::open(folder) else { return };
         let mut loaded = Vec::new();
+        let mut room = crate::cloud_computer::MAX_CARRY_BYTES;
         for rel in wanted {
-            let mut full = folder.to_path_buf();
-            for part in rel.split('/') {
-                full.push(part);
-            }
-            if let Ok(bytes) = fs::read(&full) {
-                loaded.push(CarriedFile {
-                    path: rel.to_string(),
-                    bytes,
+            #[cfg(unix)]
+            let file = crate::page_preview::open_beneath(&root, Path::new(rel));
+            // The cloud's real provider is Unix-only. Keep the non-Unix
+            // fixture port's ordinary regular-file reads without following
+            // a symlink; the Unix provider uses the anchored path above.
+            #[cfg(not(unix))]
+            let file = {
+                let mut path = folder.to_path_buf();
+                let safe = rel.split('/').all(|part| {
+                    path.push(part);
+                    fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_symlink())
                 });
-            }
+                if !safe { continue; }
+                fs::File::open(path)
+            };
+            let Ok(file) = file else { continue };
+            let Ok(meta) = file.metadata() else { continue };
+            if !meta.is_file() { continue; }
+            if meta.len() > room as u64 { return; }
+            let mut bytes = Vec::new();
+            if file.take(room as u64 + 1).read_to_end(&mut bytes).is_err() { continue; }
+            if bytes.len() > room { return; }
+            room -= bytes.len();
+            loaded.push(CarriedFile { path: rel.to_string(), bytes });
         }
+        if loaded.is_empty() { return; }
         let _ = self.on_computer(&task.codespace, || {
             self.computers.carry(&task.codespace, &task.task_id, &loaded)
         });

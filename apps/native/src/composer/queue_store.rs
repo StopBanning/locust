@@ -35,10 +35,14 @@ pub(crate) fn recover_starting_keys(rows: &mut [QueuedRow]) {
     for row in rows {
         let Some((nonce, origin)) = row.key.strip_prefix("pending-start:")
             .and_then(|rest| rest.split_once(':')) else { continue; };
-        if !nonce.starts_with("q-") || !origin.starts_with("pending:") { continue; }
+        if !nonce.starts_with("q-") || !(origin.starts_with("pending:")
+            || (row.cloud_runtime.is_some() && locust_core::ledger::safe_id(origin))) { continue; }
         row.key = origin.to_owned();
         // A crash can happen before or after the host starts it: never dispatch on a guess.
         row.restored = true;
+        if row.cloud_runtime.is_some() {
+            row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+        }
     }
 }
 
@@ -135,6 +139,15 @@ pub fn saved_queued_messages(value: &serde_json::Value) -> Result<Vec<QueuedRow>
                     !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'))
                 }).map(str::to_owned),
                 tries: None,
+                cloud_runtime: match row.get("cloudRuntime") {
+                    None => None,
+                    Some(v) => Some(v.as_str().filter(|r| matches!(*r, "codex" | "claude" | "opencode")).ok_or("Invalid queued cloud runtime")?.to_owned()),
+                },
+                cloud_after: match row.get("cloudAfter") {
+                    None => None,
+                    Some(v) if row.contains_key("cloudRuntime") => Some(v.as_str().filter(|id| locust_core::ledger::safe_id(id)).ok_or("Invalid queued cloud mission")?.to_owned()),
+                    _ => return Err("Invalid queued cloud mission".into()),
+                },
             })
         })
         .collect()
@@ -153,6 +166,8 @@ pub fn serialize_queued(rows: &[QueuedRow]) -> Result<String, String> {
             if r.held.as_deref() == Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE) {
                 obj["uncertainStart"] = serde_json::json!(true);
             }
+            if let Some(runtime) = &r.cloud_runtime { obj["cloudRuntime"] = serde_json::json!(runtime); }
+            if let Some(after) = &r.cloud_after { obj["cloudAfter"] = serde_json::json!(after); }
             if let Some(wait_for) = &r.wait_for {
                 obj["waitFor"] = serde_json::json!(wait_for);
             }
@@ -337,7 +352,7 @@ mod tests {
             restored: false,
             held: None,
             retry_at: None,
-            wait_for: None, tries: None,
+            wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
         }];
         let text = serialize_queued(&rows).unwrap();
         let parsed = parse_queued_file(&text).unwrap();
@@ -411,7 +426,7 @@ mod tests {
             restored: false,
             held: None,
             retry_at: None,
-            wait_for: None, tries: None,
+            wait_for: None, tries: None, cloud_runtime: None, cloud_after: None,
         }];
         write_queue(&store, &rows).unwrap();
         let back = read_queue(&store).unwrap();
@@ -424,3 +439,76 @@ mod tests {
 #[cfg(test)]
 #[path = "queue_survives_tests.rs"]
 mod queue_survives_tests;
+
+#[test]
+fn job214_d4_cloud_queue_fields_round_trip_without_changing_local_rows() {
+    let local = serde_json::json!({"id":"q","key":"mission","text":"words"});
+    let mut row = saved_queued_messages(&serde_json::json!([local.clone()])).unwrap().remove(0);
+    let encoded: serde_json::Value = serde_json::from_str(&serialize_queued(&[row.clone()]).unwrap()).unwrap();
+    assert_eq!(encoded["rows"][0], local);
+    row.cloud_runtime = Some("codex".into());
+    row.cloud_after = Some("mission".into());
+    let encoded = serialize_queued(&[row.clone()]).unwrap();
+    assert_eq!(parse_queued_file(&encoded).unwrap(),vec![row.clone()]);
+    row.cloud_runtime = None;
+    assert!(serialize_queued(&[row]).is_err());
+}
+
+#[test]
+fn job214_d4_named_first_cloud_receipt_binds_its_queued_words() {
+    let mut rows = saved_queued_messages(&serde_json::json!([{"id":"q","key":"pending-start:q-fixture:pending:new","text":"words","cloudRuntime":"codex"}])).unwrap();
+    crate::composer::queue::rekey_start_rows(&mut rows,"pending-start:q-fixture:pending:new","conversation",false,Some("mission"));
+    assert_eq!(rows[0].key,"conversation");
+    assert_eq!(rows[0].cloud_after.as_deref(),Some("mission"));
+}
+
+#[test]
+fn job214_d4_refused_or_local_start_never_binds_a_cloud_queue_to_its_new_key() {
+    let mut rows = saved_queued_messages(&serde_json::json!([{"id":"q","key":"pending-start:q-fixture:pending:new","text":"words","cloudRuntime":"codex"}])).unwrap();
+    crate::composer::queue::rekey_start_rows(&mut rows,"pending-start:q-fixture:pending:new","local-mission",false,None);
+    assert!(rows[0].cloud_after.is_none());
+}
+
+#[test]
+fn job214_d4_queue_never_combines_different_cloud_missions_or_local_words() {
+    let rows = saved_queued_messages(&serde_json::json!([
+        {"id":"q1","key":"conversation","text":"first","cloudRuntime":"codex","cloudAfter":"mission1"},
+        {"id":"q2","key":"conversation","text":"second","cloudRuntime":"codex","cloudAfter":"mission2"},
+        {"id":"q3","key":"conversation","text":"local"}
+    ])).unwrap();
+    let (first, rest) = crate::composer::queue::take_next(&rows,"conversation");
+    assert_eq!(first.unwrap(), rows[0]);
+    assert_eq!(rest, rows[1..]);
+    let borrowed: Vec<_> = rows.iter().collect();
+    assert_eq!(crate::composer::queue::displayed_queue(&borrowed), vec![&rows[0]]);
+}
+
+#[test]
+fn job214_d4_reopened_existing_cloud_pending_address_is_held_at_its_origin() {
+    let mut rows = saved_queued_messages(&serde_json::json!([
+        {"id":"q1","key":"pending-start:q-fixture:existing","text":"words","cloudRuntime":"codex"},
+        {"id":"q2","key":"existing","text":"unrelated"},
+        {"id":"q3","key":"pending-start:q-local:existing","text":"not a cloud address"}
+    ])).unwrap();
+    recover_starting_keys(&mut rows);
+    assert_eq!(rows[0].key, "existing");
+    assert!(rows[0].restored);
+    assert_eq!(rows[0].held.as_deref(), Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+    assert!(rows[0].cloud_after.is_none());
+    assert_eq!(rows[1].key,"existing");
+    assert!(rows[1].held.is_none());
+    assert_eq!(rows[2].key,"pending-start:q-local:existing");
+}
+
+#[test]
+fn job214_d4_pending_conversion_binds_only_its_own_new_words() {
+    let mut rows = saved_queued_messages(&serde_json::json!([
+        {"id":"q1","key":"pending-start:q-fixture:existing","text":"words","cloudRuntime":"codex"},
+        {"id":"q2","key":"existing","text":"old local"}
+    ])).unwrap();
+    crate::composer::queue::rekey_start_rows(&mut rows,"pending-start:q-fixture:existing","existing",false,Some("first_cloud"));
+    assert_eq!(rows[0].key,"existing");
+    assert_eq!(rows[0].cloud_after.as_deref(),Some("first_cloud"));
+    assert_eq!(rows[1].key,"existing");
+    assert!(rows[1].cloud_after.is_none());
+}
