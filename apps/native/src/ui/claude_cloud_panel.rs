@@ -143,6 +143,7 @@ pub(crate) struct Row {
     pub(crate) expanded: bool,
     // CloudTasks.tsx:350–355: each expanded row owns its minute clock.
     age_due: Option<f64>,
+    age_mount_wake: bool,
     age_ms: Option<i64>,
     /// The row's watch while Watch is on; None once it stops.
     pub(crate) watch: Option<CloudWatch>,
@@ -372,6 +373,7 @@ fn tick_age(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     for (id, row) in &mut s.cloud.rows {
         if !row.expanded || !drawn.contains(id.as_str()) {
             row.age_due = None;
+            row.age_mount_wake = false;
             row.age_ms = None;
             continue;
         }
@@ -588,6 +590,7 @@ fn hide(s: &mut State, id: &str) {
     let row = s.cloud.rows.entry(id.to_owned()).or_default();
     row.expanded = false;
     row.age_due = None;
+    row.age_mount_wake = false;
     row.age_ms = None;
     row.watch = None;
 }
@@ -731,6 +734,22 @@ fn session_row(s: &State, session: &ClaudeCloudSession, l: &crate::look::control
     };
     let mut el = task_shell(l, session.title.as_deref().unwrap_or(&session.prompt))
         .key(format!("cloud-session-{id}"));
+    // CloudTasks.tsx:350–355 mounts this effect after the row expands.
+    // A Check/Watch press can be the last event the idle window receives.
+    // First layout asks only for this row's initial data frame.
+    if state.expanded && state.age_due.is_none() && !state.age_mount_wake {
+        let one = id.clone();
+        el = el.on_layout_tx(move |s: &mut State, _, tx| {
+            if tx.shown() && s.cloud.open && !s.background_runs.open
+                && let Some(row) = s.cloud.rows.get_mut(&one)
+                && row.expanded && row.age_due.is_none() && !row.age_mount_wake
+            {
+                row.age_mount_wake = true;
+                tx.wake_after(Duration::ZERO);
+            }
+            tx.live_only();
+        });
+    }
     let mut prompt = task_prompt(l, session.prompt.clone()).key(key("prompt"));
     if let Some(title) = &session.title {
         // .lc-cloudtask__title and its following prompt, shell.css:23273–23279.

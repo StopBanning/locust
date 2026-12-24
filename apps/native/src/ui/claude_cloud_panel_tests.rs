@@ -232,6 +232,7 @@ fn job210_expanded_cloud_row_age_ticks_and_hiding_stops_its_deadline() {
     let mut s = State::default();
     crate::pages::show(&mut s, crate::pages::Page::Conversation);
     s.window_focused = false;
+    s.browser.initialized = true;
     s.home.folder_path = Some("/fixture".into());
     s.cloud.open = true;
     s.cloud.panel.claude = Some(ClaudeSide {
@@ -257,6 +258,8 @@ fn job210_expanded_cloud_row_age_ticks_and_hiding_stops_its_deadline() {
     assert!(age(&rt).is_none());
     assert!(rt.accessibility_action(&format!("cloud-session-check-{ID}"), rune::accesskit::Action::Click, None));
     rt.frame(0.0);
+    assert_eq!(rt.wake_deadline(), Some(0.0), "the actual expanded row asks for its first data frame after the press");
+    rt.frame(0.0); // the scheduled mount frame, no input
     assert_eq!(words(&rt), "Updated 1 min ago");
     let due = rt.wake_deadline().expect("a visible reading has a minute wake");
     assert!((due - 60.0).abs() < 0.001, "one minute: {due}");

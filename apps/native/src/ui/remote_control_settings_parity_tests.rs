@@ -194,15 +194,22 @@ fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
     }))));
     let mut s = State::default();
     crate::pages::show(&mut s, crate::pages::Page::Settings);
-    s.settings_panel.page = Some(SettingsPageId::Runtimes);
+    s.settings_panel.page = Some(SettingsPageId::Appearance);
     s.settings_panel.agents = Some(vec![found_claude(true)]);
     s.window_focused = false;
+    s.browser.initialized = true;
     let (wake, woken) = mpsc::channel();
     set_waker(&mut s, Arc::new(move || { let _ = wake.send(()); }));
     let mut rt = Runtime::new(s, crate::view, (1219.0, 1400.0), Env::new(true, 1.0));
     rt.set_system_reduced_motion(true);
     rt.poll = Some(crate::poll);
     rt.frame(0.0);
+    assert!(rt.find("remote-control-switch").is_none());
+    assert!(rt.accessibility_action("settings-nav-runtimes", rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
+    assert!(rt.find("remote-control-switch").is_some());
+    assert_eq!(rt.wake_deadline(), Some(0.0), "the card's actual first layout asks for a data frame after navigation");
+    rt.frame(0.0); // the scheduled mount frame, no input
     let due = rt.wake_deadline().expect("mounted card's status deadline");
     assert!((due - 1.0).abs() < 0.001, "one second: {due}");
     woken.recv_timeout(Duration::from_secs(30)).expect("initial status read wakes the window");
@@ -220,13 +227,15 @@ fn job210_remote_control_state_ticks_only_while_the_card_is_present() {
     rt.frame(0.0);
     assert!(words(&rt).starts_with("Claude Code reported a problem"));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("fixture server ended")));
-    rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::Appearance));
+    assert!(rt.accessibility_action("settings-nav-appearance", rune::accesskit::Action::Click, None));
     rt.frame(0.0);
     assert!(rt.find("remote-control-switch").is_none());
     assert_eq!(control.set_enabled(false).phase, Phase::Off);
     rt.frame(1.0); // let the already-armed deadline pass once
     assert!(woken.try_recv().is_err(), "a card that went away no longer asks the server");
-    rt.update(|s, _| s.settings_panel.page = Some(SettingsPageId::Runtimes));
+    assert!(rt.accessibility_action("settings-nav-runtimes", rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
+    assert!(rt.wake_deadline().is_some_and(|due| due <= 2.002), "remount requests a fresh data frame at once");
     rt.frame(0.0);
     woken.recv_timeout(Duration::from_secs(30)).expect("the remounted card reads at once");
     rt.frame(0.0);
@@ -268,6 +277,7 @@ fn job210_remote_status_read_does_not_freeze_the_window_behind_a_held_launch() {
     s.settings_panel.page = Some(SettingsPageId::Runtimes);
     s.settings_panel.agents = Some(vec![found_claude(true)]);
     s.window_focused = false;
+    s.browser.initialized = true;
     let (wake, woken) = mpsc::channel();
     set_waker(&mut s, Arc::new(move || { let _ = wake.send(()); }));
     let mut rt = Runtime::new(s, crate::view, (1219.0, 1400.0), Env::new(true, 1.0));

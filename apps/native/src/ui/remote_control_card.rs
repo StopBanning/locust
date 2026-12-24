@@ -80,13 +80,14 @@ pub(super) fn dispose() {
 /// state lock. Never acquire that lock from the window's poll.
 pub(crate) struct ServerRead {
     due: Option<f64>,
+    mount_wake: bool,
     job: Latest<RemoteControlState>,
     wake: Option<Waker>,
 }
 
 impl Default for ServerRead {
     fn default() -> Self {
-        Self { due: None, job: Latest::default().own_workers(), wake: None }
+        Self { due: None, mount_wake: false, job: Latest::default().own_workers(), wake: None }
     }
 }
 
@@ -111,6 +112,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if s.remote_control_read.due.take().is_some() {
             s.remote_control_read.job.cancel();
         }
+        s.remote_control_read.mount_wake = false;
         return false;
     }
     let Some(service) = service(s) else { return false };
@@ -223,6 +225,17 @@ pub(super) fn section(s: &State, p: &Palette) -> Option<El> {
                 .child(note(&lede).mb(l.t.px("space-4"))
                     .key("remote-control-lede").role(if state.is_some() { "status" } else { "text" })))
             .child(switch));
+    // Poll runs before the navigation press in a frame. The real card's
+    // first layout must ask for a data frame even on an otherwise idle page.
+    if s.remote_control_read.due.is_none() && !s.remote_control_read.mount_wake {
+        out = out.on_layout_tx(|s: &mut State, _, tx| {
+            if mounted(s, tx) && s.remote_control_read.due.is_none() && !s.remote_control_read.mount_wake {
+                s.remote_control_read.mount_wake = true;
+                tx.wake_after(Duration::ZERO);
+            }
+            tx.live_only();
+        });
+    }
     if let Some(state) = state
         && (!state.stdout.is_empty() || !state.stderr.is_empty() || state.error.is_some() || state.truncated)
     {
