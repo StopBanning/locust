@@ -417,3 +417,57 @@ fn job216_worktree_remove_does_not_repair_a_zero_byte_owner_file_into_permission
     assert!(f.says("That worktree could not be removed."));
     assert_eq!(std::fs::metadata(&path).unwrap().len(),0,"checking a destructive press never repairs the profile");
 }
+
+// Screens.tsx:2191–2205. A first known refusal says what the folder
+// needs before an Own copy can start; it is not an absent or empty list.
+#[test]
+fn job218_own_copies_first_non_repository_read_draws_the_probe_refusal() {
+    let mut f = Box::new(Fixture::new());
+    let plain = f.root.join("plain-folder");
+    std::fs::create_dir_all(&plain).unwrap();
+    // Mount a fresh Settings view of this folder, before its first query.
+    f.rt.state.home.folder_path = Some(plain.to_string_lossy().into_owned());
+    f.rt.state.settings_panel.own_copies = None;
+    let gate = HeldCopyList::new();
+    let mut rt = refresh_window(&mut f, gate.waker.clone());
+    open_settings(&mut rt);
+    gate.started();
+    assert!(rt.find("own-copies-receipt").is_none(), "the first answer is still unknown");
+    gate.release();
+    gate.finish(&mut rt);
+    let words = rt.elements().into_iter().filter(|e| !e.exiting)
+        .filter_map(|e| e.text).collect::<Vec<_>>().join(" ");
+    assert!(words.contains("The project folder is not a git repository."), "{words}");
+    assert!(words.contains("A teammate with Own copy on cannot start until this is fixed."), "{words}");
+    assert!(!words.contains("None yet."), "a refused folder is not an empty repository");
+    assert!(rt.find("own-copy-tm_codec").is_none());
+}
+
+// App.tsx:3998–4008. The previous folder's rows cannot stay actionable
+// while the new folder's first result is held. Confirm with real git
+// copies in both folders, not with a manually supplied list answer.
+#[test]
+fn job218_own_copies_changed_folder_retires_old_rows_before_its_new_list_lands() {
+    let mut f = Box::new(Fixture::new());
+    let next = f.root.join("next-project");
+    std::fs::create_dir_all(&next).unwrap();
+    git(&next, &["init", "-q", "-b", "main"]);
+    std::fs::write(next.join("README.md"), "next project\n").unwrap();
+    git(&next, &["add", "README.md"]);
+    git(&next, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "first"]);
+    Manager::new(&next).ensure("tm_other", "Other", None).unwrap();
+    let gate = HeldCopyList::new();
+    let mut rt = refresh_window(&mut f, gate.waker.clone());
+    assert!(rt.find("own-copy-tm_codec").is_some(), "the former folder really had a row");
+    rt.update(|s, _| s.home.folder_path = Some(next.to_string_lossy().into_owned()));
+    open_settings(&mut rt);
+    gate.started();
+    assert!(rt.find("own-copy-remove-tm_codec").is_none(), "never offer the former folder's Remove while the replacement is unknown");
+    assert!(rt.find("own-copy-tm_codec").is_none());
+    assert!(rt.find("own-copy-tm_other").is_none(), "the new answer has not landed");
+    gate.release();
+    gate.finish(&mut rt);
+    assert!(rt.find("own-copy-tm_other").is_some(), "the replacement folder's actual copy is drawn");
+    assert!(rt.find("own-copy-tm_codec").is_none());
+    assert!(f.tree.exists(), "changing the shown folder removes no former copy");
+}

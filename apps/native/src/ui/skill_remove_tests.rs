@@ -386,3 +386,39 @@ fn job216_the_skill_shelf_draws_a_new_pack_on_the_wake() {
     gate.finish(&mut rt);
     assert!(rt.find("skills-remove-fixture/another").is_some());
 }
+
+// SkillsFromGitHub.tsx:65–70. A shelf may retain a failed read only
+// within its own profile; remounting on another profile cannot expose
+// an old pack's controls while the replacement shelf is still unknown.
+#[test]
+fn job218_skill_shelf_changed_profile_retires_the_former_kept_pack_before_list_lands() {
+    let (temp, old_file, mut old) = page();
+    let next_root = temp.0.join("other-profile");
+    std::fs::create_dir_all(next_root.join("electron")).unwrap();
+    let next = locust_core::store::Store::new(next_root.join("native"), next_root.join("electron")).unwrap();
+    let library = next.root().join("skill-library");
+    let new_file = library.join("skills/new-review/SKILL.md");
+    std::fs::create_dir_all(new_file.parent().unwrap()).unwrap();
+    std::fs::write(&new_file, "New review").unwrap();
+    std::fs::write(library.join("library.json"), serde_json::json!({
+        "version": 1, "sources": [{
+            "source": "fixture/new-skills", "ref": "main",
+            "sha": "cccccccccccccccccccccccccccccccccccccccc",
+            "keptAt": "2026-11-01T00:00:00Z",
+            "skills": [{"name":"new-review", "files":1, "bytes":10, "runs":[]}]
+        }]
+    }).to_string()).unwrap();
+    let gate = SkillGate::new(true);
+    let mut rt = shelf_window(&mut old, gate.waker.clone());
+    assert!(rt.find(REMOVE).is_some(), "the original pack's real Remove is mounted");
+    rt.update(|s, _| s.data = Some(next));
+    reopen(&mut rt);
+    gate.started();
+    assert!(rt.find(REMOVE).is_none(), "the other profile's pack cannot still be removed while loading");
+    assert!(rt.find("skills-kept-fixture/new-skills").is_none(), "the replacement answer is still held");
+    gate.release();
+    gate.finish(&mut rt);
+    assert!(rt.find("skills-kept-fixture/new-skills").is_some(), "the mounted shelf gets the actual replacement pack");
+    assert!(rt.find(REMOVE).is_none());
+    assert!(old_file.exists() && new_file.exists(), "changing profile never removes either pack");
+}
