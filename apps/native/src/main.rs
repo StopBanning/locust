@@ -3599,7 +3599,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
                         None => queue_key_now(s),
                     };
                     if let Some(from) = from {
-                        send_away::queue_accepted(s, &from, &started.conversation_id);
+                        send_away::queue_receipt(s, &from, &started);
                     }
                     let same_conv =
                         flight_conv.as_deref() == Some(started.conversation_id.as_str());

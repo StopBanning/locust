@@ -103,6 +103,17 @@ pub fn retried_after_busy(row: &QueuedRow, key: &str, now: u64) -> QueuedRow {
     QueuedRow { key: key.to_owned(), tries: Some(tries), retry_at: Some(now.saturating_add(wait)), ..row.clone() }
 }
 
+/// For the displayed queue and its Edit/Discard press, a different cloud
+/// address is not part of the same message.
+pub fn same_queue_destination(a: &QueuedRow, b: &QueuedRow) -> bool {
+    a.cloud_runtime == b.cloud_runtime && a.cloud_after == b.cloud_after
+}
+
+pub fn displayed_queue<'a>(rows: &[&'a QueuedRow]) -> Vec<&'a QueuedRow> {
+    let Some(front) = rows.first() else { return Vec::new(); };
+    rows.iter().copied().take_while(|r| same_queue_destination(front, r)).collect()
+}
+
 pub fn can_merge_front(row: &QueuedRow) -> bool {
     row.origin == Origin::Person && !row.text.trim().is_empty()
 }
@@ -188,17 +199,17 @@ pub fn without_queue_of(rows: &[QueuedRow], key: Option<&str>) -> Vec<QueuedRow>
 #[cfg(test)]
 pub fn requeued_rows(rows: &[QueuedRow], from_key: &str, to_key: &str) -> Vec<QueuedRow> {
     let mut rows = rows.to_vec();
-    rekey_start_rows(&mut rows, from_key, to_key, false);
+    rekey_start_rows(&mut rows, from_key, to_key, false, None);
     rows
 }
 
 /// A queue whose start receipt is inconclusive stays held even if a later,
 /// unrelated start consumes its old origin address. Never send it on a guess.
-pub(crate) fn rekey_start_rows(rows: &mut [QueuedRow], from: &str, to: &str, hold: bool) {
+pub(crate) fn rekey_start_rows(rows: &mut [QueuedRow], from: &str, to: &str, hold: bool, cloud_mission: Option<&str>) {
     for row in rows.iter_mut().filter(|row| row.key == from) {
         if !hold && row.cloud_runtime.is_some() && row.cloud_after.is_none()
-            && from.starts_with("pending-start:") && locust_core::ledger::safe_id(to) {
-            row.cloud_after = Some(to.to_owned());
+            && from.starts_with("pending-start:") && let Some(mission) = cloud_mission {
+            row.cloud_after = Some(mission.to_owned());
         }
         row.key = to.to_owned();
         row.restored |= hold;

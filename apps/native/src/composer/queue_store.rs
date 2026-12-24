@@ -453,7 +453,28 @@ fn job214_d4_cloud_queue_fields_round_trip_without_changing_local_rows() {
 #[test]
 fn job214_d4_named_first_cloud_receipt_binds_its_queued_words() {
     let mut rows = saved_queued_messages(&serde_json::json!([{"id":"q","key":"pending-start:q-fixture:pending:new","text":"words","cloudRuntime":"codex"}])).unwrap();
-    crate::composer::queue::rekey_start_rows(&mut rows,"pending-start:q-fixture:pending:new","mission",false);
-    assert_eq!(rows[0].key,"mission");
+    crate::composer::queue::rekey_start_rows(&mut rows,"pending-start:q-fixture:pending:new","conversation",false,Some("mission"));
+    assert_eq!(rows[0].key,"conversation");
     assert_eq!(rows[0].cloud_after.as_deref(),Some("mission"));
+}
+
+#[test]
+fn job214_d4_refused_or_local_start_never_binds_a_cloud_queue_to_its_new_key() {
+    let mut rows = saved_queued_messages(&serde_json::json!([{"id":"q","key":"pending-start:q-fixture:pending:new","text":"words","cloudRuntime":"codex"}])).unwrap();
+    crate::composer::queue::rekey_start_rows(&mut rows,"pending-start:q-fixture:pending:new","local-mission",false,None);
+    assert!(rows[0].cloud_after.is_none());
+}
+
+#[test]
+fn job214_d4_queue_never_combines_different_cloud_missions_or_local_words() {
+    let rows = saved_queued_messages(&serde_json::json!([
+        {"id":"q1","key":"conversation","text":"first","cloudRuntime":"codex","cloudAfter":"mission1"},
+        {"id":"q2","key":"conversation","text":"second","cloudRuntime":"codex","cloudAfter":"mission2"},
+        {"id":"q3","key":"conversation","text":"local"}
+    ])).unwrap();
+    let (first, rest) = crate::composer::queue::take_next(&rows,"conversation");
+    assert_eq!(first.unwrap(), rows[0]);
+    assert_eq!(rest, rows[1..]);
+    let borrowed: Vec<_> = rows.iter().collect();
+    assert_eq!(crate::composer::queue::displayed_queue(&borrowed), vec![&rows[0]]);
 }

@@ -585,6 +585,8 @@ fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
             ("You".into(), "A cloud turn".into()), ("Codec".into(), "Working there".into())];
         s.flight = Some(crate::Flight { teammate_id:"codec".into(), conversation_id:Some("older".into()),
             header:Some(s.teammates[0].clone()), after_tip:None, message:None });
+        crate::send_away::accepted_on_screen(s, &crate::Started { conversation_id:"older".into(), mode:"ask".into(), turn:Some("cloud_turn".into()) });
+        s.cloud_computer.cloud_missions.insert("cloud_turn".into());
     });
     press(&mut rt,"composer");
     rt.paste("Follow up there");
@@ -600,6 +602,7 @@ fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
     assert_eq!(saved.len(),1);
     assert_eq!(saved[0].key,"older");
     assert_eq!(saved[0].cloud_runtime.as_deref(),Some("codex"));
+    assert_eq!(saved[0].cloud_after.as_deref(),Some("cloud_turn"));
     assert!(rt.find("queued").is_some());
     assert!(rt.find("queued-steer-now").is_none());
     assert!(received.try_recv().is_err());
@@ -610,7 +613,7 @@ fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
     landed.recv_timeout(wait).expect("the dispatch reservation wakes the window");
     assert!(received.try_recv().is_err(), "no launch before the disk receipt is consumed");
     rt.update_if(|s,tx| crate::composer_wiring::poll_queue_io(s,tx));
-    assert_eq!(received.recv_timeout(wait).unwrap(),(Some("older".into()),"Follow up there".into(),true,None));
+    assert_eq!(received.recv_timeout(wait).unwrap(),(Some("older".into()),"Follow up there".into(),true,Some("cloud_turn".into())));
     assert_eq!(world.sends.load(Ordering::SeqCst),0);
     release.send(()).unwrap();
     admitted.recv_timeout(wait).unwrap();
@@ -620,6 +623,7 @@ fn job214_d4_queue_control_persists_its_cloud_address_and_holds_unknown_send() {
     let saved = crate::composer::read_queue(rt.state.data.as_ref().unwrap()).unwrap();
     assert_eq!(saved.len(),1);
     assert_eq!(saved[0].cloud_runtime.as_deref(),Some("codex"));
+    assert_eq!(saved[0].cloud_after.as_deref(),Some("cloud_turn"));
     assert_eq!(saved[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
     rt.update(|s,tx| crate::composer_wiring::drain_queue_after_turn(s,tx));
     assert!(received.try_recv().is_err());

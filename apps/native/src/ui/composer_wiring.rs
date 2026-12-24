@@ -7,7 +7,8 @@ mod queue_io;
 pub(super) use queue_io::{QueueIo, poll_queue_io, flush_queue_for_quit};
 #[cfg(test)]
 pub(crate) fn begin_queue_for_test(s: &mut State) {
-    queue_io::begin(s, s.data.clone().expect("fixture store"));
+    let store = s.data.clone().expect("fixture store");
+    queue_io::begin(s, store);
 }
 
 
@@ -302,8 +303,8 @@ pub(super) fn load_startup_appearance(s: &mut State, store: &store::Store, platf
     crate::window_glass::attach_glass(s);
 }
 
-pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str, hold: bool) {
-    queue_io::rekey(s, from, to, hold);
+pub(super) fn rekey_queue(s: &mut State, from: &str, to: &str, hold: bool, cloud_mission: Option<&str>) {
+    queue_io::rekey(s, from, to, hold, cloud_mission);
 }
 
 pub(super) fn persist_queue(s: &mut State) -> bool {
@@ -480,8 +481,8 @@ pub(super) fn queue_front(s: &State) -> Option<composer::QueuedRow> {
     // Another start's message under the shared key is not this row's to show, edit, discard or send.
     if !crate::send_away::owns_queue(s) { return None; }
     let (key, _) = queue_route(s);
-    let own: Vec<_> = composer::queued_in(&s.queue_rows, key.as_deref())
-        .into_iter()
+    let own = composer::queued_in(&s.queue_rows, key.as_deref());
+    let own: Vec<_> = composer::queue::displayed_queue(&own).into_iter()
         .cloned()
         .collect();
     let mut front = own.first()?.clone();
@@ -498,9 +499,21 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
     let Some(front) = queue_front(s) else {
         return false;
     };
+    if edit && front.cloud_runtime.is_some() {
+        // The draft has no pinned previous mission. Only an unchanged,
+        // confirmed cloud address can safely be returned to it.
+        let (runtime, mission) = crate::cloud_window::queue_route_for_cloud(s);
+        if !s.cloud_computer.switch || mission.is_none() || mission != front.cloud_after
+            || runtime != front.cloud_runtime || crate::cloud_window::selected_agent(s).is_none() {
+            s.composer_note = Some("This queued message belongs to a different or unconfirmed cloud copy. Send it from the queue, or discard it.".into());
+            return false;
+        }
+    }
     if s.queue_io.managed() { return queue_io::remove(s, front, edit); }
     let before = s.queue_rows.clone();
-    s.queue_rows = composer::without_queue_of(&s.queue_rows, Some(&front.key));
+    let own = composer::queued_in(&s.queue_rows, Some(&front.key));
+    let ids: std::collections::HashSet<_> = composer::queue::displayed_queue(&own).into_iter().map(|r| r.id.clone()).collect();
+    s.queue_rows.retain(|row| !ids.contains(&row.id));
     if !persist_queue(s) {
         s.queue_rows = before;
         return false;

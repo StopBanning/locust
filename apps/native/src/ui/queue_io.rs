@@ -63,6 +63,7 @@ struct DraftAtPress {
     attachments: Vec<String>,
     route: Option<RouteAtPress>,
     workspace: Option<String>,
+    cloud_route: Option<Option<locust_core::cloud_turns::CloudAgent>>,
 }
 
 #[derive(PartialEq)]
@@ -89,7 +90,8 @@ impl DraftAtPress {
             }
         });
         Self { key: conversation_draft_key(s), page_visit: s.page_visit, text: s.draft.text.clone(),
-            attachments: s.attached.clone(), route, workspace: s.home.folder_path.clone() }
+            attachments: s.attached.clone(), route, workspace: s.home.folder_path.clone(),
+            cloud_route: crate::cloud_window::selected_agent(s) }
     }
     fn matches(&self, s: &State) -> bool { *self == Self::capture(s) }
 }
@@ -100,7 +102,7 @@ struct TrackedStart {
 }
 
 enum Intent {
-    Rekey { from: String, to: String, hold: bool },
+    Rekey { from: String, to: String, hold: bool, cloud_mission: Option<String> },
     Add {
         row: composer::QueuedRow,
         draft: Option<(DraftAtPress, String, bool, bool)>,
@@ -109,6 +111,7 @@ enum Intent {
         row: composer::QueuedRow,
         edit: bool,
         draft: DraftAtPress,
+        originals: Rows,
     },
     ClosingRestore,
     FinishReceipt,
@@ -150,10 +153,10 @@ fn defer(s: &mut State, intent: Intent) -> bool {
 
 /// A start receipt may beat the disk answer for a queued message. Put its address
 /// change behind those edits so their old write cannot put the message back on pending.
-pub(super) fn rekey(s: &mut State, from: &str, to: &str, hold: bool) {
+pub(super) fn rekey(s: &mut State, from: &str, to: &str, hold: bool, cloud_mission: Option<&str>) {
     let prior_edit = s.queue_io.writing.is_some() || !s.queue_io.deferred.is_empty();
     if prior_edit || s.queue_io.reading() || s.queue_rows.iter().any(|row| row.key == from) {
-        defer(s, Intent::Rekey { from: from.to_owned(), to: to.to_owned(), hold });
+        defer(s, Intent::Rekey { from: from.to_owned(), to: to.to_owned(), hold, cloud_mission: cloud_mission.map(str::to_owned) });
     }
 }
 
@@ -178,7 +181,7 @@ pub(super) fn enqueue(s: &mut State, text: String, attachments: Vec<String>, typ
 
 pub(super) fn remove(s: &mut State, row: composer::QueuedRow, edit: bool) -> bool {
     let draft = DraftAtPress::capture(s);
-    defer(s, Intent::Remove { row, edit, draft })
+    defer(s, Intent::Remove { row, edit, draft, originals: Vec::new() })
 }
 
 /// An edit waiting for an earlier I/O operation is evaluated against the last
@@ -187,10 +190,10 @@ fn start_edit(s: &mut State) {
     if s.queue_io.blocked() || (!s.queue_io.closing && s.queue_in_flight.is_some()) { return; }
     while let Some(mut intent) = s.queue_io.deferred.pop_front() {
         let rows = match &mut intent {
-            Intent::Rekey { from, to, hold } => {
+            Intent::Rekey { from, to, hold, cloud_mission } => {
                 if !s.queue_rows.iter().any(|row| row.key == *from) { continue; }
                 let mut rows = s.queue_rows.clone();
-                composer::queue::rekey_start_rows(&mut rows, from, to, *hold);
+                composer::queue::rekey_start_rows(&mut rows, from, to, *hold, cloud_mission.as_deref());
                 rows
             }
             Intent::Add { row, .. } => {
@@ -198,12 +201,15 @@ fn start_edit(s: &mut State) {
                 rows.push(row.clone());
                 rows
             }
-            Intent::Remove { row, .. } => {
+            Intent::Remove { row, originals, .. } => {
                 let own = composer::queued_in(&s.queue_rows, Some(&row.key));
                 if !own.first().is_some_and(|front| front.id == row.id) { continue; }
+                let own = composer::queue::displayed_queue(&own);
                 row.text = own.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join("\n\n");
                 row.attachments = own.iter().flat_map(|r| r.attachments.iter().cloned()).collect();
-                composer::without_queue_of(&s.queue_rows, Some(&row.key))
+                *originals = own.iter().map(|r| (**r).clone()).collect();
+                let ids: std::collections::HashSet<_> = own.iter().map(|r| &r.id).collect();
+                s.queue_rows.iter().filter(|r| !ids.contains(&r.id)).cloned().collect()
             }
             Intent::FinishReceipt => unreachable!("Receipt cleanup writes immediately"),
             Intent::ClosingRestore => unreachable!("Closing restore writes immediately"),
@@ -287,7 +293,7 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                     Err(message) => {
                         s.queue_error = Some(format!("This queue change was not saved. Your queued messages are still here; try again. ({message})"));
                         if let Intent::Rekey { from, to, .. } = &intent {
-                            composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, true);
+                            composer::queue::rekey_start_rows(&mut s.queue_rows, from, to, true, None);
                             if s.queue_send_now.as_ref() == Some(to) { s.queue_send_now = None; }
                         }
                         if let Intent::Send { row, .. } = intent
@@ -374,12 +380,19 @@ fn acknowledged(s: &mut State, tx: &mut Tx, intent: Intent) {
                 steer_queued_now(s);
             }
         }
-        Intent::Remove { row, edit, draft } if draft.matches(s) => {
+        Intent::Remove { row, edit, draft, .. } if draft.matches(s) => {
             if edit {
                 s.draft.replace_text(row.text);
                 s.attached = row.attachments;
             }
             s.off_the_queue = edit;
+        }
+        Intent::Remove { row, edit: true, mut originals, .. } if row.cloud_runtime.is_some() => {
+            // The user moved or changed routes while the removal was being
+            // saved. Keep the original words at their recorded cloud address.
+            for original in &mut originals { original.restored = true; }
+            originals.append(&mut s.queue_rows);
+            write(s, originals, Intent::ClosingRestore);
         }
         Intent::Send { row, originals, draft } => {
             let ids = originals.iter().map(|original| original.id.clone()).collect();

@@ -24,6 +24,18 @@ impl Drop for Settling {
     fn drop(&mut self) { if let Some(ids) = crate::invariants::lock(&SETTLING).as_mut() { ids.remove(&self.0); } }
 }
 
+fn check_queue_copy(origin: &Origin, native: &Path, electron: &Path, prior_copy: Option<&(String, String)>) -> Result<(), CloudDispatchError> {
+    if !origin.cloud_queue && origin.cloud_after.is_none() { return Ok(()); }
+    let words = || refused("The queued message's cloud copy is not confirmed. Nothing was started.");
+    if !origin.cloud_queue || prior_copy.is_none() { return Err(words()); }
+    let Some(after) = origin.cloud_after.as_deref() else { return Err(words()); };
+    if !crate::cloud_turns::recorded_admission(native, after).map_err(refused)?
+        || crate::cloud_turns::checked_recorded_of(native, electron, after).map_err(refused)?.as_ref() != prior_copy {
+        return Err(words());
+    }
+    Ok(())
+}
+
 fn uncertain() -> CloudDispatchError {
     CloudDispatchError::AdmissionUncertain { message: "Locust could not confirm the cloud mission. It was not started again.".into() }
 }
@@ -124,14 +136,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
             sent = crate::carry_on::compose_cold_follow_up(&cold_earlier(tip, &job.prompt), &job.prompt, false);
         }
     }
-    if origin.cloud_queue || origin.cloud_after.is_some() {
-        let words = || refused("The queued message's cloud copy is not confirmed. Nothing was started.");
-        if !origin.cloud_queue || prior_copy.is_none() { return Err(words()); }
-        if let Some(after) = origin.cloud_after.as_deref() {
-            if !crate::cloud_turns::recorded_admission(&native_receipts, after).map_err(refused)?
-                || crate::cloud_turns::checked_recorded_of(&native_receipts, &electron_receipts, after).map_err(refused)? != prior_copy { return Err(words()); }
-        }
-    }
+    check_queue_copy(&origin, &native_receipts, &electron_receipts, prior_copy.as_ref())?;
     let recorded = previous.as_deref().and_then(turn_records).and_then(|t| t.metadata["workspaceId"].as_str().map(str::to_owned));
     let source = match run_folder_choice(&store, store.electron(), &job.teammate, origin.folder.clone(), recorded.as_deref()).map_err(refused)? {
         RunFolder::Here(folder) => folder,
@@ -289,4 +294,30 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     }).map_err(|_| uncertain())?;
     if origin.as_runtime_command { let _ = crate::github_issues::remember_admitted(&receipt_store, &id, origin.issue.as_ref(), previous.as_deref()); }
     Ok(Started { conversation_id: anchor, mode: mode.as_str().into(), turn: Some(id) })
+}
+
+#[cfg(test)]
+#[test]
+fn job214_d4_only_the_native_receipt_for_the_same_copy_can_send_queued_words() {
+    let root = std::env::temp_dir().join(format!("cloud-queue-{}", crate::invariants::unique_nanos()));
+    std::fs::create_dir(&root).unwrap();
+    let native = root.join("native.json");
+    let electron = root.join("electron.json");
+    let receipt = |task: &str, computer: &str, mission: &str| serde_json::json!({
+        "tasks": {(task): {"taskId":task,"codespace":computer}},
+        "turns": {(mission): {"missionId":mission,"taskId":task,"state":"none","at":"2026-01-01T00:00:00Z"}}
+    });
+    std::fs::write(&native, receipt("t_abcdef","owned-space","mission_a").to_string()).unwrap();
+    std::fs::write(&electron, receipt("t_abcdef","owned-space","mission_b").to_string()).unwrap();
+    let copy = ("t_abcdef".to_owned(), "owned-space".to_owned());
+    let other = ("t_abcdef".to_owned(), "other-space".to_owned());
+    let mut origin = Origin { cloud_queue:true, cloud_after:Some("mission_a".into()), ..Origin::default() };
+    assert!(check_queue_copy(&origin,&native,&electron,Some(&copy)).is_ok());
+    assert!(check_queue_copy(&origin,&native,&electron,Some(&other)).is_err());
+    assert!(check_queue_copy(&origin,&native,&electron,None).is_err());
+    origin.cloud_after = Some("mission_b".into());
+    assert!(check_queue_copy(&origin,&native,&electron,Some(&copy)).is_err());
+    origin.cloud_after = None;
+    assert!(check_queue_copy(&origin,&native,&electron,Some(&copy)).is_err());
+    std::fs::remove_dir_all(root).unwrap();
 }
