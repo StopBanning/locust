@@ -231,8 +231,9 @@ fn job216_a_held_team_receipt_does_not_bring_back_a_removed_routine() {
     let (_dir,store)=scratch();
     store.save_json("teammates.json",&saved_team("Latest teammate")).unwrap();
     store.save_json("memories.json",&memory("Latest memory")).unwrap();
-    let old=json!({"schemaVersion":1,"routines":[{"routineId":"rt_one","name":"Earlier routine","teammateId":"tm_one","steps":["Read"],"paused":true}]});
+    let old=json!({"schemaVersion":1,"routines":[{"routineId":"rt_one","name":"Earlier routine","teammateId":"tm_one","steps":["Read"],"route":{"runtime":"codex","model":"account-default","mode":"ask"},"createdAt":"2026-01-01T00:00:00Z","runs":0,"paused":true}]});
     store.save_json("routines.json",&old).unwrap();
+    assert_eq!(crate::routines::list(&store).unwrap()["routines"].as_array().unwrap().len(),1);
     let mut rt=fixture(&store,false);
     let (wait,release,wake,_)=held(&mut rt);
     command(&mut rt,'2');
@@ -243,4 +244,26 @@ fn job216_a_held_team_receipt_does_not_bring_back_a_removed_routine() {
     landed(&mut rt,&wake);
     assert!(!shown(&rt,"Earlier routine"));
     assert_eq!(rt.state.routines.file["routines"],json!([]));
+}
+
+// App.tsx:3920 and SavedApprovalRules.tsx:26: a more recent successful
+// rules read owns the list even if an earlier Team profile now answers.
+#[test]
+fn job216_a_held_team_receipt_cannot_restore_a_rule_removed_after_its_read() {
+    let (_dir,store)=scratch();
+    store.save_json("teammates.json",&saved_team("Latest teammate")).unwrap();
+    store.save_json("memories.json",&memory("Latest memory")).unwrap();
+    store.save_json("approval-rules.json",&json!({"schemaVersion":1,"rules":[
+        {"ruleId":"a","effect":"allow","kind":"command","pattern":"echo old","createdAt":"2026-01-01T00:00:00Z"}
+    ]})).unwrap();
+    assert_eq!(crate::approval_rule_store::list(&store).unwrap().len(),1);
+    let mut rt=fixture(&store,false);
+    let (wait,release,wake,_)=held(&mut rt);
+    command(&mut rt,'2');
+    wait.recv_timeout(Duration::from_secs(30)).unwrap();
+    store.save_json("approval-rules.json",&json!({"schemaVersion":1,"rules":[]})).unwrap();
+    rt.update(|s,_| reload_rules(s));
+    release.send(()).unwrap();
+    landed(&mut rt,&wake);
+    assert!(rt.state.people_panel.rules.is_empty());
 }
