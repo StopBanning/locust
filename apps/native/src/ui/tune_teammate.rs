@@ -737,6 +737,14 @@ fn count_line(l: &crate::look::controls::Look, words: &TextEdit, limit: usize, s
     line
 }
 
+/// Rune regards a text input with an edit accessor as focusable even
+/// when disabled() cleared its ordinary focus bit (runtime/input/focus.rs).
+/// Keep the actual field and accessible disabled state, but bind the edit
+/// accessor only while Electron's textarea is enabled.
+fn tune_edit(field: El, disabled: bool, access: impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static) -> El {
+    if disabled { field.disabled(true).read_only(true).hit() } else { field.on_edit(access) }
+}
+
 pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     let card = s.tune_card.as_ref()?;
     let opening = card.opening;
@@ -793,14 +801,13 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
     body = body.child(col().gap(4.0).w_full()
         .child(text("Ask to run again").font(l.ty.control.lh(21.7)).color(p.secondary))
         .child(
-            text_input(&card.ask, l.ty.control.lh(18.0))
-                .key("tune-ask").disabled(card.starting)
+            tune_edit(text_input(&card.ask, l.ty.control.lh(18.0))
+                .key("tune-ask")
                 .label("Ask to run again")
                 .w_full()
                 .min_h(52.0).px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_ASK)
                 .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
-                .color(p.text)
-                .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").ask),
+                .color(p.text),card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").ask),
         ))
         .child(
             text(format!(
@@ -832,21 +839,19 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                     .wrap(),
             )
             .child(resize_instructions(
-                text_input(&card.current_instructions, l.ty.control.lh(21.0))
+                tune_edit(text_input(&card.current_instructions, l.ty.control.lh(21.0))
                     .key("tune-current-input")
-                    .disabled(card.loading || card.starting)
                     .label("Current instructions")
                     .w_full()
                     .px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_CURRENT_INPUT)
                     .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
                     .color(p.text)
-                    .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").current_instructions)
                     .on_submit(|s: &mut State, _| {
                         if let Some(card) = s.tune_card.as_mut().filter(|card| !card.starting) {
                             card.current_instructions.insert("\n");
                         }
                     })
-                    .wrap_anywhere(),
+                    .wrap_anywhere(),card.loading || card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").current_instructions),
                 &card.current_instructions, opening, "tune-current-resize", false,
                 |c| (!c.loading && !c.starting).then_some(&mut c.current_instructions),
             ))
@@ -872,16 +877,14 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
         .child(work_hdr);
     work_col = work_col.child(text(card.work_why.clone()).font(l.ty.body.lh(19.5)).min_h(39.0).color(p.muted).wrap());
     work_col = work_col.child(
-        resize_instructions(text_input(&card.work_inst, l.ty.control.lh(21.0))
+        resize_instructions(tune_edit(text_input(&card.work_inst, l.ty.control.lh(21.0))
             .key("tune-work-input")
             .label("How it works instructions")
-            .disabled(card.drafting || card.starting)
             .w_full()
             .px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_WORK_INPUT)
             .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
             .color(p.text)
-            .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").work_inst)
-            .wrap_anywhere(),
+            .wrap_anywhere(),card.drafting || card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").work_inst),
             &card.work_inst, opening, "tune-work-resize", false,
             |c| (!c.drafting && !c.starting).then_some(&mut c.work_inst)),
     );
@@ -911,15 +914,15 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
                 .font(l.ty.body).color(p.muted).wrap())
             .child(text("Name").font(l.ty.label).color(p.muted))
             .child(
-                text_input(&card.skill_name, l.ty.control.mono())
-                    .key("tune-skill-name").disabled(card.starting)
+                tune_edit(text_input(&card.skill_name, l.ty.control.mono())
+                    .key("tune-skill-name")
                     .single_line()
                     .label("What it knows skill name")
                     .w_full()
                     .padding(6.0)
                     .fill(p.field)
                     .color(p.text)
-                    .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_name)
+                    ,card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_name)
                     .on_input_change(move |s: &mut State, _| {
                         if let Some(card) = s.tune_card.as_mut().filter(|c| c.opening == opening && c.know_skill_mode && !c.starting) {
                             normalize_field(&mut card.skill_name, skill_name_typed);
@@ -928,14 +931,14 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             )
             .child(text("When to use it").font(l.ty.label).color(p.muted))
             .child(
-                text_input(&card.skill_desc, type_::BODY)
-                    .key("tune-skill-desc").disabled(card.starting)
+                tune_edit(text_input(&card.skill_desc, type_::BODY)
+                    .key("tune-skill-desc")
                     .label("What it knows skill: when to use it")
                     .w_full()
                     .padding(6.0)
                     .fill(p.field)
                     .color(p.text)
-                    .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_desc)
+                    ,card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_desc)
                     .on_input_change(move |s: &mut State, _| {
                         if let Some(card) = s.tune_card.as_mut().filter(|c| c.opening == opening && c.know_skill_mode && !c.starting) {
                             normalize_field(&mut card.skill_desc, skill_when_typed);
@@ -944,14 +947,14 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             )
             .child(text("What it says").font(l.ty.label).color(p.muted))
             .child(
-                resize_instructions(text_input(&card.skill_body, type_::BODY)
-                    .key("tune-skill-body").disabled(card.starting)
+                resize_instructions(tune_edit(text_input(&card.skill_body, type_::BODY)
+                    .key("tune-skill-body")
                     .label("What it knows skill: what it says")
                     .w_full()
                     .padding(6.0)
                     .fill(p.field)
                     .color(p.text)
-                    .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_body),
+                    ,card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").skill_body),
                 &card.skill_body, opening, "tune-skill-resize", true,
                 |c| (c.know_skill_mode && !c.starting).then_some(&mut c.skill_body)),
             );
@@ -964,16 +967,14 @@ pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
             know_col = know_col.role("group").label("What it knows");
         }
         know_col = know_col.child(
-            resize_instructions(text_input(&card.know_inst, l.ty.control.lh(21.0))
+            resize_instructions(tune_edit(text_input(&card.know_inst, l.ty.control.lh(21.0))
                 .key("tune-know-input")
                 .label("What it knows instructions")
-                .disabled(card.drafting || card.starting)
                 .w_full()
                 .px(11.0).py(7.0).radius(crate::look::shape::TUNE_TEAMMATE_TUNE_KNOW_INPUT)
                 .border(1.0, l.c("border-card")).fill(l.c("bg-raised"))
                 .color(p.text)
-                .on_edit(|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").know_inst)
-                .wrap_anywhere(),
+                .wrap_anywhere(),card.drafting || card.starting,|s: &mut State| &mut s.tune_card.as_mut().expect("tune_card").know_inst),
                 &card.know_inst, opening, "tune-know-resize", false,
                 |c| (!c.drafting && !c.starting && !c.know_skill_mode).then_some(&mut c.know_inst)),
         );
