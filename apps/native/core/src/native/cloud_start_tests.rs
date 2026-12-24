@@ -194,7 +194,7 @@ fn the_native_cloud_send_prepares_then_records_and_runs_the_ordinary_driver_once
                 launch_count.fetch_add(1, Ordering::SeqCst);
                 let mut command = Command::new("python3");
                 command.args(["-u", "-c", r#"
-import json,sys
+import json,sys,time
 from pathlib import Path
 source,scenario,ready,interrupt=sys.argv[1:]
 def emit(v): print(json.dumps(v),flush=True)
@@ -223,6 +223,15 @@ for line in sys.stdin:
     elif m=='thread/goal/get': emit({'id':v['id'],'result':{'goal':None}})
     elif m=='turn/start':
         prompt=p['input'][0]['text']; assert 'Do work on the cloud computer' in prompt and source not in prompt
+        if scenario=='stop':
+            # The admission answer is held until the person has asked to stop.
+            Path(ready).write_text('ready')
+            deadline=time.monotonic()+30
+            while not Path(ready+'.ack').is_file():
+                assert time.monotonic()<deadline
+                time.sleep(.01)
+            # One more receive pass after Stop, before the held answer: an unrelated answer cannot stand for it.
+            emit({'id':99999,'result':{}})
         emit({'id':v['id'],'result':{'turn':{'id':'new-turn'}}})
         emit({'method':'turn/started','params':{'threadId':'prior-thread','turn':{'id':'new-turn'}}})
         emit({'method':'item/completed','params':{'threadId':'prior-thread','turnId':'new-turn','item':{'id':'reply','type':'agentMessage','text':'fixture answered on cloud'}}})
@@ -262,7 +271,10 @@ for line in sys.stdin:
                 assert!(Instant::now() < deadline,"the remote stand-in did not receive the turn");
                 std::thread::yield_now();
             }
-            if which == "stop" { stop("mission_prior").unwrap(); }
+            if which == "stop" {
+                stop("mission_prior").unwrap();
+                fs::write(format!("{}.ack", ready_file.display()), "stop requested").unwrap();
+            }
             else { shutdown_in_background_for(Duration::from_secs(8)); wait_for_shutdown(); assert!(shutdown_receipt().is_ok()); }
         }
         if which == "approval" {

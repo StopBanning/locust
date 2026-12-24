@@ -708,6 +708,11 @@ impl Codex {
 
     /// The server's answer to a request: its result, or its refusal (`error`, code and words) as it sent it.
     fn answer_within_or_refusal(&mut self, method: &str, params: Value, within: Duration) -> io::Result<Result<Value, Value>> {
+        // Stop before a remote turn is asked for must not launch it. Once the request is written, its answered id is
+        // needed to interrupt it (`answer_to`).
+        if self.cloud.is_some() && method == "turn/start" && self.cancelled() {
+            return Err(err("Interrupted before the turn started"));
+        }
         let id = self.begin_request(method, params)?;
         self.answer_to(id, method, within)
     }
@@ -719,7 +724,12 @@ impl Codex {
             if Instant::now() >= deadline {
                 return Err(err(format!("The app server did not answer {method} in time.")));
             }
-            if self.cancelled() {
+            // Stop while a remote `turn/start` is already written waits, within this deadline, for the turn's id: the
+            // drive loop then interrupts that turn. Closing Locust is not a Stop and never waits for the remote.
+            let need_remote_id = method == "turn/start"
+                && self.cloud.as_ref().is_some_and(|c| !c.closing.is_some_and(|f| f.load(Ordering::Acquire)))
+                && !crate::run_cli::interrupted();
+            if self.cancelled() && !need_remote_id {
                 return Err(err("Interrupted before the turn started"));
             }
             let Some(v) = self.receive()? else { continue };
