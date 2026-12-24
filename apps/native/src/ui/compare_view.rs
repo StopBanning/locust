@@ -208,6 +208,10 @@ pub(super) struct CompareState {
     /// Each column's "+12 -3 in 2 files", counted when the comparison loads and when a column's turn ends, never
     /// while drawing (it asks git).
     pub(super) changes_lines: HashMap<(String, CompareSlotId), String>,
+    count_job: rune::Latest<Vec<(CompareSlotId, Option<String>)>>,
+    count_key: Option<CountKey>,
+    #[cfg(test)]
+    count_test_gate: Option<Box<dyn FnOnce() + Send>>,
     pub(super) tune_note_mission_id: Option<String>,
     pub(super) tune_note_compare_id: Option<String>,
     pub(super) tune_note_edits: Vec<locust_core::tune::TuneEditOutcome>,
@@ -828,6 +832,7 @@ pub(super) fn file_work_busy(s: &State) -> bool {
 
 pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
     s.compare.in_place_job.set_waker(waker.clone());
+    s.compare.count_job.set_waker(waker.clone());
     if let Some(admission) = &s.compare.judge_admission { admission.job.set_waker(waker.clone()); }
     if let Some(admission) = &s.compare.draft_admission { admission.job.set_waker(waker.clone()); }
     if let Some((_, admission)) = &s.compare.retry_admission { admission.job.set_waker(waker.clone()); }
@@ -1818,34 +1823,86 @@ pub(super) fn reload_compares(s: &mut State) {
         s.compare.compares = list;
         s.compare.loaded = true;
     }
-    count_changes(s);
 }
 
-/// Count what each column of the comparison on screen changed (Electron asks once per column as its turn ends).
-fn count_changes(s: &mut State) {
-    let Some(store) = s.data.clone() else { return };
-    let Some(cmp) = s.compare.active_id.as_deref().and_then(|id| s.compare.compares.iter().find(|c| c.compare_id == id)).cloned() else { return };
-    if !cmp.changes || cmp.changes_in == Some(ChangesIn::Folder) {
-        return;
+/// App.tsx:4273–4300 reads the diff counts when the comparison or its
+/// settled-column signature changes. A live column has no count yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CountKey {
+    store: PathBuf,
+    electron: PathBuf,
+    folder: PathBuf,
+    compare: String,
+    changes_in: Option<ChangesIn>,
+    base: Option<String>,
+    columns: Vec<(CompareSlotId, Vec<String>, bool)>,
+}
+
+fn count_key(s: &State) -> Option<CountKey> {
+    let store = s.data.as_ref()?;
+    let cmp = on_screen(s)?;
+    if !cmp.changes || cmp.kept.is_some() || cmp.changes_in == Some(ChangesIn::Folder) { return None }
+    Some(CountKey {
+        store: store.root().to_owned(), electron: store.electron().to_owned(),
+        folder: active_folder(s)?, compare: cmp.compare_id.clone(),
+        changes_in: cmp.changes_in, base: cmp.base.clone(),
+        columns: cmp.slots.iter().map(|col| (
+            col.slot, col.mission_ids.clone(),
+            col.mission_ids.last().is_none_or(|id| s.compare.snapshots.get(id).is_none_or(|snap| snap.running))
+        )).collect(),
+    })
+}
+
+fn count_changes(s: &mut State) -> bool {
+    let key = count_key(s);
+    let mut changed = false;
+    if key != s.compare.count_key {
+        if let Some(old) = s.compare.count_key.take() {
+            let count = s.compare.changes_lines.len();
+            s.compare.changes_lines.retain(|(id, slot), _| {
+                key.as_ref().is_some_and(|new| new.compare == *id && old.compare == *id
+                    && new.store == old.store && new.electron == old.electron
+                    && new.folder == old.folder && new.base == old.base && new.changes_in == old.changes_in
+                    && new.columns.iter().find(|(k, _, _)| k == slot)
+                        .is_some_and(|entry| !entry.2 && old.columns.contains(entry)))
+            });
+            changed |= count != s.compare.changes_lines.len();
+        }
+        s.compare.count_job.cancel();
+        if let Some(key) = &key {
+            let copy_root = compare_root(s.data.as_ref().unwrap());
+            #[cfg(test)]
+            let gate = s.compare.count_test_gate.take();
+            s.compare.count_job.request((key.clone(), copy_root), move |(key, copy_root)| {
+                #[cfg(test)]
+                if let Some(gate) = gate { gate(); }
+                key.columns.into_iter().map(|(slot, ids, live)| {
+                    let line = if live || ids.is_empty() { None }
+                        else if key.changes_in == Some(ChangesIn::Copy) {
+                            copy_line_changes(&key.folder, &key.compare, slot, &copy_root).ok()
+                                .map(|(f,a,r)| changes_line(f,a,r))
+                        } else {
+                            compare_worktree_changes(&key.compare, slot, &copy_root, key.base.as_deref()).ok()
+                                .map(|(f,a,r)| changes_line(f, Some(a), Some(r)))
+                        };
+                    (slot,line)
+                }).collect()
+            });
+        }
+        s.compare.count_key = key;
     }
-    let Some(folder) = active_folder(s) else { return };
-    let copy_root = compare_root(&store);
-    for col in &cmp.slots {
-        let counted = if cmp.changes_in == Some(ChangesIn::Copy) {
-            copy_line_changes(&folder, &cmp.compare_id, col.slot, &copy_root).ok()
-        } else {
-            compare_worktree_changes(&cmp.compare_id, col.slot, &copy_root, cmp.base.as_deref()).ok().map(|(f, a, r)| (f, Some(a), Some(r)))
-        };
-        let key = (cmp.compare_id.clone(), col.slot);
-        match counted {
-            Some((files, added, removed)) => {
-                s.compare.changes_lines.insert(key, changes_line(files, added, removed));
-            }
-            None => {
-                s.compare.changes_lines.remove(&key);
+    if let Some(lines) = s.compare.count_job.take()
+        && let Some(key) = &s.compare.count_key {
+        for (slot, line) in lines {
+            let at = (key.compare.clone(), slot);
+            match line {
+                Some(words) => { s.compare.changes_lines.insert(at, words); }
+                None => { s.compare.changes_lines.remove(&at); }
             }
         }
+        changed = true;
     }
+    changed
 }
 
 fn slot_origin_for(
@@ -2596,11 +2653,11 @@ pub(super) fn poll(s: &mut State) -> bool {
 
     let Some(active_id) = s.compare.active_id.clone() else {
         keep_sessions_for(s, &[]);
-        return changed;
+        return changed | count_changes(s);
     };
     let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == active_id).cloned() else {
         keep_sessions_for(s, &[]);
-        return changed;
+        return changed | count_changes(s);
     };
     let mut ids: Vec<String> = Vec::new();
     let mut collect_cmp = |c: &Compare| {
@@ -2618,7 +2675,6 @@ pub(super) fn poll(s: &mut State) -> bool {
     keep_sessions_for(s, &ids);
     let answer = crate::read_engine_presentation(s);
     let owned = answer.as_ref().or(s.engine_presentation.as_ref()).cloned();
-    let mut ended = false;
     for id in ids {
         let Some(mut snap) = load_mission(s, &id) else { continue };
         if answer.is_none() && !snap.running && !s.compare.snapshots.contains_key(&id) {
@@ -2640,14 +2696,11 @@ pub(super) fn poll(s: &mut State) -> bool {
             snap.recovery = None;
         }
         if s.compare.snapshots.get(&id) != Some(&snap) {
-            ended |= answer.is_some() && !snap.running && s.compare.snapshots.get(&id).is_none_or(|was| was.running);
             s.compare.snapshots.insert(id, snap);
             changed = true;
         }
     }
-    if ended {
-        count_changes(s);
-    }
+    changed |= count_changes(s);
     changed |= ask_waiting_judge(s);
     changed
 }

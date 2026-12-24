@@ -710,3 +710,76 @@ fn job211_retry_column_does_not_hold_the_window() {
 fn job211_ask_another_model_does_not_hold_the_window() {
     held_column_admission("job211_ask_another_model_does_not_hold_the_window", true);
 }
+
+/// App.tsx:4273–4300: opening/changing the settled columns requests counts
+/// asynchronously. The real Compare poll must leave the window usable.
+#[test]
+fn job211_count_changes_does_not_hold_the_window() {
+    const CHILD: &str = "LOCUST_JOB211_COUNTS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = concat!(module_path!(), "::job211_count_changes_does_not_hold_the_window");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    locust_core::engine_api::install(Arc::new(FakeEngine::default())).unwrap();
+    let (dirs, store, mut rt) = window(false);
+    let folder = dirs.0.join("work");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.txt"), "before\n").unwrap();
+    let cmp = store.create(CreateCompareInput {
+        teammate_id: None, prompt: "Change notes.".into(), routes: routes(false).into_iter().take(2).collect(),
+        changes: true, changes_in: Some(ChangesIn::Copy), blind: false, base: None, rerun_of: None,
+    }).unwrap();
+    let copy_root = compare_root(rt.state.data.as_ref().unwrap());
+    let copy = make_compare_copy(&folder, &cmp.compare_id, CompareSlotId::A, &copy_root, None).unwrap();
+    std::fs::write(copy.join("notes.txt"), "after\n").unwrap();
+    let (f,a,r) = copy_line_changes(&folder, &cmp.compare_id, CompareSlotId::A, &copy_root).unwrap();
+    let expected = changes_line(f,a,r);
+    let id = cmp.compare_id.clone();
+    for (slot, suffix) in [(CompareSlotId::A, "a"), (CompareSlotId::B, "b")] {
+        store.add_turn(&id, slot, &format!("{id}_{suffix}")).unwrap();
+    }
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let (wake, woken) = mpsc::channel();
+    let window_thread = std::thread::current().id();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    rt.update(|s, _| {
+        s.browser.initialized = true;
+        s.home.folder_path = Some(folder.to_string_lossy().into_owned());
+        s.compare.active_id = Some(id.clone());
+        s.compare.compares.push(store.get(&id).unwrap().unwrap());
+        s.compare.loaded = true;
+        for suffix in ["a", "b"] {
+            let mid = format!("{id}_{suffix}");
+            s.compare.snapshots.insert(mid.clone(), ledger::Snapshot {
+                tip: mid, items: vec![ledger::Item::Assistant {item_id:"answer".into(),text:"Done.".into(),r#final:true}], ..Default::default()
+            });
+        }
+        s.compare.count_test_gate = Some(Box::new(move || {
+            let here = std::thread::current().id();
+            enter.send(here).unwrap();
+            if here != window_thread { released.recv_timeout(Duration::from_secs(30)).unwrap(); }
+        }));
+        poll(s);
+    });
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), window_thread);
+    settle(&mut rt);
+    assert!(!words(&rt).contains(&expected), "a held count has no invented number");
+    press(&mut rt, "compare-judge-criteria");
+    rt.key(rune::Key::Text("Still typing".into()).into());
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-judge-criteria") && e.focused));
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("Still typing"));
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the finished count wakes the window");
+    rt.update(|s, _| { poll(s); });
+    settle(&mut rt);
+    assert!(words(&rt).contains(&expected), "count actually drawn: {expected}");
+}
