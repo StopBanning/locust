@@ -3302,8 +3302,8 @@ const MEMORY_SECTION: (f32, f32, f32, f32, f32) = (680.0, 20.0, 14.0, 16.0, crat
 /// inheriting the body's unitless leading (shell.css:24–30).
 const MEMORY_META: rune::TextStyle = rune::TextStyle { size: type_::PEOPLE_MEMORY_META_PX, weight: 400.0, ..type_::BODY }
     .lh(type_::PEOPLE_MEMORY_META_PX * type_::LEADING);
-/// `MAX_ABOUT_YOU` (shared/about-you.ts).
-const ABOUT_YOU_MAX: usize = 2000;
+/// `MAX_ABOUT_YOU` (shared/about-you.ts:17): the store keeps no more, so the box takes no more.
+const ABOUT_YOU_MAX: usize = locust_core::about_you::MAX_NOTE;
 /// A memory box's `maxLength={300}` (MemoryScreen.tsx:199, 515).
 const MEMORY_MAX: usize = 300;
 /// `.lc-settings__lede`'s `max-width: 62ch` (shell.css:12327).
@@ -3479,7 +3479,7 @@ fn suggestion_row(suggestion: &Value, l: &crate::look::controls::Look) -> El {
             let line = line.to_owned();
             let rest: Vec<_> = all.into_iter().filter(|r| r["id"] != id).collect();
             let saved = s.people_panel.team["settings"]["aboutYou"].as_str().unwrap_or("").to_owned();
-            let text_now = if !add { saved } else if saved.is_empty() { line } else { format!("{saved}\n{line}") };
+            let text_now = if add { locust_core::about_you::with_suggestion(&saved, &line) } else { saved };
             let result = s.data.as_ref().ok_or("No native data folder".into()).and_then(|store| people::settings(store, &text_now, Some(rest)));
             memory_done(s, result);
         }

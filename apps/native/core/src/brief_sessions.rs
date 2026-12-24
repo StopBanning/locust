@@ -26,7 +26,7 @@ pub const BRIEF_SESSIONS_FILE: &str = "brief-sessions.json";
 /// Said above a memory list sent again to a session that holds an earlier one (0.418).
 pub const MEMORY_LIST_REPLACES: &str = "The list of what is remembered below replaces the one you were given earlier in this conversation. A memory on the earlier list that is not on this one was changed or forgotten by the person: do not use it or quote it.";
 pub const ABOUT_YOU_REPLACES: &str = "The note below replaces the one about the person you were given earlier in this conversation.";
-const ABOUT_YOU_HEADING: &str = "About the person you work for, in their own words:";
+pub(crate) const ABOUT_YOU_HEADING: &str = "About the person you work for, in their own words:";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BriefRecord {

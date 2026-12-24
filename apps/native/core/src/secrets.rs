@@ -614,3 +614,7 @@ mod streaming_scrub_tests {
         assert_eq!(crate::ledger::scrub(text), "A Bearer [redacted] ; \"refreshToken\":\"[redacted]\" ; Z");
     }
 }
+
+#[cfg(test)]
+#[path = "secrets_electron_cases_tests.rs"]
+mod secrets_electron_cases_tests;

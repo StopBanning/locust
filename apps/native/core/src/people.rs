@@ -266,9 +266,6 @@ fn actor_reads(actor: &Value) -> bool {
 fn secret_kind(text: &str) -> Option<&'static str> {
     crate::secrets::secret_in(text)
 }
-fn secret(text: &str) -> bool {
-    secret_kind(text).is_some()
-}
 fn about_you_secret_refusal(kind: &str) -> String {
     crate::secrets::about_you_secret_refusal(kind, None)
 }
@@ -1289,9 +1286,16 @@ pub fn settings(store: &Store, note: &str, suggestions: Option<Vec<Value>>) -> R
     if !file["settings"].is_object() {
         file["settings"] = json!({});
     }
-    file["settings"]["aboutYou"] = json!(bounded(note, 1500));
+    // teammate-store.ts:1156-1162: an empty note, or no line waiting, leaves no key behind.
+    let mut put = |key: &str, value: Option<Value>| match (value, file["settings"].as_object_mut()) {
+        (Some(value), Some(settings)) => drop(settings.insert(key.to_owned(), value)),
+        (None, Some(settings)) => drop(settings.remove(key)),
+        (_, None) => {}
+    };
+    put("aboutYou", crate::about_you::note(&json!(note)).map(Value::String));
     if let Some(list) = suggestions {
-        file["settings"]["aboutYouSuggestions"] = json!(list);
+        let list = crate::about_you::suggestions(&json!(list));
+        put("aboutYouSuggestions", (!list.is_empty()).then(|| json!(list)));
     }
     store.save_json("teammates.json", &file)
 }
@@ -2776,24 +2780,26 @@ pub fn record_reply_changes(
     let mut refused: Vec<String> = Vec::new();
     for (verb, name, text) in memory_ops(reply) {
         if verb == "about you" {
+            // A key is refused before it can wait for the person, and the notice says why (memory-reader.ts:158-164).
+            if let Some(kind) = secret_kind(&text) {
+                push_once(&mut refused, &crate::secrets::about_you_secret_refusal(kind, by["name"].as_str()));
+                continue;
+            }
             let _lock = hold_writes_for(store)?;
             let mut current = team_locked(store)?;
-            let mut suggestions = current["settings"]["aboutYouSuggestions"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
+            let mut suggestions = crate::about_you::suggestions(&current["settings"]["aboutYouSuggestions"]);
             // Electron's suggestAboutYou (index.ts:4573): once while waiting (trimmed, any case), and never when
             // the note already says it.
             let said = |line: &str| line.trim().to_lowercase();
             let noted = current["settings"]["aboutYou"].as_str().unwrap_or("").to_lowercase().contains(&said(&text));
             let waiting = suggestions.iter().any(|s| s["text"].as_str().is_some_and(|t| said(t) == said(&text)));
-            if !secret(&text) && !noted && !waiting {
-                suggestions.push(json!({"id":id("ays")?,"text":text,"by":by["name"],"at":now()}));
-                push_once(&mut changed.about_you_suggested, &text);
+            if noted || waiting {
+                continue;
             }
-            if suggestions.len() > 10 {
-                suggestions.remove(0);
-            }
+            suggestions.push(json!({"id":id("ays")?,"text":text,"by":by["name"],"at":now()}));
+            push_once(&mut changed.about_you_suggested, &text);
+            let extra = suggestions.len().saturating_sub(crate::about_you::MAX_SUGGESTIONS);
+            suggestions.drain(..extra);
             if !current["settings"].is_object() {
                 current["settings"] = json!({});
             }
@@ -4191,6 +4197,10 @@ mod memory_block_and_brief_case_tests;
 #[cfg(test)]
 #[path = "a_teammate_name_is_its_own_tests.rs"]
 mod a_teammate_name_is_its_own_tests;
+
+#[cfg(test)]
+#[path = "people_standing_words_tests.rs"]
+mod people_standing_words_tests;
 
 #[cfg(test)]
 #[path = "people_about_you_persistence_tests.rs"]

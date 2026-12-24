@@ -287,7 +287,7 @@ pub(super) struct State {
     pub(super) commit_job: Latest<crate::commit_panel::CommitAnswer>,
     pub(super) commit_draft_job: Latest<crate::commit_panel::DraftAnswer>,
     pub(super) walk_job: Latest<crate::changes_panel::WalkAnswer>,
-    pub(super) changes_repo_job: Latest<(std::path::PathBuf, bool)>,
+    pub(super) changes_repo_job: Latest<Option<(std::path::PathBuf, bool)>>,
     pub(super) changes_repo_root: Option<std::path::PathBuf>,
     pub(super) changes_repo: Option<(std::path::PathBuf, bool)>,
     pub(super) pr: crate::pull_request_chip::PrState,

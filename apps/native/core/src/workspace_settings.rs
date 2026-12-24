@@ -196,10 +196,7 @@ pub fn parse_settings(raw: &Value) -> WorkspaceSettings {
         claude_own_skills: raw.get("claudeOwnSkills") == Some(&Value::Bool(true)),
         check_commands: parse_check_commands(raw.get("checkCommands").unwrap_or(&Value::Null)),
         check_fixes: parse_check_fixes(raw.get("checkFixes").unwrap_or(&Value::Null)),
-        about_you: raw
-            .get("aboutYou")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        about_you: raw.get("aboutYou").and_then(crate::about_you::note),
     }
 }
 
@@ -347,7 +344,8 @@ pub fn write_settings(store: &Store, patch: &Value) -> Result<WorkspaceSettings,
     let mut merged = settings_to_json(&next);
     if let (Some(prev), Some(obj)) = (combined_val.as_object(), merged.as_object_mut()) {
         for (key, value) in prev {
-            if !obj.contains_key(key) && !value.is_null() {
+            // A note saved empty goes: what it held is not put back as a key we do not model.
+            if !obj.contains_key(key) && !value.is_null() && key != "aboutYou" {
                 obj.insert(key.clone(), value.clone());
             }
         }
