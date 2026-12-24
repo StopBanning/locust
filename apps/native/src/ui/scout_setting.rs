@@ -1371,13 +1371,52 @@ mod tests {
             }
         }
         assert_eq!(rt.state.scout.state.as_ref().unwrap().notes, ["kept note"], "the held fake's receipt landed");
-        assert!(rt.state.scout.notes_draft.is_none(), "a disabled textarea did not create a draft");
+        assert!(rt.state.scout.notes_draft.is_none(), "a clean caret draft does not mask the new saved notes");
         rt.settle_all();
         rt.frame(1.0);
         assert_eq!(words(&rt), "kept note");
         assert!(!disabled(&rt, look));
     }
 
+
+    // ScoutSetting.tsx:273–279: the receiver updates saved notes, not
+    // an unsubmitted local change the person made before the look.
+    #[test]
+    fn job216_a_scout_look_keeps_the_persons_unsaved_edited_notes() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool { scout_cards::poll(s) }
+        let mut s = State::default();
+        s.scout.state = Some(on_state(|_| {}, |_| {}));
+        s.scout.look_work_for_test = Some(Arc::new(|| on_state(|_| {}, |st| st.notes = vec!["Scout learned this".into()])));
+        let mut rt = Box::new(render_state(s, draw_no_cmd));
+        rt.poll = Some(poll);
+        let field = "scout-notes-input";
+        rt.update(|_, tx| tx.scroll_into_view(field));
+        rt.frame(0.0);
+        click_key(&mut rt, field);
+        rt.key(Key::Text("My unfinished change".into()).into());
+        rt.frame(0.0);
+        let words = |rt: &rune::Runtime<State>| rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(field)).and_then(|e| e.text).unwrap_or_default();
+        assert_eq!(words(&rt), "My unfinished change");
+        assert!(rt.accessibility_action("scout-setting-look-now", rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        let end = Instant::now() + Duration::from_secs(30);
+        while rt.state.scout.setting_busy {
+            rt.frame(0.0);
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        rt.settle_all();
+        rt.frame(1.0);
+        assert_eq!(words(&rt), "My unfinished change");
+        assert_eq!(rt.state.scout.state.as_ref().unwrap().notes, ["Scout learned this"]);
+        assert!(rt.accessibility_action("scout-notes-cancel", rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(1.0);
+        assert_eq!(words(&rt), "Scout learned this");
+    }
 
     #[test]
     fn job216_scout_does_not_start_a_look_behind_an_already_held_settings_press() {

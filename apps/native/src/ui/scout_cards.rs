@@ -336,6 +336,14 @@ pub(super) fn poll(s: &mut State) -> bool {
                 s.scout.state = Some(st);
             }
             ActionOutcome::Looked(st) => {
+                // ScoutSetting.tsx:180–183,219,273–279: a field that has
+                // not been changed continues to show Scout's saved notes.
+                // Rune's edit accessor may have materialised a clean draft
+                // just for its caret; that is not an edited textarea.
+                let previous = s.scout.state.as_ref().map(|old| old.notes.join("\n")).unwrap_or_default();
+                if s.scout.notes_draft.as_ref().is_some_and(|draft| draft.text == previous) {
+                    s.scout.notes_draft = None;
+                }
                 s.scout.looking = false;
                 s.scout.setting_busy = false;
                 s.scout.state = Some(st);
