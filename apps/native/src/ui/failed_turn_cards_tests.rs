@@ -391,6 +391,8 @@ fn job210_carry_card_reads_the_held_plan_and_only_the_ready_cli_agents_when_the_
         ]);
         snapshot.items = limited_items();
     });
+    // The real answer is already here; there is no next read to ask for.
+    rt.state.ledger.as_mut().unwrap().due = f64::INFINITY;
     let snapshot = rt.state.ledger.as_ref().unwrap().snapshot.clone();
     let (wake, landed) = std::sync::mpsc::channel();
     rt.state.ledger_job.set_waker(std::sync::Arc::new(move || { let _ = wake.send(()); }));
