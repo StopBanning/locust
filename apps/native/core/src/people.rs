@@ -1992,6 +1992,7 @@ pub fn brief_with_instructions(
         Some(prompt),
         None,
         None,
+        false,
     )?;
     sections.push(prompt.to_owned());
     Ok(sections.join("\n\n"))
@@ -2141,6 +2142,50 @@ pub fn turn_brief_held_in(
     asked: &str,
     recalled: Option<&Recalled>,
 ) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
+    turn_brief_placed(store, who, folder, prompt, instructions_override, group, runtime, inbound, remaining, room_history, own_folder, already_given, mode, asked, recalled, false)
+}
+
+/// The same brief, but the own folder belongs to a remote computer. Only
+/// the source's instructions and remembered text are read on this one.
+/// Electron codex-mission.ts:2870–2874 and :2875–2880 (`ownFolder = cloudDir`).
+pub(crate) fn cloud_turn_brief_held_in(
+    store: &Store,
+    who: &str,
+    folder: &Path,
+    prompt: &str,
+    instructions_override: Option<&str>,
+    group: Option<(&str, &str)>,
+    runtime: Option<&str>,
+    inbound: &[crate::workroom::Message],
+    remaining: usize,
+    room_history: Option<&crate::room_history::RoomHistory>,
+    own_folder: Option<&Path>,
+    already_given: Option<&std::collections::HashSet<String>>,
+    mode: Option<crate::approval::Mode>,
+    asked: &str,
+    recalled: Option<&Recalled>,
+) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
+    turn_brief_placed(store, who, folder, prompt, instructions_override, group, runtime, inbound, remaining, room_history, own_folder, already_given, mode, asked, recalled, true)
+}
+
+fn turn_brief_placed(
+    store: &Store,
+    who: &str,
+    folder: &Path,
+    prompt: &str,
+    instructions_override: Option<&str>,
+    group: Option<(&str, &str)>,
+    runtime: Option<&str>,
+    inbound: &[crate::workroom::Message],
+    remaining: usize,
+    room_history: Option<&crate::room_history::RoomHistory>,
+    own_folder: Option<&Path>,
+    already_given: Option<&std::collections::HashSet<String>>,
+    mode: Option<crate::approval::Mode>,
+    asked: &str,
+    recalled: Option<&Recalled>,
+    cloud: bool,
+) -> Result<(String, Vec<crate::workroom::Message>, Vec<String>), String> {
     let file = team(store)?;
     let roster: Vec<crate::briefing::PeerEntry> = file["teammates"].as_array().into_iter().flatten().filter_map(peer_entry).collect();
     let mut standing = Vec::new();
@@ -2166,6 +2211,7 @@ pub fn turn_brief_held_in(
         Some(asked),
         own_folder,
         recalled,
+        cloud,
     )?);
     // Which connectors it can call, by NAME (teammate-knows-its-connectors): Cursor only, standing beside memory, so it
     // sits in the cached prefix rather than ahead of the ask.
@@ -2177,6 +2223,7 @@ pub fn turn_brief_held_in(
     standing.extend(crate::briefing::standing_formats_in(runtime, mode, todos));
     let me = roster.iter().find(|e| e.teammate_id == who);
     let others: Vec<crate::briefing::PeerEntry> = roster.iter().filter(|e| e.teammate_id != who).cloned().collect();
+    let overlap = (!cloud).then(|| crate::recent_edits::overlap_for(&folder.to_string_lossy(), who)).flatten();
     let (composed, kept, given) = crate::briefing::assemble_held(
         &standing,
         inbound,
@@ -2187,7 +2234,7 @@ pub fn turn_brief_held_in(
         room_history.map(|h| (h, who)),
         already_given,
         me.map(|me| (me, others.as_slice())),
-        crate::recent_edits::overlap_for(&folder.to_string_lossy(), who).as_deref(),
+        overlap.as_deref(),
     );
     Ok((composed, inbound[..kept].to_vec(), given))
 }
@@ -2246,6 +2293,9 @@ fn stands_in_brief(memory: &Value, here: &str) -> bool {
 /// the files it names that changed since it was written, checked where the run stands. `None` when the memory file
 /// cannot be read.
 pub(crate) fn briefed_rows(store: &Store, folder: &Path, stands_in: Option<&Path>) -> Option<Vec<Value>> {
+    briefed_rows_placed(store, folder, stands_in, false)
+}
+fn briefed_rows_placed(store: &Store, folder: &Path, stands_in: Option<&Path>, cloud: bool) -> Option<Vec<Value>> {
     let held = memories(store).ok()?;
     let here = workspace_id(folder);
     let looked_in = stands_in.unwrap_or(folder);
@@ -2259,11 +2309,11 @@ pub(crate) fn briefed_rows(store: &Store, folder: &Path, stands_in: Option<&Path
             .filter(|m| stands_in_brief(m, &here))
             .map(|m| {
                 let mut row = m.clone();
-                let changed = crate::memory_file::changed_since(
+                let changed = if cloud { Vec::new() } else { crate::memory_file::changed_since(
                     looked_in,
                     m["text"].as_str().unwrap_or(""),
                     crate::memory_file::last_written(m).unwrap_or(""),
-                );
+                ) };
                 if !changed.is_empty() {
                     row["changedSince"] = json!(changed);
                 }
@@ -2441,6 +2491,7 @@ fn workspace_sections(
     query: Option<&str>,
     stands_in: Option<&Path>,
     recalled: Option<&Recalled>,
+    cloud: bool,
 ) -> Result<Vec<String>, String> {
     let stands_apart = stands_in.is_some();
     let file = team(store)?;
@@ -2472,7 +2523,7 @@ fn workspace_sections(
         }
     }
     // Its keys by name, never by value, and how to ask for one it needs (teammate_keys, 0.833).
-    if teammate.is_some() {
+    if teammate.is_some() && !cloud {
         let keys = crate::teammate_keys::keys_section(&crate::teammate_keys::for_store(store).names(who), runtime.is_some_and(crate::teammate_keys::reaches));
         if !keys.is_empty() {
             sections.push(keys);
@@ -2483,16 +2534,13 @@ fn workspace_sections(
     }
     if memory_off {
         // A1.7: a file written while memory was on no longer lists what is remembered.
-        crate::memory_file::retire_memory_file(stands_in.unwrap_or(folder));
-    } else if let Some(applicable) = briefed_rows(store, folder, stands_in) {
+        if !cloud { crate::memory_file::retire_memory_file(stands_in.unwrap_or(folder)); }
+    } else if let Some(applicable) = briefed_rows_placed(store, folder, stands_in, cloud) {
         let file_text = crate::memory_file::memory_file_text(&applicable, chrono::Utc::now());
         // The brief names the file only when it is there and says what the store says (write_brief_memory_file).
-        let named_file = crate::memory_file::memory_file_is(stands_in.unwrap_or(folder), &file_text)
+        let named_file = (!cloud && crate::memory_file::memory_file_is(stands_in.unwrap_or(folder), &file_text))
             .then_some(crate::memory_file::MEMORY_FILE_IN_FOLDER);
-        let workspace_name = folder
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_owned);
+        let workspace_name = (!cloud).then(|| folder.file_name().and_then(|n| n.to_str()).map(str::to_owned)).flatten();
         let ask_first = file["settings"]["memoryMode"] == "ask";
         let similarity = recalled.and_then(|r| r.for_rows(&applicable));
         sections.push(memory_section_by(
@@ -2510,7 +2558,7 @@ fn workspace_sections(
         // A memory file that cannot be read is never a refusal to run, and never passes for empty.
         sections.push(MEMORY_NOT_READ.to_owned());
     }
-    if let Some(office) = crate::office::office_words_section(folder) {
+    if !cloud && let Some(office) = crate::office::office_words_section(folder) {
         sections.push(office);
     }
     Ok(sections)
@@ -3077,6 +3125,27 @@ mod tests {
         let store = Store::new(path.join("native"), path.join("electron")).unwrap();
         (Temp(path), store)
     }
+    #[test]
+    fn a_cloud_brief_never_opens_or_retires_a_local_file_at_the_remote_path() {
+        let (temp, store) = fixture();
+        let source = temp.0.join("source");
+        let remote = temp.0.join("remote");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(remote.join(".locust")).unwrap();
+        let marker = remote.join(crate::memory_file::MEMORY_FILE_IN_FOLDER);
+        std::fs::write(&marker, "untouched fixture").unwrap();
+        let mut file = team(&store).unwrap();
+        file["settings"]["memoryMode"] = json!("off");
+        store.save_json("teammates.json", &file).unwrap();
+        // codex-mission.ts:2870–2880: ownFolder is a remote copy, not this
+        // machine's filesystem. A coincidentally matching path grants no authority.
+        let (brief, _, _) = cloud_turn_brief_held_in(&store, "", &source, "fixture prompt", None, None,
+            Some("codex"), &[], 0, None, Some(&remote), None, Some(crate::approval::Mode::Ask), "fixture prompt", None).unwrap();
+        assert!(brief.contains(worktree_section()));
+        assert!(!brief.contains(source.to_str().unwrap()));
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "untouched fixture");
+    }
+
     #[test]
     fn each_conversation_is_named_for_its_teammate_from_either_app() {
         let (_t, store) = fixture();
