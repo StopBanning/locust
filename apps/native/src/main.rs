@@ -2157,8 +2157,11 @@ fn list_read_holds(s: &State) -> bool {
 
 type OwnerNames = (HashMap<String, String>, HashMap<String, String>);
 
-fn recent_owner_answer(store: Option<&store::Store>, last: OwnerNames) -> OwnerNames {
-    store.and_then(|store| people::presentation_owners(store).ok()).unwrap_or(last)
+fn recent_owner_answer(store: Option<&store::Store>, last: OwnerNames) -> (OwnerNames, bool) {
+    match store.and_then(|store| people::presentation_owners(store).ok()) {
+        Some(owners) => (owners, true),
+        None => (last, false),
+    }
 }
 
 fn refresh_recent(s: &mut State) {
@@ -2186,7 +2189,7 @@ fn refresh_recent(s: &mut State) {
             }
             // The teammate each conversation belongs to, by name, as Electron's list shows it; the agent when unknown.
             let store_opt = native::store();
-            let (mission_owners, owners) = recent_owner_answer(store_opt.as_ref(), (last_owners, last_names));
+            let ((mission_owners, owners), owner_read) = recent_owner_answer(store_opt.as_ref(), (last_owners, last_names));
             let workroom_messages = store_opt
                 .as_ref()
                 .map(|st| {
@@ -2227,7 +2230,7 @@ fn refresh_recent(s: &mut State) {
                     updated: m.updated.clone(),
                 })
                 .collect();
-            return Ok(RecentBatch {
+            return Ok((RecentBatch {
                 rows,
                 summaries: listed
                     .summaries
@@ -2240,13 +2243,13 @@ fn refresh_recent(s: &mut State) {
                 local: true,
                 total: listed.total,
                 damage: listed.damage,
-            });
+            }, owner_read));
         }
         if on_native {
             return Err("Local conversations could not be read.".to_string());
         }
         // An unreadable local folder falls back to MCP and its visibility rules.
-        Ok(RecentBatch {
+        Ok((RecentBatch {
             rows: Engine::local()?.conversations()?,
             summaries: HashMap::new(),
             workroom_messages: HashMap::new(),
@@ -2255,7 +2258,7 @@ fn refresh_recent(s: &mut State) {
             local: false,
             total: None,
             damage: native::ListDamage::default(),
-        })
+        }, false))
     });
 }
 
@@ -3119,8 +3122,29 @@ fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>
 
 fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
     // The list shows the moment it is read; its newest records warm behind it (ledger_warming.rs).
-    let landed = match s.recents.take() {
-        Some(Ok(batch)) => Some(Ok(ledger_warming::stage(s, batch))),
+    let landed = match s.recents.take_answer() {
+        Some(Ok((mut batch, owner_read))) => {
+            if owner_read {
+                s.mission_owners_known = true;
+            } else {
+                // A read that was outstanding while an owner was assigned
+                // must not put back the old snapshot it started with.
+                batch.mission_owners = s.mission_owners.clone();
+                if !s.mission_owners_known {
+                    for (id, owner) in s.people_panel.team["missionOwners"].as_object().into_iter().flatten() {
+                        if let Some(owner) = owner.as_str() {
+                            batch.mission_owners.entry(id.clone()).or_insert_with(|| owner.to_owned());
+                        }
+                    }
+                }
+                for row in &mut batch.rows {
+                    if let Some(name) = batch.mission_owners.get(&row.id)
+                        .and_then(|id| s.teammates.iter().find(|t| &t.id == id)).map(|t| &t.name)
+                    { row.teammate = name.clone(); }
+                }
+            }
+            Some(Ok(ledger_warming::stage(s, batch)))
+        }
         Some(Err(words)) => Some(Err(words)),
         None => None,
     };

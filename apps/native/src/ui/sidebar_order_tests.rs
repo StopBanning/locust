@@ -197,14 +197,16 @@ fn job216_sidebar_keeps_the_landed_owner_face_until_a_new_roster_receipt() {
     store.save_json("teammates.json", &root).unwrap();
     let mut s = state(vec![mate("tm_wren", "Wren")], vec![conv("m_held_owner","completed",None,"")]);
     s.data = Some(store.clone());
-    let first = crate::recent_owner_answer(Some(&store), Default::default());
+    let (first, known) = crate::recent_owner_answer(Some(&store), Default::default());
+    assert!(known);
     assert_eq!(first.1.get("m_held_owner").map(String::as_str), Some("Wren"));
     s.mission_owners = first.0.clone();
     let mut rt = draw(s);
     assert!(rt.find("conversation-owner-m_held_owner").is_some());
     std::fs::write(store.root().join("teammates.json"), b"not json").unwrap();
     let previous = first.clone();
-    let owner_answer = crate::recent_owner_answer(Some(&store), previous);
+    let (owner_answer, known) = crate::recent_owner_answer(Some(&store), previous);
+    assert!(!known);
     assert_eq!(owner_answer, first, "unknown does not become empty");
     rt.update(move |s,_| s.mission_owners = owner_answer.0.clone());
     rt.frame(0.1);
@@ -213,8 +215,9 @@ fn job216_sidebar_keeps_the_landed_owner_face_until_a_new_roster_receipt() {
     let mut no_owner = root.clone();
     no_owner["missionOwners"] = serde_json::json!({});
     store.save_json("teammates.json", &no_owner).unwrap();
-    let cleared = crate::recent_owner_answer(Some(&store), first);
-    rt.update(move |s,_| s.mission_owners = cleared.0.clone());
+    let (cleared, known) = crate::recent_owner_answer(Some(&store), first);
+    assert!(known);
+    rt.update(move |s,_| { s.people_panel.team = root.clone(); s.mission_owners_known = true; s.mission_owners = cleared.0.clone(); });
     rt.frame(0.1);
     assert!(rt.find("conversation-nobody-m_held_owner").is_some(),
         "a real new answer with no owner can remove the face");
@@ -248,21 +251,47 @@ fn job216_a_missing_import_is_empty_but_an_unreadable_import_is_unknown() {
     let own=serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_wren","name":"Wren"}],
         "missionOwners":{"m_own":"tm_wren","m_both":"tm_wren"}});
     store.save_json("teammates.json",&own).unwrap();
-    let without=crate::recent_owner_answer(Some(&store),Default::default());
+    let (without,known)=crate::recent_owner_answer(Some(&store),Default::default());
+    assert!(known);
     assert_eq!(without.0.get("m_own").map(String::as_str),Some("tm_wren"));
     std::fs::create_dir_all(store.electron()).unwrap();
     let path=store.electron().join("teammates.json");
     std::fs::write(&path,serde_json::json!({"schemaVersion":1,"teammates":[{"teammateId":"tm_else","name":"Else"}],
         "missionOwners":{"m_imported":"tm_else","m_both":"tm_else"}}).to_string()).unwrap();
-    let merged=crate::recent_owner_answer(Some(&store),without);
+    let (merged,known)=crate::recent_owner_answer(Some(&store),without);
+    assert!(known);
     assert_eq!(merged.0.get("m_both").map(String::as_str),Some("tm_wren"));
     assert_eq!(merged.1.get("m_imported").map(String::as_str),Some("Else"));
     std::fs::write(&path,b"{bad source").unwrap();
-    let held=crate::recent_owner_answer(Some(&store),merged.clone());
+    let (held,known)=crate::recent_owner_answer(Some(&store),merged.clone());
+    assert!(!known);
     assert_eq!(held,merged,"a damaged import is not evidence its owners vanished");
     let mut s=state(vec![mate("tm_else","Else")],vec![conv("m_imported","completed",None,"")]);
     s.data=Some(store);
     s.mission_owners=held.0;
     let rt=draw(s);
     assert!(rt.find("conversation-owner-m_imported").is_some());
+}
+
+
+// An owner read refused after the person assigned its row cannot restore
+// the old map captured by the read. The actual list-land path decides.
+#[test]
+fn job216_an_unknown_late_owner_read_keeps_the_newer_assignment() {
+    let mut s=state(vec![mate("tm_wren","Wren"),mate("tm_else","Else")],vec![conv("m_owner","completed",None,"Wren")]);
+    s.mission_owners.insert("m_owner".into(),"tm_else".into());
+    s.mission_owners_known=true;
+    s.recents.request_staged((), |(),_| Ok((RecentBatch {
+        rows:vec![conv("m_owner","completed",None,"Wren")],summaries:HashMap::new(),
+        workroom_messages:HashMap::new(),mission_owners:HashMap::from([("m_owner".into(),"tm_wren".into())]),
+        relay_hop_cap:locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
+        local:false,total:None,damage:Default::default()
+    },false)));
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    while s.recents.is_pending() {assert!(std::time::Instant::now()<deadline);std::thread::yield_now();}
+    let mut tx=Tx::default();
+    assert!(crate::land_recent(&mut s,&mut tx,0.0));
+    let rt=draw(s);
+    let mark=rt.elements().into_iter().find(|n|!n.exiting&&n.key.as_deref()==Some("conversation-owner-m_owner")).unwrap();
+    assert_eq!(mark.label.as_deref(),Some("Else"));
 }

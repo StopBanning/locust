@@ -635,7 +635,7 @@ pub(super) fn known_owner<'a>(s: &'a State, id: &str) -> Option<&'a str> {
     // App.tsx:1579–1586,8092–8095: the renderer's owner map and roster
     // are already held when the row draws. Never stat either profile here.
     s.mission_owners.get(id).map(String::as_str)
-        .or_else(|| s.people_panel.team["missionOwners"][id].as_str())
+        .or_else(|| (!s.mission_owners_known).then(|| s.people_panel.team["missionOwners"][id].as_str()).flatten())
 }
 
 fn run_owner(s: &State, id: &str) -> Option<String> {

@@ -9,14 +9,18 @@ use std::path::PathBuf;
 pub(super) const COUNT: usize = 20;
 const BYTES: u64 = 4 * 1024 * 1024;
 
+#[cfg(test)]
 type ListAnswer = Result<RecentBatch, String>;
+// The history and its owner profile can answer independently. A refused profile
+// is not an authoritative empty owner map. Keep that fact with this receipt.
+type ReadAnswer = Result<(RecentBatch, bool), String>;
 /// The whole list's read, asked once the first list has landed.
-type WholeList = Box<dyn FnOnce(&Latest<ListAnswer>) + Send>;
+type WholeList = Box<dyn FnOnce(&Latest<ReadAnswer>) + Send>;
 
 /// The list job, and the warming that follows each list it lands.
 #[derive(Default)]
 pub(super) struct RecentReads {
-    list: Latest<ListAnswer>,
+    list: Latest<ReadAnswer>,
     warmer: Warming,
     /// The window's first list has been asked: every list after it is the whole list.
     first_asked: bool,
@@ -31,23 +35,28 @@ impl RecentReads {
     #[cfg(test)]
     pub(super) fn request<K: Send + 'static>(&self, input: K, work: impl FnOnce(K) -> ListAnswer + Send + 'static) {
         self.forget_whole();
-        self.list.request(input, work);
+        self.list.request(input, move |input| work(input).map(|batch| (batch, true)));
     }
 
     /// The window's list read (round 34, Colin's asks 19 and 30). The first one asked is staged: `work(input, true)`
     /// reads the newest screenful (`native::list_first`) and lands it, and the whole list, `work(input, false)`, is
     /// asked right behind it. Every list after that is the whole list at once.
-    pub(super) fn request_staged<K: Clone + Send + 'static>(&mut self, input: K, work: fn(K, bool) -> ListAnswer) {
+    pub(super) fn request_staged<K: Clone + Send + 'static>(&mut self, input: K, work: fn(K, bool) -> ReadAnswer) {
         let first = !std::mem::replace(&mut self.first_asked, true);
         let whole = first.then(|| {
             let input = input.clone();
-            Box::new(move |list: &Latest<ListAnswer>| list.request(input, move |input| work(input, false))) as WholeList
+            Box::new(move |list: &Latest<ReadAnswer>| list.request(input, move |input| work(input, false))) as WholeList
         });
         *self.whole.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = whole;
         self.list.request(input, move |input| work(input, first));
     }
 
+    #[cfg(test)]
     pub(super) fn take(&self) -> Option<ListAnswer> {
+        self.take_answer().map(|answer| answer.map(|(batch, _)| batch))
+    }
+
+    pub(super) fn take_answer(&self) -> Option<ReadAnswer> {
         let answer = self.list.take()?;
         // Only the newest request's answer lands, so a whole list still waiting here belongs to this first one.
         if let Some(whole) = self.whole.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {

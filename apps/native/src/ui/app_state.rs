@@ -765,6 +765,7 @@ pub(super) struct State {
     /// What each live run is doing and who just finished, for the faces (`teammate_faces.rs`).
     pub(super) live_faces: crate::teammate_faces::LiveFaces,
     pub(super) mission_owners: HashMap<String, String>,
+    pub(super) mission_owners_known: bool,
     pub(super) relay_live: native::RelayLiveState,
     pub(super) relay_hop_cap: u32,
     /// How many conversations the records keep, when more than the list shows (native::MAX_LISTED_MISSIONS).
@@ -1185,6 +1186,7 @@ impl Default for State {
             unlisted_runs: Default::default(),
             live_faces: Default::default(),
             mission_owners: HashMap::new(),
+            mission_owners_known: false,
             relay_live: native::RelayLiveState::default(),
             relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
             recent_total: None,
