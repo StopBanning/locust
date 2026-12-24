@@ -249,11 +249,15 @@ impl Kept {
         Some(vector.clone())
     }
 
-    /// The most recently used `CACHE_LIMIT`, oldest use first.
-    fn newest(&self) -> Vec<(String, Arc<Vector>)> {
-        let mut all: Vec<_> = self.vectors.iter().collect();
-        all.sort_by_key(|(_, (used, _))| *used);
-        all[all.len().saturating_sub(CACHE_LIMIT)..].iter().map(|(key, (_, vector))| ((*key).clone(), vector.clone())).collect()
+    /// Keeps and returns the most recently used `CACHE_LIMIT`, oldest use first (`memory-recall.ts:49,208`).
+    fn newest(&mut self) -> Vec<(String, Arc<Vector>)> {
+        let mut all: Vec<_> = self.vectors.iter().map(|(key, (used, vector))| (*used, key.clone(), vector.clone())).collect();
+        all.sort_by_key(|(used, _, _)| *used);
+        let drop = all.len().saturating_sub(CACHE_LIMIT);
+        for (_, key, _) in &all[..drop] {
+            self.vectors.remove(key);
+        }
+        all.into_iter().skip(drop).map(|(_, key, vector)| (key, vector)).collect()
     }
 }
 

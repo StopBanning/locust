@@ -290,3 +290,54 @@ fn an_answer_is_matched_to_the_rows_by_their_words() {
     // A memory kept since the answer was not ranked, so the answer does not stand.
     assert_eq!(recalled.for_rows(&[row("one"), row("two"), row("three")]), None);
 }
+
+#[test]
+fn in_memory_cache_stops_growing_at_cache_limit_and_keeps_newest_and_recently_used() {
+    let place = folder();
+    let counting = Counting::default();
+    let recall = counting.recall(&place);
+    let initial: Vec<String> = (0..CACHE_LIMIT).map(|i| format!("site note {i}")).collect();
+    recall.similarity("site", &initial, PATIENT).unwrap();
+    saved(&place);
+
+    // Touch the oldest note so it becomes most recently used, then add 25 brand-new notes.
+    let _ = std::fs::remove_file(place.cache());
+    recall.similarity("site", &[initial[0].clone()], PATIENT).unwrap();
+    let extra: Vec<String> = (CACHE_LIMIT..CACHE_LIMIT + 25).map(|i| format!("deploy note {i}")).collect();
+    recall.similarity("deploy", &extra, PATIENT).unwrap();
+    saved(&place);
+
+    let (len, has_touched, has_newest, has_evicted) = recall.0.with_kept(|kept| {
+        (
+            kept.vectors.len(),
+            kept.vectors.contains_key(&key(&initial[0])),
+            kept.vectors.contains_key(&key(extra.last().unwrap())),
+            kept.vectors.contains_key(&key(&initial[1])),
+        )
+    });
+    assert_eq!(len, CACHE_LIMIT, "in-memory vectors must stop growing at CACHE_LIMIT");
+    assert!(has_touched, "recently used note must stay in memory");
+    assert!(has_newest, "newest note must stay in memory");
+    assert!(!has_evicted, "least recently used note must be shed from memory");
+}
+
+#[test]
+fn a_recently_used_note_is_not_re_embedded_after_older_unused_notes_are_shed() {
+    let place = folder();
+    let counting = Counting::default();
+    let recall = counting.recall(&place);
+    let initial: Vec<String> = (0..CACHE_LIMIT).map(|i| format!("site note {i}")).collect();
+    recall.similarity("site", &initial, PATIENT).unwrap();
+    saved(&place);
+
+    // Use note 0 again, then push 10 new notes past CACHE_LIMIT.
+    let _ = std::fs::remove_file(place.cache());
+    recall.similarity("site", &[initial[0].clone()], PATIENT).unwrap();
+    let extra: Vec<String> = (CACHE_LIMIT..CACHE_LIMIT + 10).map(|i| format!("publish note {i}")).collect();
+    recall.similarity("publish", &extra, PATIENT).unwrap();
+    saved(&place);
+
+    let before = counting.calls();
+    recall.similarity("short", &[initial[0].clone()], PATIENT).unwrap();
+    assert_eq!(counting.calls() - before, 1, "only the query should embed; note 0 must still be cached");
+}
