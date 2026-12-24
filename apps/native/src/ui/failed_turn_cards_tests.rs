@@ -584,3 +584,77 @@ fn job217_a_runtime_error_or_missing_path_does_not_offer_a_ledger_action() {
     assert!(rt.find("ledger-persistence-card").is_some());
     assert!(rt.find("show-ledger-folder").is_none(), "there is no path to reveal, as Thread.tsx:2029");
 }
+
+struct PersistenceEngine(std::sync::Mutex<Option<Arc<locust_core::engine_api::PresentationReads>>>);
+impl locust_core::engine_api::EngineApi for PersistenceEngine {
+    fn presentation_snapshot(&self) -> Option<Arc<locust_core::engine_api::PresentationReads>> { self.0.lock().unwrap().clone() }
+    fn send(&self, _: native::Send, _: native::Origin) -> Result<engine::Started, String> { unreachable!() }
+    fn stop(&self, _: &str) -> Result<String, String> { unreachable!() }
+    fn owns(&self, _: &str) -> bool { false }
+    fn running(&self) -> Vec<String> { vec![] }
+    fn waiting(&self) -> Vec<locust_core::approval::Request> { vec![] }
+    fn decide(&self, _: &str, _: locust_core::approval::Decision, _: Option<String>) -> Result<(), String> { unreachable!() }
+    fn answer(&self, _: &str, _: Vec<(String, Vec<String>)>) -> Result<(), String> { unreachable!() }
+    fn save_rule_and_decide(&self, _: &locust_core::approval::Request, _: locust_core::approval_rules::RuleEffect) -> Result<(), String> { unreachable!() }
+    fn carry(&self, _: &str, _: &str, _: Option<&str>) -> Result<(String, Option<String>, String), String> { unreachable!() }
+    fn shut_down(&self) {}
+    fn wait_for_shutdown(&self) {}
+    fn room_notices(&self) -> Vec<locust_core::room_tasks::RoomNotice> { vec![] }
+}
+
+#[test]
+fn job217_a_held_or_old_engine_answer_cannot_withdraw_the_known_failure_card() {
+    const CHILD: &str = "LOCUST_JOB217_FAILURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = concat!(module_path!(), "::job217_a_held_or_old_engine_answer_cannot_withdraw_the_known_failure_card");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "1").args(["--exact", name.split_once("::").unwrap().1, "--nocapture"]).output().unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let engine = Arc::new(PersistenceEngine(std::sync::Mutex::new(None)));
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store) = crate::org::tests::temp_store();
+    let mut rt = window(failed_items(), |_,s| s.data = Some(store.clone()));
+    let poll = |rt: &mut rune::Runtime<State>| { rt.update(|s,_| { crate::read_engine_presentation(s); }); rt.frame(0.0); };
+    poll(&mut rt);
+    assert!(rt.find("show-ledger-folder").is_none());
+    let mut known = locust_core::engine_api::PresentationReads::default();
+    known.ledger_failures = Some(std::collections::BTreeMap::from([(meta().mission_id, locust_core::ledger_failure::sentence(None))]));
+    *engine.0.lock().unwrap() = Some(Arc::new(known));
+    poll(&mut rt);
+    assert!(rt.find("show-ledger-folder").is_some());
+    *engine.0.lock().unwrap() = None;
+    poll(&mut rt);
+    assert!(rt.find("show-ledger-folder").is_some(), "no answer is not a withdrawal");
+    *engine.0.lock().unwrap() = Some(Arc::new(locust_core::engine_api::PresentationReads::default()));
+    poll(&mut rt);
+    assert!(rt.find("show-ledger-folder").is_some(), "an older engine did not report an empty list");
+    let mut empty = locust_core::engine_api::PresentationReads::default();
+    empty.ledger_failures = Some(Default::default());
+    *engine.0.lock().unwrap() = Some(Arc::new(empty));
+    poll(&mut rt);
+    assert!(rt.find("show-ledger-folder").is_none(), "a known empty answer is distinct");
+}
+
+#[test]
+fn job217_the_failed_admission_uses_the_original_box_and_says_nothing_ran() {
+    let (_dir, store) = crate::org::tests::temp_store();
+    let mut rt = window(failed_items(), |_,s| s.data = Some(store.clone()));
+    rt.update(|s,_| {
+        crate::pages::show_without_draft(s, crate::pages::Page::Conversation);
+        let key = crate::conversation_draft_key(s).unwrap();
+        let origin = crate::send_away::Origin { draft_key: key, queue_key: None, words: "Keep my message".into(), files: Some(vec![]) };
+        crate::send_away::return_draft(s, &origin, &locust_core::ledger_failure::sentence(Some("The record could not be made.")));
+    });
+    rt.frame(0.0);
+    assert!(rt.find("show-ledger-folder").is_some());
+    assert_eq!(rt.state.draft.text, "Keep my message");
+    let all = words(&rt.elements());
+    assert!(all.iter().any(|line| line.contains("nothing ran, nothing was changed")));
+    assert!(!all.iter().any(|line| line == "NOT UNDONE"));
+    rt.update(|s,_| s.draft_return_note = Some("Local conversation could not be read.".into()));
+    rt.frame(0.0);
+    assert!(rt.find("show-ledger-folder").is_none());
+}
