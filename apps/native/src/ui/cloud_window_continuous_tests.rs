@@ -226,7 +226,7 @@ fn job215_d1_real_mounted_send_to_apply_discard_and_pull_request() {
             settle(&mut w.rt);
             assert_eq!(w.rt.state.cloud_computer.pull_request_messages[&mission].text, "Fixture pull request\n\nIts own body.");
             press(&mut w.rt, &format!("{key}-send"));
-            ("Sent to a pull request on GitHub", "pr")
+            ("Sent to pull request #17", "pr")
         }
         _ => panic!("unknown fixture case"),
     };
@@ -238,6 +238,13 @@ fn job215_d1_real_mounted_send_to_apply_discard_and_pull_request() {
     assert!(words(&w.rt).contains(said), "a different answer came: {}", words(&w.rt));
     let receipt: Value = serde_json::from_slice(&fs::read(w.store.root().join("cloud-turns.json")).unwrap()).unwrap();
     assert_eq!(receipt["turns"][&mission]["state"], state);
+    if action == "pr" {
+        // CloudTurn.tsx:94–109 draws the number, branch target and link
+        // for a confirmed request. No browser may be opened by this test.
+        assert_eq!(receipt["turns"][&mission]["pullRequest"]["number"], 17);
+        assert!(words(&w.rt).contains("into main"));
+        assert!(words(&w.rt).contains("Open on GitHub"));
+    }
     let operations = w.fixture.log();
     let count = |name| operations.iter().filter(|entry| entry.as_str() == name).count();
     assert_eq!(count("apply"), usize::from(action == "apply"));
