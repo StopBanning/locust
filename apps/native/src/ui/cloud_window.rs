@@ -152,6 +152,10 @@ pub(crate) struct CloudWindow {
     /// What builds the owner: the real one, or a test's stand-in.
     make: Option<Make>,
     startup: Option<Arc<dyn Answer>>,
+    #[cfg(test)]
+    pub(crate) test_admission: Option<Arc<dyn Fn(locust_core::native::Send, locust_core::native::Origin)
+        -> Result<crate::Started, locust_core::cloud_turn_dispatch::CloudDispatchError> + Send + Sync>>,
+
     pub(crate) listing: Listing,
     listing_wait: Option<Arc<dyn Answer>>,
     pub(crate) busy: Option<(Act, String)>,
@@ -1215,7 +1219,7 @@ pub(crate) fn use_stand_in(s: &mut State, make: Make) {
 
 #[path = "cloud_window_send.rs"]
 mod send;
-pub(crate) use send::{pending_here, phase_words, submit, uncertain_here};
+pub(crate) use send::{Admission, admission, admitted, refused, use_old_stand_in, pending_here, phase_words, submit, uncertain_here};
 
 #[cfg(test)]
 #[path = "cloud_window_stand_in.rs"]

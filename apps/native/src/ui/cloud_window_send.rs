@@ -13,6 +13,104 @@ const ADDED_ACCOUNT: &str = "Added accounts run on this computer. Choose This PC
 // is not permission to replay. The existing queue uses the same caution.
 const UNCERTAIN: &str = "Your cloud computer did not answer. Your message may already have been sent — check the conversation before pressing Send.";
 
+
+// The normal engine Send transaction, with only this extra receipt kept
+// beside its ordinary Start. This value follows the same detached row.
+#[derive(Clone)]
+pub(crate) struct Admission {
+    folder: PathBuf,
+    agent: Option<CloudAgent>,
+    teammate: String,
+    answer: Arc<std::sync::Mutex<Option<CloudDispatchError>>>,
+}
+
+impl Admission {
+    pub(crate) fn folder(&self) -> PathBuf { self.folder.clone() }
+
+    pub(crate) fn report(&self, error: CloudDispatchError) -> String {
+        let message = match &error {
+            CloudDispatchError::RuntimeStartFailed { message }
+            | CloudDispatchError::CloudSignInNeeded { message, .. } => format!("Not sent: {message} Your message is back in the box."),
+            CloudDispatchError::CloudSetupNeeded { .. } => SETUP_NEEDED.into(),
+            CloudDispatchError::AdmissionUncertain { message } =>
+                format!("Locust's engine did not answer: {message}"),
+        };
+        *locust_core::invariants::lock(&self.answer) = Some(error);
+        message
+    }
+}
+
+pub(crate) fn use_old_stand_in(s: &State) -> bool {
+    #[cfg(test)]
+    { s.cloud_computer.make.is_some() && s.cloud_computer.test_admission.is_none() }
+    #[cfg(not(test))]
+    { let _ = s; false }
+}
+
+/// Preflight is only a local refusal; the engine still checks all authority
+/// and spending on its own worker. In particular, named accounts never go.
+pub(crate) fn admission(s: &State) -> Result<Option<Admission>, String> {
+    if !s.cloud_computer.switch { return Ok(None); }
+    if choice_unknown(s) { return Err(CHOICE_UNKNOWN.into()); }
+    if pending_here(s) || uncertain_here(s).is_some() {
+        return Err(UNCERTAIN.into());
+    }
+    let Some(agent) = selected_agent(s) else { return Ok(None); };
+    if use_old_stand_in(s) || s.engine != Some(crate::Kind::Native) {
+        return Err(format!("Not sent: {UNAVAILABLE}"));
+    }
+    let target = crate::composer_target(s).ok_or_else(|| format!("Not sent: {UNAVAILABLE}"))?;
+    let runtime = agent.map_or("opencode", CloudAgent::as_str);
+    let pick = target.pick(s);
+    let model = pick.map(|p| p.model.clone()).or_else(|| target.teammate.model.clone());
+    // An unpicked account defaults to the computer's sign-in for cloud.
+    let named_account = pick.and_then(|p| p.account.as_ref()).is_some_and(|id| id.is_some());
+    let mode = target.mode(s, runtime);
+    if let Some(why) = locust_core::org_policy::turn_refusal(Some(&locust_core::org_policy::current()), runtime, model.as_deref(), &mode, true, named_account) {
+        return Err(format!("Not sent: {why}"));
+    }
+    if named_account { return Err(format!("Not sent: {ADDED_ACCOUNT}")); }
+    if model.as_deref().is_some_and(|m| m.starts_with("own-")) {
+        return Err("Not sent: A model of your own answers from this computer, so it cannot go to your cloud computer. Pick an OpenCode model, or turn Cloud off.".into());
+    }
+    if runtime == "opencode" && version_of(s, runtime).as_deref().is_some_and(locust_core::runtime::opencode::version_uses_acp) {
+        return Err("Not sent: OpenCode 2 runs on this computer through ACP. Turn Cloud off for this conversation, or choose an OpenCode 1 installation for the cloud route.".into());
+    }
+    let folder = folder(s).ok_or_else(|| "Choose the folder your teammates work in first.".to_owned())?;
+    Ok(Some(Admission { folder, agent, teammate: target.teammate.name.clone(), answer: Arc::default() }))
+}
+
+pub(crate) fn admitted(s: &mut State, key: &str, cloud: &Admission, conversation: &str) {
+    // A detached start cannot remove the choice a newer draft made meanwhile.
+    if key != conversation {
+        s.cloud_computer.choices.insert(conversation.to_owned(),
+            Some(if cloud.agent.is_none() { ChatChoice::OpenCode } else { ChatChoice::Computer }));
+    }
+}
+
+/// Called after the ordinary start receipt has returned the original packet
+/// (or held it as unconfirmed), both on screen and off it.
+pub(crate) fn refused(s: &mut State, cloud: &Admission, key: &str, original: crate::composer::BoxDraft, error: &str) {
+    use crate::cloud_setup::Phase;
+    if crate::send_away::unconfirmed(error) {
+        s.cloud_computer.uncertain_sends.insert(key.to_owned(), original);
+        return;
+    }
+    let answer = locust_core::invariants::lock(&cloud.answer).take();
+    let (phase, repo, agent, computer, message) = match answer {
+        Some(CloudDispatchError::CloudSetupNeeded { message, setup }) =>
+            (if setup.permission { Phase::Permission } else { Phase::Ask }, setup.repo, cloud.agent, None, message),
+        Some(CloudDispatchError::CloudSignInNeeded { message, sign_in }) =>
+            (Phase::SignIn, sign_in.repo, Some(sign_in.agent), Some(sign_in.computer), message),
+        _ => return,
+    };
+    s.cloud_computer.generation += 1;
+    s.cloud_computer.check_owner = Some(key.to_owned());
+    s.cloud_computer.check_path = Some(cloud.folder.clone());
+    s.cloud_computer.check_teammate = Some(cloud.teammate.clone());
+    s.cloud_computer.setup = Some(dialog(phase, Some(repo), agent, computer, message, Some(cloud.folder.clone())));
+}
+
 pub(super) struct Pending {
     target: composer::DraftTarget,
     original: composer::BoxDraft,

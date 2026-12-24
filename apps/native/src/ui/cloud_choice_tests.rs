@@ -442,3 +442,57 @@ fn job212_b_the_real_starter_cannot_bypass_the_cloud_boundary() {
     assert!(words(&rt).iter().any(|t| t == "Not sent: Cloud is not available in this window."));
     assert!(!rt.state.draft.text.is_empty(), "the starter's words are still in the box");
 }
+
+#[test]
+// App.tsx:5715–5735,5969–5995 sends the full composer packet to admission,
+// not a cloud service request that has already started recording its own turn.
+fn job213_b_cloud_send_uses_the_normal_start_worker_and_returns_its_packet_once() {
+    use locust_core::{cloud_turn_dispatch::CloudDispatchError, cloud_turns::CloudSetup};
+    use std::{sync::{mpsc, Mutex}, time::Duration};
+    let (world, mut rt) = cloud_send_box("codex");
+    let (sent, received) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let held = Mutex::new(held);
+    let (wake, landed) = mpsc::channel();
+    rt.update(|s, _| {
+        s.engine = Some(crate::Kind::Native);
+        s.cloud_computer.test_admission = Some(Arc::new(move |job, origin| {
+            sent.send((job.prompt, job.conversation, job.teammate.id,
+                origin.folder, origin.window_send_id, origin.as_runtime_command)).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            Err(CloudDispatchError::CloudSetupNeeded {
+                message: "Your cloud computer for this repository is not set up yet.".into(),
+                setup: CloudSetup { repo: "example/fixture".into(), branch: Some("main".into()), permission: false },
+            })
+        }));
+        s.sending.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    });
+    press(&mut rt, "composer");
+    rt.paste("A cloud answer");
+    rt.update(|s, _| s.attached = vec![".locust/attachments/report.txt".into()]);
+    press(&mut rt, "send");
+    let (prompt, conversation, teammate, folder, window_id, as_command) = received.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(prompt.contains("A cloud answer") && prompt.contains(".locust/attachments/report.txt"));
+    assert_eq!(conversation.as_deref(), Some("older"));
+    assert_eq!(teammate, "codec");
+    assert_eq!(folder, Some(world.root.join("folder")));
+    assert!(window_id.is_some() && as_command);
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+    assert_eq!(world.cloud.count(is_dispatch), 0, "only the engine may admit a send");
+    assert_eq!(world.cloud.count(|r| matches!(r, Request::Setup { .. })), 0);
+    // The window continues to draw and take keys with its engine worker held.
+    press(&mut rt, "composer");
+    rt.paste("More words");
+    settle(&mut rt);
+    assert_eq!(rt.state.draft.text, "More words");
+    assert!(received.try_recv().is_err());
+    release.send(()).unwrap();
+    landed.recv_timeout(Duration::from_secs(30)).expect("the admission wakes the window");
+    crate::poll(&mut rt.state, 0.0, &mut crate::Tx::default());
+    settle(&mut rt);
+    assert!(rt.find("cloud-setup-SetUp").is_some());
+    assert_eq!(rt.state.draft.text, "A cloud answer\n\nMore words");
+    assert_eq!(rt.state.attached, [".locust/attachments/report.txt"]);
+    assert_eq!(world.sends.load(Ordering::SeqCst), 0);
+    assert!(received.try_recv().is_err());
+}

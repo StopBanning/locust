@@ -1106,7 +1106,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         return;
     }
     // Cloud's exact box belongs to its preparation request until it answers.
-    if crate::cloud_window::pending_here(s) || crate::cloud_window::submit(s, &typed) {
+    if crate::cloud_window::pending_here(s) || (crate::cloud_window::use_old_stand_in(s) && crate::cloud_window::submit(s, &typed)) {
         return;
     }
     if crate::background_runs::pending(s) {
@@ -1123,6 +1123,10 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
     }
     let here_is_running = queue_on_screen_running(s);
     if composer_queue_waiting(s) {
+        if crate::cloud_window::selected_agent(s).is_some() {
+            s.composer_note = Some("Wait until this cloud turn has finished before sending again.".into());
+            return;
+        }
         // A queued message carries the parts pointed at too; they leave the box only once it is queued.
         let (queued, attached) = crate::page_points_ui::with_points(s, &typed, &s.attached);
         if queue_front(s).is_some() { return; }
