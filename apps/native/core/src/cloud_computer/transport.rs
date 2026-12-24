@@ -22,6 +22,7 @@ pub struct AgentTransport {
     argv: Vec<String>,
     target: CloudTarget,
     open_code_password: Option<String>,
+    agent: Option<CloudAgent>,
 }
 
 impl AgentTransport {
@@ -29,7 +30,7 @@ impl AgentTransport {
         self.open_code_password.as_deref()
     }
 
-    fn direct(target: &CloudTarget, bin: &str, args: &[String]) -> Result<Self, String> {
+    fn direct(target: &CloudTarget, agent: CloudAgent, bin: &str, args: &[String]) -> Result<Self, String> {
         let line = agent_line(&target.dir, bin, args, &[])?;
         Ok(Self {
             argv: vec![
@@ -38,7 +39,27 @@ impl AgentTransport {
             ],
             target: target.clone(),
             open_code_password: None,
+            agent: Some(agent),
         })
+    }
+
+    /// Use the ordinary Codex app-server driver on the guarded ssh pipes.
+    /// This is a transport seam, not admission or a proof that dropping the
+    /// local connection leaves the remote child alive.
+    #[allow(dead_code)] // Unmounted until engine admission and shutdown own this connection.
+    pub(crate) fn start_codex(
+        self,
+        host: &CloudComputerHost<'_>,
+        gh: &Path,
+    ) -> Result<runtime::codex::Codex, String> {
+        host.reload_receipts()?;
+        host.require_owned(&self.target.codespace, None)?;
+        if self.agent != Some(CloudAgent::Codex) {
+            return Err("That is not a Codex connection.".into());
+        }
+        let mut command = runner::gh_command(gh, &self.argv);
+        runtime::codex::Codex::spawn_cloud(&mut command, self.target.dir.into())
+            .map_err(|_| "The connection to your cloud computer could not be started.".into())
     }
 
     /// Connect (once) to the agent on the owned computer. The caller retains
@@ -86,7 +107,7 @@ impl CloudComputerHost<'_> {
     ) -> Result<AgentTransport, String> {
         self.require_owned(&target.codespace, None)?;
         validate(target, CloudAgent::Codex, bin)?;
-        AgentTransport::direct(target, bin, &runtime::codex::app_server_args(version))
+        AgentTransport::direct(target, CloudAgent::Codex, bin, &runtime::codex::app_server_args(version))
     }
 
     /// Claude speaks the same stream-json protocol as a local turn. Construct
@@ -106,7 +127,7 @@ impl CloudComputerHost<'_> {
             ..Default::default()
         };
         let args = runtime::claude::print_args(&options)?;
-        AgentTransport::direct(target, bin, &args)
+        AgentTransport::direct(target, CloudAgent::Claude, bin, &args)
     }
 
     /// OpenCode's *legacy* HTTP server, reached only on a loopback port through
@@ -128,7 +149,7 @@ impl CloudComputerHost<'_> {
         let args = ["serve", "--port", "0", "--hostname", "127.0.0.1"].map(str::to_owned);
         let argv = cloud_serve_args(&target.codespace, &target.dir, port, &args, &env)?;
         Ok(AgentTransport {
-            argv, target: target.clone(), open_code_password: Some(password),
+            argv, target: target.clone(), open_code_password: Some(password), agent: None,
         })
     }
 }
@@ -236,4 +257,125 @@ while IFS= read -r line; do printf '%s\n' "$line"; done
         assert!(matches!(process.poll(), runner::GhEvent::Exited(130)));
         assert!(process.write(b"late").is_err());
     }
+
+    fn fake_codex(program: &str, after_answer: &str) -> (runtime::codex::Codex, std::path::PathBuf) {
+        use std::{fs, os::unix::fs::PermissionsExt, sync::atomic::{AtomicU64, Ordering}};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("locust-remote-codex-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir(&root).unwrap();
+        let gh = root.join("fake-gh");
+        fs::write(&gh, format!(r#"#!/usr/bin/env python3
+import json, sys
+assert sys.argv[1:6] == ['codespace', 'ssh', '-c', 'owned-space', '--']
+assert sys.argv[6] == {}
+def emit(v):
+    print(json.dumps(v), flush=True)
+def end(thread, turn, status):
+    emit({{'method':'turn/completed', 'params':{{'threadId':thread, 'turn':{{'id':turn,'status':status}}}}}})
+for line in sys.stdin:
+    v = json.loads(line)
+    m = v.get('method')
+    p = v.get('params', {{}})
+    if m == 'initialized':
+        continue
+    if m == 'initialize':
+        emit({{'id':v['id'],'result':{{}}}})
+    elif m == 'thread/start':
+        assert p['cwd'] == '/workspaces/.locust/t_abcdef'
+        assert p['sandbox'] == 'workspace-write'
+        assert 'config' not in p
+        emit({{'id':v['id'],'result':{{'thread':{{'id':'thread'}}}}}})
+    elif m == 'turn/start':
+        assert p['threadId'] == 'thread'
+        assert p['input'][0]['text'] == 'fixture prompt'
+        assert p['model'] == 'fixture-model' and p['effort'] == 'high'
+        end('thread','old-turn','completed')
+        end('foreign-thread','own-turn','completed')
+        emit({{'method':'turn/started','params':{{'threadId':'thread','turn':{{'id':'own-turn'}}}}}})
+        {}
+        emit({{'id':v['id'],'result':{{'turn':{{'id':'own-turn'}}}}}})
+        {}
+    elif m == 'turn/interrupt':
+        assert p == {{'threadId':'thread','turnId':'own-turn'}}
+        from pathlib import Path
+        Path(sys.argv[0]).with_name('interrupt-received').write_text('once')
+        emit({{'id':v['id'],'result':{{}}}})
+        end('wrong-thread','own-turn','interrupted')
+        end('thread','old-turn','interrupted')
+        end('thread','own-turn','interrupted')
+    else:
+        raise RuntimeError('unexpected request: ' + str(m))
+"#, serde_json::to_string(&format!("cd '{}' && {} /home/remote/.locust/npm/bin/codex 'app-server'", fixture().dir, super::super::AGENT_GUARD)).unwrap(), program, after_answer)).unwrap();
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+        let host = host();
+        let runtime = host.codex_transport(&fixture(), "/home/remote/.locust/npm/bin/codex", None).unwrap().start_codex(&host, &gh).unwrap();
+        (runtime, root)
+    }
+
+    fn turn() -> runtime::Turn {
+        runtime::Turn {
+            prompt: "fixture prompt".into(), folder: fixture().dir.into(), model: Some("fixture-model".into()),
+            effort: Some("high".into()), resume: None, mode: Mode::AcceptEdits, approvals: None,
+            mission_id: "fixture-mission".into(), run_id: "fixture-run".into(),
+        }
+    }
+
+    fn terminal(driver: &mut runtime::codex::Codex) -> runtime::Event {
+        use runtime::Runtime;
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(event) = driver.next_event().unwrap()
+                && matches!(event.kind.as_str(), "run.completed" | "run.cancelled" | "run.failed") {
+                return event;
+            }
+            assert!(std::time::Instant::now() < until, "fake protocol never ended");
+        }
+    }
+
+    #[test]
+    fn ordinary_codex_driver_accepts_an_early_terminal_only_for_the_acknowledged_turn() {
+        use runtime::{Runtime, codex::CloudEnd};
+        let (mut driver, folder) = fake_codex("end('thread','own-turn','completed')", "pass");
+        driver.start(&turn()).unwrap();
+        assert_eq!(driver.cloud_end(), Some(CloudEnd::Confirmed));
+        assert_eq!(terminal(&mut driver).kind, "run.completed");
+        assert_eq!(driver.close_cloud_connection(), CloudEnd::Confirmed);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn ordinary_cloud_codex_stop_waits_for_its_own_terminal_and_closing_is_not_stop() {
+        use runtime::{Runtime, codex::CloudEnd};
+        // The fixture sent an old terminal before start's answer; that must
+        // not end this run. Interrupt must address the acknowledged turn.
+        let (mut driver, folder) = fake_codex("pass", "pass");
+        driver.start(&turn()).unwrap();
+        assert_eq!(driver.cloud_end(), Some(CloudEnd::Unknown));
+        driver.stop().unwrap();
+        assert_eq!(terminal(&mut driver).kind, "run.cancelled");
+        assert_eq!(driver.close_cloud_connection(), CloudEnd::Confirmed);
+        assert!(folder.join("interrupt-received").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+
+        let (mut driver, folder) = fake_codex("pass", "pass");
+        driver.start(&turn()).unwrap();
+        assert_eq!(driver.close_cloud_connection(), CloudEnd::Unknown);
+        assert!(!folder.join("interrupt-received").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn lost_cloud_codex_connection_is_not_a_confirmed_remote_end() {
+        use runtime::{Runtime, codex::CloudEnd};
+        // A local connection exit is indistinguishable from a remote child
+        // continuing. Even after a normalizer has produced run.failed, the
+        // owner must preserve the Working receipt for startup recovery.
+        let (mut driver, folder) = fake_codex("print('fixture-not-a-protocol-line', flush=True)", "sys.exit(7)");
+        driver.start(&turn()).unwrap();
+        assert_eq!(terminal(&mut driver).kind, "run.failed");
+        // EOF with only stale completion cannot certify the remote terminal.
+        assert_eq!(driver.close_cloud_connection(), CloudEnd::Unknown);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
 }
