@@ -94,6 +94,12 @@ pub trait EngineApi: std::marker::Send + Sync {
 
     /// Opt the window, not Quick Ask or the MCP bridge, into the engine's push feed of admitted starts.
     fn watch_conversation_starts(&self) {}
+    /// Explicit cloud start; an old/stand-in engine cannot treat it as local.
+    fn cloud_send(&self, _job: Send, _origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+        Err(crate::cloud_turn_dispatch::CloudDispatchError::RuntimeStartFailed {
+            message: "This engine does not know the cloud-send operation.".into(),
+        })
+    }
     /// Experimental cloud operations are explicit, never a fallback to local Send.
     fn cloud_request(&self, _request: crate::cloud_service::Request) -> Result<crate::cloud_service::Ticket, String> {
         Err("This engine does not know the cloud-request operation.".into())
@@ -276,6 +282,9 @@ impl EngineApi for InProcess {
     }
     fn record_acp_capabilities(&self, runtime: &str, said: [bool; 6]) {
         crate::acp_capabilities::record_local(runtime, said);
+    }
+    fn cloud_send(&self, job: Send, origin: Origin) -> Result<Started, crate::cloud_turn_dispatch::CloudDispatchError> {
+        native::send_cloud(job, origin)
     }
     fn cloud_request(&self, request: crate::cloud_service::Request) -> Result<crate::cloud_service::Ticket, String> {
         crate::cloud_service::owner_request(request)

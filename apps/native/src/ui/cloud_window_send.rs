@@ -64,7 +64,10 @@ pub(crate) fn admission(s: &State) -> Result<Option<Admission>, String> {
     let pick = target.pick(s);
     let model = pick.map(|p| p.model.clone()).or_else(|| target.teammate.model.clone());
     // An unpicked account defaults to the computer's sign-in for cloud.
-    let named_account = pick.and_then(|p| p.account.as_ref()).is_some_and(|id| id.is_some());
+    let named_account = match pick.and_then(|p| p.account.as_ref()) {
+        Some(explicit) => explicit.is_some(),
+        None => target.teammate.account.is_some(),
+    };
     let mode = target.mode(s, runtime);
     if let Some(why) = locust_core::org_policy::turn_refusal(Some(&locust_core::org_policy::current()), runtime, model.as_deref(), &mode, true, named_account) {
         return Err(format!("Not sent: {why}"));

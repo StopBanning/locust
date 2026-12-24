@@ -154,3 +154,50 @@ fn job213_cloud_switch_off_refuses_the_actual_client_entry_before_connecting() {
     assert!(matches!(client.cloud_request(CloudRequest::Computers), Err(words) if words == crate::cloud_service::OFF_REASON));
     assert!(matches!(InProcess.cloud_request(CloudRequest::Computers), Err(words) if words == crate::cloud_service::OFF_REASON));
 }
+
+#[test]
+fn job213_cloud_send_is_a_separate_full_origin_operation_and_only_admitted_started_is_success() {
+    use crate::cloud_turn_dispatch::CloudDispatchError;
+    let job = Send { teammate: native::nobody(Some("codex".into()), Some("model".into())),
+        conversation: Some("mission_anchor".into()), prompt: "A message and its attachment".into(),
+        model: Some("model".into()), effort: Some("high".into()) };
+    let origin = Origin {
+        mode: Some(Mode::AcceptEdits),
+        folder: Some(PathBuf::from("fixture")),
+        started_by: Some(json!({"kind":"fixture"})),
+        window_send_id: Some("window_fixture".into()),
+        runtime: Some("codex".into()),
+        account: Some(None),
+        reference_ids: Some(vec!["ref_fixture".into()]),
+        slot: Some(native::SlotOrigin {
+            key: "slot".into(), cwd: Some(PathBuf::from("copy")), instructions: Some("Instructions".into()),
+            skill: Some(crate::tune::TuneSkill { name:"sample".into(), description:"description".into(), body:"body".into() }),
+            sealed:true,
+        }),
+        include_messages: vec!["message_fixture".into()],
+        relay: Some(json!({"kind":"relay"})),
+        rewind: Some(native::Rewind { tip:"mission_tip".into(), before:Some("mission_before".into()), set_aside:vec!["mission_set_aside".into()] }),
+        allow_cut_off: true,
+        as_runtime_command: true,
+        ..Default::default()
+    };
+    let request = cloud_send_request(&job, &origin);
+    assert_eq!(request["op"], "cloud-send");
+    assert_eq!(request["kind"], "cloud-computer");
+    assert_eq!(send_json(&send_from(&request["job"]).unwrap()), request["job"]);
+    let round = cloud_origin_from(&request["origin"]).unwrap();
+    assert_eq!(round.slot.as_ref().unwrap().skill, origin.slot.as_ref().unwrap().skill);
+    assert!(round.allow_cut_off);
+    assert_eq!(cloud_origin_json(&round), request["origin"]);
+    let started = Started { conversation_id:"mission_anchor".into(), turn:Some("mission_new".into()), mode:"accept-edits".into() };
+    assert_eq!(cloud_send_result(Ok(cloud_send_answer(Ok(started.clone())))), Ok(started));
+    let refusal = CloudDispatchError::CloudSignInNeeded { message:"Sign in there first.".into(), sign_in:crate::cloud_turns::CloudSignIn {
+        computer:"owned-space".into(), repo:"acme/hearth".into(), agent:crate::cloud_turns::CloudAgent::Codex
+    }};
+    assert_eq!(cloud_send_result(Ok(cloud_send_answer(Err(refusal.clone())))), Err(refusal));
+    assert!(matches!(cloud_send_result(Err("The engine does not know the request cloud-send.".into())),
+        Err(CloudDispatchError::RuntimeStartFailed { message }) if message.contains("cloud-send")));
+    assert!(matches!(cloud_send_result(Err("lost socket".into())), Err(CloudDispatchError::AdmissionUncertain { .. })));
+    assert!(matches!(cloud_send_result(Ok(json!({"started":{"conversationId":"mission_anchor"}}))),
+        Err(CloudDispatchError::AdmissionUncertain { .. })));
+}

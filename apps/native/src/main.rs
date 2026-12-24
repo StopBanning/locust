@@ -1747,7 +1747,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
             let model = pick.as_ref().map(|p| p.model.as_str());
             let effort = pick.as_ref().and_then(|p| p.effort.as_deref());
             let runtime = pick.as_ref().and_then(|p| p.runtime.clone());
-            let account = pick.as_ref().and_then(|p| p.account.clone());
+            let account = if cloud.is_some() { Some(None) } else { pick.as_ref().and_then(|p| p.account.clone()) };
             if let Some(teammate) = native_job {
                 let teammate = teammate
                     .ok_or_else(|| "That teammate is no longer in the team.".to_string())?;

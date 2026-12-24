@@ -3451,6 +3451,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         if job.model.as_deref().or(job.teammate.model.as_deref()).is_some_and(|model| model.starts_with("own-")) {
             return Err("A model of your own answers from this computer, so it cannot go to your cloud computer. Pick an OpenCode model, or turn Cloud off.".into());
         }
+        if effective_account.is_some() { return Err("Added accounts run on this computer. Choose This PC's sign-in for a cloud turn.".into()); }
         // Electron :1954–1956; do NOT start the ordinary native driver
         // until the engine-owned remote transport can share its admission,
         // ledger, and completion lifecycle. Nothing has been sent.
