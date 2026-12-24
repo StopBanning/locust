@@ -456,6 +456,7 @@ pub(super) struct State {
     pub(super) cover_input_seen: Option<rune::time::Instant>,
     pub(super) told_cards: std::collections::HashSet<String>,
     pub(super) live_turns: std::collections::HashSet<String>,
+    pub(super) attention_reads: crate::attention_watch::EndReads,
     pub(super) finishes: Vec<(String, String)>,
     /// Each room's changes, held two minutes from its first and then said as one toast (attention.ts `roomChanged`).
     pub(super) room_toasts: locust_core::attention::RoomToasts,
@@ -955,6 +956,7 @@ impl Default for State {
             cover_input_seen: None,
             told_cards: std::collections::HashSet::new(),
             live_turns: std::collections::HashSet::new(),
+            attention_reads: Default::default(),
             finishes: Vec::new(),
             room_toasts: Default::default(),
             finish_ids: Vec::new(),

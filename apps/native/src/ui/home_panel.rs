@@ -33,6 +33,10 @@ pub(super) struct Panel {
     pub away: Option<AwaySummary>,
     /// What each away row's run came to, read once when the summary is (AwayList's saidOf).
     pub away_said: HashMap<String, String>,
+    away_job: Latest<AwayRead>,
+    away_requested: Option<(std::path::PathBuf, Vec<away::AwayRow>, Vec<String>)>,
+    #[cfg(test)]
+    away_test_read: Option<crate::attention_watch::RecordReader>,
     pub to_look_at: HashSet<String>,
     /// `to_look_at` has been read from the data folder (once, on the first finish or open of the session).
     pub unseen_loaded: bool,
@@ -388,20 +392,28 @@ pub(super) fn update_whats_new(s: &mut State, tx: &Tx) -> bool {
     changed
 }
 
+struct AwayRead {
+    root: std::path::PathBuf,
+    summary: Option<AwaySummary>,
+    said: HashMap<String, String>,
+}
+
+pub(super) fn set_away_waker(s: &State, wake: Waker) {
+    s.home.away_job.set_waker(wake);
+}
+
+/// App.tsx:8599–8612 derives the list and said lines from previously received
+/// records, not from disk in render. On the native window the mark and the
+/// actual ledger reads belong on its worker. Keep the last card until the
+/// whole answer has arrived; a repeated Home press joins the same read.
 fn refresh_away(s: &mut State) {
     let Some(store) = s.data.clone() else {
+        s.home.away_job.cancel();
+        s.home.away_requested = None;
         s.home.away = None;
+        s.home.away_said.clear();
         return;
     };
-    let Some(mark) = away::read_attention_mark(&store) else {
-        s.home.away = None;
-        return;
-    };
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    if away::was_away(Some(&mark), now_ms, AWAY_MINIMUM_MS).is_none() {
-        s.home.away = None;
-        return;
-    }
     let rows = recent_as_missions(s)
         .into_iter()
         .map(|r| away::AwayRow {
@@ -415,14 +427,41 @@ fn refresh_away(s: &mut State) {
             root_id: r.root_id,
         })
         .collect::<Vec<_>>();
-    let needs = s.home.asks.keys().cloned().collect();
-    s.home.away = away::since_you_were_away(&mark, &rows, &[], &needs);
-    s.home.away_said = s
-        .home
-        .away
-        .as_ref()
-        .map(|summary| away_said_for(summary, |id| locust_core::native::turn_records(id).map(|turn| turn.events)))
-        .unwrap_or_default();
+    let mut needs: Vec<_> = s.home.asks.keys().cloned().collect();
+    needs.sort();
+    let requested = (store.root().to_path_buf(), rows, needs);
+    if s.home.away_requested.as_ref() == Some(&requested) { return; }
+    s.home.away_requested = Some(requested.clone());
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    #[cfg(test)]
+    let read = s.home.away_test_read.clone().unwrap_or_else(|| std::sync::Arc::new(native::turn_records));
+    #[cfg(not(test))]
+    let read: crate::attention_watch::RecordReader = std::sync::Arc::new(native::turn_records);
+    s.home.away_job.request((store, requested, now_ms), move |(store, (root, rows, needs), now_ms)| {
+        let summary = away::read_attention_mark(&store)
+            .filter(|mark| away::was_away(Some(mark), now_ms, AWAY_MINIMUM_MS).is_some())
+            .and_then(|mark| away::since_you_were_away(&mark, &rows, &[], &needs.into_iter().collect()));
+        let said = summary.as_ref().map(|summary| away_said_for(summary, |id| {
+            read(id).filter(|turn| turn.metadata["missionId"].as_str() == Some(id)).map(|turn| turn.events)
+        })).unwrap_or_default();
+        AwayRead { root, summary, said }
+    });
+}
+
+/// The answer is global to the Home/tray receipt, as Electron's awaySummary
+/// is. A newer request or Got it cancels the old answer, never resurrects it.
+pub(super) fn poll_away(s: &mut State) -> bool {
+    if s.home.away_job.is_pending() { return false; }
+    let Some(answer) = s.home.away_job.take() else {
+        s.home.away_requested = None;
+        return false;
+    };
+    s.home.away_requested = None;
+    if s.data.as_ref().is_none_or(|store| store.root() != answer.root.as_path()) { return false; }
+    let changed = s.home.away != answer.summary || s.home.away_said != answer.said;
+    s.home.away = answer.summary;
+    s.home.away_said = answer.said;
+    changed
 }
 
 /// What each finished or failed row's run came to, from its record's events.
@@ -640,7 +679,10 @@ fn mark_away_seen(s: &mut State) {
         return;
     }
     let _ = away::away_counts_from(&serde_json::json!({"ran":0,"failed":0,"missed":0,"waiting":0}));
+    s.home.away_job.cancel();
+    s.home.away_requested = None;
     s.home.away = None;
+    s.home.away_said.clear();
 }
 
 /// App.tsx:10104–10107. Open the picker for the person's own comparison without filling the box.
@@ -3651,6 +3693,88 @@ mod review_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// App.tsx:8599–8612, FirstLaunch.tsx:964–965. Opening Home retains
+    /// the previous list and its answer until the real record work returns.
+    #[test]
+    fn job211_home_away_read_holds_its_previous_card_and_accepts_input() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("fixture-away-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let _cleanup = Cleanup(root.clone());
+        let store = store::Store::new(root.join("native"), root.join("electron")).unwrap();
+        away::write_attention_mark(&store, "2026-01-01T00:00:00Z").unwrap();
+        let mut s = State::default();
+        board_scene(&mut s);
+        s.data = Some(store);
+        s.browser.initialized = true;
+        // A returning Home has an installed runtime and the normal message
+        // box, rather than the no-agent first-launch layout.
+        crate::scenes::seed_picture_agents(&mut s);
+        s.engine_presentation_poll = true;
+        s.engine_presentation_known = true;
+        s.engine_presentation = Some(Arc::new(locust_core::engine_api::PresentationReads::default()));
+        s.home.away = Some(AwaySummary {
+            since: "2026-01-01T00:00:00Z".into(),
+            ran: vec![away::AwayItem { mission_id: "m_done".into(), title: "Finished earlier".into(),
+                at: "2026-11-10T11:00:00Z".into(), owner_id: None, routine_id: None }],
+            failed: vec![], missed: vec![], waiting: 0,
+        });
+        s.home.away_said.insert("m_done".into(), "Earlier reading is still here.".into());
+        let (called, calls) = mpsc::channel();
+        let (released, release) = mpsc::channel();
+        let release = Arc::new(std::sync::Mutex::new(release));
+        s.home.away_test_read = Some(Arc::new(move |id| {
+            called.send(id.to_owned()).unwrap();
+            release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+            Some(native::TurnRecords {
+                path: Default::default(), metadata: serde_json::json!({"missionId":id}),
+                events: vec![serde_json::json!({"type":"message.delta","payload":{"itemId":"m","operation":"replace","text":"New saved answer.","final":true}})],
+                checkpoints: 0, incomplete: false,
+            })
+        }));
+        let (wake, woke) = mpsc::channel();
+        set_away_waker(&s, Arc::new(move || { let _ = wake.send(()); }));
+        let mut rt = rune::Runtime::new(s, crate::view, (1440.0, 1500.0), rune::Env::new(true, 1.0));
+        rt.set_system_reduced_motion(true);
+        rt.poll = Some(|s, _, _| poll_away(s));
+        rt.frame(0.0);
+        let nav = if rt.find("sidebar-home-button").is_some() { "sidebar-home-button" } else { "rail-home-button" };
+        assert!(rt.accessibility_action(nav, rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        assert_eq!(calls.recv_timeout(Duration::from_secs(30)).unwrap(), "m_done");
+        let shown = |rt: &rune::Runtime<State>, words: &str| rt.elements().iter().any(|e| !e.exiting && e.text.as_deref() == Some(words));
+        assert!(shown(&rt, "Earlier reading is still here."));
+        assert!(!shown(&rt, "New saved answer."));
+        assert!(rt.accessibility_action(nav, rune::accesskit::Action::Click, None));
+        rt.frame(0.0);
+        assert!(calls.try_recv().is_err(), "another Home press joins the same outstanding read");
+        // Let the Home column settle its measured cover and footer before
+        // clicking the drawn input. A real pointer press gets its own frame
+        // (focus and caret are delivered there), then the keyboard speaks.
+        for _ in 0..4 { rt.frame(0.1); }
+        let (x,y) = rt.find("composer").expect("Home's composer remains mounted");
+        assert!(rt.element_at(x,y).is_some_and(|hit| hit.key() == Some("composer") || hit.path().contains("/composer/")), "the drawn composer is reachable at its centre");
+        rt.pointer_down(x,y);
+        rt.pointer_up(x,y);
+        rt.frame(0.016);
+        assert!(rt.elements().iter().any(|e| !e.exiting && e.focused && e.key.as_deref() == Some("composer")), "the pointer focused the real input");
+        rt.key(rune::Key::Text("While the reading waits".into()).into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.draft.text, "While the reading waits");
+        assert!(shown(&rt, "Earlier reading is still here."));
+        assert!(woke.try_recv().is_err(), "no repeating worker wake");
+        released.send(()).unwrap();
+        woke.recv_timeout(Duration::from_secs(30)).expect("the reading wakes the window by itself");
+        rt.frame(0.0);
+        assert!(shown(&rt, "New saved answer."));
+        assert!(!shown(&rt, "Earlier reading is still here."));
+        assert_eq!(rt.state.draft.text, "While the reading waits");
+        assert!(calls.try_recv().is_err(), "one record read for this visit");
+    }
+
     #[test]
     fn away_counts_conversations_once_across_continued_turns() {
         let root = { static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0); let root = std::env::temp_dir().join(format!("home-away-grouping-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))); let _ = std::fs::remove_dir_all(&root); root };
@@ -3677,7 +3801,12 @@ mod review_tests {
                 ..Default::default()
             },
         );
+        let (wake, woke) = std::sync::mpsc::channel();
+        set_away_waker(&s, std::sync::Arc::new(move || { let _ = wake.send(()); }));
+        s.home.away_test_read = Some(Arc::new(|_| None));
         refresh_away(&mut s);
+        woke.recv_timeout(std::time::Duration::from_secs(30)).expect("Home's away reading wakes its window");
+        poll_away(&mut s);
         let summary = s.home.away.as_ref().unwrap();
         assert_eq!(summary.ran.len(), 2);
         assert_eq!(summary.waiting, 1);

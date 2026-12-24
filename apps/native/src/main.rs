@@ -1195,6 +1195,8 @@ fn setup(s: &mut State, waker: Waker) {
 /// Wire jobs and reread the profile. Recovering only the view must not repeat startup-only host work.
 fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.window_fallback.set_waker(waker.clone());
+    attention_watch::set_waker(s, waker.clone());
+    home_panel::set_away_waker(s, waker.clone());
     remote_control_card::set_waker(s, waker.clone());
     backup_section::set_waker(s, waker.clone());
     #[cfg(target_os = "macos")]
@@ -3266,6 +3268,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, presentation_ch
     changed |= connectors_section::poll(s);
     changed |= issue_list::poll(s);
     changed |= attention_watch::poll(s);
+    changed |= home_panel::poll_away(s);
     changed |= scout_cards::poll(s);
     changed |= background_runs::poll(s, now, tx);
     changed |= claude_cloud_panel::poll(s, now, tx);
