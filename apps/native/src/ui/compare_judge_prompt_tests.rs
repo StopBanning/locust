@@ -315,6 +315,8 @@ fn asking_another_model_after_keeping_preserves_the_kept_slot() {
     press(&mut rt, "compare-judge-option-3-opencode:opencode/judge-two");
     assert!(engine.0.lock().unwrap().is_empty(), "selecting never sends");
     press(&mut rt, "compare-add-model");
+    rt.update(|s, _| await_admissions(s));
+    settle(&mut rt);
     let saved = store.get(&id).unwrap().unwrap();
     assert_eq!(saved.kept.unwrap().slot, CompareSlotId::A);
     assert_eq!(saved.slots[2].route.model, "opencode/judge-two");
@@ -630,4 +632,81 @@ fn job210_draft_points_admission_does_not_hold_the_window() {
 #[test]
 fn job210_late_judge_refusal_is_still_said_when_the_person_returns() {
     held_judge_or_draft("job210_late_judge_refusal_is_still_said_when_the_person_returns", false, true);
+}
+
+/// App.tsx:5267–5301; CompareView.tsx:595–605,954–956. The actual
+/// retry or add-model button awaits the host, never the window.
+fn held_column_admission(test: &str, add: bool) {
+    const CHILD: &str = "LOCUST_JOB211_COLUMN_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let name = format!("{}::{test}", module_path!());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.split_once("::").unwrap().1, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let engine = Arc::new(FakeEngine::default());
+    let window_thread = std::thread::current().id();
+    let (enter, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *engine.2.lock().unwrap() = Some(AdmissionGate { window: window_thread, entered: enter, release: released });
+    locust_core::engine_api::install(engine.clone()).unwrap();
+    let (_dir, store, mut rt) = window(false);
+    rt.state.browser.initialized = true;
+    let mut id = String::new();
+    rt.update(|s, _| {
+        id = add_compare_of_count(&store, s, false, if add { 2 } else { 3 });
+        s.compare.active_id = Some(id.clone());
+        s.compare.loaded = true;
+        if !add {
+            s.compare.snapshots.get_mut(&format!("{id}_b")).unwrap().failed = true;
+        }
+    });
+    settle(&mut rt);
+    let key = if add { "compare-add-model" } else { "compare-retry-b" };
+    let (x, y) = rt.find(key).expect("real column control");
+    let (wake, woken) = mpsc::channel();
+    set_file_work_waker(&rt.state, Arc::new(move || { let _ = wake.send(()); }));
+    press(&mut rt, key);
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).unwrap(), window_thread,
+        "the real column admission never waits on the window thread");
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    assert!(woken.try_recv().is_err());
+    let button = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).unwrap();
+    assert!(!button.focusable);
+    assert!(words(&rt).contains(if add { "Asking…" } else { "Starting…" }));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(engine.0.lock().unwrap().len(), 1);
+    press(&mut rt, "compare-judge-criteria");
+    rt.key(rune::Key::Text("Still typing".into()).into());
+    settle(&mut rt);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compare-judge-criteria") && e.focused));
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("Still typing"));
+    release.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the host receipt wakes the idle window");
+    // The ordinary comparison poll lands the answer, without another press.
+    rt.update(|s, _| { poll(s); });
+    settle(&mut rt);
+    let slot = if add { CompareSlotId::C } else { CompareSlotId::B };
+    let saved = store.get(&id).unwrap().unwrap();
+    assert_eq!(saved.slots.iter().find(|c| c.slot == slot).unwrap().mission_ids.last().map(String::as_str), Some("fixture_judge_1"));
+    let shown = rt.state.compare.compares.iter().find(|c| c.compare_id == id).unwrap();
+    assert_eq!(shown.slots, saved.slots, "the shown columns receive the exact host receipt");
+    assert_eq!(rt.state.compare.criteria.get(&id).map(|e| e.text.as_str()), Some("Still typing"));
+}
+
+#[test]
+fn job211_retry_column_does_not_hold_the_window() {
+    held_column_admission("job211_retry_column_does_not_hold_the_window", false);
+}
+
+#[test]
+fn job211_ask_another_model_does_not_hold_the_window() {
+    held_column_admission("job211_ask_another_model_does_not_hold_the_window", true);
 }

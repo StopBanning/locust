@@ -528,6 +528,10 @@ fn a_column_run_again_answers_again() {
     assert!(foot_b.contains("Try again"), "expected Try again button on failed column B: {foot_b}");
 
     click(&mut rt, "compare-retry-b");
+    pump(&mut rt, "retried column B admission", |s| {
+        s.compare.compares.iter().find(|c| c.compare_id == cmp.compare_id)
+            .and_then(|c| c.slots.get(1)).is_some_and(|col| col.mission_ids.last().map(String::as_str) != Some("m_fail_b"))
+    });
     let after_click_b = rt.state.compare.compares.iter().find(|c| c.compare_id == cmp.compare_id).unwrap().slots[1].clone();
     assert!(
         after_click_b.mission_ids.last().map(String::as_str) != Some("m_fail_b"),

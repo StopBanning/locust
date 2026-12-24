@@ -191,6 +191,8 @@ pub(super) struct CompareState {
     judge_menu: Option<JudgeMenu>,
     judge_admission: Option<Admission<Compare>>,
     draft_admission: Option<Admission<DraftReceipt>>,
+    retry_admission: Option<(CompareSlotId, Admission<ColumnReceipt>)>,
+    add_admission: Option<Admission<ColumnReceipt>>,
     pub(super) drafting: bool,
     pub(super) draft_mission_id: Option<String>,
     draft_compare_id: Option<String>,
@@ -828,6 +830,8 @@ pub(super) fn set_file_work_waker(s: &State, waker: Waker) {
     s.compare.in_place_job.set_waker(waker.clone());
     if let Some(admission) = &s.compare.judge_admission { admission.job.set_waker(waker.clone()); }
     if let Some(admission) = &s.compare.draft_admission { admission.job.set_waker(waker.clone()); }
+    if let Some((_, admission)) = &s.compare.retry_admission { admission.job.set_waker(waker.clone()); }
+    if let Some(admission) = &s.compare.add_admission { admission.job.set_waker(waker.clone()); }
     s.compare.file_work.set_waker(waker);
 }
 
@@ -1720,8 +1724,39 @@ fn admit_draft(
 /// unfinished admission. A launched turn keeps its own receipt if the
 /// reader has switched comparisons. Electron also retains the global judge
 /// refusal; a draft's notes belong to its own comparison.
+struct ColumnReceipt {
+    compare: Option<Compare>,
+    problem: Option<String>,
+}
+
+fn land_column_admission(s: &mut State, held: Admission<ColumnReceipt>, fallback: &str) {
+    let answer = held.job.take();
+    if !held.same_store(s) { return }
+    match answer {
+        Some(Ok(receipt)) => {
+            if let Some(compare) = receipt.compare { merge_admission(s, compare); }
+            s.compare.problem = receipt.problem;
+        }
+        Some(Err(why)) => s.compare.problem = Some(why),
+        None => s.compare.problem = Some(fallback.into()),
+    }
+}
+
 fn poll_admissions(s: &mut State) -> bool {
     let mut changed = false;
+    if s.compare.retry_admission.as_ref().is_some_and(|(_, held)| !held.job.is_pending()) {
+        let (_, held) = s.compare.retry_admission.take().unwrap();
+        land_column_admission(s, held, "That column could not be asked again. Nothing was started.");
+        changed = true;
+    }
+    if s.compare.add_admission.as_ref().is_some_and(|held| !held.job.is_pending()) {
+        let held = s.compare.add_admission.take().unwrap();
+        if held.same_store(s) && s.compare.active_id.as_deref() == Some(&held.compare_id) {
+            s.compare.add_model_pick = None;
+        }
+        land_column_admission(s, held, "That model could not be asked. Nothing was started.");
+        changed = true;
+    }
     if s.compare.judge_admission.as_ref().is_some_and(|held| !held.job.is_pending()) {
         let held = s.compare.judge_admission.take().unwrap();
         let answer = held.job.take();
@@ -1767,7 +1802,8 @@ fn poll_admissions(s: &mut State) -> bool {
 #[cfg(test)]
 fn await_admissions(s: &mut State) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while s.compare.judge_admission.is_some() || s.compare.draft_admission.is_some() {
+    while s.compare.judge_admission.is_some() || s.compare.draft_admission.is_some()
+        || s.compare.retry_admission.is_some() || s.compare.add_admission.is_some() {
         assert!(std::time::Instant::now() < deadline, "the comparison's host receipt never arrived");
         poll_admissions(s);
         std::thread::yield_now();
@@ -1891,45 +1927,41 @@ fn keeping_comparison(s: &State) -> bool {
 pub(super) fn retry_column(s: &mut State, slot: CompareSlotId) {
     let Some(store) = s.data.clone() else { return };
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
-    if keeping_comparison(s) { return }
-    let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
-    let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
-    if cmp.kept.is_some() {
-        s.compare.problem = Some("You kept one already; this conversation carries on with it.".into());
-        return;
-    }
-    if cmp.rerun_of.is_some() {
-        s.compare.problem = Some(
-            "A run of your benchmark is a measurement: nothing in it is asked again, kept or added to. Use the comparison it runs again."
-                .into(),
-        );
-        return;
-    }
-    let Some(col) = cmp.slots.iter().find(|c| c.slot == slot).cloned() else {
-        s.compare.problem = Some("That comparison has no such column.".into());
-        return;
-    };
-    let folder = active_folder(s);
-    let copy_root = compare_root(&store);
+    if keeping_comparison(s) || s.compare.retry_admission.is_some() { return }
+    let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == cmp_id) else { return };
+    let Some(col) = cmp.slots.iter().find(|c| c.slot == slot) else { return };
     let tm = synthetic_teammate(s, cmp.teammate_id.as_deref(), &col.route);
-    let follow_id = if col.mission_ids.len() >= 2 {
-        col.mission_ids.get(col.mission_ids.len() - 2).cloned()
-    } else {
-        None
-    };
-    let (_, origin) = slot_origin_for(&cmp, &col, folder.as_deref(), &copy_root, auto_is_on(&store));
-    match send_column_turn(tm, &col.route, &cmp.prompt, follow_id, origin) {
-        Ok(started) => {
-            s.compare.problem = cmp_store.retry(&cmp.compare_id, slot, &started.conversation_id).err()
-                .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id));
-            reload_compares(s);
-        }
-        Err(why) => {
-            let _ = cmp_store.refuse(&cmp.compare_id, slot, &why);
-            s.compare.problem = Some(why);
-            reload_compares(s);
-        }
+    let folder = active_folder(s);
+    let job = s.compare.file_work.sibling().own_workers();
+    let here = store.clone();
+    let id = cmp_id.clone();
+    s.compare.problem = None;
+    job.request((store, cmp_id, slot, folder, tm), |(store, id, slot, folder, tm)| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| admit_retry(&store, &id, slot, folder, tm)))
+            .unwrap_or_else(|_| Err("That column could not be asked again. Nothing was started.".into()))
+    });
+    s.compare.retry_admission = Some((slot, Admission { store: here, compare_id: id, job }));
+}
+
+fn admit_retry(
+    store: &crate::store::Store, id: &str, slot: CompareSlotId, folder: Option<PathBuf>,
+    tm: locust_core::engine::Teammate,
+) -> Result<ColumnReceipt, String> {
+    let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| "That column could not be asked again. Nothing was started.")?;
+    let cmp = cmp_store.get(id).map_err(|_| "That column could not be asked again. Nothing was started.")?.ok_or("That comparison is no longer here.")?;
+    if cmp.kept.is_some() { return Err("You kept one already; this conversation carries on with it.".into()) }
+    if cmp.rerun_of.is_some() {
+        return Err("A run of your benchmark is a measurement: nothing in it is asked again, kept or added to. Use the comparison it runs again.".into());
     }
+    let col = cmp.slots.iter().find(|c| c.slot == slot).ok_or("That comparison has no such column.")?;
+    let follow_id = if col.mission_ids.len() >= 2 { col.mission_ids.get(col.mission_ids.len()-2).cloned() } else { None };
+    let (_, origin) = slot_origin_for(&cmp, col, folder.as_deref(), &compare_root(store), auto_is_on(store));
+    let problem = match send_column_turn(tm, &col.route, &cmp.prompt, follow_id, origin) {
+        Ok(started) => cmp_store.retry(id, slot, &started.conversation_id).err()
+            .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
+        Err(why) => { let _ = cmp_store.refuse(id, slot, &why); Some(why) }
+    };
+    Ok(ColumnReceipt { compare: cmp_store.get(id).ok().flatten(), problem })
 }
 
 /// COMPARE_ASK_CHANNEL (main/index.ts:8073-8083, `askEveryColumn`): the message box's words, sent to every column of the
@@ -1994,31 +2026,10 @@ fn ask_compare_with(
 }
 
 pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
+    if s.compare.add_admission.is_some() { return }
     let Some(store) = s.data.clone() else { return };
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
-    let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return };
-    let Ok(Some(cmp)) = cmp_store.get(&cmp_id) else { return };
-    if cmp.rerun_of.is_some() {
-        s.compare.problem = Some(
-            "A run of your benchmark is a measurement: nothing in it is asked again, kept or added to. Use the comparison it runs again."
-                .into(),
-        );
-        return;
-    }
-    if cmp.changes {
-        s.compare.problem = Some(
-            "A comparison that changes files cannot take another model after it starts. Start a new comparison instead."
-                .into(),
-        );
-        return;
-    }
-    if cmp.slots.iter().any(|c| c.mission_ids.len() > 1) {
-        s.compare.problem = Some(
-            "This comparison went on past its first question, so another model cannot be asked the same thing. Start a new comparison instead."
-                .into(),
-        );
-        return;
-    }
+    let Some(cmp) = s.compare.compares.iter().find(|c| c.compare_id == cmp_id) else { return };
     let route = CompareRoute {
         runtime: choice.runtime,
         model: choice.model,
@@ -2030,24 +2041,44 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
         why: None,
         skill: None,
     };
-    let added = match cmp_store.add_column(&cmp.compare_id, route) {
-        Ok(c) => c,
-        Err(e) => {
-            s.compare.problem = Some(e);
-            return;
-        }
-    };
+    let tm = synthetic_teammate(s, cmp.teammate_id.as_deref(), &route);
+    let folder = active_folder(s);
+    let job = s.compare.file_work.sibling().own_workers();
+    let here = store.clone();
+    let id = cmp_id.clone();
     s.compare.problem = None;
+    job.request((store, cmp_id, route, folder, tm), |(store, id, route, folder, tm)| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| admit_model(&store, &id, route, folder, tm)))
+            .unwrap_or_else(|_| Err("That model could not be asked. Nothing was started.".into()))
+    });
+    s.compare.add_admission = Some(Admission { store: here, compare_id: id, job });
+}
+
+fn admit_model(
+    store: &crate::store::Store, id: &str, route: CompareRoute, folder: Option<PathBuf>,
+    tm: locust_core::engine::Teammate,
+) -> Result<ColumnReceipt, String> {
+    let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| "That model could not be asked. Nothing was started.")?;
+    let cmp = cmp_store.get(id).map_err(|_| "That model could not be asked. Nothing was started.")?.ok_or("That comparison is no longer here.")?;
+    if cmp.rerun_of.is_some() {
+        return Err("A run of your benchmark is a measurement: nothing in it is asked again, kept or added to. Use the comparison it runs again.".into());
+    }
+    if cmp.changes {
+        return Err("A comparison that changes files cannot take another model after it starts. Start a new comparison instead.".into());
+    }
+    if cmp.slots.iter().any(|c| c.mission_ids.len() > 1) {
+        return Err("This comparison went on past its first question, so another model cannot be asked the same thing. Start a new comparison instead.".into());
+    }
+    let added = cmp_store.add_column(id, route)?;
+    let mut problem = None;
     if let Some(col) = added.slots.last() {
-        let folder = active_folder(s);
-        let tm = synthetic_teammate(s, added.teammate_id.as_deref(), &col.route);
         let origin = Origin {
             mode: Some(locust_core::approval::Mode::Ask),
             folder: folder.clone(),
             runtime: Some(col.route.runtime.clone()),
             account: Some(col.route.account.clone()),
             slot: Some(SlotOrigin {
-                key: compare_slot_key(added.teammate_id.as_deref(), &added.compare_id, col.slot),
+                key: compare_slot_key(added.teammate_id.as_deref(), id, col.slot),
                 cwd: folder,
                 instructions: col.route.instructions.clone(),
                 skill: col.route.skill.clone(),
@@ -2056,17 +2087,12 @@ pub(super) fn add_compare_column(s: &mut State, choice: ModelChoice) {
             ..Default::default()
         };
         match send_column_turn(tm, &col.route, &added.prompt, None, origin) {
-            Ok(started) => {
-                s.compare.problem = cmp_store.add_turn(&added.compare_id, col.slot, &started.conversation_id).err()
-                    .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id));
-            }
-            Err(why) => {
-                let _ = cmp_store.refuse(&added.compare_id, col.slot, &why);
-            }
+            Ok(started) => problem = cmp_store.add_turn(id, col.slot, &started.conversation_id).err()
+                    .map(|_| locust_core::compare::admitted_receipt_problem(&started.conversation_id)),
+            Err(why) => { let _ = cmp_store.refuse(id, col.slot, &why); }
         }
     }
-    s.compare.add_model_pick = None;
-    reload_compares(s);
+    Ok(ColumnReceipt { compare: cmp_store.get(id).ok().flatten(), problem })
 }
 
 /// The web page a column's turn created, if it made one (Electron's `builtPageOf`, 0.450): the first `.html` file a
@@ -3993,13 +4019,17 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         if !railed && cmp.kept.is_none() && cmp.rerun_of.is_none() && retryable {
             // CompareView.tsx:595-605: a `.lc-button` in Keep's place.
             let slot_id = slot.slot;
-            let keeping = keeping_comparison(s);
-            let mut retry = crate::look::controls::button(&l, "Try again", crate::look::controls::Tone::Neutral, keeping)
+            let keeping = keeping_comparison(s) || s.compare.retry_admission.is_some();
+            let starting = s.compare.retry_admission.as_ref().is_some_and(|(slot, _)| *slot == slot_id);
+            let mut retry = crate::look::controls::button(&l, if starting { "Starting…" } else { "Try again" }, crate::look::controls::Tone::Neutral, keeping)
                 .key(format!("compare-retry-{}", slot.slot.as_str()))
                 .help("Ask it again, on the same model. The answer it gives takes this one's place.")
                 .shrink_weight(0.0);
             if !keeping {
-                retry = retry.on_press(move |s: &mut State| retry_column(s, slot_id));
+                let id = cmp.compare_id.clone();
+                retry = retry.on_press(move |s: &mut State| {
+                    if s.compare.active_id.as_deref() == Some(&id) { retry_column(s, slot_id); }
+                });
             }
             foot = foot.child(retry);
         } else if !railed && cmp.kept.is_none() && cmp.rerun_of.is_none() {
@@ -4306,9 +4336,10 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
             if let Some(picker) = compare_model_picker(s, &l, &choices, &selections, ADD_MODEL_PICKER, &mut judge_menus) {
                 r = r.child(picker);
             }
-            let mut button = crate::look::controls::button(&l, "Ask it too", crate::look::controls::Tone::Neutral, chosen.is_none())
+            let busy = s.compare.add_admission.is_some();
+            let mut button = crate::look::controls::button(&l, if busy { "Asking…" } else { "Ask it too" }, crate::look::controls::Tone::Neutral, chosen.is_none() || busy)
                 .key("compare-add-model");
-            if let Some(chosen) = chosen {
+            if let Some(chosen) = chosen.filter(|_| !busy) {
                 let id = cmp.compare_id.clone();
                 let key = chosen.key.clone();
                 button = button.on_press(move |s: &mut State| add_chosen_model(s, &id, &key));
