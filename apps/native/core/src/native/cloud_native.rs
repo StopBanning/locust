@@ -228,13 +228,17 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
         }));
         release_and_flush_approvals(&mut writer, &channel, &mission);
         let ended = result.unwrap_or(false);
-        let settling = ended.then(|| Settling::begin(&mission));
+        // The service must mark the task scope Settling before the native
+        // slot can accept a follow-up, so a slow count cannot be mistaken
+        // for another live agent and refused on the interactive clock.
+        let reported = prepared.report_end(ended).is_ok();
+        let settling = (ended && reported).then(|| Settling::begin(&mission));
         drop(writer);
         drop(registered);
         // Release the native run slot at the real terminal. The service
         // retains its task scope while the changes are read, so a follow-up
         // may wait for the copy instead of refusing on a clock.
-        if let Err(_why) = prepared.finish(ended) {
+        if !reported || prepared.finish(ended && reported).is_err() {
             push_relay_notice(&mission, "Locust could not confirm the cloud change.", "warning");
         }
         drop(settling);

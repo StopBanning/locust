@@ -209,7 +209,6 @@ for line in sys.stdin:
         let mut job = f.send();
         job.conversation = Some("mission_prior".into());
         let started = send_cloud(job, Origin { mode: Some(Mode::Ask), window_send_id: Some("fixture-send".into()), ..Default::default() }).unwrap();
-        cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
         let id = started.turn.unwrap();
         assert_eq!(started.conversation_id, "mission_prior");
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -217,6 +216,7 @@ for line in sys.stdin:
             assert!(Instant::now() < deadline, "The fake native cloud turn never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
+        cloud_native::BEGIN.with(|begin| begin.borrow_mut().take());
         assert_eq!(launches.load(Ordering::SeqCst), 1);
         let record = fs::read_to_string(store.write_path(&id).unwrap()).unwrap();
         assert!(record.contains("fixture answered on cloud") && record.contains("run.completed") && record.contains("fixture-send"));
