@@ -420,15 +420,20 @@ impl FolderCommits {
     /// The pull request for the branch the folder is on (`pull_requests.rs`), or `None`:
     /// not a GitHub folder, `gh` not signed in, on the default branch, or no pull request for this branch.
     pub fn pull_request(&self, folder: &Path) -> Option<crate::pull_requests::FolderPullRequest> {
+        self.pull_request_at(folder, Instant::now())
+    }
+
+    fn pull_request_at(&self, folder: &Path, now: Instant) -> Option<crate::pull_requests::FolderPullRequest> {
         let branch = git(folder, &["symbolic-ref", "--short", "-q", "HEAD"]).ok()?.trim().to_owned();
         if branch.is_empty() || !safe_branch(&branch) {
             return None;
         }
+        let ttl = Duration::from_millis(crate::pull_requests::PULL_REQUEST_CACHE_MS);
         {
             let kept = crate::invariants::lock(&self.pull_requests);
             if let Some(entry) = kept.get(folder)
                 && entry.branch == branch
-                && entry.at.elapsed() < Duration::from_millis(crate::pull_requests::PULL_REQUEST_CACHE_MS)
+                && now.saturating_duration_since(entry.at) < ttl
             {
                 return entry.found.clone();
             }
@@ -442,10 +447,12 @@ impl FolderCommits {
         } else {
             None
         };
-        crate::invariants::lock(&self.pull_requests).insert(
+        let mut kept = crate::invariants::lock(&self.pull_requests);
+        kept.retain(|_, entry| now.saturating_duration_since(entry.at) < ttl);
+        kept.insert(
             folder.to_path_buf(),
             CachedPullRequest {
-                at: Instant::now(),
+                at: now,
                 branch,
                 found: found.clone(),
             },

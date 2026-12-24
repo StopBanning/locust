@@ -364,3 +364,79 @@ fn pull_request_url_needs_https_and_a_pull_number() {
         Some("https://github.com/someone/pebble/pull/7".into())
     );
 }
+
+fn feature_repo(tag: &str) -> Temp {
+    let folder = Temp::new(tag);
+    sh(&["init", "-q", "-b", "main"], &folder.0);
+    sh(&["config", "user.email", "you@example.test"], &folder.0);
+    sh(&["config", "user.name", "You"], &folder.0);
+    sh(&["config", "commit.gpgsign", "false"], &folder.0);
+    fs::write(folder.0.join("a.txt"), "one\n").expect("write");
+    sh(&["add", "."], &folder.0);
+    sh(&["commit", "-q", "-m", "init"], &folder.0);
+    sh(&["remote", "add", "origin", "https://github.com/someone/pebble.git"], &folder.0);
+    sh(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"], &folder.0);
+    sh(&["checkout", "-q", "-b", "feat/check"], &folder.0);
+    folder
+}
+
+struct PrCountFake(Arc<Mutex<Vec<PathBuf>>>);
+impl Network for PrCountFake {
+    fn run(&self, program: &str, args: &[String], cwd: &Path) -> Result<String, String> {
+        if program == "gh" && args.first().map(String::as_str) == Some("auth") {
+            return Ok("Logged in".into());
+        }
+        if program == "gh" && args.first().map(String::as_str) == Some("pr") {
+            self.0.lock().unwrap().push(cwd.to_path_buf());
+            return Ok(r#"{"number":7,"url":"https://github.com/someone/pebble/pull/7","state":"OPEN","isDraft":false}"#.into());
+        }
+        Err("unexpected call".into())
+    }
+}
+
+#[test]
+fn pull_request_cache_prunes_expired_folders_while_keeping_fresh_ones() {
+    let views = Arc::new(Mutex::new(Vec::new()));
+    let c = FolderCommits::new(Box::new(PrCountFake(views.clone())));
+    let t0 = Instant::now();
+
+    let repos: Vec<Temp> = (0..15).map(|i| feature_repo(&format!("old-{i}"))).collect();
+    for repo in &repos {
+        assert_eq!(c.pull_request_at(&repo.0, t0).map(|p| p.number), Some(7));
+    }
+    assert_eq!(crate::invariants::lock(&c.pull_requests).len(), 15);
+
+    // After the 1-minute cache TTL, looking up a fresh folder prunes all expired folders.
+    let fresh = feature_repo("fresh");
+    let t1 = t0 + Duration::from_millis(crate::pull_requests::PULL_REQUEST_CACHE_MS);
+    assert_eq!(c.pull_request_at(&fresh.0, t1).map(|p| p.number), Some(7));
+    assert_eq!(
+        crate::invariants::lock(&c.pull_requests).len(),
+        1,
+        "expired folder pull-request cache entries must be pruned while keeping fresh ones"
+    );
+    let calls_before = views.lock().unwrap().len();
+    assert_eq!(c.pull_request_at(&fresh.0, t1).map(|p| p.number), Some(7));
+    assert_eq!(views.lock().unwrap().len(), calls_before, "fresh folder must stay cached");
+}
+
+#[test]
+fn pull_request_cache_does_not_drop_unexpired_folder_early() {
+    let views = Arc::new(Mutex::new(Vec::new()));
+    let c = FolderCommits::new(Box::new(PrCountFake(views.clone())));
+    let t0 = Instant::now();
+
+    let hot = feature_repo("hot");
+    assert_eq!(c.pull_request_at(&hot.0, t0).map(|p| p.number), Some(7));
+    let hot_views = || views.lock().unwrap().iter().filter(|p| *p == &hot.0).count();
+    assert_eq!(hot_views(), 1);
+
+    let mid = t0 + Duration::from_millis(crate::pull_requests::PULL_REQUEST_CACHE_MS / 2);
+    let others: Vec<Temp> = (0..10).map(|i| feature_repo(&format!("other-{i}"))).collect();
+    for repo in &others {
+        assert_eq!(c.pull_request_at(&repo.0, mid).map(|p| p.number), Some(7));
+    }
+
+    assert_eq!(c.pull_request_at(&hot.0, mid).map(|p| p.number), Some(7));
+    assert_eq!(hot_views(), 1, "unexpired folder entry must not be evicted before one minute");
+}
