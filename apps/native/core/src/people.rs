@@ -1162,8 +1162,12 @@ thread_local! {
 /// Team card ownership: read Electron without writing it and prefer the native assignment when both files name a turn.
 pub fn roster_owners(store: &Store, native: &Value) -> std::collections::HashMap<String, String> {
     let electron = kept_json(&store.electron().join("teammates.json"));
-    let mut owners = std::collections::HashMap::new();
-    for file in electron.iter().map(|v| v.as_ref()).chain(std::iter::once(native)) {
+    owners_from_profiles(electron.as_deref(), native)
+}
+
+fn owners_from_profiles(electron: Option<&Value>, native: &Value) -> HashMap<String, String> {
+    let mut owners = HashMap::new();
+    for file in electron.into_iter().chain(std::iter::once(native)) {
         for (mission, value) in file["missionOwners"].as_object().into_iter().flatten() {
             if let Some(who) = value.as_str() && crate::ledger::safe_id(mission) {
                 owners.insert(mission.clone(), who.to_owned());
@@ -1171,6 +1175,36 @@ pub fn roster_owners(store: &Store, native: &Value) -> std::collections::HashMap
         }
     }
     owners
+}
+
+/// The history reader uses a single pair of profile reads for its owner IDs
+/// and names. A missing Electron file is ordinary; an unreadable existing
+/// one is not a known empty import (the window keeps the preceding snapshot).
+pub fn presentation_owners(store: &Store) -> Result<(HashMap<String, String>, HashMap<String, String>), String> {
+    let native = team(store)?;
+    let path = store.electron().join("teammates.json");
+    const UNREADABLE: &str = "The teammates file could not be read.";
+    let electron = match std::fs::metadata(&path) {
+        Ok(_) => Some(kept_json(&path).filter(|t| t["teammates"].is_array()
+            && t.get("missionOwners").is_none_or(Value::is_object)).ok_or(UNREADABLE)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err(UNREADABLE.into()),
+    };
+    if native.get("missionOwners").is_some_and(|m| !m.is_object()) {
+        return Err(UNREADABLE.into());
+    }
+    let ids = owners_from_profiles(electron.as_deref(), &native);
+    let mut names = HashMap::new();
+    for file in electron.as_deref().into_iter().chain(std::iter::once(&native)) {
+        for row in file["teammates"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(name)) = (row["teammateId"].as_str(), row["name"].as_str()) {
+                names.insert(id, name);
+            }
+        }
+    }
+    let by_mission = ids.iter().filter_map(|(mission, id)|
+        names.get(id.as_str()).map(|name| (mission.clone(), (*name).to_owned()))).collect();
+    Ok((ids, by_mission))
 }
 
 /// Every conversation turn's owner by name, read once: the native file's owners over Electron's (read only), and each

@@ -34,6 +34,9 @@ fn window_with_editor(
     }
     store.save_json("teammates.json", &json!({"schemaVersion":1,"teammates":[teammate]})).unwrap();
     let mut s = State::default();
+    // Thread receives a landed teammate prop (Thread.tsx:1872–1878).
+    // The old disk assertions below still read the actual file.
+    s.people_panel.team = people::team(&store).unwrap();
     s.data = Some(store);
     s.teammates = vec![Teammate {
         id: "tm_ada".into(), name: "Ada".into(), role: "Research & Briefs".into(), runtime: None, model: None,
@@ -449,4 +452,111 @@ fn the_saved_interview_note_keeps_electrons_status_and_pretty_wrapping() {
         }
     }
     assert!(witnessed > 0, "exercise a width at which pretty wrapping changes the saved line");
+}
+
+
+// Thread.tsx:1872–1878, InstructionsCard.tsx:27–50: current instructions
+// are a prop from the last roster answer, not a read during rendering.
+#[test]
+fn job216_interview_keeps_its_landed_instructions_while_the_profile_is_unknown() {
+    let (_root, rt) = window(Some(PRIOR));
+    let mut rt = Box::new(rt);
+    assert!(said(&rt, "They take the place of the instructions Ada has now."));
+    let store = rt.state.data.as_ref().unwrap().clone();
+    std::fs::write(store.root().join("teammates.json"), b"{not a profile").unwrap();
+    rt.invalidate();
+    frame(&mut rt);
+    assert!(said(&rt, "They take the place of the instructions Ada has now."),
+        "a redraw cannot erase the last landed instructions");
+    assert_eq!(element(&rt, "instructions-card-input").text.as_deref(), Some(WRITTEN));
+    rt.update(|s, _| { s.people_panel.team["teammates"][0].as_object_mut().unwrap().remove("instructions"); });
+    frame(&mut rt);
+    assert!(!said(&rt, "They take the place of the instructions Ada has now."),
+        "a real new roster answer may say that there are no prior instructions");
+}
+
+#[test]
+fn job216_a_cold_interview_does_not_claim_an_unknown_profile_has_no_instructions() {
+    let (_root, rt) = window(Some(PRIOR));
+    let mut rt = Box::new(rt);
+    let last = rt.state.people_panel.team.clone();
+    rt.update(|s,_| {
+        s.instructions_card = Default::default();
+        s.people_panel.team = serde_json::Value::Null;
+    });
+    frame(&mut rt);
+    assert!(rt.find("instructions-card-save").is_none(), "no teammate prop yet");
+    rt.update(move |s,_| s.people_panel.team = last.clone());
+    frame(&mut rt);
+    assert!(rt.find("instructions-card-save").is_some());
+    assert!(said(&rt, "They take the place of the instructions Ada has now."));
+}
+
+// App.tsx:3915–3938: the roster reply owns the profile that the thread
+// renders. A file changing after that worker read is not a second read.
+#[test]
+fn job216_roster_receipt_lands_the_profile_read_on_its_worker() {
+    let (_root, rt) = window(Some(PRIOR));
+    let mut rt = Box::new(rt);
+    rt.state.engine = Some(Kind::Native);
+    rt.state.browser.initialized = true;
+    let store = rt.state.data.as_ref().unwrap().clone();
+    let mut newer = rt.state.people_panel.team.clone();
+    newer["teammates"][0]["hue"] = json!("blue");
+    newer["teammates"][0]["createdAt"] = json!("2026-11-01T00:00:00Z");
+    newer["teammates"][0]["instructions"] = json!("The roster worker read this.");
+    store.save_json("teammates.json", &newer).unwrap();
+    let (entered, entry) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let (wake, woke) = std::sync::mpsc::channel();
+    rt.state.team.set_waker(Arc::new(move || { let _ = wake.send(()); }));
+    rt.state.team_read_hold = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    rt.update(|s,_| crate::load_team_for(s, Some(Kind::Native)));
+    entry.recv_timeout(Duration::from_secs(30)).expect("the roster worker read its profile");
+    std::fs::write(store.root().join("teammates.json"), b"{not a profile").unwrap();
+    frame(&mut rt);
+    assert!(said(&rt, "They take the place of the instructions Ada has now."));
+    // Keys remain live during the held request.
+    edit(&mut rt, "My editor still works.");
+    release.send(()).unwrap();
+    if rt.state.team.is_pending() {
+        woke.recv_timeout(Duration::from_secs(30)).expect("the roster answer wakes the window");
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,_| crate::poll_team(s));
+        frame(&mut rt);
+        if rt.state.people_panel.team["teammates"][0]["instructions"] == "The roster worker read this." { break; }
+        assert!(std::time::Instant::now() < deadline, "the worker's roster profile did not land");
+        std::thread::yield_now();
+    }
+    assert_eq!(element(&rt, "instructions-card-input").text.as_deref(), Some("My editor still works."));
+}
+
+
+#[test]
+fn job216_an_unread_profile_in_a_roster_reply_does_not_replace_the_last_one() {
+    let (_root, rt) = window(Some(PRIOR));
+    let mut rt = Box::new(rt);
+    let store = rt.state.data.as_ref().unwrap().clone();
+    let mut other = rt.state.people_panel.team.clone();
+    other["teammates"][0]["instructions"] = json!("An unasked later disk write.");
+    store.save_json("teammates.json", &other).unwrap();
+    rt.state.engine = Some(Kind::Door);
+    let roster = rt.state.teammates.clone();
+    // A door can return teammate rows without the Native profile it could
+    // not read. This is the actual Latest receipt handling, not a new reader.
+    rt.state.team.request(roster, |roster| Ok((Kind::Door, roster, None)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rt.state.team.is_pending() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    rt.update_if(|s,_| crate::poll_team(s));
+    frame(&mut rt);
+    assert_eq!(rt.state.people_panel.team["teammates"][0]["instructions"], PRIOR);
+    assert!(said(&rt, "They take the place of the instructions Ada has now."));
 }

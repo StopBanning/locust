@@ -1122,18 +1122,33 @@ fn door_roster() -> Result<Vec<Teammate>, String> {
     Engine::local().and_then(|engine| engine.teammates())
 }
 
-fn choose_engine() -> Result<(Kind, Vec<Teammate>), String> {
-    let chosen = native::choose(
-        native::forced(),
-        door_roster,
-        native::load_roster,
-    )?;
-    if chosen.0 == Kind::Native {
+/// App.tsx:3915–3938 lands the roster and its profile together. The worker
+/// owns the disk read for the native roster, its looks, and its saved instructions.
+fn read_team(held: Option<Kind>, store: Option<store::Store>) -> Result<(Kind, Vec<Teammate>, Option<serde_json::Value>), String> {
+    let store = store.or_else(native::store);
+    let mut profile = None;
+    let mut read_native = || {
+        let Some(store) = &store else { return native::load_roster() };
+        let raw = people::team(store)?;
+        let roster = native::parse_roster(&raw.to_string())?;
+        profile = Some(raw);
+        Ok(roster)
+    };
+    let choose = held.is_none();
+    let (kind, roster) = match held {
+        Some(Kind::Native) => read_native().map(|team| (Kind::Native, team)),
+        Some(Kind::Door) => door_roster().map(|team| (Kind::Door, team)),
+        None => native::choose(native::forced(), door_roster, read_native),
+    }?;
+    if choose && kind == Kind::Native {
         join_engine(true);
         open_door();
         open_phone();
     }
-    Ok(chosen)
+    if kind == Kind::Door {
+        profile = store.as_ref().and_then(|store| people::team(store).ok());
+    }
+    Ok((kind, roster, profile))
 }
 
 /// Plan E3: this process joins the one engine, starting it when none answers, so a turn begun in the window, Quick Ask,
@@ -1180,12 +1195,40 @@ fn load_team_for(s: &mut State, held_engine: Option<Kind>) {
     s.load_error = None;
     s.status = "Loading teammates…".into();
     s.status_tone = StatusTone::Muted;
-    s.team.request(held_engine, |kind| match kind {
-        Some(Kind::Native) => native::load_roster().map(|team| (Kind::Native, team)),
-        Some(Kind::Door) => door_roster().map(|team| (Kind::Door, team)),
-        None => choose_engine(),
+    #[cfg(test)]
+    let hold = s.team_read_hold.take();
+    s.team.request((held_engine, s.data.clone()), move |(kind, store)| {
+        let answer = read_team(kind, store);
+        #[cfg(test)]
+        if let Some(hold) = hold { hold(); }
+        answer
     });
     refresh_recent(s);
+}
+
+fn poll_team(s: &mut State) -> bool {
+    if let Some(result) = s.team.take() {
+        startup_mark!("team");
+        match result {
+            Ok((kind, team, profile)) => {
+                let changed_engine = s.engine != Some(kind);
+                s.engine = Some(kind);
+                // An unreadable profile is not an empty roster's instructions.
+                // Keep the previous raw answer; never reread the files on this poll.
+                apply_team_inner(s, team, profile, false);
+                // The first list was asked before the engine was known; native reads its own folder too.
+                if changed_engine && !list_read_holds(s) {
+                    refresh_recent(s);
+                }
+            }
+            Err(error) => {
+                s.status = error.clone();
+                s.status_tone = StatusTone::Red;
+                s.load_error = Some(error);
+            }
+        }
+        true
+    } else { false }
 }
 
 fn setup(s: &mut State, waker: Waker) {
@@ -2111,6 +2154,12 @@ fn list_read_holds(s: &State) -> bool {
             || native::store().and_then(|store| store.ledger_dir().ok()).is_some_and(|dir| dir.is_dir()))
 }
 
+type OwnerNames = (HashMap<String, String>, HashMap<String, String>);
+
+fn recent_owner_answer(store: Option<&store::Store>, last: OwnerNames) -> OwnerNames {
+    store.and_then(|store| people::presentation_owners(store).ok()).unwrap_or(last)
+}
+
 fn refresh_recent(s: &mut State) {
     if s.demo {
         return;
@@ -2121,7 +2170,12 @@ fn refresh_recent(s: &mut State) {
     let on_native = s.engine == Some(Kind::Native);
     s.recents.cancel();
     // The window's first list is the newest screenful, and the whole list is read right behind it (ledger_warming.rs).
-    s.recents.request_staged(on_native, |on_native, first| {
+    // A refused profile read is not a known empty owner map. Capture the
+    // last landed IDs and names with the request, just like the list itself.
+    let last_owners = s.mission_owners.clone();
+    let last_names = s.recent.iter().filter(|row| last_owners.contains_key(&row.id) && !row.teammate.is_empty())
+        .map(|row| (row.id.clone(), row.teammate.clone())).collect::<HashMap<_, _>>();
+    s.recents.request_staged((on_native, last_owners, last_names), |(on_native, last_owners, last_names), first| {
         // Electron's folder (read-only) and native's own, merged newest first; native rows are marked.
         let listed = if first { native::list_first(on_native) } else { native::list_recent(native::MAX_LISTED_MISSIONS, on_native) };
         if let Some(listed) = listed {
@@ -2130,8 +2184,8 @@ fn refresh_recent(s: &mut State) {
                 locust_core::diagnostic_log::this_session().check_read(store.root(), listed.summaries.iter().map(|m| m.mission_id.as_str()));
             }
             // The teammate each conversation belongs to, by name, as Electron's list shows it; the agent when unknown.
-            let owners = native::store().map(|store| locust_core::people::owner_names(&store)).unwrap_or_default();
             let store_opt = native::store();
+            let (mission_owners, owners) = recent_owner_answer(store_opt.as_ref(), (last_owners, last_names));
             let workroom_messages = store_opt
                 .as_ref()
                 .map(|st| {
@@ -2140,16 +2194,6 @@ fn refresh_recent(s: &mut State) {
                         .messages
                         .into_iter()
                         .map(|m| (m.message_id.clone(), m))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mission_owners = store_opt
-                .as_ref()
-                .and_then(|st| locust_core::people::team(st).ok())
-                .and_then(|t| t["missionOwners"].as_object().cloned())
-                .map(|obj| {
-                    obj.into_iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2205,7 +2249,7 @@ fn refresh_recent(s: &mut State) {
             rows: Engine::local()?.conversations()?,
             summaries: HashMap::new(),
             workroom_messages: HashMap::new(),
-            mission_owners: HashMap::new(),
+            mission_owners: last_owners,
             relay_hop_cap: locust_core::workspace_settings::DEFAULT_RELAY_HOP_CAP,
             local: false,
             total: None,
@@ -2356,15 +2400,15 @@ fn take_team_connectors(s: &mut State, team: serde_json::Value) {
 }
 
 fn apply_team(s: &mut State, team: Vec<Teammate>) {
-    apply_team_inner(s, team, None);
+    apply_team_inner(s, team, None, true);
 }
 
 /// A worker has already read the roster used for the reply; do not read it again on the window thread.
 fn apply_team_loaded(s: &mut State, team: Vec<Teammate>, loaded: serde_json::Value) {
-    apply_team_inner(s, team, Some(loaded));
+    apply_team_inner(s, team, Some(loaded), false);
 }
 
-fn apply_team_inner(s: &mut State, team: Vec<Teammate>, loaded: Option<serde_json::Value>) {
+fn apply_team_inner(s: &mut State, team: Vec<Teammate>, loaded: Option<serde_json::Value>, read_if_missing: bool) {
     let selected = s.teammates.get(s.selected).map(|t| t.id.clone());
     for old in &s.teammates {
         let same_runtime = team
@@ -2383,7 +2427,7 @@ fn apply_team_inner(s: &mut State, team: Vec<Teammate>, loaded: Option<serde_jso
     if let Some(loaded) = loaded {
         s.looks = native::parse_looks(&loaded.to_string());
         take_team_connectors(s, loaded);
-    } else {
+    } else if read_if_missing {
         sync_teammate_connectors(s);
         s.looks = native::load_looks();
     }
@@ -3528,26 +3572,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
         }
     }
 
-    if let Some(result) = s.team.take() {
-        changed = true;
-        startup_mark!("team");
-        match result {
-            Ok((kind, team)) => {
-                let changed_engine = s.engine != Some(kind);
-                s.engine = Some(kind);
-                apply_team(s, team);
-                // The first list was asked before the engine was known; native reads its own folder too.
-                if changed_engine && !list_read_holds(s) {
-                    refresh_recent(s);
-                }
-            }
-            Err(error) => {
-                s.status = error.clone();
-                s.status_tone = StatusTone::Red;
-                s.load_error = Some(error);
-            }
-        }
-    }
+    changed |= poll_team(s);
 
     // A covering page (such as Settings) still shows the pending flight in the sidebar
     // and running count. Only move its slot once settled, and never take it through

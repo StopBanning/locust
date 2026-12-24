@@ -574,7 +574,9 @@ pub(super) struct State {
     pub(super) calls: crate::call_words::ThreadCalls,
     pub(super) voice: crate::voice_panel::Panel,
     pub(super) opening: Latest<Result<Reply, String>>,
-    pub(super) team: Latest<Result<(Kind, Vec<Teammate>), String>>,
+    pub(super) team: Latest<Result<(Kind, Vec<Teammate>, Option<serde_json::Value>), String>>,
+    #[cfg(test)]
+    pub(super) team_read_hold: Option<Box<dyn FnOnce() + Send>>,
     pub(super) sending: Latest<Result<Started, String>>,
     pub(super) send_waker: Option<Waker>,
     pub(super) send_origin: Option<send_away::Origin>,
@@ -1037,6 +1039,8 @@ impl Default for State {
             voice: crate::voice_panel::Panel::live(),
             opening: Latest::default(),
             team: Latest::default(),
+            #[cfg(test)]
+            team_read_hold: None,
             // A start is held until its host answers, so a few of them would fill the workers everything else shares.
             sending: Latest::default().own_workers(),
             send_waker: None,

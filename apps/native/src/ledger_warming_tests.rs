@@ -319,7 +319,7 @@ fn history_waits_for_the_recorded_owners_folder_when_the_team_is_still_landing()
     let (release, paused) = mpsc::channel();
     f.state.team.request((), move |()| {
         paused.recv_timeout(Duration::from_secs(60)).expect("the fixture did not release its team");
-        Ok((Kind::Native, vec![owner]))
+        Ok((Kind::Native, vec![owner], None))
     });
     let _ = stage(&mut f.state, listing);
     assert!(warming(&f.state));

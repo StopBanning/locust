@@ -53,7 +53,7 @@ fn first_read(s: &State) -> std::sync::mpsc::Sender<()> {
 
 /// The team lands as `kind`'s, and the window polls once.
 fn team_lands_as(s: &mut State, kind: Kind) {
-    s.team.request((), move |()| Ok((kind, Vec::new())));
+    s.team.request((), move |()| Ok((kind, Vec::new(), None)));
     let until = std::time::Instant::now() + Duration::from_secs(10);
     while s.team.is_pending() && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(2));
