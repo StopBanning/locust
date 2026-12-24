@@ -60,9 +60,6 @@ apps/desktop/src/main/a-branch-lands-as-one-commit.test.ts	drafts one ask plainl
 apps/desktop/src/main/a-brief-between-teammates-arrives-whole.test.ts	of a real brief's length is delivered as written	yes
 apps/desktop/src/main/a-brief-between-teammates-arrives-whole.test.ts	is cut only past 6,000 characters, and says so with a mark	yes
 apps/desktop/src/main/a-brief-between-teammates-arrives-whole.test.ts	fits what the store keeps and what a teammate is sent	yes
-apps/desktop/src/main/a-browser-opens-locust-without-a-code-to-carry.test.ts	reads a GitHub ticket, Open in your browser’s code and a plain code, and keeps none in the address	yes
-apps/desktop/src/main/a-browser-opens-locust-without-a-code-to-carry.test.ts	opens with every way in: GitHub where the relay offers it, a code, and where to get Locust	yes
-apps/desktop/src/main/a-browser-opens-locust-without-a-code-to-carry.test.ts	says what GitHub’s sign-in ended in on a page with no script, every word escaped	yes
 apps/desktop/src/main/a-browser-signs-in-with-github-and-opens-locust.test.ts	lets in a browser with a ticket and the account’s own token, with the full window	yes
 apps/desktop/src/main/a-browser-signs-in-with-github-and-opens-locust.test.ts	refuses another account or a token GitHub does not know, and pairs nothing	yes
 apps/desktop/src/main/a-browser-signs-in-with-github-and-opens-locust.test.ts	signing out lets the account go: the relay forgets it and gives no more tickets	yes
@@ -626,14 +623,6 @@ apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	is found 
 apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	is taken once, and let go after a minute nobody took it	yes
 apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	is the installed copy, started by a person	no
 apps/desktop/src/main/a-link-opens-locust-with-a-message-ready.test.ts	is never a test's copy, a development build, or another system	no
-apps/desktop/src/main/a-linux-copy-updates-the-way-it-was-installed.test.ts	is an AppImage when the AppImage runtime names its file	yes
-apps/desktop/src/main/a-linux-copy-updates-the-way-it-was-installed.test.ts	is a .deb or an .rpm by the package-type file electron-builder leaves beside the app's archive	yes
-apps/desktop/src/main/a-linux-copy-updates-the-way-it-was-installed.test.ts	is not installed at all when neither says so, or the file names something else	yes
-apps/desktop/src/main/a-linux-copy-updates-the-way-it-was-installed.test.ts	hands a .deb copy the feed's .deb, and an .rpm copy its .rpm, as full addresses	yes
-apps/desktop/src/main/a-linux-copy-updates-the-way-it-was-installed.test.ts	leaves the Linux update test seam off by default, and activates it only on an AppImage copy	yes
-apps/desktop/src/main/a-linux-copy-updates-the-way-it-was-installed.test.ts	reads a test feed only from this machine, never from anywhere else	yes
-apps/desktop/src/main/a-linux-copy-updates-the-way-it-was-installed.test.ts	never downloads or installs, and says the new version is out with its package	yes
-apps/desktop/src/main/a-linux-copy-updates-the-way-it-was-installed.test.ts	says nothing to download when it is up to date	yes
 apps/desktop/src/main/a-locked-file-is-not-a-permission-problem.test.ts	names a locked file as a lock, with no prefix to move	yes
 apps/desktop/src/main/a-locked-file-is-not-a-permission-problem.test.ts	still names an unwritable folder as one	yes
 apps/desktop/src/main/a-locked-file-is-not-a-permission-problem.test.ts	reads the same EPERM as a folder problem off Windows, where a lock does not look like this	yes
@@ -649,11 +638,6 @@ apps/desktop/src/main/a-long-answer-is-not-too-much-to-record.test.ts	accepts a 
 apps/desktop/src/main/a-long-answer-is-not-too-much-to-record.test.ts	writes them as one unbroken run, and the next append continues it	yes
 apps/desktop/src/main/a-long-answer-is-not-too-much-to-record.test.ts	splits on total size too, not only on count	yes
 apps/desktop/src/main/a-long-answer-is-not-too-much-to-record.test.ts	still refuses an event it could not read back, before writing any of them	yes
-apps/desktop/src/main/a-long-antigravity-answer-comes-back-whole.test.ts	reads the server's steps as the server writes them	yes
-apps/desktop/src/main/a-long-antigravity-answer-comes-back-whole.test.ts	is recorded whole: the gap in the transcript is filled from the step, asked for from that step on	yes
-apps/desktop/src/main/a-long-antigravity-answer-comes-back-whole.test.ts	keeps the gap, drawn as before, when the server cannot say	yes
-apps/desktop/src/main/a-long-antigravity-answer-comes-back-whole.test.ts	is read again after a read of the transcript fails once (2026-10-10 sweep)	yes
-apps/desktop/src/main/a-long-antigravity-answer-comes-back-whole.test.ts	asks the server nothing when nothing is missing	yes
 apps/desktop/src/main/a-long-command-does-not-stop-the-run.test.ts	is recorded, cut to fit with both ends kept, and the run goes on	yes
 apps/desktop/src/main/a-long-conversation-goes-by-file.test.ts	a stopped run with a long task: refused before, handed over now	yes
 apps/desktop/src/main/a-long-conversation-goes-by-file.test.ts	beside a reply, the task is not clipped, and the reply is whole	yes
@@ -944,24 +928,6 @@ apps/desktop/src/main/a-pull-request-shows-in-the-header.test.ts	says it in a li
 apps/desktop/src/main/a-pull-request-shows-in-the-header.test.ts	is the one for the branch the folder is on, asked of gh from that branch (0.731: a fork’s too)	yes
 apps/desktop/src/main/a-pull-request-shows-in-the-header.test.ts	is nothing on the default branch, on a branch with none, or when gh is signed out -- and gh is not asked on main	yes
 apps/desktop/src/main/a-pull-request-shows-in-the-header.test.ts	is kept a minute, asked again for another branch, and asked again after a sign-in	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	is the step holding for an answer, with the ids an answer has to name	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	is nothing once answered	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	is exactly the one Antigravity's own window sent for the same choice	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	carries words written in, and a skip, the way the card offers them	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	uses the plain-HTTP port, passing over the TLS one's refusal, and sends the CLI's token	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	says why when Antigravity refuses the answer, in the server's own words	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	raises Locust's question card: the question in words, its options, a skip, and who is asking	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	answers it through Antigravity: the option picked, by its id	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	sends words written in, and Skip as a skip	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	takes the card down when it was answered in Antigravity's own window	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	never takes a run that is waiting on the person for one that went quiet	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	still shows the question when the waiting step cannot be found -- and says to answer it in Antigravity	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	takes the card down when the run ends with it still up	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	says so in the thread when Antigravity would not take the answer, and keeps the card	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	forwards a question's answers, which used to be dropped as a denial	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	refuses answers that are not lists of words, and a message with no id	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	is what the decide handler reads, and Antigravity is asked too	yes
-apps/desktop/src/main/a-question-antigravity-asks.test.ts	still reads anything but a recognized decision as a denial	yes
 apps/desktop/src/main/a-question-card-grows-with-the-reply.test.ts	grows the card and the person's message at each step	yes
 apps/desktop/src/main/a-question-card-grows-with-the-reply.test.ts	is what the card and the bubble are set in	yes
 apps/desktop/src/main/a-queued-message-survives-closing-locust.test.ts	A fresh reader recovers exact words, attachments and their conversation.	yes
@@ -1769,37 +1735,6 @@ apps/desktop/src/main/antigravity-is-found-on-a-mac.test.ts	is found where insta
 apps/desktop/src/main/antigravity-is-found-on-a-mac.test.ts	is found on PATH when --dir put it elsewhere	yes
 apps/desktop/src/main/antigravity-is-found-on-a-mac.test.ts	is not found where there is none, and a relative PATH entry is not searched (control)	yes
 apps/desktop/src/main/antigravity-is-found-on-a-mac.test.ts	on Windows, still looks only where install.ps1 puts it, not in ~/.local/bin (control)	yes
-apps/desktop/src/main/antigravity-mission.test.ts	says the agent may already be working, and not to send it again	yes
-apps/desktop/src/main/antigravity-mission.test.ts	reads the token and version off the server's own command line, and only Antigravity's	yes
-apps/desktop/src/main/antigravity-mission.test.ts	looks under both spellings of the install folder	yes
-apps/desktop/src/main/antigravity-mission.test.ts	picks the listening port that speaks the RPC, not the one that drops the connection	yes
-apps/desktop/src/main/antigravity-mission.test.ts	maps any model to a tier, defaulting to flash	yes
-apps/desktop/src/main/antigravity-mission.test.ts	refuses, recording nothing, when Antigravity is not open	yes
-apps/desktop/src/main/antigravity-mission.test.ts	refuses, naming the folder, when Antigravity has not opened the workspace	yes
-apps/desktop/src/main/antigravity-mission.test.ts	opens the conversation with the project id, records the mission, and follows the transcript to the final answer	yes
-apps/desktop/src/main/antigravity-mission.test.ts	a follow-up sends into the same conversation and reads only the lines after the earlier turns	yes
-apps/desktop/src/main/antigravity-mission.test.ts	says the agent may be asking, long before the timeout and without ending the run	yes
-apps/desktop/src/main/antigravity-mission.test.ts	says a turn Antigravity took has not started, once, without ending the run	yes
-apps/desktop/src/main/antigravity-mission.test.ts	says nothing of the kind once the turn has written a line	yes
-apps/desktop/src/main/antigravity-mission.test.ts	says it once, not on every tick	yes
-apps/desktop/src/main/antigravity-mission.test.ts	never lets the notice sit at or past the ending, where it would be dead code	yes
-apps/desktop/src/main/antigravity-mission.test.ts	says nothing while the agent is still writing	yes
-apps/desktop/src/main/antigravity-mission.test.ts	gives up when the agent writes nothing for too long, as a failure and not a completion	yes
-apps/desktop/src/main/antigravity-mission.test.ts	stopping stops the watch and says the agent may still be working	yes
-apps/desktop/src/main/antigravity-mission.test.ts	one live mission per teammate	yes
-apps/desktop/src/main/antigravity-mission.test.ts	says a busy teammate is busy, so a relayed reply is held and not dropped (A2.19)	yes
-apps/desktop/src/main/antigravity-mission.test.ts	says every slot being taken is busy too, and which kind	yes
-apps/desktop/src/main/antigravity-mission.test.ts	refuses a teammate at their monthly limit before Antigravity is even asked, and it is not 'busy'	yes
-apps/desktop/src/main/antigravity-mission.test.ts	ends the run and says so, instead of polling on with nobody recording	yes
-apps/desktop/src/main/antigravity-mission.test.ts	says the run ended, as every other end does	yes
-apps/desktop/src/main/antigravity-mission.test.ts	does NOT advance past events it failed to write	yes
-apps/desktop/src/main/antigravity-mission.test.ts	leaves a healthy run completely alone	yes
-apps/desktop/src/main/antigravity-mission.test.ts	reads the change behind a file the agent named and puts it after its own events, in sequence	yes
-apps/desktop/src/main/antigravity-mission.test.ts	says nothing when nothing changed, and nothing when it could not look first	yes
-apps/desktop/src/main/antigravity-mission.test.ts	from a folder two Antigravity runs shared, says the reading names nobody rather than counting it	yes
-apps/desktop/src/main/antigravity-mission.test.ts	polls four times a second by default	yes
-apps/desktop/src/main/antigravity-mission.test.ts	reads the transcript only when its size or time has moved	yes
-apps/desktop/src/main/antigravity-mission.test.ts	reads every time when the file cannot be stated, as before	yes
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	is a runtime whose events the host reads	yes
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	carries an app tier, or an id with its effort on the end, to a model and an effort; the effort chosen in the box wins	yes
 apps/desktop/src/main/antigravity-runs-through-its-cli.test.ts	sends an Orchestrator model with no effort at all, even one left over from another model	yes
@@ -3172,15 +3107,6 @@ apps/desktop/src/main/talk-runs-on-a-mac.test.ts	gives the window the microphone
 apps/desktop/src/main/talk-runs-on-a-mac.test.ts	asks the Mac's own say for the preview's hello, and PowerShell on Windows	yes
 apps/desktop/src/main/talk-runs-on-a-mac.test.ts	gets a WAV from the Mac's say, as the preview checks it	yes
 apps/desktop/src/main/talk-runs-on-a-mac.test.ts	leaves no Windows-only gate on a call, a preview or the microphone; Talk's keys stay Windows' for now	no
-apps/desktop/src/main/talk-starts-from-any-app.test.ts	are Ctrl or Alt, Shift if wanted, then a letter, digit, F-key or Space	yes
-apps/desktop/src/main/talk-starts-from-any-app.test.ts	come from a key press in Ctrl, Alt, Shift order, and not while only modifiers are down	yes
-apps/desktop/src/main/talk-starts-from-any-app.test.ts	are Ctrl+Alt+Space until the person chooses others, taken once Talk could start	yes
-apps/desktop/src/main/talk-starts-from-any-app.test.ts	say so when another app holds them, and are tried again at the next check	yes
-apps/desktop/src/main/talk-starts-from-any-app.test.ts	change to the person’s own at once, the old ones given back, and stay off once turned off	yes
-apps/desktop/src/main/talk-starts-from-any-app.test.ts	read the kept keys, and the default for anything a person could not have chosen	yes
-apps/desktop/src/main/talk-starts-from-any-app.test.ts	press Talk through the window when Windows hears them	yes
-apps/desktop/src/main/talk-starts-from-any-app.test.ts	are given back when Locust quits	yes
-apps/desktop/src/main/talk-starts-from-any-app.test.ts	are none of the person’s in a test drive’s window, which takes only keys it names	yes
 apps/desktop/src/main/teammate-knows-its-connectors.test.ts	names them when the machine has any	yes
 apps/desktop/src/main/teammate-knows-its-connectors.test.ts	says nothing when there are none, rather than an empty heading	yes
 apps/desktop/src/main/teammate-knows-its-connectors.test.ts	keeps the person words last, so the ask still reads closest to the asking	yes

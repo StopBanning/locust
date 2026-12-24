@@ -38,7 +38,7 @@ until it is listed here.
 | Skills from GitHub | `api.github.com` and `raw.githubusercontent.com`, for the public repository you name | When you press Look, Look for changes, or Keep in Settings > Teammates |
 | Voice typing's one-time files | `github.com/ggml-org/whisper.cpp`, `huggingface.co/ggerganov/whisper.cpp`, and their download CDNs | On Windows x64, only when you press Download in the microphone's first-use prompt |
 | OpenAI voice typing | `https://api.openai.com/v1/audio/transcriptions` | Only after choosing Your OpenAI account, saving your API key, allowing audio upload, and recording with the microphone |
-| A web page a teammate made, open in the preview | Electron: eight public hosts, for libraries and fonts only; Rust: none | While the page is open |
+| A web page a teammate made, open in the preview | eight public hosts, for libraries and fonts only | While the page is open |
 | A voice call (Talk, beside the microphone) | OpenAI's voice service, at the media address the call's answer names | On Windows, only while a call you started is on |
 | Scout's looks (a teammate that keeps watch) | GitHub, through your own GitHub CLI; then Scout's own model, through its agent (free: OpenCode's) | Only after you turn Scout on, every 10, 30 or 60 minutes while Locust runs, and its model only when something is new |
 | Pictures on a GitHub issue | `github.com/user-attachments` and `githubusercontent.com` only | When you choose an issue, so its pictures can sit in the chat box |
@@ -507,10 +507,9 @@ accepts local reports about the CLI it watches. No listening address for those
 bridges is on the public internet. The Rust app can also ask **OpenCode's local server** for its commands or keep a turn's event stream from it; the separate
 agent, not the bridge, talks to its model.
 
-The Rust preview on the Mac currently blocks **all network subresources**
-from a locally previewed page. Electron's eight-library exception is not an
-exception in the Rust app. The preview still serves its own local assets
-through `locust-page` without giving the page an address for your files.
+The Rust preview on the Mac loads scripts, stylesheets and fonts from the same eight hosts, and nothing else from
+the web: a page there cannot fetch data or show a picture from them. It serves its own local assets through
+`locust-page` without giving the page an address for your files.
 
 Those rules do not see everything WebKit can send, so a preview is also made
 with WebKit's own switches for the rest turned off: WebRTC, WebTransport, and
