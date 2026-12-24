@@ -1369,7 +1369,7 @@ mod worker_tests {
         let worker=remote.clone();
         let ask=std::thread::spawn(move||worker.answer(&RemoteMcpAsk{
             ask:"fixture-connect".into(),kind:AskKind::Connect,auth:None,
-            body:json!({"client_id":"fixture-app","client":"Fixture app","redirect":"https://fixture.test/return","challenge":"a".repeat(43),"match":"123456"}).to_string()
+            body:serde_json::json!({"client_id":"fixture-app","client":"Fixture app","redirect":"https://fixture.test/return","challenge":"a".repeat(43),"match":"123456"}).to_string()
         }));
         let until=Instant::now()+Duration::from_secs(30);
         while shown.lock().unwrap().is_empty(){
@@ -1384,7 +1384,7 @@ mod worker_tests {
         let worker=remote.clone();
         let next=std::thread::spawn(move||worker.answer(&RemoteMcpAsk{
             ask:"fixture-connect-two".into(),kind:AskKind::Connect,auth:None,
-            body:json!({"client_id":"fixture-app-two","client":"Other fixture","redirect":"https://fixture.test/return","challenge":"b".repeat(43),"match":"123456"}).to_string()
+            body:serde_json::json!({"client_id":"fixture-app-two","client":"Other fixture","redirect":"https://fixture.test/return","challenge":"b".repeat(43),"match":"123456"}).to_string()
         }));
         wait_for_test("the second app's real asked callback",||{
             rt.state.remote_mcp_read.owner.as_ref().unwrap().signal.asked.lock().unwrap().len()==1
