@@ -48,6 +48,9 @@ impl Ports for Fixture {
         if req.args.first().is_some_and(|arg| arg == "api") { return no(); }
         if req.args.first().is_some_and(|arg| arg == "pr") {
             assert_eq!(req.args[1], "create");
+            assert!(req.args.contains(&"--head=locust/change".to_owned()));
+            assert!(req.args.contains(&"--base=main".to_owned()));
+            assert!(req.args.contains(&"--title=Fixture pull request".to_owned()));
             self.operations.lock().unwrap().push("open-pr".into());
             return okay("https://github.com/example/fixture/pull/17"); // public-guard: allow
         }
@@ -68,6 +71,13 @@ impl Ports for Fixture {
                         (CloudAgent::Claude, false) => "{\"loggedIn\":false}\nLOCUST_STATUS=1\n",
                     });
                 }
+                // The PR command also creates a temporary worktree, but it
+                // carries a commit message, not a bundle.
+                if line.contains("LOCUST_BRANCH=") {
+                    assert_eq!(req.input, Some(b"Fixture pull request\n".as_slice()));
+                    self.operations.lock().unwrap().push("push-pr".into());
+                    return okay("LOCUST_BRANCH=locust/change\nLOCUST_INTO=main\n");
+                }
                 if line.contains("git worktree add") {
                     assert!(req.input.is_some_and(|bytes| !bytes.is_empty()));
                     self.operations.lock().unwrap().push("bring".into());
@@ -78,10 +88,6 @@ impl Ports for Fixture {
                     self.operations.lock().unwrap().push("carry".into());
                     fs::write(self.root.join("carried-ready"), "yes").unwrap();
                     return okay("LOCUST_CARRIED");
-                }
-                if line.contains("LOCUST_BRANCH=") {
-                    self.operations.lock().unwrap().push("push-pr".into());
-                    return okay("LOCUST_BRANCH=locust/change\nLOCUST_INTO=main\n");
                 }
                 if line.contains("git diff --numstat") {
                     self.operations.lock().unwrap().push("count".into());
