@@ -6595,9 +6595,9 @@ mod tests {
         cmp.slots[2].mission_ids.clear();
         let mut s = State::default();
         s.data = Some(store.clone()); s.browser.initialized = true;
+        crate::pages::show(&mut s, crate::pages::Page::Compare);
         s.compare.active_id = Some(cmp.compare_id.clone());
         s.compare.compares = vec![cmp]; s.compare.loaded = true;
-        crate::pages::show(&mut s, crate::pages::Page::Compare);
         let mut rt = Box::new(rune::Runtime::new(s, |s, _| col().w_full().h_full().child(view(s, &Palette::new(true))), (1219.0, 800.0), rune::Env::new(true, 1.0)));
         rt.update(|s,_| { poll(s); });
         rt.state.compare.ledger_reader.wait_for_answer();
