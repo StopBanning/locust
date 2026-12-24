@@ -192,6 +192,9 @@ pub fn install(store: &crate::store::Store, folder: &Path, signed_in: bool) -> A
         assert!(result.status.success(), "fixture git: {}", String::from_utf8_lossy(&result.stderr));
     };
     git(&["init", "-q", "-b", "main"]);
+    // The per-message attachment area is never part of the regular bundle.
+    // The D4 witness must see the explicit Carry even on the fresh copy.
+    fs::write(folder.join(".git/info/exclude"), ".locust/\n").unwrap();
     fs::write(folder.join("hello.txt"), "old\n").unwrap();
     git(&["add", "hello.txt"]);
     git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost.invalid", "commit", "-qm", "fixture"]);
