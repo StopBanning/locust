@@ -1666,6 +1666,15 @@ mod tests {
                     if name.ends_with("_tests.rs") || name == "tests.rs" || name == "window_fixture.rs" {
                         continue;
                     }
+                    // This mounted-window fixture is compiled ONLY with
+                    // test-hooks, not in the shipped profile. Keep the
+                    // exception exact and fail if it becomes a product module.
+                    if p.ends_with("cloud_service/window_fixture.rs") {
+                        let module = include_str!("cloud_service.rs");
+                        assert!(regex::Regex::new(r#"(?m)#\[cfg\(all\(unix,\s*feature\s*=\s*"test-hooks"\)\)\]\s*#\[path\s*=\s*"cloud_service/window_fixture.rs"\]\s*pub mod window_fixture;"#).unwrap().is_match(module),
+                            "the cloud window fixture must remain test-hooks only");
+                        continue;
+                    }
                     let text = fs::read_to_string(&p).unwrap();
                     let prod = text.split("#[cfg(test)]").next().unwrap_or(&text);
                     for cap in re_join.captures_iter(prod) {
