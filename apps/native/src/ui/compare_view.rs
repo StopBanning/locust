@@ -5747,7 +5747,20 @@ fn poll_kept_writes(s: &mut State) -> bool {
         }
         changed = true;
         let answer = write.job.take().unwrap_or_else(|| Err(write.fallback.into()));
-        let still_here = s.data.as_ref().is_some_and(|store| write.profile.matches(store, &write.profile.teammate))
+        let same_profile = s.data.as_ref().is_some_and(|store| write.profile.matches(store, &write.profile.teammate));
+        // This is a durable change to the original lesson, not a notice in
+        // the current strip. A successful removal clears the matching
+        // fallback cache even if the strip was unmounted before its answer.
+        if same_profile && let (KeptWriteKind::RemoveLesson(lesson_id), Ok(true)) = (&write.kind, &answer) {
+            if s.compare.tune_note_saved.as_ref().is_some_and(|one| &one.lesson_id == lesson_id) {
+                s.compare.tune_note_saved = None;
+            }
+            if s.compare.tune_note_compare_id.as_deref() == Some(write.compare.as_str()) {
+                s.compare.tune_note_status = None;
+                s.compare.tune_note_error = None;
+            }
+        }
+        let still_here = same_profile
             && s.page_visit == write.visit
             && match &write.scope {
                 Some(scope) => shown_kept_tune(s).is_some_and(|(conversation, cmp)| conversation == scope.conversation
@@ -5762,15 +5775,7 @@ fn poll_kept_writes(s: &mut State) -> bool {
         match (write.kind, answer) {
             (KeptWriteKind::Instructions, Ok(true)) => kept_offer_mut(s, &write.key, scope).applied = true,
             (KeptWriteKind::Skill, Ok(true)) => kept_offer_mut(s, &write.key, scope).skill_applied = true,
-            (KeptWriteKind::RemoveLesson(lesson_id), Ok(true)) => {
-                if s.compare.tune_note_saved.as_ref().is_some_and(|one| one.lesson_id == lesson_id) {
-                    s.compare.tune_note_saved = None;
-                }
-                if s.compare.tune_note_compare_id.as_deref() == Some(write.compare.as_str()) {
-                    s.compare.tune_note_status = None;
-                    s.compare.tune_note_error = None;
-                }
-            }
+            (KeptWriteKind::RemoveLesson(_), Ok(true)) => {},
             (_, Err(why)) => kept_offer_mut(s, &write.key, scope).problem = Some(why),
             (_, Ok(false)) => {}
         }
@@ -6046,7 +6051,7 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
             // A press acts only on the words still offered, over the teammate's words still as they were drawn: a
             // second press, combined words that came back since, or newer words saved in Edit teammate stop it.
             let Some(now) = kept_strip_of(s, &use_cid, scope) else { return };
-            if now.write_busy || now.key != drawn_key
+            if now.key != drawn_key
                 || !now.offer_instructions()
                 || now.offer.instructions.as_deref() != Some(drawn_words.as_str())
                 || now.own_instructions != drawn_own
@@ -6090,7 +6095,7 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
         let (drawn_key, drawn_skill, skill_cid) = (key.clone(), skill.clone(), cid.clone());
         let use_skill = tune_ghost(l, "tune-use-skill", &format!("Use this skill for {name}"), now.write_busy).on_press(kept_scope_press(scope, move |s: &mut State, scope| {
             let Some(now) = kept_strip_of(s, &skill_cid, scope) else { return };
-            if now.write_busy || now.key != drawn_key || !now.offer_skill() || now.offer.skill.as_ref().map(|o| &o.1) != Some(&drawn_skill) {
+            if now.key != drawn_key || !now.offer_skill() || now.offer.skill.as_ref().map(|o| &o.1) != Some(&drawn_skill) {
                 return;
             }
             let (teammate, cid, skill) = (now.teammate_id.clone(), skill_cid.clone(), drawn_skill.clone());
