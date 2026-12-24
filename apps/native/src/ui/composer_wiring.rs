@@ -724,6 +724,9 @@ pub(super) struct AttachmentOrigin {
     workspace: Option<std::path::PathBuf>,
     /// The project open then, which every conversation's relative paths are read from.
     project: Option<String>,
+    /// The route of the picked draft, not the conversation on screen when
+    /// a slow native picker returns.
+    cloud_copy: bool,
 }
 
 fn attachment_workspace(s: &State) -> Option<std::path::PathBuf> {
@@ -739,7 +742,8 @@ fn attachment_workspace(s: &State) -> Option<std::path::PathBuf> {
 
 pub(super) fn attachment_origin(s: &mut State) -> Option<AttachmentOrigin> {
     let workspace = attachment_workspace(s);
-    Some(AttachmentOrigin { target: capture_draft_key(s)?, workspace, project: s.home.folder_path.clone() })
+    let cloud_copy = crate::cloud_window::selected_agent(s).is_some();
+    Some(AttachmentOrigin { target: capture_draft_key(s)?, workspace, project: s.home.folder_path.clone(), cloud_copy })
 }
 
 fn attach_selected_paths(s: &mut State, paths: &[std::path::PathBuf], pasted: bool) {
@@ -749,8 +753,13 @@ fn attach_selected_paths(s: &mut State, paths: &[std::path::PathBuf], pasted: bo
 
 pub(super) fn attach_paths_at(s: &mut State, paths: &[std::path::PathBuf], pasted: bool, origin: AttachmentOrigin) {
     let text_file = |path: &std::path::Path| path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
+    // Electron index.ts:7238–7259 places an outside pick, of any kind, in
+    // the project's attachments folder. A cloud message cannot name an
+    // absolute file on this computer. The existing copy worker is already
+    // scoped to the actual picked paths; never infer file authority from prose.
+    let cloud_copy = origin.cloud_copy;
     let display_path = |path: &std::path::Path| path.to_string_lossy().replace('\\', "/");
-    if !paths.iter().any(|path| text_file(path)) {
+    if !cloud_copy && !paths.iter().any(|path| text_file(path)) {
         // Leave the existing PDF, photo and other attachment intake alone.
         let placed = paths.iter().map(|path| display_path(path)).collect::<Vec<_>>();
         land_attachment(s, &origin, &placed, None);
@@ -766,7 +775,7 @@ pub(super) fn attach_paths_at(s: &mut State, paths: &[std::path::PathBuf], paste
             let mut placed = Vec::new();
             let mut note = None;
             for source in paths.iter().take(locust_core::attachments::MAX_ATTACHMENTS) {
-                if text_file(source) {
+                if cloud_copy || text_file(source) {
                     let result = workspace.as_ref().ok_or("Choose the folder your teammates work in first.").and_then(|folder| {
                         #[cfg(test)]
                         if let Some(attach) = stand_in.as_ref() { return attach(folder, source, pasted); }

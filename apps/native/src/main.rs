@@ -823,6 +823,10 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if let Some(result) = s.ledger_job.take() {
         match result {
             Ok((worker, mut snapshot, cold, calls)) => {
+                if cloud_window::tracks_receipts(s) {
+                    let markers: Vec<_> = worker.window_send_ids().map(str::to_owned).collect();
+                    changed |= cloud_window::reconcile_uncertain(s, &markers);
+                }
                 // The ledger terminal event precedes native checkpoint/memory persistence.
                 let was_live = s.ledger.as_ref().is_some_and(|pane|
                     pane.conversation.conversation_id.as_deref() == Some(worker.anchor()) && pane.snapshot.running);
@@ -1690,6 +1694,9 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
         || (words.clone(), None), |draft| (draft.words, Some(draft.files)),
     );
     let consumes_files = files.is_some();
+    // The files a person picked for these words: the box's own, or the queued row's that is going now.
+    let picked_files = if consumes_files { s.attached.clone() }
+        else { s.queue_in_flight.as_ref().map(|row| row.attachments.clone()).unwrap_or_default() };
     send_away::begin(s, send_away::Origin { draft_key, queue_key, words: original_words, files });
     send_away::set_cloud(s, cloud.clone());
     let message = if cloud.is_some() { words } else { terminal_panel::carry(s, words) };
@@ -1781,7 +1788,7 @@ fn send_with_draft(s: &mut State, _: &mut Tx, original: Option<composer::BoxDraf
                         left_out_by_you,
                         rewind,
                         folder: cloud.as_ref().map(|c| c.folder()),
-                        cloud_queue, cloud_after,
+                        cloud_queue, cloud_after, picked_files,
                         ..Default::default()
                     };
                 if let Some(cloud) = cloud {
@@ -3093,6 +3100,7 @@ fn land_recent(s: &mut State, tx: &mut Tx, now: f64) -> bool {
                 s.resolved_model_names = locust_core::model_alias::resolved_model_names(batch.summaries.values());
                 s.recent_route_keys = locust_core::recent_routes::recently_used_routes(&batch.summaries.values().cloned().collect::<Vec<_>>());
                 s.ledger_summaries = batch.summaries.into();
+                cloud_window::reconcile_uncertain_read(s);
                 s.agent_setup_notes.history = s.agent_setup_notes.history.wrapping_add(1);
                 let model_runs: Vec<_> = s.ledger_summaries.values()
                     .filter_map(locust_core::connectors_off::RetiredMission::from_summary)

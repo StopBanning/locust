@@ -1253,6 +1253,7 @@ pub struct Transcript {
     named_files: std::sync::OnceLock<Vec<crate::inspector::NamedFile>>,
     pub live: Option<crate::thread_view::LiveLine>,
     pub metadata: Option<Metadata>,
+    window_send_id: Option<String>,
     pub items: Vec<Item>,
     pub running: bool,
     pub failed: bool,
@@ -1481,6 +1482,7 @@ impl Transcript {
                     self.peer_links.push(link);
                 }
             } else if let Some(m) = metadata(&record) {
+                self.window_send_id = window_send_id(&record);
                 self.metadata = Some(m);
             } else if let Some(event) = record.get("event")
                 && let Some(sequence) = event.get("sequence").and_then(Value::as_u64)
@@ -2959,6 +2961,11 @@ impl Session {
             Ok(meta) => r.tail.stamp.as_ref().is_none_or(|old| *old != FileStamp::of(&meta)),
             Err(_) => true,
         }) || (self.scan_began.is_some() && !self.folders_unchanged())
+    }
+
+    /// Exact window presses in the ledger turns this Session has already read.
+    pub fn window_send_ids(&self) -> impl Iterator<Item = &str> {
+        self.readers.iter().filter_map(|reader| reader.transcript.window_send_id.as_deref())
     }
 
     pub fn anchor(&self) -> &str {

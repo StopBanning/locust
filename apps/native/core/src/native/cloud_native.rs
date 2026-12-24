@@ -1,9 +1,9 @@
-//! Engine-owned cloud Codex admission, after the ordinary start gates. This
+//! Engine-owned cloud admission, after the ordinary start gates. This
 //! branch never constructs a local runtime command. The same registered slot,
 //! ledger writer, briefing, event batching, normalizer and approval channel
 //! remain responsible for the turn. The service owns the remote copy scope.
 use super::*;
-use crate::{cloud_service::{Dispatch, PreparedNativeCloud}, cloud_turn_dispatch::CloudDispatchError, cloud_turns::CloudStartPhase};
+use crate::{cloud_service::{Dispatch, PreparedNativeCloud, NativeDriver}, cloud_turn_dispatch::CloudDispatchError, cloud_turns::CloudStartPhase};
 
 fn refused(message: impl Into<String>) -> CloudDispatchError {
     CloudDispatchError::RuntimeStartFailed { message: message.into() }
@@ -45,33 +45,55 @@ fn uncertain() -> CloudDispatchError {
 #[cfg(test)]
 pub(super) type Begin = Box<dyn Fn(Dispatch, Arc<AtomicBool>, Box<dyn Fn(CloudStartPhase) + std::marker::Send + Sync>) -> Result<PreparedNativeCloud, CloudDispatchError>>;
 #[cfg(test)]
+pub(super) type BeginDriver = Box<dyn Fn(Dispatch, Arc<AtomicBool>, Box<dyn Fn(CloudStartPhase) + std::marker::Send + Sync>, Mode, Option<String>, Option<String>) -> Result<PreparedNativeCloud, CloudDispatchError>>;
+#[cfg(test)]
 thread_local! {
     pub(super) static BEGIN: std::cell::RefCell<Option<Begin>> = std::cell::RefCell::new(None);
+    pub(super) static BEGIN_DRIVER: std::cell::RefCell<Option<BeginDriver>> = std::cell::RefCell::new(None);
+    pub(super) static OPENCODE_VERSION: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
 }
 
-fn begin(input: Dispatch, stop: Arc<AtomicBool>, say: impl Fn(CloudStartPhase) + std::marker::Send + Sync + 'static) -> Result<PreparedNativeCloud, CloudDispatchError> {
+fn begin(input: Dispatch, stop: Arc<AtomicBool>, say: impl Fn(CloudStartPhase) + std::marker::Send + Sync + 'static,
+    mode: Mode, effort: Option<String>, resume: Option<String>,
+) -> Result<PreparedNativeCloud, CloudDispatchError> {
+    #[cfg(test)]
+    if BEGIN_DRIVER.with(|hook| hook.borrow().is_some()) {
+        return BEGIN_DRIVER.with(|hook| hook.borrow().as_ref().unwrap()(input, stop, Box::new(say), mode, effort, resume));
+    }
     #[cfg(test)]
     if BEGIN.with(|hook| hook.borrow().is_some()) {
         return BEGIN.with(|hook| hook.borrow().as_ref().unwrap()(input, stop, Box::new(say)));
+    }
+    #[cfg(feature = "test-hooks")]
+    if crate::cloud_service::test_fixture_active() {
+        return crate::cloud_service::begin_native(input, stop, say, mode, effort, resume);
     }
     #[cfg(any(test, feature = "test-hooks"))]
     if crate::invariants::lock(&hooks::STATE).0.is_some() {
         return Err(refused("Cloud is not available in this window."));
     }
-    crate::cloud_service::begin_native_codex(input, stop, say)
+    crate::cloud_service::begin_native(input, stop, say, mode, effort, resume)
 }
 
-fn version() -> Result<String, CloudDispatchError> {
+fn version(runtime: &str) -> Result<String, CloudDispatchError> {
     #[cfg(test)]
-    if BEGIN.with(|hook| hook.borrow().is_some()) { return Ok("0.40.0".into()); }
+    if BEGIN.with(|hook| hook.borrow().is_some()) || BEGIN_DRIVER.with(|hook| hook.borrow().is_some()) {
+        if runtime == "opencode" {
+            return Ok(OPENCODE_VERSION.with(|v| v.borrow().clone()).unwrap_or_else(|| "1.18.27".into()));
+        }
+        return Ok(if runtime == "claude" { "2.1.296" } else { "0.40.0" }.into());
+    }
+    #[cfg(feature = "test-hooks")]
+    if crate::cloud_service::test_fixture_active() { return Ok("0.40.0".into()); }
     #[cfg(any(test, feature = "test-hooks"))]
     if crate::invariants::lock(&hooks::STATE).0.is_some() { return Err(refused("Cloud is not available in this window.")); }
-    // Electron index.ts:6230–6231 uses chosen installed runtime version.
+    // Electron index.ts:6230–6231 uses the chosen installed runtime version.
     // Never ask the local account to sign in for a cloud turn: just a held
     // discovery answer or the existing bounded --version probe.
-    crate::agents::held_answer().and_then(|rows| rows.into_iter().find(|r| r.id == "codex" && r.installed).and_then(|r| r.version))
-        .or_else(|| crate::runtime::discovery::find().ok().and_then(|path| crate::runtime::codex::installed_version(&path)))
-        .ok_or_else(|| refused("Locust could not tell which Codex is installed here."))
+    let name = match runtime { "claude" => "Claude Code", "opencode" => "OpenCode", _ => "Codex" };
+    crate::agents::held_answer().and_then(|rows| rows.into_iter().find(|r| r.id == runtime && r.installed).and_then(|r| r.version))
+        .or_else(|| crate::runtime::discovery::find_named(runtime).ok().and_then(|path| crate::runtime::version::probe(&path, name).ok().and_then(|raw| crate::runtime::version::parse(&raw).map(|version| version.version))))
+        .ok_or_else(|| refused(format!("Locust could not tell which {name} is installed here.")))
 }
 
 /// The window's exact send marker is not a second mission id. Derive one
@@ -86,24 +108,41 @@ fn mission_for(origin: &Origin) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: crate::start_timing::Clock,
+pub(super) fn send(mut job: Send, origin: Origin, store: Store, mode: Mode, clock: crate::start_timing::Clock,
     effective_account: Option<String>, expected_tip: Option<&str>) -> Result<Started, CloudDispatchError> {
-    // Until other cloud runtime protocols, rewinds and helper turns are
+    let runtime = job.teammate.runtime.as_deref().unwrap_or("codex").to_owned();
+    // Until the remaining cloud protocol, rewinds and helper turns are
     // wired, refuse them before the service prepares a copy. Never fall back
     // to a local agent or silently drop a requested runtime command.
-    if job.teammate.runtime.as_deref().unwrap_or("codex") != "codex"
+    if !matches!(runtime.as_str(), "codex" | "claude" | "opencode")
         || origin.slot.is_some() || origin.started_by.is_some() || origin.rewind.is_some()
         || origin.relay.is_some() || origin.room_history.is_some() || effective_account.is_some()
         || origin.reference_ids.as_ref().is_some_and(|ids| !ids.is_empty())
-        || (origin.as_runtime_command && crate::runtime_commands::for_store(&store).is_command(Some("codex"), &job.prompt))
+        || (origin.as_runtime_command && crate::runtime_commands::for_store(&store).is_command(Some(&runtime), &job.prompt))
     {
         return Err(refused("Cloud is not available in this window."));
+    }
+    // A file named by its place on this computer is copied below only when
+    // the person picked it in the composer. Never read such a name out of
+    // the words themselves, or send it to the remote agent: refuse before
+    // prepare; the original packet can be put back and reattached.
+    if crate::attachments_for_run::names_an_unpicked_file(&job.prompt, &origin.picked_files) {
+        return Err(refused("One of this message's files is still on this computer. Attach it again with Cloud computer chosen. Nothing was started."));
     }
     let id = mission_for(&origin);
     let native_receipts = store.root().join("cloud-turns.json");
     if crate::cloud_turns::recorded_admission(&native_receipts, &id).map_err(|_| uncertain())?
         || store.write_path(&id).map_err(|_| uncertain())?.exists() { return Err(uncertain()); }
-    let version = version()?;
+    let version = version(&runtime)?;
+    if runtime == "opencode" {
+        // codex-mission.ts:1914–1917. ACP is a local OpenCode 2 route;
+        // never install or launch it through the legacy cloud server.
+        match crate::runtime::opencode::version_major(&version) {
+            Some(1) => (),
+            Some(2) => return Err(refused("OpenCode 2 runs on this computer through ACP. Turn Cloud off for this conversation, or choose an OpenCode 1 installation for the cloud route.")),
+            _ => return Err(refused(format!("OpenCode {version} is not supported. Locust runs OpenCode 1 through its local server and OpenCode 2 through ACP."))),
+        }
+    }
     let previous = job.conversation.as_deref().map(real_tip).transpose().map_err(refused)?;
     if expected_tip.is_some_and(|expected| previous.as_deref() != Some(expected)) {
         return Err(refused("The conversation moved on before this reply could start. Send it again."));
@@ -111,7 +150,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     let electron_receipts = store.electron().join("cloud-turns.json");
     let mut prior_copy = None;
     let mut resume = None;
-    let mut sent = job.prompt.clone();
+    let mut cold = None;
     if let Some(tip) = &previous {
         let prior = prior_of(tip).map_err(refused)?;
         if prior.running || owns(tip) { return Err(refused("A turn is still running in that conversation. Wait for it or stop it first.")); }
@@ -126,14 +165,16 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
                 return Err(refused("The preceding cloud turn's ending has not been confirmed."));
             }
             prior_copy = copy;
-            if prior.runtime == "codex" && prior.mode.as_deref().is_none_or(|old| old == mode.as_str()) {
+            let changed_protocol = runtime == "opencode" && opencode_follow_up_needs_fresh_session(
+                prior.mode.as_deref(), prior.cli_version.as_deref(), prior.command_args.as_deref(), false);
+            if prior.runtime == runtime && !changed_protocol && prior.mode.as_deref().is_none_or(|old| old == mode.as_str()) {
                 resume = prior.thread;
             }
         }
         if resume.is_none() {
             // Electron codex-mission.ts:2209–2216: crossing from a local
             // session to its cloud copy cannot resume the local thread id.
-            sent = crate::carry_on::compose_cold_follow_up(&cold_earlier(tip, &job.prompt), &job.prompt, false);
+            cold = Some(cold_earlier(tip, &job.prompt));
         }
     }
     check_queue_copy(&origin, &native_receipts, &electron_receipts, prior_copy.as_ref())?;
@@ -145,13 +186,23 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     let source = source.canonicalize().map_err(|_| refused("That folder could not be opened."))?;
     let model = job.model.clone().or_else(|| job.teammate.model.clone()).filter(|m| !m.is_empty() && m != "account-default");
     let (model, effort) = if job.effort.is_some() {
-        crate::run_effort::start_route(&crate::run_effort::catalog_as_read(), "codex", model.as_deref(), job.effort.as_deref())
+        crate::run_effort::start_route(&crate::run_effort::catalog_as_read(), &runtime, model.as_deref(), job.effort.as_deref())
     } else { (model, job.effort.clone()) };
+    // Validate the ordinary cloud Claude argv before making a copy. In
+    // particular Approve each cannot invoke this computer's permission host.
+    let args = if runtime == "claude" {
+        crate::cloud_turn_dispatch::cloud_claude_print_args(mode, model.as_deref(), effort.as_deref(), resume.as_deref()).map_err(refused)?
+    } else if runtime == "opencode" {
+        if let Some(effort) = effort.as_deref() {
+            crate::runtime::opencode_serve::validate_effort(effort).map_err(|error| refused(error.to_string()))?;
+        }
+        ["serve","--port","0","--hostname","127.0.0.1"].map(str::to_owned).to_vec()
+    } else { crate::runtime::codex::app_server_args(Some(&version)) };
     // The same native anchor/slot and pool guard precede prepare. The
     // anchor is visible as starting; no mission ledger has been created.
     let anchor = job.conversation.clone().unwrap_or_else(|| id.clone());
     let flag = Arc::new(AtomicBool::new(false));
-    let registered = register_turn(&id, &anchor, &job.teammate, &source, "codex", None, None, None, &flag, None, true).map_err(refused)?;
+    let registered = register_turn(&id, &anchor, &job.teammate, &source, &runtime, None, None, None, &flag, None, true).map_err(refused)?;
     // Re-read the tip after acquiring the shared anchor: another completed
     // turn between the first read and registration is not ours to resume.
     if let Some(conversation) = &job.conversation {
@@ -159,10 +210,25 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
             return Err(refused("The conversation moved on before this reply could start. Send it again."));
         }
     }
-    clock.track(origin.window_send_id.as_deref(), "codex");
+    // The person's picks from outside the project are its own from here, as
+    // Electron makes them at the pick. The record names the project's files;
+    // only what is SENT names where this run reads them (codex-mission.ts:2866-2874).
+    let project = workspace_folder(store.electron()).and_then(|open| open.canonicalize().ok()).unwrap_or_else(|| source.clone());
+    let copies = crate::attachments_for_run::PickedCopies::place(&job.prompt, &origin.picked_files, &project)
+        .map_err(|why| refused(format!("{why} Nothing was started.")))?;
+    job.prompt.clone_from(&copies.prompt);
+    let placed = crate::attachments_for_run::attachments_placed_for_cloud(&job.prompt, &project, &source);
+    let sent = match &cold {
+        Some(earlier) => crate::carry_on::compose_cold_follow_up(earlier, &placed.prompt, false),
+        None => placed.prompt,
+    };
+    clock.track(origin.window_send_id.as_deref(), &runtime);
     let progress = clock.clone();
-    let mut prepared = begin(Dispatch { mission_id: id.clone(), folder: source.clone(), runtime: "codex".into(),
-        version: Some(version.clone()), model: model.clone(), prompt: job.prompt.clone(), follows: previous.clone(), side: false }, flag.clone(), move |phase| progress.show_cloud(phase))?;
+    let began = begin(Dispatch { mission_id: id.clone(), folder: source.clone(), runtime: runtime.clone(),
+        version: Some(version.clone()), model: model.clone(), prompt: job.prompt.clone(), files: placed.files, follows: previous.clone(), side: false }, flag.clone(), move |phase| progress.show_cloud(phase), mode, effort.clone(), resume.clone());
+    // A start that may have happened keeps the copies its message names.
+    if matches!(&began, Ok(_) | Err(CloudDispatchError::AdmissionUncertain { .. })) { copies.keep(); }
+    let mut prepared = began?;
     // Preparation has a durable Working receipt now. Every refusal from
     // here is uncertain to the caller, never a request to send it again.
     if let Some((task, computer)) = prior_copy {
@@ -179,12 +245,12 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     let asked = crate::peer_exchange::asked_in(&sent, None);
     let recalled = crate::people::recall_for_brief(&store, &source, &asked);
     let (mut prompt, delivered, _) = crate::people::cloud_turn_brief_held_in(&store, &job.teammate.id,
-        &source, &sent, None, group.as_ref().map(|g| (g.group_name.as_str(), g.instructions.as_str())), Some("codex"),
+        &source, &sent, None, group.as_ref().map(|g| (g.group_name.as_str(), g.instructions.as_str())), Some(&runtime),
         &waiting, remaining, None, Some(&remote), None, Some(mode), &asked, recalled.as_ref()).map_err(|_| uncertain())?;
-    if let Some(plan) = crate::briefing::plan_section_for("codex", mode) { prompt = format!("{prompt}\n\n{plan}"); }
+    if let Some(plan) = crate::briefing::plan_section_for(&runtime, mode) { prompt = format!("{prompt}\n\n{plan}"); }
     let continuation = previous.as_ref().map(|tip| Continuation { mission_id: tip.clone(), thread: resume.clone() });
     let mut extra = json!({"cwd":source,"workspaceId": crate::workspace_settings::workspace_id_for(&source),
-        "mode": mode.as_str(), "sandbox":mode.sandbox(), "resolvedRouteId":route_id_at_start("codex", model.as_deref(), None),
+        "mode": mode.as_str(), "sandbox":mode.sandbox(), "resolvedRouteId":route_id_at_start(&runtime, model.as_deref(), None),
         "cloudComputer":true, "cliVersion":version});
     if let Some(effort) = &effort { extra["effort"] = json!(effort); }
     if let Some(marker) = origin.window_send_id.as_deref().filter(|id| crate::ledger::safe_id(id)) {
@@ -193,7 +259,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     // The ledger has the source workspace, not an absolute local path
     // borrowed from the remote child. It never records gh's argv/environment.
     let mut writer = LedgerWriter::create_runtime_with(&store, &id, &job.prompt, model.as_deref().unwrap_or("account-default"),
-        "codex", "codex", &crate::runtime::codex::app_server_args(Some(&version)), continuation.as_ref(), &extra).map_err(|_| uncertain())?;
+        &runtime, &runtime, &args, continuation.as_ref(), &extra).map_err(|_| uncertain())?;
     for message in &delivered {
         writer.write_peer_link("received", &message.message_id, &message.from.teammate_id, &message.posted_at).map_err(|_| uncertain())?;
     }
@@ -201,7 +267,7 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
     if !is_nobody(&job.teammate) {
         crate::people::record_owner(&store, &id, &job.teammate.id).map_err(|_| uncertain())?;
         channel.register_teammate(&id, &job.teammate.id);
-        let route = json!({"runtime":"codex", "model": model.as_deref().unwrap_or("account-default"), "mode": mode.as_str(), "effort":effort});
+        let route = json!({"runtime":runtime, "model": model.as_deref().unwrap_or("account-default"), "mode": mode.as_str(), "effort":effort});
         let _ = crate::people::remember_route_of_start(&store, &job.teammate.id, &route);
     }
     if !delivered.is_empty() {
@@ -231,26 +297,61 @@ pub(super) fn send(job: Send, origin: Origin, store: Store, mode: Mode, clock: c
         let _counted = counted;
         let _clock = clock;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut runtime = match prepared.take_codex() {
-                Ok(runtime) => runtime.with_cancel(flag.clone()).with_cloud_closing(&CLOSING).with_plan_fallback(plan_fallback),
+            let driver = match prepared.take_driver() {
+                Ok(driver) => driver,
                 Err(error) => {
                     if !CLOSING.load(Ordering::Acquire) { record_failure(&mut writer, flag.load(Ordering::Acquire), &io::Error::other(error)); }
                     return false;
                 }
             };
-            if CLOSING.load(Ordering::Acquire) { runtime.close_cloud_connection(); return false; }
-            if let Err(error) = runtime.start(&turn) {
-                if !CLOSING.load(Ordering::Acquire) {
-                    if flag.load(Ordering::Acquire) { let _ = runtime.stop(); }
-                    let failure = runtime.start_failure(flag.load(Ordering::Acquire), &error);
-                    let _ = writer.append(&failure.kind, failure.payload, failure.thread.as_deref());
+            match driver {
+                NativeDriver::Codex(runtime) => {
+                    let mut runtime = runtime.with_cancel(flag.clone()).with_cloud_closing(&CLOSING).with_plan_fallback(plan_fallback);
+                    if CLOSING.load(Ordering::Acquire) { runtime.close_cloud_connection(); return false; }
+                    if let Err(error) = runtime.start(&turn) {
+                        if !CLOSING.load(Ordering::Acquire) {
+                            if flag.load(Ordering::Acquire) { let _ = runtime.stop(); }
+                            let failure = runtime.start_failure(flag.load(Ordering::Acquire), &error);
+                            let _ = writer.append(&failure.kind, failure.payload, failure.thread.as_deref());
+                        }
+                        runtime.close_cloud_connection();
+                        return false;
+                    }
+                    let pipe = Pipe { max_waiting: MAX_WAITING_EVENTS, before_append: &|_| {} };
+                    let ended = drive_runtime_controlled(&mut runtime, &mut writer, &flag, &mut None, &channel, &mission, &store, pipe, Some(&CLOSING));
+                    ended == DriveEnd::DurableTerminal && runtime.close_cloud_connection() == crate::runtime::codex::CloudEnd::Confirmed
                 }
-                runtime.close_cloud_connection();
-                return false;
+                NativeDriver::OpenCode(runtime) => {
+                    let mut runtime = runtime.with_cancel(flag.clone()).with_cloud_closing(&CLOSING);
+                    if CLOSING.load(Ordering::Acquire) { runtime.close_cloud_connection(); return false; }
+                    if runtime.start(&turn).is_err() {
+                        if !CLOSING.load(Ordering::Acquire) {
+                            record_failure(&mut writer, false, &io::Error::other("The connection to your cloud computer could not start the turn."));
+                        }
+                        runtime.close_cloud_connection();
+                        return false;
+                    }
+                    let pipe = Pipe { max_waiting: MAX_WAITING_EVENTS, before_append: &|_| {} };
+                    let ended = drive_runtime_controlled(&mut runtime, &mut writer, &flag, &mut None, &channel, &mission, &store, pipe, Some(&CLOSING));
+                    let confirmed = runtime.close_cloud_connection();
+                    ended == DriveEnd::DurableTerminal && confirmed == crate::runtime::codex::CloudEnd::Confirmed
+                }
+                NativeDriver::Claude(runtime) => {
+                    let mut runtime = runtime.with_cancel(flag.clone());
+                    if CLOSING.load(Ordering::Acquire) { runtime.close_cloud_connection(); return false; }
+                    if runtime.start(&turn).is_err() {
+                        if !CLOSING.load(Ordering::Acquire) {
+                            record_failure(&mut writer, false, &io::Error::other("The connection to your cloud computer could not start the turn."));
+                        }
+                        runtime.close_cloud_connection();
+                        return false;
+                    }
+                    let pipe = Pipe { max_waiting: MAX_WAITING_EVENTS, before_append: &|_| {} };
+                    let ended = drive_runtime_controlled(&mut runtime, &mut writer, &flag, &mut None, &channel, &mission, &store, pipe, Some(&CLOSING));
+                    let confirmed = runtime.close_cloud_connection();
+                    ended == DriveEnd::DurableTerminal && confirmed
+                }
             }
-            let pipe = Pipe { max_waiting: MAX_WAITING_EVENTS, before_append: &|_| {} };
-            let ended = drive_runtime_controlled(&mut runtime, &mut writer, &flag, &mut None, &channel, &mission, &store, pipe, Some(&CLOSING));
-            ended == DriveEnd::DurableTerminal && runtime.close_cloud_connection() == crate::runtime::codex::CloudEnd::Confirmed
         }));
         release_and_flush_approvals(&mut writer, &channel, &mission);
         if result.is_err() && !CLOSING.load(Ordering::Acquire) {

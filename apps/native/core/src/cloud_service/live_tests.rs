@@ -95,7 +95,12 @@ impl Ports for Fake {
             ),
             "ssh" => {
                 let script = req.args.last().unwrap();
-                if script.contains("creation.log") {
+                if let Some(sent) = req.input.filter(|sent| sent.ends_with(b"echo LOCUST_CARRIED\n")) {
+                    // The one file a sender here names: the project's NOTES.md, placed for the run.
+                    let sent = String::from_utf8_lossy(sent);
+                    assert!(sent.contains("base64 -d > '.locust/attachments/NOTES.md' <<'LOCUST_FILE'\nbm90ZXM=\nLOCUST_FILE\n"), "{sent}");
+                    output("LOCUST_CARRIED\n")
+                } else if script.contains("creation.log") {
                     output("Finished configuring codespace")
                 } else if script.contains("opencode-ai@1.2.3") {
                     output("1.2.3\n")
@@ -197,7 +202,7 @@ fn dispatch(files: &Files) -> Request {
         runtime: "opencode".into(),
         version: Some("1.2.3".into()),
         model: None,
-        prompt: "continue this".into(),
+        prompt: "continue this".into(), files: Vec::new(),
         follows: Some("mission_prior".into()),
         side: false,
     })
@@ -1256,7 +1261,7 @@ fn job213_native_rendezvous_typed_sign_in_refusal_and_dropped_admission_launch_n
 /// Native's isolated integration witness uses this very same service and
 /// provider ports, with a known previous task and no real git/gh process.
 #[cfg(unix)]
-pub(crate) fn native_fixture_service(store: &crate::store::Store, folder: &Path, signed_in: bool) -> CloudService {
+fn native_fixture_paths(store: &crate::store::Store, folder: &Path) -> CloudServicePaths {
     let time = "2026-01-01T00:00:00.000Z";
     let data = json!({
         "tasks": {"t_abcdef": {
@@ -1273,9 +1278,88 @@ pub(crate) fn native_fixture_service(store: &crate::store::Store, folder: &Path,
     fs::create_dir_all(store.root()).unwrap();
     fs::write(&paths.electron_turns,data.to_string()).unwrap();
     fs::write(&paths.native_turns,data.to_string()).unwrap();
-    CloudService::with_ports(true, paths, CloudServiceHooks::default(), Arc::new(CodexFixturePorts {
+    paths
+}
+#[cfg(unix)]
+pub(crate) fn native_fixture_service(store: &crate::store::Store, folder: &Path, signed_in: bool) -> CloudService {
+    CloudService::with_ports(true, native_fixture_paths(store, folder), CloudServiceHooks::default(), Arc::new(CodexFixturePorts {
         base:Fake { available:true, looks:Default::default(), counts:Default::default() }, signed_in
     }))
+}
+
+#[cfg(unix)]
+struct ClaudeFixturePorts {
+    base: Fake,
+    signed_in: bool,
+    exe: PathBuf,
+    settlements: Arc<AtomicUsize>,
+}
+#[cfg(unix)]
+impl Ports for ClaudeFixturePorts {
+    fn gh_path(&self) -> Option<PathBuf> { Some(self.exe.clone()) }
+    fn gh(&self, exe: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        assert_eq!(exe, self.exe);
+        if req.args.get(1).is_some_and(|arg| arg == "ssh") {
+            let script = req.args.last().unwrap();
+            if script.contains("claude-code@2.1.296") || script.contains("claude --version") {
+                return output("2.1.296 (Claude Code)\nLOCUST_HOME=/home/fixture\n");
+            }
+            if script.contains("auth status --json") {
+                return output(if self.signed_in { "{\"loggedIn\":true}\nLOCUST_STATUS=0\n" }
+                    else { "{\"loggedIn\":false}\nLOCUST_STATUS=0\n" });
+            }
+            if script.contains("--numstat") { self.settlements.fetch_add(1, Ordering::SeqCst); }
+        }
+        self.base.gh(exe, req)
+    }
+    fn git(&self, req: GitRequest<'_>) -> CommandAnswer { self.base.git(req) }
+    fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> { panic!("no real sign-in") }
+}
+
+#[cfg(unix)]
+pub(crate) fn native_fixture_claude_service(
+    store: &crate::store::Store, folder: &Path, exe: PathBuf, signed_in: bool,
+) -> (CloudService, Arc<AtomicUsize>) {
+    let settlements = Arc::new(AtomicUsize::new(0));
+    let service = CloudService::with_ports(true, native_fixture_paths(store, folder), CloudServiceHooks::default(), Arc::new(ClaudeFixturePorts {
+        base: Fake { available:true, looks:Default::default(), counts:Default::default() },
+        signed_in, exe, settlements:settlements.clone(),
+    }));
+    (service, settlements)
+}
+
+#[cfg(unix)]
+struct OpenCodeFixturePorts {
+    base: Fake,
+    exe: PathBuf,
+    settlements: Arc<AtomicUsize>,
+}
+#[cfg(unix)]
+impl Ports for OpenCodeFixturePorts {
+    fn gh_path(&self) -> Option<PathBuf> { Some(self.exe.clone()) }
+    fn gh(&self, exe: &Path, req: GhRequest<'_>) -> CommandAnswer {
+        assert_eq!(exe, self.exe);
+        if req.args.get(1).is_some_and(|arg| arg == "ssh") {
+            let script = req.args.last().unwrap();
+            if script.contains("opencode-ai@1.18.27") { return output("1.18.27\n"); }
+            if script.contains("--numstat") { self.settlements.fetch_add(1, Ordering::SeqCst); }
+        }
+        self.base.gh(exe, req)
+    }
+    fn git(&self, req: GitRequest<'_>) -> CommandAnswer { self.base.git(req) }
+    fn sign_in(&self, _: &Path) -> Box<dyn SignInIo> { panic!("no real sign-in") }
+}
+
+#[cfg(unix)]
+pub(crate) fn native_fixture_open_code_service(
+    store: &crate::store::Store, folder: &Path, exe: PathBuf,
+) -> (CloudService, Arc<AtomicUsize>) {
+    let settlements = Arc::new(AtomicUsize::new(0));
+    let service = CloudService::with_ports(true, native_fixture_paths(store, folder), CloudServiceHooks::default(), Arc::new(OpenCodeFixturePorts {
+        base:Fake { available:true, looks:Default::default(), counts:Default::default() },
+        exe, settlements:settlements.clone(),
+    }));
+    (service, settlements)
 }
 
 #[test]

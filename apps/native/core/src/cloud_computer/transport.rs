@@ -22,6 +22,7 @@ pub struct AgentTransport {
     argv: Vec<String>,
     target: CloudTarget,
     open_code_password: Option<String>,
+    open_code_port: Option<u16>,
     agent: Option<CloudAgent>,
 }
 
@@ -39,6 +40,7 @@ impl AgentTransport {
             ],
             target: target.clone(),
             open_code_password: None,
+            open_code_port: None,
             agent: Some(agent),
         })
     }
@@ -60,6 +62,47 @@ impl AgentTransport {
         let mut command = runner::gh_command(gh, &self.argv);
         runtime::codex::Codex::spawn_cloud(&mut command, self.target.dir.into())
             .map_err(|_| "The connection to your cloud computer could not be started.".into())
+    }
+
+    /// Claude uses its ordinary stream-json driver on the same guarded SSH pipes.
+    pub(crate) fn start_claude(
+        self, host: &CloudComputerHost<'_>, gh: &Path,
+    ) -> Result<runtime::claude::Claude, String> {
+        host.reload_receipts()?;
+        host.require_owned(&self.target.codespace, None)?;
+        if self.agent != Some(CloudAgent::Claude) {
+            return Err("That is not a Claude Code connection.".into());
+        }
+        let mut command = runner::gh_command(gh, &self.argv);
+        runtime::claude::Claude::spawn_cloud(&mut command, self.target.dir.into())
+            .map_err(|_| "The connection to your cloud computer could not be started.".into())
+    }
+
+    /// The ordinary legacy server driver, using ONLY the exact forwarded
+    /// loopback port and the generated server password (cloud-computer.ts:482–503).
+    /// It starts its transport after native admission, never a local OpenCode.
+    pub(crate) fn start_open_code(
+        self,
+        host: &CloudComputerHost<'_>,
+        gh: &Path,
+    ) -> Result<runtime::opencode_serve::Serve, String> {
+        host.reload_receipts()?;
+        host.require_owned(&self.target.codespace, None)?;
+        let (Some(port), Some(password)) = (self.open_code_port, self.open_code_password) else {
+            return Err("That is not an OpenCode connection.".into());
+        };
+        let mut argv = self.argv;
+        // A released "free" port can be claimed by another process before
+        // ssh binds it. Fail the forward rather than connect to that other
+        // process with this computer's authentication header and prompt.
+        // Keep the Electron argv builder itself unchanged; this is the
+        // actual host-side transport's extra fail-closed SSH option.
+        argv.splice(7..7, ["-o".to_owned(), "ExitOnForwardFailure=yes".to_owned()]);
+        let mut command = runner::gh_command(gh, &argv);
+        command.env_remove("OPENCODE_CONFIG_CONTENT").env_remove("OPENCODE_SERVER_PASSWORD");
+        Ok(runtime::opencode_serve::Serve::new_cloud(
+            command, port, password, self.target.dir.into(),
+        ))
     }
 
     /// Connect (once) to the agent on the owned computer. The caller retains
@@ -119,14 +162,7 @@ impl CloudComputerHost<'_> {
     ) -> Result<AgentTransport, String> {
         self.require_owned(&target.codespace, None)?;
         validate(target, CloudAgent::Claude, bin)?;
-        let options = runtime::claude::PrintOptions {
-            mode,
-            model: model.filter(|m| *m != "account-default"),
-            effort,
-            resume,
-            ..Default::default()
-        };
-        let args = runtime::claude::print_args(&options)?;
+        let args = crate::cloud_turn_dispatch::cloud_claude_print_args(mode, model, effort, resume)?;
         AgentTransport::direct(target, CloudAgent::Claude, bin, &args)
     }
 
@@ -149,7 +185,7 @@ impl CloudComputerHost<'_> {
         let args = ["serve", "--port", "0", "--hostname", "127.0.0.1"].map(str::to_owned);
         let argv = cloud_serve_args(&target.codespace, &target.dir, port, &args, &env)?;
         Ok(AgentTransport {
-            argv, target: target.clone(), open_code_password: Some(password), agent: None,
+            argv, target: target.clone(), open_code_password: Some(password), open_code_port: Some(port), agent: None,
         })
     }
 }
@@ -218,6 +254,36 @@ mod tests {
             transport.start(&foreign, Path::new("/missing/fake-gh"), Duration::from_secs(30)),
             Err(words) if words == "That is not a cloud computer Locust made for this repository."
         ));
+    }
+
+    #[test]
+    fn job215_b_claude_rechecks_owned_computer_and_agent_before_opening_ssh() {
+        let good = host();
+        let target = fixture();
+        let other = CloudComputerHost::new(&|_| panic!("gh"), &|_| panic!("git"), []);
+        let transport = good.claude_transport(&target, "/home/remote/.locust/npm/bin/claude", Mode::Ask, None, None, None).unwrap();
+        assert!(matches!(transport.start_claude(&other, Path::new("/missing/fake-gh")),
+            Err(words) if words == "That is not a cloud computer Locust made for this repository."));
+        let wrong = good.codex_transport(&target, "/home/remote/.locust/npm/bin/codex", None).unwrap();
+        assert!(matches!(wrong.start_claude(&good, Path::new("/missing/fake-gh")),
+            Err(words) if words == "That is not a Claude Code connection."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job215_b_claude_cannot_send_the_prompt_to_a_wrong_or_cancelled_copy() {
+        use runtime::Runtime;
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut fake = std::process::Command::new("/bin/sh");
+        fake.args(["-c","cat >/dev/null"]);
+        let mut runtime = runtime::claude::Claude::spawn_cloud(&mut fake, fixture().dir.into()).unwrap().with_cancel(flag.clone());
+        let mut wrong = turn();
+        wrong.folder = "/workspaces/another-task".into();
+        assert!(runtime.start(&wrong).unwrap_err().to_string().contains("cannot use this cloud connection"));
+        flag.store(true,Ordering::Release);
+        assert!(runtime.start(&turn()).unwrap_err().to_string().contains("stopped before its prompt was sent"));
+        assert!(!runtime.close_cloud_connection());
     }
 
     #[test]

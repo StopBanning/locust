@@ -73,6 +73,9 @@ pub struct Dispatch {
     pub version: Option<String>,
     pub model: Option<String>,
     pub prompt: String,
+    /// The message's own files, already in `folder`, for the copy there.
+    #[serde(default)]
+    pub files: Vec<String>,
     pub follows: Option<String>,
     pub side: bool,
 }
@@ -130,6 +133,14 @@ pub trait DispatchRuntime: Send + Sync {
         &self, host: &CloudComputerHost<'_>, target: &CloudTarget,
         bin: &str, args: &[String], _gh: &Path, control: &CloudRunControl<'_>,
     ) -> bool { self.codex(host, target, bin, args, control) }
+    fn claude_with_gh(
+        &self, host: &CloudComputerHost<'_>, target: &CloudTarget,
+        call: CloudSpawnCall, _gh: &Path, control: &CloudRunControl<'_>,
+    ) -> bool { self.claude(host, target, call, control) }
+    fn opencode_with_gh(
+        &self, host: &CloudComputerHost<'_>, target: &CloudTarget,
+        args: &[String], _gh: &Path, control: &CloudRunControl<'_>,
+    ) -> bool { self.opencode(host, target, args, control) }
     fn opencode(
         &self,
         host: &CloudComputerHost<'_>,
@@ -1173,6 +1184,7 @@ impl Inner {
                         cli_version: input.version.as_deref(),
                         model: input.model.as_deref(),
                         prompt: &input.prompt,
+                        files: &input.files,
                         follows: input.follows.as_deref(),
                         side: input.side,
                         set_up: false,
@@ -1368,7 +1380,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
             return;
         }
         self.ended
-            .set(self.runtime.claude(self.host, target, call, &self.control));
+            .set(self.runtime.claude_with_gh(self.host, target, call, self.gh, &self.control));
     }
     fn spawn_cloud_codex(&self, target: &CloudTarget, bin: &str, args: &[String]) {
         if (self.cancelled)() {
@@ -1385,7 +1397,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
         }
         self.ended.set(
             self.runtime
-                .opencode(self.host, target, args, &self.control),
+                .opencode_with_gh(self.host, target, args, self.gh, &self.control),
         );
     }
 }
@@ -1402,8 +1414,17 @@ mod safety_tests;
 #[path = "cloud_service/native_bridge.rs"]
 mod native_bridge;
 #[cfg(unix)]
-pub(crate) use native_bridge::{PreparedNativeCloud, begin_native_codex};
+pub(crate) use native_bridge::{PreparedNativeCloud, NativeDriver, begin_native};
 #[cfg(all(unix,test))]
-pub(crate) use live_tests::{native_fixture_service, native_fixture_missing_service};
+pub(crate) use native_bridge::begin_on_native as test_begin_native_driver;
+#[cfg(all(unix,test))]
+pub(crate) use live_tests::{native_fixture_service, native_fixture_missing_service, native_fixture_claude_service, native_fixture_open_code_service};
 #[cfg(all(unix,test))]
 pub(crate) use native_bridge::begin_on as test_begin_native_codex;
+
+#[cfg(all(unix, feature = "test-hooks"))]
+#[path = "cloud_service/window_fixture.rs"]
+pub mod window_fixture;
+
+#[cfg(all(unix, feature = "test-hooks"))]
+pub(crate) fn test_fixture_active() -> bool { window_fixture::active() }

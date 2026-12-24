@@ -61,6 +61,8 @@ pub struct CloudDispatchInput<'a> {
     pub cli_version: Option<&'a str>,
     pub model: Option<&'a str>,
     pub prompt: &'a str,
+    /// The message's own files, already in `folder`, that go to the copy there before the agent starts.
+    pub files: &'a [String],
     pub follows: Option<&'a str>,
     pub side: bool,
     pub set_up: bool,
@@ -81,30 +83,13 @@ pub trait CloudTurnHooks {
     fn spawn_cloud_opencode(&self, target: &CloudTarget, args: &[String]);
 }
 
-/// Extracts `.locust/attachments/...` file paths listed in a message's attachment header.
+/// Only the real composer's leading attachment preamble belongs to this
+/// message. Use its shared reader (including "Read these N files"), not a
+/// scan of the person's prose. The cloud's anchored carry still validates
+/// each path and its bytes at the disk boundary.
 pub fn prompt_attachment_files(prompt: &str) -> Vec<String> {
-    let mut files = Vec::new();
-    let mut in_header = false;
-    for line in prompt.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("Read this file in the workspace before you answer:")
-            || trimmed.starts_with("Read these files in the workspace before you answer:")
-        {
-            in_header = true;
-            continue;
-        }
-        if in_header {
-            if let Some(rest) = trimmed.strip_prefix("- ") {
-                let candidate = rest.trim();
-                if carried_path(candidate) {
-                    files.push(candidate.to_string());
-                }
-            } else if trimmed.is_empty() {
-                in_header = false;
-            }
-        }
-    }
-    files
+    crate::attachments::split_attachments(prompt).1.into_iter()
+        .filter(|path| carried_path(path)).collect()
 }
 
 /// Builds the Claude Code CLI arguments for a cloud turn: never includes local-computer
@@ -119,6 +104,17 @@ pub fn cloud_claude_args(model: Option<&str>) -> Vec<String> {
         args.push(m.into());
     }
     args
+}
+
+/// The native Claude command recorded in the ledger and sent over the guarded
+/// transport. Unlike a local command it never has local settings, tools or paths.
+pub(crate) fn cloud_claude_print_args(
+    mode: crate::approval::Mode, model: Option<&str>, effort: Option<&str>, resume: Option<&str>,
+) -> Result<Vec<String>, String> {
+    crate::runtime::claude::print_args(&crate::runtime::claude::PrintOptions {
+        mode, model: model.filter(|m| !m.is_empty() && *m != "account-default"), effort, resume,
+        ..Default::default()
+    })
 }
 
 /// Dispatches a turn sent with Cloud through the cloud computer seams.
@@ -195,9 +191,8 @@ pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
     }
 
     // Carry the message's own files before the agent starts; nothing sent if none.
-    let files = prompt_attachment_files(input.prompt);
-    if !files.is_empty() {
-        hooks.carry(input.mission_id, input.folder, &files);
+    if !input.files.is_empty() {
+        hooks.carry(input.mission_id, input.folder, input.files);
     }
 
     // Brief stands in the cloud copy, never this computer's folder.

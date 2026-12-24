@@ -2729,6 +2729,9 @@ pub struct Origin {
     pub allow_cut_off: bool,
     pub cloud_queue: bool,
     pub cloud_after: Option<String>,
+    /// The files the person picked for this message, by the names the composer holds. Only these may be copied from
+    /// outside the project for a turn on another computer.
+    pub picked_files: Vec<String>,
     /// The turn is an edited earlier message, started again from the turn before it.
     pub rewind: Option<Rewind>,
 }
@@ -6058,6 +6061,10 @@ mod tests;
 #[cfg(test)]
 #[path = "native/cloud_start_tests.rs"]
 mod cloud_start_tests;
+
+#[cfg(all(test,unix))]
+#[path = "native/cloud_opencode_tests.rs"]
+mod cloud_opencode_tests;
 
 #[cfg(test)]
 #[path = "long_history_tests.rs"]
