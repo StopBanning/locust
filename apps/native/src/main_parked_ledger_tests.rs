@@ -149,9 +149,9 @@ fn a_sidebar_click_back_to_a_conversation_draws_it_at_once_with_its_reader() {
     assert!(s.ledger.as_ref().unwrap().worker.is_some(), "the reader it had is the one it reads with now");
 }
 
-// A conversation kept in memory is drawn at once only when its record is as its reader left it
-// (`ledger::Session::changed_on_disk`). When the record changed while it was away (a turn finished, a follow-up was made,
-// the file was written again), the thread it had stays on screen and its first poll reads what changed:
+// App.tsx:7580–7616: a conversation kept in memory draws its last known run immediately. Its background read
+// checks for a finished turn, a follow-up, or a rewrite. The press never waits for disk stamps; the saved thread
+// stays drawn, and the real polling path brings new content when there is any:
 // window_drive_tests::the_decision_card_keeps_the_finished_turns_patch_evidence reopens one whose record was written
 // again and must show the card the new record asks for.
 
@@ -231,6 +231,11 @@ fn a_kept_conversation_whose_record_is_as_its_reader_left_it_is_drawn_at_once() 
     assert!(!loading, "nothing changed on disk, so nothing is read again");
     assert_eq!(items, thread);
     assert_eq!(s.status, "Ready");
+    ledger_tick(&mut s, 0.0, &mut Tx::default());
+    wait_disk_check(&s);
+    ledger_tick(&mut s, 0.0, &mut Tx::default());
+    assert!(!s.ledger_job.is_pending() && s.ledger_job.take().is_none(),
+        "the unchanged stamp-only answer does not reread the history");
 }
 
 #[test]
@@ -247,9 +252,12 @@ fn a_kept_conversation_whose_record_grew_while_it_was_away_is_read_again_with_it
     drop(file);
     open(&mut s, "m_a", None);
     let (_, loading, items) = shown(&s);
-    assert!(loading, "its record changed: the first poll reads what changed");
+    // App.tsx:7580–7616 keeps the already shown run in view; deciding how
+    // the history changed is the worker's responsibility, not the press's.
+    assert!(!loading, "a known running conversation is drawn immediately while the worker checks it");
     assert_eq!(items, thread, "the thread it had stays on screen meanwhile");
-    poll(&mut s);
+    await_reopen(&mut s, |pane| pane.items.iter().any(|i| matches!(i,
+        ledger::Item::Assistant { text, .. } if text.contains("Done while you were away."))));
     let read = shown(&s).2;
     assert!(read.len() > thread.len(), "the poll brings the answer written while it was away: {read:?}");
 }
@@ -264,8 +272,24 @@ fn a_follow_up_made_while_the_conversation_was_away_is_read_on_the_way_back() {
     backdate(&folder, 100);
     open(&mut s, "m_a", None);
     let (_, loading, items) = shown(&s);
-    assert!(loading, "a follow-up was made: the first poll reads it");
+    assert!(!loading, "App.tsx:7580–7616 shows the existing run before the async follow-up read");
     assert_eq!(items, thread);
+    await_reopen(&mut s, |pane| pane.snapshot.tip == "m_a2");
+    assert!(s.ledger.as_ref().unwrap().items.iter().any(|item| matches!(item,
+        ledger::Item::User(text) if text.contains("m_a2's question"))),
+        "the real background probe discovered and read the new follow-up");
+}
+
+// No new timer or input. The pending stamp answer and then the ordinary
+// history answer come through the same window poll that already owns them.
+fn await_reopen(s: &mut State, done: impl Fn(&LedgerPane) -> bool) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        ledger_tick(s, 0.0, &mut Tx::default());
+        if s.ledger.as_ref().is_some_and(&done) { return; }
+        assert!(std::time::Instant::now() < until, "the reopened reader never answered");
+        std::thread::yield_now();
+    }
 }
 
 #[test]
@@ -632,4 +656,85 @@ fn job216_a_new_follow_up_file_wakes_the_idle_finished_conversation() {
     }
     assert!(thread_says(&rt, "m_a's question"));
     assert_eq!(rt.state.ledger.as_ref().unwrap().snapshot.tip, "m_b");
+}
+
+
+// App.tsx:7580–7616 — opening a previously drawn finished run must not
+// touch its record on the press. Its same Session's one held probe is
+// dispatched by the real poll, and the new words wake the window.
+#[test]
+fn job217_reopening_a_parked_conversation_keeps_typing_while_its_stamp_check_waits() {
+    if !in_disk_probe_child("job217_reopening_a_parked_conversation_keeps_typing_while_its_stamp_check_waits") { return; }
+    use std::sync::mpsc;
+    let (dirs, _hook, mut s) = window();
+    let a = listed(&mut s, "m_a");
+    let b = listed(&mut s, "m_b");
+    record(&ledger_folder(&dirs), "m_a", None, true);
+    append_late_words(&dirs);
+    record(&ledger_folder(&dirs), "m_b", None, true);
+    s.data = None;
+    open(&mut s, "m_a", None);
+    poll(&mut s);
+    open(&mut s, "m_b", None);
+    poll(&mut s);
+    s.teammates.push(mate(None));
+    s.recent = vec![a,b];
+    s.ledger_available = true;
+    s.browser.initialized = true;
+    s.settings_panel.agents = Some(vec![]);
+    s.models.insert("tm_wren".into(), vec![]);
+    s.reduced_motion.set(true);
+    crate::pages::show_without_draft(&mut s, crate::pages::Page::Conversation);
+    let (wake, woke) = mpsc::channel();
+    s.demo = true;
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    let (started, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let main = std::thread::current().id();
+    s.ledger_disk_test = Some(Box::new(move |probe| {
+        let worker = std::thread::current().id();
+        started.send(worker).unwrap();
+        if worker != main {
+            held.recv_timeout(Duration::from_secs(30)).expect("release the reopened stamp check");
+        }
+        probe.changed_on_disk()
+    }));
+    // The parked record changed before the real pointer press. A sync
+    // changed_on_disk would have set Loading instead of showing the known run.
+    record(&ledger_folder(&dirs), "m_a2", Some("m_a"), true);
+    backdate(&ledger_folder(&dirs), 100);
+    let mut rt = Box::new(rune::Runtime::with_text(s, crate::view,
+        (1219.0, 800.0), rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(crate::look::FONTS, crate::look::FAMILIES)));
+    for _ in 0..12 { rt.frame(0.016); }
+    let (x,y) = rt.find("recent-m_a").expect("the real parked conversation's sidebar row");
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+    assert!(thread_says(&rt, "The late answer."), "its previously read reply is on the very first frame");
+    assert!(!rt.state.ledger.as_ref().unwrap().loading, "the press did not synchronously decide whether disk changed");
+    assert!(!thread_says(&rt, "Loading conversation…"));
+    rt.update_if(|s,tx| ledger_tick(s, 1.0, tx));
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).expect("the reopened stamp check started"), main);
+    assert!(rt.state.ledger.as_ref().unwrap().worker.is_some(), "the original Session remains with the pane");
+    assert!(!rt.state.ledger_job.is_pending(), "only the stamp check is in flight");
+    let (x,y) = rt.find("composer").expect("the real message box");
+    rt.pointer_down(x,y); rt.pointer_up(x,y); rt.frame(0.016);
+    rt.key(rune::Key::Text("typing while the disk is held".into()).into()); rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "typing while the disk is held");
+    assert!(thread_says(&rt, "The late answer."));
+    rt.update(|s,_| s.ledger_disk_test = Some(Box::new(|_| panic!("a second read started while the first was held"))));
+    rt.update_if(|s,tx| ledger_tick(s, 2.25, tx));
+    assert!(rt.state.ledger_disk_test.is_some(), "no second stamp worker was asked");
+    rt.update(|s,_| s.ledger_disk_test = None);
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        rt.update_if(|s,tx| ledger_tick(s, 2.25, tx));
+        rt.frame(0.016);
+        if thread_says(&rt, "m_a2's question") { break; }
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the changed stamp and then the history worker wake this window");
+    }
+    assert!(thread_says(&rt, "The late answer."));
+    assert_eq!(rt.state.draft.text, "typing while the disk is held");
 }

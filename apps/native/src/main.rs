@@ -565,10 +565,7 @@ fn begin_ledger(
                     // Kept as its reader left it: drawn at once. Changed since, or its reader lost to a poll in flight
                     // when it was left: the thread stays on screen and the first poll reads what changed.
                     let worker = match kept.worker.take() {
-                        Some(worker) => {
-                            reread = worker.changed_on_disk();
-                            worker
-                        }
+                        Some(worker) => worker,
                         None => {
                             reread = true;
                             native::session_for(dir.clone(), id.clone(), folder.as_deref())
@@ -594,6 +591,13 @@ fn begin_ledger(
     s.ledger_history = worker.history_projection().filter(|_| items == snapshot.items)
         .map(|history| ((items.as_ptr() as usize, items.len()), history));
     let loading = items.is_empty() || reread;
+    // App.tsx:7580–7616 shows an already read run immediately. A finished
+    // parked Session needs only the first ordinary disk probe, not a stat
+    // of every turn on this press or a new history read when unchanged.
+    let parked_idle = reopened && !loading && !snapshot.running && after_tip.is_none();
+    if parked_idle {
+        s.ledger_disk_check_at = 0.0;
+    }
     // A parked conversation says what it last said (the reader's next poll confirms it), not "Working…".
     let reopened_state = (reopened && !loading).then(|| (snapshot.running || after_tip.is_some(), snapshot.failed));
     s.ledger = Some(LedgerPane {
@@ -607,7 +611,7 @@ fn begin_ledger(
         dir,
         snapshot,
         cold_tip,
-        due: 0.0,
+        due: if parked_idle { f64::INFINITY } else { 0.0 },
         loading,
         after_tip,
         after_tip_deadline: None,
