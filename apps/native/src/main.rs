@@ -533,6 +533,7 @@ fn begin_ledger(
     };
     people_panel::refresh_memories(s);
     s.ledger_job.cancel();
+    s.ledger_disk_job.cancel();
     if s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.as_deref()) != Some(id.as_str()) {
         s.earlier_turn_budgets.clear();
         s.calls = call_words::ThreadCalls::default();
@@ -1047,6 +1048,15 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if !s.sending.is_pending()
         && let Some(pane) = s.ledger.as_mut()
     {
+        // An answer can land just after a take. Use the pending observation
+        // first so a new cadence request cannot overwrite it.
+        let disk_pending = s.ledger_disk_job.is_pending();
+        if !disk_pending
+            && let Some(probe) = s.ledger_disk_job.take()
+            && pane.worker.as_ref().is_some_and(|worker| worker.holds_disk_probe(&probe))
+        {
+            pane.due = pane.due.min(now);
+        }
         if check_just_finished {
             pane.due = now;
         }
@@ -1075,6 +1085,9 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         if pollable {
             if now >= pane.due {
                 if let Some(mut worker) = pane.worker.take() {
+                    // Any old stamp receipt is for the Session's previous
+                    // read, not the one about to begin.
+                    s.ledger_disk_job.cancel();
                     pane.due = f64::INFINITY;
                     // Whether the tip started cold is read once per tip: its first record says.
                     let known = pane.cold_tip.clone();
@@ -1099,18 +1112,25 @@ fn ledger_tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
             } else if pane.worker.is_some() {
                 tx.wake_after(Duration::from_secs_f64((pane.due - now).max(0.0)));
             }
-        } else if now >= s.ledger_disk_check_at
+        } else if !disk_pending && now >= s.ledger_disk_check_at
             && let Some(worker) = pane.worker.as_ref()
         {
             // A finished conversation is read again when its record changes on disk, as Electron's ledger reader
             // re-reads a watched file: a relayed turn that started and ended between two polls, or a relay note
-            // written after the last run let go, would otherwise never reach the open thread (CI 6 Dec 2026,
-            // relay_stops_at_hop_cap: the pane still showed only the first share). A stat of its files, once a second.
+            // written after the last run let go, would otherwise never reach the open thread.
+            // Keep the existing one-second cadence, with the real Session and
+            // its last known snapshot still on the pane. A metadata-only
+            // request wakes only on change; the ordinary reader then polls.
             s.ledger_disk_check_at = now + 1.0;
-            if worker.changed_on_disk() {
-                pane.due = now;
-                tx.wake_after(Duration::ZERO);
-            }
+            #[cfg(test)]
+            let read = s.ledger_disk_test.take();
+            s.ledger_disk_job.request_opt(worker.disk_probe(), move |probe| {
+                #[cfg(test)]
+                let changed = read.map_or_else(|| probe.changed_on_disk(), |read| read(&probe));
+                #[cfg(not(test))]
+                let changed = probe.changed_on_disk();
+                changed.then_some(probe)
+            });
         }
     }
     changed
@@ -1321,6 +1341,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     step_pictures::set_waker(s, waker.clone());
     file_icons::wake_on_ready(waker.clone());
     s.ledger_job.set_waker(waker.clone());
+    s.ledger_disk_job.set_waker(waker.clone());
     s.beside_job.set_waker(waker.clone());
     s.limits_job.set_waker(waker.clone());
     usage_panel::set_waker(s, waker.clone());
@@ -2275,6 +2296,7 @@ fn detach(s: &mut State) {
     s.waiting.cancel();
     s.opening.cancel();
     s.ledger_job.cancel();
+    s.ledger_disk_job.cancel();
     // A dispatched send is unknown until the host answers. Only untracked, never-dispatched text can come back now.
     let flight = s.flight.take();
     if !awaiting_host && let Some(message) = flight.and_then(|f| f.message) {

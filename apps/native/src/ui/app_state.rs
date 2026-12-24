@@ -571,6 +571,10 @@ pub(super) struct State {
     pub(super) ledger_job: Latest<LedgerAnswer>,
     /// When an idle open conversation's record is next checked for changes on disk (`poll`).
     pub(super) ledger_disk_check_at: f64,
+    /// A stamp-only check, not a second reader of the conversation.
+    pub(super) ledger_disk_job: Latest<ledger::DiskProbe>,
+    #[cfg(test)]
+    pub(super) ledger_disk_test: Option<Box<dyn FnOnce(&ledger::DiskProbe) -> bool + Send>>,
     pub(super) calls: crate::call_words::ThreadCalls,
     pub(super) voice: crate::voice_panel::Panel,
     pub(super) opening: Latest<Result<Reply, String>>,
@@ -1039,6 +1043,9 @@ impl Default for State {
             ledger_job: Latest::default(),
             beside_job: Latest::default(),
             ledger_disk_check_at: 0.0,
+            ledger_disk_job: Latest::default(),
+            #[cfg(test)]
+            ledger_disk_test: None,
             calls: crate::call_words::ThreadCalls::default(),
             voice: crate::voice_panel::Panel::live(),
             opening: Latest::default(),

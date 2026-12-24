@@ -286,8 +286,17 @@ fn a_kept_conversation_whose_reader_was_lost_is_read_again() {
 }
 
 /// The window's own poll, run twice: the first notices what changed, the second starts the read it asked for.
+fn wait_disk_check(s: &State) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while s.ledger_disk_job.is_pending() {
+        assert!(std::time::Instant::now() < until, "the stamp check did not finish");
+        std::thread::yield_now();
+    }
+}
+
 fn window_polls(s: &mut State, now: f64) {
     super::poll(s, now, &mut Tx::default());
+    wait_disk_check(s);
     super::poll(s, now + 0.3, &mut Tx::default());
 }
 
@@ -322,6 +331,9 @@ fn an_idle_open_conversation_checks_its_record_at_most_once_a_second() {
     poll(&mut s);
     s.ledger.as_mut().unwrap().due = f64::INFINITY;
     super::poll(&mut s, 10.0, &mut Tx::default());
+    // A change made strictly after the first check, not merely after it
+    // was queued, is seen at the next existing cadence.
+    wait_disk_check(&s);
     let path = ledger_folder(&dirs).join("m_a.jsonl");
     locust_core::ledger_write::append_note_with_level(&path, "info", "host.relay_ended", "Stopped after 2 automatic replies.")
         .unwrap();
@@ -331,4 +343,219 @@ fn an_idle_open_conversation_checks_its_record_at_most_once_a_second() {
     }
     window_polls(&mut s, 11.0);
     assert!(s.ledger_job.is_pending(), "the next check, a second on, sees the change and reads it");
+}
+
+// These witnesses own an isolated native store. Never install its hook
+// into a process running another window test at the same time.
+fn in_disk_probe_child(name: &str) -> bool {
+    const CHILD: &str = "LOCUST_P017_WINDOW_CHILD";
+    if std::env::var_os(CHILD).is_some() { return true; }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("main_parked_ledger_tests::{name}"), "--nocapture"])
+        .env(CHILD, "1").output().expect("open isolated disk probe fixture");
+    let words = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && words.contains("1 passed"), "{words}\n{}", String::from_utf8_lossy(&output.stderr));
+    false
+}
+
+fn probe_window() -> (Dirs, native::hooks::Guard, Box<rune::Runtime<State>>, std::sync::mpsc::Receiver<()>) {
+    let (dirs, hook, mut s) = window();
+    record(&ledger_folder(&dirs), "m_a", None, true);
+    // The fixture's ledger store is already installed by its child. No
+    // settings, runtime discovery or independent view-reader needs a store.
+    s.data = None;
+    open(&mut s, "m_a", None);
+    poll(&mut s);
+    s.ledger.as_mut().unwrap().due = f64::INFINITY;
+    s.status = "Ready".into();
+    s.ledger_disk_check_at = 0.0;
+    s.browser.initialized = true;
+    s.settings_panel.agents = Some(vec![]);
+    s.models.insert("tm_wren".into(), vec![]);
+    s.reduced_motion.set(true);
+    crate::pages::show_without_draft(&mut s, crate::pages::Page::Conversation);
+    let (wake, woke) = std::sync::mpsc::channel();
+    s.demo = true;
+    crate::setup_presentation(&mut s, Arc::new(move || { let _ = wake.send(()); }), false);
+    // Static avatar/image decoding in this fixture must not masquerade
+    // as the stamp or ordinary ledger reader's data wake.
+    s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+    s.demo = false;
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| crate::thread_view::thread_view(s, &Palette::new(true)),
+        (1000.0, 900.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    assert!(thread_says(&rt, "m_a's question"));
+    while woke.try_recv().is_ok() {}
+    (dirs, hook, rt, woke)
+}
+
+fn thread_says(rt: &rune::Runtime<State>, words: &str) -> bool {
+    rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|text| text.contains(words)))
+}
+
+fn append_late_words(dirs: &Dirs) {
+    let mut file = std::fs::OpenOptions::new().append(true).open(ledger_folder(dirs).join("m_a.jsonl")).unwrap();
+    let late = event("m_a", 3, "message.delta", serde_json::json!({"itemId": "late", "operation":"append", "text":"The late answer.", "final":true}));
+    std::io::Write::write_all(&mut file, (late + "\n").as_bytes()).unwrap();
+}
+
+// Electron App.tsx:3177 and main/mission-history.ts:897–916 await the
+// history read, rather than waiting for its filesystem checks in paint.
+// The real Session stays with the mounted thread throughout a held probe.
+#[test]
+fn job216_a_held_idle_ledger_probe_keeps_the_old_thread_typable_and_lands_late_words() {
+    if !in_disk_probe_child("job216_a_held_idle_ledger_probe_keeps_the_old_thread_typable_and_lands_late_words") { return; }
+    use std::sync::mpsc;
+    let (dirs, _hook, mut rt, woke) = probe_window();
+    let (started, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let window_thread = std::thread::current().id();
+    rt.update(move |s,_| s.ledger_disk_test = Some(Box::new(move |probe| {
+        let worker = std::thread::current().id();
+        started.send(worker).unwrap();
+        if worker == window_thread { return false; }
+        held.recv_timeout(Duration::from_secs(30)).expect("release the held ledger metadata check");
+        probe.changed_on_disk()
+    })));
+    rt.update_if(|s,tx| crate::poll_data(s, 1.0, tx));
+    assert!(rt.state.ledger_disk_test.is_none(), "the real data poll asked its disk probe");
+    assert_ne!(entered.recv_timeout(Duration::from_secs(30)).expect("the probe started"), window_thread);
+    rt.frame(0.0);
+    assert!(thread_says(&rt, "m_a's question"));
+    assert!(rt.state.ledger.as_ref().unwrap().worker.is_some(), "the only Session remains available for Inspector and draw");
+    let (x,y) = rt.find("composer").expect("the real composer");
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    rt.key(rune::Key::Text("I can still type".into()).into());
+    rt.frame(0.016);
+    assert_eq!(rt.state.draft.text, "I can still type");
+    rt.update(|s,_| s.ledger_disk_test = Some(Box::new(|_| panic!("a held probe was restarted"))));
+    rt.update_if(|s,tx| crate::poll_data(s, 2.25, tx));
+    assert!(rt.state.ledger_disk_test.is_some(), "one reader only while the metadata request is held");
+    rt.update(|s,_| s.ledger_disk_test = None);
+    append_late_words(&dirs);
+    while woke.try_recv().is_ok() {}
+    release.send(()).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    // The worker was held beyond the asking look; it must wake that
+    // window without another key or clock input.
+    woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("the changed probe wakes the window");
+    loop {
+        // The receipt can land just before a look or between looks. Check
+        // the actual thread before waiting for its next wake.
+        rt.update_if(|s,tx| crate::poll_data(s, 2.25, tx));
+        rt.frame(0.016);
+        if thread_says(&rt, "The late answer.") { break; }
+        woke.recv_timeout(until.saturating_duration_since(std::time::Instant::now())).expect("a changed disk receipt and the ordinary reader wake the window");
+    }
+    assert!(thread_says(&rt, "m_a's question"));
+    assert_eq!(rt.state.draft.text, "I can still type");
+}
+
+#[test]
+fn job216_an_unchanged_idle_ledger_probe_neither_wakes_nor_reads_the_history() {
+    if !in_disk_probe_child("job216_an_unchanged_idle_ledger_probe_neither_wakes_nor_reads_the_history") { return; }
+    use std::sync::mpsc;
+    let (_dirs, _hook, mut rt, woke) = probe_window();
+    // An unchanged worker answer has no wake. The same slot's sentinel
+    // confirms the prior job's completion/wake before we inspect the channel.
+    rt.update_if(|s,tx| ledger_tick(s, 1.0, tx));
+    wait_disk_check(&rt.state);
+    let (sent, done) = mpsc::channel();
+    rt.state.ledger_disk_job.request_opt((), move |()| { sent.send(()).unwrap(); None });
+    done.recv_timeout(Duration::from_secs(30)).expect("the unchanged probe settled");
+    wait_disk_check(&rt.state);
+    assert!(woke.try_recv().is_err(), "unchanged metadata needs no root redraw");
+    rt.update(|s,_| s.ledger_disk_test = Some(Box::new(|_| panic!("an early probe ran"))));
+    rt.update_if(|s,tx| ledger_tick(s, 1.25, tx));
+    assert!(rt.state.ledger_disk_test.is_some(), "the same second is not checked again");
+    assert!(!rt.state.ledger_job.is_pending(), "the real Session is not read for an unchanged probe");
+    rt.frame(0.016);
+    assert!(thread_says(&rt, "m_a's question"));
+}
+
+// One positive answer from the wrong Session should not start a fresh
+// history read for the Session currently shown.
+#[test]
+fn job216_a_disk_probe_for_another_sessions_stamps_never_orders_the_shown_read() {
+    if !in_disk_probe_child("job216_a_disk_probe_for_another_sessions_stamps_never_orders_the_shown_read") { return; }
+    let (dirs, _hook, mut rt, _woke) = probe_window();
+    record(&ledger_folder(&dirs), "m_b", None, true);
+    let mut other = ledger::Session::new(ledger_folder(&dirs), "m_b".into());
+    other.poll().unwrap();
+    let proof = other.disk_probe();
+    rt.update(move |s,_| {
+        s.ledger_disk_check_at = 2.0;
+        // A stand-in receipt from the other worker, already judged changed.
+        s.ledger_disk_job.request(proof, |proof| proof);
+    });
+    wait_disk_check(&rt.state);
+    rt.update_if(|s,tx| ledger_tick(s, 1.0, tx));
+    assert!(!rt.state.ledger_job.is_pending());
+    assert!(rt.state.ledger.as_ref().unwrap().worker.is_some());
+    rt.frame(0.016);
+    assert!(thread_says(&rt, "m_a's question"));
+    assert!(!thread_says(&rt, "m_b's question"));
+}
+
+fn hold_probe(s: &mut State) -> (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>) {
+    use std::sync::mpsc;
+    let (started, entered) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    s.ledger_disk_test = Some(Box::new(move |_| {
+        started.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+        let _ = finished.send(());
+        true
+    }));
+    ledger_tick(s, 1.0, &mut Tx::default());
+    entered.recv_timeout(Duration::from_secs(30)).expect("the old check is held");
+    (release, done)
+}
+
+#[test]
+fn job216_opening_even_the_same_anchor_discards_its_old_held_probe() {
+    if !in_disk_probe_child("job216_opening_even_the_same_anchor_discards_its_old_held_probe") { return; }
+    let (_dirs, _hook, mut rt, _) = probe_window();
+    let (release, done) = hold_probe(&mut rt.state);
+    rt.update(|s,tx| begin_ledger(s,"m_a".into(),"m_a's question".into(),mate(None),None,tx));
+    assert!(!rt.state.ledger_disk_job.is_pending(), "opening a pane retires its previous generation");
+    release.send(()).unwrap();
+    done.recv_timeout(Duration::from_secs(30)).unwrap();
+    wait_disk_check(&rt.state);
+    assert!(rt.state.ledger_disk_job.take().is_none(), "even a same-anchor receipt from the old view cannot land");
+    rt.frame(0.016);
+    assert!(thread_says(&rt, "m_a's question"));
+}
+
+#[test]
+fn job216_leaving_the_thread_discards_a_held_idle_probe() {
+    if !in_disk_probe_child("job216_leaving_the_thread_discards_a_held_idle_probe") { return; }
+    let (_dirs, _hook, mut rt, _) = probe_window();
+    let (release, done) = hold_probe(&mut rt.state);
+    rt.update(|s,_| leave_ledger(s));
+    assert!(!rt.state.ledger_disk_job.is_pending(), "detaching retires the view's stamp check");
+    release.send(()).unwrap();
+    done.recv_timeout(Duration::from_secs(30)).unwrap();
+    wait_disk_check(&rt.state);
+    assert!(rt.state.ledger_disk_job.take().is_none());
+    assert!(rt.state.ledger.is_none());
+    assert_eq!(rt.state.parked_ledgers.len(), 1, "leaving retains the last known thread");
+}
+
+#[test]
+fn job216_the_ordinary_reread_retires_the_previous_stamp_check() {
+    if !in_disk_probe_child("job216_the_ordinary_reread_retires_the_previous_stamp_check") { return; }
+    let (_dirs, _hook, mut rt, _) = probe_window();
+    let (release, done) = hold_probe(&mut rt.state);
+    rt.update_if(|s,tx| { wake_ledger_pane(s, 1.5, tx); ledger_tick(s, 1.5, tx) });
+    assert!(!rt.state.ledger_disk_job.is_pending(), "a reader started again, so its old metadata receipt is retired");
+    release.send(()).unwrap();
+    done.recv_timeout(Duration::from_secs(30)).unwrap();
+    wait_disk_check(&rt.state);
+    assert!(rt.state.ledger_disk_job.take().is_none());
+    rt.frame(0.016);
+    assert!(thread_says(&rt, "m_a's question"));
 }
