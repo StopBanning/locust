@@ -9,7 +9,8 @@ use chrono::{Local, TimeZone};
 use serde::{Serialize, Deserialize};
 use std::{collections::{VecDeque, HashSet}, path::{Path, PathBuf}, sync::Mutex, io::Write};
 
-const LEASE: &str = "phone-alert-recipient.lock";
+/// Process-local recipient proof, never part of a portable profile.
+pub const PHONE_ALERT_RECIPIENT_FILE: &str = "phone-alert-recipient.lock";
 const MAX_PHONE: usize = 32;
 const SEEN: usize = 512;
 
@@ -26,7 +27,7 @@ impl Recipient {
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
         { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
-        let mut file=options.open(root.join(LEASE)).map_err(|_|"Could not open the phone alerts lease.")?;
+        let mut file=options.open(root.join(PHONE_ALERT_RECIPIENT_FILE)).map_err(|_|"Could not open the phone alerts lease.")?;
         file.try_lock().map_err(|_|"Another window owns this profile's phone alerts.")?;
         let token=format!("{:032x}",crate::invariants::unique_nanos());
         file.set_len(0).and_then(|_|file.write_all(token.as_bytes())).map_err(|_|"Could not write the phone alerts receipt.")?;
@@ -117,7 +118,7 @@ impl AlertInputs {
     pub(crate) fn read_phone(&self,token:&str,night:bool)->Vec<Delivery> {
         if token.len()!=32 || !token.bytes().all(|b|b.is_ascii_hexdigit()) { return vec![]; }
         let mut state=crate::invariants::lock(&self.state);
-        if std::fs::read_to_string(self.root.join(LEASE)).ok().as_deref()!=Some(token) {return vec![];}
+        if std::fs::read_to_string(self.root.join(PHONE_ALERT_RECIPIENT_FILE)).ok().as_deref()!=Some(token) {return vec![];}
         if state.recipient.as_deref()!=Some(token) {
             state.recipient=Some(token.to_owned());
             state.waiting.clear();
