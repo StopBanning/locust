@@ -215,3 +215,58 @@ fn a_focused_invalid_environment_keeps_its_amber_edge_and_the_focus_glow() {
         assert!(ring(3.0, "focus-glow"), "the glow stays, dark={dark}");
     }
 }
+
+/// CloudTasks.tsx:350–355,440. Opening a row's reading takes its own
+/// one-minute clock, which updates the drawn receipt and stops when hidden.
+#[test]
+fn job210_expanded_cloud_row_age_ticks_and_hiding_stops_its_deadline() {
+    const ID: &str = "cc_fixture_clock";
+    struct ResetWall;
+    impl Drop for ResetWall {
+        fn drop(&mut self) { crate::LABEL_WALL_BASE.with(|clock| clock.set(None)); }
+    }
+    let _reset = ResetWall;
+    let base = chrono::Utc::now().timestamp();
+    crate::LABEL_WALL_BASE.with(|clock| clock.set(Some(base as f64)));
+    let at = chrono::DateTime::from_timestamp(base - 60, 0).unwrap().to_rfc3339();
+    let mut s = State::default();
+    crate::pages::show(&mut s, crate::pages::Page::Conversation);
+    s.window_focused = false;
+    s.home.folder_path = Some("/fixture".into());
+    s.cloud.open = true;
+    s.cloud.panel.claude = Some(ClaudeSide {
+        picked: true,
+        sessions: vec![ClaudeCloudSession {
+            id: ID.into(), started_at: at.clone(), prompt: "A test of the visible age.".into(),
+            folder: "/fixture".into(), teammate_id: None, session_id: Some("session_fixture".into()),
+            url: None, title: None, note: None,
+        }],
+    });
+    s.cloud.rows.insert(ID.into(), Row { reading: Some(ClaudeCloudReading::Ok {
+        exchanges: Vec::new(), checked_at: at, diff: None, change_too_big: false, note: None,
+    }), ..Row::default() });
+    // There is no data store or real service; the row already has a reading.
+    // Its real Check again press expands it and leaves that reading in place.
+    let mut rt = Runtime::new(s, crate::view, (1219.0, 1000.0), Env::new(true, 1.0));
+    rt.set_system_reduced_motion(true);
+    rt.poll = Some(crate::poll);
+    rt.frame(0.0);
+    let age = |rt: &Runtime<State>| rt.elements().iter().find_map(|e|
+        e.text.as_ref().filter(|words| words.starts_with("Updated ")).cloned());
+    let words = |rt: &Runtime<State>| age(rt).expect("the mounted reading's age");
+    assert!(age(&rt).is_none());
+    assert!(rt.accessibility_action(&format!("cloud-session-check-{ID}"), rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
+    assert_eq!(words(&rt), "Updated 1 min ago");
+    let due = rt.wake_deadline().expect("a visible reading has a minute wake");
+    assert!((due - 60.0).abs() < 0.001, "one minute: {due}");
+    rt.frame(59.999);
+    assert_eq!(words(&rt), "Updated 1 min ago");
+    rt.frame(0.002);
+    assert_eq!(words(&rt), "Updated 2 min ago", "the actual receipt changes without input");
+    assert!(rt.accessibility_action(&format!("cloud-session-hide-{ID}"), rune::accesskit::Action::Click, None));
+    rt.frame(0.0);
+    assert!(age(&rt).is_none());
+    rt.frame(60.0);
+    assert!(rt.wake_deadline().is_none(), "collapsed row has no recurring minute wake");
+}
