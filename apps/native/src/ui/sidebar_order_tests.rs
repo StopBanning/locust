@@ -266,6 +266,17 @@ fn job216_a_missing_import_is_empty_but_an_unreadable_import_is_unknown() {
     let (held,known)=crate::recent_owner_answer(Some(&store),merged.clone());
     assert!(!known);
     assert_eq!(held,merged,"a damaged import is not evidence its owners vanished");
+    // A syntactically readable file from another schema, or a broken
+    // owner map, is also unknown rather than an authoritative empty list.
+    for invalid in [
+        serde_json::json!({"schemaVersion":99,"teammates":[],"missionOwners":{}}),
+        serde_json::json!({"schemaVersion":1,"teammates":[],"missionOwners":null}),
+    ] {
+        std::fs::write(&path,invalid.to_string()).unwrap();
+        let (answer,known)=crate::recent_owner_answer(Some(&store),merged.clone());
+        assert!(!known);
+        assert_eq!(answer,merged);
+    }
     let mut s=state(vec![mate("tm_else","Else")],vec![conv("m_imported","completed",None,"")]);
     s.data=Some(store);
     s.mission_owners=held.0;
