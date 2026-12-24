@@ -284,6 +284,8 @@ pub(super) struct CompareState {
     list_reading: Option<(PathBuf, PathBuf)>,
     list_again: bool,
     startup_recovery: bool,
+    /// Startup asked for the clean-up; it waits until the team's worker has joined the shared engine.
+    recover_when_joined: bool,
     #[cfg(test)]
     list_test_gate: Option<Box<dyn FnOnce() + Send>>,
     pub(super) active_id: Option<String>,
@@ -2017,8 +2019,31 @@ fn compare_list_scope(s: &State) -> Option<(PathBuf, PathBuf)> {
 /// Electron main/index.ts:8388 settles interrupted benchmark batches once
 /// when Locust starts. Do it on the existing comparison-list worker before
 /// publishing its first list: no second reader, timer or foreground git.
-pub(super) fn recover_at_startup(s: &mut State) {
-    request_compares(s, true);
+///
+/// It only waits here. Before the window has joined the shared engine, `engine_api::api()` is this process's own empty
+/// one: it would say nothing is running, and the copies of a rerun the engine still runs would be deleted.
+pub(super) fn recover_once_joined(s: &mut State) {
+    s.compare.recover_when_joined = true;
+}
+
+/// The native team landed: its worker joined the engine first (`read_team`). Once for each start.
+pub(super) fn recover_after_join(s: &mut State) {
+    if std::mem::take(&mut s.compare.recover_when_joined) {
+        request_compares(s, true);
+    }
+}
+
+/// Who may say that nothing is running: the shared engine, or this process where there is no separate one. A Mac or
+/// Linux window that could not join it does not know what an engine left from before still runs.
+fn knows_what_runs(separate_engine: bool, joined: bool) -> bool {
+    joined || !separate_engine
+}
+
+fn running_at_startup() -> Result<Vec<String>, String> {
+    if !knows_what_runs(cfg!(unix), locust_core::engine_api::shared()) {
+        return Err("Locust's engine was not joined.".into());
+    }
+    locust_core::engine_api::api().running_now()
 }
 
 pub(super) fn reload_compares(s: &mut State) {
@@ -2050,9 +2075,9 @@ fn request_compares(s: &mut State, recover: bool) {
                 // The ledger can still say a killed run is live. The same
                 // owner that admits turns decides whether any survived.
                 #[cfg(test)]
-                let live = startup_live_read.map_or_else(|| locust_core::engine_api::api().running_now(), |read| read());
+                let live = startup_live_read.map_or_else(running_at_startup, |read| read());
                 #[cfg(not(test))]
-                let live = locust_core::engine_api::api().running_now();
+                let live = running_at_startup();
                 if let Ok(live) = live {
                     let host = Arc::new(NativeRerunsHost {
                         store: store.clone(), cmp_store: cmp_store.clone(),
@@ -2819,6 +2844,8 @@ fn ensure_reruns(s: &mut State) -> Option<Arc<CompareReruns>> {
 pub(super) fn start_benchmark_rerun(s: &mut State, times: usize) {
     // No fresh rerun enters the set being tidied at startup.
     if s.compare.startup_recovery { return; }
+    // Pressed before the clean-up began: this start goes without it, and the next one does it.
+    s.compare.recover_when_joined = false;
     let Some(cmp_id) = s.compare.active_id.clone() else { return };
     if active_folder(s).is_none() {
         s.compare.benchmark_problem = Some((cmp_id, "No conversation folder.".into()));
@@ -7397,6 +7424,44 @@ mod compare_startup_recovery_job217_tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
+    /// The team's worker answers, as `read_team` does once it has joined the engine.
+    fn land_team(s: &mut State, kind: crate::Kind) {
+        s.team.request((), move |()| Ok((kind, Vec::new(), None)));
+        let until = Instant::now() + Duration::from_secs(30);
+        while !crate::poll_team(s) {
+            assert!(Instant::now() < until, "the team never landed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn only_a_joined_engine_or_a_window_with_no_separate_one_says_nothing_is_running() {
+        assert!(!knows_what_runs(true, false), "an engine left from before may still run them");
+        assert!(knows_what_runs(true, true));
+        assert!(knows_what_runs(false, false), "Windows keeps its turns in the window");
+        // This test process never joins one.
+        assert_eq!(running_at_startup().is_err(), cfg!(unix));
+    }
+
+    #[test]
+    fn the_startup_clean_up_runs_once_and_gives_way_to_a_rerun_pressed_first() {
+        let root = std::env::temp_dir().join(format!("comparison-recovery-once-{}", locust_core::invariants::unique_nanos()));
+        let mut s = State::default();
+        s.data = Some(crate::store::Store::new(root.join("native"), root.join("electron")).unwrap());
+        recover_once_joined(&mut s);
+        start_benchmark_rerun(&mut s, 1);
+        recover_after_join(&mut s);
+        assert!(!s.compare.startup_recovery, "a rerun just started must not be read as a leftover");
+
+        recover_once_joined(&mut s);
+        recover_after_join(&mut s);
+        assert!(s.compare.startup_recovery);
+        wait_for_compares(&mut s);
+        recover_after_join(&mut s);
+        assert!(!s.compare.startup_recovery, "a later team read is not another start");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     // main/index.ts:8388; compare-reruns.ts:183–196. At launch
     // interrupted reruns settle and their copies disappear; a live
     // engine-owned run or unknown engine ownership keeps its copy.
@@ -7444,8 +7509,13 @@ mod compare_startup_recovery_job217_tests {
         rt.state.compare.startup_live_read = Some(Box::new(|| Err("Engine owner unavailable".into())));
         let (wake,woke) = mpsc::channel();
         rt.update(|s,_| crate::setup_presentation(s, Arc::new(move || {let _=wake.send(());}), true));
+        assert!(rt.state.compare.list_asked.is_none() && rt.state.compare.recover_when_joined,
+            "before the engine is joined nobody can say what runs, so nothing is asked");
+        rt.update(|s,_| land_team(s, crate::Kind::Door));
+        assert!(rt.state.compare.list_asked.is_none(), "another app's roster joined no engine");
+        rt.update(|s,_| land_team(s, crate::Kind::Native));
         assert_eq!(rt.state.compare.list_asked, compare_list_scope(&rt.state),
-            "the startup entry itself asks for the first list and recovery");
+            "the joined engine's team asks for the first list and recovery");
         rt.update(|s,_| wait_for_compares(s));
         assert!(copy(&ended).is_dir());
         assert!(!cmp_store.get(&ended.compare_id).unwrap().unwrap().settled);
@@ -7474,6 +7544,7 @@ mod compare_startup_recovery_job217_tests {
         }));
         let (wake,woke) = mpsc::channel();
         rt.update(|s,_| crate::setup_presentation(s, Arc::new(move || {let _=wake.send(());}), true));
+        rt.update(|s,_| land_team(s, crate::Kind::Native));
         rt.update(|s,_| reload_compares(s));
         list_release.send(()).unwrap();
         started.recv_timeout(Duration::from_secs(30)).expect("a queued startup recovery survives the explicit refresh");

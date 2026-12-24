@@ -1244,6 +1244,10 @@ fn poll_team(s: &mut State) -> bool {
                 // An unreadable profile is not an empty roster's instructions.
                 // Keep the previous raw answer; never reread the files on this poll.
                 apply_team_inner(s, team, profile, false);
+                // `read_team` joined the shared engine before this answer, so who is running can now be asked.
+                if kind == Kind::Native {
+                    compare_view::recover_after_join(s);
+                }
                 // The first list was asked before the engine was known; native reads its own folder too.
                 if changed_engine && !list_read_holds(s) {
                     refresh_recent(s);
@@ -1434,7 +1438,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     }
     startup_mark!("startup_folder");
     if startup && !s.demo && !SCENE_RUN.load(std::sync::atomic::Ordering::Relaxed) {
-        compare_view::recover_at_startup(s);
+        compare_view::recover_once_joined(s);
     }
     if startup && !cfg!(test) && !s.demo && !HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
         home_panel::begin_startup_boot(s, std::env::args().any(|arg| arg == "--background"));
