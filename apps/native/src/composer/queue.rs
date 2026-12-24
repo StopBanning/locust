@@ -188,6 +188,7 @@ pub fn take_next(rows: &[QueuedRow], key: &str) -> (Option<QueuedRow>, Vec<Queue
     (Some(going), rest)
 }
 
+#[cfg(test)]
 pub fn without_queue_of(rows: &[QueuedRow], key: Option<&str>) -> Vec<QueuedRow> {
     let Some(key) = key else {
         return rows.to_vec();
