@@ -342,9 +342,20 @@ fn closed_service_cannot_admit_new_paid_work() {
     assert_eq!(ports.makes.load(Ordering::SeqCst), 0);
 }
 
-struct NoDispatch;
+#[derive(Default)]
+struct NoDispatch {
+    refusal: Option<String>,
+    held_check: Option<(SyncSender<Dispatch>, Mutex<Receiver<()>>)>,
+}
 
 impl DispatchRuntime for NoDispatch {
+    fn preflight(&self, input: &Dispatch) -> Result<(), CloudDispatchError> {
+        if let Some((seen, release)) = &self.held_check {
+            assert!(seen.send(input.clone()).is_ok());
+            release.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        self.refusal.as_ref().map_or(Ok(()), |message| Err(CloudDispatchError::RuntimeStartFailed { message: message.clone() }))
+    }
     fn record_mission(&self, _: &str, _: &CloudTarget, _: &str) -> Result<(), String> {
         panic!("a refused dispatch must not record a mission")
     }
@@ -389,7 +400,7 @@ fn dispatch_offers_setup_without_launching_or_recording_a_turn() {
         true,
         f.paths(),
         CloudServiceHooks {
-            dispatch: Some(Arc::new(NoDispatch)),
+            dispatch: Some(Arc::new(NoDispatch::default())),
             ..CloudServiceHooks::default()
         },
         ports.clone(),
@@ -621,4 +632,47 @@ fn folder_lookup_finishes_during_the_same_repositorys_confirmed_create() {
     assert_eq!(ports.makes.load(Ordering::SeqCst), 1);
     proceed.send(()).unwrap();
     assert!(wait(paid).is_err());
+}
+
+#[test]
+fn a_held_policy_or_spend_refusal_never_reaches_cloud_prepare() {
+    // codex-mission.ts:1686 onward (policy and spending gates), :2831 (prepare).
+    for refusal in [
+        "Cloud computers and cloud tasks are off.",
+        "This teammate has reached this month's effective limit of 10.00 USD. It starts again next month.",
+    ] {
+        let f = Fixture::new(EMPTY);
+        let ports = Arc::new(FakePorts::default());
+        let (seen, observed) = sync_channel(1);
+        let (resume, release) = sync_channel(1);
+        let runtime = Arc::new(NoDispatch { refusal: Some(refusal.into()), held_check: Some((seen, Mutex::new(release))) });
+        let service = CloudService::with_ports(true, f.paths(), CloudServiceHooks {
+            dispatch: Some(runtime), ..Default::default()
+        }, ports.clone());
+        let input = Dispatch {
+            mission_id: "m_policy".into(), folder: f.root.clone(), runtime: "opencode".into(),
+            version: Some("1.18.27".into()), model: Some("provider/model".into()),
+            prompt: "Do some work.".into(), follows: None, side: false,
+        };
+        let first = service.request(Request::Dispatch(input.clone())).unwrap();
+        let received = observed.recv_timeout(Duration::from_secs(30)).expect("admission gate was bypassed");
+        assert!(received == input, "gate must see the exact request");
+        assert!(first.poll().is_none());
+        assert_eq!(ports.lookups.load(Ordering::SeqCst), 0);
+        assert_eq!(ports.git_calls.load(Ordering::SeqCst), 0);
+        assert!(!f.paths.receipt_file.exists());
+        assert!(!f.paths.native_turns.exists());
+        let second = service.request(Request::Dispatch(input)).unwrap();
+        assert!(first.joins(&second));
+        resume.send(()).unwrap();
+        for answer in [wait(first), wait(second)] {
+            assert!(matches!(answer, Ok(Reply::Dispatch(Err(CloudDispatchError::RuntimeStartFailed { message }))) if message == refusal));
+        }
+        assert_eq!(ports.lookups.load(Ordering::SeqCst), 0);
+        assert_eq!(ports.git_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ports.gh_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ports.makes.load(Ordering::SeqCst), 0);
+        assert!(!f.paths.receipt_file.exists());
+        assert!(!f.paths.native_turns.exists());
+    }
 }

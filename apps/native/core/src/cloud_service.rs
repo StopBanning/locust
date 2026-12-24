@@ -96,6 +96,10 @@ impl CloudRunControl<'_> {
 /// send Stop. Return false for an unknown ending; startup will reconcile it.
 /// The runtime must inspect both signals before its first launch.
 pub trait DispatchRuntime: Send + Sync {
+    /// Required before any provider work. The eventual engine owner must
+    /// apply native admission, including policy and spending, to this exact
+    /// request and its original conversation/route. No permissive default.
+    fn preflight(&self, input: &Dispatch) -> Result<(), CloudDispatchError>;
     /// The exact prepared mission must be durably admitted before a runtime
     /// is allowed to receive the person's prompt.
     fn record_mission(&self, mission_id: &str, target: &CloudTarget, prompt: &str) -> Result<(), String>;
@@ -643,6 +647,20 @@ impl Inner {
             // The prior admission may have run; this is not a typed
             // start refusal that invites returning the draft to Send.
             return Err(other(crate::cloud_turns::ALREADY_ADMITTED));
+        }
+        if let Request::Dispatch(input) = &request {
+            let runtime = self.hooks.dispatch.as_ref().ok_or_else(|| other("Cloud runtime dispatch is not attached."))?;
+            // Electron codex-mission.ts:1686 onward/2831: the engine's own
+            // policy, spending and start admission gates precede prepare.
+            if let Err(error) = runtime.preflight(input) {
+                return match error {
+                    CloudDispatchError::AdmissionUncertain { message } => Err(other(message)),
+                    refusal => Ok(Reply::Dispatch(Err(refusal))),
+                };
+            }
+            if cancelled() {
+                return Err(other(CLOSED));
+            }
         }
         let target = match &request {
             Request::Prepare(req) => req.follows.as_deref().or(mission),
