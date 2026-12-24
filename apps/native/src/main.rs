@@ -1279,6 +1279,7 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     attention_watch::set_waker(s, waker.clone());
     home_panel::set_away_waker(s, waker.clone());
     remote_control_card::set_waker(s, waker.clone());
+    remote_mcp_card::set_waker(s, waker.clone());
     backup_section::set_waker(s, waker.clone());
     #[cfg(target_os = "macos")]
     {

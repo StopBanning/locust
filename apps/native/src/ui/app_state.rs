@@ -309,6 +309,7 @@ pub(super) struct State {
     pub(super) remote_control_read: crate::remote_control_card::ServerRead,
     /// Other apps from anywhere (Electron remote-mcp.ts): the switch, the apps with keys, a sign-in waiting on its card.
     pub(super) remote_mcp: Option<locust_core::remote_mcp::RemoteMcpState>,
+    pub(super) remote_mcp_read: crate::remote_mcp_card::PairingRead,
     pub(super) agent_accounts: crate::agent_accounts_card::Card,
     /// The reply link last refused, and why (said beside it).
     pub(super) link_refusal: Option<(String, String)>,
@@ -905,6 +906,7 @@ impl Default for State {
             remote_control: None,
             remote_control_read: Default::default(),
             remote_mcp: None,
+            remote_mcp_read: Default::default(),
             agent_accounts: Default::default(),
             link_refusal: None,
             opened_links: Vec::new(),
