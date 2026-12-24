@@ -227,3 +227,21 @@ fn job214_d3_cloud_receipt_revision_wakes_the_existing_presentation_only_when_on
     local_settled.cloud_revision = Some(2);
     assert!(!local_working.same_presentation(&local_settled), "the in-process engine also wakes on the revision");
 }
+
+#[test]
+fn job214_d4_queue_address_travels_only_on_the_explicit_cloud_wire() {
+    let local = Origin::default();
+    let queued = Origin { cloud_queue: true, cloud_after: Some("mission_cloud".into()), ..Origin::default() };
+    assert_eq!(origin_json(&queued), origin_json(&local), "ordinary Send is unchanged");
+    assert!(cloud_origin_json(&local).get("cloudQueue").is_none());
+    assert!(cloud_origin_json(&local).get("cloudAfter").is_none());
+    let wire = cloud_origin_json(&queued);
+    assert_eq!(wire["cloudQueue"], true);
+    assert_eq!(wire["cloudAfter"], "mission_cloud");
+    let received = cloud_origin_from(&wire).unwrap();
+    assert!(received.cloud_queue);
+    assert_eq!(received.cloud_after.as_deref(), Some("mission_cloud"));
+    let mut invalid = wire;
+    invalid["cloudQueue"] = json!(false);
+    assert!(cloud_origin_from(&invalid).is_err());
+}
