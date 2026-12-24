@@ -6088,7 +6088,7 @@ fn poll_kept_sources_impl(s: &mut State, request: bool) -> bool {
     }
     // The write result is newer than an in-flight display read. Supersede
     // it and always bring back the worker's latest checked sources then.
-    if request && (needs || changed || (!landed && !s.compare.kept_read_job.is_pending())) {
+    if needs || changed || (request && !landed && !s.compare.kept_read_job.is_pending()) {
         s.compare.kept_read_asked = Some(key.clone());
         let store = store.clone();
         let worker = s.compare.kept_read_worker.clone();
@@ -6118,13 +6118,20 @@ fn poll_kept_sources_impl(s: &mut State, request: bool) -> bool {
 
 #[cfg(test)]
 pub(super) fn poll_kept_sources_test(s: &mut State) -> bool {
-    let changed = poll_kept_sources(s);
+    let mut changed = poll_kept_sources(s);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while s.compare.kept_read_job.is_pending() {
-        assert!(std::time::Instant::now() < deadline, "kept display reader did not answer");
-        std::thread::yield_now();
+    loop {
+        while s.compare.kept_read_job.is_pending() {
+            assert!(std::time::Instant::now() < deadline, "kept display reader did not answer");
+            std::thread::yield_now();
+        }
+        // A write may have answered while the display read was held. Its
+        // forced replacement must land too, not be mistaken for a stable look.
+        let requested = s.compare.kept_read_requested;
+        changed |= poll_kept_sources_impl(s, false);
+        if requested == s.compare.kept_read_requested && !s.compare.kept_read_job.is_pending() { return changed; }
+        assert!(std::time::Instant::now() < deadline, "replacement kept source did not answer");
     }
-    changed | poll_kept_sources_impl(s, false)
 }
 
 #[cfg(test)]
