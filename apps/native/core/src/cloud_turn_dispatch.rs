@@ -121,6 +121,17 @@ pub fn cloud_claude_args(model: Option<&str>) -> Vec<String> {
     args
 }
 
+/// The native Claude command recorded in the ledger and sent over the guarded
+/// transport. Unlike a local command it never has local settings, tools or paths.
+pub(crate) fn cloud_claude_print_args(
+    mode: crate::approval::Mode, model: Option<&str>, effort: Option<&str>, resume: Option<&str>,
+) -> Result<Vec<String>, String> {
+    crate::runtime::claude::print_args(&crate::runtime::claude::PrintOptions {
+        mode, model: model.filter(|m| !m.is_empty() && *m != "account-default"), effort, resume,
+        ..Default::default()
+    })
+}
+
 /// Dispatches a turn sent with Cloud through the cloud computer seams.
 pub fn dispatch_cloud_turn<H: CloudTurnHooks>(
     input: CloudDispatchInput<'_>,

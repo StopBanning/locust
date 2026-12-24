@@ -3,7 +3,7 @@
 //! A native ledger acknowledgement, not target preparation, permits launch.
 //! There is no retry: losing either side leaves the durable Working receipt.
 use super::*;
-use crate::runtime::codex::Codex;
+use crate::runtime::{codex::Codex, claude::Claude};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 enum Notice {
@@ -11,7 +11,14 @@ enum Notice {
     Changed,
 }
 
+#[cfg(test)]
 pub(crate) type Launch = Arc<dyn Fn(&CloudComputerHost<'_>, &CloudTarget, &str, Option<&str>, &Path) -> Result<Codex, String> + Send + Sync>;
+
+pub(crate) enum NativeDriver {
+    Codex(Codex),
+    Claude(Claude),
+}
+pub(crate) type NativeLaunch = Arc<dyn Fn(&CloudComputerHost<'_>, &CloudTarget, Option<&str>, Option<&str>, &Path) -> Result<NativeDriver, String> + Send + Sync>;
 
 struct NativeRuntime {
     exact: Dispatch,
@@ -19,17 +26,17 @@ struct NativeRuntime {
     owner: Weak<Inner>,
     notices: Sender<Notice>,
     admission: Mutex<Receiver<bool>>,
-    driver: Sender<Result<Codex, String>>,
+    driver: Sender<Result<NativeDriver, String>>,
     ended: Mutex<Receiver<bool>>,
     settling: Sender<()>,
-    launch: Launch,
+    launch: NativeLaunch,
 }
 
 impl DispatchRuntime for NativeRuntime {
     fn preflight(&self, input: &Dispatch) -> Result<(), CloudDispatchError> {
         // Only native admission can construct this private per-request bridge,
         // after common policy/spend/slot gates, and only for its exact Send.
-        if input != &self.exact || input.runtime != "codex" || self.requested_stop() {
+        if input != &self.exact || !matches!(input.runtime.as_str(), "codex" | "claude") || self.requested_stop() {
             return Err(CloudDispatchError::RuntimeStartFailed { message: CLOSED.into() });
         }
         Ok(())
@@ -60,6 +67,14 @@ impl DispatchRuntime for NativeRuntime {
     fn codex(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &str, _: &[String], _: &CloudRunControl<'_>) -> bool { false }
     fn opencode(&self, _: &CloudComputerHost<'_>, _: &CloudTarget, _: &[String], _: &CloudRunControl<'_>) -> bool { false }
     fn codex_with_gh(&self, host: &CloudComputerHost<'_>, target: &CloudTarget, bin: &str, _: &[String], gh: &Path, control: &CloudRunControl<'_>) -> bool {
+        self.launch_driver(host, target, Some(bin), gh, control)
+    }
+    fn claude_with_gh(&self, host: &CloudComputerHost<'_>, target: &CloudTarget, call: CloudSpawnCall, gh: &Path, control: &CloudRunControl<'_>) -> bool {
+        self.launch_driver(host, target, Some(&call.path), gh, control)
+    }
+}
+impl NativeRuntime {
+    fn launch_driver(&self, host: &CloudComputerHost<'_>, target: &CloudTarget, bin: Option<&str>, gh: &Path, control: &CloudRunControl<'_>) -> bool {
         if control.closing() || control.stop_requested() { return false; }
         let driver = (self.launch)(host, target, bin, self.exact.version.as_deref(), gh);
         let launched = driver.is_ok();
@@ -74,7 +89,7 @@ impl DispatchRuntime for NativeRuntime {
 pub(crate) struct PreparedNativeCloud {
     pub(crate) target: CloudTarget,
     admission: Option<Sender<bool>>,
-    driver: Receiver<Result<Codex, String>>,
+    driver: Receiver<Result<NativeDriver, String>>,
     ended: Option<Sender<bool>>,
     settling: Receiver<()>,
     ticket: Ticket,
@@ -87,8 +102,15 @@ impl PreparedNativeCloud {
 
     /// Only the ordinary native runtime worker may wait here, after the
     /// durable ledger acknowledgement. Never called by a window.
-    pub(crate) fn take_codex(&mut self) -> Result<Codex, String> {
+    pub(crate) fn take_driver(&mut self) -> Result<NativeDriver, String> {
         self.driver.recv().map_err(|_| "The cloud runtime did not start.".to_owned())?
+    }
+    #[cfg(test)]
+    pub(crate) fn take_codex(&mut self) -> Result<Codex, String> {
+        match self.take_driver()? {
+            NativeDriver::Codex(driver) => Ok(driver),
+            _ => Err("That is not a Codex connection.".into()),
+        }
     }
 
     /// Wait only for the local scope transition, not the remote change
@@ -134,17 +156,43 @@ fn uncertain() -> CloudDispatchError {
     CloudDispatchError::AdmissionUncertain { message: "Locust could not confirm the cloud mission. It was not started again.".into() }
 }
 
-pub(crate) fn begin_native_codex(
+pub(crate) fn begin_native(
     input: Dispatch, stop: Arc<AtomicBool>, say: impl Fn(CloudStartPhase) + Send + Sync + 'static,
+    mode: crate::approval::Mode, effort: Option<String>, resume: Option<String>,
 ) -> Result<PreparedNativeCloud, CloudDispatchError> {
     let service = owner().map_err(|message| CloudDispatchError::RuntimeStartFailed { message })?;
-    begin_on(service, input, stop, say, Arc::new(|host, target, bin, version, gh|
-        host.codex_transport(target, bin, version)?.start_codex(host, gh)))
+    begin_on_native(service, input, stop, say, mode, effort, resume)
 }
 
+pub(crate) fn begin_on_native(
+    service: &CloudService, input: Dispatch, stop: Arc<AtomicBool>, say: impl Fn(CloudStartPhase) + Send + Sync + 'static,
+    mode: crate::approval::Mode, effort: Option<String>, resume: Option<String>,
+) -> Result<PreparedNativeCloud, CloudDispatchError> {
+    let model = input.model.clone();
+    let runtime = input.runtime.clone();
+    begin_on_driver(service, input, stop, say, Arc::new(move |host, target, bin, version, gh| {
+        let bin = bin.ok_or("Your cloud computer did not say where its copy of the agent is.")?;
+        match runtime.as_str() {
+            "codex" => host.codex_transport(target, bin, version)?.start_codex(host, gh).map(NativeDriver::Codex),
+            "claude" => host.claude_transport(target, bin, mode, model.as_deref(), effort.as_deref(), resume.as_deref())?
+                .start_claude(host, gh).map(NativeDriver::Claude),
+            _ => Err("Cloud is not available in this window.".into()),
+        }
+    }))
+}
+
+#[cfg(test)]
 pub(crate) fn begin_on(
     service: &CloudService, input: Dispatch, stop: Arc<AtomicBool>,
     say: impl Fn(CloudStartPhase) + Send + Sync + 'static, launch: Launch,
+) -> Result<PreparedNativeCloud, CloudDispatchError> {
+    begin_on_driver(service, input, stop, say, Arc::new(move |host,target,bin,version,gh|
+        launch(host,target,bin.ok_or("Missing Codex executable.")?,version,gh).map(NativeDriver::Codex)))
+}
+
+pub(crate) fn begin_on_driver(
+    service: &CloudService, input: Dispatch, stop: Arc<AtomicBool>,
+    say: impl Fn(CloudStartPhase) + Send + Sync + 'static, launch: NativeLaunch,
 ) -> Result<PreparedNativeCloud, CloudDispatchError> {
     let Some(owner) = &service.0 else {
         return Err(CloudDispatchError::RuntimeStartFailed { message: OFF_REASON.into() });

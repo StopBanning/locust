@@ -130,6 +130,10 @@ pub trait DispatchRuntime: Send + Sync {
         &self, host: &CloudComputerHost<'_>, target: &CloudTarget,
         bin: &str, args: &[String], _gh: &Path, control: &CloudRunControl<'_>,
     ) -> bool { self.codex(host, target, bin, args, control) }
+    fn claude_with_gh(
+        &self, host: &CloudComputerHost<'_>, target: &CloudTarget,
+        call: CloudSpawnCall, _gh: &Path, control: &CloudRunControl<'_>,
+    ) -> bool { self.claude(host, target, call, control) }
     fn opencode(
         &self,
         host: &CloudComputerHost<'_>,
@@ -1368,7 +1372,7 @@ impl CloudTurnHooks for ServiceDispatch<'_, '_> {
             return;
         }
         self.ended
-            .set(self.runtime.claude(self.host, target, call, &self.control));
+            .set(self.runtime.claude_with_gh(self.host, target, call, self.gh, &self.control));
     }
     fn spawn_cloud_codex(&self, target: &CloudTarget, bin: &str, args: &[String]) {
         if (self.cancelled)() {
@@ -1402,8 +1406,10 @@ mod safety_tests;
 #[path = "cloud_service/native_bridge.rs"]
 mod native_bridge;
 #[cfg(unix)]
-pub(crate) use native_bridge::{PreparedNativeCloud, begin_native_codex};
+pub(crate) use native_bridge::{PreparedNativeCloud, NativeDriver, begin_native};
 #[cfg(all(unix,test))]
-pub(crate) use live_tests::{native_fixture_service, native_fixture_missing_service};
+pub(crate) use native_bridge::begin_on_native as test_begin_native_driver;
+#[cfg(all(unix,test))]
+pub(crate) use live_tests::{native_fixture_service, native_fixture_missing_service, native_fixture_claude_service};
 #[cfg(all(unix,test))]
 pub(crate) use native_bridge::begin_on as test_begin_native_codex;

@@ -62,6 +62,20 @@ impl AgentTransport {
             .map_err(|_| "The connection to your cloud computer could not be started.".into())
     }
 
+    /// Claude uses its ordinary stream-json driver on the same guarded SSH pipes.
+    pub(crate) fn start_claude(
+        self, host: &CloudComputerHost<'_>, gh: &Path,
+    ) -> Result<runtime::claude::Claude, String> {
+        host.reload_receipts()?;
+        host.require_owned(&self.target.codespace, None)?;
+        if self.agent != Some(CloudAgent::Claude) {
+            return Err("That is not a Claude Code connection.".into());
+        }
+        let mut command = runner::gh_command(gh, &self.argv);
+        runtime::claude::Claude::spawn_cloud(&mut command, self.target.dir.into())
+            .map_err(|_| "The connection to your cloud computer could not be started.".into())
+    }
+
     /// Connect (once) to the agent on the owned computer. The caller retains
     /// the protocol process and has to drive its normal stop/completion path.
     /// The local gh executable is supplied by the service, not the model.
@@ -119,14 +133,7 @@ impl CloudComputerHost<'_> {
     ) -> Result<AgentTransport, String> {
         self.require_owned(&target.codespace, None)?;
         validate(target, CloudAgent::Claude, bin)?;
-        let options = runtime::claude::PrintOptions {
-            mode,
-            model: model.filter(|m| *m != "account-default"),
-            effort,
-            resume,
-            ..Default::default()
-        };
-        let args = runtime::claude::print_args(&options)?;
+        let args = crate::cloud_turn_dispatch::cloud_claude_print_args(mode, model, effort, resume)?;
         AgentTransport::direct(target, CloudAgent::Claude, bin, &args)
     }
 
