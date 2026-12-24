@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::sync::{
-    Arc, Condvar, Mutex, Weak,
+    Arc, Condvar, Mutex, OnceLock, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -226,6 +226,9 @@ impl Ports for Local {
             .filter(|p| !p.as_os_str().is_empty())
             .map(|dir| dir.join(name))
             .find(|path| path.is_file())
+            // The terminal script changes to the workspace before exec. Use
+            // exactly the discovered executable, even for a relative PATH entry.
+            .and_then(|path| std::path::absolute(path).ok())
     }
     fn gh(&self, exe: &Path, req: GhRequest<'_>) -> CommandAnswer {
         run_gh(exe, req)
@@ -285,12 +288,14 @@ pub type AnswerWaker = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct JobState {
-    answer: Option<Result<Reply, CloudComputerError>>,
     progress: Option<Progress>,
     wakers: Vec<AnswerWaker>,
 }
 
 struct Job {
+    // A published completion is immutable. Polling after its one wake must
+    // never mistake contention on observer/progress bookkeeping for no reply.
+    answer: OnceLock<Result<Reply, CloudComputerError>>,
     state: Mutex<JobState>,
     cancelled: AtomicBool,
 }
@@ -299,7 +304,7 @@ impl Job {
     fn progress(&self, progress: Progress) {
         let wakers = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.progress == Some(progress) || state.answer.is_some() {
+            if state.progress == Some(progress) || self.answer.get().is_some() {
                 return;
             }
             state.progress = Some(progress);
@@ -311,7 +316,9 @@ impl Job {
     fn finish(&self, answer: Result<Reply, CloudComputerError>) {
         let wakers = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.answer = Some(answer);
+            if self.answer.set(answer).is_err() {
+                return;
+            }
             std::mem::take(&mut state.wakers)
         };
         for wake in wakers { wake(); }
@@ -324,11 +331,11 @@ impl Job {
 pub struct Ticket(Arc<Job>);
 impl Ticket {
     pub fn poll(&self) -> Option<Result<Reply, CloudComputerError>> {
-        self.0.state.try_lock().ok()?.answer.clone()
+        self.0.answer.get().cloned()
     }
 
     pub fn progress(&self) -> Option<Progress> {
-        self.0.state.try_lock().ok()?.progress
+        self.0.state.lock().unwrap_or_else(|e| e.into_inner()).progress
     }
 
     /// Wake for each new phase and the final answer, including an answer that
@@ -336,10 +343,10 @@ impl Ticket {
     pub fn on_answer(&self, wake: AnswerWaker) {
         let already = {
             let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.answer.is_none() {
+            if self.0.answer.get().is_none() {
                 state.wakers.push(wake.clone());
             }
-            state.answer.is_some() || state.progress.is_some()
+            self.0.answer.get().is_some() || state.progress.is_some()
         };
         if already { wake(); }
     }
@@ -536,7 +543,7 @@ impl CloudService {
         }
         jobs.retain(|(_, old)| {
             old.upgrade()
-                .is_some_and(|j| j.state.lock().unwrap_or_else(|e| e.into_inner()).answer.is_none())
+                .is_some_and(|j| j.answer.get().is_none())
         });
         for (prior, job) in &*jobs {
             if joins(prior, &request)
@@ -549,6 +556,7 @@ impl CloudService {
             return Err("Too many cloud requests are already waiting.".into());
         }
         let job = Arc::new(Job {
+            answer: OnceLock::new(),
             state: Mutex::new(JobState::default()),
             cancelled: AtomicBool::new(false),
         });
@@ -594,7 +602,7 @@ impl CloudService {
                 .iter()
                 .filter(|(_, j)| {
                     j.upgrade().is_some_and(|j| {
-                        j.state.lock().unwrap_or_else(|e| e.into_inner()).answer.is_none()
+                        j.answer.get().is_none()
                     })
                 })
                 .count()

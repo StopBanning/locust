@@ -725,7 +725,7 @@ fn job212_d1_the_worker_wakes_for_the_held_answer_and_a_late_registration() {
 
 #[test]
 fn job212_d1_only_new_progress_and_the_final_answer_wake() {
-    let job = Arc::new(Job { state: Mutex::new(JobState::default()), cancelled: AtomicBool::new(false) });
+    let job = Arc::new(Job { answer: OnceLock::new(), state: Mutex::new(JobState::default()), cancelled: AtomicBool::new(false) });
     let ticket = Ticket(job.clone());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
@@ -790,4 +790,19 @@ fn job212_d3_terminal_for_an_owned_computer_only_names_that_computer() {
     ]);
     assert_eq!(ports.gh_calls.load(Ordering::SeqCst), 0);
     assert_eq!(ports.makes.load(Ordering::SeqCst), 0);
+}
+
+
+#[test]
+fn job212_d1_completion_stays_known_even_during_observer_bookkeeping() {
+    let job = Arc::new(Job {
+        answer: OnceLock::new(), state: Mutex::new(JobState::default()),
+        cancelled: AtomicBool::new(false),
+    });
+    let ticket = Ticket(job.clone());
+    job.finish(Ok(Reply::Patch(Some("the complete change".into()))));
+    // Deterministically hold the same mutex registration uses. There is no
+    // subsequent wake to rescue a poll that treats contention as pending.
+    let _observer = job.state.lock().unwrap();
+    assert!(matches!(ticket.poll(), Some(Ok(Reply::Patch(Some(ref patch)))) if patch == "the complete change"));
 }
