@@ -1105,3 +1105,46 @@ fn job216_a_stale_compare_strip_cannot_save_after_the_active_comparison_changes(
     }
     assert_eq!(saved_words(&store), "Be concise.");
 }
+
+// KeptInstructions.tsx:111–126 and App.tsx:5032: only an offered skill is
+// sent to the host, and the press's worker checks that it is still offered.
+#[test]
+fn job217_kept_skill_saved_elsewhere_during_held_press_is_not_overwritten() {
+    let (_dir,store)=wren("claude","claude-haiku-5-5");
+    let cmp=skill_tune("claude","claude-haiku-5-5",CompareSlotId::B);
+    let mut rt=Box::new(strip_of(&store,cmp,rune::FontSmoothing::default()));
+    let (entered,wait)=std::sync::mpsc::channel(); let (release,held)=std::sync::mpsc::channel();
+    rt.state.compare.kept_write_gate=Some(Box::new(move ||{entered.send(()).unwrap();held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();}));
+    press(&rt,"tune-use-skill")(&mut rt); settle(&mut rt); wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    assert!(!keyed(&rt,"tune-use-skill").focusable);
+    let mut later=check_the_cause(); later.body="A newer saved skill's words".into();
+    locust_core::teammate_skills::add(&store,"tm_wren",&later,Some("cmp_tune")).unwrap();
+    release.send(()).unwrap();
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty() {rt.update_if(|s,_|poll_kept_sources_test(s)); assert!(std::time::Instant::now()<until);std::thread::yield_now();}
+    settle(&mut rt);
+    let skills=locust_core::teammate_skills::list(&store,Some("tm_wren"));
+    assert_eq!(skills.len(),1);assert_eq!(skills[0].body.as_deref(),Some("A newer saved skill's words"));
+    assert!(!words(&rt).contains("has this skill from the next turn"),"the late result did not claim it wrote a skill");
+}
+
+#[test]
+fn job217_lesson_remove_worker_rechecks_its_own_comparison_after_press() {
+    let (_dir,store)=wren("opencode","opencode/example-free");
+    let lesson=locust_core::tune::TuneLessonDraft { when:"reviewing patches".into(), r#do:"check the caller".into(), because:"the comparison found a change".into(), confidence:locust_core::tune::TuneLessonConfidence::Low };
+    let saved=locust_core::tune_lesson_store::add(&store,locust_core::tune_lesson_store::NewTuneLesson {teammate_id:"tm_wren",compare_id:"cmp_tune",lesson:&lesson}).unwrap();
+    let mut rt=Box::new(strip_of(&store,noting_tune(),rune::FontSmoothing::default()));
+    let (entered,wait)=std::sync::mpsc::channel();let (release,held)=std::sync::mpsc::channel();
+    rt.state.compare.kept_write_gate=Some(Box::new(move||{entered.send(()).unwrap();held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();}));
+    press(&rt,"tune-lesson-remove")(&mut rt);settle(&mut rt);wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    // A newer saved row with the same id no longer belongs to this tune.
+    let path=store.root().join("tune-lessons.json");
+    let mut file:serde_json::Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["lessons"][0]["compareId"]=serde_json::json!("another_tune"); store.save_json("tune-lessons.json",&file).unwrap();
+    release.send(()).unwrap();let end=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while !rt.state.compare.kept_writes.is_empty(){rt.update_if(|s,_|poll_kept_sources_test(s));assert!(std::time::Instant::now()<end);std::thread::yield_now();}
+    settle(&mut rt);
+    let lessons=locust_core::tune_lesson_store::list(&store,Some("tm_wren"));
+    assert_eq!(lessons.len(),1);assert_eq!(lessons[0].lesson_id,saved.lesson_id); assert_eq!(lessons[0].compare_id,"another_tune");
+    assert!(keyed_opt(&rt,"tune-saved-lesson").is_none());
+}

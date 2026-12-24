@@ -5978,9 +5978,10 @@ fn poll_kept_sources_impl(s: &mut State, request: bool) -> bool {
         shown_kept_tune(s).map(|(_, compare)| compare)
     }.and_then(|cmp| cmp.teammate_id.clone());
     let Some((id, store)) = active.as_deref().zip(s.data.as_ref()) else {
-        s.compare.kept_read_job.cancel();
-        s.compare.kept_read_asked = None;
-        s.compare.kept_read_worker = Default::default();
+        if s.compare.kept_read_asked.take().is_some() {
+            s.compare.kept_read_job.cancel();
+            s.compare.kept_read_worker = Default::default();
+        }
         return s.compare.kept_sources.take().is_some() || dismiss_mount || changed;
     };
     let key = KeptSourceKey::for_teammate(store, id);
@@ -6268,7 +6269,8 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
                 move |store| {
                     // The offer was for a not-yet-used tune skill, and can
                     // disappear while this request is out. Refuse an unknown list.
-                    let skills = locust_core::teammate_skills::list_checked(store, Some(&teammate))?;
+                    let skills = locust_core::teammate_skills::list_checked(store, Some(&teammate))
+                        .map_err(|_| "That skill could not be saved. The teammate is unchanged.".to_owned())?;
                     if skills.iter().any(|one| one.name == skill.name && one.compare_id.as_deref() == Some(cid.as_str())) { return Ok(false); }
                     use_tune_skill(store, &teammate, &cid, &skill).map(|_| true)
                 });
@@ -6327,9 +6329,10 @@ fn render_kept_tune_at(s: &State, cmp: &Compare, l: &crate::look::controls::Look
             start_kept_write(s, &now, &remove_cid, scope, KeptWriteKind::RemoveLesson(lesson_id.clone()),
                 "That tune lesson could not be removed. Your lessons are unchanged.",
                 move |store| {
-                    let lessons = locust_core::tune_lesson_store::list_checked(store, Some(&teammate_id))?;
+                    let lessons = locust_core::tune_lesson_store::list_checked(store, Some(&teammate_id))
+                        .map_err(|_| "That tune lesson could not be removed. Your lessons are unchanged.".to_owned())?;
                     if !lessons.iter().any(|one| one.lesson_id == lesson_id && one.compare_id == compare_id) { return Ok(false); }
-                    locust_core::tune_lesson_store::remove(store, &lesson_id).map(|_| true)
+                    locust_core::tune_lesson_store::remove(store, &lesson_id)
                       .map_err(|_| "That tune lesson could not be removed. Your lessons are unchanged.".into())
                 });
         }));
@@ -6626,6 +6629,25 @@ mod tests {
         rt.update(|s,_| { poll_kept_sources_test(s); }); for _ in 0..4 { rt.frame(0.05); }
         assert_eq!(kept_node(&rt,"tune-use-instructions").label.as_deref(),Some("Use these instructions for Reed"));
         let _=std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn job217_kept_source_answer_cannot_land_after_changing_profiles() {
+        let (old_root,s)=job97_kept_fixture(); let old=s.data.clone().unwrap();
+        let (new_root,other)=job97_kept_fixture(); let new=other.data.clone().unwrap(); drop(other);
+        let mut rt=Box::new(kept_window(s,true,rune::FontSmoothing::Off,960.0));
+        let mut old_team=locust_core::people::team(&old).unwrap(); old_team["teammates"][0]["name"]=serde_json::json!("Late old teammate");old.save_json("teammates.json",&old_team).unwrap();
+        let mut new_team=locust_core::people::team(&new).unwrap(); new_team["teammates"][0]["name"]=serde_json::json!("New teammate");new.save_json("teammates.json",&new_team).unwrap();
+        let (entered,wait)=std::sync::mpsc::channel();let(release,held)=std::sync::mpsc::channel();
+        rt.state.compare.kept_read_gate=Some(Box::new(move||{entered.send(()).unwrap();held.recv_timeout(std::time::Duration::from_secs(30)).unwrap();}));
+        rt.update(|s,_|{poll_kept_sources(s);});wait.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        rt.update(|s,_|{s.data=Some(new.clone());poll_kept_sources(s);});for _ in 0..4{rt.frame(0.05);}
+        assert!(rt.find("tune-use-instructions").is_none());
+        release.send(()).unwrap();let end=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        while rt.state.compare.kept_read_job.is_pending(){assert!(std::time::Instant::now()<end);std::thread::yield_now();}
+        rt.update(|s,_|{poll_kept_sources(s);});for _ in 0..4{rt.frame(0.05);}
+        assert_eq!(kept_node(&rt,"tune-use-instructions").label.as_deref(),Some("Use these instructions for New teammate"));
+        let _=std::fs::remove_dir_all(old_root);let _=std::fs::remove_dir_all(new_root);
     }
 
     // Review 13 Dec (W2): keep a reader per column, not a new reader on every poll.
