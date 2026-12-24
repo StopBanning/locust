@@ -185,7 +185,7 @@ pub fn install(store: &crate::store::Store, folder: &Path, signed_in: bool) -> A
             .output().unwrap();
         assert!(result.status.success(), "fixture git: {}", String::from_utf8_lossy(&result.stderr));
     };
-    git(&["init", "-q"]);
+    git(&["init", "-q", "-b", "main"]);
     fs::write(folder.join("hello.txt"), "old\n").unwrap();
     git(&["add", "hello.txt"]);
     git(&["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost.invalid", "commit", "-qm", "fixture"]);
@@ -221,6 +221,9 @@ pub fn install(store: &crate::store::Store, folder: &Path, signed_in: bool) -> A
         open_sign_in: Some(Arc::new(move |_| { open.opened.fetch_add(1, Ordering::SeqCst); Ok(()) })),
         ..Default::default()
     }, state.clone());
+    // Real owner freezes inherited ids before publishing. No previous mission
+    // is imported by this fixture, so a racing startup sweep must skip its new send.
+    assert!(service.0.as_ref().unwrap().inherited.set(Default::default()).is_ok());
     assert!(OWNER.set(service).is_ok());
     state
 }
