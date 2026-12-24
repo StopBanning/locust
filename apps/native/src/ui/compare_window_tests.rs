@@ -1421,6 +1421,8 @@ fn reopen_recorded_compare(rt: &mut Runtime<State>, id: String) {
         crate::pages::show(s, crate::pages::Page::Compare);
         s.compare.active_id = Some(id.clone());
         s.compare.loaded = false;
+        compare_view::reload_compares(s);
+        compare_view::wait_for_compares(s);
         compare_view::poll(s);
     });
     settle(rt);
