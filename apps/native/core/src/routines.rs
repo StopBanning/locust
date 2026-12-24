@@ -250,7 +250,9 @@ pub fn save(store: &Store, mut r: Value) -> Result<(), String> {
             }
         }
         if r.get("route").is_none_or(Value::is_null) {
-            r["route"] = owner["route"].clone();
+            // A teammate who has worked on nothing yet has none: Codex on the account's own model, reading only.
+            r["route"] = owner.get("route").filter(|own| crate::people::is_teammate_route(own)).cloned()
+                .unwrap_or_else(|| json!({"runtime": "codex", "model": "account-default", "mode": "ask"}));
         }
         r["routineId"] = json!(format!(
             "rt_{}",

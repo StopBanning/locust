@@ -384,6 +384,21 @@ pub(super) fn save_conversation(s: &mut State, tip: &str) {
     save_saved(s, saved, &teammate);
 }
 
+/// The route a teammate last worked on, as the editor shows it; None before their first conversation.
+fn own_route(t: &locust_core::engine::Teammate) -> Option<Value> {
+    t.runtime.as_ref().map(|rt| json!({"runtime": rt, "model": t.model.clone().unwrap_or_else(|| "account-default".into()), "mode": t.runs_in}))
+}
+
+/// The route the box shows: the selected teammate's, else the account default on Codex, in the box's mode.
+fn box_route(s: &State) -> Value {
+    let shown = s.teammates.get(s.selected);
+    json!({
+        "runtime": shown.and_then(|t| t.runtime.clone()).unwrap_or_else(|| "codex".into()),
+        "model": shown.and_then(|t| t.model.clone()).unwrap_or_else(|| "account-default".into()),
+        "mode": s.composer_mode.clone().or_else(|| shown.map(|t| t.runs_in.clone())).unwrap_or_else(|| "ask".into()),
+    })
+}
+
 fn save_saved(s: &mut State, saved: locust_core::routine_draft::Saved, row_teammate: &str) {
     let Some(draft) = saved.draft else { return };
     // The conversation's owner, walked back (conversationOwnerOf): a follow-up typed after it was assigned records no
@@ -392,7 +407,9 @@ fn save_saved(s: &mut State, saved: locust_core::routine_draft::Saved, row_teamm
     let owner = saved.chain.iter().find_map(|m| s.mission_owners.get(m).filter(|id| known(id)).cloned())
         .or_else(|| s.teammates.iter().find(|t| t.name == row_teammate).map(|t| t.id.clone()))
         .unwrap_or_default();
-    edit(s, json!({"name": draft.name, "steps": draft.steps, "teammateId": owner, "learnedFrom": draft.learned_from}));
+    // The teammate's own route, else the one this conversation ran on, mode and all: never a guess (App.tsx:6886-6925).
+    let route = s.teammates.iter().find(|t| t.id == owner).and_then(own_route).or(saved.route);
+    edit(s, json!({"name": draft.name, "steps": draft.steps, "teammateId": owner, "learnedFrom": draft.learned_from, "route": route}));
     s.routines.truncated = draft.truncated;
 }
 
@@ -648,10 +665,13 @@ fn editor_title(entry: &Value) -> &'static str {
 fn open_new_routine(s: &mut State) {
     s.settings_panel.select.close(NEW_RUNNER);
     let owner = s.teammates.get(s.selected)
-        .or_else(|| (s.teammates.len() == 1).then(|| &s.teammates[0]))
-        .map(|mate| mate.id.clone());
+        .or_else(|| (s.teammates.len() == 1).then(|| &s.teammates[0]));
     let ask = owner.is_none();
-    edit(s, json!({"name": "", "steps": [""], "teammateId": owner, "learnedFrom": []}));
+    // Their own route, or what the box shows before their first conversation, so "What a run may do" has a mode to
+    // start from.
+    let route = owner.map(|mate| own_route(mate).unwrap_or_else(|| box_route(s)));
+    let owner = owner.map(|mate| mate.id.clone());
+    edit(s, json!({"name": "", "steps": [""], "teammateId": owner, "learnedFrom": [], "route": route}));
     s.routines.new_runner_prompt = ask;
 }
 
@@ -1117,6 +1137,14 @@ fn editor_view(s: &State, p: &Palette) -> El {
                 // Only when it moved: a choice left where it was keeps the mode exactly as saved (App.tsx).
                 if let Some(mode) = mode_to_save(s.routines.reads_only, s.routines.saved_reads_only) {
                     entry["mode"] = json!(mode);
+                }
+                // A new routine takes the route of the teammate just named: what the editor opened on is only for one who
+                // has none yet (App.tsx:6955 `named ?? dialog.route`).
+                if entry["routineId"].as_str().is_none_or(str::is_empty)
+                    && s.teammates.iter().any(|t| entry["teammateId"] == t.id.as_str() && t.runtime.is_some())
+                    && let Some(new) = entry.as_object_mut()
+                {
+                    new.remove("route");
                 }
                 // Who takes each step, lined up with the steps as they now are.
                 let count = entry["steps"].as_array().map_or(0, Vec::len);
@@ -3077,17 +3105,10 @@ fn open_chain_draft(s: &mut State, preview: &locust_core::routine_io::RoutineImp
         .iter()
         .map(|t| DraftTeammate {
             who: ProposableTeammate { teammate_id: t.id.clone(), role: t.role.clone(), role_title: None, runtime: t.runtime.clone() },
-            route: t.runtime.as_ref().map(|rt| json!({"runtime": rt, "model": t.model.clone().unwrap_or_else(|| "account-default".into()), "mode": t.runs_in})),
+            route: own_route(t),
         })
         .collect();
-    // The route the box shows: the selected teammate's, else the account default on Codex, in the box's mode.
-    let shown = s.teammates.get(s.selected);
-    let fallback = json!({
-        "runtime": shown.and_then(|t| t.runtime.clone()).unwrap_or_else(|| "codex".into()),
-        "model": shown.and_then(|t| t.model.clone()).unwrap_or_else(|| "account-default".into()),
-        "mode": s.composer_mode.clone().or_else(|| shown.map(|t| t.runs_in.clone())).unwrap_or_else(|| "ask".into()),
-    });
-    let draft = chain_draft_from(preview, &team, &fallback);
+    let draft = chain_draft_from(preview, &team, &box_route(s));
     let mut entry = json!({
         "name": draft.name,
         "steps": draft.steps,
