@@ -1611,17 +1611,18 @@ mod tests {
     }
 
     #[inline(never)]
-    fn mounted_own_links(width:f32,dark:bool) -> Box<Runtime<(State,String,bool)>> {
-        let s=held_link_state();
-        let mut rt=Box::new(Runtime::with_text((s,TWO_LINKS.into(),dark),|(s,body,dark),_|{
-            crate::messages::message_column(&[ledger::Item::User(body.clone())],"Wren",&Palette::new(*dark),s)
+    fn mounted_own_links(width:f32,dark:bool) -> Box<Runtime<State>> {
+        let mut s=held_link_state();
+        s.draft.text=TWO_LINKS.into();
+        let mut rt=Box::new(Runtime::with_text(s,|s,cx|{
+            crate::messages::message_column(&[ledger::Item::User(s.draft.text.clone())],"Wren",&Palette::new(cx.system_dark()),s)
         },(width,440.0),Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
         rt.set_tab_visits_controls(true);rt.window_focus(true);
         rt.frame(0.016);rt.settle_all();rt.frame(0.016);
         rt
     }
 
-    fn own_item(rt:&Runtime<(State,String,bool)>,key:&str)->rune::ElementInfo {
+    fn own_item(rt:&Runtime<State>,key:&str)->rune::ElementInfo {
         rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"))
     }
 
@@ -1653,7 +1654,7 @@ mod tests {
             assert!(rt.elements().iter().all(|e|!e.text.as_deref().is_some_and(|t|t.contains("app#42:")||t.contains("app#3:")||t.contains("very long tracker title"))));
             let tree=rt.accessibility_tree();
             assert!(tree.nodes.iter().any(|(_,n)|n.author_id()==Some("issue-link-chip")&&n.role()==rune::accesskit::Role::Status&&n.label()==Some(long_title.as_str())));
-            let size=type_::prose(&rt.state.0.settings_panel.settings.reply_size).size*0.82;
+            let size=type_::prose(&rt.state.settings_panel.settings.reply_size).size*0.82;
             assert!((pull.rect[3]-size*1.6).abs()<=0.6);
             // Exact trailing dot colour and size in the actual paint, not
             // an icon before the word and not an issue's invented check.
@@ -1683,13 +1684,13 @@ mod tests {
         assert!(!rt.accessibility_action("issue-link-chip",rune::accesskit::Action::Click,None));
         assert!(!rt.accessibility_action("issue-link-chip",rune::accesskit::Action::Focus,None));
         rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
-        assert!(rt.state.0.opened_links.is_empty(),"a status never opens anything");
+        assert!(rt.state.opened_links.is_empty(),"a status never opens anything");
         rt.pointer_leave();
         rt.key(rune::Key::Tab.into());rt.frame(0.016);
         assert!(own_item(&rt,PR_URL).focused);rt.key(rune::Key::Enter.into());rt.frame(0.016);
         rt.key(rune::Key::Tab.into());rt.frame(0.016);
         assert!(own_item(&rt,ISSUE_URL).focused);rt.key(rune::Key::Enter.into());rt.frame(0.016);
-        assert_eq!(rt.state.0.opened_links,[PR_URL,ISSUE_URL]);
+        assert_eq!(rt.state.opened_links,[PR_URL,ISSUE_URL]);
         // Select the actual bubble's whole text, and send the ordinary
         // keyboard Copy through the same selection road as a drag.
         let bubble=rt.elements().into_iter().find(|e|e.key.as_deref().is_some_and(|k|k.ends_with("-person-bubble"))).unwrap();
@@ -1699,11 +1700,11 @@ mod tests {
         assert_eq!(clipboard.text().as_deref().map(String::as_str),Some(TWO_LINKS),"the original Markdown, never the derived host/state");
         // A repeated address is two occurrences, not a set or a detached
         // one-per-address list. Unknown still produces no status.
-        rt.update(|(s,body,_),_|{*body=format!("{ISSUE_URL} and {ISSUE_URL}");s.pr.link_watch=LinkWatch::default();});
+        rt.update(|s,_|{s.draft.text=format!("{ISSUE_URL} and {ISSUE_URL}");s.pr.link_watch=LinkWatch::default();});
         rt.settle_all();rt.frame(0.016);rt.settle_all();rt.frame(0.016);
         assert!(own_item(&rt,"issue-link-chip").text.as_deref()==Some("Not planned"));
         assert!(own_item(&rt,"issue-link-chip-1").text.as_deref()==Some("Not planned"));
-        rt.update(|(s,_,_),_|s.pr.issue_watch=LinkWatch::default());
+        rt.update(|s,_|s.pr.issue_watch=LinkWatch::default());
         rt.settle_all();rt.frame(0.016);
         assert!(rt.elements().iter().all(|e|!e.key.as_deref().is_some_and(|k|k.starts_with("issue-link-chip"))),"unknown is not a made-up state");
     }
@@ -1713,11 +1714,12 @@ mod tests {
     // same OutboundLink standing within the formatted Markdown paragraph.
     #[test]
     fn job230_a_formatted_assistant_reply_wears_both_standings_inside_its_words() {
-        let body=format!("**Before** {TWO_LINKS} *after*");
-        let mut rt=Box::new(Runtime::with_text((held_link_state(),body,true),|(s,body,dark),_|{
+        let mut s=held_link_state();
+        s.draft.text=format!("**Before** {TWO_LINKS} *after*");
+        let mut rt=Box::new(Runtime::with_text(s,|s,cx|{
             crate::messages::message_column(&[ledger::Item::Assistant{
-                item_id:"reply-fixture".into(),text:body.clone(),r#final:true
-            }],"Wren",&Palette::new(*dark),s)
+                item_id:"reply-fixture".into(),text:s.draft.text.clone(),r#final:true
+            }],"Wren",&Palette::new(cx.system_dark()),s)
         },(800.0,440.0),Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
         rt.set_tab_visits_controls(true);rt.window_focus(true);
         rt.frame(0.016);rt.settle_all();rt.frame(0.016);
@@ -1733,7 +1735,7 @@ mod tests {
         assert!(!rt.accessibility_action("link-status-0",rune::accesskit::Action::Click,None));
         let (x,y)=(a.rect[0]+a.rect[2]*0.5,a.rect[1]+a.rect[3]*0.5);
         rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
-        assert_eq!(rt.state.0.opened_links,[PR_URL]);
+        assert_eq!(rt.state.opened_links,[PR_URL]);
         // Actual paragraph selection excludes only the generated standing;
         // Markdown's established rendered-word selection (incl. host note)
         // and the separate whole-reply original-source Copy are preserved.
@@ -1748,9 +1750,9 @@ mod tests {
 
     #[test]
     fn job230_reply_status_cells_measure_their_plates_and_find_marks_the_authored_tail(){
-        let fixture: &'static str="| Standing | Other |\n| --- | --- |\n| [PR](https://github.com/acme/app/pull/42) [tail](https://example.test/) | next |";
-        let tail=fixture.find("tail").unwrap();
-        let mut rt=Runtime::new((),move |_,_| {
+        let mut rt=Runtime::new((),|_,_| {
+            let fixture: &'static str="| Standing | Other |\n| --- | --- |\n| [PR](https://github.com/acme/app/pull/42) [tail](https://example.test/) | next |";
+            let tail=fixture.find("tail").unwrap();
             let state:rune_kit::markdown::LinkStatus=std::rc::Rc::new(|url,_|{
                 (url==PR_URL).then(||("Open".into(),"Open · a title".into(),rune::InlineStatusStyle{
                     margin_before:20.0,padding:20.0,height:16.0,rise:0.0,
