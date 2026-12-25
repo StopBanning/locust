@@ -69,6 +69,22 @@ type Resolution = Result<(PathBuf, Stamp), &'static str>;
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum PictureKind { Direct, Linked, Column((String, String, String)) }
 
+/// A small preview's own key: the comparison column it belongs to, if any, and the picture under `small_key`.
+type SmallKey = (Option<(String, String, String)>, PictureKey);
+
+/// The file a preview was read from, and its pixels, already cut and shrunk. A file that would not decode is still
+/// watched: a picture caught half-written is read again when the rest of it lands.
+type SmallRead = Option<(PathBuf, Stamp, Option<(u32, u32, Vec<u8>)>)>;
+
+/// How tall a closed step line's preview is, and how narrow and wide it may be (Claude's own row, 24 Dec 2026).
+pub(super) const SMALL_HEIGHT: f32 = 22.0;
+const SMALL_WIDTHS: (f32, f32) = (18.0, 40.0);
+/// Pixels to a point in a kept preview.
+const SMALL_SCALE: f32 = 2.0;
+/// Previews read at once. Each reader holds one whole decoded picture (a Retina screenshot is about 24 MB) until it is
+/// shrunk; the next starts when one lands, as its landing draws the line again.
+const SMALL_READERS: usize = 2;
+
 struct FirstRead {
     resolved: Resolution,
     #[cfg(test)]
@@ -91,6 +107,9 @@ pub(super) struct PictureChecks {
     first: std::cell::RefCell<HashMap<(PictureKind, PictureKey), Latest<FirstRead>>>,
     columns: std::cell::RefCell<HashMap<((String, String, String), PictureKey), Option<rune::Image>>>,
     decoding: std::cell::RefCell<Vec<(PictureKind, PictureKey, rune::Image)>>,
+    /// The small previews at the end of a closed step line: the ones being read, and what each read came to.
+    small_reads: std::cell::RefCell<HashMap<SmallKey, Latest<SmallRead>>>,
+    small: std::cell::RefCell<HashMap<SmallKey, Option<rune::Image>>>,
     #[cfg(test)]
     worker_checks: std::cell::Cell<usize>,
     #[cfg(test)]
@@ -116,6 +135,8 @@ fn clear_scope(s: &State) {
     s.picture_checks.first.borrow_mut().clear();
     s.picture_checks.columns.borrow_mut().clear();
     s.picture_checks.decoding.borrow_mut().clear();
+    s.picture_checks.small_reads.borrow_mut().clear();
+    s.picture_checks.small.borrow_mut().clear();
     s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
 }
 
@@ -241,7 +262,134 @@ fn poll_first(s: &State) -> bool {
         changed = true;
         false
     });
+    let mut landed = Vec::new();
+    s.picture_checks.small_reads.borrow_mut().retain(|key, job| {
+        if key.0.as_ref().is_some_and(|column| !super::compare_view::column_picture_current(s, column)) { return false; }
+        if job.is_pending() { return true; }
+        let Some(answer) = job.take() else { return true; };
+        landed.push((key.clone(), answer));
+        false
+    });
+    for (key, answer) in landed {
+        save_small(s, cache, key, answer);
+        changed = true;
+    }
     changed
+}
+
+/// The size a picture's small preview is drawn at: one height, as wide as its shape makes it within `SMALL_WIDTHS`.
+fn small_size(width: u32, height: u32) -> (f32, f32) {
+    let wide = SMALL_HEIGHT * width.max(1) as f32 / height.max(1) as f32;
+    (wide.clamp(SMALL_WIDTHS.0, SMALL_WIDTHS.1).round(), SMALL_HEIGHT)
+}
+
+/// Read a picture and keep only its preview: cut to the preview's shape (a tall page keeps its top, a wide strip its
+/// middle) and shrunk, so a long conversation of screenshots never holds the screenshots.
+fn read_small(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    use image::ImageDecoder;
+    let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let turned = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut whole = image::DynamicImage::from_decoder(decoder).ok()?;
+    whole.apply_orientation(turned);
+    let (w, h) = (whole.width().max(1), whole.height().max(1));
+    let (to_w, to_h) = small_size(w, h);
+    let shape = to_w / to_h;
+    let cut_w = ((h as f32 * shape).round() as u32).clamp(1, w);
+    let cut_h = ((w as f32 / shape).round() as u32).clamp(1, h);
+    let cut = whole.crop_imm((w - cut_w) / 2, 0, cut_w, cut_h);
+    let (px_w, px_h) = ((to_w * SMALL_SCALE) as u32, (to_h * SMALL_SCALE) as u32);
+    Some((px_w, px_h, cut.thumbnail_exact(px_w, px_h).into_rgba8().into_raw()))
+}
+
+fn save_small(s: &State, cache: &rune::ImageCache, key: SmallKey, answer: SmallRead) {
+    let image = answer.and_then(|(path, stamp, pixels)| {
+        s.picture_checks.stamps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.1.clone()).or_insert((path, Some(stamp)));
+        pixels.map(|(w, h, pixels)| cache.rgba(w, h, pixels))
+    });
+    if let Some(image) = &image && !image.is_ready() {
+        s.picture_checks.decoding.borrow_mut().push((PictureKind::Direct, key.1.clone(), image.clone()));
+    }
+    s.picture_checks.small.borrow_mut().insert(key, image);
+}
+
+/// A picture's key among the previews, apart from the same picture drawn whole: a changed file withdraws each by its own.
+fn small_key(folder: &Path, path: &str) -> PictureKey {
+    (folder.to_path_buf(), format!("small\0{path}"))
+}
+
+/// What a closed step line knows of one picture it could show.
+pub(super) enum Small {
+    Drawn(rune::Image),
+    /// Being read, or waiting its turn.
+    Coming,
+    /// Refused, gone, or not a picture this window can read.
+    None,
+}
+
+/// The preview of `path`, for the end of a closed step line: read off the window's thread, by the same checks as the
+/// whole picture under the open step.
+pub(super) fn small_picture(s: &State, column: Option<&super::compare_view::ColumnFiles>, path: &str) -> Small {
+    if !locust_core::image_files::is_image_path(path) { return Small::None; }
+    let Some(cache) = s.image_cache.as_ref() else { return Small::None };
+    let asked = path.to_owned();
+    type Resolve = Box<dyn FnOnce() -> Result<PathBuf, &'static str> + Send>;
+    let found: Option<(PathBuf, PathBuf, Resolve)> = match column {
+        Some(column) => (|| {
+            let folder = column.folder()?.to_path_buf();
+            Some((folder, column.picture_scope(s)?.to_path_buf(), Box::new(column.picture_request(s, path)?) as Resolve))
+        })(),
+        None => crate::activity_drawers::foot_workspace(s).map(PathBuf::from).map(|folder| {
+            let root = folder.clone();
+            (folder.clone(), folder, Box::new(move || crate::workspace_image::workspace_image(&asked, &root, std::slice::from_ref(&root))) as Resolve)
+        }),
+    };
+    let Some((folder, cache_folder, resolve)) = found else { return Small::None };
+    scope(s, &cache_folder);
+    let key: SmallKey = (column.map(|column| column.menu_key()), small_key(&folder, path));
+    if !s.picture_checks.small.borrow().contains_key(&key) {
+        let mut reads = s.picture_checks.small_reads.borrow_mut();
+        if !reads.contains_key(&key) {
+            if reads.len() >= SMALL_READERS { return Small::Coming; }
+            let job = s.picture_checks.scan.sibling();
+            job.request((), move |()| {
+                let path = resolve().ok()?;
+                let stamp = crate::workspace_image::checked_picture_stamp(&path).ok()??;
+                let pixels = read_small(&path);
+                Some((path, stamp, pixels))
+            });
+            reads.insert(key.clone(), job);
+        }
+        if !capture_pictures(s) { return Small::Coming; }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while reads[&key].is_pending() && std::time::Instant::now() < until { std::thread::yield_now(); }
+        let Some(answer) = reads[&key].take() else { return Small::Coming };
+        reads.remove(&key);
+        drop(reads);
+        save_small(s, cache, key.clone(), answer);
+    }
+    let Some(image) = s.picture_checks.small.borrow().get(&key).cloned().flatten() else { return Small::None };
+    if capture_pictures(s) { let _ = image.wait(); }
+    if !image.is_ready() { return Small::Coming; }
+    if image.error().is_some() { Small::None } else { Small::Drawn(image) }
+}
+
+/// A small preview as it sits at the end of a closed step line; a press opens the picture beside the conversation.
+pub(super) fn small_card(image: &rune::Image, path: &str, l: &crate::look::controls::Look, open: impl Fn(&mut State) + 'static) -> Option<El> {
+    let [w, h] = image.size()?;
+    let corner = crate::look::shape::STEP_PICTURES_CARD_PICTURE;
+    let (w, h) = (w as f32 / SMALL_SCALE, h as f32 / SMALL_SCALE);
+    // The edge is a frame round the picture: a dark screenshot has no edge of its own on a dark ground.
+    Some(row().key(format!("step-picture:{path}")).size(w + 2.0, h + 2.0).center().shrink_weight(0.0)
+        .radius(corner).clip_rounded(corner).border(1.0, l.c("border-card"))
+        .child(el().size(w, h).shrink_weight(0.0).pixels(image.pixels()).radius(crate::look::shape::STEP_PICTURES_SMALL_INNER).clip_rounded(crate::look::shape::STEP_PICTURES_SMALL_INNER))
+        .role("button").label(format!("Open {path}")).help(path.to_owned()).focusable(true).cursor(rune::Cursor::Pointer)
+        .focus_ring(2.0, 2.0, l.c("focus-ring")).on_press(open))
 }
 
 #[cfg(test)]
@@ -306,6 +454,7 @@ fn invalidate_changed(s: &mut State, invalid: InvalidPictures) -> bool {
         stamps.remove(&key);
         s.thread_pictures.borrow_mut().remove(&key);
         s.picture_checks.columns.borrow_mut().retain(|(_, picture), _| picture != &key);
+        s.picture_checks.small.borrow_mut().retain(|(_, picture), _| picture != &key);
         s.picture_checks.decoding.borrow_mut().retain(|(_, picture, _)| picture != &key);
         kept.remove(&key);
         changed = true;
@@ -795,6 +944,10 @@ mod zoomable_image_port_tests;
 #[cfg(test)]
 #[path = "zoomable_image_liquid_tests.rs"]
 mod zoomable_image_liquid_tests;
+
+#[cfg(test)]
+#[path = "step_line_pictures_tests.rs"]
+mod step_line_pictures_tests;
 
 #[cfg(test)]
 #[path = "step_pictures_electron_cases.rs"]

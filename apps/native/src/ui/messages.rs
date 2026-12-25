@@ -760,8 +760,7 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     None
                 } else {
                     // `.lc-bubble` is set in `--lc-text-said`, which grows with the reply size, on the body's leading.
-                    let said = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size).said;
-                    let words = pull_request_chip::linked_words(&own_words, type_::said(said), p);
+                    let words = pull_request_chip::linked_words(&own_words, type_::prose(&s.settings_panel.settings.reply_size), p);
                     // Thread.tsx:1505–1529: the pencil belongs to this bubble, even though
                     // shell.css:972–995 draws it outside the left edge and out of flow.
                     let mut bubble = if let Some(edit) = edit {
@@ -3101,8 +3100,7 @@ mod messages_sent_files_tests;
 /// 26289-26298), and the mark is `--lc-text-description`, muted.
 pub(crate) fn said_mid_turn(said: &str, from: &str, app: Option<&str>, s: &State, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
-    let size = locust_core::workspace_settings::ask_sizes(&s.settings_panel.settings.reply_size).said;
-    let bubble = pull_request_chip::linked_words(said, type_::said(size), p)
+    let bubble = pull_request_chip::linked_words(said, type_::prose(&s.settings_panel.settings.reply_size), p)
         .py(12.0)
         .px(16.0)
         .radius(crate::look::shape::MESSAGES_SAID_MID_TURN_CORNER)

@@ -816,7 +816,7 @@ pub(super) fn thread_rich_scene(s: &mut State) {
 #[cfg(any(test, feature = "tooling"))]
 /// A turn shaped like Claude's own app: words, a step that took two screenshots, words, a step with a failed command
 /// and one more screenshot, words. Its pictures are whatever PNGs sit in `<temp>/locust-scene-pictures` as `a.png`,
-/// `b.png` and `c.png`; without them the steps draw as they always did.
+/// `b.png`, `c.png`, `d.png` and `e.png`; without them the steps draw as they always did.
 pub(super) fn thread_pictures_scene(s: &mut State) {
     ledger_scene(s, false, false);
     let folder = std::env::temp_dir().join("locust-scene-pictures");
@@ -834,11 +834,16 @@ pub(super) fn thread_pictures_scene(s: &mut State) {
         tool("t2", "Read", "a.png", false),
         tool("t3", "Read", "b.png", false),
         tool("t4", "Grep", "frame", false),
-        say("a2", "That's the colour photo frame. Confirming the cover."),
+        say("a2", "That's the colour photo frame. I moved the crop into `cover_frame.rs` (`fit_to_frame`), kept `cover.png` as it was, and added a test in `cover_frame_tests.rs`; confirming the cover."),
         tool("t5", "Bash", "osascript confirm-cover.scpt", true),
         tool("t6", "Read", "c.png", false),
         tool("t7", "Bash", "osascript confirm-cover.scpt --retry", false),
-        say("a3", "The cover is set and the caption is in. It is ready to share."),
+        say("a3", "Checking the four sizes it is shared at."),
+        tool("t8", "Read", "c.png", false),
+        tool("t9", "Read", "d.png", false),
+        tool("t10", "Read", "a.png", false),
+        tool("t11", "Read", "e.png", false),
+        say("a4", "The cover is set and the caption is in. It is ready to share."),
     ];
     if let Some(pane) = s.ledger.as_mut() {
         pane.header.folder = Some(folder.to_string_lossy().into_owned());

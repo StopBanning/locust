@@ -102,6 +102,6 @@ fn the_saved_file_handover_leaves_one_written_blank_line_in_the_reply() {
     rt.frame(0.0);
     let elements = rt.elements();
     let top = |text| elements.iter().find(|e| e.text.as_deref() == Some(text)).unwrap().rect[1];
-    assert!((top("READY TO BUILD") - top("One paragraph.") - 2.0 * 15.0 * 1.7).abs() < 0.6);
+    assert!((top("READY TO BUILD") - top("One paragraph.") - 2.0 * crate::look::reading_size::line("standard")).abs() < 0.6);
     assert!(!elements.iter().any(|e| e.text.as_deref().is_some_and(|text| text.contains("<locust-file>"))));
 }

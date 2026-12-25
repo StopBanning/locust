@@ -22,6 +22,8 @@ pub mod select_keys;
 pub mod send_metal;
 pub mod stop_beam;
 pub mod type_;
+#[cfg(test)]
+pub mod reading_size;
 pub(crate) mod shape;
 pub(crate) mod motion;
 pub(crate) mod press;
