@@ -307,3 +307,52 @@ fn job218_chat_end_waits_for_carried_receipt_and_gate_without_starting_a_process
     assert!(!crate::chat_host::test_carried_in_link(&stayed));
     assert!(read.try_recv().is_err(), "the two endings each reach their chat once");
 }
+
+// main/index.ts:2733–2747: the ending gate is not merely an answer to
+// the window. A turn carried on must not buzz the phone about its limit.
+#[test]
+fn job219_a1_carried_on_end_never_raises_its_old_limit_alert() {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::phone_alert_owner::Recipient;
+    use crate::phone_alerts::AlertKind;
+    const TEST: &str = "native::tests::plan_carry_on::job219_a1_carried_on_end_never_raises_its_old_limit_alert";
+    const OWNER_ROOT: &str = "LOCUST_TEST_CHAT_OWNER_ROOT";
+
+    // Only the exact child can install the stand-in chat owner. Do not
+    // change a process-wide host or environment in the shared test runner.
+    let Some(root) = std::env::var_os(OWNER_ROOT).map(PathBuf::from) else {
+        let t = Temp::new();
+        let root = t.store().root().to_path_buf();
+        fs::create_dir_all(&root).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env(OWNER_ROOT, &root)
+            .output().unwrap();
+        assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        return;
+    };
+    let t = Temp(root.parent().unwrap().to_path_buf());
+    let _g = hooks::install(t.store(), None);
+    team(&t, Value::Null);
+    InProcess.chat_startup();
+    InProcess.chat_away(true);
+    let recipient = Recipient::acquire(&root).unwrap();
+    assert!(InProcess.phone_alert_receipt(recipient.token(), false).unwrap().is_empty());
+
+    let carried = "mission_fixture_carried_alert";
+    stopped(&t, carried, "codex", &[quota()]);
+    settle_end_before_chat(Unsaid::begin(carried), || remember_carried(carried));
+    let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+    assert!(got.is_empty(), "an admitted carry-on must not buzz about its old limit: {got:?}");
+
+    // Same fake host, same phone lease, same native ending road: the
+    // stopped turn that DID NOT carry on proves delivery is really live.
+    let stayed = "mission_fixture_stayed_alert";
+    stopped(&t, stayed, "codex", &[quota()]);
+    settle_end_before_chat(Unsaid::begin(stayed), || {});
+    let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].kind, AlertKind::Limit);
+    assert_eq!(got[0].body, "Pick where the work carries on.");
+    InProcess.chat_shutdown();
+}

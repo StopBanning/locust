@@ -1481,3 +1481,108 @@ fn job218_alert_owner_receives_semantic_events_over_the_real_engine_wire(){
     let _=std::fs::remove_dir_all(root);
     assert!(out.status.success(),"{}\n{}",String::from_utf8_lossy(&out.stdout),String::from_utf8_lossy(&out.stderr));
 }
+
+// Own process for the process-wide host and native store. The real owner
+// sender is driven with a fake clock, so a merge deadline is never slept out.
+fn with_job219_phone_owner(test: &str, witness: impl FnOnce(&Store, &FakeScheduler, &crate::phone_alert_owner::Recipient)) {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::phone_alert_owner::Recipient;
+    let Some(root) = std::env::var_os(OWNER_ROOT).map(PathBuf::from) else {
+        let parent = guard_temp_dir("job219-phone-end");
+        let root = parent.join("native");
+        std::fs::create_dir_all(&root).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(OWNER_ROOT, &root)
+            .output().unwrap();
+        let _ = std::fs::remove_dir_all(parent);
+        assert!(child.status.success(), "{}\n{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        return;
+    };
+    let store = Store::new(root.clone(), root.parent().unwrap().join("electron")).unwrap();
+    let _g = native::hooks::install(store.clone(), None);
+    InProcess.chat_startup();
+    InProcess.chat_away(true);
+    let h = host().unwrap();
+    let clock = FakeScheduler::new(1_790_000_000_000);
+    let alerts = chat_alerts_owned(
+        vec![h.discord.clone(), h.slack.clone(), h.telegram.clone()],
+        Arc::new(native::waiting_approvals),
+        Arc::new(|| WINDOW_AWAY.load(Ordering::SeqCst)),
+        { let clock = clock.clone(); Arc::new(move || clock.now_ms()) },
+        clock.clone(),
+        h.alert_inputs.clone(),
+    );
+    if let Some(old) = crate::invariants::lock(&h.alerts).replace(alerts) {
+        old.dispose();
+    }
+    let recipient = Recipient::acquire(&root).unwrap();
+    assert!(InProcess.phone_alert_receipt(recipient.token(), false).unwrap().is_empty());
+    witness(&store, &clock, &recipient);
+    InProcess.chat_shutdown();
+}
+
+// main/index.ts:2733–2747, 3133–3155: one end tells the same alert owner.
+// Move the clock beyond the merge window: an accidental second alert
+// would reach the leased receiver, not hide in the pending merge.
+#[test]
+fn job219_a2_a_repeated_end_alerts_the_phone_only_once() {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::phone_alerts::{AlertKind, MERGE_MS};
+    with_job219_phone_owner(
+        "chat_host::tests::job219_a2_a_repeated_end_alerts_the_phone_only_once",
+        |store, clock, recipient| {
+            let mission = "mission_fixture_quota_end";
+            let mut writer = LedgerWriter::create(store, mission, "Fixture task", "m", "codex").unwrap();
+            writer.append("route.limit_detected", serde_json::json!({"kind":"quota-exhausted","message":"Plan limit reached."}), None).unwrap();
+            let process = serde_json::json!({"exitCode":1,"signal":null,"stderr":"","stderrTruncated":false,
+                "recordCount":2,"inputDeliveryFailed":false,"outputLimitExceeded":false,"oversizedRecordsDropped":0,
+                "forcedTerminationAttempted":false,"terminationUnconfirmed":false,
+                "startedAt":crate::ledger_write::now(),"finishedAt":crate::ledger_write::now()});
+            writer.append("run.failed", serde_json::json!({"kind":"quota-exhausted","message":"Plan limit reached.",
+                "runtimeTerminal":"failed","process":process}), None).unwrap();
+            drop(writer);
+
+            assert_eq!(native::may_tell_of_end(mission), Some(true));
+            on_run_ended(mission);
+            let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+            assert_eq!(got.len(), 1, "the real ending reaches the phone exactly once: {got:?}");
+            assert_eq!(got[0].kind, AlertKind::Limit);
+            clock.advance_ms(MERGE_MS as u64);
+            on_run_ended(mission);
+            clock.advance_ms(MERGE_MS as u64);
+            let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+            assert!(got.is_empty(), "telling the same ending twice must not create a second receipt: {got:?}");
+        },
+    );
+}
+
+// Local receipt bound: a leased phone owner that has not fetched its
+// answer keeps the newest 32 sends, in order. Drive real routine alerts
+// through EngineApi and its merged delivery, not the queue's VecDeque.
+#[test]
+fn job219_a3_the_phone_receipt_keeps_only_the_newest_32_deliveries() {
+    use crate::engine_api::{EngineApi, InProcess};
+    use crate::phone_alert_owner::Event;
+    use crate::phone_alerts::{AlertKind, MERGE_MS};
+    with_job219_phone_owner(
+        "chat_host::tests::job219_a3_the_phone_receipt_keeps_only_the_newest_32_deliveries",
+        |_store, clock, recipient| {
+            for step in 1..=40 {
+                InProcess.alert_event(Event::RoutineOk {
+                    mission: "mission_fixture_routine".into(),
+                    step,
+                    name: Some(format!("Fixture {step}")),
+                }).unwrap();
+                clock.advance_ms(MERGE_MS as u64);
+            }
+            let got = InProcess.phone_alert_receipt(recipient.token(), false).unwrap();
+            assert_eq!(got.len(), 32, "the stalled receiver keeps a bounded receipt");
+            assert!(got.iter().all(|entry| entry.kind == AlertKind::Approval && entry.recipient == recipient.token()));
+            let titles: Vec<_> = got.iter().map(|entry| entry.title.as_str()).collect();
+            let expected: Vec<_> = (9..=40).map(|step| format!("Fixture {step} waits for your OK")).collect();
+            assert_eq!(titles, expected, "only the oldest sends are shed, in order");
+            assert!(InProcess.phone_alert_receipt(recipient.token(), false).unwrap().is_empty());
+        },
+    );
+}
