@@ -7,7 +7,7 @@
 use crate::desk_host::DeskValue;
 use crate::store::Store;
 use serde_json::{json, Map, Value};
-use std::{fs::File, io::{ErrorKind, Read}, path::Path};
+use std::path::Path;
 
 pub const CHANNELS: &[&str] = &[
     "workspace-settings:read", "teammates:list", "groups:list", "rooms:list",
@@ -24,16 +24,10 @@ const MAX_READ: u64 = 4 * 1024 * 1024;
 /// Only absence falls through to the read-only Electron seed. A bad native
 /// receipt (including a directory or dangling link at its name) never does.
 pub(crate) fn read_json(path: &Path) -> Result<Option<Value>, String> {
-    match std::fs::symlink_metadata(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Ok(meta) if meta.is_file() && meta.len() <= MAX_READ => {},
-        _ => return Err(UNREADABLE.into()),
-    }
-    let mut buf = Vec::new();
-    File::open(path).map_err(|_| UNREADABLE)?
-        .take(MAX_READ + 1).read_to_end(&mut buf).map_err(|_| UNREADABLE)?;
-    if buf.len() as u64 > MAX_READ { return Err(UNREADABLE.into()); }
-    serde_json::from_slice(&buf).map(Some).map_err(|_| UNREADABLE.into())
+    // Same checked receipt reader used for Scout's browser state: do not
+    // follow a swapped symlink or block opening a substituted FIFO. Keep
+    // the existing 4 MiB limit, absence semantics and public refusal.
+    crate::scout::store::checked_receipt(path,MAX_READ).map_err(|_|UNREADABLE.into())
 }
 
 fn own_json(store: &Store, name: &str) -> Result<Option<Value>, String> {

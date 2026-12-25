@@ -182,6 +182,33 @@ mod tests {
         assert!(read.is_err(),"changed Claude session returned an older reading");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn job224_b_maker_receipt_cannot_follow_a_file_swapped_at_open(){
+        let(root,store,project)=fixture();
+        let file=cloud_task_service::store_path_of(&store);
+        let outside=root.0.join("outside.json");
+        let task=|prompt:&str|json!({"taskId":"task_fixture","url":"https://fixture.invalid/task","runtime":"codex","repo":"fixture/project",
+            "prompt":prompt,"folder":project,"createdAt":"2026-01-01T00:00:00Z","status":{"state":"pending"}});
+        std::fs::write(&file,json!([task("Owned")]).to_string()).unwrap();
+        std::fs::write(&outside,json!([task("Outside private words")]).to_string()).unwrap();
+        crate::scout::store::CHECKED_BEFORE_OPEN.with(|slot|{
+            *slot.borrow_mut()=Some(Box::new({
+                let(file,outside)=(file.clone(),outside.clone());
+                move||{
+                    std::fs::remove_file(&file).unwrap();
+                    std::os::unix::fs::symlink(&outside,&file).unwrap();
+                }
+            }));
+        });
+        let read=answer(&store,Some(&project),false,"cloud:list",&[],
+            ||CloudTaskService::from_runners(file,|_,_|panic!("No maker command"),|_,_|panic!("No Git command")),
+            ||panic!("No Claude owner"));
+        // A failed mutant must not leave this thread-local hook behind.
+        crate::scout::store::CHECKED_BEFORE_OPEN.with(|slot|{let _=slot.borrow_mut().take();});
+        assert!(read.is_err(),"a swapped maker receipt must be refused, not read elsewhere");
+    }
+
     #[test]
     fn job224_b_invalid_maker_calls_do_not_construct_either_owner(){
         let(_root,store,project)=fixture();
