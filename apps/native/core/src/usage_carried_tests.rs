@@ -185,3 +185,24 @@ fn job223_dangling_ledger_refuses_local_spend_instead_of_returning_empty() {
     assert_eq!(usage_turns_readable(&store).unwrap_err(),USAGE_READ_FAIL);
     assert_eq!(usage_turns_with_carried_readable(&store).unwrap_err(),USAGE_READ_FAIL);
 }
+
+#[cfg(unix)]
+#[test]
+fn job223_linked_ledger_money_is_still_counted_for_local_caps() {
+    let root=scratch("linked-money");
+    let store=Store::with_codex(root.0.join("native"),root.0.join("electron"),vec![]).unwrap();
+    fs::create_dir_all(store.root()).unwrap();
+    let actual=root.0.join("actual");
+    fs::create_dir_all(&actual).unwrap();
+    let ledger=store.root().join("mission-ledger");
+    let receipt=[
+        json!({"recordType":"mission.created","metadata":{"missionId":"m_linked","runtime":"claude","model":"fixture","createdAt":"2026-11-02T00:00:00Z"}}),
+        json!({"recordType":"mission.event","event":{"type":"run.completed","occurredAt":"2026-11-02T00:01:00Z","payload":{"usage":{"usd":0.5,"inputTokens":5}}}}),
+    ];
+    fs::write(actual.join("m_linked.jsonl"),format!("{}\n{}\n",receipt[0],receipt[1])).unwrap();
+    std::os::unix::fs::symlink(&actual,&ledger).unwrap();
+    let turns=usage_turns_readable(&store).unwrap();
+    assert_eq!(turns.len(),1);
+    assert_eq!(turns[0].usd,Some(0.5));
+    assert_eq!(usage_turns_by_mission_readable(&store).unwrap_err(),USAGE_READ_FAIL);
+}
