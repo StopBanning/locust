@@ -6355,3 +6355,85 @@ mod carry_reply_129_core_tests;
 #[cfg(test)]
 #[path = "native/desk_stop_tests.rs"]
 mod desk_stop_tests;
+
+#[cfg(test)]
+mod job222_resume_tests{
+    use super::*;
+    struct Fixture{root:PathBuf,store:Store,folder:PathBuf}
+    impl Fixture{
+        fn new()->Self{
+            let root=std::env::temp_dir().join(format!("locust-resume-{}",crate::invariants::unique_nanos()));
+            let folder=root.join("project");std::fs::create_dir_all(&folder).unwrap();
+            let folder=folder.canonicalize().unwrap();
+            let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+            let mut writer=LedgerWriter::create_runtime_with(&store,"m_resume_source","Original task","old-model","fixture","codex",&[],None,
+                &json!({"workspaceId":crate::people::workspace_id(&folder),"cwd":folder,"mode":"accept-edits","sandbox":"workspace-write"})).unwrap();
+            writer.append("message.delta",json!({"itemId":"last","operation":"append","text":"Already inspected the report.","final":true,
+                "evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
+            writer.append("run.cancelled",json!({"reason":"stopped","evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
+            // A previous checkpoint shows why epoch 1 cannot be invented.
+            let path=store.ledger_dir().unwrap().join("m_resume_source.jsonl");
+            let read=crate::ledger::read_ledger(&path).unwrap();
+            let metadata=&read.records[0]["metadata"];
+            let events=read.records.iter().filter_map(|r|r.get("event").cloned()).collect::<Vec<_>>();
+            let checkpoint=crate::carry_on::reconcile(metadata,&events,false,"manual",1,&crate::ledger_write::now());
+            crate::ledger_write::append_checkpoint(&path,&checkpoint).unwrap();
+            Self{root,store,folder}
+        }
+        fn request(&self,runtime:&str)->ResumeRequest{
+            ResumeRequest{mission:"m_resume_source".into(),runtime:runtime.into(),mode:"plan".into(),model:Some("asked-model".into()),effort:Some("high".into()),account:None,folder:self.folder.clone()}
+        }
+        fn start(&self,job:Send,origin:Origin,prepared:&ResumePrepared)->Result<Started,String>{
+            let runtime=origin.runtime.clone().unwrap();
+            let mode=origin.mode.unwrap();
+            assert_eq!(job.model.as_deref(),Some("asked-model"));
+            assert_eq!(job.effort.as_deref(),Some("high"));
+            assert_eq!(mode,Mode::Plan);
+            assert_eq!(origin.account,Some(None));
+            assert_eq!(origin.folder.as_deref(),Some(self.folder.as_path()));
+            assert_eq!(job.conversation.as_deref(),Some("m_resume_source"));
+            assert!(job.prompt.contains("Original task"));assert!(job.prompt.contains("Already inspected the report."));
+            assert_eq!(prepared.link["checkpointEpoch"],2);
+            assert_eq!(prepared.link["reason"],if runtime=="codex"{"follow-up"}else{"route-switch"});
+            let (_,old)=crate::desk_actions::recorded_ledger(&self.store,"m_resume_source").unwrap();
+            assert!(old.records.iter().any(|r|r["checkpoint"]["epoch"]==2),"the source checkpoint is already durable");
+            let mission="m_resume_new";
+            let model=job.model.as_deref().unwrap();
+            let _writer=LedgerWriter::create_runtime_with(&self.store,mission,&job.prompt,model,"fixture",&runtime,&[],None,
+                &json!({"mode":mode.as_str(),"sandbox":mode.sandbox(),"effort":job.effort,
+                    "continuesFrom":prepared.link,"startedBy":origin.started_by,"resumeOmittedBriefing":prepared.omitted,
+                    "peerDeliveryFailed":false,"receivedPeerCount":0})).unwrap();
+            Ok(Started{conversation_id:"m_resume_source".into(),mode:mode.as_str().into(),turn:Some(mission.into())})
+        }
+    }
+    impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.root);}}
+    #[test]
+    fn job222_resume_uses_requested_route_and_durable_checkpoint_not_carry(){
+        for runtime in ["codex","claude"]{
+            let f=Fixture::new();
+            let value=resume_recorded_with(&f.store,f.request(runtime),&|_|false,|job,origin,prepared|f.start(job,origin,prepared)).unwrap();
+            assert_eq!(value["ok"],true,"{value}");
+            let d=&value["data"];
+            assert_eq!(d["runId"],"run_m_resume_new");assert_eq!(d["missionId"],"m_resume_new");
+            assert_eq!(d["runtime"],runtime);assert_eq!(d["mode"],"plan");assert_eq!(d["model"],"asked-model");
+            assert_eq!(d["sandbox"],"read-only");
+            assert_eq!(d["continuesFrom"],json!({"missionId":"m_resume_source","checkpointEpoch":2}));
+            assert_eq!(d["resumeSafety"],"safe");assert_eq!(d["unsettledCount"],0);
+            assert!(d["omittedBriefing"].is_array());assert_eq!(d["peerMessages"],json!([]));assert_eq!(d["peerDeliveryFailed"],false);
+            assert!(d.get("followsUp").is_none()&&d.get("switchedFrom").is_none());
+            assert_eq!(resume_recorded_with(&f.store,f.request(runtime),&|_|false,|_,_,_|panic!("old source must not start again")).unwrap()["ok"],false);
+        }
+    }
+    #[test]
+    fn job222_resume_refuses_active_source_and_auto_before_checkpoint_or_launch(){
+        let f=Fixture::new();
+        let path=f.store.ledger_dir().unwrap().join("m_resume_source.jsonl");
+        let before=std::fs::read(&path).unwrap();
+        let result=resume_recorded_with(&f.store,f.request("codex"),&|_|true,|_,_,_|panic!("active run")).unwrap();
+        assert_eq!(result["ok"],false);
+        assert!(result["error"]["message"].as_str().unwrap().contains("still running"));
+        let mut request=f.request("codex");request.mode="auto".into();
+        assert!(resume_recorded_with(&f.store,request,&|_|false,|_,_,_|panic!("Auto from browser")).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+    }
+}
