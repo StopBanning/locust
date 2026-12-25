@@ -719,6 +719,7 @@ impl<S: 'static> Runtime<S> {
                 self.scene.trace_namespace(node.id, node.trace_namespace);
             }
         }
+        self.hold_covered_loops();
         for (id, track) in &self.loops {
             let t = self.loop_times(*id, track.while_unfocused()).0;
             let offset = track.shift_y_at(t, self.reduced_motion).map(|y| rune_motion::Vec2::new(0.0, y))
