@@ -30,6 +30,7 @@ pub struct Ivars {
     host: Shared,
     id: u64,
     preview: bool,
+    mount: Option<String>,
     in_card: bool,
     downloads: RefCell<Vec<Coming>>,
 }
@@ -86,7 +87,10 @@ define_class!(
     unsafe impl WKNavigationDelegate for BrowserDelegate {
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         unsafe fn ended(&self, view: &WKWebView) {
-            let again = crate::invariants::lock(&self.ivars().host).page_ended(self.ivars().id);
+            let again = {
+                let mut host = crate::invariants::lock(&self.ivars().host);
+                host.mount_matches(self.ivars().id, self.ivars().mount.as_deref()) && host.page_ended(self.ivars().id)
+            };
             if again { unsafe { view.reload() }; }
         }
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
@@ -107,12 +111,18 @@ define_class!(
             let new_window = target.is_none();
             let download = unsafe { action.shouldPerformDownload() };
             let main_frame = target.is_none_or(|f| unsafe { f.isMainFrame() });
+            let mut host = crate::invariants::lock(&self.ivars().host);
+            if !host.mount_matches(self.ivars().id, self.ivars().mount.as_deref()) {
+                drop(host);
+                decision.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
             if !crate::browser::navigation_is_checked(main_frame, &url, self.ivars().preview) {
+                drop(host);
                 decision.call((WKNavigationActionPolicy::Allow,));
                 return;
             }
             let parsed = url::Url::parse(&url).ok();
-            let mut host = crate::invariants::lock(&self.ivars().host);
             let tool_allowed = parsed.as_ref().is_some_and(|u| {
                 host.tabs
                     .iter()
@@ -127,10 +137,8 @@ define_class!(
                 rules::Go::Refuse
             } else if self.ivars().preview {
                 // A page and its frames stay in the page's own folder (page_preview::rules).
-                host.tabs
-                    .iter()
-                    .find(|t| t.id == self.ivars().id)
-                    .map_or(rules::Go::Refuse, |t| rules::navigation(&t.url, &url, new_window, download))
+                self.ivars().mount.as_deref()
+                    .map_or(rules::Go::Refuse, |mount| rules::navigation(mount, &url, new_window, download))
             } else if parsed.as_ref().is_some_and(|u| matches!(u.scheme(), "https" | "http")) {
                 rules::Go::Allow
             } else {
@@ -152,7 +160,7 @@ define_class!(
                 rules::Go::Save | rules::Go::Refuse => WKNavigationActionPolicy::Cancel,
             },));
             if go == rules::Go::Save {
-                dialogs::save_own(view, &self.ivars().host, self.ivars().id, &url);
+                dialogs::save_own(view, &self.ivars().host, self.ivars().id, self.ivars().mount.as_deref().unwrap_or(""), &url);
             }
         }
         /// What WebKit does by itself when nobody answers this: show what it can, drop the rest. A previewed page's own
@@ -164,6 +172,10 @@ define_class!(
             response: &WKNavigationResponse,
             decision: &block2::DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
         ) {
+            if !crate::invariants::lock(&self.ivars().host).mount_matches(self.ivars().id, self.ivars().mount.as_deref()) {
+                decision.call((WKNavigationResponsePolicy::Cancel,));
+                return;
+            }
             if unsafe { response.canShowMIMEType() } {
                 decision.call((WKNavigationResponsePolicy::Allow,));
                 return;
@@ -177,14 +189,9 @@ define_class!(
                 .and_then(|u| u.absoluteString())
                 .map(|s| s.to_string())
                 .unwrap_or_default();
-            let page = crate::invariants::lock(&self.ivars().host)
-                .tabs
-                .iter()
-                .find(|t| t.id == self.ivars().id)
-                .map(|t| t.url.clone())
-                .unwrap_or_default();
-            if rules::navigation(&page, &url, false, true) == rules::Go::Save {
-                dialogs::save_own(view, &self.ivars().host, self.ivars().id, &url);
+            let page = self.ivars().mount.as_deref().unwrap_or("");
+            if rules::navigation(page, &url, false, true) == rules::Go::Save {
+                dialogs::save_own(view, &self.ivars().host, self.ivars().id, self.ivars().mount.as_deref().unwrap_or(""), &url);
             }
         }
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
@@ -253,7 +260,9 @@ define_class!(
             // open it in their own browser. This must go on answering None, because the preview's block rules let a new
             // window through to here. `define_class!` methods may not `return` early (it wraps the body's value), so
             // the browser's own handling sits under this check.
-            if !self.ivars().preview {
+            let current = crate::invariants::lock(&self.ivars().host)
+                .mount_matches(self.ivars().id, self.ivars().mount.as_deref());
+            if current && !self.ivars().preview {
                 let url = unsafe { action.request().URL() }
                     .and_then(|u| u.absoluteString())
                     .map(|s| s.to_string())
@@ -268,7 +277,7 @@ define_class!(
                     }
                     Err(message) => host.error = Some(message),
                 }
-            } else if crate::invariants::lock(&self.ivars().host).refusal.is_none() {
+            } else if current && crate::invariants::lock(&self.ivars().host).refusal.is_none() {
                 let url = unsafe { action.request().URL() }
                     .and_then(|u| u.absoluteString())
                     .map(|s| s.to_string())
@@ -343,8 +352,9 @@ define_class!(
             let response = {
                 let mut h = crate::invariants::lock(&self.ivars().host);
                 let address = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
-                h.page_reads(self.ivars().id, &address);
-                h.read_preview(self.ivars().id, &address)
+                let mount = self.ivars().mount.as_deref().unwrap_or("");
+                h.page_reads(self.ivars().id, mount, &address);
+                h.read_preview(self.ivars().id, mount, &address)
             };
             let keys = [
                 NSString::from_str("Content-Type"),
@@ -389,8 +399,9 @@ define_class!(
     }
 );
 impl BrowserDelegate {
-    fn new(mtm: MainThreadMarker, host: Shared, id: u64, preview: bool, in_card: bool) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(Ivars { host, id, preview, in_card, downloads: RefCell::default() });
+    fn new(mtm: MainThreadMarker, host: Shared, id: u64, mount: Option<String>, in_card: bool) -> Retained<Self> {
+        let preview = mount.is_some();
+        let this = Self::alloc(mtm).set_ivars(Ivars { host, id, preview, mount, in_card, downloads: RefCell::default() });
         unsafe { msg_send![super(this), init] }
     }
     /// A download ended: kept where the person chose, or forgotten.
@@ -416,7 +427,7 @@ impl BrowserDelegate {
 struct Page {
     view: Retained<WKWebView>,
     delegate: Retained<BrowserDelegate>,
-    preview: bool,
+    mount: Option<String>,
     ready: Rc<Cell<bool>>,
     layout: crate::browser_panel::NativeFrame,
     /// A page in its turn's card: what it is seen through, and where the page sits in that.
@@ -554,12 +565,13 @@ fn page(
     shared: &Shared,
     id: u64,
     profile: &Profile,
-    preview: bool,
+    mount: Option<String>,
     mtm: MainThreadMarker,
 ) -> Result<Page, String> {
+    let preview = mount.is_some();
     let config = unsafe { WKWebViewConfiguration::new(mtm) };
     let in_card = crate::invariants::lock(shared).places.is_some();
-    let delegate = BrowserDelegate::new(mtm, shared.clone(), id, preview, in_card);
+    let delegate = BrowserDelegate::new(mtm, shared.clone(), id, mount.clone(), in_card);
     if let Some(tab) = crate::invariants::lock(shared).tabs.iter_mut().find(|t| t.id == id) {
         tab.failed = None;
     }
@@ -652,7 +664,7 @@ fn page(
             inside: Default::default(),
             view,
             delegate,
-            preview,
+            mount,
             ready,
             layout: Default::default(),
         })
@@ -709,11 +721,26 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
         for id in ids {
             let (profile,commands)={let mut h=crate::invariants::lock(shared);let Some(t)=h.tabs.iter_mut().find(|t|t.id==id)else{continue;};{let mut commands=std::mem::take(&mut t.commands);if commands.is_empty()&&!n.pages.contains_key(&id)&&!t.url.is_empty()&&t.failed.is_none(){commands.push_back(Command::Load(t.url.clone()));}(t.profile.clone(),commands)}};
             for command in commands {
-                let is_preview=match &command {Command::Load(url)=>url.starts_with("locust-page:"),_=>n.pages.get(&id).is_some_and(|p|p.preview)};
-                if n.pages.get(&id).is_some_and(|p|p.preview!=is_preview)&& let Some(p)=n.pages.remove(&id){unsafe {p.view.stopLoading();p.view.removeFromSuperview();}}
+                // Every mount has its own delegate, even when both are local previews.
+                // Do not let an older queued load or history command use a replacement grant.
+                let mount = {
+                    let h = crate::invariants::lock(shared);
+                    match &command {
+                        Command::Load(url) => {
+                            if !h.load_matches(id, url) { continue; }
+                            h.preview_mount(id).map(str::to_owned)
+                        }
+                        _ => {
+                            let mount = n.pages.get(&id).and_then(|p| p.mount.as_deref());
+                            if !h.mount_matches(id, mount) { continue; }
+                            mount.map(str::to_owned)
+                        }
+                    }
+                };
+                if n.pages.get(&id).is_some_and(|p|p.mount != mount)&& let Some(p)=n.pages.remove(&id){unsafe {p.view.stopLoading();p.view.removeFromSuperview();}}
                 // What was asked of a page that could not be shown goes with it: only a new address starts another.
                 if !n.pages.contains_key(&id)&&!matches!(command,Command::Load(_))&&crate::invariants::lock(shared).tabs.iter().any(|t|t.id==id&&t.failed.is_some()){continue;}
-                if !n.pages.contains_key(&id){let p=page(&mut n,shared,id,&profile,is_preview,mtm)?;n.pages.insert(id,p);}
+                if !n.pages.contains_key(&id){let p=page(&mut n,shared,id,&profile,mount,mtm)?;n.pages.insert(id,p);}
                 let Some(p)=n.pages.get(&id)else{continue;};
                 unsafe {
                     match command {
@@ -831,6 +858,11 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
             let mut h=crate::invariants::lock(shared);
             let mut overlay_page = None;
             for (id,p) in &mut n.pages {unsafe {
+                if !h.mount_matches(*id, p.mount.as_deref()) {
+                    if let Some(frame) = &p.frame { frame.setHidden(true); }
+                    p.view.setHidden(true);
+                    continue;
+                }
                 let place=h.places.as_ref().map(|places|places.get(id).copied());
                 let cut=place.map(|place|place.and_then(|place|place.cut()));
                 let here=match &place{Some(place)=>place.is_some(),None=>h.active==Some(*id)&&h.rect[2]>0.&&h.rect[3]>0.};
@@ -857,9 +889,17 @@ fn sync_in(shared: &Shared, surface: &'static std::thread::LocalKey<RefCell<Nati
                 if (!visible||cut==Some(None))&& let Some(window)=parent.window()&& window.firstResponder().and_then(|r|r.downcast::<NSView>().ok()).is_some_and(|v|v.isDescendantOf(&p.view)){window.makeFirstResponder(Some(parent));}
                 p.view.setHidden(!visible);
                 if visible && hint.is_some() { overlay_page = Some((*id, p.view.clone())); }
+                let url=p.view.URL().and_then(|u|u.absoluteString()).map(|s|s.to_string()).unwrap_or_default();
+                let loading=p.view.isLoading();
+                if !loading && !url.is_empty() && !h.observed_page_url(*id, p.mount.as_deref(), &url) {
+                    if let Some(frame) = &p.frame { frame.setHidden(true); }
+                    p.view.setHidden(true);
+                    changed = true;
+                    continue;
+                }
                 if let Some(t)=h.tabs.iter_mut().find(|t|t.id==*id){
-                    let url=p.view.URL().and_then(|u|u.absoluteString()).map(|s|s.to_string()).unwrap_or_default();let title=p.view.title().map(|t|t.to_string()).unwrap_or_else(||"New tab".into());
-                    let loading=p.view.isLoading();let back=p.view.canGoBack();let forward=p.view.canGoForward();
+                    let title=p.view.title().map(|t|t.to_string()).unwrap_or_else(||"New tab".into());
+                    let back=p.view.canGoBack();let forward=p.view.canGoForward();
                     if !url.is_empty()&&t.url!=url {t.url=url;changed=true;}
                     if (t.title.as_str(),t.loading,t.back,t.forward)!=(title.as_str(),loading,back,forward){t.title=title;t.loading=loading;t.back=back;t.forward=forward;changed=true;}
                 }

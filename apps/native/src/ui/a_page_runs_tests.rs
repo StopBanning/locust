@@ -254,7 +254,7 @@ fn runs_the_new_page_beside_the_conversation_at_its_own_address_when_its_page_is
     assert!(urls[0].starts_with("locust-page://") && urls[0].ends_with("/index.html"), "{urls:?}");
     let host = crate::invariants::lock(&rt.state.browser.host);
     assert!(host.open);
-    let res = host.read_preview(host.active.unwrap(), &urls[0]);
+    let res = host.read_preview(host.active.unwrap(), &urls[0], &urls[0]);
     assert_eq!(res.status, 200, "body: {}", String::from_utf8_lossy(&res.body));
     assert_eq!(res.body, b"<!doctype html>\n<h1>Cozy Corner Coffee</h1>\n");
 }
@@ -474,14 +474,14 @@ fn file_viewer_page_uses_workspace_json_fallback_refuses_outside_and_stays_confi
     assert_eq!(urls.len(), 1, "status: {}", rt.state.status);
     let url = urls[0].clone();
     let tab = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).active.unwrap();
-    let res = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(tab, &url);
+    let res = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(tab, &url, &url);
     assert_eq!(res.status, 200);
     assert_eq!(res.body, b"<h1>Workspace A</h1>");
 
     // Switching workspace revokes the token; this file's private host is not part of the browser poll.
     rt.state.teammates[0].folder = Some(folder_b.to_string_lossy().into_owned());
     crate::file_view_page::poll(&mut rt.state, &mut Tx::default());
-    let revoked = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(tab, &url);
+    let revoked = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(tab, &url, &url);
     assert_eq!(revoked.status, 404, "the old local authority no longer exists");
 
     // App.tsx:2339–2341: a refused page address exposes no Page, Point or Reload.
@@ -501,7 +501,7 @@ fn viewer_loaded(s: &State) -> Vec<String> {
 
 fn browser_read(host: &crate::browser::Shared, address: &str) -> locust_core::page_preview::Response {
     let host = crate::invariants::lock(host);
-    host.read_preview(host.active.expect("the mounted page's tab"), address)
+    host.read_preview(host.active.expect("the mounted page's tab"), address, address)
 }
 
 /// The two actual window roads use different mounted capabilities even when their tab numbers happen to match.
@@ -530,18 +530,18 @@ fn file_viewer_source_revokes_only_its_own_page_browser_page_stays_live() {
     let viewer = crate::file_view_page::test_host(&rt.state).unwrap().clone();
     let browser_tab = crate::invariants::lock(&browser).active.unwrap();
     let viewer_tab = crate::invariants::lock(&viewer).active.unwrap();
-    assert_eq!(crate::invariants::lock(&browser).read_preview(browser_tab, &browser_url).body, b"browser page");
-    assert_eq!(crate::invariants::lock(&viewer).read_preview(viewer_tab, &viewer_url).body, b"viewer page");
-    assert_ne!(crate::invariants::lock(&browser).read_preview(browser_tab, &viewer_url).status, 200);
-    assert_ne!(crate::invariants::lock(&viewer).read_preview(viewer_tab, &browser_url).status, 200);
+    assert_eq!(crate::invariants::lock(&browser).read_preview(browser_tab, &browser_url, &browser_url).body, b"browser page");
+    assert_eq!(crate::invariants::lock(&viewer).read_preview(viewer_tab, &viewer_url, &viewer_url).body, b"viewer page");
+    assert_ne!(crate::invariants::lock(&browser).read_preview(browser_tab, &browser_url, &viewer_url).status, 200);
+    assert_ne!(crate::invariants::lock(&viewer).read_preview(viewer_tab, &viewer_url, &browser_url).status, 200);
 
     press(&mut rt, "file-reader/source");
-    assert_eq!(crate::invariants::lock(&viewer).read_preview(viewer_tab, &viewer_url).status, 404);
-    assert_eq!(crate::invariants::lock(&browser).read_preview(browser_tab, &browser_url).body, b"browser page");
+    assert_eq!(crate::invariants::lock(&viewer).read_preview(viewer_tab, &viewer_url, &viewer_url).status, 404);
+    assert_eq!(crate::invariants::lock(&browser).read_preview(browser_tab, &browser_url, &browser_url).body, b"browser page");
     press(&mut rt, "file-reader/page");
     let next = viewer_loaded(&rt.state).pop().expect("a new mounted viewer page");
     let next_tab = crate::invariants::lock(&viewer).active.unwrap();
     assert_ne!(viewer_tab, next_tab, "Source closed the old mount");
-    assert_eq!(crate::invariants::lock(&viewer).read_preview(next_tab, &viewer_url).status, 404);
-    assert_eq!(crate::invariants::lock(&viewer).read_preview(next_tab, &next).body, b"viewer page");
+    assert_eq!(crate::invariants::lock(&viewer).read_preview(next_tab, &next, &viewer_url).status, 404);
+    assert_eq!(crate::invariants::lock(&viewer).read_preview(next_tab, &next, &next).body, b"viewer page");
 }

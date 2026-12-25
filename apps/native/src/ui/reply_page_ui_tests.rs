@@ -48,7 +48,7 @@ fn opening_a_reply_page_loads_and_serves_from_data_root_even_without_a_conversat
     let url = loaded_url(&s);
     assert!(url.starts_with("locust-page://") && url.ends_with("/index.html"), "{url}");
     let host = crate::invariants::lock(&s.browser.host);
-    let res = host.read_preview(host.active.unwrap(), &url);
+    let res = host.read_preview(host.active.unwrap(), &url, &url);
     assert_eq!(res.status, 200, "body: {}", String::from_utf8_lossy(&res.body));
     assert!(res.mime.contains("text/html"), "{}", res.mime);
     assert_eq!(res.body, html.as_bytes());
@@ -75,11 +75,11 @@ fn reply_page_serves_while_confined_to_its_own_folder_and_never_exposes_siblings
     open_page(&mut s, html);
     let url = loaded_url(&s);
     let host = crate::invariants::lock(&s.browser.host);
-    assert_eq!(host.read_preview(host.active.unwrap(), &url).status, 200);
-    assert_eq!(host.read_preview(host.active.unwrap(), &url).body, html.as_bytes());
+    assert_eq!(host.read_preview(host.active.unwrap(), &url, &url).status, 200);
+    assert_eq!(host.read_preview(host.active.unwrap(), &url, &url).body, html.as_bytes());
     // Sibling reply page and files above reply-pages in data_root are refused.
-    assert_ne!(host.read_preview(host.active.unwrap(), &url.replace("index.html", &format!("../{other_dir}/index.html"))).status, 200);
-    assert_ne!(host.read_preview(host.active.unwrap(), &url.replace("index.html", "../../teammates.json")).status, 200);
+    assert_ne!(host.read_preview(host.active.unwrap(), &url, &url.replace("index.html", &format!("../{other_dir}/index.html"))).status, 200);
+    assert_ne!(host.read_preview(host.active.unwrap(), &url, &url.replace("index.html", "../../teammates.json")).status, 200);
     drop(host);
 
     // Even if an HTML page sat directly in data_root (outside reply-pages/ and compare/), read_preview refuses it.
@@ -87,7 +87,7 @@ fn reply_page_serves_while_confined_to_its_own_folder_and_never_exposes_siblings
     let tab = host.active.unwrap();
     assert!(host.open_page(tab, &store.root().join("leak.html"), store.root()).is_err(),
         "private app-data pages must be refused before any authority is mounted");
-    assert_eq!(host.read_preview(tab, &url).body, html.as_bytes(), "the already mounted safe page stays");
+    assert_eq!(host.read_preview(tab, &url, &url).body, html.as_bytes(), "the already mounted safe page stays");
 
 }
 
@@ -168,7 +168,7 @@ fn job131_page_waits_for_the_press_to_resolve_its_workspace() {
     let url = loaded_url(&rt.state);
     let host = crate::invariants::lock(&rt.state.browser.host);
     assert_eq!(host.workspace.as_deref(), Some(moved.canonicalize().unwrap().as_path()), "the actual press resolves the current workspace");
-    let response = host.read_preview(host.active.unwrap(), &url);
+    let response = host.read_preview(host.active.unwrap(), &url, &url);
     assert_eq!(response.status, 200);
     assert_eq!(response.body, b"<h1>Moved folder</h1>");
 }

@@ -173,8 +173,8 @@ impl Host {
     }
 
     /// The page in tab `id` is about to read `address`. Asked before the file is, so that no change slips in between.
-    pub fn page_reads(&mut self, id: u64, address: &str) {
-        if self.places.is_none() { return; }
+    pub fn page_reads(&mut self, id: u64, mount: &str, address: &str) {
+        if self.places.is_none() || !self.mount_matches(id, Some(mount)) { return; }
         let file = address.split(['?', '#']).next().unwrap_or(address);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) && tab.read.len() <= MOST_READ
             && let Some(page) = &tab.page && page.owns(file)
@@ -325,10 +325,39 @@ impl Host {
 
     /// Called with the id of the WebKit view issuing the scheme request (or asking to save).
     /// The URL is deliberately not enough to select the authority.
-    pub fn read_preview(&self, id: u64, address: &str) -> crate::page_preview::Response {
-        if self.refusal.is_some() { return crate::page_preview::gone(); }
+    pub fn read_preview(&self, id: u64, mount: &str, address: &str) -> crate::page_preview::Response {
+        if self.refusal.is_some() || !self.mount_matches(id, Some(mount)) { return crate::page_preview::gone(); }
         self.tabs.iter().find(|t| t.id == id).and_then(|t| t.page.as_ref())
             .map_or_else(crate::page_preview::gone, |page| page.read(address))
+    }
+
+    /// The initial address is the immutable mount identity passed to the WebKit
+    /// delegate. A new page in the same tab must get a new delegate and view.
+    pub fn preview_mount(&self, id: u64) -> Option<&str> {
+        self.tabs.iter().find(|t| t.id == id)?.page.as_ref().map(|p| p.address())
+    }
+    pub fn mount_matches(&self, id: u64, mount: Option<&str>) -> bool {
+        self.tabs.iter().find(|t| t.id == id)
+            .is_some_and(|t| t.page.as_ref().map(|p| p.address()) == mount)
+    }
+    /// Queued commands from before another mount cannot open a document in its view.
+    pub fn load_matches(&self, id: u64, address: &str) -> bool {
+        self.tabs.iter().find(|t| t.id == id).is_some_and(|t| {
+            if let Some(page) = &t.page { page.owns(address) }
+            else { !address.starts_with("locust-page:") }
+        })
+    }
+    /// Unexpected committed location in a preview: revoke that mount, never a
+    /// replacement mount. Native immediately hides the now unauthorized view.
+    pub fn observed_page_url(&mut self, id: u64, mount: Option<&str>, address: &str) -> bool {
+        if !self.mount_matches(id, mount) { return false; }
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return false; };
+        if let Some(page) = &tab.page && !page.owns(address) {
+            tab.page = None;
+            tab.read.clear();
+            self.cannot_show(id, crate::page_preview::rules::STAYED);
+            false
+        } else { true }
     }
 
     /// The engine's tool is scoped to the run's folder, not the selected window or tab's old authority.

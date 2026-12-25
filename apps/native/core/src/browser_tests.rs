@@ -600,7 +600,7 @@ fn opens_a_page_locust_runs_at_its_own_address_which_an_address_typed_in_may_not
     host.open_page(id, &site.join("index.html"), &t.0).unwrap();
     let Some(Command::Load(url)) = host.tabs[0].commands.pop_front() else { panic!("nothing was loaded") };
     assert!(url.starts_with("locust-page://") && url.ends_with("/index.html"), "{url}");
-    assert_eq!(host.read_preview(id, &url).body, b"<h1>Page</h1>");
+    assert_eq!(host.read_preview(id, &url, &url).body, b"<h1>Page</h1>");
     // What a person types never names the scheme, and a page outside the folder is not opened.
     assert!(host.navigate(id, &url, true).is_err());
     let outside = Temp::new();
@@ -686,27 +686,27 @@ fn a_page_is_told_from_one_whose_files_have_changed() {
     h.open_page(page, std::path::Path::new("index.html"), &folder).unwrap();
     let Some(Command::Load(url)) = h.tabs[0].commands.pop_front() else { panic!("its address") };
     let style = url.replace("index.html", "style.css?v=1");
-    h.page_reads(page, &url);
-    h.page_reads(page, &style);
+    h.page_reads(page, &url, &url);
+    h.page_reads(page, &url, &style);
     assert!(!h.page_changed(page));
     std::fs::write(folder.join("style.css"), "p{}").unwrap();
     assert!(h.page_changed(page), "one that was not there when it asked");
-    h.page_reads(page, &style);
+    h.page_reads(page, &url, &style);
     assert!(!h.page_changed(page), "read again since");
     std::fs::write(folder.join("index.html"), "three").unwrap();
     assert!(h.page_changed(page));
-    h.page_reads(page, &url);
+    h.page_reads(page, &url, &url);
     std::fs::remove_file(folder.join("index.html")).unwrap();
     assert!(h.page_changed(page), "gone");
     // Whatever it asks for, there is no climbing out of its folder. Nothing is read or served here either way.
     assert_eq!(h.preview_stamp(page, &url.replace("index.html", "..%2F..%2Fetc%2Fhosts")), None);
-    h.page_reads(page, &url);
-    for n in 0..300 { h.page_reads(page, &url.replace("index.html", &format!("{n}.js"))); }
+    h.page_reads(page, &url, &url);
+    for n in 0..300 { h.page_reads(page, &url, &url.replace("index.html", &format!("{n}.js"))); }
     assert!(h.page_changed(page), "too many to follow");
     // The browser's own tabs are not followed.
     h.places = None;
     h.tabs[0].read.clear();
-    h.page_reads(page, &url);
+    h.page_reads(page, &url, &url);
     assert!(h.tabs[0].read.is_empty());
     std::fs::remove_dir_all(&folder).unwrap();
 }
@@ -726,14 +726,14 @@ fn two_mounted_pages_keep_their_own_folder_and_revoke_only_the_one_closed() {
     let two = h.add(Profile(None)).unwrap();
     h.open_page(two, &b.0.join("index.html"), &b.0).unwrap();
     let Some(Command::Load(second)) = h.tabs[1].commands.pop_front() else { panic!("second was not mounted") };
-    assert_eq!(h.read_preview(one, &first).body, b"page a");
-    assert_eq!(h.read_preview(two, &second).body, b"page b");
+    assert_eq!(h.read_preview(one, &first, &first).body, b"page a");
+    assert_eq!(h.read_preview(two, &second, &second).body, b"page b");
     // An address is not an authority. Even a known valid token for the other page is refused.
-    assert_ne!(h.read_preview(two, &first).status, 200);
-    assert_ne!(h.read_preview(one, &second).status, 200);
+    assert_ne!(h.read_preview(two, &second, &first).status, 200);
+    assert_ne!(h.read_preview(one, &first, &second).status, 200);
     h.close(one);
-    assert_eq!(h.read_preview(one, &first).status, 404);
-    assert_eq!(h.read_preview(two, &second).body, b"page b");
+    assert_eq!(h.read_preview(one, &first, &first).status, 404);
+    assert_eq!(h.read_preview(two, &second, &second).body, b"page b");
 }
 
 #[test]
@@ -748,19 +748,20 @@ fn reopening_a_page_in_the_same_or_new_tab_revokes_the_old_token_even_for_the_sa
     h.open_page(a, &t.0.join("other.html"), &t.0).unwrap();
     let Some(Command::Load(two)) = h.tabs[0].commands.pop_front() else { panic!("second page") };
     assert_ne!(url::Url::parse(&one).unwrap().host_str(), url::Url::parse(&two).unwrap().host_str());
-    assert_eq!(h.read_preview(a, &one).status, 404);
-    assert_eq!(h.read_preview(a, &two).body, b"two");
+    assert_eq!(h.read_preview(a, &two, &one).status, 404);
+    assert_eq!(h.read_preview(a, &one, &two).status, 404, "a late prior view cannot read the new mount");
+    assert_eq!(h.read_preview(a, &two, &two).body, b"two");
     let b = h.add(Profile(None)).unwrap();
     h.open_page(b, &t.0.join("index.html"), &t.0).unwrap();
     let Some(Command::Load(three)) = h.tabs[1].commands.pop_front() else { panic!("third page") };
     assert_ne!(url::Url::parse(&three).unwrap().host_str(), url::Url::parse(&two).unwrap().host_str());
-    assert_eq!(h.read_preview(a, &three).status, 404);
-    assert_eq!(h.read_preview(b, &two).status, 404);
+    assert_eq!(h.read_preview(a, &two, &three).status, 404);
+    assert_eq!(h.read_preview(b, &three, &two).status, 404);
 
     h.navigate(a, "https://example.test/", true).unwrap(); // only queues; no network
-    assert_eq!(h.read_preview(a, &two).status, 404);
+    assert_eq!(h.read_preview(a, &two, &two).status, 404);
     h.close(b);
-    assert_eq!(h.read_preview(b, &three).status, 404);
+    assert_eq!(h.read_preview(b, &three, &three).status, 404);
 }
 
 #[cfg(unix)]
@@ -781,9 +782,9 @@ fn mounted_page_refuses_climbs_and_links_even_when_the_target_is_in_its_own_fold
     h.open_page(id, &t.0.join("index.html"), &t.0).unwrap();
     let Some(Command::Load(url)) = h.tabs[0].commands.pop_front() else { panic!("no page") };
     let resource = |path| url.replace("index.html", path);
-    assert_eq!(h.read_preview(id, &resource("fine.txt")).body, b"fine");
+    assert_eq!(h.read_preview(id, &url, &resource("fine.txt")).body, b"fine");
     for reach in ["../index.html", "%2e%2e/index.html", "..%2findex.html", "alias.txt", "outside.txt"] {
-        assert_ne!(h.read_preview(id, &resource(reach)).status, 200, "{reach}");
+        assert_ne!(h.read_preview(id, &url, &resource(reach)).status, 200, "{reach}");
         assert_eq!(h.preview_stamp(id, &resource(reach)), None, "{reach}");
     }
 }
@@ -799,11 +800,11 @@ fn mounted_page_never_reads_the_old_folder_after_its_name_is_replaced() {
     let id = h.add(Profile(None)).unwrap();
     h.open_page(id, &root.join("index.html"), &root).unwrap();
     let Some(Command::Load(url)) = h.tabs[0].commands.pop_front() else { panic!("no page") };
-    assert_eq!(h.read_preview(id, &url).body, b"old folder");
+    assert_eq!(h.read_preview(id, &url, &url).body, b"old folder");
     fs::rename(&root, t.0.join("moved")).unwrap();
     fs::create_dir(&root).unwrap();
     fs::write(root.join("index.html"), "another folder").unwrap();
-    assert_ne!(h.read_preview(id, &url).status, 200);
+    assert_ne!(h.read_preview(id, &url, &url).status, 200);
     assert_eq!(h.preview_stamp(id, &url), None);
 }
 
@@ -820,11 +821,11 @@ fn one_card_never_tracks_the_other_cards_resource_changes() {
     h.open_page(two, &b.0.join("index.html"), &b.0).unwrap();
     let Some(Command::Load(first)) = h.tabs[0].commands.pop_front() else { panic!("first") };
     let Some(Command::Load(second)) = h.tabs[1].commands.pop_front() else { panic!("second") };
-    h.page_reads(one,&first);
+    h.page_reads(one,&first,&first);
     for n in 0..300 {
-        h.page_reads(one,&second.replace("index.html", &format!("{n}.js")));
+        h.page_reads(one,&first,&second.replace("index.html", &format!("{n}.js")));
     }
-    h.page_reads(two,&second);
+    h.page_reads(two,&second,&second);
     fs::write(b.0.join("index.html"), "changed b").unwrap();
     assert!(!h.page_changed(one), "foreign token cannot enter this page's read list");
     assert!(h.page_changed(two), "its own resource did change");
@@ -846,12 +847,12 @@ fn mounted_page_cannot_make_profile_root_a_page_folder_or_keep_authority_after_p
     h.open_page(tab, &project.join("index.html"), &project).unwrap();
     let Some(Command::Load(address)) = h.tabs[0].commands.pop_front() else { panic!("project") };
     assert!(h.open_page(tab, &private.join("index.html"), &private).is_err());
-    assert_eq!(h.read_preview(tab, &address).body, b"project");
+    assert_eq!(h.read_preview(tab, &address, &address).body, b"project");
     h.open_page(tab, &reply.join("index.html"), &reply).unwrap();
     let Some(Command::Load(address)) = h.tabs[0].commands.pop_front() else { panic!("reply") };
-    assert_eq!(h.read_preview(tab, &address).body, b"reply");
+    assert_eq!(h.read_preview(tab, &address, &address).body, b"reply");
     h.refusal = Some("The browser panel is off.".into());
-    assert_ne!(h.read_preview(tab, &address).status, 200);
+    assert_ne!(h.read_preview(tab, &address, &address).status, 200);
 }
 
 #[cfg(unix)]
@@ -865,4 +866,29 @@ fn a_profile_reply_directory_that_points_outside_is_not_a_grant() {
     let tab = h.add(Profile(None)).unwrap();
     let linked = root.0.join("reply-pages");
     assert!(h.open_page(tab, &linked.join("index.html"), &linked).is_err());
+}
+
+#[test]
+fn webview_late_load_and_history_cannot_use_a_replacement_mount_or_revoke_it() {
+    let t = Temp::new();
+    fs::write(t.0.join("index.html"), "first").unwrap();
+    fs::write(t.0.join("other.html"), "next").unwrap();
+    let mut h = Host { places: Some(Default::default()), ..Default::default() };
+    let tab = h.add(Profile(None)).unwrap();
+    h.open_page(tab, &t.0.join("index.html"), &t.0).unwrap();
+    let first = h.preview_mount(tab).unwrap().to_owned();
+    h.open_page(tab, &t.0.join("other.html"), &t.0).unwrap();
+    let second = h.preview_mount(tab).unwrap().to_owned();
+    assert!(!h.load_matches(tab, &first), "a late history/load cannot consume the replacement mount");
+    assert!(!h.load_matches(tab, "https://example.test/"), "a stale nonlocal command is not a local grant");
+    assert!(h.load_matches(tab, &second));
+    assert!(!h.mount_matches(tab, Some(&first)));
+    h.page_reads(tab, &first, &second);
+    assert_eq!(h.read_preview(tab, &first, &second).status, 404);
+    assert!(!h.observed_page_url(tab, Some(&first), "https://example.test/"), "the old view must hide");
+    assert_eq!(h.read_preview(tab, &second, &second).body, b"next", "the late callback must not revoke the new view");
+    assert!(h.observed_page_url(tab, Some(&second), &second));
+    assert!(!h.observed_page_url(tab, Some(&second), "https://example.test/"), "unexpected external commit revokes even if navigation policy was bypassed");
+    assert_eq!(h.read_preview(tab, &second, &second).status, 404);
+    assert!(!h.load_matches(tab, &second), "an expired history entry cannot be loaded again");
 }

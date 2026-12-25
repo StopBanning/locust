@@ -67,7 +67,7 @@ fn opens_a_new_web_page_so_it_runs() {
     assert_eq!(urls.len(), 1, "{urls:?} status: {}", rt.state.status);
     assert!(urls[0].starts_with("locust-page://") && urls[0].ends_with("/index.html"), "{urls:?}");
     let tab = host(&rt.state).active.unwrap();
-    assert_eq!(host(&rt.state).read_preview(tab, &urls[0]).body, b"<h1>Cozy Corner Coffee</h1>");
+    assert_eq!(host(&rt.state).read_preview(tab, &urls[0], &urls[0]).body, b"<h1>Cozy Corner Coffee</h1>");
     assert!(crate::invariants::lock(&rt.state.browser.host).tabs.is_empty(), "the browser is not where it runs");
     // `.lc-docpreview__frame` (shell.css:21251-21258), and the view stands just where the card has it.
     let [x, y, w, h] = page_rect(&rt);
@@ -107,7 +107,7 @@ fn a_page_scrolled_away_is_let_go_and_starts_again_when_it_is_back() {
     rt.wheel(400.0, 300.0, -FRAME_H);
     settle(&mut rt);
     assert!(running(&rt.state).is_empty() && rt.state.page_cards.cards.is_empty());
-    assert_eq!(host(&rt.state).read_preview(tab, &first[0]).status, 404, "nothing runs, so nothing is read");
+    assert_eq!(host(&rt.state).read_preview(tab, &first[0], &first[0]).status, 404, "nothing runs, so nothing is read");
     assert_eq!(page_rect(&rt)[3], FRAME_H, "the scroll keeps its height");
     rt.wheel(400.0, 300.0, 5000.0);
     settle(&mut rt);

@@ -77,7 +77,7 @@ fn opening_html_mounts_its_own_surface_and_only_page_has_point_or_reload() {
         assert!(crate::invariants::lock(&rt.state.browser.host).tabs.is_empty());
         let [Command::Load(address)]: [Command; 1] = take_commands(&rt.state).try_into().expect("one isolated load") else { panic!("not a local preview load") };
         assert!(address.starts_with("locust-page://") && address.ends_with("/preview.html"), "{address}");
-        assert_eq!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).read_preview(rt.state.file_view_page.tab.unwrap(), &address).body, HTML.as_bytes());
+        assert_eq!(crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap()).read_preview(rt.state.file_view_page.tab.unwrap(), &address, &address).body, HTML.as_bytes());
         let old = rt.state.file_view_page.tab;
         {
             let mut host = crate::invariants::lock(rt.state.file_view_page.host.as_ref().unwrap());
