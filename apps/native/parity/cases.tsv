@@ -7081,11 +7081,11 @@ apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	readies t
 apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	closes the audio graph when microphone access is denied	yes
 apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	stops even a device granted after Escape while its prompt was pending	yes
 apps/desktop/src/renderer/src/voice-capture-closes-every-track.test.ts	cancel returns no WAV and clears RMS	yes
-apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says allowing OpenAI is done on the computer, instead of asking here	no
-apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says the download is made on the computer, and asks the computer's settings, not this system	no
-apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says the key is added on the computer	no
-apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	records here and types through the computer once it is allowed there	no
-apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says a refusal for what it is, not a microphone to check	no
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says allowing OpenAI is done on the computer, instead of asking here	yes
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says the download is made on the computer, and asks the computer's settings, not this system	yes
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says the key is added on the computer	yes
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	records here and types through the computer once it is allowed there	yes
+apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	says a refusal for what it is, not a microphone to check	yes
 apps/desktop/src/renderer/src/voice-typing-in-a-browser-says-where-its-setup-is.test.tsx	asks to allow OpenAI there, as ever	yes
 apps/desktop/src/renderer/src/voice-typing-is-editable-and-cancellable.test.tsx	does not draw a microphone on %s	yes
 apps/desktop/src/renderer/src/voice-typing-is-editable-and-cancellable.test.tsx	draws it on a Mac too	yes
