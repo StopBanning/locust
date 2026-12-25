@@ -305,6 +305,7 @@ const IO_READ: &[&str] = &[
     "teammate:setup", "teammates:spend", "usage:read", "connectors:list",
     "locust-mcp:get", "locust-mcp:claude-app", "agent-accounts:call", "turn-undo:state",
     "scout:log", "scout:away-status",
+    "cloud-computer:folder", "cloud-computer:list", "cloud-turn:list", "cloud-turn:patch",
 ];
 const IO_READ_WORKERS: usize = 2;
 

@@ -27,6 +27,8 @@ pub(super) struct View {
     #[cfg(test)]
     pub(super) action_engine: Option<Arc<dyn locust_core::engine_api::EngineApi>>,
     #[cfg(test)]
+    pub(super) cloud_read_enabled:Option<bool>,
+    #[cfg(test)]
     pub(super) discovery_log: Option<Arc<locust_core::discovery_service::DiscoveryLog>>,
 }
 pub(super) type Shared = Arc<Mutex<View>>;
@@ -648,6 +650,24 @@ pub(super) fn register_actions(handlers:&mut HashMap<String,DeskHandler>,store:S
 /// Reuse the project's existing git/link readers on the bounded call lane.
 /// Reads retain their exact generation; an admitted write owns its captured
 /// folder and result, not the next project shown in the desktop.
+pub(super) fn register_cloud_reads(handlers:&mut HashMap<String,DeskHandler>,store:Store,shared:Shared){
+    for &channel in locust_core::desk_cloud::CHANNELS{
+        let (store,shared)=(store.clone(),shared.clone());
+        handlers.insert(channel.into(),Arc::new(move|_,args|{
+            #[cfg(test)]
+            let (stand_in,on)={let view=shared.lock().unwrap_or_else(|e|e.into_inner());
+                (view.action_engine.clone(),view.cloud_read_enabled.unwrap_or_else(locust_core::cloud_service::enabled))};
+            #[cfg(test)]
+            let engine=stand_in.as_deref().unwrap_or_else(||locust_core::engine_api::api());
+            #[cfg(not(test))]
+            let (engine,on)=(locust_core::engine_api::api(),locust_core::cloud_service::enabled());
+            // Off before in_scope, so not even a project or ledger lookup.
+            if !on{return locust_core::desk_cloud::answer(false,&store,None,false,engine,channel,args);}
+            in_scope(&shared,&store,|folder,made,_,_|locust_core::desk_cloud::answer(on,&store,folder,made,engine,channel,args),channel)
+        }));
+    }
+}
+
 pub(super) fn register_projects(handlers:&mut HashMap<String,DeskHandler>,store:Store,shared:Shared){
     let project=Arc::new(locust_core::desk_project::ProjectHandlers::default());
     for &channel in locust_core::desk_project::CHANNELS{
