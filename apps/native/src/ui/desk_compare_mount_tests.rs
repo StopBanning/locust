@@ -49,13 +49,16 @@ struct CompareWireEngine{
     sends:Mutex<Vec<CompareWireSend>>,
     stops:Mutex<Vec<String>>,
     live:Mutex<Result<Vec<String>,String>>,
+    live_answers:Mutex<std::collections::VecDeque<Result<Vec<String>,String>>>,
+    lose_after_stop:std::sync::atomic::AtomicBool,
     checks:Mutex<Result<Vec<(String,String)>,String>>,
     lose_next:std::sync::atomic::AtomicBool,
     hold:Mutex<Option<(std::sync::mpsc::Sender<()>,std::sync::mpsc::Receiver<()>)>>,
 }
 impl CompareWireEngine{
     fn new(store:locust_core::store::Store)->Arc<Self>{
-        Arc::new(Self{store,sends:Mutex::default(),stops:Mutex::default(),live:Mutex::new(Ok(vec![])),checks:Mutex::new(Ok(vec![])),
+        Arc::new(Self{store,sends:Mutex::default(),stops:Mutex::default(),live:Mutex::new(Ok(vec![])),live_answers:Mutex::default(),
+            lose_after_stop:std::sync::atomic::AtomicBool::new(false),checks:Mutex::new(Ok(vec![])),
             lose_next:std::sync::atomic::AtomicBool::new(false),hold:Mutex::default()})
     }
 }
@@ -96,9 +99,15 @@ impl locust_core::engine_api::EngineApi for CompareWireEngine{
         }
     }
     fn running(&self)->Vec<String>{vec!["anchor-alias".into()]}
-    fn running_missions_now(&self)->Result<Vec<String>,String>{self.live.lock().unwrap().clone()}
+    fn running_missions_now(&self)->Result<Vec<String>,String>{
+        self.live_answers.lock().unwrap().pop_front().unwrap_or_else(||self.live.lock().unwrap().clone())
+    }
     fn running_checks_now(&self)->Result<Vec<(String,String)>,String>{self.checks.lock().unwrap().clone()}
-    fn stop_mission(&self,id:&str)->Result<String,String>{self.stops.lock().unwrap().push(id.into());Ok("Stop requested".into())}
+    fn stop_mission(&self,id:&str)->Result<String,String>{
+        self.stops.lock().unwrap().push(id.into());
+        if self.lose_after_stop.swap(false,Ordering::AcqRel){*self.live.lock().unwrap()=Err("Fixture owner reply lost after Stop".into());}
+        Ok("Stop requested".into())
+    }
     fn stop(&self,_:&str)->Result<String,String>{panic!("Keep must not Stop a conversation alias")}
     fn owns(&self,_:&str)->bool{false}
     fn waiting(&self)->Vec<locust_core::approval::Request>{vec![]}
@@ -443,6 +452,126 @@ fn job223_browser_rerun_unknown_live_or_admission_never_becomes_finished_or_retr
         assert_eq!(repeat["ok"],false,"an unsettled prior measurement is still held: {repeat}");
         assert_eq!(engine.sends.lock().unwrap().len(),count);
     }
+}
+
+// A linked measurement stopped while the owner reply was lost retains
+// its worktree; the actual Run again channel must use the same checked
+// recovery as startup, but only on this deliberate press.
+#[cfg(unix)]
+#[test]
+fn job225_deliberate_rerun_recovers_only_its_ended_linked_copy_before_a_new_batch(){
+    use locust_core::compare::{CompareStore,CompareSlotId,CompareRoute,CreateCompareInput,RerunStep,UNKNOWN_COMPARISON};
+    use serde_json::json;
+    let (root,store)=temp_store("desk-rerun-deliberate-recovery");
+    let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+    let git=|args:&[&str]|assert!(std::process::Command::new("git").current_dir(&folder).args(args).output().unwrap().status.success());
+    git(&["init","-q"]);std::fs::write(folder.join("note.txt"),"original\n").unwrap();
+    git(&["add","."]);git(&["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-qm","initial"]); // public-guard: allow
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(true));
+    assert_eq!(start["ok"],true,"{start}");
+    let origin=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+    let judge=compare_call(&mut rt,&relay,&browser,3,"compare:judge",json!([{"compareId":origin,"route":{"runtime":"codex","model":"judge"}}]));
+    assert_eq!(judge["ok"],true,"{judge}");
+
+    let (seen,heard)=std::sync::mpsc::channel();let (release,wait)=std::sync::mpsc::channel();
+    *engine.hold.lock().unwrap()=Some((seen,wait));
+    assert_eq!(compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,3,false]))["ok"],true);
+    let mut held=false;pump_until(&mut rt,"first column of old batch held",|_|{held|=heard.try_recv().is_ok();held});
+    let mission=engine.sends.lock().unwrap().last().unwrap().mission.clone();
+    *engine.live.lock().unwrap()=Ok(vec![mission.clone(),"unrelated-run".into()]);
+    engine.lose_after_stop.store(true,Ordering::Release);
+    desk_frame(&relay,&browser,5,json!([{"kind":"call","id":"stop-old","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
+    pump_until(&mut rt,"Stop requested",|_|job219_desk_answer(&relay,&browser,"stop-old").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"stop-old").unwrap()["ok"],true);
+    release.send(()).unwrap();
+    pump_until(&mut rt,"unconfirmed stop returns the batch's operation",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+    assert_eq!(*engine.stops.lock().unwrap(),vec![mission.clone()]);
+    let comparisons=CompareStore::from_store(&store).unwrap();
+    let child=comparisons.get(&origin).unwrap().unwrap().reruns[0].clone();
+    let copy=locust_core::compare_copies::compare_root(&store).join(locust_core::compare::compare_tree_id(&child,CompareSlotId::A));
+    let origin_copy=locust_core::compare_copies::compare_root(&store).join(locust_core::compare::compare_tree_id(&origin,CompareSlotId::A));
+    let count=engine.sends.lock().unwrap().len();
+    assert_eq!(count,4,"Stop must not start another column or batch");
+    let still_held=||{
+        assert_eq!(comparisons.get(&origin).unwrap().unwrap().reruns,[child.clone()],"no new batch was admitted");
+        let old=comparisons.get(&child).unwrap().unwrap();
+        assert!(!old.settled&&copy.is_dir(),"this exact copy is still held");
+        assert_eq!(old.slots[0].mission_ids,[mission.clone()]);
+        assert_eq!(engine.sends.lock().unwrap().len(),count,"no second admission");
+        assert!(origin_copy.is_dir(),"the scored origin must not be tidied");
+    };
+    still_held();
+    let refused=|rt:&mut rune::Runtime<State>,q:u64|{
+        let answer=compare_call(rt,&relay,&browser,q,"compare:rerun",json!([origin,1,true]));
+        assert_eq!(answer["ok"],false,"{answer}");still_held();answer
+    };
+    // This is specifically the child's fresh read, not an unknown
+    // origin admission: its first fresh owner read is authoritative.
+    *engine.live_answers.lock().unwrap()=std::collections::VecDeque::from([Ok(vec![]),Err("Fixture child's reply lost".into())]);
+    let unknown=refused(&mut rt,6);
+    assert_eq!(unknown["message"],UNKNOWN_COMPARISON);
+    // A named live run is not terminal permission to remove a copy.
+    *engine.live.lock().unwrap()=Ok(vec![mission.clone(),"unrelated-run".into()]);
+    refused(&mut rt,7);
+    *engine.live.lock().unwrap()=Ok(vec!["unrelated-run".into()]);
+    let ledger=store.write_path(&mission).unwrap();
+    let terminal=std::fs::read_to_string(&ledger).unwrap();
+    let mut no_end:Vec<serde_json::Value>=terminal.lines().map(|l|serde_json::from_str(l).unwrap()).collect();
+    let last=no_end.iter().position(|r|r["event"]["type"]=="run.completed").unwrap();
+    no_end.remove(last);
+    std::fs::write(&ledger,no_end.iter().map(|r|format!("{r}\n")).collect::<String>()).unwrap();
+    refused(&mut rt,8);
+    std::fs::write(&ledger,&terminal).unwrap();
+    let mut wrong_copy:Vec<serde_json::Value>=terminal.lines().map(|l|serde_json::from_str(l).unwrap()).collect();
+    wrong_copy[0]["metadata"]["command"]["cwd"]=json!(folder.to_string_lossy());
+    std::fs::write(&ledger,wrong_copy.iter().map(|r|format!("{r}\n")).collect::<String>()).unwrap();
+    refused(&mut rt,9);
+    std::fs::write(&ledger,&terminal).unwrap();
+    // A held child gate or a changed durable link may not be tidied by
+    // this parent. Use another real parent row so recovery can read it.
+    let held=locust_core::compare::begin_operation(&store,&child).unwrap();
+    refused(&mut rt,10);
+    drop(held);
+    let other_parent=comparisons.create(CreateCompareInput{
+        teammate_id:None,prompt:"Another comparison".into(),routes:vec![CompareRoute::new("codex","a"),CompareRoute::new("codex","b")],
+        changes:false,changes_in:None,blind:false,base:None,rerun_of:None,
+    }).unwrap();
+    let path=store.root().join("compares.json");
+    let correct=std::fs::read(&path).unwrap();
+    let mut altered:serde_json::Value=serde_json::from_slice(&correct).unwrap();
+    altered["compares"].as_array_mut().unwrap().iter_mut().find(|r|r["compareId"]==child).unwrap()["rerunOf"]=json!(other_parent.compare_id);
+    std::fs::write(&path,altered.to_string()).unwrap();
+    refused(&mut rt,11);
+    std::fs::write(&path,&correct).unwrap();
+    let other=root.0.join("another-project");std::fs::create_dir(&other).unwrap();
+    rt.update(|s,_|{s.home.folder_path=Some(other.to_string_lossy().into_owned());mirror_desk(s);});
+    refused(&mut rt,12);
+    rt.update(|s,_|{s.home.folder_path=Some(folder.to_string_lossy().into_owned());mirror_desk(s);});
+    // No background retry, cleanup, or new timer: the old batch remains
+    // unchanged through ordinary window looks until the explicit press.
+    for _ in 0..10{rt.frame(0.016);}
+    still_held();
+    let next=compare_call(&mut rt,&relay,&browser,13,"compare:rerun",json!([origin,1,true]));
+    assert_eq!(next["ok"],true,"the later deliberate press recovers its settled copy: {next}");
+    let old=comparisons.get(&child).unwrap().unwrap();
+    assert!(old.settled&&!copy.exists(),"the checked end permits cleanup of the old copy");
+    assert_eq!(old.slots[0].mission_ids,[mission]);
+    assert!(origin_copy.is_dir(),"the scored origin remains");
+    let mut next_child=None;
+    pump_until(&mut rt,"new measurement waits for checks",|s|{
+        next_child=s.compare.rerun_progress.lock().unwrap().iter().find(|p|p.origin_id==origin&&p.step==RerunStep::Checking).and_then(|p|p.compare_id.clone());next_child.is_some()
+    });
+    let next_child=next_child.unwrap();
+    assert_ne!(child,next_child);
+    assert_eq!(comparisons.get(&origin).unwrap().unwrap().reruns,[child,next_child.clone()]);
+    assert_eq!(engine.sends.lock().unwrap().len(),count+2,"only the two new columns were asked");
+    desk_frame(&relay,&browser,14,json!([{"kind":"call","id":"stop-next","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
+    pump_until(&mut rt,"new Stop answered",|_|job219_desk_answer(&relay,&browser,"stop-next").is_some());
+    pump_until(&mut rt,"new measurement released",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+    assert!(comparisons.get(&next_child).unwrap().unwrap().settled);
+    assert_eq!(engine.sends.lock().unwrap().len(),count+2,"no extra start on cleanup");
 }
 
 #[cfg(unix)]
