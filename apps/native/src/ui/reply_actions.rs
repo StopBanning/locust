@@ -1069,7 +1069,7 @@ pub(super) fn inline_markdown_spans(
     p: &Palette,
     font: rune::TextStyle,
 ) -> Vec<rune::Span> {
-    let style = reply_emphasis(reply_ink(p));
+    let style = reply_ink(p);
     let mut spans = Vec::new();
     for &(a, b, st) in &inl.spans {
         let mut sp = rune::Span::new(a, b);
@@ -1529,13 +1529,8 @@ fn without_bare_header(body: &str) -> &str {
     if (at > 0 && piped(above_line)) || in_fence { body } else { &body[..at] }
 }
 
-// The reply's p, li and blockquote emphasis is upright at weight 500, without
-// synthetic slant (Electron shell.css:1504–1518).
-const REPLY_EMPHASIS_WEIGHT: f32 = 500.0;
-fn reply_emphasis(style: MarkdownStyle) -> MarkdownStyle {
-    if crate::look::default_reply_face() { style.emphasis_weight(REPLY_EMPHASIS_WEIGHT) } else { style }
-}
-
+// A reply's emphasis slants, in every face. Electron draws it upright at 500 only because its prose face had no italic
+// file, and says to undo that once one ships (shell.css:1476-1503); Figtree's has shipped since (tokens.css:151).
 /// A reply's Markdown in the thread's own type (Electron's `.lc-agentline` rules, shell.css; rows 26 and 39 of the 28
 /// Nov look): the app's Markdown colours (`markdown_style`), with
 /// - paragraphs and list items at `--lc-text-prose` on a 1.7 line (`.lc-agentline p`), by the person's reply size;
@@ -1548,7 +1543,7 @@ fn reply_emphasis(style: MarkdownStyle) -> MarkdownStyle {
 /// - blocks spaced as `REPLY_FLOW` says.
 pub(super) fn reply_style(p: &Palette, reply_size: &str) -> MarkdownStyle {
     let t = crate::look::tokens(p.dark);
-    reply_emphasis(reply_ink(p))
+    reply_ink(p)
         .body_font(type_::prose(reply_size))
         // Colin, 23 Dec: long cells wrap, as Claude and ChatGPT draw them; Electron keeps each on one line (shell.css:19070).
         .table_unwrapped()
