@@ -61,7 +61,7 @@ fn job221_desk_switch_names_only_a_known_project_and_lands_before_reply(){
     std::fs::write(store.root().join(locust_core::folders::FOLDERS_FILE),b"{").unwrap();
     desk_frame(&relay,&browser,7,json!([{"kind":"call","id":"damaged","channel":"folder:switch","args":json!([target.id]).to_string()}]));
     pump_until(&mut rt,"damaged record refusal",|_|job219_desk_answer(&relay,&browser,"damaged").is_some());
-    assert_eq!(job219_read_value(&relay,&browser,"damaged")["ok"],false);
+    assert_eq!(job219_read_value(&relay,&browser,"damaged")["message"],"The saved record could not be read.");
     assert_eq!(rt.state.home.folder_path.as_deref(),b.to_str());
 }
 

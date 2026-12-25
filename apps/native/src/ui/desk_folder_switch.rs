@@ -91,3 +91,56 @@ pub(super) fn publish(s:&State,shared:&Shared){
     let reply={let mut lane=shared.lock().unwrap_or_else(|e|e.into_inner());lane.origin=Origin::current(s);lane.after_publish.take()};
     if let Some((answer,value))=reply{let _=answer.send(value);}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Fixture{root:PathBuf,store:Store,a:PathBuf,b:PathBuf}
+    impl Fixture{fn new()->Self{let root=std::env::temp_dir().join(format!("locust-folder-switch-{}",locust_core::invariants::unique_nanos()));let a=root.join("a");let b=root.join("b");
+        for p in [&a,&b,&root.join("electron")]{std::fs::create_dir_all(p).unwrap();}
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();native::set_open_folder(&store,&a).unwrap();Self{root,store,a,b}}
+        fn state(&self)->Box<State>{let mut s=Box::new(State{demo:true,data:Some(self.store.clone()),..State::default()});s.home.folder_path=Some(self.a.to_string_lossy().into_owned());s}
+    }
+    impl Drop for Fixture{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.root);}}
+    const STAMP:&str="2026-12-24T00:00:00Z";
+    #[test]
+    fn job221_folder_switch_lands_the_current_receipt_and_only_answers_after_publication(){
+        let f=Fixture::new();let mut s=f.state();let shared=Shared::default();publish(&s,&shared);
+        let from=Origin::current(&s).unwrap();let before=native::open_folder_receipt(&f.store).unwrap();
+        let folder=crate::pages::save_project_folder(&f.store,&f.b,STAMP,Some(&before)).unwrap();
+        let (answer,rx)=mpsc::sync_channel(1);shared.lock().unwrap().landed=Some(Land{from,folder:folder.clone(),answer});
+        assert_eq!(s.home.folder_path.as_deref(),f.a.to_str());
+        assert!(poll(&mut s,&shared,&mut Tx::default()));assert_eq!(s.home.folder_path.as_deref(),f.b.to_str());
+        assert!(matches!(rx.try_recv(),Err(mpsc::TryRecvError::Empty)),"the browser may not read the previous public project after the answer");
+        publish(&s,&shared);assert_eq!(rx.try_recv().unwrap().to_json_lossy(),json!({"ok":true,"folder":{"id":folder.id,"path":folder.path,"name":folder.name}}));
+
+        let from=Origin::current(&s).unwrap();let before=native::open_folder_receipt(&f.store).unwrap();
+        let old=crate::pages::save_project_folder(&f.store,&f.a,STAMP,Some(&before)).unwrap();
+        let (answer,rx)=mpsc::sync_channel(1);shared.lock().unwrap().landed=Some(Land{from,folder:old,answer});
+        // A later local chooser, including a selection of the same shown
+        // folder, changes its identity before the browser's worker lands.
+        crate::pages::open_project_folder(&mut s,&f.b,STAMP,&mut Tx::default()).unwrap();
+        assert!(poll(&mut s,&shared,&mut Tx::default()));publish(&s,&shared);
+        assert_eq!(rx.try_recv().unwrap().to_json_lossy()["ok"],false);
+        assert_eq!(s.home.folder_path.as_deref(),f.b.to_str());
+    }
+    #[test]
+    fn job221_folder_switch_refuses_a_pending_or_another_profiles_request(){
+        let f=Fixture::new();let other=Fixture::new();let s=f.state();let shared=Shared::default();publish(&s,&shared);
+        assert_eq!(on_worker(&other.store,&shared,&[],None).err().unwrap(),CHANGED);
+        let (tx,_)=mpsc::sync_channel(1);shared.lock().unwrap().after_publish=Some((tx,said("held")));
+        assert_eq!(on_worker(&f.store,&shared,&[],None).err().unwrap(),UNKNOWN);
+    }
+    #[test]
+    fn job221_folder_switch_requires_one_absolute_known_id_and_readable_registry(){
+        let f=Fixture::new();let ask=|id:&str|prepare(&f.store,&[DeskValue::Json(json!(id))]);
+        assert!(ask("ws_x").is_err());
+        let file=locust_core::folders::FOLDERS_FILE;
+        f.store.save_json(file,&json!({"schemaVersion":1,"folders":[{"id":"ws_x","path":"relative"}]})).unwrap();
+        assert!(ask("ws_x").is_err());
+        f.store.save_json(file,&json!({"schemaVersion":2,"folders":[{"id":"ws_x","path":f.b}]})).unwrap();
+        assert!(ask("ws_x").is_err());
+        std::fs::write(f.store.root().join(file),b"{").unwrap();
+        assert_eq!(ask("ws_x").unwrap_err(),"The saved record could not be read.");
+    }
+}
