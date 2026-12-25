@@ -24,7 +24,7 @@ fn job224_b_browser_maker_reads_use_the_existing_owners_and_exact_project() {
     let environment=claude_cloud::store_path_of(&store).with_file_name("claude-cloud.json.environments.json");
     std::fs::write(&environment,json!([{"folder":project,"id":"ccpool_fixture"},{"folder":outside,"id":"ccpool_other"}]).to_string()).unwrap();
     locust_core::folders::use_folder(&store,&project,"2026-01-02T00:00:00Z").unwrap();
-    locust_core::folders::use_folder(&store,&outside,"2026-01-01T00:00:00Z").unwrap();
+    locust_core::folders::use_folder(&store,&outside,"2026-01-03T00:00:00Z").unwrap();
     let calls=Arc::new(Mutex::new(Vec::<(Vec<String>,PathBuf)>::new()));
     let teleports=Arc::new(AtomicUsize::new(0));
     let hold=Arc::new(Mutex::new(None::<(std::sync::mpsc::Sender<()>,std::sync::mpsc::Receiver<()>)>));
@@ -43,7 +43,8 @@ fn job224_b_browser_maker_reads_use_the_existing_owners_and_exact_project() {
                         }
                         Ok(Ran::ok("diff --git a/f b/f\n+password=synthetic-private-diff\n")) // public-guard: allow
                     },
-                    ["cloud","list","--env",_,"--limit","1"]=>Ok(Ran::ok("")),
+                    ["cloud","list","--env","fixture/other","--limit","1"]=>Ok(Ran::new(1,"","environment 'fixture/other' not found")),
+                    ["cloud","list","--env","fixture/project","--limit","1"]=>Ok(Ran::ok("")),
                     _=>panic!("unexpected maker command: {args:?}"),
                 }
             },move|args,cwd|{
@@ -131,7 +132,9 @@ fn job224_b_browser_maker_reads_use_the_existing_owners_and_exact_project() {
     assert_eq!(job219_read_value(&relay,&browser,"where"),json!({"repo":"fixture/project","branch":"main","unpushed":2,
         "dirty":true,"codexReady":true,"folderName":"project","environment":"ready"}));
     let folders=job219_read_value(&relay,&browser,"folders");
-    assert_eq!(folders.as_array().unwrap().len(),2);assert!(folders.as_array().unwrap().iter().all(|r|r["environment"]=="ready"));
+    assert_eq!(folders.as_array().unwrap().len(),2);
+    assert_eq!(folders[0]["path"],json!(project));assert_eq!(folders[0]["environment"],"ready");
+    assert_eq!(folders[1]["path"],json!(outside));assert_eq!(folders[1]["environment"],"missing");
     let checked=job219_read_value(&relay,&browser,"check");
     assert_eq!(checked["ok"],true);assert_eq!(checked["checkedAt"],"2026-01-02T00:00:00Z");
     assert_eq!(checked["exchanges"][0]["prompt"],"Fixture prompt");
@@ -171,4 +174,30 @@ fn job224_b_browser_maker_reads_use_the_existing_owners_and_exact_project() {
     send(&mut rt,7,&["bad-tasks","bad-sessions","bad-env"],json!([
         call("bad-tasks","cloud:list",json!([])),call("bad-sessions","claude-cloud:list",json!([])),call("bad-env","claude-cloud:environment",json!([]))]));
     for id in ["bad-tasks","bad-sessions","bad-env"]{assert_eq!(job219_desk_answer(&relay,&browser,id).unwrap()["ok"],false);}
+    // Unreadable records, including malformed rows or duplicate identity,
+    // must refuse rather than become a seemingly valid list.
+    let mut invalid_task=task_here.clone();invalid_task.as_object_mut().unwrap().remove("status");
+    std::fs::write(cloud_task_service::store_path_of(&store),json!([invalid_task]).to_string()).unwrap();
+    std::fs::write(claude_cloud::store_path_of(&store),json!({"sessions":[session_here,session_here]}).to_string()).unwrap();
+    std::fs::write(claude_cloud::store_path_of(&store).with_file_name("claude-cloud.json.environments.json"),
+        json!([{"folder":project,"id":"ccpool_fixture"},{"folder":project,"id":"ccpool_other"}]).to_string()).unwrap();
+    send(&mut rt,8,&["invalid-task","duplicate-session","duplicate-env"],json!([
+        call("invalid-task","cloud:list",json!([])),call("duplicate-session","claude-cloud:list",json!([])),call("duplicate-env","claude-cloud:environment",json!([]))]));
+    for id in ["invalid-task","duplicate-session","duplicate-env"]{assert_eq!(job219_desk_answer(&relay,&browser,id).unwrap()["ok"],false);}
+    std::fs::write(cloud_task_service::store_path_of(&store),json!([task_here,task_here]).to_string()).unwrap();
+    send(&mut rt,9,&["duplicate-task"],json!([call("duplicate-task","cloud:list",json!([]))]));
+    assert_eq!(job219_desk_answer(&relay,&browser,"duplicate-task").unwrap()["ok"],false);
+
+    // Known empty is a true empty array; the bad store never gets that answer.
+    std::fs::write(cloud_task_service::store_path_of(&store),"[]").unwrap();
+    std::fs::write(claude_cloud::store_path_of(&store),r#"{"sessions":[]}"#).unwrap();
+    send(&mut rt,10,&["empty-task","empty-session"],json!([call("empty-task","cloud:list",json!([])),call("empty-session","claude-cloud:list",json!([]))]));
+    assert_eq!(job219_read_value(&relay,&browser,"empty-task"),json!([]));
+    assert_eq!(job219_read_value(&relay,&browser,"empty-session"),json!([]));
+    let private=task("task_private",&project,"https://fixture.invalid/task?x=synthetic-private");
+    std::fs::write(cloud_task_service::store_path_of(&store),json!([private]).to_string()).unwrap();
+    send(&mut rt,11,&["private-url"],json!([call("private-url","cloud:list",json!([]))]));
+    let row=&job219_read_value(&relay,&browser,"private-url")[0];
+    assert!(row.get("url").is_none());
+
 }
