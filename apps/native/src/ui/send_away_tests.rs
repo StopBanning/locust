@@ -1096,7 +1096,7 @@ fn stop_on_a_start_then_home_stops_the_turn_once_it_is_accepted() {
     assert_eq!(turns.stops(), ["second-start"]);
     assert!(pages::is(&rt.state, pages::Page::Home), "the person stays where they are");
     assert_eq!(conversation_draft_key(&rt.state), Some(fresh));
-    assert_eq!(rt.state.stopped_by_you.as_deref(), Some("second-start"), "its receipt says who stopped it");
+    assert_eq!(rt.state.stopped_by_you, ["second-start".to_owned()].into_iter().collect::<std::collections::HashSet<_>>(), "its receipt says who stopped it");
     // Opened now, while it winds down, it does not offer Stop again.
     let _turn = recorded(&rt, "second-start", None);
     open(&mut rt, "second-start");
@@ -1839,4 +1839,163 @@ fn removing_a_teammate_whose_send_was_left_behind_says_it_stops_their_work() {
     };
     assert_eq!(asks("tm_left"), "Remove, and stop what they are running?");
     assert_eq!(asks("tm_idle"), "Remove for good?");
+}
+
+fn job229_until(rt:&mut Runtime<State>,what:&str,done:impl Fn(&State)->bool) {
+    let began=std::time::Instant::now();
+    while !done(&rt.state) {
+        assert!(began.elapsed()<Duration::from_secs(30),"never read: {what}");
+        let now=began.elapsed().as_secs_f64();
+        rt.update(|s,tx|{
+            if let Some(pane)=s.ledger.as_mut(){pane.due=pane.due.min(now);}
+            poll(s,now,tx);
+        });
+        rt.frame(0.05);
+        std::thread::yield_now();
+    }
+    for _ in 0..8 {rt.frame(0.05);}
+}
+
+fn job229_cancel(mut writer:locust_core::ledger_write::LedgerWriter) {
+    writer.append("run.cancelled",serde_json::json!({}),None).unwrap();
+}
+
+fn job229_stopped_title(rt:&mut Runtime<State>,mission:&str,person:bool){
+    job229_until(rt,"the exact cancelled ledger tip",|s|s.ledger.as_ref().is_some_and(|pane|
+        !pane.loading && pane.snapshot.tip==mission && pane.snapshot.run_end==Some(ledger::RunEnd::Cancelled)));
+    let titles=rt.elements().into_iter().filter_map(|e|(!e.exiting).then_some(e.text).flatten())
+        .filter(|text|text.starts_with("You stopped this run")||text.starts_with("This run was stopped")).collect::<Vec<_>>();
+    assert_eq!(titles.len(),1,"only the newest cancellation card: {titles:?}");
+    let words=if person {"You stopped this run"} else {"This run was stopped"};
+    assert!(titles[0].starts_with(words),"{mission}: {titles:?}");
+}
+
+fn job229_stop_window()->(Box<Runtime<State>>,Arc<Turns>,native::hooks::Guard,QueueFolder){
+    let StoppedStart{starts,turns,_hook,_folder}=starting_on_this_engine(None);
+    let TwoStarts{mut rt,first,second,landed,..}=starts;
+    answer(&mut rt,&second,&landed,Err(REFUSAL.into()));
+    answer(&mut rt,&first,&landed,Err(REFUSAL.into()));
+    turns.running.lock().unwrap().clear();
+    (rt,turns,_hook,_folder)
+}
+
+#[test]
+fn job229_two_person_stops_in_one_thread_never_claim_its_unpressed_followup_or_restart(){
+    if ran_in_its_own_process("job229_two_person_stops_in_one_thread_never_claim_its_unpressed_followup_or_restart"){return;}
+    let (mut rt,turns,_hook,_folder)=job229_stop_window();
+    let store=rt.state.data.clone().unwrap();
+    let first=recorded(&rt,"m_stop_root",None);
+    *turns.running.lock().unwrap()=vec!["m_stop_root".into()];
+    open(&mut rt,"m_stop_root");
+    job229_until(&mut rt,"first named Stop",|s|shows_running(s,"m_stop_root")&&can_stop(s));
+    press(&mut rt,"send");
+    job229_until(&mut rt,"first real Stop",|_|turns.stops()==["m_stop_root"]);
+    settle_stops(&mut rt);
+    turns.end("m_stop_root");job229_cancel(first);
+    job229_stopped_title(&mut rt,"m_stop_root",true);
+
+    // Same conversation, another admitted mission, stopped by someone else.
+    let second=recorded(&rt,"m_stop_next",Some("m_stop_root"));
+    *turns.running.lock().unwrap()=vec!["m_stop_next".into()];
+    open(&mut rt,"m_stop_next");
+    job229_until(&mut rt,"second named turn",|s|shows_running(s,"m_stop_next"));
+    assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(),Some("m_stop_root"));
+    turns.end("m_stop_next");job229_cancel(second);
+    job229_stopped_title(&mut rt,"m_stop_next",false);
+
+    // A route switch shares the person's earlier message, not its mission
+    // identity. A Stop on this carried run is a second independent press.
+    let mut third=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"m_stop_carried","Carry on",
+        "fixture-model","fixture","claude",&[],None,&serde_json::json!({
+            "continuesFrom":{"missionId":"m_stop_next","reason":"route-switch"},
+            "startedBy":{"kind":"carry-on","from":"codex"}
+        })).unwrap();
+    third.append("run.started",serde_json::json!({}),None).unwrap();
+    *turns.running.lock().unwrap()=vec!["m_stop_carried".into()];
+    open(&mut rt,"m_stop_carried");
+    job229_until(&mut rt,"carried running turn",|s|shows_running(s,"m_stop_carried")&&can_stop(s));
+    assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(),Some("m_stop_root"));
+    press(&mut rt,"send");
+    job229_until(&mut rt,"carried Stop",|_|turns.stops()==["m_stop_root","m_stop_carried"]);
+    settle_stops(&mut rt);
+    turns.end("m_stop_carried");job229_cancel(third);
+    job229_stopped_title(&mut rt,"m_stop_carried",true);
+    assert_eq!(rt.state.stopped_by_you,["m_stop_root".to_owned(),"m_stop_carried".to_owned()].into_iter().collect::<std::collections::HashSet<_>>());
+
+    // Like Electron's restoredLiveRun, a fresh window reads the ledger,
+    // not the departed window's live Stop-pressed flags.
+    drop(rt);
+    let mut s=State::default();crate::scenes::team_scene(&mut s);seed_picture_agents(&mut s);
+    s.data=Some(store);s.engine=Some(Kind::Native);s.demo=false;s.browser.initialized=true;
+    let mut restarted=Box::new(Runtime::new(s,view,(1215.,800.),Env::new(true,1.)));
+    open(&mut restarted,"m_stop_carried");
+    job229_stopped_title(&mut restarted,"m_stop_carried",false);
+}
+
+fn job229_stop_before_followup_receipt(away:bool,legacy:bool){
+    let (mut rt,turns,_hook,_folder)=job229_stop_window();
+    let anchor=recorded(&rt,"m_stop_earlier",None);completed(anchor);
+    open(&mut rt,"m_stop_earlier");
+    job229_until(&mut rt,"completed anchor",|s|s.ledger.as_ref().is_some_and(|p|!p.loading&&p.snapshot.tip=="m_stop_earlier"&&p.snapshot.run_end==Some(ledger::RunEnd::Completed)));
+    let (sent,seen)=mpsc::channel();let (answer_tx,held)=mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.update(|s,_|{
+        s.test_send=Some(Arc::new(move|target,prompt|{
+            sent.send((target,prompt)).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap()
+        }));
+        s.draft.replace_text("Follow up");
+    });
+    press(&mut rt,"send");
+    assert_eq!(seen.recv_timeout(Duration::from_secs(30)).unwrap(),(Some("m_stop_earlier".into()),"Follow up".into()));
+    press(&mut rt,"send");
+    assert!(rt.state.stop_when_named.is_some());
+    assert!(rt.state.stopped_by_you.is_empty(),"do not attribute a stop to the earlier mission while the new id is unknown");
+    if away{press(&mut rt,"sidebar-home-button");}
+    let child=recorded(&rt,"m_stop_followup",Some("m_stop_earlier"));
+    *turns.running.lock().unwrap()=vec![if legacy{"m_stop_earlier".into()}else{"m_stop_followup".into()}];
+    answer_tx.send(Ok(Started {conversation_id:"m_stop_earlier".into(),mode:"ask".into(),
+        turn:(!legacy).then(||"m_stop_followup".into())})).unwrap();
+    let expected=if legacy{"m_stop_earlier"}else{"m_stop_followup"};
+    job229_until(&mut rt,"one named Stop",|_|turns.stops()==[expected]);
+    settle_stops(&mut rt);
+    assert_eq!(rt.state.stopped_by_you,if legacy{Default::default()}else{["m_stop_followup".to_owned()].into_iter().collect::<std::collections::HashSet<_>>()});
+    turns.end(expected);job229_cancel(child);
+    if away{open(&mut rt,"m_stop_followup");}
+    job229_stopped_title(&mut rt,"m_stop_followup",!legacy);
+    assert_eq!(turns.stops(),[expected]);
+}
+
+#[test]
+fn job229_stop_before_followup_id_uses_the_admitted_mission(){
+    if ran_in_its_own_process("job229_stop_before_followup_id_uses_the_admitted_mission"){return;}
+    job229_stop_before_followup_receipt(false,false);
+}
+#[test]
+fn job229_stop_before_followup_id_while_away_uses_the_admitted_mission(){
+    if ran_in_its_own_process("job229_stop_before_followup_id_while_away_uses_the_admitted_mission"){return;}
+    job229_stop_before_followup_receipt(true,false);
+}
+#[test]
+fn job229_legacy_followup_receipt_without_turn_id_cannot_claim_the_anchor(){
+    if ran_in_its_own_process("job229_legacy_followup_receipt_without_turn_id_cannot_claim_the_anchor"){return;}
+    job229_stop_before_followup_receipt(true,true);
+}
+
+#[test]
+fn job229_stop_that_loses_the_owner_race_does_not_claim_a_cancelled_card(){
+    if ran_in_its_own_process("job229_stop_that_loses_the_owner_race_does_not_claim_a_cancelled_card"){return;}
+    let (mut rt,turns,_hook,_folder)=job229_stop_window();
+    let writer=recorded(&rt,"m_stop_race",None);
+    *turns.running.lock().unwrap()=vec!["m_stop_race".into()];
+    open(&mut rt,"m_stop_race");
+    job229_until(&mut rt,"the drawn Stop",|s|shows_running(s,"m_stop_race")&&can_stop(s));
+    // Ownership disappears after drawing, before the press's fresh read.
+    // Another owner has ended it. There is no Stop accepted by the engine.
+    turns.end("m_stop_race");
+    let (x,y)=rt.find("send").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+    job229_until(&mut rt,"the refused Stop receipt",|s|!s.stopping_receipt_pending&&!s.stopping.is_pending());
+    assert!(turns.stops().is_empty());
+    assert!(rt.state.stopped_by_you.is_empty(),"a definite already-ended refusal did not stop this run");
+    job229_cancel(writer);
+    job229_stopped_title(&mut rt,"m_stop_race",false);
 }

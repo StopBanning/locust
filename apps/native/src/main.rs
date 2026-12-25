@@ -2208,8 +2208,10 @@ fn stop(s: &mut State) {
     }
     send_away::stop_pressed_again(s);
     let stop_turn = send_away::turn_to_stop(s);
-    // A stop seen in this window: its receipt says "You stopped this run".
-    s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
+    // Attribute this press to its own admitted mission, never the conversation
+    // anchor (which survives many sends) or a provisional start.
+    if let Some(turn) = &stop_turn { s.stopped_by_you.insert(turn.clone()); }
+    s.stopping_person_turn = stop_turn.clone();
     if let Some(key) = native_stop_key(s) {
         s.stopping_turn = stop_turn.or_else(|| Some(key.clone()));
         s.stopping_receipt_pending = true;

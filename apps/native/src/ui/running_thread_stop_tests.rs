@@ -88,7 +88,7 @@ fn marks_a_running_run_cancelling_clearing_its_error() {
     rt.pointer_up(x, y);
     rt.frame(0.016);
     assert_eq!(rt.state.composer_note, None, "Stop press clears transient error on named run");
-    assert_eq!(rt.state.stopped_by_you.as_deref(), Some("synthetic-ledger"));
+    assert_eq!(rt.state.stopped_by_you, ["synthetic-ledger".to_owned()].into_iter().collect::<std::collections::HashSet<_>>());
     assert!(rt.state.stopping.is_pending(), "Stop press starts cancellation");
     rt.state.stopping.cancel();
 }
@@ -125,7 +125,7 @@ fn stop_press_after_the_turn_ended_before_the_next_frame_does_nothing() {
     assert_eq!(rt.state.status, "Ready", "stale Stop leaves status untouched");
     assert!(!rt.state.stopping.is_pending(), "stale Stop never starts cancellation");
     assert_eq!(rt.state.stop_when_named, None, "stale Stop never queues a pending cancel");
-    assert_eq!(rt.state.stopped_by_you, None, "stale Stop never marks stopped_by_you");
+    assert!(rt.state.stopped_by_you.is_empty(), "stale Stop never marks stopped_by_you");
 
     // Second stale scenario: snapshot.running flipped false while flight/own_turn are still present, before next frame.
     let mut rt2 = draw(live_own_turn());
@@ -139,7 +139,7 @@ fn stop_press_after_the_turn_ended_before_the_next_frame_does_nothing() {
     rt2.frame(0.016);
     assert_eq!(rt2.state.composer_note.as_deref(), Some("kept-2"));
     assert!(!rt2.state.stopping.is_pending());
-    assert_eq!(rt2.state.stopped_by_you, None);
+    assert!(rt2.state.stopped_by_you.is_empty());
 }
 
 #[test]

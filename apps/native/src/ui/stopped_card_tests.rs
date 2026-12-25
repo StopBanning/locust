@@ -72,7 +72,7 @@ fn stopped_thread(items: Vec<ledger::Item>, runtime: &str, root: Option<&str>, p
         due: 0.0, loading: false, after_tip: None, after_tip_deadline: None, backoff: 0.0,
     });
     if pressed {
-        s.stopped_by_you = Some("m1".into());
+        s.stopped_by_you.insert("m1".into());
     }
     let mut rt = rune::Runtime::new((s, items), |(s, items), _| message_column(items, "Wren", &Palette::new(true), s), (800.0, 3000.0), rune::Env::new(true, 1.0));
     rt.frame(0.0);
