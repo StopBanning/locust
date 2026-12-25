@@ -1900,11 +1900,23 @@ fn view_post(
                 &st.teammate_id,
                 &st.name,
                 s.looks.get(&st.teammate_id),
-                20.0,
+                26.0, // botSizes.ts:33 postFace
                 l,
             ));
-        if matches!(st.state, MemberPostState::NotAsked | MemberPostState::Absent) {
-            pip = pip.opacity(0.45);
+        // shell.css:4550–4608. The named member is still a face when they
+        // have no run, rather than a red failure mark.
+        let (rest, hovered, mark) = match st.state {
+            MemberPostState::NotAsked | MemberPostState::Absent => (0.3, 0.3, None),
+            MemberPostState::Queued => (0.45, 0.45, Some((rune::Color::TRANSPARENT, l.c("border-strong")))),
+            MemberPostState::Completed => (0.85, 1.0, Some((l.c("green"), l.c("bg-terminal")))),
+            MemberPostState::Running { .. } => (0.85, 1.0, Some((l.c("amber"), l.c("bg-terminal")))),
+            MemberPostState::Failed => (0.85, 1.0, Some((l.c("red"), l.c("bg-terminal")))),
+        };
+        pip = pip.hover_group().group_opacity(rest, hovered);
+        if let Some((fill, edge)) = mark {
+            pip = pip.child(el().key(format!("room-posthead-pip-{}-{}", post.post_id, st.teammate_id))
+                .size(7.0,7.0).radius(crate::look::shape::disc_radius(7.0)).fill(fill).border(1.0,edge)
+                .absolute(20.0,20.0).a11y_hidden());
         }
         face_strip = face_strip.child(pip);
     }
@@ -3484,6 +3496,12 @@ mod tests {
         assert!((landed.rect[1] - pane.rect[1] - ROOM_POSTHEAD_HEIGHT).abs() < 2.0, "own answer reaches the start of the room's viewport");
         assert!(landed.visible[3] > 0.0);
         let face_node = elem(&rt, face);
+        assert!((face_node.rect[2]-26.0).abs()<1.0, "referee postFace26");
+        let mark=elem(&rt, "room-posthead-pip-jump-tm_pip");
+        assert_eq!((mark.rect[2], mark.rect[3]), (7.0,7.0));
+        assert_eq!(mark.fill, crate::look::controls::Look::of(&Palette::new(true)).c("green"));
+        assert_eq!(sticky.rect[3], 38.0);
+        assert_eq!(sticky.fill, crate::look::controls::Look::of(&Palette::new(true)).c("bg-terminal"));
         assert!(face_node.focusable && face_node.focused, "face keeps its real button focus");
     }
 
