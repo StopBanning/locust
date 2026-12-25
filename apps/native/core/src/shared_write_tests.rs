@@ -241,3 +241,17 @@ fn a_writer_held_in_one_data_folder_does_not_hold_up_another_folders() {
     drop(held);
     crate::people::record_owner(&store, "m_a", "tm_owner").unwrap();
 }
+
+/// A program being started holds a copy of every open file until it is running. The copy must not keep a save waiting
+/// once the writer before it is done.
+#[test]
+fn a_lock_let_go_is_free_while_a_program_being_started_still_holds_the_file() {
+    let (_fixture, store) = Fixture::new();
+    for held in [crate::shared_write::lock(&store, "routines.json"), crate::shared_write::try_lock(&store, "routines.json")] {
+        let held = held.unwrap();
+        let _copy = held.try_clone().unwrap();
+        assert!(crate::shared_write::try_lock(&store, "routines.json").is_err(), "held while it is being written");
+        drop(held);
+        assert!(crate::shared_write::try_lock(&store, "routines.json").is_ok(), "the writer let go");
+    }
+}

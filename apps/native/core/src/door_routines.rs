@@ -249,6 +249,7 @@ impl Server {
         let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600)
             .open(root.join(LOCK)).map_err(|_| "The routine runner's lock could not be opened.".to_owned())?;
         lock.try_lock().map_err(|_| "Another Locust already offers this folder's routine runner.".to_owned())?;
+        let lock = crate::shared_write::Locked::new(lock);
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(|_| "The routine runner could not listen on its private socket.".to_owned())?;
         if std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).is_err() {

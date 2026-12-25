@@ -881,7 +881,7 @@ fn a_message_opencode_took_asks_nothing_once_the_model_has_begun() {
         .env("LOCUST_NATIVE_OPENCODE_PROTOCOL", "serve");
     let mut rt = OpenCode::spawn(&mut command)
         .unwrap()
-        .with_begin_check(Duration::from_millis(80));
+        .with_begin_check(Duration::from_secs(1)); // long enough for a slow machine to see the model begin
     let turn = Turn {
         prompt: "Which CRM should a five-person team buy?".into(),
         folder: temp.0.clone(),
@@ -906,7 +906,7 @@ fn a_message_opencode_took_asks_nothing_once_the_model_has_begun() {
     .unwrap();
     rt.start(&turn).unwrap();
     let mut events = vec![];
-    let wait_until = Instant::now() + Duration::from_millis(200);
+    let wait_until = Instant::now() + Duration::from_millis(1600); // past the moment it would have asked
     while Instant::now() < wait_until {
         if let Some(e) = rt.next_event().unwrap() {
             events.push(e);

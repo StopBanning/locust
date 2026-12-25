@@ -17,7 +17,7 @@ const SEEN: usize = 512;
 /// The only window holding this data folder's lock can present this value.
 /// No token, credential, device, or command from a phone is part of it.
 pub struct Recipient {
-    _lock: std::fs::File,
+    _lock: crate::shared_write::Locked,
     token: String,
 }
 
@@ -27,8 +27,9 @@ impl Recipient {
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
         { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
-        let mut file=options.open(root.join(PHONE_ALERT_RECIPIENT_FILE)).map_err(|_|"Could not open the phone alerts lease.")?;
+        let file=options.open(root.join(PHONE_ALERT_RECIPIENT_FILE)).map_err(|_|"Could not open the phone alerts lease.")?;
         file.try_lock().map_err(|_|"Another window owns this profile's phone alerts.")?;
+        let mut file=crate::shared_write::Locked::new(file);
         let token=format!("{:032x}",crate::invariants::unique_nanos());
         file.set_len(0).and_then(|_|file.write_all(token.as_bytes())).map_err(|_|"Could not write the phone alerts receipt.")?;
         Ok(Self{_lock:file,token})

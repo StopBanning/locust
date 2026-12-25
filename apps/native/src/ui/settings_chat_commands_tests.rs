@@ -288,7 +288,9 @@ fn settings_chat_uses_worker_wakes_and_drops_a_refusal_from_the_previous_page() 
     let timeout = Duration::from_secs(5);
     rt.update(|s, tx| { poll(s, tx); });
     woke.recv_timeout(timeout).unwrap();
-    rt.update(|s, tx| { assert!(poll(s, tx)); });
+    // The first look can already find the list read, when the worker was that quick: what counts is that it lands.
+    rt.update(|s, tx| { poll(s, tx); });
+    assert!(!rt.state.own_commands.settings.read.is_pending());
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.wake_deadline().is_none());

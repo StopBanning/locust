@@ -742,7 +742,7 @@ pub struct Server {
     #[cfg_attr(not(test), allow(dead_code))]
     accepted: Arc<std::sync::atomic::AtomicUsize>,
     // Held for the server's life: dropping it lets another engine start.
-    _lock: std::fs::File,
+    _lock: crate::shared_write::Locked,
     engine: Arc<dyn EngineApi>,
     chat_startup: Option<std::thread::JoinHandle<()>>,
 }
@@ -782,6 +782,7 @@ impl Server {
         if lock.try_lock().is_err() {
             return Err("Another Locust engine is already running.".into());
         }
+        let lock = crate::shared_write::Locked::new(lock);
         // A restore asked for at the last Restore and restart is applied here, holding the lock, before the engine reads
         // any store (profile-backup.ts: applied at the next start, before any store is read).
         let _ = crate::profile_backup::apply_pending_restore(dir, env!("CARGO_PKG_VERSION"), chrono::Local::now());

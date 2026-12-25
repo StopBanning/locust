@@ -77,7 +77,8 @@ mod tests {
 
 use crate::store::Store;
 use serde_json::{Value, json};
-use std::fs::{File, TryLockError};
+use crate::shared_write::Locked;
+use std::fs::TryLockError;
 
 /// The file, beside Electron's of the same name (seeded from it once, as the other native settings are).
 pub const FILE: &str = "conversation-references.json";
@@ -86,7 +87,7 @@ pub const MAX: usize = 5;
 
 /// Serialize selection/lease, index mutations, and copy disposal across both
 /// processes. Reads do not wait here.
-fn writes(store: &Store) -> Result<File, String> { crate::shared_write::lock(store, FILE) }
+fn writes(store: &Store) -> Result<Locked, String> { crate::shared_write::lock(store, FILE) }
 
 fn lease_name(id: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -95,7 +96,7 @@ fn lease_name(id: &str) -> String {
 
 /// An exclusive descriptor is needed before replacing or recycling a copy.
 /// Failure to prove it unused always leaves that copy alone.
-fn unused_copy(store: &Store, id: &str) -> Option<File> {
+fn unused_copy(store: &Store, id: &str) -> Option<Locked> {
     crate::shared_write::try_lock(store, &lease_name(id)).ok()
 }
 
@@ -614,7 +615,7 @@ pub fn needs_refresh(item: &Item, now: u64) -> bool {
 pub struct Lease {
     store: Store,
     ids: Vec<String>,
-    files: Vec<File>,
+    files: Vec<Locked>,
 }
 
 /// Select and lease in one index transaction, before the paths are handed to
@@ -626,7 +627,7 @@ pub fn select_and_lease(store: &Store, mission: Option<&str>, ids: Option<&[Stri
     for item in &items {
         let file = crate::shared_write::open(store, &lease_name(&item.id))?;
         match file.try_lock_shared() {
-            Ok(()) => files.push(file),
+            Ok(()) => files.push(Locked::new(file)),
             Err(TryLockError::WouldBlock) => return Err("A reference copy is being changed. Nothing was sent; please try again.".into()),
             Err(TryLockError::Error(_)) => return Err("A reference copy could not be held. Nothing was sent.".into()),
         }

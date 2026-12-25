@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 /// Every writer of teammates.json takes this, the window's project-folder settings included, so the window and the
 /// engine never write over each other. Not re-entrant: a holder calls none of this file's writers.
-pub fn hold_writes_for(store: &Store) -> Result<std::fs::File, String> {
+pub fn hold_writes_for(store: &Store) -> Result<crate::shared_write::Locked, String> {
     crate::shared_write::lock(store, "teammates.json")
 }
 

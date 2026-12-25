@@ -487,6 +487,7 @@ impl<'a> CloudComputerHost<'a> {
             .map_err(|_| error.to_owned())?;
         lock.try_lock()
             .map_err(|_| "Another cloud send is preparing this repository.".to_owned())?;
+        let _lock = crate::shared_write::Locked::new(lock);
         const CLAIM: &str = "Locust cloud bundle: temporary ref";
         let found = self.git(
             folder,
