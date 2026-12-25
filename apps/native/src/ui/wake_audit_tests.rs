@@ -31,9 +31,16 @@ fn frame(rt:&mut Runtime<State>,dt:f64)->(bool,Vec<(&'static str,u32,bool,std::t
     home_panel::COVER_CLOCK.with(|v|v.set(Some(1000.0+rt.clock+dt)));
     Tx::audit_wakes(||rt.frame(dt))
 }
-struct CoverClock(Option<f64>);
+struct CoverClock(Option<f64>,Option<f64>);
+impl CoverClock {
+    fn new()->Self {
+        let cover=home_panel::COVER_CLOCK.with(|v|v.get());
+        let labels=crate::LABEL_WALL_BASE.with(|v|v.replace(Some(1_800_000_000.0)));
+        Self(cover,labels)
+    }
+}
 impl Drop for CoverClock {
-    fn drop(&mut self){home_panel::COVER_CLOCK.with(|v|v.set(self.0));}
+    fn drop(&mut self){home_panel::COVER_CLOCK.with(|v|v.set(self.0));crate::LABEL_WALL_BASE.with(|v|v.set(self.1));}
 }
 
 #[derive(Default)]
@@ -41,6 +48,7 @@ struct Walk {
     frames:usize, draws:usize, commits:u64, dense:bool,
     asks:BTreeMap<(&'static str,u32,bool),(usize,f64,f64)>,
     timers:[usize;3],
+    animations:BTreeMap<&'static str,usize>,
     loops:BTreeMap<String,(bool,bool)>,
 }
 impl Walk {
@@ -79,9 +87,10 @@ fn walk_minute(rt:&mut Runtime<State>,name:&str,mode:&str) -> Walk {
         let dt=next-rt.clock;
         let (_,requests)=frame(rt,dt);
         out.ask(requests);out.frames+=1;
+        for source in rt.wake_audit_animations(){*out.animations.entry(source).or_default()+=1;}
         let new_paint=paint_signature(rt);
         out.draws+=usize::from(new_paint!=paint);paint=new_paint;
-        if consecutive>=DENSE_LIMIT {out.dense=true;break;}
+        if consecutive>=if mode=="normal"{6}else{DENSE_LIMIT} {out.dense=true;break;}
     }
     out.loops(rt);
     out.commits=rt.stats.commits-commits;
@@ -92,6 +101,7 @@ fn walk_minute(rt:&mut Runtime<State>,name:&str,mode:&str) -> Walk {
         let file=file.split_once("apps/native/").map_or_else(||file.split_once("vendor/rune/").map_or(*file,|(_,p)|p),|(_,p)|p);
         eprintln!("WAKE_SOURCE\t{name}\t{mode}\t{file}:{line}\t{}\t{count}\t{least:.6}\t{most:.6}",if *paint{"paint"}else{"data"});
     }
+    for (lane,count) in &out.animations {eprintln!("WAKE_ANIMATION\t{name}\t{mode}\t{lane}\t{count}");}
     if out.frames>0 {
         for (path,(drawn,moving)) in &out.loops {
             if *moving {eprintln!("WAKE_LOOP\t{name}\t{mode}\t{drawn}\t{path}");}
@@ -109,7 +119,7 @@ fn poll_fixture(s:&mut State,now:f64,tx:&mut Tx)->bool {
 
 #[inline(never)]
 pub(super) fn audit_mounted(name:&str,rt:&mut Runtime<State>) {
-    let _clock=CoverClock(home_panel::COVER_CLOCK.with(|v|v.get()));
+    let _clock=CoverClock::new();
     // Demo mode guards the entry to real storage/transport/setup. Use the
     // application's production callback, not a hand-written mock poll.
     assert!(rt.state.demo&&rt.state.browser.initialized);
@@ -120,10 +130,51 @@ pub(super) fn audit_mounted(name:&str,rt:&mut Runtime<State>) {
     rt.set_system_reduced_motion(true);rt.settle_all();
     frame(rt,FRAME);frame(rt,FRAME);
     let reduced=walk_minute(rt,name,"reduced");
-    // Both diagnostic and regression modes share the genuine wake ledger.
-    // The narrowly reviewed normal causes will be named against the first
-    // census; no positive wake allowance by scene count.
-    let _=(normal,reduced);
+    // The picture fixtures inherited a background sample Argon run, even
+    // on ordinary Settings pages. Retire only that sample's presentation;
+    // leave the fixture's actual open cards, active mission, and menus.
+    // Anchor the ambient cover's existing 45s rest rule in the past so the
+    // quiet part represents a settled person, not the first second of Home.
+    let rested_at=rt.clock-60.0;
+    rt.update(|s,_| {
+        let sample=s.recent.iter_mut().find(|r|r.id=="sample-2"&&r.teammate=="Argon"&&r.state=="running");
+        if let Some(sample)=sample {
+            sample.state="completed".into();
+            s.seen_live.remove("sample-2");
+            if let Some(argon)=s.teammates.iter_mut().find(|t|t.id=="argon"){argon.busy=false;}
+        }
+        s.cover=None;
+        crate::cover_watch::observe(s,rested_at,rune::last_input());
+    });
+    rt.set_system_reduced_motion(false);rt.settle_all();
+    for _ in 0..4{frame(rt,FRAME);}
+    let idle=walk_minute(rt,name,"idle");
+    // No recurring visual requests are accepted just because the fixture
+    // has a label. A declared loop must have a mounted visible owner; a
+    // data clock (minute receipts) isn't an animation. Exact dense owners
+    // are logged for the still-running scenarios rather than extrapolated.
+    if std::env::var_os("LOCUST_WAKE_DIAGNOSTIC").is_none(){
+        assert!(!reduced.dense,"{name}: reduced motion still drives a frame-rate chain");
+        if idle.dense && !normal.dense {
+            panic!("{name}: a quiet fixture began a frame-rate chain: {:?}",idle.animations);
+        }
+        if idle.dense {
+            // The original 233-scene run identified these actual active
+            // ownership routes. Repeated arbitrary app/paint wakes are not
+            // excused. Quiet fixtures retired the inherited Argon run above.
+            let visible_loop=idle.loops.iter().any(|(path,(visible,moving))|*visible&&*moving&&(
+                path.ends_with("/titlebar-working-dot")||path.contains("/rail-codec/")||path.contains("/thread-header-face")
+                ||path.contains("/stop-beam-canvas")||path.contains("/home-cover-beam-light")||path.contains("/home-cover-bot-")
+                ||path.ends_with("/boot-glass")||path.ends_with("/boot-sweep")||path.ends_with("/pulse")
+                ||path.contains("/spark-glyph-")||path.contains("/cloud-setup-active-dot-")
+            ));
+            let work=crate::turn_running(&rt.state)||rt.state.recent.iter().any(|r|r.state=="running"||r.state=="starting")||!rt.state.seen_live.is_empty();
+            let visible_work_face=work&&rt.state.bot_stage.active_count()>0;
+            let visible_live=work&&(rt.state.live_word_on_screen||rt.state.live_clock_on_screen);
+            assert!(visible_loop||visible_work_face||visible_live||idle.animations.contains_key("video"),
+                "{name}: repeated frame without a reviewed visible owner: {:?}, asks {:?}",idle.animations,idle.asks);
+        }
+    }
 }
 
 use super::layout_audit_tests::{routine_fixture,compared_fixture,room_fixture,scout_fixture};
@@ -265,7 +316,7 @@ fn cover_window(with_watch:bool)->Box<Runtime<State>>{
     s.settings_panel.settings.tube="off".into();
     if with_watch {
         use locust_core::scout::types::{ScoutSettings,ScoutState};
-        s.scout.state=Some(ScoutState{settings:ScoutSettings{on:true,teammate_id:Some("scout".into()),..Default::default()},cards:vec![],look_ids:vec![],last_look_at:Some((chrono::Utc::now()-chrono::Duration::minutes(2)).to_rfc3339()),model_said:None,today:None,notes:vec![]});
+        s.scout.state=Some(ScoutState{settings:ScoutSettings{on:true,teammate_id:Some("scout".into()),..Default::default()},cards:vec![],look_ids:vec![],last_look_at:Some(chrono::DateTime::<chrono::Utc>::from_timestamp(1_799_999_880,0).unwrap().to_rfc3339()),model_said:None,today:None,notes:vec![]});
     }
     let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.0,1600.0),rune::Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
     rt.poll=Some(poll_fixture);rt.on_key=Some(crate::on_key);
@@ -283,7 +334,7 @@ fn keyboard_modal(rt:&mut Runtime<State>){
 }
 #[test]
 fn job227_home_cover_asks_no_own_frames_when_the_real_sheet_covers_it_or_window_is_hidden(){
-    let _clock=CoverClock(home_panel::COVER_CLOCK.with(|v|v.get()));
+    let _clock=CoverClock::new();
     let mut rt=cover_window(false);
     assert!(rt.find("home-cover").is_some());
     let (_,awake)=frame(&mut rt,0.1);
@@ -300,7 +351,7 @@ fn job227_home_cover_asks_no_own_frames_when_the_real_sheet_covers_it_or_window_
 
 #[test]
 fn job227_visible_scout_receipts_share_one_minute_wake_and_modal_stops_it(){
-    let _clock=CoverClock(home_panel::COVER_CLOCK.with(|v|v.get()));
+    let _clock=CoverClock::new();
     let mut rt=cover_window(true);
     assert!(rt.find("scout-watching-receipt").is_some()||rt.find("home-card-watch").is_some(),"actual timed receipt on Home");
     // Normal interval continues under reduced animation motion because these
@@ -319,7 +370,7 @@ fn job227_visible_scout_receipts_share_one_minute_wake_and_modal_stops_it(){
 
 #[test]
 fn job227_home_cover_stops_its_cadence_when_a_real_scroll_clips_it(){
-    let _clock=CoverClock(home_panel::COVER_CLOCK.with(|v|v.get()));
+    let _clock=CoverClock::new();
     let mut rt=cover_window(false);
     rt.set_viewport((1120.0,720.0),1.0);
     rt.update(|s,_|{

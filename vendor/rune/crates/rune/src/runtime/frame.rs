@@ -280,6 +280,10 @@ impl<S: 'static> Runtime<S> {
         self.logical_wake_deadline()
     }
 
+    /// The actual retained animation lanes from the last frame, not a guessed
+    /// source inferred from a visible loop or a moving rectangle.
+    pub fn wake_audit_animations(&self) -> Vec<&'static str> { AnimSource::names(self.anim_sources) }
+
     /// Passive attribution for the next data, paint, and declarative-loop
     /// deadlines, all on the same unscaled clock as `wake_deadline`.
     pub fn wake_audit_deadlines(&self) -> [Option<f64>; 3] {
