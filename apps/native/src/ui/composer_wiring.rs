@@ -528,6 +528,7 @@ pub(super) fn unqueue(s: &mut State, edit: bool) -> bool {
         s.queue_rows = before;
         return false;
     }
+    if s.queue_send_now.as_ref().is_some_and(|(key,id)|key==&front.key&&ids.contains(id)){s.queue_send_now=None;}
     if edit {
         s.draft.replace_text(front.text);
         s.attached = front.attachments;
@@ -1179,7 +1180,7 @@ pub(super) fn submit_composer(s: &mut State, tx: &mut Tx, send_now: bool) {
         s.attached.clear();
         s.tagged.clear();
         if send_now && here_is_running {
-            s.queue_send_now = queue_key_now(s);
+            s.queue_send_now = queue_front(s).map(|row|(row.key,row.id));
             stop(s);
             // Queued send after stop is drained in poll when the turn ends.
         } else if here_is_running {
@@ -1288,7 +1289,7 @@ pub(super) fn press_queue_send(s: &mut State, tx: &mut Tx, key: &str, id: &str, 
         return;
     }
     if let Some(front) = queue_front(s) && let Err(why) = crate::cloud_window::queue_admission(s, &front) { s.composer_note = Some(why); return; }
-    s.queue_send_now = Some(key.to_owned());
+    s.queue_send_now = Some((key.to_owned(),id.to_owned()));
     if stop_now { stop(s); } else { drain_queue_after_turn(s, tx); }
 }
 
@@ -1307,9 +1308,11 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
         .first()
         .map(|r| (*r).clone());
     let Some(front) = front else {
+        if s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
         return;
     };
-    let forced = s.queue_send_now.as_deref() == Some(key.as_str());
+    let forced = s.queue_send_now.as_ref().is_some_and(|(armed,id)|armed==&key&&id==&front.id);
+    if !forced&&s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
     let (waiting_run, verdict) = queue_verdict_for(s, &front);
     if waiting_run || turn_running(s) || (!forced && !matches!(verdict, composer::QueuedVerdict::Send)) {
         return;
@@ -1332,7 +1335,7 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     // A folded row can exceed the size of one saved row. Do not remove the originals when the flight slot could
     // not put that fold back safely. Recovering every original row across the acknowledgement needs a wider change.
     if composer::queue_store::serialize_queued(std::slice::from_ref(&going)).is_err() {
-        s.queue_send_now = None;
+        if s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
         if let Some(front) = s.queue_rows.iter_mut().find(|row| row.key == key) {
             front.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into());
         }
@@ -1352,7 +1355,7 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     if !persist_queue(s) {
         s.queue_rows = before;
         // A failed removal consumed the button press, not the row. Fixing the disk must not send it.
-        s.queue_send_now = None;
+        if s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
         if let Some(front) = s.queue_rows.iter_mut().find(|row| row.key == key) {
             front.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into());
         }
@@ -1361,7 +1364,7 @@ pub(super) fn drain_queue_after_turn(s: &mut State, tx: &mut Tx) {
     }
     // Remove durably BEFORE dispatch. An explicit Send that wasn't acknowledged is offered back held.
     // A fresh automatic send explicitly refused as busy still uses the existing retry backoff.
-    s.queue_send_now = None;
+    if s.queue_send_now.as_ref().is_some_and(|(armed,_)|armed==&key){s.queue_send_now=None;}
     if forced {
         going.held = Some(QUEUED_SEND_NOT_ACKNOWLEDGED.into());
     }

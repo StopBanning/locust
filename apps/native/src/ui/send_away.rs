@@ -223,7 +223,7 @@ pub(super) fn starting_queue_key(s: &State) -> Option<&str> {
 /// existing held/editable queue at the origin rather than orphaning its new address.
 pub(super) fn queue_refused(s: &mut State, origin: &Origin, unconfirmed: bool) {
     if let Some(from) = &origin.queue_key && *from != origin.draft_key {
-        if s.queue_send_now.as_ref() == Some(from) { s.queue_send_now = None; }
+        if s.queue_send_now.as_ref().is_some_and(|(key,_)|key==from) { s.queue_send_now = None; }
         move_queue(s, from, &origin.draft_key, unconfirmed, None);
     }
 }
@@ -733,9 +733,7 @@ pub(super) fn queue_receipt(s: &mut State, from: &str, started: &Started) {
 
 fn move_queue(s: &mut State, from: &str, to: &str, hold: bool, cloud_mission: Option<&str>) {
     if from == to { return; }
-    if s.queue_send_now.as_deref() == Some(from) {
-        s.queue_send_now = Some(to.to_owned());
-    }
+    if let Some((key,_))=&mut s.queue_send_now && key==from{*key=to.to_owned();}
     if s.queue_io.managed() {
         composer_wiring::rekey_queue(s, from, to, hold, cloud_mission);
     } else if s.queue_rows.iter().any(|row| row.key == from) {

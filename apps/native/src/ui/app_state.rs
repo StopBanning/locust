@@ -616,7 +616,7 @@ pub(super) struct State {
     pub(super) queue_rows: Vec<composer::QueuedRow>,
     pub(super) queue_io: crate::composer_wiring::QueueIo,
     pub(super) queue_error: Option<String>,
-    pub(super) queue_send_now: Option<String>,
+    pub(super) queue_send_now: Option<(String,String)>,
     /// A queued message given to the running turn by Send now, and the rows it took off the queue: put back as they
     /// were if the run did not take it (App.tsx@3dd0bca:11202-11216).
     pub(super) steering: Latest<(Vec<composer::QueuedRow>, locust_core::mid_turn::Given)>,

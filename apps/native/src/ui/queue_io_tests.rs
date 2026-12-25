@@ -682,3 +682,34 @@ fn job224_stop_and_send_cannot_consume_the_next_windows_replacement_row(){
     assert!(!rt.state.queue_io.writing(),"no removal or dispatch on behalf of the discarded row");
     assert_eq!(disk.rows()[0].text,"New held words.");
 }
+
+#[test]
+fn job224_ctrl_enter_never_arms_an_unseen_earlier_row_from_another_window(){
+    let disk=Disk::new(json!([]));let mut s=disk.state();s.seen_live.push("run_one".into());
+    let (rt,ready)=window(s);let mut rt=Box::new(rt);land(&mut rt,&ready);
+    // Window B wrote after window A's first read. Window A cannot treat
+    // that earlier row as the new Ctrl+Enter packet it is about to save.
+    let earlier=composer::queue_store::saved_queued_messages(&json!([{"id":"earlier","key":"run_one","text":"Earlier held words."}])).unwrap();
+    composer::queue_store::write_observed(&disk.1,&[],&earlier,None,&[],true).unwrap();
+    let (x,y)=rt.find("composer").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.paste("New words.");rt.frame(0.016);
+    rt.key(rune::KeyEvent{key:Key::Enter,mods:rune::Mods{ctrl:true,..Default::default()}});
+    rt.frame(0.016);land(&mut rt,&ready);
+    assert_eq!(pairs(&disk.rows()),[("run_one","Earlier held words."),("run_one","New words.")]);
+    assert!(rt.state.queue_send_now.is_none(),"the later press cannot force the other window's earlier row");
+    assert!(!rt.state.queue_io.writing());
+    assert!(rt.state.draft.text.is_empty());
+}
+
+#[test]
+fn job224_armed_send_looks_at_row_identity_before_removing_any_words(){
+    let disk=Disk::new(json!([{"id":"replacement","key":"run_one","text":"Held replacement."}]));
+    let (rt,ready)=window(disk.state());let mut rt=Box::new(rt);land(&mut rt,&ready);
+    // The Stop-and-send request was admitted for a different row before
+    // this latest observed list landed. Preserve that exact address.
+    rt.update(|s,tx|{
+        s.queue_send_now=Some(("run_one".into(),"old".into()));
+        drain_queue_after_turn(s,tx);
+    });
+    assert!(!rt.state.queue_io.writing());assert!(rt.state.queue_send_now.is_none());
+    assert_eq!(disk.rows()[0].id,"replacement");
+}
