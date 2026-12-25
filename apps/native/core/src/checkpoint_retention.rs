@@ -1,8 +1,9 @@
 //! Local checkpoint retention, separate from the project's working files.
 //! A workspace lease spans capture/finish, reads and Undo/put-back. A turn's
 //! durable hold is written before a capture can become visible to a runtime,
-//! and remains until its final record is durable. Crash-unknown holds and
-//! claims are never guessed away. Old data files without these birth marks
+//! and remains until its final record is durable. An exclusive collector may
+//! recover an interrupted capture without guessing away its named copies.
+//! Unknown claims remain held. Old data files without these birth marks
 //! are not proof that their bytes can be removed.
 use super::{Snapshot, base, hand_over, save, save_with, valid_id};
 use crate::{shared_write::Locked, store::Store};
@@ -178,7 +179,7 @@ pub(super) fn save_blob(store:&Store,dir:&Path,digest:&str,bytes:&[u8])->io::Res
 
 #[derive(Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="kebab-case")]
-enum Phase{CapturingBefore,Before,CapturingAfter,After}
+enum Phase{CapturingBefore,Before,CapturingAfter,InterruptedAfter,After}
 #[derive(Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Held{
@@ -199,7 +200,7 @@ impl Held{
         match self.phase{
             Phase::CapturingBefore if self.mission.is_none()&&self.before.is_empty()&&self.after.is_empty()=>Ok(()),
             Phase::Before if self.mission.is_none()&&self.after.is_empty()=>Ok(()),
-            Phase::CapturingAfter if self.mission.is_some()&&self.after.is_empty()=>Ok(()),
+            Phase::CapturingAfter|Phase::InterruptedAfter if self.mission.is_some()&&self.after.is_empty()=>Ok(()),
             Phase::After if self.mission.is_some()=>Ok(()),
             _=>Err(held()),
         }
@@ -219,6 +220,7 @@ impl CaptureHold{
         valid_id(&token)?;
         let state=Held{version:HOLD_VERSION,workspace:workspace.to_owned(),token,mission:None,phase:Phase::CapturingBefore,before:BTreeSet::new(),after:BTreeSet::new()};
         let hold=Self{_lease:lease,dir,state};
+        #[cfg(test)] copy_phase("before-pending");
         hold.persist(store)?;
         if let Some(parent)=hold.dir.parent(){sync_dir(parent)?;}
         #[cfg(test)] pause_at("before-pending");
@@ -239,6 +241,7 @@ impl CaptureHold{
     pub(super) fn before(&mut self,store:&Store,snapshot:&Snapshot)->io::Result<()>{
         self.state.before=snapshot.files.values().cloned().collect();
         self.state.phase=Phase::Before;
+        #[cfg(test)] copy_phase("before-held");
         self.sync_capture_dirs()?;
         self.persist(store)?;
         #[cfg(test)] pause_at("before-held");
@@ -247,6 +250,7 @@ impl CaptureHold{
     pub(super) fn starting_after(&mut self,store:&Store,id:&str)->io::Result<()>{
         self.state.mission=Some(valid_id(id)?.to_owned());
         self.state.phase=Phase::CapturingAfter;
+        #[cfg(test)] copy_phase("after-pending");
         self.persist(store)?;
         #[cfg(test)] pause_at("after-pending");
         Ok(())
@@ -254,6 +258,7 @@ impl CaptureHold{
     pub(super) fn after(&mut self,store:&Store,snapshot:&Snapshot)->io::Result<()>{
         self.state.after=snapshot.files.values().cloned().collect();
         self.state.phase=Phase::After;
+        #[cfg(test)] copy_phase("after-held");
         self.sync_capture_dirs()?;
         self.persist(store)?;
         #[cfg(test)] pause_at("after-held");
@@ -315,9 +320,9 @@ pub(super) fn receipt(store:&Store,dir:&Path,id:&str)->io::Result<Option<Value>>
 #[derive(Default,Debug,PartialEq,Eq)]
 pub(super) struct Collected{pub(super) turns:usize,pub(super) blobs:usize}
 
-struct Budget{entries:usize,bytes:u64,deadline:Instant}
+struct Budget{entries:usize,bytes:u64,deadline:Instant,temps:Vec<Entry>}
 impl Budget{
-    fn new()->Self{Self{entries:0,bytes:0,deadline:Instant::now()+COLLECTION_TIME}}
+    fn new()->Self{Self{entries:0,bytes:0,deadline:Instant::now()+COLLECTION_TIME,temps:vec![]}}
     fn tick(&mut self)->io::Result<()>{
         self.entries+=1;
         if self.entries>MAX_SCAN_ENTRIES||Instant::now()>=self.deadline{Err(held())}else{Ok(())}
@@ -335,15 +340,49 @@ fn entries(dir:&Path,suffix:&str,budget:&mut Budget)->io::Result<Vec<Entry>>{
         budget.tick()?;
         let entry=entry?;
         let name=entry.file_name().into_string().map_err(|_|held())?;
-        // Only final names are authority. A partial hold is unknown; a
-        // completed hold with a leftover temporary file is still unknown.
-        let id=name.strip_suffix(suffix).ok_or_else(held)?;
-        if valid_id(id).is_err(){return Err(held());}
         let meta=entry.path().symlink_metadata()?;
         if !meta.is_file(){return Err(held());}
+        // save_with never exposes a temporary name as a receipt. Under our
+        // exclusive lease no writer can still rename one into authority.
+        if temporary_name(dir,&name,suffix){
+            budget.temps.push(Entry{id:name,path:entry.path(),modified:meta.modified()?,len:meta.len()});
+            continue;
+        }
+        let id=name.strip_suffix(suffix).ok_or_else(held)?;
+        if valid_id(id).is_err(){return Err(held());}
         out.push(Entry{id:id.to_owned(),path:entry.path(),modified:meta.modified()?,len:meta.len()});
     }
     Ok(out)
+}
+/// The exact temporary names save_with writes, not an arbitrary .part path.
+/// Claims use create_new_file_in directly; a claim's partial contents are
+/// already authoritative and must never be discarded by this rule.
+fn temporary_name(dir:&Path,name:&str,suffix:&str)->bool{
+    let Some(kind)=dir.file_name().and_then(|s|s.to_str()) else{return false};
+    if !matches!(kind,"holds"|"turns"|"receipts"|"managed-blobs"|"blobs"){return false;}
+    let Some((final_name,nonce))=name.strip_suffix(".part").and_then(|s|s.rsplit_once('.')) else{return false};
+    let Some(id)=final_name.strip_suffix(suffix) else{return false};
+    let final_valid=if matches!(kind,"managed-blobs"|"blobs"){valid_hash(id)}else{valid_id(id).is_ok()};
+    let uuid=nonce.len()==36&&nonce.bytes().enumerate().all(|(i,b)|
+        if matches!(i,8|13|18|23){b==b'-'}else{b.is_ascii_hexdigit()});
+    let fallback=nonce.split_once('-').is_some_and(|(pid,nanos)|
+        !pid.is_empty()&&!nanos.is_empty()&&pid.bytes().all(|b|b.is_ascii_digit())&&nanos.bytes().all(|b|b.is_ascii_digit()));
+    final_valid&&(uuid||fallback)
+}
+/// Blob paths without a birth mark may be legacy data, not our authority.
+/// Scan only the atomic temporary names; do not adopt or remove other paths.
+fn blob_temps(dir:&Path,budget:&mut Budget)->io::Result<()>{
+    if !checked_dir(dir)?{return Ok(());}
+    for entry in fs::read_dir(dir)?{
+        budget.tick()?;
+        let entry=entry?;
+        let Some(name)=entry.file_name().to_str().map(str::to_owned) else{continue};
+        if !temporary_name(dir,&name,""){continue;}
+        let meta=entry.path().symlink_metadata()?;
+        if !meta.is_file(){return Err(held());}
+        budget.temps.push(Entry{id:name,path:entry.path(),modified:meta.modified()?,len:meta.len()});
+    }
+    Ok(())
 }
 fn young(modified:SystemTime,now:SystemTime)->bool{
     now.duration_since(modified).map_or(true,|age|age<YOUNG)
@@ -395,7 +434,20 @@ fn collect_at(store:&Store,workspace:&Path,now:SystemTime)->io::Result<Collected
     let pending=checked_read(store,&dir.join(pending_name),64)?;
     if pending.as_deref().is_some_and(|b|b!=b"Checkpoint collection is pending"){return Err(held());}
     let mut listed=entries(&dir.join("turns"),".json",&mut budget)?;
-    if listed.len()<=KEPT_TURNS&&pending.is_none(){return Ok(Collected::default());}
+    // Even a workspace with fewer than sixty turns can have an interrupted
+    // copy to recover. A converted/pinned or completed hold need not wake a
+    // full sweep on every later turn. No scan or repair while a capture lives.
+    let mut holds=vec![];
+    let mut recovery_due=budget.temps.iter().any(|e|!young(e.modified,now));
+    for entry in entries(&dir.join("holds"),".json",&mut budget)?{
+        budget.tick()?;budget.metadata(entry.len)?;
+        let hold=read_json::<Held>(store,&entry.path)?.ok_or_else(held)?;
+        hold.check(&workspace,&entry.id)?;
+        recovery_due|=!young(entry.modified,now)&&matches!(hold.phase,Phase::CapturingBefore|Phase::CapturingAfter);
+        holds.push((entry,hold));
+    }
+    recovery_due|=budget.temps.iter().any(|e|!young(e.modified,now));
+    if listed.len()<=KEPT_TURNS&&pending.is_none()&&!recovery_due{return Ok(Collected::default());}
     listed.sort_by(|a,b|b.modified.cmp(&a.modified).then_with(||b.id.cmp(&a.id)));
     let mut rows=BTreeMap::<String,TurnRow>::new();
     let mut order=vec![];
@@ -421,19 +473,35 @@ fn collect_at(store:&Store,workspace:&Path,now:SystemTime)->io::Result<Collected
     let mut refs=BTreeSet::new();
     let mut stale_holds=vec![];
     let mut protected_turns=BTreeSet::new();
-    for entry in entries(&dir.join("holds"),".json",&mut budget)?{
-        budget.tick()?;budget.metadata(entry.len)?;
-        let hold=read_json::<Held>(store,&entry.path)?.ok_or_else(held)?;
-        hold.check(&workspace,&entry.id)?;
-        // A crash before either snapshot became definite may have saved
-        // bytes not yet named. This is still unknown, not an empty hold.
-        if matches!(hold.phase,Phase::CapturingBefore|Phase::CapturingAfter){return Err(held());}
+    let mut interrupted_after=vec![];
+    let mut named_holds=BTreeMap::<&str,Vec<&TurnRow>>::new();
+    for row in rows.values(){if let Some(token)=row.hold.as_deref(){named_holds.entry(token).or_default().push(row);}}
+    for (entry,mut hold) in holds{
+        let named_by=named_holds.get(hold.token.as_str()).map(Vec::as_slice).unwrap_or_default();
+        if hold.phase==Phase::CapturingBefore{
+            // Before is never handed to the host until the Before receipt
+            // is durable. A completed turn naming this pending token would
+            // contradict that proof; do not guess away a damaged store.
+            if !named_by.is_empty(){return Err(held());}
+            if !young(entry.modified,now){stale_holds.push(entry.path);}
+            continue;
+        }
+        // A pending after copy is written only after the runtime ends. No
+        // Undo reader can name its new bytes until the complete turn row is
+        // written. The exact known before and mission remain pinned.
+        if matches!(hold.phase,Phase::CapturingAfter|Phase::InterruptedAfter)
+            && named_by.iter().any(|row|hold.mission.as_deref()!=Some(row.entry.id.as_str())||row.before!=hold.before){return Err(held());}
         let completed=hold.phase==Phase::After&&hold.mission.as_ref().and_then(|m|rows.get(m)).is_some_and(|row|
             row.hold.as_deref()==Some(&hold.token)&&row.before==hold.before&&row.after==hold.after);
         if completed{stale_holds.push(entry.path);}
         else{
-            if let Some(id)=hold.mission{protected_turns.insert(id);}
-            add_refs(&mut refs,hold.before.into_iter().chain(hold.after))?;
+            if let Some(id)=hold.mission.as_ref(){protected_turns.insert(id.clone());}
+            for row in named_by{protected_turns.insert(row.entry.id.clone());}
+            add_refs(&mut refs,hold.before.iter().cloned().chain(hold.after.iter().cloned()))?;
+            if hold.phase==Phase::CapturingAfter&&!young(entry.modified,now){
+                hold.phase=Phase::InterruptedAfter;
+                interrupted_after.push(hold);
+            }
         }
     }
     let mut remove_turns=vec![];
@@ -446,7 +514,7 @@ fn collect_at(store:&Store,workspace:&Path,now:SystemTime)->io::Result<Collected
             add_refs(&mut refs,row.before.iter().cloned().chain(row.after.iter().cloned()))?;
         }else{remove_turns.push(id.clone());}
     }
-    if remove_turns.is_empty()&&pending.is_none(){return Ok(Collected::default());}
+    if remove_turns.is_empty()&&pending.is_none()&&!recovery_due{return Ok(Collected::default());}
     // Preflight every managed birth receipt before deleting records or
     // bytes; only bytes born in this implementation can be unlinked.
     let mut remove_blobs=vec![];
@@ -454,24 +522,45 @@ fn collect_at(store:&Store,workspace:&Path,now:SystemTime)->io::Result<Collected
     for entry in entries(&managed,"",&mut budget)?{
         budget.tick()?;budget.metadata(entry.len)?;
         if !valid_hash(&entry.id)||checked_read(store,&entry.path,128)?.as_deref()!=Some(MANAGED_MARK){return Err(held());}
-        if refs.contains(&entry.id)||young(entry.modified,now){continue;}
+        if refs.contains(&entry.id){continue;}
+        // An unfinished capture can be released today while some of its
+        // unreferenced bytes are younger than the original hold. Keep the
+        // transaction pending so a later finish can collect them after age.
+        if young(entry.modified,now){more=true;continue;}
         let path=dir.join("blobs").join(&entry.id);
         let candidate=match metadata(&path)?{
             None=>Some((None,entry.path)),
             Some(meta) if meta.is_file()&&!young(meta.modified()?,now)=>Some((Some(path),entry.path)),
-            Some(meta) if meta.is_file()=>None,
+            Some(meta) if meta.is_file()=>{more=true;None},
             _=>return Err(held()),
         };
         if let Some(candidate)=candidate{
             if remove_blobs.len()>=MAX_BLOB_REMOVALS{more=true;}else{remove_blobs.push(candidate);}
         }
     }
+    if recovery_due||pending.is_some(){blob_temps(&dir.join("blobs"),&mut budget)?;}
+    let mut remove_temps=vec![];
+    for temp in std::mem::take(&mut budget.temps){
+        if young(temp.modified,now)||remove_temps.len()>=MAX_BLOB_REMOVALS{more=true;}
+        else{remove_temps.push(temp.path);}
+    }
     let mut result=Collected::default();
     durable_save(store,&dir,pending_name,b"Checkpoint collection is pending")?;
     #[cfg(test)] pause_at("collect-pending");
-    // Full preflight succeeded. Remove exact completed holds while the
+    // Full preflight succeeded. Convert interrupted after holds to an
+    // exact pinned receipt once, before releasing any unrelated copies.
+    for hold in interrupted_after{
+        budget.tick()?;
+        durable_save(store,&dir.join("holds"),&format!("{}.json",hold.token),&serde_json::to_vec(&hold).map_err(io::Error::other)?)?;
+    }
+    // Remove unused before captures and exact completed holds while the
     // matching complete turn records still exist, then retire old records.
     for path in stale_holds{budget.tick()?;remove_owned(store,&path)?;}
+    for path in remove_temps{
+        if budget.tick().is_err(){return Ok(result);}
+        remove_owned(store,&path)?;
+        if let Some(parent)=path.parent(){sync_dir(parent)?;}
+    }
     if checked_dir(&dir.join("holds"))?{sync_dir(&dir.join("holds"))?;}
     for id in remove_turns{
         if budget.tick().is_err(){return Ok(result);}
@@ -484,7 +573,7 @@ fn collect_at(store:&Store,workspace:&Path,now:SystemTime)->io::Result<Collected
         result.turns+=1;
     }
     // No blob can be removed until every retiring record is durably gone.
-    sync_dir(&dir.join("turns"))?;
+    if checked_dir(&dir.join("turns"))?{sync_dir(&dir.join("turns"))?;}
     #[cfg(test)] pause_at("collect-turns-synced");
     let mut marks=vec![];
     for (blob,mark) in remove_blobs{
@@ -509,6 +598,18 @@ fn collect_at(store:&Store,workspace:&Path,now:SystemTime)->io::Result<Collected
         sync_dir(&dir)?;
     }
     Ok(result)
+}
+
+// Test-only crash seam for the actual atomic copy write before its rename.
+#[cfg(test)]
+thread_local!{static COPY_PHASE:std::cell::Cell<&'static str>=const{std::cell::Cell::new("")};}
+#[cfg(test)]
+fn copy_phase(phase:&'static str){COPY_PHASE.with(|slot|slot.set(phase));}
+#[cfg(test)]
+pub(super) fn pause_temporary(dir:&Path){
+    let phase=COPY_PHASE.with(|slot|slot.get());
+    let kind=dir.file_name().and_then(|s|s.to_str()).unwrap_or_default();
+    pause_at(&format!("job227-{phase}-{kind}-part"));
 }
 
 #[cfg(test)]

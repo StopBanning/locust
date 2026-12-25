@@ -182,6 +182,12 @@ fn job226_checkpoint_child(){
     let work=root.join("work").canonicalize().unwrap();
     match point.as_str(){
         p if p.starts_with("collect-")=>{let _=collect(&store,&work).unwrap();}
+        p if p.starts_with("job227-")=>{
+            fs::write(work.join("note.txt"),"interrupted before only").unwrap();
+            let turn=Turn::begin(&store,&work);
+            fs::write(work.join("note.txt"),"interrupted after only").unwrap();
+            turn.finish(&store,"interrupted_child").unwrap();
+        }
         "reader-held"=>{let _=checkpoints::turn_diffs(&store,&work,"old_before").unwrap();}
         "undo-claimed"|"undo-written"=>{let _=checkpoints::undo_here(&store,&work,"old_before").unwrap();}
         "put-back-written"=>{let _=checkpoints::put_back_here(&store,&work,&["old_before".into()]).unwrap();}
@@ -202,8 +208,25 @@ fn job226_second_process_and_death_respect_each_capture_boundary(){
         assert!(f.row_path("old_before").is_file()&&f.blob(&before).is_file());
         child.kill();
         if point.ends_with("pending"){
-            assert!(f.collect().is_err(),"unfinished capture {point} is unknown, not empty");
-            assert!(f.row_path("old_before").is_file()&&f.blob(&obsolete).is_file());
+            // Job227: a dead capture is not an unknown Undo. The exclusive
+            // lease proves no capture can publish a missing final record.
+            // Age the abandoned receipt, keeping the original in-flight
+            // check above unchanged.
+            for entry in fs::read_dir(f.dir.join("holds")).unwrap(){f.age(&entry.unwrap().path(),f.old(0));}
+            assert!(f.collect().unwrap().turns>=2,"a dead {point} no longer stops unrelated collection");
+            assert!(!f.row_path("old_before").exists()&&!f.blob(&obsolete).exists());
+            if point=="before-pending"{
+                assert!(!f.blob(&before).exists(),"no runtime ever received a pending before");
+                assert_eq!(fs::read_dir(f.dir.join("holds")).unwrap().count(),0);
+            }else{
+                assert!(f.blob(&before).exists(),"the named before of a pending after is retained");
+                assert!(!f.blob(&after).exists(),"unpublished after bytes are not an Undo");
+                let path=fs::read_dir(f.dir.join("holds")).unwrap().next().unwrap().unwrap().path();
+                let hold=read_json::<Held>(&f.store,&path).unwrap().unwrap();
+                assert!(hold.phase==Phase::InterruptedAfter);
+                assert_eq!(hold.mission.as_deref(),Some("completed_child"));
+                assert_eq!(checkpoints::undo_state(&f.store,&f.work,"completed_child"),UndoState::None,"there is no complete Undo row");
+            }
         }else{
             assert!(f.collect().unwrap().turns>=2,"a definite hold {point} permits collecting unrelated copies");
             assert!(f.blob(&before).is_file(),"before survived {point}");
@@ -376,4 +399,103 @@ fn a_first_copy_does_not_wait_for_the_drive_once_a_file() {
         took
     };
     assert_eq!(forced_for(3), forced_for(60));
+}
+
+
+fn age_capture_files(f:&Fixture){
+    for kind in ["holds","managed-blobs","blobs","turns"]{
+        if let Ok(entries)=fs::read_dir(f.dir.join(kind)){
+            for entry in entries{f.age(&entry.unwrap().path(),f.old(0));}
+        }
+    }
+}
+
+fn later_turn(f:&Fixture,id:&str){
+    fs::write(f.work.join("note.txt"),"later good turn").unwrap();
+    Turn::begin(&f.store,&f.work).finish(&f.store,id).unwrap();
+    assert!(f.row_path(id).is_file(),"a later real finish recorded its own turn");
+}
+
+#[test]
+fn job227_interrupted_atomic_copy_recovery_finishes_on_a_later_real_turn(){
+    for (point,keep_before,keep_after) in [
+        ("job227-before-pending-holds-part",false,false),
+        ("job227-before-pending-managed-blobs-part",false,false),
+        ("job227-before-pending-blobs-part",false,false),
+        ("job227-before-held-holds-part",false,false),
+        ("job227-after-pending-holds-part",true,false),
+        ("job227-after-pending-managed-blobs-part",true,false),
+        ("job227-after-pending-blobs-part",true,false),
+        ("job227-after-held-holds-part",true,false),
+        ("job227-after-held-turns-part",true,true),
+    ]{
+        let f=Fixture::new();
+        let unrelated=f.born("old unrelated bytes");
+        let child=HeldChild::spawn(&f,point);
+        assert_eq!(f.collect().unwrap(),Collected::default(),"live child has the lease at {point}");
+        assert!(f.blob(&unrelated).is_file());
+        child.kill();
+        age_capture_files(&f);
+        // No sixty-turn threshold is needed to recover this abandoned copy.
+        later_turn(&f,"later");
+        assert!(!f.blob(&unrelated).exists(),"unrelated bytes released at {point}");
+        let before=super::super::hash(b"interrupted before only");
+        let after=super::super::hash(b"interrupted after only");
+        assert_eq!(f.blob(&before).is_file(),keep_before,"exact before custody at {point}");
+        assert_eq!(f.blob(&after).is_file(),keep_after,"exact after custody at {point}");
+        assert!(!f.row_path("interrupted_child").exists());
+        assert_eq!(checkpoints::undo_state(&f.store,&f.work,"interrupted_child"),UndoState::None);
+        for kind in ["holds","managed-blobs","blobs","turns"]{
+            if let Ok(entries)=fs::read_dir(f.dir.join(kind)){
+                assert!(entries.map(|e|e.unwrap().file_name()).all(|n|!n.to_string_lossy().ends_with(".part")),"atomic scratch gone at {point} in {kind}");
+            }
+        }
+        assert_eq!(fs::read_to_string(f.work.join("note.txt")).unwrap(),"later good turn","collector never changes project files");
+        assert!(!f.dir.join("collection-pending").exists(),"completed recovery at {point}");
+        let holds=fs::read_dir(f.dir.join("holds")).unwrap().count();
+        assert_eq!(holds,usize::from(keep_before),"only exact retained capture receipts remain at {point}");
+    }
+}
+
+#[test]
+fn job227_young_unpublished_bytes_are_collected_at_the_next_finish_after_the_hour(){
+    let f=Fixture::new();
+    let child=HeldChild::spawn(&f,"job227-after-held-holds-part");
+    child.kill();
+    // The hold is old, but after data and its temp are still young.
+    for e in fs::read_dir(f.dir.join("holds")).unwrap(){let e=e.unwrap();if e.file_name().to_string_lossy().ends_with(".json"){f.age(&e.path(),f.old(0));}}
+    let before=super::super::hash(b"interrupted before only");
+    let after=super::super::hash(b"interrupted after only");
+    later_turn(&f,"first");
+    assert!(f.blob(&before).is_file()&&f.blob(&after).is_file(),"young after bytes cannot be removed");
+    assert!(f.dir.join("collection-pending").is_file(),"the pending sweep survives age deferral");
+    age_capture_files(&f);
+    later_turn(&f,"second");
+    assert!(f.blob(&before).is_file(),"exact before remains pinned");
+    assert!(!f.blob(&after).exists(),"unpublished after bytes have aged out");
+    assert!(!f.dir.join("collection-pending").exists());
+}
+
+#[test]
+fn job227_contradictory_or_unreadable_capture_receipts_never_mean_empty(){
+    let f=Fixture::new();let (before,_,obsolete)=f.seed();
+    let token="made-up-capture";
+    let path=f.dir.join("holds").join(format!("{token}.json"));
+    let held=Held{version:HOLD_VERSION,workspace:f.work.clone(),token:token.into(),mission:None,phase:Phase::CapturingBefore,before:BTreeSet::new(),after:BTreeSet::new()};
+    durable_save(&f.store,&f.dir.join("holds"),&format!("{token}.json"),&serde_json::to_vec(&held).unwrap()).unwrap();
+    f.age(&path,f.old(0));
+    let r=f.row_path("old_before");
+    let mut row:Value=serde_json::from_slice(&fs::read(&r).unwrap()).unwrap();
+    row["holdId"]=json!(token);
+    durable_save(&f.store,&f.dir.join("turns"),"old_before.json",&serde_json::to_vec(&row).unwrap()).unwrap();
+    f.age(&r,f.old(1));
+    assert!(f.collect().is_err(),"a turn naming the supposedly unpublished receipt contradicts proof");
+    assert!(f.blob(&before).is_file()&&f.blob(&obsolete).is_file()&&path.is_file());
+    fs::write(&path,b"incomplete hold").unwrap();
+    assert!(f.collect().is_err(),"unreadable is not an empty receipt");
+    assert!(f.blob(&before).is_file()&&f.blob(&obsolete).is_file());
+    fs::remove_file(&path).unwrap();
+    fs::write(f.dir.join("holds/not-a-generated-temp.part"),b"unknown").unwrap();
+    assert!(f.collect().is_err(),"unrecognized scratch spelling is not proof of an atomic write");
+    assert!(f.blob(&before).is_file()&&f.blob(&obsolete).is_file());
 }

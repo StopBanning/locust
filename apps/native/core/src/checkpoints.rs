@@ -96,6 +96,7 @@ fn save_with(store: &Store, dir: &Path, name: &str, bytes: &[u8], settle: fn(&fs
     let result = (|| {
         file.write_all(bytes)?;
         settle(&file)?;
+        #[cfg(test)] retention::pause_temporary(dir);
         fs::rename(dir.join(&tmp), &path)
     })();
     if result.is_err() {
