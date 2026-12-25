@@ -214,6 +214,14 @@ pub fn read_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
     Ok(read_file(store)?.0)
 }
 
+/// A browser cannot turn a reserved, possibly-already-sent packet into an
+/// ordinary local queued message. Reading the file does not recover or write it.
+pub(crate) fn read_for_desk(store: &Store) -> Result<Vec<QueuedRow>, String> {
+    let (rows, dispatches)=read_file(store)?;
+    if !dispatches.is_empty(){return Err("The queue has a message whose send was not confirmed. Open Locust on your computer to review it.".into());}
+    Ok(rows)
+}
+
 /// Opening after a lost answer preserves the exact removed rows, always held.
 /// Deduplicate the original IDs if removal had not committed yet (or a refusal
 /// had already copied them back). Clear the journal in the same atomic write.

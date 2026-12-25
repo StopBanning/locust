@@ -125,6 +125,8 @@ pub(crate) struct PhoneAnywhereLink {
     /// What this window draws, kept as a browser reads it (desk_snapshot.rs): written on the window's thread each poll,
     /// read on the line's when a browser asks.
     desk_view: Arc<Mutex<Option<DeskSnapshot>>>,
+    /// The current window scope and already-known reads for the browser.
+    desk_reads: crate::desk_reads::Shared,
     /// The settings as a paired browser's last change left them, for the window to show.
     desk_settings: Arc<Mutex<Option<DeskSettings>>>,
     /// The cover's turns (`cover: coverWindow`), told on the line's thread and drawn on the window's.
@@ -739,6 +741,7 @@ pub(crate) fn mirror_desk(s: &mut State) {
     let Some(host) = s.phone_anywhere_link.desk.clone() else {
         return;
     };
+    crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
     let Some(device) = host.active() else {
         s.phone_anywhere_link.desk_mirror = DeskMirror::default();
         return;
@@ -801,11 +804,13 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         return host.clone();
     }
     publish_desk_view(s);
+    crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);
     let link = &s.phone_anywhere_link;
     let view = link.desk_view.clone();
     let mut handlers: std::collections::HashMap<String, DeskHandler> =
         DESK_DRAWN.iter().map(|&channel| (channel.to_owned(), drawn_read(view.clone(), channel))).collect();
     if let Some(store) = s.data.clone() {
+        crate::desk_reads::register(&mut handlers,store.clone(),link.desk_reads.clone());
         handlers.insert("workspace-settings:change".to_owned(),
             desk_change_settings(store, link.desk_settings.clone(), link.waker.clone()));
     }
@@ -857,6 +862,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
 /// The desk's news for this window: what it draws is kept for a browser, and the cover goes up or down.
 fn poll_desk(s: &mut State) -> bool {
     publish_desk_view(s);
+    if s.phone_anywhere_link.desk.is_some(){crate::desk_reads::publish(s,&s.phone_anywhere_link.desk_reads);}
     let turns: Vec<bool> = std::mem::take(&mut *s.phone_anywhere_link.desk_cover.lock().unwrap_or_else(|e| e.into_inner()));
     let Some(&covered) = turns.last() else {
         return false;

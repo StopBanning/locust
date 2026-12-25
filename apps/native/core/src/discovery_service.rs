@@ -146,6 +146,13 @@ impl DiscoveryService {
         std::mem::take(&mut *crate::invariants::lock(&self.finished))
     }
 
+    /// The actual cached discovery receipt and its check time for a paired
+    /// browser (main/index.ts:4685–4746). Reading it starts no new sweep.
+    pub fn desk_receipt(&self) -> Option<(u64, Answered)> {
+        let state = crate::invariants::lock(&self.state);
+        state.cached.as_ref().map(|(expires, answer)| (expires.saturating_sub(self.seams.ttl_ms), answer.clone()))
+    }
+
     /// The held answer, read again: no agent is asked anything.
     pub fn held(&self) -> Option<Vec<Found>> {
         (self.seams.held)()
