@@ -3053,6 +3053,7 @@ impl RerunOwner {
     fn start(&self,store:&crate::store::Store,chosen:Option<&Path>,id:&str,times:usize,wait:bool,
         engine:Option<Arc<dyn locust_core::engine_api::EngineApi>>)->Result<Compare,String>{
         if self.host.store.root()!=store.root()||self.host.store.electron()!=store.electron(){return Err("That comparison is no longer here.".into());}
+        if !locust_core::compare::RERUN_TIMES.contains(&times){return Err("Run it again once, or three times.".into());}
         if self.runner.progress().iter().any(|p|p.origin_id==id){
             return Err("It is running again already. Stop it, or wait for it to finish.".into());
         }
