@@ -452,7 +452,8 @@ fn job229_code_actions_keep_one_number_through_formula_and_runtime_gap() {
     let mut s=State::default();
     s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
     let body="\x60\x60\x60text\nFirst bytes\n\x60\x60\x60\n\nThe width is $w \\le 1215$.\n\n\x60\x60\x60text\nSecond bytes\n\x60\x60\x60\n\n<truncated 99 bytes>\n\n\x60\x60\x60text\nThird bytes\n\x60\x60\x60";
-    let mut rt=Box::new(Runtime::with_text(s,move|s,_|reply_with(s,body,false,false,true,true,&Palette::new(true)),
+    s.draft.text=body.into();
+    let mut rt=Box::new(Runtime::with_text(s,|s,_|reply_with(s,&s.draft.text,false,false,true,true,&Palette::new(true)),
         (720.0,1200.0),Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
     let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
     rt.frame(0.016);rt.settle_all();rt.frame(0.016);
@@ -479,8 +480,8 @@ fn code_corner(width:f32,dark:bool) {
     let body=format!("\x60\x60\x60rust\nlet long = \"{} ending_here\";\n\x60\x60\x60\n\n\x60\x60\x60\nNo language\n\x60\x60\x60\n\n\x60\x60\x60html\n<!DOCTYPE html><html><body>Page</body></html>\n\x60\x60\x60",
         "x".repeat(180));
     s.draft.text=body;
-    let mut rt=Box::new(Runtime::with_text(s,move|s,_|
-        reply_markdown(s,&s.draft.text,s.off_the_queue,false,true,true,&Palette::new(dark)),
+    let mut rt=Box::new(Runtime::with_text(s,|s,cx|
+        reply_markdown(s,&s.draft.text,s.off_the_queue,false,true,true,&Palette::new(cx.system_dark())),
         (width,800.0),Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
     rt.set_tab_visits_controls(true);rt.window_focus(true);
     let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
