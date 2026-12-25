@@ -322,6 +322,13 @@ fn job221_comparison_slot_admission_is_never_an_ordinary_queue_destination() {
     assert_eq!(crate::ledger::read_ledger(&path).unwrap().records[0]["metadata"]["panelSlot"],true);
     assert!(crate::compare::CompareStore::from_store(&store).unwrap().list().unwrap().is_empty(),
         "the independent comparison receipt has deliberately not been written");
-    assert!(crate::desk_actions::desk_queue_destination(&store,&t.0.join("work"),id).is_err());
     release(hold,&[&started]);
+    // Check after the writer has finished, not just while an incomplete
+    // tail might independently refuse. This record still has no comparison
+    // store entry. An ordinary recorded turn in exactly the same folder is
+    // a positive control for the address check.
+    assert!(crate::desk_actions::desk_queue_destination(&store,&t.0.join("work"),id).is_err());
+    let ordinary=send_from(wren_turn(&t,"Ordinary fixture.","synthetic-model"),Origin::default()).unwrap();
+    finished(&ordinary.conversation_id);
+    assert!(crate::desk_actions::desk_queue_destination(&store,&t.0.join("work"),ordinary.turn.as_deref().unwrap()).is_ok());
 }
