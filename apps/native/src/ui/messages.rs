@@ -476,19 +476,22 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
         cloud_turn::in_thread(s, mission, p)
     };
     let self_teammate_id=owner.map(|t|t.id.as_str()).unwrap_or("");
-    let peer_turns=if middle{metas.iter().map(|meta|peer_thread::messages_for_mission(s,&meta.mission_id)).collect::<Vec<_>>()}else{Vec::new()};
+    let peer_turns=metas.iter().map(|meta|if middle{peer_thread::messages_for_mission(s,&meta.mission_id)}
+        else if let Some(snapshot)=snapshot{peer_thread::messages_for_snapshot(s,snapshot,&meta.mission_id)}
+        else{Vec::new()}).collect::<Vec<_>>();
     let peer_cards = locust_core::peer_thread::thread_peer_cards(&peer_turns);
     let emit_turn_peers = |mut messages: El, turn_idx: usize, before_work: bool| -> El {
-        if !middle{return messages;}
         let Some(mission_id) = metas.get(turn_idx).map(|m| m.mission_id.as_str()) else { return messages; };
         // What the turn handed out, under it and above the exchanges after its work (Thread.tsx `HandedOut`).
         if !before_work
-            && let Some(card) = peer_turns.get(turn_idx).and_then(|msgs| crate::handed_out::card(s, mission_id, msgs, p))
+            && let Some(card) = peer_turns.get(turn_idx).and_then(|msgs| if middle{crate::handed_out::card(s,mission_id,msgs,p)}else{crate::handed_out::card_beside(s,mission_id,msgs,p)})
         {
             messages = messages.child(card);
         }
         for card in peer_cards.iter().filter(|c| c.turn_index == turn_idx && c.before_work == before_work) {
-            for view in peer_thread::cards_for_mission(s, self_teammate_id, mission_id, &card.messages, p) {
+            let cards=if let Some(authority)=file_scope(Some(mission_id)){peer_thread::cards_beside(s,self_teammate_id,mission_id,&card.messages,p,&authority)}
+                else{peer_thread::cards_for_mission(s,self_teammate_id,mission_id,&card.messages,p)};
+            for view in cards {
                 messages = messages.child(view.key(card.key.clone()));
             }
         }
@@ -1231,7 +1234,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
             .child(live_thread_face_for(s,&live,p,owner,!middle))
             // The same live projection supplies the register, words and orb.
             .children(crate::look::orb::view(
-                "live-step-orb".into(), live.orb, crate::look::orb::Surface::Live, s, p.dark,
+                if middle{"live-step-orb".into()}else{format!("{conversation}/live-step-orb")}, live.orb, crate::look::orb::Surface::Live, s, p.dark,
             ).map(|orb| orb.mr(orb_margin)))
             // The headline is the label's hover title too, for a row that ellipsizes (lc-livestep__label's `title`).
             // The word sweeps (`.lc-sweep`): a painted word with a highlight passing over it, so it is never stale text.
@@ -1312,6 +1315,21 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     }
                     messages = messages.child(wrap);
                 }
+            } else if let Some((beside,_))=side
+                && let Some(steps)=live.plan.as_deref().filter(|steps|!steps.is_empty()) {
+                let address=crate::beside::BesideFiles::drawn(s,beside,metas.last().map(|meta|meta.mission_id.as_str()));
+                let state_key=format!("{conversation}/live-plan/{}",live.started_at);
+                let open=s.activity_open.get(&state_key).copied().unwrap_or(false);
+                let toggle=state_key.clone();
+                let started_at=live.started_at.clone();
+                line=line.child(plan_peek(step,open,&look,p).on_press(move|s:&mut State|{
+                    if address.active(s) && s.beside.as_ref().is_some_and(|b| b.running && b.live.as_ref().is_some_and(|live|live.started_at==started_at&&live.plan.as_ref().is_some_and(|steps|!steps.is_empty()))){
+                        if s.activity_open.remove(&toggle).is_none(){s.activity_open.insert(toggle.clone(),true);}
+                    }
+                }));
+                let mut wrap=col().key(format!("live-plan-wrap/{state_key}")).w_full().gap(4.0).child(line);
+                if open{wrap=wrap.child(crate::window_glass::frosted_surface(s,p.dark,live_plan_card(steps,&look)));}
+                messages=messages.child(wrap);
             } else {
                 // `.lc-livestep__note` takes the row's gap back (`margin-left: calc(-1 * var(--lc-space-4))`) and its
                 // `.lc-livestep__meta` gives it again (`margin-left: var(--lc-space-4)`): the note sits one gap after the

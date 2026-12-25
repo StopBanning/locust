@@ -65,9 +65,12 @@ pub(super) fn messages_for_mission(s: &State, mission_id: &str) -> Vec<PeerMsgVi
     let Some(pane) = &s.ledger else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    let links = &pane.snapshot.peer_links;
-    let indices = pane.snapshot.peer_link_index.as_ref().map(|index| index.get(mission_id).map_or(&[][..], Vec::as_slice));
+    messages_for_snapshot(s,&pane.snapshot,mission_id)
+}
+pub(super) fn messages_for_snapshot(s:&State,snapshot:&ledger::Snapshot,mission_id:&str)->Vec<PeerMsgView>{
+    let mut out=Vec::new();
+    let links=&snapshot.peer_links;
+    let indices=snapshot.peer_link_index.as_ref().map(|index| index.get(mission_id).map_or(&[][..], Vec::as_slice));
     let indexed = indices.into_iter().flatten().map(|&i| &links[i]);
     // Hand-built snapshots in tooling and tests have not come through the ledger reader.
     let legacy = indices.is_none().then_some(links.iter()).into_iter().flatten();
@@ -183,6 +186,12 @@ pub(super) fn cards_for_mission(
 }
 
 fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msgs: &[PeerMsgView], p: &Palette, now: i64) -> Vec<El> {
+    cards_at(s,self_teammate_id,mission_id,msgs,p,now,None)
+}
+pub(super) fn cards_beside(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p:&Palette,side:&super::beside::BesideFiles)->Vec<El>{
+    cards_at(s,self_teammate_id,mission_id,msgs,p,clock_seconds(),Some(side))
+}
+fn cards_at(s:&State,self_teammate_id:&str,mission_id:&str,msgs:&[PeerMsgView],p:&Palette,now:i64,side:Option<&super::beside::BesideFiles>)->Vec<El>{
     if msgs.is_empty() {
         return Vec::new();
     }
@@ -204,7 +213,7 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
 
     let mut out = Vec::new();
     for (peer_id, peer_name, group) in groups {
-        let toggle_key = format!("{mission_id}:{peer_id}");
+        let toggle_key = if let Some(side)=side{format!("{}/{mission_id}:{peer_id}",side.key_prefix())}else{format!("{mission_id}:{peer_id}")};
         let open = s
             .peer_thread_open
             .get(&toggle_key)
@@ -225,11 +234,14 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
 
         let tk = toggle_key.clone();
         let tk_by_key = tk.clone();
+        let side_press=side.cloned();
         let toggle = move |s: &mut State, key: &str| {
+            if side_press.as_ref().is_some_and(|side|!side.active(s)){return;}
             let current = s.peer_thread_open.get(key).copied()
                 .unwrap_or_else(|| locust_core::peer_thread::exchange_starts_open(count));
             s.peer_thread_open.insert(key.to_owned(), !current);
         };
+        let toggle_by_key=toggle.clone();
         let mut toggle_row = row()
             .key(format!("peer-toggle-{toggle_key}"))
             .w_full()
@@ -241,7 +253,7 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
             .hover(l.c("hover-surface"))
             .on_key(move |s: &mut State, event, tx| {
                 if event.key != Key::Enter || event.mods != rune::Mods::default() { return false; }
-                if !tx.key_repeat() { toggle(s, &tk_by_key); }
+                if !tx.key_repeat() { toggle_by_key(s, &tk_by_key); }
                 true
             })
             .on_press(move |s: &mut State| toggle(s, &tk))
@@ -273,6 +285,8 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
             .rev()
             .find(|m| m.direction == "received" && m.from_mission.is_some())
             .and_then(|m| m.from_mission.clone());
+        // BesideConversation.tsx:81 explicitly provides a no-op onOpenPeerRun.
+        let navigate=side.is_none();
         if let Some(origin_mission) = sender_mission {
             header_bar = header_bar.child(
                 crate::look::controls::button(
@@ -284,7 +298,7 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
                 .key(format!("peer-open-sender-{mission_id}-{peer_id}"))
                 .label(format!("Open {peer_name}'s conversation"))
                 .on_press_tx(move |s: &mut State, tx| {
-                    open_mission_by_id(s, origin_mission.clone(), tx);
+                    if navigate{open_mission_by_id(s, origin_mission.clone(), tx);}
                 }),
             );
         }
@@ -324,7 +338,7 @@ fn cards_for_mission_at(s: &State, self_teammate_id: &str, mission_id: &str, msg
                             .help("Open the conversation this message reached")
                             .hover(l.c("hover-surface"))
                             .on_press_tx(move |s: &mut State, tx| {
-                                open_mission_by_id(s, target_mission.clone(), tx);
+                                if navigate{open_mission_by_id(s, target_mission.clone(), tx);}
                             }),
                     );
                 } else {

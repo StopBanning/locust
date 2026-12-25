@@ -334,3 +334,37 @@ fn beside_finished_files_card_cannot_act_after_its_exact_receipt_changed() {
     assert!(rt.state.file_open_hold.is_some(),"the held old file row must not start a worker");
     assert!(rt.state.file_view.is_none());
 }
+
+#[test]
+fn beside_live_plan_opens_its_own_steps_without_a_middle_plan_change() {
+    let mut record=Record::new();
+    record.event("plan.updated",json!({"plan":{"plan":[{"step":"Find the cause","status":"completed"},{"step":"Fix the note","status":"in_progress"},{"step":"Check the result","status":"pending"}]}}));
+    let (mut rt,woke)=window(&record);
+    landed(&mut rt,&woke);
+    let button=rt.elements().into_iter().find(|e|!e.exiting&&e.label.as_deref()==Some("Show the plan, step 2 of 3")).expect("side live plan button");
+    let (x,y)=(button.rect[0]+button.rect[2]/2.,button.rect[1]+button.rect[3]/2.);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.02);
+    let card=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("live-plan-card")).expect("actual plan card");
+    assert!(rt.elements().iter().any(|e|e.path.starts_with(&card.path)&&e.label.as_deref()==Some("Fix the note")));
+    assert!(!rt.state.activity_open.keys().any(|key|key.starts_with("live-plan/")),"main's live-plan state is untouched");
+}
+
+#[test]
+fn beside_reads_its_own_peer_links_and_opens_only_its_peer_fold() {
+    let mut record=Record::new();
+    for n in 0..3{
+        record.lines.push(json!({"recordType":"mission.peer","link":{"direction":"received","messageId":format!("made-up-{n}"),
+            "peerTeammateId":"tm_peer","occurredAt":"2026-12-10T20:00:00Z"}}));
+    }
+    record.says("A note for them.",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    landed(&mut rt,&woke);
+    let toggle=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref().is_some_and(|key|key.starts_with("peer-toggle-beside/"))).expect("peer card from the side record");
+    assert_eq!(toggle.expanded,Some(false));
+    rt.state.peer_thread_open.insert(format!("{ID}:tm_peer"),false);
+    let (x,y)=(toggle.rect[0]+toggle.rect[2]/2.,toggle.rect[1]+toggle.rect[3]/2.);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.text.as_deref()==Some("This message is no longer in the workroom.")));
+    assert_eq!(rt.state.peer_thread_open.get(&format!("{ID}:tm_peer")),Some(&false));
+}
