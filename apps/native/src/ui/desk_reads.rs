@@ -21,6 +21,7 @@ pub(super) struct View {
     generation: u64,
     engine: Option<Arc<PresentationReads>>,
     held: HashMap<&'static str, DeskValue>,
+    changelog: Option<Arc<DeskValue>>,
     #[cfg(test)]
     pub(super) before_read: Option<Arc<dyn Fn(&str)+Send+Sync>>,
 }
@@ -29,6 +30,8 @@ pub(super) type Shared = Arc<Mutex<View>>;
 const LOCAL: &[&str] = &[
     "app:info", "keychain:asking", "login-item:get", "keep-running:get", "stay-awake:get", "scout:state",
     "runtime-discovery:get", "models:list", "queued-messages:read", "agent-accounts:call",
+    "app:changelog", "runtime:setup", "worktrees:list", "compare:reruns", "runtime-artifacts:list",
+    "github-issues:ready", "github-issues:remembered", "runtime-updates:read", "away:since",
 ];
 const HISTORY: &[&str] = &["mission-history:list", "mission-history:read"];
 const CHANGED: &str = "The folder or profile changed. Open Locust there again.";
@@ -52,8 +55,66 @@ pub(super) fn publish(s: &State, shared: &Shared) {
         ("login-item:get", value(json!({"openAtLogin":s.settings_panel.login_item.open_at_login,"available":s.settings_panel.login_item.available}))),
     ]);
     if let Some(scout) = &s.scout.state { held.insert("scout:state", value(scout.to_json())); }
+    if let Some(away)=&s.home.away {held.insert("away:since",value(json!({"since":away.since})));}
+    if let Some(copies)=s.settings_panel.own_copies.as_ref().filter(|c|s.home.folder_path.as_deref()==Some(c.folder.as_str()))
+        && engine.is_some(){
+        let worktrees:Vec<_>=copies.list.iter().map(|row|{
+            let mut v=json!({"teammateId":row.teammate_id,"branch":row.branch,"path":row.path,
+                "busy":crate::own_copies::busy(s,&row.teammate_id)});
+            if let Some(mate)=s.teammates.iter().find(|m|m.id==row.teammate_id){v["teammateName"]=json!(mate.name);}
+            v
+        }).collect();
+        let mut data=json!({"worktrees":worktrees});if let Some(reason)=&copies.reason{data["reason"]=json!(reason);}
+        held.insert("worktrees:list",value(json!({"ok":true,"data":data})));
+    }
+    if s.compare.reruns.is_some(){
+        let progress=s.compare.rerun_progress.lock().unwrap_or_else(|e|e.into_inner());
+        let rows:Vec<_>=progress.iter().map(|row|{let mut v=json!({"originId":row.origin_id,"run":row.run,"of":row.of,"step":row.step.as_str()});
+            if let Some(id)=&row.compare_id{v["compareId"]=json!(id);}v}).collect();
+        held.insert("compare:reruns",value(json!(rows)));
+    }
+    if s.settings_panel.artifacts_for.is_some(){
+        let rows:Vec<_>=s.settings_panel.artifacts.iter().map(|a|{let mut v=json!({"runtime":a.runtime,"kind":a.kind,"name":a.name,"path":a.path.to_string_lossy()});
+            if let Some(d)=&a.description{v["description"]=json!(d);}v}).collect();
+        held.insert("runtime-artifacts:list",value(json!(rows)));
+    }
+    if let Some((folder,ready))=&s.issues.ready && Some(folder.as_path())==scope.as_ref().and_then(|s|s.workspace.as_deref()){
+        held.insert("github-issues:ready",value(json!(ready)));
+    }
+    if let Some(at)=&s.agent_updates.state.checked_at{
+        use locust_core::agent_updates::Status;
+        let agents:Vec<_>=s.agent_updates.state.agents.iter().map(|agent|{
+            let status=match &agent.status{
+                Status::Current=>json!({"kind":"current"}),
+                Status::Waiting{version,why}=>json!({"kind":"waiting","version":version,"why":why.as_str()}),
+                Status::Updating{version}=>json!({"kind":"updating","version":version}),
+                Status::Updated{from,to,at}=>json!({"kind":"updated","from":from,"to":to,"at":at}),
+                Status::Failed{version,what,at}=>json!({"kind":"failed","version":version,"what":what,"at":at}),
+            };let mut row=json!({"runtime":agent.runtime,"installed":agent.installed,"status":status});
+            if let Some(latest)=&agent.latest{row["latest"]=json!(latest);}row
+        }).collect();
+        held.insert("runtime-updates:read",value(json!({"automatic":s.agent_updates.state.automatic,"checkedAt":at,"agents":agents})));
+    }
+
     let mut view = shared.lock().unwrap_or_else(|e|e.into_inner());
     if view.scope != scope { view.generation=view.generation.wrapping_add(1); }
+    // A shipped changelog is immutable. Reuse its actual launch receipt,
+    // rather than rebuilding all its Markdown on every window poll.
+    if s.home.changelog_read&&!s.home.current_version.is_empty(){
+        let already=view.scope==scope&&view.changelog.is_some();
+        let read=if already{view.changelog.clone().unwrap()}else{
+            let shown=|e:&crate::changelog::ChangelogEntry|{
+                let groups:Vec<_>=e.groups.iter().map(|g|{let mut r=json!({"text":g.text});if let Some(l)=&g.label{r["label"]=json!(l);}r}).collect();
+                let mut v=json!({"version":e.version,"groups":groups});if let Some(d)=&e.date{v["date"]=json!(d);}v
+            };
+            let mut v=json!({"version":s.home.current_version,"firstRun":s.home.seen_version.as_deref()!=Some(s.home.current_version.as_str()),
+                "entries":s.home.changelog.iter().map(shown).collect::<Vec<_>>(),"splash":s.home.splash_entries.iter().map(shown).collect::<Vec<_>>()});
+            if let Some(e)=s.home.changelog.iter().find(|e|e.version==s.home.current_version){v["body"]=json!(e.body);if let Some(d)=&e.date{v["date"]=json!(d);}}
+            Arc::new(value(v))
+        };
+        view.changelog=Some(read);
+    }else{view.changelog=None;}
+
     view.scope=scope;
     view.engine=engine;
     view.held=held;
@@ -67,38 +128,23 @@ fn owned(view: &View, store: &Store) -> Result<Scope,String> {
 /// Keep the scope lock out of the work. A delayed old profile/folder
 /// answer may never be sent under a newer project's identity.
 pub(super) fn in_scope<T>(shared: &Shared, store: &Store, work: impl FnOnce(Option<&Path>,bool,Option<&PresentationReads>,Option<DeskValue>) -> Result<T,String>, channel: &str) -> Result<T,String> {
-    let (scope,generation,engine,held) = {
+    let (scope,generation,engine,held,changelog) = {
         let view = shared.lock().unwrap_or_else(|e|e.into_inner());
-        (owned(&view,store)?,view.generation,view.engine.clone(),view.held.get(channel).cloned())
+        (owned(&view,store)?,view.generation,view.engine.clone(),view.held.get(channel).cloned(),view.changelog.clone())
     };
     #[cfg(test)]
     {
         let hook=shared.lock().unwrap_or_else(|e|e.into_inner()).before_read.clone();
         if let Some(hook)=hook{hook(channel);}
     }
+    let held=if channel=="app:changelog"{changelog.map(|v|(*v).clone())}else{held};
     let answer = work(scope.workspace.as_deref(),scope.made,engine.as_deref(),held);
     let view = shared.lock().unwrap_or_else(|e|e.into_inner());
     if view.generation != generation || owned(&view,store)? != scope { return Err(CHANGED.into()); }
     answer
 }
 
-fn read_json(path: &Path) -> Result<Option<Value>,String> {
-    use std::io::Read;
-    let file=match std::fs::File::open(path) {
-        Ok(f)=>f,
-        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
-        Err(_)=>return Err("The settings could not be read.".into()),
-    };
-    let mut bytes=Vec::new();
-    file.take(1_000_001).read_to_end(&mut bytes).map_err(|_|"The settings could not be read.")?;
-    if bytes.len()>1_000_000{return Err("The settings could not be read.".into());}
-    serde_json::from_slice(&bytes).map(Some).map_err(|_|"The settings could not be read.".into())
-}
-fn profile_json(store:&Store,name:&str)->Result<Option<Value>,String>{
-    let path=store.check(&store.root().join(name)).map_err(|_|"The settings could not be read.")?;
-    if let Some(v)=read_json(&path)? {return Ok(Some(v));}
-    read_json(&store.electron().join(name))
-}
+use locust_core::desk_reads::profile_json;
 fn read_switch(store:&Store,name:&str,key:&str)->Result<DeskValue,String>{
     let stored=profile_json(store,name)?;
     let on=match stored {None=>false,Some(v)=>v.as_object().and_then(|v|v.get(key)).and_then(Value::as_bool).ok_or("The setting could not be read.")?};
@@ -183,6 +229,24 @@ fn queue(store:&Store)->Result<DeskValue,String>{
     Ok(value(json!({"ok":true,"rows":saved["rows"]})))
 }
 
+// index.ts:9845–9861. This is the worker's existing public setup reader:
+// only names and checked source paths leave it, never settings or keys.
+fn runtime_setup(workspace:Option<&Path>)->Result<DeskValue,String>{
+    use locust_core::runtime_setup::{self,SetupOptions};
+    let home=std::env::var_os("HOME").or_else(||std::env::var_os("USERPROFILE")).map(PathBuf::from).ok_or("Local runtime setup could not be read.")?;
+    let read=runtime_setup::read_runtime_setup(&SetupOptions{workspace:workspace.map(Path::to_owned),home,read:&runtime_setup::read_from_disk,list:&runtime_setup::list_from_disk});
+    let runtimes:serde_json::Map<String,Value>=read.into_iter().map(|(id,r)|(id,json!({"mcpServers":r.mcp_servers,"hooks":r.hooks,"skills":r.skills,"agents":r.agents,"sources":r.sources,"unreadable":r.unreadable}))).collect();
+    let brief=workspace.and_then(|p|locust_core::teammate_setup::read_workspace_brief_text(p,None)).map(|b|json!({"lines":b.lines,"truncated":b.truncated})).unwrap_or(Value::Null);
+    Ok(value(json!({"ok":true,"data":{"runtimes":runtimes,"workspaceBrief":brief}})))
+}
+fn remembered(store:&Store,args:&[DeskValue])->Result<DeskValue,String>{
+    let [DeskValue::Json(v)]=args else{return Err("That conversation could not be read.".into());};
+    let mission=v["missionId"].as_str().filter(|id|locust_core::ledger::safe_id(id)).ok_or("That conversation could not be read.")?;
+    let Some(raw)=profile_json(store,locust_core::github_issues::ISSUE_ORIGINS_FILE)? else{return Ok(DeskValue::Undefined);};
+    let rows=raw.as_object().ok_or("The remembered issue could not be read.")?;
+    match rows.get(mission){None=>Ok(DeskValue::Undefined),Some(row)=>locust_core::github_issues::StartedIssue::from_json(row).map(|v|value(v.to_json())).ok_or_else(||"The remembered issue could not be read.".into())}
+}
+
 fn read_local(store:&Store,workspace:Option<&Path>,made:bool,held:Option<DeskValue>,channel:&str,args:&[DeskValue])->Result<DeskValue,String>{
     match channel {
         "app:info"=>app_info(store,workspace,made),
@@ -192,6 +256,8 @@ fn read_local(store:&Store,workspace:Option<&Path>,made:bool,held:Option<DeskVal
         "stay-awake:get"=>read_switch(store,locust_core::keep_awake::AWAKE_FILE,"stayAwake"),
         "queued-messages:read"=>queue(store),
         "agent-accounts:call"=>accounts(args),
+        "runtime:setup"=>runtime_setup(workspace),
+        "github-issues:remembered"=>remembered(store,args),
         _=>held.ok_or_else(||NOT_KNOWN.into()),
     }
 }

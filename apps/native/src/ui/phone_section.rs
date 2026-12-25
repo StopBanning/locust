@@ -3889,7 +3889,7 @@ mod tests {
         let browser=pair_desk_browser(&mut rt,&relay);
         rt.update(|s,_|{
             s.home.folder_path=Some(project.to_string_lossy().into_owned());
-            s.engine_presentation=Some(Arc::new(locust_core::engine_api::PresentationReads::default()));
+            s.engine_presentation=Some(Arc::new(locust_core::engine_api::PresentationReads{live_mission_ids:Some(vec![]),..Default::default()}));
             s.engine_presentation_known=true;s.engine_presentation_poll=true;
             poll_desk(s);
         });
@@ -3949,14 +3949,15 @@ mod tests {
             heard.recv_timeout(Duration::from_secs(30)).unwrap();
             rt.frame(0.05);assert!(rt.find("phone-switch").is_some());
             rt.key(rune::Key::Tab.into());rt.frame(0.05);
-            rt.update(|s,_|{s.home.folder_path=Some(second.to_string_lossy().into_owned());poll_desk(s);});
+            rt.update(|s,_|{s.home.folder_path=Some(second.to_string_lossy().into_owned());poll_desk(s);
+                s.home.folder_path=Some(first.to_string_lossy().into_owned());poll_desk(s);});
             assert!(job219_desk_answer(&relay,&browser,"held").is_none());
             release.send(()).unwrap();held.join().unwrap();
         });
         let answer=job219_desk_answer(&relay,&browser,"held").expect("refused old read");
         assert_eq!(answer["ok"],false,"{answer}");assert!(answer["message"].as_str().unwrap().contains("folder or profile changed"));
         desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"new","channel":"app:info","args":"[]"}]));
-        assert_eq!(job219_read_value(&relay,&browser,"new")["workspacePath"],second.to_string_lossy().as_ref());
+        assert_eq!(job219_read_value(&relay,&browser,"new")["workspacePath"],first.to_string_lossy().as_ref());
     }
 
     #[test]
