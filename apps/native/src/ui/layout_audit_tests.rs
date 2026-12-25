@@ -263,7 +263,7 @@ fn job226_layout_sweep_settings_pages(){
 
 fn routine_fixture(s:&mut State){
     routines_panel::scene(s);
-    s.routines.file["routines"][0]["steps"]=serde_json::json!(["Read an ordinary file and report."]);
+    s.routines.file["routines"][0]["steps"]=serde_json::json!(["Read C:/work/notes.txt and report."]);
     s.routines.file["routines"][0]["inputs"]=serde_json::json!([{"key":"topic","label":"Topic","kind":"text","required":true}]);
 }
 
