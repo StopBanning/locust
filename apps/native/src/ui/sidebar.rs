@@ -697,6 +697,19 @@ pub(crate) fn row_runtime<'a>(s: &'a State, item: &SidebarMission) -> Option<&'a
     }
 }
 
+/// CSS white-space:nowrap collapses ASCII whitespace in a title before
+/// its one line is ellipsized. Keep the actual recorded name and the row's
+/// accessible label untouched (shell.css:19998–20007,18648–18654).
+pub(super) fn conversation_row_title(title:&str)->std::borrow::Cow<'_,str> {
+    if !title.bytes().any(|b|b.is_ascii_whitespace()&&b!=b' ')
+        && !title.contains("  ") && !title.starts_with(' ') && !title.ends_with(' ')
+    {
+        std::borrow::Cow::Borrowed(title)
+    } else {
+        std::borrow::Cow::Owned(title.split_ascii_whitespace().collect::<Vec<_>>().join(" "))
+    }
+}
+
 fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> El {
     let l = crate::window_glass::sidebar_look(s, p.dark);
     let compare = undecided_comparison(s, item);
@@ -774,11 +787,12 @@ fn mission_row(s: &State, p: &Palette, item: &SidebarMission, picked: bool) -> E
     if working {
         s.view_memo.drew_shimmer();
     }
+    let drawn_title=conversation_row_title(&item.title);
     let name = if working {
-        crate::working_shimmer::title(&item.title, l.c("text-primary"), s.reduced_motion.get(), s.frame_clock, &s.peaks)
+        crate::working_shimmer::title(drawn_title.as_ref(), l.c("text-primary"), s.reduced_motion.get(), s.frame_clock, &s.peaks)
     } else {
         // `.lc-conv { color: var(--lc-text-secondary) }` at rest; `:hover` and `.is-active` raise it to text-name.
-        text(item.title.clone())
+        text(drawn_title.as_ref())
             .color(if picked { l.c("text-name") } else { l.c("text-secondary") })
             .group_color(l.c("text-name"))
     };

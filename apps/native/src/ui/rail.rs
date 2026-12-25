@@ -584,7 +584,7 @@ pub(super) fn flyout(s: &State, p: &Palette, top: f32) -> Option<El> {
                 line = line.child(sidebar::app_origin_mark(s, &l, format!("rail-app-{}", mission.mission_id)));
             }
             line = line.child(
-                text(mission.title.clone()).key(format!("rail-title-{}", mission.mission_id))
+                text(sidebar::conversation_row_title(&mission.title).as_ref()).key(format!("rail-title-{}", mission.mission_id))
                     .font(rune::TextStyle::new(crate::look::type_::RAIL_FLYOUT_CONVERSATION_PX, 400.0))
                     .color(if live || active { l.c("text-name") } else { l.c("text-secondary") })
                     .grow(1.0)
