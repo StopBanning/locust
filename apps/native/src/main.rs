@@ -3292,11 +3292,19 @@ fn land_reply(s: &mut State, teammate_id: &str, result: Result<Reply, String>, t
 /// A pressed notification opens its conversation (main/attention.ts). Its row may not be in the list yet: the list is
 /// read again and the open waits for it, for up to ten seconds.
 fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>) -> bool {
-    if let Some(id) = clicked {
+    if let Some(id) = &clicked {
         #[cfg(any(test, target_os = "macos"))]
         menu_bar::window::bring_forward(s);
         // A notification without a conversation only brings the window forward.
         if id.is_empty() { return true; }
+    }
+    open_notification_target(s, tx, clicked)
+}
+
+// A Dock reopen owns its own show/focus receipt. Share just the choice and
+// the ledger read; a notification's focus action must not consume that receipt.
+fn open_notification_target(s: &mut State, tx: &mut Tx, clicked: Option<String>) -> bool {
+    if let Some(id) = clicked {
         s.open_when_listed = Some((id, std::time::Instant::now() + Duration::from_secs(10)));
         refresh_recent(s);
     }

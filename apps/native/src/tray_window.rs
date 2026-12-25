@@ -220,7 +220,7 @@ pub(crate) fn reopen(s: &mut State, _has_visible: bool, tx: &mut Tx) -> bool {
             && (s.ledger.as_ref().is_some_and(|pane| pane.snapshot.tip == id)
                 || crate::selected_conversation(s).is_some_and(|(_, conv)| conv.conversation_id.as_deref() == Some(id)));
         if !already_open {
-            crate::open_pressed_notification(s, tx, Some(id.to_owned()));
+            crate::open_notification_target(s, tx, Some(id.to_owned()));
         }
     }
     let Some(tray) = &mut s.quit_guard.tray else { return false };
