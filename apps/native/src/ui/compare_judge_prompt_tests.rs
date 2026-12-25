@@ -1211,6 +1211,14 @@ fn job224_mounted_draft_deadline_stops_once_holds_on_unknown_and_reopens_after_o
     assert_eq!(&*engine.6.lock().unwrap(),&["fixture_judge_1"]);
     assert!(rt.state.compare.drafting,"unknown owner is not an ended draft");
     assert!(matches!(locust_core::compare::begin_operation(&store,&id),Err(why) if why==locust_core::compare::OPERATION_BUSY));
+    settle(&mut rt);press(&mut rt,"compare-check-draft");
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while rt.state.compare.draft_resolution.is_some(){
+        assert!(std::time::Instant::now()<until,"explicit draft check did not return");
+        rt.update(|s,_|{poll(s);});std::thread::yield_now();
+    }
+    assert!(rt.state.compare.drafting);
+    assert_eq!(&*engine.6.lock().unwrap(),&["fixture_judge_1"],"the check never sends Stop again");
     // The next engine presentation reports a recovered known absence;
     // the exact fresh owner read, not the missing ledger, releases it.
     *engine.5.lock().unwrap()=Some(Ok(vec![]));
