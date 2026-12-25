@@ -44,6 +44,30 @@ const NOT_KNOWN: &str = "Locust on your computer has not read that yet.";
 fn value(v: Value) -> DeskValue { DeskValue::Json(v) }
 fn fail(code: &str, message: &str) -> DeskValue { value(json!({"ok":false,"error":{"code":code,"message":message}})) }
 
+// A held update can come from a private feed. Its URL is not a browser
+// credential: never forward user info, a query or a fragment, nor turn
+// an unsafe address into a different (apparently usable) download.
+fn public_update_url(raw: &str) -> Option<&str> {
+    let parsed = url::Url::parse(raw).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") || !parsed.has_host() { return None; }
+    if !parsed.username().is_empty() || parsed.password().is_some() { return None; }
+    if parsed.query().is_some() || parsed.fragment().is_some() { return None; }
+    if raw.chars().any(char::is_control) || locust_core::secrets::redact_secrets(raw) != raw { return None; }
+    Some(raw)
+}
+
+fn public_held_words(raw: &str) -> String {
+    static ADDRESSES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let addresses = ADDRESSES.get_or_init(|| regex::Regex::new(r#"(?i)[a-z][a-z0-9+.-]*://[^\s<>"']+"#).expect("address pattern"));
+    // Keep ordinary words and public URLs unchanged. A private address
+    // is omitted whole, not stripped into a different address.
+    let public = addresses.replace_all(raw, |caps: &regex::Captures<'_>| {
+        public_update_url(&caps[0]).map(str::to_owned).unwrap_or_else(|| "[redacted]".into())
+    });
+    locust_core::secrets::redact_secrets(&public)
+}
+
+
 // The window only builds JSON for changed public answers. Large receipts
 // (Scout, changelog, installed artifacts, background runs) are not cloned
 // or serialized afresh just because an unrelated data wake landed.
@@ -182,17 +206,17 @@ pub(super) fn publish(s: &State, shared: &Shared) {
     if !same_context {
         let context=context.map(|(tip,reading)|(tip.to_owned(),reading.clone()));
         held.context.set(context.as_ref(), |(mission, breakdown)| {
-            let categories: Vec<_> = breakdown.categories.iter().map(|c| json!({"name":c.name,"tokens":c.tokens})).collect();
+            let categories: Vec<_> = breakdown.categories.iter().map(|c| json!({"name":public_held_words(&c.name),"tokens":c.tokens})).collect();
             // Internal scope tag is stripped before the answer goes over the link.
             value(json!({"missionId":mission,"breakdown":{"categories":categories,"used":breakdown.used,"window":breakdown.window}}))
         });
     }
     held.app_update.set(s.settings_panel.update_service.as_ref().map(|_| &s.settings_panel.update), |state| {
-        let mut data=json!({"phase":state.phase.as_str(),"currentVersion":state.current_version,"everyBuild":state.every_build});
-        if let Some(version)=&state.available_version {data["availableVersion"]=json!(version);}
-        if let Some(url)=&state.download_url {data["downloadUrl"]=json!(url);}
+        let mut data=json!({"phase":state.phase.as_str(),"currentVersion":public_held_words(&state.current_version),"everyBuild":state.every_build});
+        if let Some(version)=&state.available_version {data["availableVersion"]=json!(public_held_words(version));}
+        if let Some(url)=state.download_url.as_deref().and_then(public_update_url) {data["downloadUrl"]=json!(url);}
         if let Some(percent)=state.percent {data["percent"]=json!(percent);}
-        if let Some(message)=&state.message {data["message"]=json!(message);}
+        if let Some(message)=&state.message {data["message"]=json!(public_held_words(message));}
         // "no-feed" is Native's additional unsupported reason; Electron's
         // response enum cannot represent it. Unsupported itself remains true.
         if let Some(why)=state.held_back.filter(|why|*why!=locust_core::updates::HeldBack::NoFeed) {data["heldBack"]=json!(why.as_str());}

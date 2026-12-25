@@ -356,6 +356,16 @@ fn job223_d_browser_context_uses_only_the_held_finished_mission_and_never_an_anc
     });
     desk_frame(&relay,&browser,11,json!([frame("other-project",json!(["m_tip"]))]));
     job223_d_wait_for_held_read(&relay,&browser,"other-project");assert_eq!(job219_read_value(&relay,&browser,"other-project"),none);
+    rt.update(|s,_|{
+        let label="Bearer synthetic-private-category-credential";
+        let private=ClaudeContextBreakdown{categories:vec![ContextCategory::new(label,24_500)],used:24_500,window:200_000};
+        crate::runtime_commands_ui::held_context_fixture(s,"m_anchor","m_tip",private);
+        mirror_desk(s);
+    });
+    desk_frame(&relay,&browser,12,json!([frame("context-private",json!(["m_tip"]))]));
+    job223_d_wait_for_held_read(&relay,&browser,"context-private");
+    assert_eq!(job219_read_value(&relay,&browser,"context-private"),json!({"categories":[{"name":"Bearer [redacted]","tokens":24500}],"used":24500,"window":200000}));
+
 }
 
 // index.ts:9599–9605,6843–6846. Here the browser may read what this
@@ -453,4 +463,42 @@ fn job223_d_browser_update_and_github_versions_are_held_receipts_not_new_checks(
     });
     send(7,&["copy"],json!([call("copy","app:update-check",json!([]))]));
     assert_eq!(job219_read_value(&relay,&browser,"copy")["data"]["heldBack"],"copy");
+    // Feed addresses may include private credentials. Their desktop
+    // receipt remains untouched, but none become a download for a browser.
+    let private_urls=[
+        "https://fixture@downloads.example.invalid/update.deb",
+        "https://fixture:short@downloads.example.invalid/update.deb",
+        "https://downloads.example.invalid/update.deb?x=synthetic-private",
+        "https://downloads.example.invalid/update.deb#synthetic-private",
+        "ftp://downloads.example.invalid/update.deb",
+        "https://downloads.example.invalid/up\ndate.deb",
+        "https://downloads.example.invalid/ghp_abcdefghijklmnopqrstuvwxyz0123456789/update.deb", // made-up; public-guard: allow
+        "relative/update.deb",
+    ];
+    for (i,private) in private_urls.iter().enumerate(){
+        rt.update(|s,_|{
+            s.settings_panel.update=service.state();
+            s.settings_panel.update.download_url=Some((*private).into());
+            s.settings_panel.update.message=Some("The update check failed: https://downloads.example.invalid/update.deb?x=synthetic-private; Bearer synthetic-private-message-credential".into());
+            s.settings_panel.update.current_version="Bearer synthetic-private-current-credential".into();
+            s.settings_panel.update.available_version=Some("Bearer synthetic-private-available-credential".into());
+            mirror_desk(s);
+        });
+        let id=format!("private-{i}");
+        send(8+i as u64,&[&id],json!([call(&id,"app:update-check",json!([]))]));
+        let data=job219_read_value(&relay,&browser,&id)["data"].clone();
+        assert!(data.get("downloadUrl").is_none(),"unsafe URL is omitted: {private}");
+        assert_eq!(data["message"],"The update check failed: [redacted] Bearer [redacted]");
+        assert_eq!(data["currentVersion"],"Bearer [redacted]");
+        assert_eq!(data["availableVersion"],"Bearer [redacted]");
+    }
+    rt.update(|s,_|{
+        s.settings_panel.update=service.state();
+        s.settings_panel.update.message=Some("Read https://downloads.example.invalid/help for details.".into());
+        mirror_desk(s);
+    });
+    send(16,&["public-msg"],json!([call("public-msg","app:update-check",json!([]))]));
+    assert_eq!(job219_read_value(&relay,&browser,"public-msg")["data"]["message"],"Read https://downloads.example.invalid/help for details.");
+    assert_eq!(count.load(Ordering::SeqCst),1);
+
 }
