@@ -250,3 +250,47 @@ fn a_tile_and_look_for_changes_name_the_pack_in_the_box_and_a_keep_empties_it() 
     assert_eq!(rt.state.skills_from_github.link.text, "mattpocock/skills", "Look for changes names the pack too");
     settle(&mut rt);
 }
+
+// SkillsFromGitHub.tsx:108–113,215–221: pack, repository and bulk pick are
+// buttons. The repository opener and transport here are existing local fakes.
+#[test]
+fn job227_skill_pack_repository_and_pick_all_are_keyboard_controls() {
+    let (_temp,mut s)=with_store();
+    s.skills_from_github.client=Some(Arc::new(Pack));
+    s.reduced_motion.set(true);
+    let mut rt=Box::new(page(s));rt.set_tab_visits_controls(true);
+    fn tab_to(rt:&mut Runtime<State>,key:&str){
+        for _ in 0..400{
+            if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some(key)){return;}
+            rt.key(rune::Key::Tab.into());rt.frame(0.016);
+        }
+        panic!("Tab never reached {key}");
+    }
+    let repo="skills-repo-mattpocock/skills";
+    let pack="skills-pack-mattpocock/skills";
+    tab_to(&mut rt,repo);
+    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+    assert_eq!(rt.state.skills_from_github.opened,["https://github.com/mattpocock/skills"]);
+    tab_to(&mut rt,pack);
+    rt.key(rune::Key::Text(" ".into()).into());rt.frame(0.016);
+    settle(&mut rt);
+    assert_eq!(rt.state.skills_from_github.preview.as_ref().unwrap().source,"mattpocock/skills");
+    // Add a second keepable skill to the fake returned preview; picking
+    // changes only the offer, never Keep or any installation.
+    rt.update(|s,_|{
+        let preview=s.skills_from_github.preview.as_mut().unwrap();
+        let mut second=preview.skills.iter().find(|skill|skill.held.is_none()).unwrap().clone();
+        second.name="inspect".into();second.folder="skills/inspect".into();
+        preview.skills.push(second);
+    });rt.frame(0.016);
+    tab_to(&mut rt,"skills-pick-all");
+    rt.key(rune::Key::Enter.into());rt.frame(0.016);
+    assert_eq!(rt.state.skills_from_github.picked.len(),2);
+    rt.key(rune::Key::Text(" ".into()).into());rt.frame(0.016);
+    assert!(rt.state.skills_from_github.picked.is_empty());
+    rt.update(|s,_|s.skills_from_github.busy=Some(LOOKING));rt.frame(0.016);
+    let button=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(pack)).unwrap();
+    assert!(button.disabled&&!button.focusable);
+    let store=rt.state.data.as_ref().unwrap();
+    assert!(SkillLibrary::for_store(store,Box::new(Offline)).list().is_empty());
+}

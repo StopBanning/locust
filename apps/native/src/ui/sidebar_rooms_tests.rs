@@ -306,3 +306,16 @@ fn job207_project_menu_hover_says_rename_or_remove() {
     let menu = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("group-menu-g_test")).unwrap();
     assert_eq!(menu.help.as_deref(), Some("Rename or remove this project"));
 }
+
+// Sidebar.tsx:817–832: the same room can be reached via its sidebar button.
+#[test]
+fn job227_sidebar_room_row_activates_by_tab_and_space() {
+    let mut rt=Box::new(release_sidebar("completed"));rt.set_tab_visits_controls(true);
+    for _ in 0..200{
+        if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some("sidebar-room-room_release")){break;}
+        rt.key(rune::Key::Tab.into());rt.frame(0.016);
+    }
+    assert!(rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.key.as_deref()==Some("sidebar-room-room_release")));
+    rt.key(rune::Key::Text(" ".into()).into());rt.frame(0.016);
+    assert!(matches!(&rt.state.rooms.active,crate::room_screen::RoomView::Room(id) if id=="room_release"));
+}

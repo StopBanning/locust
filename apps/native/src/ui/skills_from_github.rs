@@ -390,7 +390,8 @@ fn link_words(label: String, key: String, over: Option<&str>, p: &Palette) -> El
     let hot = over == Some(&key);
     let mark = hot.then(|| rune::Span::new(0, label.len()).underline(p.text));
     text(label).font(type_::LABEL).color(if hot { p.text } else { p.secondary })
-        .spans(mark.into_iter().collect::<Vec<_>>()).key(key.clone()).role("button")
+        .spans(mark.into_iter().collect::<Vec<_>>()).key(key.clone()).role("button").focusable(true)
+        .focus_ring(2.0, 2.0, Look::of(p).c("focus-ring"))
         .on_hover_change(move |s: &mut State, inside, _| {
             let over = &mut s.skills_from_github.over_link;
             if inside {
@@ -420,7 +421,7 @@ fn tile(pack: &'static Pack, meta: String, busy: bool, over: Option<&str>, p: &P
     if busy {
         look = look.disabled(true).layer_opacity(0.6);
     } else {
-        look = look.on_press(move |s: &mut State| look_at(s, pack.source));
+        look = look.focusable(true).focus_ring(2.0, 2.0, Look::of(p).c("focus-ring")).on_press(move |s: &mut State| look_at(s, pack.source));
     }
     row().w_full().py(10.0).center_y().gap(20.0).child(look).child(
         link_words(format!("Repository: {}", pack.source), format!("skills-repo-{}", pack.source), over, p)

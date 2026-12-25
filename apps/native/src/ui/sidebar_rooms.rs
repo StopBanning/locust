@@ -122,7 +122,7 @@ pub(super) fn room_row(s: &State, p: &Palette, room: &PublicRoom, answers: &[&Si
         .radius(crate::look::shape::SIDEBAR_ROOMS_ROOM_ROW_CORNER)
         .fill(if here { l.c("bg-selected") } else { crate::window_glass::sidebar_row_ground(s, p) })
         .hover(l.c("hover-surface"))
-        .role("button")
+        .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
         .label(room.name.clone())
         .description(format!("{}: a room with {}", room.name, members.join(" and ")))
         .help(format!("Open {}", room.name))

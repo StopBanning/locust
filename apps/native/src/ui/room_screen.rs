@@ -1150,7 +1150,7 @@ fn view_list_at(s: &State, p: &Palette, l: &Look, now_ms: i64) -> El {
                     .fill(l.c("bg-raised"))
                     .border(1.0, l.c("border-card"))
                     .hover(l.c("hover-surface"))
-                    .role("button")
+                    .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
                     .label(room.name.clone())
                     .child(text(room.name.clone()).font(rune::TextStyle { weight: 500.0, ..l.ty.control }).color(l.c("text-name")))
                     .child(text(meta).font(l.ty.mono).color(l.c("text-muted")).truncate())

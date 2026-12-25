@@ -891,3 +891,68 @@ fn cost_cell_carries_electron_hover_title_in_wide_and_narrow_rows() {
         Some("What the runtime reported this run cost")
     );
 }
+
+// Screens.tsx:397–418,448–460,545–559: native buttons and the separate checkbox
+// are all keyboard controls. The destructive action is only visited, never pressed.
+#[test]
+fn job227_missions_selection_and_filters_are_real_keyboard_controls() {
+    let mut s=State::default();
+    s.demo=true;
+    s.reduced_motion.set(true);
+    s.teammates=vec![wren()];
+    six(&mut s);
+    s.mission_owners.insert("c6".into(),"other".into());
+    s.missions.owner=Some("tm_wren".into());
+    let mut rt=Box::new(drawn(s));
+    rt.set_tab_visits_controls(true);
+    fn tab_to(rt:&mut Runtime<State>,key:&str){
+        for _ in 0..120{
+            if rt.elements().iter().any(|e|!e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some(key)){return;}
+            rt.key(Key::Tab.into());rt.frame(0.016);
+        }
+        panic!("Tab never reached {key}");
+    }
+    fn activate(rt:&mut Runtime<State>,key:Key){rt.key(key.into());rt.frame(0.016);}
+    tab_to(&mut rt,"missions-everyone");
+    activate(&mut rt,Key::Enter);
+    assert!(rt.state.missions.owner.is_none()&&has(&rt,"missions-row-c6"));
+    tab_to(&mut rt,"missions-filter-running");
+    activate(&mut rt,Key::Text(" ".into()));
+    assert_eq!(rt.state.missions.filter,"Running");
+    assert!(rows(&rt).is_empty());
+    tab_to(&mut rt,"missions-filter-all");
+    activate(&mut rt,Key::Enter);
+    assert_eq!(rows(&rt).len(),6);
+    tab_to(&mut rt,"missions-pick-c1");
+    activate(&mut rt,Key::Text(" ".into()));
+    assert_eq!(said(&rt,"missions-pickbar-count"),"1 selected");
+    tab_to(&mut rt,"missions-select-all");
+    activate(&mut rt,Key::Enter);
+    assert_eq!(said(&rt,"missions-pickbar-count"),"6 selected");
+    tab_to(&mut rt,"missions-delete"); // no activation
+    assert!(!rt.state.missions.armed);
+    rt.update(|s,_|s.conversation_delete_waiting=true);rt.frame(0.016);
+    assert!(element(&rt,"missions-delete").disabled&&!element(&rt,"missions-delete").focusable);
+    rt.update(|s,_|s.conversation_delete_waiting=false);rt.frame(0.016);
+    tab_to(&mut rt,"missions-clear");
+    activate(&mut rt,Key::Text(" ".into()));
+    assert!(rt.state.missions.picked.is_empty()&&!has(&rt,"missions-pickbar"));
+    assert_eq!(rows(&rt).len(),6);
+}
+
+// Screens.tsx:554–559: the conversation title button opens its actual newest turn.
+// Use the existing all-local temporary ledger fixture; no run starts.
+#[test]
+fn job227_missions_conversation_opens_with_keyboard_activation() {
+    let (_dirs,_store,_ledger,_hook,rt)=with_records(six);
+    let mut rt=Box::new(rt);
+    rt.set_tab_visits_controls(true);
+    for _ in 0..120 {
+        if rt.elements().iter().any(|e| !e.exiting&&e.focused&&e.focus_visible&&e.key.as_deref()==Some("missions-open-c2")){break;}
+        rt.key(Key::Tab.into());rt.frame(0.016);
+    }
+    assert!(element(&rt,"missions-open-c2").focused);
+    rt.key(Key::Enter.into());rt.frame(0.016);
+    assert!(crate::pages::is(&rt.state,crate::pages::Page::Conversation));
+    assert_eq!(rt.state.ledger.as_ref().and_then(|pane|pane.conversation.conversation_id.as_deref()),Some("c2"));
+}

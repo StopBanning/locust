@@ -404,7 +404,7 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
             .px(l.t.px("space-4")).py(4.0).radius(l.t.px("radius-control"))
             .border(1.0, l.c("red-border"))
             .fill(if armed { l.c("red-tint") } else { Color::TRANSPARENT })
-            .role("button").label(delete_words.clone())
+            .role("button").label(delete_words.clone()).focusable(!s.conversation_delete_waiting).focus_ring(2.0, 2.0, l.c("focus-ring"))
             .child(text(delete_words).font(caption).color(l.c("red-text")));
         let delete = if s.conversation_delete_waiting {
             delete.disabled(true).cursor(rune::Cursor::Default).hit()
@@ -431,7 +431,7 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
                 .child(text(format!("{count} selected")).key("missions-pickbar-count").font(l.ty.body).color(l.c("text-name")))
                 .child(
                     text("Clear".to_owned())
-                        .key("missions-clear")
+                        .key("missions-clear").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
                         .font(caption)
                         .color(l.c("text-muted"))
                         .hover_group()
@@ -444,7 +444,7 @@ pub(crate) fn view_with_viewport(s: &State, p: &Palette, narrow: bool, viewport_
                 )
                 .child(
                     text(select_words)
-                        .key("missions-select-all")
+                        .key("missions-select-all").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
                         .font(caption)
                         .color(l.c("text-muted"))
                         .hover_group()
@@ -528,7 +528,7 @@ fn filter_chip(l: &crate::look::controls::Look, label: &str, on: bool) -> El {
         .fill(if on { l.c("bg-bubble-user") } else { Color::TRANSPARENT })
         .border(1.0, if on { l.c("border-card") } else { Color::TRANSPARENT })
         .border_layout()
-        .role("button")
+        .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
         .label(label.to_owned())
         .child(text(label.to_owned()).font(type_::BODY).color(l.c(if on { "text-primary" } else { "text-muted" })));
     if on { chip } else { chip.hover(l.c("bg-raised-2")) }
@@ -759,7 +759,7 @@ fn mission_row(
         .min_w(0.0)
         .px(l.t.px("space-6"))
         .py(13.0)
-        .role("button")
+        .role("button").focusable(true).focus_ring(2.0, 2.0, l.c("focus-ring"))
         .label(entry.title.clone())
         .on_press_tx(move |s: &mut State, tx| open_row(s, &leaf, tx));
     let button = if narrow {
