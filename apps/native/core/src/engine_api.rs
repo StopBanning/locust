@@ -172,6 +172,9 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn running_now(&self) -> Result<Vec<String>, String> {
         Ok(self.running())
     }
+    /// A quit check must include admission work not yet in the named
+    /// running list. Explicit stand-ins can supply their own fresh read.
+    fn quit_running_now(&self)->Result<Vec<String>,String>{self.running_now()}
     /// Exact live mission addresses, fresh at the destructive action. An
     /// older owner/stand-in that knows aliases alone cannot authorize Keep.
     fn running_missions_now(&self)->Result<Vec<String>,String>{
@@ -383,6 +386,7 @@ impl EngineApi for InProcess {
     fn running(&self) -> Vec<String> {
         native::running_ids()
     }
+    fn quit_running_now(&self)->Result<Vec<String>,String>{native::running_for_quit()}
     fn running_with_live_missions(&self) -> (Vec<String>, Option<Vec<String>>) {
         let (running, live) = native::running_with_live_mission_ids();
         (running, Some(live))

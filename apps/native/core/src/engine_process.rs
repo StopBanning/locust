@@ -555,6 +555,7 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
                 .word(),
         )),
         "running" => Ok(json!(engine.running())),
+        "quit-running" => engine.quit_running_now().map(|ids|json!(ids)),
         "running-missions" => engine.running_missions_now().map(|ids|json!(ids)),
 
         "running_checks" => Ok(json!(engine.running_checks())),
@@ -759,10 +760,12 @@ fn request_was(line: &str, op: &str) -> bool {
 
 /// Ask directly for the current list. Treat malformed engine replies like a failed read, not an empty list.
 #[cfg(any(unix, test))]
-fn running_now(call: impl FnOnce(Value) -> Result<Value, String>) -> Result<Vec<String>, String> {
-    serde_json::from_value(call(json!({"op": "running"}))?)
+fn read_running(op:&str,call:impl FnOnce(Value)->Result<Value,String>)->Result<Vec<String>,String>{
+    serde_json::from_value(call(json!({"op":op}))?)
         .map_err(|_| "Locust's engine gave an answer that could not be read.".into())
 }
+#[cfg(test)]
+fn running_now(call:impl FnOnce(Value)->Result<Value,String>)->Result<Vec<String>,String>{read_running("running",call)}
 
 #[cfg(test)]
 #[test]
@@ -775,6 +778,24 @@ fn worktree_removal_asks_the_engine_for_current_running_ids_and_requires_a_valid
     assert!(running_now(|_| Ok(json!(null))).is_err());
     assert!(running_now(|_| Ok(json!(["m_live", 0]))).is_err());
     assert_eq!(running_now(|_| Err("Connection lost.".into())), Err("Connection lost.".into()));
+}
+
+#[cfg(test)]
+#[test]
+fn job224_quit_read_must_be_fresh_and_never_fallback_to_an_old_empty_answer(){
+    // Same request/response decoder and owner handler as the real bounded
+    // socket exchange; no external service or real shutdown.
+    let _hook=crate::native::hooks::no_saved_rules();
+    assert_eq!(read_running("quit-running",|request|{
+        assert_eq!(request,json!({"op":"quit-running"}));
+        let reply=answer(&InProcess,&request);
+        if let Some(error)=reply["error"].as_str(){Err(error.into())}else{Ok(reply["ok"].clone())}
+    }),Ok(vec![]));
+    assert!(read_running("quit-running",|_|Ok(json!(null))).is_err());
+    assert!(read_running("quit-running",|_|Ok(json!(["fixture",0]))).is_err());
+    let old="The engine does not know the request quit-running.";
+    assert_eq!(read_running("quit-running",|_|Err(old.into())),Err(old.into()));
+    assert_eq!(read_running("quit-running",|_|Err("Connection lost.".into())),Err("Connection lost.".into()));
 }
 
 /// A running engine: the lock it holds and the socket it answers on.
@@ -1321,6 +1342,30 @@ impl Client {
         asked
     }
 
+    fn bounded_running_read(&self, op:&str) -> Result<Vec<String>, String> {
+        #[cfg(unix)]
+        {
+            read_running(op,|request| {
+                // A destructive press needs fresh evidence. Do not wait out an
+                // engine restart or the ordinary request budget: unknown is a refusal.
+                let socket = UnixStream::connect(&self.inner.socket).map_err(|e| e.to_string())?;
+                let mut line = Line::open(socket)?;
+                const REMOVAL_CHECK_BUDGET: Duration = Duration::from_millis(500);
+                line.stream.set_read_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
+                line.stream.set_write_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
+                let reply = line.exchange(&request)?;
+                if let Some(error) = reply.get("error").and_then(Value::as_str) {
+                    return Err(error.into());
+                }
+                Ok(reply["ok"].clone())
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _=op;
+            Err("Locust's engine is not running.".to_string())
+        }
+    }
     fn call(&self, request: Value) -> Result<Value, String> {
         self.inner.call(request)
     }
@@ -1696,29 +1741,8 @@ impl EngineApi for Client {
     fn running(&self) -> Vec<String> {
         self.reads().map(|r| r.running.clone()).unwrap_or_default()
     }
-    fn running_now(&self) -> Result<Vec<String>, String> {
-        #[cfg(unix)]
-        {
-            running_now(|request| {
-                // This check runs immediately before removal on a press. Do not wait out an engine restart or
-                // the ordinary request budget when it is unavailable: keep the copy and let the person retry.
-                let socket = UnixStream::connect(&self.inner.socket).map_err(|e| e.to_string())?;
-                let mut line = Line::open(socket)?;
-                const REMOVAL_CHECK_BUDGET: Duration = Duration::from_millis(500);
-                line.stream.set_read_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
-                line.stream.set_write_timeout(Some(REMOVAL_CHECK_BUDGET)).map_err(|e| e.to_string())?;
-                let reply = line.exchange(&request)?;
-                if let Some(error) = reply.get("error").and_then(Value::as_str) {
-                    return Err(error.into());
-                }
-                Ok(reply["ok"].clone())
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            Err("Locust's engine is not running.".to_string())
-        }
-    }
+    fn running_now(&self)->Result<Vec<String>,String>{self.bounded_running_read("running")}
+    fn quit_running_now(&self)->Result<Vec<String>,String>{self.bounded_running_read("quit-running")}
     fn running_missions_now(&self)->Result<Vec<String>,String>{
         let answer=self.call(json!({"op":"running-missions"}))?;
         answer.as_array().and_then(|ids|ids.iter().map(|id|id.as_str().filter(|id|crate::ledger::safe_id(id)).map(str::to_owned)).collect())
