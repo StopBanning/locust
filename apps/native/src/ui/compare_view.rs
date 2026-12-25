@@ -35,6 +35,7 @@ use locust_core::native::{self, Origin, SlotOrigin};
 use locust_core::routine_copy::BringIn;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -3220,8 +3221,9 @@ pub(super) fn poll(s: &mut State) -> bool {
             let known=s.engine_presentation_known.then(||s.engine_presentation.as_ref()).flatten()
                 .and_then(|reads|reads.live_mission_ids.as_ref()).map(|ids|ids.contains(&draft_id));
             if known==Some(true){wait.seen_live=true;wait.checked_absence=false;}
+            if known.is_none(){wait.checked_absence=false;}
             let expired=Instant::now()>=wait.deadline&&!wait.stop_sent;
-            let absent=known==Some(false)&&wait.seen_live&&!wait.checked_absence;
+            let absent=known==Some(false)&&(wait.seen_live||wait.stop_sent)&&!wait.checked_absence;
             if s.compare.draft_resolution.is_none()&&(expired||absent){
                 if expired{wait.stop_sent=true;}
                 wait.checked_absence=true;
