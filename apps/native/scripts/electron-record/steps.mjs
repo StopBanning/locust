@@ -100,6 +100,14 @@ const late=(runtime,id,command,title,endCommand,endTitle)=>{
 synthetic('codex','fill-late-command-title',late('codex','late1',undefined,undefined,'git status','Check the repository'))
 synthetic('codex','keep-start-command-title',late('codex','late2','git status','Check the repository','rg --files','Wrong later title'))
 synthetic('codex','keep-start-command',late('codex','late3','git status',undefined,'rg --files',undefined))
+// Isolated edge witnesses: no second entry or title can mask a lost
+// completion, command kind, helper, failure tone or unknown tool.
+synthetic('codex','fill-late-command-alone',late('codex','late4',undefined,undefined,'git status',undefined))
+synthetic('codex','typed-command-edit-alone',call('codex','odd','command_execution','sed -i s/a/b/ src/a.ts'))
+synthetic('codex','typed-patch-alone',call('codex','odd','tool','src/a.ts',{patch}))
+synthetic('cursor','failed-tool-alone',call('cursor','readToolCall','read','src/a.ts',{end:'tool.failed',output:'The file could not be read.'}))
+synthetic('claude','helper-alone',call('claude','Agent','tool_use','Inspect files'))
+synthetic('acp','unknown-tool-alone',call('acp','mystery','other',undefined))
 for(const c of cases){
  for(const running of [false,true]){
   let events=c.events.filter(e=>!running||!['run.completed','run.failed','run.cancelled'].includes(e.type))
