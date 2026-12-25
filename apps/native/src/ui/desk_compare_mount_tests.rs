@@ -23,7 +23,7 @@ fn job220_desk_comparison_reads_reach_the_registered_worker_and_keep_the_browser
     let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store,&relay));
     click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
     let browser=pair_desk_browser(&mut rt,&relay);
-    rt.update(|s,_|{s.home.folder_path=Some(project.to_string_lossy().into_owned());poll_desk(s);});
+    rt.update(|s,_|{s.home.folder_path=Some(project.to_string_lossy().into_owned());mirror_desk(s);});
     let id=&compare.compare_id;
     desk_frame(&relay,&browser,1,json!([
         {"kind":"call","id":"changes","channel":"compare:changes","args":json!([id]).to_string()},
@@ -31,7 +31,7 @@ fn job220_desk_comparison_reads_reach_the_registered_worker_and_keep_the_browser
         {"kind":"call","id":"place","channel":"compare:in-place","args":"[]"},
         {"kind":"call","id":"keep","channel":"compare:keep","args":json!([id,"a"]).to_string()}
     ]));
-    pump_until(&mut rt,"comparison read receipts",|_|job219_desk_answer(&relay,&browser,"keep").is_some());
+    pump_until(&mut rt,"comparison read receipts",|_|["changes","refusal","place","keep"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
     assert_eq!(job219_read_value(&relay,&browser,"changes"),json!({"ok":true,"data":{"columns":{"a":{"files":1,"added":1,"removed":1}}}}));
     assert_eq!(job219_desk_answer(&relay,&browser,"refusal").unwrap()["ok"],true);
     assert_eq!(job219_read_value(&relay,&browser,"place"),false);
