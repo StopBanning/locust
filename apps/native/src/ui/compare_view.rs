@@ -968,6 +968,7 @@ enum FileAction {
     Launch { tune: Option<crate::tune_teammate::TuneCardState> },
     Keep(CompareSlotId),
     Ask(AskDraft),
+    AcknowledgeUnknown,
 }
 
 pub(super) fn file_work_busy(s: &State) -> bool {
@@ -1051,7 +1052,7 @@ pub(super) fn poll_file_work(s: &mut State) -> bool {
                         s.compare.active_id = Some(compare.compare_id);
                         crate::composer_wiring::sync_draft_key(s);
                     }
-                    FileAction::Ask(_) => {}
+                    FileAction::Ask(_) | FileAction::AcknowledgeUnknown => {}
                     FileAction::Keep(slot) => {
                         s.compare.kept_opening = kept_conversation(&compare).map(|id| (id.to_owned(), s.page_visit));
                         carry_kept_route(s, &compare, slot);
@@ -1298,6 +1299,21 @@ fn create_and_start_columns_with_engine(
     }
 
     Ok(FileReceipt { compare: current, initial_list: initial.then(|| cmp_store.list().ok()).flatten(), receipt_problems, ask_refusal: None,refused_now,uncertain_columns })
+}
+
+fn acknowledge_unknown_compare(s:&mut State,cmp_id:&str){
+    if s.compare.active_id.as_deref()!=Some(cmp_id)||file_work_busy(s){return;}
+    if !s.compare.problem.as_deref().is_some_and(|why|why.lines().any(unknown_comparison)){return;}
+    let Some(store)=s.data.clone() else{return;};
+    s.compare.file_request=Some(FileRequest{
+        store:store.clone(),page_visit:s.page_visit,draft_key:crate::composer_wiring::conversation_draft_key(s),
+        draft_words:None,compare:Some(cmp_id.to_owned()),action:FileAction::AcknowledgeUnknown,
+    });
+    s.compare.file_work.request((store,cmp_id.to_owned()),|(store,id)|{
+        let compare=locust_core::compare::acknowledge_unknown(&store,&id)?;
+        Ok(Some(FileReceipt{compare,initial_list:None,receipt_problems:vec![locust_core::compare::ACKNOWLEDGED_UNKNOWN.into()],
+            ask_refusal:None,refused_now:vec![],uncertain_columns:vec![]}))
+    });
 }
 
 fn keep_column(s: &mut State, cmp_id: &str, slot: CompareSlotId) {
@@ -4347,6 +4363,13 @@ pub(super) fn view(s: &State, p: &Palette) -> El {
         .child(text(bar_sentence).key("compare-bar-said").font(type_::BODY).color(l.c("text-muted")).grow(1.0).wrap());
     if let Some(prob) = &s.compare.problem {
         bar = bar.child(text(prob.clone()).key("compare-problem").font(l.ty.body).color(l.c("amber-text")));
+        if prob.lines().any(unknown_comparison){
+            let id=cmp.compare_id.clone();let busy=file_work_busy(s);
+            let mut button=crate::look::controls::button(&l,"I checked — reopen",crate::look::controls::Tone::Neutral,busy)
+                .key("compare-reopen-unknown").help("The earlier ask may already have been sent. Check its conversations before reopening.");
+            if !busy{button=button.on_press(move|s:&mut State|acknowledge_unknown_compare(s,&id));}
+            bar=bar.child(button);
+        }
     }
     // A way back only from a benchmark's run (to it) or once one is kept (App.tsx:9880-9883): before keeping there is
     // none, the comparison being where the conversation stands.

@@ -1136,6 +1136,40 @@ pub fn begin_operation(store:&Store,id:&str)->Result<CompareOperation,String> {
 }
 
 
+/// Only a person's deliberate acknowledgement may reopen a historic or
+/// interrupted unknown operation with no exact ledger receipt. This is not
+/// evidence it never started, does not send anything, and never runs from
+/// a timer or a read. A current engine admission remains protected.
+pub const ACKNOWLEDGED_UNKNOWN:&str="The earlier ask may already have been sent. No ask was sent again. The comparison is open.";
+pub fn acknowledge_unknown(store:&Store,id:&str)->Result<Compare,String>{
+    if !valid_compare_id(id){return Err("That comparison is no longer here.".into());}
+    let comparisons=CompareStore::from_store(store)?;
+    let cmp=comparisons.get(id)?.ok_or(UNKNOWN_COMPARISON)?;
+    let gate=crate::shared_write::try_lock_at(store,&store.root().join(OPERATIONS),id).map_err(|_|OPERATION_BUSY.to_owned())?;
+    let mut operation=CompareOperation::opened(gate,store,id)?;
+    // Known outcomes always go through the same repair first.
+    match operation.reconcile(store,id){
+        Ok(_)=>return comparisons.get(id)?.ok_or_else(||UNKNOWN_COMPARISON.into()),
+        Err(why) if why==UNKNOWN_COMPARISON=>{},
+        Err(why)=>return Err(why),
+    }
+    let pending=operation.pending.clone();
+    // Establish every pending item is truly unresolved before dropping any.
+    // Even the person's choice cannot interrupt a live gated engine call.
+    let admission=AdmissionGate::open(store,id)?;
+    for marker in pending.values(){
+        if matches!(admission.states.get(marker),Some(AdmissionState::Started(_))){
+            return Err(UNKNOWN_COMPARISON.into());
+        }
+        if exact_sent_mission(store,marker,true)?.is_some(){
+            return Err(UNKNOWN_COMPARISON.into());
+        }
+    }
+    drop(admission);
+    for key in pending.keys(){operation.finish_send(key)?;}
+    Ok(cmp)
+}
+
 /// The exact words of a column's last admitted turn, from this profile.
 pub fn recorded_question(store:&Store,id:&str)->Result<String,String>{
     crate::desk_actions::recorded(store,id).ok().and_then(|row|row["prompt"].as_str().map(str::to_owned))
