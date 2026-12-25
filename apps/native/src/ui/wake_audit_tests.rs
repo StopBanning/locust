@@ -13,6 +13,11 @@ const FRAME:f64=1.0/60.0;
 const DENSE_LIMIT:usize=12;
 const MAX_EVENTS:usize=64;
 
+fn geometry(rt:&Runtime<State>)->BTreeMap<String,[f32;5]> {
+    rt.elements().into_iter().filter(|e|!e.exiting&&e.visible[2]>0.5&&e.visible[3]>0.5)
+        .map(|e|(e.path,[e.rect[0],e.rect[1],e.rect[2],e.rect[3],e.scale])).collect()
+}
+
 fn paint_signature(rt:&Runtime<State>)->u64 {
     let mut hash=std::collections::hash_map::DefaultHasher::new();
     rt.instances.len().hash(&mut hash);
@@ -49,6 +54,8 @@ struct Walk {
     asks:BTreeMap<(&'static str,u32,bool),(usize,f64,f64)>,
     timers:[usize;3],
     animations:BTreeMap<&'static str,usize>,
+    tracks:BTreeMap<(String,u16),usize>,
+    geometry_changes:BTreeMap<String,usize>,
     loops:BTreeMap<String,(bool,bool)>,
 }
 impl Walk {
@@ -73,6 +80,7 @@ fn walk_minute(rt:&mut Runtime<State>,name:&str,mode:&str) -> Walk {
     let start=rt.clock;let end=start+MINUTE;
     let mut out=Walk::default();let mut consecutive=0usize;
     let mut paint=paint_signature(rt);let commits=rt.stats.commits;
+    let original_geometry=(mode=="reduced").then(||geometry(rt));
     out.loops(rt);
     while out.frames<MAX_EVENTS {
         let wake=rt.wake_deadline();
@@ -87,7 +95,22 @@ fn walk_minute(rt:&mut Runtime<State>,name:&str,mode:&str) -> Walk {
         let dt=next-rt.clock;
         let (_,requests)=frame(rt,dt);
         out.ask(requests);out.frames+=1;
-        for source in rt.wake_audit_animations(){*out.animations.entry(source).or_default()+=1;}
+        let lanes=rt.wake_audit_animations();
+        if mode!="normal"&&lanes.contains(&"tracks") {
+            // This is the store's actual sampled tracks, not an inference
+            // from a moving element's descendants or a painted shape.
+            for (_,node,prop) in rt.scene.store().touched_tracks() {
+                if let Some((path,_))=rt.element_path(node) {*out.tracks.entry((path.to_owned(),prop.0)).or_default()+=1;}
+            }
+        }
+        for source in lanes{*out.animations.entry(source).or_default()+=1;}
+        if let Some(original)=&original_geometry {
+            for (path,rect) in geometry(rt) {
+                if original.get(&path).is_some_and(|old|rect.iter().zip(old).any(|(a,b)|(a-b).abs()>0.05)) {
+                    *out.geometry_changes.entry(path).or_default()+=1;
+                }
+            }
+        }
         let new_paint=paint_signature(rt);
         out.draws+=usize::from(new_paint!=paint);paint=new_paint;
         if consecutive>=if mode=="normal"{6}else{DENSE_LIMIT} {out.dense=true;break;}
@@ -102,6 +125,8 @@ fn walk_minute(rt:&mut Runtime<State>,name:&str,mode:&str) -> Walk {
         eprintln!("WAKE_SOURCE\t{name}\t{mode}\t{file}:{line}\t{}\t{count}\t{least:.6}\t{most:.6}",if *paint{"paint"}else{"data"});
     }
     for (lane,count) in &out.animations {eprintln!("WAKE_ANIMATION\t{name}\t{mode}\t{lane}\t{count}");}
+    for ((path,prop),count) in &out.tracks {eprintln!("WAKE_TRACK\t{name}\t{mode}\t{path}\t{prop}\t{count}");}
+    for (path,count) in &out.geometry_changes {eprintln!("WAKE_GEOMETRY_MOVE\t{name}\t{mode}\t{path}\t{count}");}
     if out.frames>0 {
         for (path,(drawn,moving)) in &out.loops {
             if *moving {eprintln!("WAKE_LOOP\t{name}\t{mode}\t{drawn}\t{path}");}
@@ -173,6 +198,25 @@ impl SampleWork {
 fn actual_work(s:&State)->bool {
     crate::turn_running(s)||s.recent.iter().any(|r|r.state=="running"||r.state=="starting")||!s.seen_live.is_empty()||s.teammates.iter().any(|t|t.busy)
 }
+// DecisionCard is a finished turn awaiting a person's answer. The waiting
+// face's actual CSS eyes (`lcStare`, shell.css:15704; face_motion Waiting)
+// remain visibly active, distinct from an unattended idle teammate. The
+// New teammate/Look editor preview is explicitly working/full in Electron
+// (NewTeammateDialog.tsx:515); the actual preview, not the whole modal, owns it.
+fn visible_deliberate_face(rt:&Runtime<State>)->bool {
+    use locust_core::bot_rig::FaceActivity;
+    let elements=rt.elements();
+    let on=|e:&rune::ElementInfo|!e.inert&&!e.exiting&&e.opacity>0.01&&e.visible[2]>0.5&&e.visible[3]>0.5;
+    let decision=elements.iter().any(|e|on(e)&&e.key.as_deref()==Some("decision-card"));
+    elements.iter().any(|e|{
+        if !on(e){return false;}
+        let Some(slot)=e.key.as_deref().and_then(|key|key.strip_prefix("bot-"))else{return false;};
+        let activity=rt.state.bot_stage.desired_activity(slot);
+        (slot=="team-look-preview"&&activity==Some(FaceActivity::Working))
+            || (decision&&activity==Some(FaceActivity::Waiting)&&(slot.starts_with("rail-")||slot.starts_with("roster-")||slot.starts_with("thread-")))
+    })
+}
+
 fn reviewed_visible_loop(idle:&Walk)->bool {
     idle.loops.iter().any(|(path,(visible,moving))|*visible&&*moving&&(
         path.ends_with("/titlebar-working-dot")||path.contains("/rail-codec/")||path.contains("/thread-header-face")
@@ -183,7 +227,7 @@ fn reviewed_visible_loop(idle:&Walk)->bool {
 }
 
 #[inline(never)]
-fn audit_mounted(name:&str,rt:&mut Runtime<State>,saved:SampleWork) {
+fn audit_mounted(name:&str,rt:&mut Runtime<State>,saved:SampleWork,opened_by_press:bool) {
     // Demo mode guards the entry to real storage/transport/setup. Use the
     // application's production callback and the shared real visual tail.
     assert!(rt.state.demo&&rt.state.browser.initialized);
@@ -194,12 +238,23 @@ fn audit_mounted(name:&str,rt:&mut Runtime<State>,saved:SampleWork) {
     crate::cover_watch::observe(&mut rt.state,rested_at,rune::last_input());
     rt.poll=Some(poll_fixture);
     rt.settle_all();frame(rt,FRAME);frame(rt,FRAME);rt.settle_all();frame(rt,FRAME);frame(rt,FRAME);
+    if opened_by_press {
+        // The real routine dialog button opened an entrance transition.
+        // Allow only its actual finite retained tracks to finish before
+        // asking about idle. Do not advance any timer or declarative loop.
+        let mut frames=0;
+        while frames<12&&rt.animating&&rt.wake_deadline().is_none()&&rt.wake_audit_animations()==["tracks"] {
+            let (_,requests)=frame(rt,FRAME);frames+=1;
+            assert!(requests.is_empty(),"{name}: a finishing dialog track asked a new timer: {requests:?}");
+        }
+        if frames>0 {eprintln!("WAKE_SETTLE\t{name}\tactual opener's finite tracks\t{frames}");}
+    }
     let idle=walk_minute(rt,name,"idle");
     if std::env::var_os("LOCUST_WAKE_DIAGNOSTIC").is_none(){
         let work=actual_work(&rt.state);
         let visible_work_face=work&&rt.state.bot_stage.active_count()>0;
         let visible_live=work&&(rt.state.live_word_on_screen||rt.state.live_clock_on_screen);
-        let owned=reviewed_visible_loop(&idle)||visible_work_face||visible_live||idle.animations.contains_key("video");
+        let owned=reviewed_visible_loop(&idle)||visible_work_face||visible_live||visible_deliberate_face(rt);
         if idle.dense {
             assert!(owned,"{name}: repeated frame without a reviewed visible owner: {:?}, asks {:?}",idle.animations,idle.asks);
         }
@@ -251,7 +306,7 @@ fn mount(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
         rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();rt.frame(FRAME);
     }
     rt.pointer_leave();rt.settle_all();rt.frame(FRAME);
-    audit_mounted(name,&mut rt,saved);
+    audit_mounted(name,&mut rt,saved,open.is_some());
 }
 
 fn named(shard:usize){
@@ -493,7 +548,14 @@ fn job164_fresh_reduced(fixture:fn(&mut State)) {
     rt.set_system_reduced_motion(true);rt.poll=Some(poll_fixture);rt.settle_all();
     frame(&mut rt,FRAME);frame(&mut rt,FRAME);frame(&mut rt,FRAME);frame(&mut rt,FRAME);
     let quiet=walk_minute(&mut rt,"job164-fresh-reduced","reduced");
-    assert!(!quiet.dense&&quiet.asks.is_empty()&&quiet.draws==0,"fresh reduced quiet didn't start any repeating paint: {:?}",quiet.animations);
+    // Rune's documented reduced-property policy permits a bounded 180ms
+    // color/opacity/presence fade (props.rs:63–80), not travel. Establish
+    // the actual properties and drawn positions before accepting one.
+    let fade_property=|p:u16|matches!(p,0|7|10|64..=78|80..=87|94|96);
+    assert!(!quiet.dense&&quiet.asks.is_empty()&&quiet.frames<=12&&!rt.animating&&rt.wake_deadline().is_none(),
+        "fresh reduced quiet leaves no repeating timer/track: {:?}",quiet.animations);
+    assert!(quiet.geometry_changes.is_empty(),"fresh reduced must not move actual drawn positions: {:?}",quiet.geometry_changes);
+    assert!(quiet.tracks.keys().all(|(_,p)|fade_property(*p)),"fresh reduced touched a non-fade track: {:?}",quiet.tracks);
 }
 #[test]
 fn job227_job164_fresh_reduced_motion_does_not_start_a_track(){
