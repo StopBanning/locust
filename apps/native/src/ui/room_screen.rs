@@ -3186,6 +3186,21 @@ mod tests {
         rt
     }
 
+    #[test]
+    fn job222_room_draws_uncertain_member_as_held_not_waiting(){
+        let room=PublicRoom{
+            room_id:"room_held".into(),name:"Room".into(),teammate_ids:vec!["tm_pip".into()],
+            created_at:"2026-01-01T00:00:00.000Z".into(),tasks:vec![],
+            posts:vec![RoomPost{post_id:"held".into(),text:"Question".into(),at:"2026-01-01T00:00:00.000Z".into(),
+                missions:BTreeMap::new(),queued:vec![],starting:vec!["tm_pip".into()],refused:BTreeMap::new(),to:vec![]}],
+        };
+        let rt=Box::new(render_room_texts(room,vec![tm("tm_pip","Pip")],HashMap::new(),false));
+        let drawn=job107_item(&rt,"room-post-unconfirmed-held");
+        assert_eq!(drawn.text.as_deref(),Some("Pip: Locust could not confirm whether this teammate started. Nothing was started again."));
+        assert!(drawn.visible[3]>0.0);
+        assert!(!rt.elements().iter().any(|el|el.text.as_deref().is_some_and(|text|text.contains("Waiting for a slot"))));
+    }
+
     fn code_without_comments(src: &str) -> String {
         let end = src.find("#[cfg(test)]").unwrap_or(src.len());
         src[..end]
