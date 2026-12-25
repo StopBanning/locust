@@ -181,6 +181,7 @@ fn job226_checkpoint_child(){
     let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
     let work=root.join("work").canonicalize().unwrap();
     match point.as_str(){
+        p if p.starts_with("collect-")=>{let _=collect(&store,&work).unwrap();}
         "reader-held"=>{let _=checkpoints::turn_diffs(&store,&work,"old_before").unwrap();}
         "undo-claimed"|"undo-written"=>{let _=checkpoints::undo_here(&store,&work,"old_before").unwrap();}
         "put-back-written"=>{let _=checkpoints::put_back_here(&store,&work,&["old_before".into()]).unwrap();}
@@ -305,5 +306,57 @@ fn job226_completed_holds_wait_for_the_durable_birth_directory(){
         let path=fs::read_dir(f.dir.join("holds")).unwrap().next().unwrap().unwrap().path();
         let held=read_json::<Held>(&f.store,&path).unwrap().unwrap();
         assert!(matches!(held.phase,Phase::CapturingBefore|Phase::CapturingAfter),"failed sync is pending/unknown, not a completed durable state");
+    }
+}
+
+#[test]
+fn job226_collection_recovers_after_a_second_process_dies_at_each_unlink_boundary(){
+    for point in ["collect-pending","collect-retired","collect-turn-unlinked","collect-turns-synced","collect-blob-unlinked","collect-birth-unlinked","collect-births-synced"]{
+        let f=Fixture::new();let (before,after,obsolete)=f.seed();
+        let kept=super::super::hash(b"common");
+        let claimed=f.born("uncertain Undo bytes");
+        let done=f.born("confirmed Undo bytes");
+        f.row("unknown",&claimed,&claimed,f.old(0));
+        f.row("done",&done,&done,f.old(0));
+        claim(&f.store,&f.dir,"unknown").unwrap();
+        claim(&f.store,&f.dir,"done").unwrap();
+        durable_save(&f.store,&f.dir.join("receipts"),"done.json",
+            json!({"at":crate::ledger_write::now(),"restored":["note.txt"],"leftAlone":[]}).to_string().as_bytes()).unwrap();
+        let child=HeldChild::spawn(&f,point);
+        let pending=f.dir.join("collection-pending");
+        let retiring=f.dir.join("retired/old_after.json");
+        let discarded=[&before,&after,&obsolete,&done];
+        let copies=discarded.iter().filter(|h|f.blob(h).is_file()).count();
+        let births=discarded.iter().filter(|h|f.dir.join("managed-blobs").join(*h).is_file()).count();
+        assert!(pending.is_file(),"the durable transaction is pending at {point}");
+        assert_eq!(f.collect().unwrap(),Collected::default(),"the other process holds the exclusive lease at {point}");
+        match point{
+            "collect-pending"=>{assert!(!retiring.exists()&&f.row_path("old_after").is_file());assert_eq!((copies,births),(4,4));}
+            "collect-retired"=>{assert!(retiring.is_file()&&f.row_path("old_after").is_file());assert_eq!((copies,births),(4,4));}
+            "collect-turn-unlinked"=>{assert!(retiring.is_file()&&!f.row_path("old_after").exists()&&f.row_path("old_before").is_file());assert_eq!((copies,births),(4,4));}
+            "collect-turns-synced"=>{assert!(!f.row_path("old_after").exists()&&!f.row_path("old_before").exists()&&!f.row_path("done").exists());assert_eq!((copies,births),(4,4));}
+            "collect-blob-unlinked"=>assert_eq!((copies,births),(3,4),"birth receipt outlives its bytes"),
+            "collect-birth-unlinked"=>assert_eq!((copies,births),(0,3),"all bytes gone before any birth receipt"),
+            "collect-births-synced"=>assert_eq!((copies,births),(0,0)),
+            _=>unreachable!(),
+        }
+        child.kill();
+        assert!(f.blob(&kept).is_file()&&f.blob(&claimed).is_file(),"kept and unknown copies survived at {point}");
+        assert!(checkpoints::undo_state_checked(&f.store,&f.work,"unknown").is_err());
+        f.collect().unwrap();
+        assert!(!pending.exists(),"a fresh collector finishes the interrupted transaction at {point}");
+        for h in discarded{
+            assert!(!f.blob(h).exists(),"discardable bytes eventually go at {point}");
+            assert!(!f.dir.join("managed-blobs").join(h).exists(),"their birth receipts eventually go too");
+        }
+        for id in ["old_before","old_after","done"]{
+            assert!(!f.row_path(id).exists());
+            assert!(checkpoints::turn_recorded(&f.store,&f.work,id),"retired truth survives {point}");
+        }
+        for i in 0..KEPT_TURNS{assert!(f.row_path(&format!("keep_{i:02}")).is_file());}
+        assert!(f.blob(&kept).is_file()&&f.blob(&claimed).is_file()&&f.row_path("unknown").is_file(),"no kept or unknown copy was lost on recovery");
+        assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"unknown"),UndoState::Unknown(why) if why==CLAIMED));
+        assert_eq!(checkpoints::undo_state_checked(&f.store,&f.work,"done").unwrap()["kind"],"undone","confirmed receipt survives every recovery");
+        assert_eq!(fs::read_to_string(f.work.join("note.txt")).unwrap(),"held before","collection never writes the project");
     }
 }

@@ -465,6 +465,7 @@ fn collect_at(store:&Store,workspace:&Path,now:SystemTime)->io::Result<Collected
     }
     let mut result=Collected::default();
     durable_save(store,&dir,pending_name,b"Checkpoint collection is pending")?;
+    #[cfg(test)] pause_at("collect-pending");
     // Full preflight succeeded. Remove exact completed holds while the
     // matching complete turn records still exist, then retire old records.
     for path in stale_holds{budget.tick()?;remove_owned(store,&path)?;}
@@ -474,21 +475,32 @@ fn collect_at(store:&Store,workspace:&Path,now:SystemTime)->io::Result<Collected
         let row=&rows[&id];
         let marker=Retired{version:HOLD_VERSION,workspace:workspace.clone(),mission:id.clone(),hold_id:row.hold.clone(),receipt:row.receipt};
         durable_save(store,&dir.join("retired"),&format!("{id}.json"),&serde_json::to_vec(&marker).map_err(io::Error::other)?)?;
+        #[cfg(test)] pause_at("collect-retired");
         remove_owned(store,&row.entry.path)?;
+        #[cfg(test)] pause_at("collect-turn-unlinked");
         result.turns+=1;
     }
     // No blob can be removed until every retiring record is durably gone.
     sync_dir(&dir.join("turns"))?;
+    #[cfg(test)] pause_at("collect-turns-synced");
     let mut marks=vec![];
     for (blob,mark) in remove_blobs{
         if budget.tick().is_err(){more=true;break;}
-        if let Some(blob)=blob{remove_owned(store,&blob)?;result.blobs+=1;}
+        if let Some(blob)=blob{
+            remove_owned(store,&blob)?;
+            #[cfg(test)] pause_at("collect-blob-unlinked");
+            result.blobs+=1;
+        }
         marks.push(mark);
     }
     // The birth mark stays durable until its byte path really disappeared.
     if checked_dir(&dir.join("blobs"))?{sync_dir(&dir.join("blobs"))?;}
-    for mark in marks{remove_owned(store,&mark)?;}
+    for mark in marks{
+        remove_owned(store,&mark)?;
+        #[cfg(test)] pause_at("collect-birth-unlinked");
+    }
     if checked_dir(&managed)?{sync_dir(&managed)?;}
+    #[cfg(test)] pause_at("collect-births-synced");
     if !more{
         remove_owned(store,&dir.join(pending_name))?;
         sync_dir(&dir)?;
