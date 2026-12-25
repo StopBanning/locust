@@ -69,7 +69,7 @@ fn job221_unknown_send_marker_survives_lost_worker_and_never_grants_an_empty_rec
     // The worker died but the engine still holds the admission. No
     // timestamp, even one older than the previous cutoff, authorizes reask.
     let engine_gate=AdmissionGate::open(&f.store,"cmp_unknown").unwrap();
-    assert!(engine_gate.allowed.contains(&marker_a));
+    assert!(engine_gate.states.get(&marker_a)==Some(&AdmissionState::Permitted));
     assert!(matches!(begin_operation(&f.store,"cmp_unknown"),Err(e) if e==UNKNOWN_COMPARISON));
     drop(engine_gate);
     let marker=f.store.root().join("compare-operations").join("cmp_unknown.lock");
@@ -144,7 +144,7 @@ fn a_send_no_ledger_ever_carried_is_let_go_only_when_the_engine_cannot_admit_it(
         assert_eq!(begin_operation(&f.store,id).err().as_deref(),Some(NEVER_STARTED),"{key}");
         assert!(begin_operation(&f.store,id).is_ok(),"{key}: the next press goes through");
         let mut entered=false;
-        assert!(with_marked_admission(&f.store,&marker,||{entered=true;Ok(())}).is_err());
+        assert!(with_marked_admission(&f.store,&marker,||{entered=true;panic!("revoked request reached the runtime")}).is_err());
         assert!(!entered,"a delayed request cannot start after the reopen");
     }
     let saved=store.get(id).unwrap().unwrap();
@@ -165,9 +165,9 @@ fn job223_compare_owner_held_after_window_lost_and_dirty_ledger_never_grants_ano
     let second_attempt=with_marked_admission(&f.store,&marker,||{
         assert!(matches!(begin_operation(&f.store,id),Err(e) if e==UNKNOWN_COMPARISON));
         assert!(with_marked_admission(&f.store,&marker,||panic!("the same marker was admitted twice")).is_err());
-        Ok(())
+        Err("The fixture refused before launch.".into())
     });
-    assert!(second_attempt.is_ok());
+    assert_eq!(second_attempt.unwrap_err(),"The fixture refused before launch.");
     let dir=f.store.ledger_dir().unwrap();std::fs::create_dir_all(&dir).unwrap();
     let dirty=dir.join("m_unreadable.jsonl");std::fs::write(&dirty,b"damaged header").unwrap();
     assert!(matches!(begin_operation(&f.store,id),Err(e) if e==UNKNOWN_COMPARISON));

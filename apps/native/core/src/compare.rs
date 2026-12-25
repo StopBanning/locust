@@ -869,7 +869,9 @@ fn marker_compare(marker:&str)->Option<&str>{
 fn valid_compare_id(id:&str)->bool{
     id.strip_prefix("cmp_").is_some_and(|s|(1..=40).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_alphanumeric()))
 }
-struct AdmissionGate{file:crate::shared_write::Locked,allowed:HashSet<String>}
+#[derive(Clone,Debug,PartialEq,Eq)]
+enum AdmissionState{Permitted,Entered,Refused,Started(String)}
+struct AdmissionGate{file:crate::shared_write::Locked,states:HashMap<String,AdmissionState>}
 impl AdmissionGate{
     fn open(store:&Store,id:&str)->Result<Self,String>{
         if !valid_compare_id(id){return Err(UNKNOWN_COMPARISON.into());}
@@ -878,36 +880,64 @@ impl AdmissionGate{
         let mut text=String::new();
         file.seek(SeekFrom::Start(0)).and_then(|_|(&mut *file).take(16_385).read_to_string(&mut text)).map_err(|_|UNKNOWN_COMPARISON)?;
         if text.len()>16_384||(!text.is_empty()&&!text.ends_with('\n')){return Err(UNKNOWN_COMPARISON.into());}
-        let mut allowed=HashSet::new();
-        for marker in text.lines(){
-            if marker_compare(marker)!=Some(id)||!allowed.insert(marker.to_owned()){return Err(UNKNOWN_COMPARISON.into());}
+        let mut states=HashMap::new();
+        for line in text.lines(){
+            let words=line.split(' ').collect::<Vec<_>>();
+            let (marker,state)=match words.as_slice(){
+                ["permit",marker]=>(*marker,AdmissionState::Permitted),
+                ["entered",marker]=>(*marker,AdmissionState::Entered),
+                ["refused",marker]=>(*marker,AdmissionState::Refused),
+                ["started",marker,mission] if crate::ledger::safe_id(mission)=>(*marker,AdmissionState::Started((*mission).to_owned())),
+                _=>return Err(UNKNOWN_COMPARISON.into()),
+            };
+            if marker_compare(marker)!=Some(id)||states.insert(marker.to_owned(),state).is_some(){return Err(UNKNOWN_COMPARISON.into());}
         }
-        Ok(Self{file,allowed})
+        Ok(Self{file,states})
     }
     fn save(&mut self)->Result<(),String>{
-        let mut markers=self.allowed.iter().collect::<Vec<_>>();markers.sort();
+        let mut markers=self.states.iter().collect::<Vec<_>>();markers.sort_by_key(|(marker,_)|*marker);
         let mut text=String::new();
-        for marker in markers{text.push_str(marker);text.push('\n');}
+        for (marker,state) in markers{
+            use std::fmt::Write as _;
+            match state{
+                AdmissionState::Permitted=>writeln!(&mut text,"permit {marker}"),
+                AdmissionState::Entered=>writeln!(&mut text,"entered {marker}"),
+                AdmissionState::Refused=>writeln!(&mut text,"refused {marker}"),
+                AdmissionState::Started(mission)=>writeln!(&mut text,"started {marker} {mission}"),
+            }.map_err(|_|UNKNOWN_COMPARISON)?;
+        }
         if text.len()>16_384{return Err(UNKNOWN_COMPARISON.into());}
         self.file.seek(SeekFrom::Start(0)).and_then(|_|self.file.write_all(text.as_bytes()))
             .and_then(|_|self.file.set_len(text.len() as u64)).and_then(|_|self.file.sync_all()).map_err(|_|UNKNOWN_COMPARISON.into())
     }
+    fn set(&mut self,marker:&str,state:AdmissionState)->Result<(),String>{
+        self.states.insert(marker.to_owned(),state);self.save()
+    }
     fn revoke(&mut self,marker:&str)->Result<(),String>{
-        if self.allowed.remove(marker){self.save()?;}Ok(())
+        if self.states.remove(marker).is_some(){self.save()?;}Ok(())
     }
 }
 /// Called by the real engine admission (including in-process mode).
-/// Permission is consumed durably before native::send_from; the OS gate
-/// remains held until admission returns or unwinds. An old-capability wire
-/// must not forward a v2 marker through its ordinary send operation.
-pub(crate) fn with_marked_admission<T>(store:&Store,marker:&str,send:impl FnOnce()->Result<T,String>)->Result<T,String>{
+/// Before doing anything that could create a run, persist entered and hold
+/// the OS lock all the way through admission. A crash leaves entered, NOT
+/// an authorization; the absence of a ledger may be due to later deletion.
+pub(crate) fn with_marked_admission(store:&Store,marker:&str,send:impl FnOnce()->Result<crate::engine::Started,String>)->Result<crate::engine::Started,String>{
     let id=marker_compare(marker).ok_or(UNKNOWN_COMPARISON)?;
     let mut gate=AdmissionGate::open(store,id)?;
-    if !gate.allowed.contains(marker){return Err(UNKNOWN_COMPARISON.into());}
-    gate.revoke(marker)?;
-    send()
+    if gate.states.get(marker)!=Some(&AdmissionState::Permitted){return Err(UNKNOWN_COMPARISON.into());}
+    gate.set(marker,AdmissionState::Entered)?;
+    let answer=send();
+    match &answer{
+        Ok(started)=>{
+            let mission=started.turn.as_deref().filter(|id|crate::ledger::safe_id(id)).ok_or(UNKNOWN_COMPARISON)?;
+            gate.set(marker,AdmissionState::Started(mission.to_owned()))?;
+        }
+        Err(why) if why!=UNKNOWN_COMPARISON&&!crate::desk_actions::unknown(why)=>gate.set(marker,AdmissionState::Refused)?,
+        Err(_)=>{},
+    }
+    answer
 }
-enum Settled { Found, FoundElsewhere, NeverStarted }
+enum Settled { Found, FoundElsewhere, FoundMissing, NeverStarted }
 
 /// A pending send marker lives in its own stable operation-lock inode.
 /// Append and fsync before the non-idempotent call. An unknown result,
@@ -959,8 +989,7 @@ impl CompareOperation {
         self.mark("begin",key,Some(&marker))?;
         self.pending.insert(key.to_owned(),marker.clone());
         let mut admission=AdmissionGate::open(&self.store,&self.id)?;
-        admission.allowed.insert(marker.clone());
-        admission.save()?;
+        admission.set(&marker,AdmissionState::Permitted)?;
         Ok(marker)
     }
     /// Only after a known reply and its compare receipt have been written.
@@ -1000,19 +1029,39 @@ impl CompareOperation {
                 if marker_compare(&marker)!=Some(id){return Err(UNKNOWN_COMPARISON.into());}
                 Some(AdmissionGate::open(store,id)?)
             }else{None};
-            let never_entered=admission.as_ref().is_some_and(|gate|gate.allowed.contains(&marker));
-            let exact=exact_sent_mission(store,&marker,never_entered)?;
-            if let Some(gate)=admission.as_mut(){gate.revoke(&marker)?;}
-            drop(admission);
-            let Some(mission)=exact else{
-                if !comparison_marker(&marker){continue;}
-                // The column says so too, as after any other ask that did not start. A column already taken off, or a
-                // comparison already removed, has nowhere to say it.
+            let state=admission.as_ref().and_then(|gate|gate.states.get(&marker)).cloned();
+            let never_entered=matches!(state,Some(AdmissionState::Permitted|AdmissionState::Refused));
+            let exact=exact_sent_mission(store,&marker,never_entered);
+            // A durable Started answer is positive admission evidence even
+            // if the person later erased or trashed its ledger. Do NOT put
+            // a missing history back in a comparison by guessing.
+            if let Some(AdmissionState::Started(mission))=&state{
+                if !matches!(&exact,Ok(Some((id,true))) if id==mission){
+                    drop(admission);
+                    self.finish_send(&key)?;
+                    if !matches!(settled,Some(Settled::Found)){settled=Some(Settled::FoundMissing);}
+                    continue;
+                }
+            }
+            let exact=exact?;
+            let Some((mission,live))=exact else{
+                if !never_entered{continue;}
+                // A permission that never entered, or a durable refusal,
+                // is all that can prove the ask never started. Revoke it
+                // while locked before showing that another press is safe.
+                if let Some(gate)=admission.as_mut(){gate.revoke(&marker)?;}
+                drop(admission);
                 if let Some((_,slot))=column{let _=comparisons.refuse(id,slot,NEVER_STARTED);}
                 self.finish_send(&key)?;
                 if settled.is_none(){settled=Some(Settled::NeverStarted);}
                 continue;
             };
+            drop(admission);
+            if !live{
+                self.finish_send(&key)?;
+                if !matches!(settled,Some(Settled::Found)){settled=Some(Settled::FoundMissing);}
+                continue;
+            }
             let Some((kind,slot))=column else{
                 self.finish_send(&key)?;
                 if !matches!(settled,Some(Settled::Found)){settled=Some(Settled::FoundElsewhere);}
@@ -1031,36 +1080,35 @@ impl CompareOperation {
         if self.pending.is_empty(){Ok(settled)}else{Err(UNKNOWN_COMPARISON.into())}
     }
 }
-fn exact_sent_mission(store:&Store,marker:&str,never_entered:bool)->Result<Option<String>,String>{
+fn exact_sent_mission(store:&Store,marker:&str,never_entered:bool)->Result<Option<(String,bool)>,String>{
     let mut found=None;
     let dir=store.ledger_dir().map_err(|_|UNKNOWN_COMPARISON)?;
-    let entries=match std::fs::read_dir(&dir){
-        Ok(entries)=>entries,
-        Err(error) if never_entered&&error.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
-        Err(_)=>return Err(UNKNOWN_COMPARISON.into()),
-    };
-    for entry in entries{
-        let entry=entry.map_err(|_|UNKNOWN_COMPARISON)?;
-        let path=entry.path();
-        if path.extension().is_none_or(|e|e!="jsonl"){continue;}
-        if !entry.file_type().map_err(|_|UNKNOWN_COMPARISON)?.is_file(){return Err(UNKNOWN_COMPARISON.into());}
-        let id=path.file_stem().and_then(|s|s.to_str()).filter(|s|crate::ledger::safe_id(s)).ok_or(UNKNOWN_COMPARISON)?;
-        // Presence or absence has to be a complete, valid first record.
-        // The usual handoff helper recovers a readable prefix and treats
-        // unreadable as None; that is not negative admission evidence.
-        use std::io::BufRead;
-        let file=fs::File::open(&path).map_err(|_|UNKNOWN_COMPARISON)?;
-        let mut first=Vec::new();
-        std::io::BufReader::new(file).take(crate::ledger::MAX_RECORD_BYTES as u64+2)
-            .read_until(b'\n',&mut first).map_err(|_|UNKNOWN_COMPARISON)?;
-        if first.last()!=Some(&b'\n')||first.len()>crate::ledger::MAX_RECORD_BYTES+1{return Err(UNKNOWN_COMPARISON.into());}
-        let row:Value=serde_json::from_slice(&first).map_err(|_|UNKNOWN_COMPARISON)?;
-        if row["recordType"]!="mission.created"||row["metadata"]["missionId"]!=id{return Err(UNKNOWN_COMPARISON.into());}
-        let metadata=&row["metadata"];
-        if metadata.get("windowSendId").is_some_and(|m|!m.is_null()&&!m.is_string()){return Err(UNKNOWN_COMPARISON.into());}
-        if metadata["windowSendId"]==marker{
-            if found.is_some(){return Err(UNKNOWN_COMPARISON.into());}
-            found=Some(id.to_owned());
+    for (folder,live) in [(dir.clone(),true),(dir.join(".trash"),false)]{
+        let entries=match std::fs::read_dir(&folder){
+            Ok(entries)=>entries,
+            Err(error) if (!live||never_entered)&&error.kind()==std::io::ErrorKind::NotFound=>continue,
+            Err(_)=>return Err(UNKNOWN_COMPARISON.into()),
+        };
+        for entry in entries{
+            let entry=entry.map_err(|_|UNKNOWN_COMPARISON)?;
+            let path=entry.path();
+            if path.extension().is_none_or(|e|e!="jsonl"){continue;}
+            if !entry.file_type().map_err(|_|UNKNOWN_COMPARISON)?.is_file(){return Err(UNKNOWN_COMPARISON.into());}
+            let id=path.file_stem().and_then(|s|s.to_str()).filter(|s|crate::ledger::safe_id(s)).ok_or(UNKNOWN_COMPARISON)?;
+            use std::io::BufRead;
+            let file=fs::File::open(&path).map_err(|_|UNKNOWN_COMPARISON)?;
+            let mut first=Vec::new();
+            std::io::BufReader::new(file).take(crate::ledger::MAX_RECORD_BYTES as u64+2)
+                .read_until(b'\n',&mut first).map_err(|_|UNKNOWN_COMPARISON)?;
+            if first.last()!=Some(&b'\n')||first.len()>crate::ledger::MAX_RECORD_BYTES+1{return Err(UNKNOWN_COMPARISON.into());}
+            let row:Value=serde_json::from_slice(&first).map_err(|_|UNKNOWN_COMPARISON)?;
+            if row["recordType"]!="mission.created"||row["metadata"]["missionId"]!=id{return Err(UNKNOWN_COMPARISON.into());}
+            let metadata=&row["metadata"];
+            if metadata.get("windowSendId").is_some_and(|m|!m.is_null()&&!m.is_string()){return Err(UNKNOWN_COMPARISON.into());}
+            if metadata["windowSendId"]==marker{
+                if found.is_some(){return Err(UNKNOWN_COMPARISON.into());}
+                found=Some((id.to_owned(),live));
+            }
         }
     }
     Ok(found)
@@ -1082,6 +1130,7 @@ pub fn begin_operation(store:&Store,id:&str)->Result<CompareOperation,String> {
         None=>Ok(operation),
         Some(Settled::Found)=>Err("The earlier send was found in this comparison. Open it again before sending.".into()),
         Some(Settled::FoundElsewhere)=>Err("The model asked earlier did start; its answer is in its own conversation. Ask again if you still want one.".into()),
+        Some(Settled::FoundMissing)=>Err("The earlier ask did start, but its history is no longer available here. Ask again only if you want a new answer.".into()),
         Some(Settled::NeverStarted)=>Err(NEVER_STARTED.into()),
     }
 }
