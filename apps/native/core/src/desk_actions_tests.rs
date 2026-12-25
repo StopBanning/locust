@@ -34,12 +34,15 @@ struct Fake {
     asked: Mutex<Vec<Asked>>,
     unknown: AtomicBool,
     damaged: AtomicBool,
+    omit_peer: AtomicBool,
+    bad_tail: AtomicBool,
     peer_failed: AtomicBool,
     peer: Mutex<Option<crate::workroom::Message>>,
 }
 impl Fake {
     fn new(store: Store) -> Arc<Self> { Arc::new(Self { store, asked: Mutex::default(), unknown: AtomicBool::new(false),
-        damaged: AtomicBool::new(false), peer_failed: AtomicBool::new(false), peer: Mutex::default() }) }
+        damaged: AtomicBool::new(false), omit_peer: AtomicBool::new(false), bad_tail: AtomicBool::new(false),
+        peer_failed: AtomicBool::new(false), peer: Mutex::default() }) }
     fn got(&self) -> std::sync::MutexGuard<'_, Vec<Asked>> { self.asked.lock().unwrap() }
 }
 impl EngineApi for Fake {
@@ -57,9 +60,16 @@ impl EngineApi for Fake {
             let mode = origin.mode.unwrap_or_default();
             let mut writer = crate::ledger_write::LedgerWriter::create_runtime_with(&self.store, mission, &job.prompt,
                 "actual-model", "fixture", "codex", &[], None,
-                &json!({"mode":mode.as_str(),"sandbox":mode.sandbox(),"peerDeliveryFailed":self.peer_failed.load(Ordering::Acquire)})).unwrap();
-            if let Some(peer) = self.peer.lock().unwrap().as_ref() {
+                &json!({"mode":mode.as_str(),"sandbox":mode.sandbox(),"peerDeliveryFailed":self.peer_failed.load(Ordering::Acquire),
+                    "receivedPeerCount":usize::from(self.peer.lock().unwrap().is_some())})).unwrap();
+            if let Some(peer) = self.peer.lock().unwrap().as_ref().filter(|_| !self.omit_peer.load(Ordering::Acquire)) {
                 writer.write_peer_link("received", &peer.message_id, &peer.from.teammate_id, &peer.posted_at).unwrap();
+            }
+            if self.bad_tail.load(Ordering::Acquire) {
+                use std::io::Write;
+                drop(writer);
+                let path=self.store.ledger_dir().unwrap().join(format!("{mission}.jsonl"));
+                writeln!(std::fs::OpenOptions::new().append(true).open(path).unwrap(),"not a ledger record").unwrap();
             }
         }
         Ok(Started {conversation_id:mission.into(), mode:origin.mode.unwrap_or_default().as_str().into(), turn:Some(mission.into())})
@@ -326,4 +336,48 @@ fn job219_browser_action_memory_refuses_full_instead_of_evicting_an_old_request(
     h.host.forget("browser");h.take("browser");
     assert_eq!(h.result("new",STOP,json!({"runId":"run_m_exact"}))["ok"],true);
     assert_eq!(*port.got(),vec![Asked::Stop("m_exact".into())]);
+}
+
+#[test]
+fn job219_browser_receipt_never_guesses_empty_peer_messages_from_missing_or_broken_record() {
+    for missing_link in [true,false] {
+        let t=Temp::make();t.team();let store=t.store();let port=Fake::new(store.clone());
+        if missing_link {
+            let message=crate::workroom::Workroom::for_store(&store).post(
+                &crate::workroom::Party{teammate_id:"tm_other".into(),name:"Other".into()},"m_prior",
+                &crate::workroom::Party{teammate_id:"tm_codec".into(),name:"Codec".into()},"Do not lose me",None).unwrap();
+            *port.peer.lock().unwrap()=Some(message);
+            port.omit_peer.store(true,Ordering::Release);
+        } else { port.bad_tail.store(true,Ordering::Release); }
+        let h=Harness::new(store,Some(t.work()),port.clone());h.take("browser");
+        assert!(matches!(h.send("browser","start",START,json!({"prompt":"Task","teammateId":"tm_codec"})),
+            Some(DeskTell::ResErr{refused:false,message,..}) if message==UNKNOWN_START));
+        assert_eq!(port.got().len(),1);
+    }
+}
+
+#[test]
+fn job219_browser_explicit_picker_cannot_inherit_the_saved_account_or_grant_something() {
+    let t=Temp::make();t.team();let store=t.store();
+    let mut team=crate::people::team(&store).unwrap();team["teammates"][0]["route"]["account"]=json!("acct_saved");
+    store.save_json("teammates.json",&team).unwrap();
+    let port=Fake::new(store.clone());let h=Harness::new(store.clone(),Some(t.work()),port.clone());h.take("browser");
+    let response=h.result("start",START,json!({"prompt":"Task","teammateId":"tm_codec","routeOverrideFor":"tm_codec","runtime":"codex","model":"picked","mode":"ask"}));
+    assert_eq!(response["ok"],true);
+    assert!(matches!(&port.got()[0],Asked::Send{account:Some(None),model:Some(model),..} if model=="picked"));
+    // The adapter did not enable Auto, change connector/relay settings, or
+    // change the saved account just to start a different picked route.
+    assert_eq!(crate::people::team(&store).unwrap(),team);
+}
+
+#[test]
+fn job219_browser_stop_and_answer_unknown_results_are_not_false_receipts_or_retried() {
+    let t=Temp::make();let port=Fake::new(t.store());port.unknown.store(true,Ordering::Release);
+    let h=Harness::new(t.store(),None,port.clone());h.take("browser");
+    let stop=json!({"runId":"run_m_exact"});let decision=json!({"approvalId":"ap1","decision":"deny"});
+    assert!(matches!(h.send("browser","stop",STOP,stop.clone()),Some(DeskTell::ResErr{refused:false,message,..}) if message.contains("Stop could not be confirmed")));
+    assert!(matches!(h.send("browser","decide",DECIDE,decision.clone()),Some(DeskTell::ResErr{refused:false,message,..}) if message.contains("answer could not be confirmed")));
+    assert!(matches!(h.send("browser","stop",STOP,stop),Some(DeskTell::ResErr{refused:true,..})));
+    assert!(matches!(h.send("browser","decide",DECIDE,decision),Some(DeskTell::ResErr{refused:true,..})));
+    assert_eq!(port.got().len(),2);
 }

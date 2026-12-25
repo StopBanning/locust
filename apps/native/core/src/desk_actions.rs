@@ -207,7 +207,7 @@ fn start_receipt(store: &Store, started: Started) -> Option<Value> {
     let mission = started.turn.filter(|id| crate::ledger::safe_id(id) && id == &started.conversation_id)?;
     let path = store.check(&store.ledger_dir().ok()?.join(format!("{mission}.jsonl"))).ok()?;
     let read = crate::ledger::read_ledger(&path).ok()?;
-    if read.unreadable { return None; }
+    if read.unreadable || read.issues.iter().any(|issue| *issue != crate::ledger::Issue::TruncatedTail) { return None; }
     let metadata = read.records.first()?.get("metadata")?;
     let run_id = format!("run_{mission}");
     if metadata["missionId"] != mission || metadata["runId"] != run_id || metadata["mode"] != started.mode { return None; }
@@ -223,6 +223,10 @@ fn start_receipt(store: &Store, started: Started) -> Option<Value> {
     let failed = metadata["peerDeliveryFailed"].as_bool()?;
     let received: Vec<&Value> = read.records.iter().filter(|record| record["recordType"] == "mission.peer" && record["link"]["direction"] == "received")
         .map(|record| &record["link"]).collect();
+    // A partial last event is ordinary while an agent writes. The count
+    // from preparation proves that no earlier received link was lost with
+    // that tail. Missing or damaged evidence is an unconfirmed receipt.
+    if metadata["receivedPeerCount"].as_u64()? != received.len() as u64 { return None; }
     let mut peers = Vec::new();
     if !received.is_empty() {
         let room = crate::workroom::Workroom::for_store(store).read();

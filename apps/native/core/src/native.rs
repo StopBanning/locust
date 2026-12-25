@@ -4392,6 +4392,7 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         // from its unreadable one (codex-mission.ts:3521–3522). The actual
         // preparation knows; a later read cannot reconstruct the answer.
         "peerDeliveryFailed": workroom_unreadable,
+        "receivedPeerCount": delivered.len(),
     });
     if !sealed && !is_side && !is_slot {
         extra[crate::auto_compact::SETTING] = crate::auto_compact::snapshot(auto_compact);
