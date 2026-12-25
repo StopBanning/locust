@@ -238,6 +238,10 @@ pub struct DeskHostDeps {
 const MOST_ADMITTED_ACTIONS: usize = 16_384;
 struct DeskHostState {
     active: Option<String>,
+    // A fresh browser page takes even when it has the same pairing id.
+    // That is a new stream cut, separate from action admission identity.
+    live_epoch: u64,
+    live: crate::desk_live::Delivery,
     // A forgotten or displaced browser cannot receive an answer from a
     // job accepted under its former authority, even if it opens again.
     epochs: HashMap<String, Arc<()>>,
@@ -251,6 +255,7 @@ struct DeskHostState {
 
 enum QueuedTell {
     Ordinary(DeskTell),
+    LiveEvent { epoch: u64, args: String },
     VoiceTranscript { id: String, value: String, generation: u64 },
 }
 
@@ -320,6 +325,7 @@ struct PreparedCall {
     channel: String,
     access: DeskAccess,
     epoch: Arc<()>,
+    live_epoch: u64,
     window: DeskWindow,
     event: DeskEvent,
     args: Vec<DeskValue>,
@@ -348,6 +354,8 @@ impl DeskHost {
             deps,
             state: Arc::new(Mutex::new(DeskHostState {
                 active: None,
+                live_epoch: 0,
+                live: crate::desk_live::Delivery::default(),
                 epochs: HashMap::new(),
                 admitted_actions: HashSet::new(),
                 queues: HashMap::new(),
@@ -438,6 +446,11 @@ impl DeskHost {
             let mut st = self.state.lock().unwrap();
             if !Self::current(&st, next, epoch) { return false; }
             let was = st.active.replace(next.to_owned());
+            st.live_epoch=st.live_epoch.wrapping_add(1);
+            st.live.take(Some(next));
+            // A retake by the same pairing must not inherit an old page's
+            // queued fragments. Other answers keep A2's own admission rules.
+            Self::discard_live(&mut st,next);
             if let Some(previous) = &was
                 && previous != next
             {
@@ -588,7 +601,7 @@ impl DeskHost {
         }
         let Some(handler) = handler else { return false; };
         let call = PreparedCall { device: device.into(), id: id.into(), channel: channel.into(),
-            access, epoch: epoch.clone(), window: win, event, args: decoded_args, handler };
+            access, epoch: epoch.clone(), live_epoch:st.live_epoch, window: win, event, args: decoded_args, handler };
         let context = self.call_context();
         // The nonblocking enqueue and admission share the lock: concurrent
         // frames cannot reverse two accepted mutations before the FIFO.
@@ -826,6 +839,43 @@ impl DeskHost {
         }
     }
 
+    pub fn live_epoch(&self) -> (Option<String>,u64) {
+        let st=self.state.lock().unwrap();
+        (st.active.clone(),st.live_epoch)
+    }
+
+    fn discard_live(st:&mut DeskHostState,device:&str) {
+        if let Some(items)=st.queues.get_mut(device) {
+            items.retain(|item|!matches!(item,QueuedTell::LiveEvent{..}));
+        }
+    }
+
+    fn enqueue_live(st:&mut DeskHostState,device:&str,update:Value) {
+        let args=desk_encode_args(&[DeskValue::Json(update)]);
+        let (count,bytes)=st.queues.get(device).into_iter().flatten().fold((0usize,0usize),|(count,bytes),item|{
+            match item{QueuedTell::LiveEvent{args,..}=>(count+1,bytes.saturating_add(args.len())),_=>(count,bytes)}
+        });
+        if count>=512||bytes.saturating_add(args.len())>5*1024*1024 {
+            st.live.lose();
+            Self::discard_live(st,device);
+            return;
+        }
+        let epoch=st.live_epoch;
+        Self::enqueue_item(st,device,QueuedTell::LiveEvent{epoch,args});
+    }
+
+    /// Only the exact holding page's private post-write stream can queue a
+    /// normalized event. An old watcher owns neither a retake nor a new
+    /// browser. None is a dropped feed, never a run's terminal receipt.
+    pub fn mirror_persisted_event(&self,device:&str,epoch:u64,update:Option<Value>) {
+        let mut st=self.state.lock().unwrap();
+        if st.active.as_deref()!=Some(device)||st.live_epoch!=epoch{return;}
+        match update {
+            Some(update)=>if let Some(update)=st.live.event(update){Self::enqueue_live(&mut st,device,update);},
+            None=>{st.live.lose();Self::discard_live(&mut st,device);}
+        }
+    }
+
     pub fn mirror(&self, channel: &str, args: &[DeskValue]) {
         if !is_desk_event(channel) { return; }
         let mut st = self.state.lock().unwrap();
@@ -840,6 +890,8 @@ impl DeskHost {
         {
             let mut st = self.state.lock().unwrap();
             let Some(was) = st.active.take() else { return; };
+            st.live_epoch=st.live_epoch.wrapping_add(1);
+            st.live.take(None);
             if let Some(job) = &st.voice_job { job.cancel.store(true, Ordering::Release); }
             Self::invalidate(&mut st, &was);
             Self::enqueue(&mut st, &was, DeskTell::Taken { by: "computer".into() });
@@ -858,6 +910,8 @@ impl DeskHost {
             st.admitted_actions.retain(|(owner, _)| owner != device);
             if st.active.as_deref() == Some(device) {
                 st.active = None;
+                st.live_epoch=st.live_epoch.wrapping_add(1);
+                st.live.take(None);
                 Self::enqueue(&mut st, device, DeskTell::Taken { by: "computer".into() });
                 true
             } else { false }
@@ -875,6 +929,8 @@ impl Drop for DeskHost {
         if let Some(job) = st.voice_job.take() { job.cancel.store(true, Ordering::Release); }
         // Queued callbacks are not entitled to a result from a closed host.
         st.active = None;
+        st.live_epoch=st.live_epoch.wrapping_add(1);
+        st.live.take(None);
         st.epochs.clear();
         st.queues.clear();
         st.queue_order.clear();
@@ -905,6 +961,14 @@ impl CallContext {
         } else { Err("Locust’s window on your computer is closed. Open Locust there again.".into()) };
         let mut st = self.state.lock().unwrap();
         if !DeskHost::current(&st, &call.device, &call.epoch) { return; }
+        let mut after=Vec::new();
+        let result=result.and_then(|val|{
+            if st.active.as_deref()==Some(call.device.as_str())&&st.live_epoch==call.live_epoch
+                && matches!(call.channel.as_str(),"mission-history:list"|"mission-history:read") {
+                after=st.live.history(&call.device,&call.channel,&val)?;
+            }
+            Ok(val)
+        });
         let item = match result {
             Ok(val) => {
                 if call.access == DeskAccess::Read {
@@ -917,6 +981,9 @@ impl CallContext {
             Err(err) => DeskTell::ResErr { id: call.id, message: error_words(&err), refused: false },
         };
         DeskHost::enqueue(&mut st, &call.device, item);
+        // The renderer recovers its run in this response. Events covered by
+        // it were retired at the cut, and only the later ones come after it.
+        for update in after {DeskHost::enqueue_live(&mut st,&call.device,update);}
     }
 
     fn flush(&self) {
@@ -943,20 +1010,33 @@ impl CallContext {
                 }).collect()
             };
             for (device, epoch, items) in batches {
-                let items: Vec<_> = items.into_iter().map(|item| match item {
-                    QueuedTell::Ordinary(tell) => tell,
+                let mut live_in_batch=None;
+                let items: Vec<_> = items.into_iter().filter_map(|item| match item {
+                    QueuedTell::Ordinary(tell) => Some(tell),
+                    QueuedTell::LiveEvent {epoch,args} => {
+                        let st=self.state.lock().unwrap();
+                        if st.active.as_deref()!=Some(device.as_str())||st.live_epoch!=epoch{return None;}
+                        live_in_batch=Some(epoch);
+                        Some(DeskTell::Ev{channel:"codex-mission:update".into(),args})
+                    },
                     QueuedTell::VoiceTranscript { id, mut value, generation } => {
                         if self.voice.as_ref().is_none_or(|voice| voice.capture_generation() != generation)
                             || self.state.lock().unwrap().active.as_deref() != Some(&device)
                         { value = desk_encode(&voice_desk::transcription_result(Err(voice_desk::CANCELLED.into()))); }
-                        DeskTell::ResOk { id, value }
+                        Some(DeskTell::ResOk { id, value })
                     }
                 }).collect();
                 // This is delivery admission. A batch that is already on
                 // the wire cannot be recalled, but revoked queued work is
                 // never admitted again. No state lock across the tell.
-                if DeskHost::current(&self.state.lock().unwrap(), &device, &epoch) {
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.tell)(&device, &items)));
+                if !items.is_empty()&&DeskHost::current(&self.state.lock().unwrap(), &device, &epoch) {
+                    let sent=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.tell)(&device, &items))).unwrap_or(false);
+                    if !sent&&let Some(live)=live_in_batch{
+                        let mut st=self.state.lock().unwrap();
+                        if st.active.as_deref()==Some(device.as_str())&&st.live_epoch==live{
+                            st.live.lose();DeskHost::discard_live(&mut st,&device);
+                        }
+                    }
                 }
             }
         }
