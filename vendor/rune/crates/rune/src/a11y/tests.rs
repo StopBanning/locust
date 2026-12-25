@@ -527,3 +527,18 @@ fn inline_status_is_atomic_named_and_not_a_keyboard_or_copy_target() {
     rt.key(KeyEvent{key:Key::Command('c'),mods:Mods{cmd:true,..Mods::default()}});rt.frame(0.016);
     assert_eq!(clipboard.text().as_deref().map(String::as_str),Some("left right"));
 }
+
+#[test]
+fn inline_status_geometry_is_not_reused_for_a_changed_badge_width() {
+    use crate::{Color,InlineStatusStyle,Link};
+    let mut rt=Runtime::new(4.0f32,|margin,_|text("oneOpen two")
+        .key("sentence").selectable(true).link(Link::new(8..11,"after"))
+        .inline_status(3..7,"standing","Open",InlineStatusStyle{
+            margin_before:*margin,padding:5.0,height:16.0,rise:0.0,bg:Color::BLACK,fg:Color::WHITE,dot:None
+        }),(280.0,100.0),Env::new(true,1.0));
+    rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+    let x=|rt:&Runtime<f32>|rt.elements().into_iter().find(|e|e.key.as_deref()==Some("after")).unwrap().rect[0];
+    let before=x(&rt);
+    rt.update(|margin,_|*margin=20.0);rt.settle_all();rt.frame(0.016);
+    assert!((x(&rt)-before-16.0).abs()<0.6,"the actual following text moves by the new reserved space");
+}

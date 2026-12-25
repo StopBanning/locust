@@ -97,7 +97,7 @@ impl El {
         said: impl Into<String>, style: InlineStatusStyle) -> Self {
         if self.input.is_some() {return self;}
         let Some(t) = &mut self.text else {return self;};
-        if range.start >= range.end || !t.content.is_char_boundary(range.start)
+        if t.redacted || range.start >= range.end || !t.content.is_char_boundary(range.start)
             || !t.content.is_char_boundary(range.end) || t.content[range.clone()].contains('\n') ||
             ![style.margin_before, style.padding, style.height, style.rise].iter().all(|v|v.is_finite()&&*v>=0.0)
             || style.dot.is_some_and(|(size,gap,_)|!size.is_finite()||!gap.is_finite()||size<0.0||gap<0.0)

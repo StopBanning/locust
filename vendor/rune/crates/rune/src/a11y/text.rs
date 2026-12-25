@@ -109,7 +109,9 @@ impl<S: 'static> Runtime<S> {
         }
         if spec.redacted || (spec.links.is_empty()&&!spec.secondary_spans.iter().any(|s|s.role=="status")) { return; }
         let mut boxes = self.link_boxes(i, self.drawn_box(i));
-        boxes.extend(self.span_boxes(i,self.drawn_box(i),true));
+        if spec.secondary_spans.iter().any(|s|s.role=="status") {
+            boxes.extend(self.span_boxes(i,self.drawn_box(i),true));
+        }
         for (k, l) in spec.links.iter().enumerate().chain(spec.secondary_spans.iter().enumerate()
             .filter(|(_,s)|s.role=="status").map(|(k,s)|(k+spec.links.len(),s))) {
             let status=k>=spec.links.len();
