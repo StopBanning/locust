@@ -414,6 +414,8 @@ mod desk_reads;
 mod desk_conversations;
 #[path = "ui/desk_team_ui.rs"]
 mod desk_team_ui;
+#[path = "ui/desk_local_extras.rs"]
+mod desk_local_extras;
 #[path = "ui/desk_routines.rs"]
 mod desk_routines;
 #[path = "ui/your_account_section.rs"]
