@@ -512,6 +512,7 @@ mod tests {
         never_settles: bool,
         fail_first: bool,
         slow_panel: bool,
+        retried_attempt_still_live: std::sync::atomic::AtomicBool,
     }
 
     impl FakeHost {
@@ -616,6 +617,10 @@ mod tests {
                 .push(format!("retry:{}:{}", compare.compare_id, slot.as_str()));
             let mid = format!("mission_retried_{}", self.next_id());
             self.store.retry(&compare.compare_id, slot, &mid).unwrap();
+            if self.retried_attempt_still_live.load(std::sync::atomic::Ordering::Acquire) {
+                let old = compare.slots.iter().find(|c| c.slot == slot).unwrap().mission_ids.last().unwrap();
+                self.live.lock().unwrap().insert(old.clone());
+            }
             None
         }
 
@@ -715,6 +720,7 @@ mod tests {
                 never_settles,
                 fail_first,
                 slow_panel,
+                retried_attempt_still_live: Default::default(),
             });
             let reruns = CompareReruns::new(store.clone(), host.clone());
             Self {
@@ -797,6 +803,23 @@ mod tests {
         assert_eq!(calls.iter().filter(|c| c.starts_with("begin:")).count(), 1);
         assert!(!calls.iter().any(|c| c.starts_with("judge:")));
         assert!(calls.contains(&format!("tidy:{id}")));
+    }
+
+    #[test]
+    fn job226_rerun_does_not_tidy_while_a_retried_attempt_is_still_live() {
+        let s = Setup::new(true, None, false, true, Vec::new(), false);
+        s.host.retried_attempt_still_live.store(true, std::sync::atomic::Ordering::Release);
+        s.reruns.start(&s.origin.compare_id, 3, false).unwrap();
+        s.finished();
+        let origin = s.store.get(&s.origin.compare_id).unwrap().unwrap();
+        let first = s.store.get(&origin.reruns[0]).unwrap().unwrap();
+        assert!(first.slots.iter().any(|c| c.retried.iter().any(|id| id == "mission_1")));
+        assert!(s.host.live.lock().unwrap().contains("mission_1"));
+        assert!(!first.settled, "a ledger ending is not permission to tidy an attempt the engine still owns");
+        assert_eq!(origin.reruns.len(), 1, "the next measured copy must not start");
+        let calls = s.host.calls.lock().unwrap();
+        assert!(calls.iter().any(|c| c.starts_with("judge:")));
+        assert!(!calls.iter().any(|c| c.starts_with("tidy:")));
     }
 
     #[test]

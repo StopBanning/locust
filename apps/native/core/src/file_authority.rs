@@ -221,3 +221,22 @@ fn a_file_that_grew_after_it_was_measured_is_refused_whole(){
     assert_eq!(plain.bytes(4),Err(ReadRefusal::TooLarge(5)));
     let _=std::fs::remove_dir_all(root);
 }
+
+#[cfg(test)]
+#[test]
+fn job226_non_file_is_refused_before_any_descriptor_open() {
+    use std::{cell::Cell, rc::Rc};
+    let root = std::env::temp_dir().join(format!("locust-not-file-{}",crate::invariants::unique_nanos()));
+    fs::create_dir_all(root.join("directory")).unwrap();
+    let root = root.canonicalize().unwrap();
+    let attempted = Rc::new(Cell::new(false));
+    let seen = attempted.clone();
+    BEFORE_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(move || seen.set(true))));
+    let result = checked_read(&root.join("directory").to_string_lossy(),std::slice::from_ref(&root), |_| false);
+    // The real pre-open gate must prevent an OS open; the second metadata
+    // check guards descriptor swaps, not opening an arbitrary special file.
+    BEFORE_OPEN.with(|slot| { slot.borrow_mut().take(); });
+    let _ = fs::remove_dir_all(root);
+    assert!(!attempted.get(), "refuse non-files without attempting to open them");
+    assert_eq!(result.err(), Some(ReadRefusal::NotFile));
+}

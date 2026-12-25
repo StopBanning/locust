@@ -631,6 +631,37 @@ mod tests {
     }
 
     #[test]
+    fn job226_a_reserved_visible_queue_row_cannot_be_edited_by_a_stale_window() {
+        let root=std::env::temp_dir().join(format!("queue-reserved-visible-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([
+            {"id":"one","key":"m_one","text":"Original words"}
+        ])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        // Supported overlapping journal: removal had not committed yet.
+        // A live owner still holds the dispatch lease so recovery may not
+        // change this packet to a held row before the other window opens.
+        let owner=store.hold_queue_dispatch("m_one").unwrap();
+        write_dispatch(&store,&rows,&rows).unwrap();
+        let visible=recover_queue(&store).unwrap();
+        assert_eq!(visible,rows);
+        assert!(read_for_desk(&store).is_err());
+        let path=queue_path(&store).unwrap();
+        let bytes=std::fs::read(&path).unwrap();
+        let mut edited=visible.clone();
+        edited[0].text="Different words".into();
+        assert_eq!(write_observed(&store,&visible,&edited,None,&[],false),Err(QUEUE_CHANGED.into()));
+        assert_eq!(std::fs::read(path).unwrap(),bytes);
+        drop(owner);
+        let recovered=recover_queue(&store).unwrap();
+        assert_eq!(recovered.len(),1);
+        assert_eq!(recovered[0].text,"Original words");
+        assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        let _=std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn job222_b_stale_edits_and_unreadable_queue_are_not_authority() {
         let root=std::env::temp_dir().join(format!("queue-conflict-{}",new_queue_id()));
         std::fs::create_dir_all(root.join("electron")).unwrap();
