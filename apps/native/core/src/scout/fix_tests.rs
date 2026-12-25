@@ -495,6 +495,7 @@ struct PendingFixOutcome {
     stops: Mutex<Vec<String>>,
     discarded: Mutex<Vec<String>>,
     apply_result: Mutex<FixApplyResult>,
+    apply_hook: Mutex<Option<Box<dyn FnOnce()+Send>>>,
     outcome: Mutex<Option<ScoutFixOutcome>>,
     cv: Condvar,
 }
@@ -505,6 +506,7 @@ impl PendingFixOutcome {
             prepared: Mutex::new(Vec::new()),
             stops: Mutex::new(Vec::new()),
             discarded: Mutex::new(Vec::new()),
+            apply_hook: Mutex::new(None),
             apply_result: Mutex::new(FixApplyResult::Brought(vec!["answer.txt".into()])),
             outcome: Mutex::new(None),
             cv: Condvar::new(),
@@ -610,6 +612,11 @@ impl ScoutDeps for CardHarnessDeps {
     }
     fn fix_apply(&self, _fix_id: &str) -> FixApplyResult {
         self.fix_ctrl.apply_result.lock().unwrap().clone()
+    }
+    fn fix_apply_in(&self,id:&str,_folder:&Path)->Result<FixApplyResult,String>{
+        let hook=self.fix_ctrl.apply_hook.lock().unwrap().take();
+        if let Some(hook)=hook{hook();}
+        Ok(self.fix_apply(id))
     }
     fn fix_discard(&self, fix_id: &str) {
         self.fix_ctrl.discarded.lock().unwrap().push(fix_id.to_owned());
@@ -1135,4 +1142,21 @@ fn job223_checked_scout_fix_keeps_only_the_recorded_canonical_folder(){
     }
     assert_eq!(copies.keep_in(&id,&first).unwrap(),crate::routine_copy::BringIn::Brought(vec!["answer.txt".into()]));
     assert_eq!(fs::read_to_string(first.join("answer.txt")).unwrap(),"new");
+}
+
+#[test]
+fn job223_checked_scout_apply_keeps_its_card_while_another_control_is_pressed(){
+    let(top,deps,scout)=scout_harness();
+    let seed=serde_json::json!({"settings":{"on":false},"cards":[{"cardId":"card-ready","at":"2026-10-23T11:00:00Z","key":"check:fixture:fails","urgency":"now","said":"Fixture","fix":{"state":"ready","fixId":new_fix_id(),"name":"Fixture","files":["answer.txt"],"missionId":"m_fix"}}]});
+    fs::write(&deps.file,seed.to_string()).unwrap();
+    let second=Arc::downgrade(&scout);
+    *deps.fix_ctrl.apply_hook.lock().unwrap()=Some(Box::new(move||{
+        let host=second.upgrade().unwrap();
+        assert!(host.skip_fix_checked("card-ready").is_err());
+        assert!(host.dismiss_checked("card-ready",None).is_err());
+        assert!(matches!(host.state_checked().unwrap().cards[0].fix,Some(ScoutFix::Ready{..})));
+    }));
+    let applied=scout.apply_fix_checked("card-ready",top.path()).unwrap();
+    assert!(matches!(applied.cards[0].fix,Some(ScoutFix::Applied{..})));
+    assert!(deps.fix_ctrl.discarded.lock().unwrap().is_empty());
 }

@@ -354,6 +354,7 @@ pub struct Scout {
     scheduler: Arc<dyn ScoutScheduler>,
     state: Mutex<EngineState>,
     write_lock: Mutex<()>,
+    fix_actions: Mutex<()>,
     log_write_lock: Mutex<()>,
     comment_read_lock: Mutex<()>,
     disposed: AtomicBool,
@@ -475,6 +476,7 @@ impl Scout {
             scheduler,
             state: Mutex::new(EngineState::new()),
             write_lock: Mutex::new(()),
+            fix_actions: Mutex::new(()),
             log_write_lock: Mutex::new(()),
             comment_read_lock: Mutex::new(()),
             away: Mutex::new(None),
@@ -1871,11 +1873,12 @@ impl Scout {
 
     pub fn look_checked(self:&Arc<Self>)->Result<ScoutState,String>{self.state_checked()?;Ok(self.look())}
     pub fn dismiss_checked(&self,id:&str,how:Option<ScoutOutcome>)->Result<ScoutState,String>{
+        let _action=self.checked_fix_action()?;
         self.state_checked()?;Ok(self.dismiss(id,how))
     }
-    pub fn tune_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;Ok(self.tune(id))}
-    pub fn skip_fix_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;Ok(self.skip_fix(id))}
-    pub fn fix_again_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;Ok(self.fix_again(id))}
+    pub fn tune_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{let _action=self.checked_fix_action()?;self.state_checked()?;Ok(self.tune(id))}
+    pub fn skip_fix_checked(&self,id:&str)->Result<ScoutState,String>{let _action=self.checked_fix_action()?;self.state_checked()?;Ok(self.skip_fix(id))}
+    pub fn fix_again_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{let _action=self.checked_fix_action()?;self.state_checked()?;Ok(self.fix_again(id))}
     pub fn post_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;self.post(id)}
 
     /// A refused/lost GitHub response leaves the durable attempted card and
@@ -2499,7 +2502,15 @@ impl Scout {
         self.apply_fix_with(card_id,|id|Ok(self.deps.fix_apply(id))).unwrap_or_else(|_|self.state())
     }
 
+    // Window and browser cannot simultaneously mutate a ready copy. No
+    // window thread waits: these checked operations return a plain refusal
+    // while an accepted action is still working (the caller may press again).
+    fn checked_fix_action(&self)->Result<std::sync::MutexGuard<'_,()>,String>{
+        self.fix_actions.try_lock().map_err(|_|"Scout is already working on a card. Try again.".into())
+    }
+
     pub fn apply_fix_checked(&self,card_id:&str,folder:&std::path::Path)->Result<ScoutState,String>{
+        let _action=self.checked_fix_action()?;
         self.state_checked()?;
         self.apply_fix_with(card_id,|id|self.deps.fix_apply_in(id,folder))
     }
