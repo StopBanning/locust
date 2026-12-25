@@ -40,6 +40,8 @@ pub enum Command {
 pub struct Tab {
     pub id: u64,
     pub profile: Profile,
+    /// The separately issued local-page capability, owned only by this mounted tab.
+    page: Option<crate::page_preview::MountedPage>,
     pub url: String,
     pub title: String,
     pub loading: bool,
@@ -107,7 +109,6 @@ pub struct Host {
     pub workspace: Option<PathBuf>,
     pub data_root: Option<PathBuf>,
     pub profiles: Vec<(String, String)>,
-    pub preview: crate::page_preview::Pages,
     pub temporary: bool,
     pub refusal: Option<String>,
     pub namespace: String,
@@ -131,7 +132,6 @@ impl Default for Host {
             workspace: None,
             data_root: None,
             profiles: vec![],
-            preview: Default::default(),
             temporary: false,
             refusal: None,
             namespace: String::new(),
@@ -176,9 +176,10 @@ impl Host {
     pub fn page_reads(&mut self, id: u64, address: &str) {
         if self.places.is_none() { return; }
         let file = address.split(['?', '#']).next().unwrap_or(address);
-        let stamp = self.preview.stamp(file);
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) && tab.read.len() <= MOST_READ {
-            tab.read.insert(file.to_owned(), stamp);
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) && tab.read.len() <= MOST_READ
+            && let Some(page) = &tab.page && page.owns(file)
+        {
+            tab.read.insert(file.to_owned(), page.stamp(file));
         }
     }
 
@@ -196,7 +197,7 @@ impl Host {
     /// Whether any file the page in tab `id` was made from is no longer as it was read.
     pub fn page_changed(&self, id: u64) -> bool {
         self.tabs.iter().find(|t| t.id == id).is_some_and(|tab| {
-            tab.read.len() > MOST_READ || tab.read.iter().any(|(file, stamp)| self.preview.stamp(file) != *stamp)
+            tab.read.len() > MOST_READ || tab.read.iter().any(|(file, stamp)| tab.page.as_ref().and_then(|page| page.stamp(file)) != *stamp)
         })
     }
 
@@ -230,6 +231,7 @@ impl Host {
         self.tabs.push(Tab {
             id: self.next,
             profile,
+            page: None,
             url: String::new(),
             title: "New tab".into(),
             loading: false,
@@ -286,57 +288,75 @@ impl Host {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
         }
-        let address = self.preview.url_for(path, Some(folder))?;
-        let tab = self.tabs.iter_mut().find(|t| t.id == id).ok_or("That browser tab is no longer open.")?;
+        let index = self.tabs.iter().position(|t| t.id == id).ok_or("That browser tab is no longer open.")?;
+        let page = self.mount_page(path, folder)?;
+        let address = page.address().to_owned();
+        let tab = &mut self.tabs[index];
+        tab.page = Some(page);
+        tab.read.clear();
         tab.origins.insert("file://workspace".into());
         tab.tool_control = false;
         tab.commands.push_back(Command::Load(address));
         Ok(())
     }
-    /// Folders a local preview may read from: the open conversation's folder, plus the app's own reply-pages and
-    /// comparison-copies folders under `data_root` (never the rest of `data_root`).
-    pub fn preview_roots(&self) -> Vec<PathBuf> {
-        let mut roots = Vec::new();
-        if let Some(workspace) = &self.workspace {
-            roots.push(workspace.clone());
-        }
-        let data = self.data_root.as_deref().or_else(|| {
-            (!self.namespace.is_empty()).then_some(Path::new(&self.namespace))
-        });
+
+    fn mount_page(&self, path: &Path, folder: &Path) -> Result<crate::page_preview::MountedPage, String> {
+        let page = crate::page_preview::MountedPage::open(path, folder)?;
+        // The caller supplies the checked project/copy or single reply folder.
+        // That never authorizes the rest of Locust's own private data directory.
+        let data = self.data_root.as_deref().or_else(|| (!self.namespace.is_empty()).then_some(Path::new(&self.namespace)));
         if let Some(data) = data {
-            roots.push(data.join(crate::reply_page::REPLY_PAGES_FOLDER));
-            let env_val = std::env::var(crate::compare_copies::COMPARE_ROOT_ENV).ok();
-            roots.push(crate::compare_copies::compare_root_from(
-                data,
-                env_val.as_deref(),
-            ));
+            let from_data = path.starts_with(data) || folder.starts_with(data);
+            let data = data.canonicalize().map_err(|_| "Locust's own data folder could not be checked.")?;
+            if from_data || page.root().starts_with(&data) {
+                let reply_pages = data.join(crate::reply_page::REPLY_PAGES_FOLDER);
+                let env_val = std::env::var(crate::compare_copies::COMPARE_ROOT_ENV).ok();
+                let copies = crate::compare_copies::compare_root_from(&data, env_val.as_deref());
+                // A parent directory of every saved reply or comparison is not itself a page's folder.
+                if !(page.root() != reply_pages && page.root().starts_with(&reply_pages)
+                    || page.root() != copies && page.root().starts_with(&copies))
+                {
+                    return Err("Locust's own files are not served to a page.".into());
+                }
+            }
         }
-        roots
+        Ok(page)
     }
-    /// Answers a `locust-page://` request against the currently allowed preview roots.
-    pub fn read_preview(&self, address: &str) -> crate::page_preview::Response {
-        let roots = self.preview_roots();
-        let refs: Vec<&Path> = roots.iter().map(PathBuf::as_path).collect();
-        self.preview.read_in(address, &refs)
+
+    /// Called with the id of the WebKit view issuing the scheme request (or asking to save).
+    /// The URL is deliberately not enough to select the authority.
+    pub fn read_preview(&self, id: u64, address: &str) -> crate::page_preview::Response {
+        if self.refusal.is_some() { return crate::page_preview::gone(); }
+        self.tabs.iter().find(|t| t.id == id).and_then(|t| t.page.as_ref())
+            .map_or_else(crate::page_preview::gone, |page| page.read(address))
+    }
+
+    /// The engine's tool is scoped to the run's folder, not the selected window or tab's old authority.
+    pub(crate) fn preview_belongs_to(&self, id: u64, address: &str, folder: &Path) -> bool {
+        self.tabs.iter().find(|t| t.id == id).and_then(|t| t.page.as_ref())
+            .is_some_and(|page| page.belongs_to(address, folder))
+    }
+
+    #[cfg(test)]
+    fn preview_stamp(&self, id: u64, address: &str) -> Option<crate::page_preview::Stamp> {
+        self.tabs.iter().find(|t| t.id == id)?.page.as_ref()?.stamp(address)
     }
     pub fn navigate(&mut self, id: u64, raw: &str, person: bool) -> Result<(), String> {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
         }
+        let index = self.tabs.iter().position(|t| t.id == id).ok_or("That browser tab is no longer open.")?;
         let resolved = resolve(raw, self.workspace.as_deref())?;
-        let address = if resolved.scheme() == "file" {
-            self.preview.url_for(
+        let page = if resolved.scheme() == "file" {
+            Some(self.mount_page(
                 &resolved.to_file_path().map_err(|_| "Not an address.")?,
-                self.workspace.as_deref(),
-            )?
-        } else {
-            resolved.to_string()
-        };
-        let tab = self
-            .tabs
-            .iter_mut()
-            .find(|t| t.id == id)
-            .ok_or("That browser tab is no longer open.")?;
+                self.workspace.as_deref().ok_or("No conversation folder.")?,
+            )?)
+        } else { None };
+        let address = page.as_ref().map_or_else(|| resolved.to_string(), |page| page.address().to_owned());
+        let tab = &mut self.tabs[index];
+        tab.page = page;
+        tab.read.clear();
         if person {
             tab.origins.insert(origin(&resolved));
             tab.tool_control = false;

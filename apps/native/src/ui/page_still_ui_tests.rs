@@ -420,7 +420,7 @@ fn the_window_takes_and_draws_the_pictures() {
     let mac = include_str!("../browser_mac.rs");
     // A page with no place is hidden, and one that reads a file is followed.
     assert!(mac.contains("Some(place)=>place.is_some()") && mac.contains("frame.setHidden(!visible);") && mac.contains("p.view.setHidden(!visible);"));
-    assert!(mac.contains("h.page_reads(self.ivars().id, &address);\n                h.read_preview(&address)"));
+    assert!(mac.contains("h.page_reads(self.ivars().id, &address);\n                h.read_preview(self.ivars().id, &address)"));
     // Only a page in a card answers for its process; WebKit goes on seeing to every other view's by itself.
     assert!(mac.contains("(self.ivars().in_card || selector != sel!(webViewWebContentProcessDidTerminate:))"));
     assert!(mac.contains(".page_ended(self.ivars().id);"));

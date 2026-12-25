@@ -333,10 +333,11 @@ fn start(s: &mut State, drawn: &Drawn) -> Result<u64, String> {
     if let Some(why) = refused() { return Err(why); }
     let folder = drawn.owner.folder.clone().ok_or(NO_FOLDER)?;
     let wake = crate::invariants::lock(&s.browser.host).wake_first_tab.clone();
+    let data_root = s.data.as_ref().map(|store| store.root().to_path_buf());
     let host = s.page_cards.host.get_or_insert_with(|| Arc::new(Mutex::new(Host { places: Some(HashMap::new()), ..Default::default() })));
     let mut host = crate::invariants::lock(host);
     host.wake_first_tab = wake;
-    host.workspace = Some(folder.clone());
+    host.data_root = data_root;
     let tab = host.add(Profile(None))?;
     let absolute = crate::file_menu::rooted_path(&drawn.path, folder.to_str());
     let opened = host.open_page(tab, Path::new(&absolute), &folder);
@@ -353,7 +354,6 @@ fn let_go(s: &mut State, key: &str) {
         // Nothing runs, so nothing may be read.
         let mut host = crate::invariants::lock(host);
         host.workspace = None;
-        host.preview = Default::default();
     }
 }
 

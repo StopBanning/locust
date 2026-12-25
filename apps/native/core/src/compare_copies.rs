@@ -1250,7 +1250,7 @@ mod removed_page_cases {
         let Command::Load(address) = host.tabs[0].commands.pop_back().unwrap() else {
             panic!("the browser must load the safe local preview");
         };
-        let seen = host.read_preview(&address);
+        let seen = host.read_preview(tab, &address);
         assert_eq!(seen.status, 200);
         assert_eq!(seen.body, b"<h1>kept</h1>");
     }

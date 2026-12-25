@@ -198,7 +198,7 @@ fn stays_folded_in_a_comparisons_cell_whose_page_runs_above_it() {
     crate::browser_panel::poll(&mut rt.state, &mut Tx::default());
     let urls = loaded(&rt.state);
     assert_eq!(urls.len(), 1, "{urls:?} problem: {:?}", rt.state.compare.problem);
-    let res = crate::invariants::lock(&rt.state.browser.host).read_preview(&urls[0]);
+    let res = browser_read(&rt.state.browser.host, &urls[0]);
     assert_eq!(res.status, 200);
     assert_eq!(res.body, b"<!doctype html>\n<h1>Cozy Corner Coffee</h1>");
 }
@@ -254,7 +254,7 @@ fn runs_the_new_page_beside_the_conversation_at_its_own_address_when_its_page_is
     assert!(urls[0].starts_with("locust-page://") && urls[0].ends_with("/index.html"), "{urls:?}");
     let host = crate::invariants::lock(&rt.state.browser.host);
     assert!(host.open);
-    let res = host.read_preview(&urls[0]);
+    let res = host.read_preview(host.active.unwrap(), &urls[0]);
     assert_eq!(res.status, 200, "body: {}", String::from_utf8_lossy(&res.body));
     assert_eq!(res.body, b"<!doctype html>\n<h1>Cozy Corner Coffee</h1>\n");
 }
@@ -286,7 +286,7 @@ fn runs_a_page_in_a_sandboxed_frame_at_its_own_address_with_page_and_source() {
     // Its own address: the page's folder under a 24-hex token, never the file path or the project above it.
     let re = locust_core::invariants::regex(r"^locust-page://[0-9a-f]{24}/index\.html$");
     assert!(re.is_match(&urls[0]), "{urls:?}");
-    let res = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(&urls[0]);
+    let res = browser_read(crate::file_view_page::test_host(&rt.state).unwrap(), &urls[0]);
     assert_eq!(res.status, 200, "body: {}", String::from_utf8_lossy(&res.body));
     assert!(res.mime.contains("text/html"), "{}", res.mime);
     assert_eq!(res.body, b"<h1>Corner Shop</h1>");
@@ -367,7 +367,7 @@ fn comparison_copy_page_loads_and_serves_through_host_read_preview() {
     crate::browser_panel::poll(&mut s, &mut Tx::default());
     let urls = loaded(&s);
     assert_eq!(urls.len(), 1, "{urls:?}");
-    let res = crate::invariants::lock(&s.browser.host).read_preview(&urls[0]);
+    let res = browser_read(&s.browser.host, &urls[0]);
     assert_eq!(res.status, 200, "body: {}", String::from_utf8_lossy(&res.body));
     assert_eq!(res.body, b"<h1>Copy Column A</h1>");
 }
@@ -399,7 +399,7 @@ fn comparison_worktree_from_home_folder_and_kept_column_serve_while_discarded_co
     crate::browser_panel::poll(&mut s, &mut Tx::default());
     let urls = loaded(&s);
     assert_eq!(urls.len(), 1, "{urls:?}");
-    let res = crate::invariants::lock(&s.browser.host).read_preview(&urls[0]);
+    let res = browser_read(&s.browser.host, &urls[0]);
     assert_eq!(res.status, 200, "body: {}", String::from_utf8_lossy(&res.body));
     assert_eq!(res.body, b"<h1>Home Worktree A</h1>");
 
@@ -413,7 +413,7 @@ fn comparison_worktree_from_home_folder_and_kept_column_serve_while_discarded_co
     assert_eq!(s.compare.problem, None);
     let kept_urls = loaded(&s);
     assert_eq!(kept_urls.len(), 1);
-    let kept_res = crate::invariants::lock(&s.browser.host).read_preview(&kept_urls[0]);
+    let kept_res = browser_read(&s.browser.host, &kept_urls[0]);
     assert_eq!(kept_res.status, 200);
     assert_eq!(kept_res.body, b"<h1>Kept In Folder</h1>");
 
@@ -473,14 +473,15 @@ fn file_viewer_page_uses_workspace_json_fallback_refuses_outside_and_stays_confi
     let urls = viewer_loaded(&rt.state);
     assert_eq!(urls.len(), 1, "status: {}", rt.state.status);
     let url = urls[0].clone();
-    let res = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(&url);
+    let tab = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).active.unwrap();
+    let res = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(tab, &url);
     assert_eq!(res.status, 200);
     assert_eq!(res.body, b"<h1>Workspace A</h1>");
 
     // Switching workspace revokes the token; this file's private host is not part of the browser poll.
     rt.state.teammates[0].folder = Some(folder_b.to_string_lossy().into_owned());
     crate::file_view_page::poll(&mut rt.state, &mut Tx::default());
-    let revoked = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(&url);
+    let revoked = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(tab, &url);
     assert_eq!(revoked.status, 404, "the old local authority no longer exists");
 
     // App.tsx:2339–2341: a refused page address exposes no Page, Point or Reload.
@@ -496,4 +497,9 @@ fn viewer_loaded(s: &State) -> Vec<String> {
     let Some(host) = crate::file_view_page::test_host(s) else { return vec![] };
     crate::invariants::lock(host).tabs.iter().flat_map(|tab| &tab.commands)
         .filter_map(|command| match command { crate::browser::Command::Load(url) => Some(url.clone()), _ => None }).collect()
+}
+
+fn browser_read(host: &crate::browser::Shared, address: &str) -> locust_core::page_preview::Response {
+    let host = crate::invariants::lock(host);
+    host.read_preview(host.active.expect("the mounted page's tab"), address)
 }

@@ -600,7 +600,7 @@ fn opens_a_page_locust_runs_at_its_own_address_which_an_address_typed_in_may_not
     host.open_page(id, &site.join("index.html"), &t.0).unwrap();
     let Some(Command::Load(url)) = host.tabs[0].commands.pop_front() else { panic!("nothing was loaded") };
     assert!(url.starts_with("locust-page://") && url.ends_with("/index.html"), "{url}");
-    assert_eq!(host.preview.read(&url, Some(&t.0)).body, b"<h1>Page</h1>");
+    assert_eq!(host.read_preview(id, &url).body, b"<h1>Page</h1>");
     // What a person types never names the scheme, and a page outside the folder is not opened.
     assert!(host.navigate(id, &url, true).is_err());
     let outside = Temp::new();
@@ -699,7 +699,7 @@ fn a_page_is_told_from_one_whose_files_have_changed() {
     std::fs::remove_file(folder.join("index.html")).unwrap();
     assert!(h.page_changed(page), "gone");
     // Whatever it asks for, there is no climbing out of its folder. Nothing is read or served here either way.
-    assert_eq!(h.preview.stamp(&url.replace("index.html", "..%2F..%2Fetc%2Fhosts")), None);
+    assert_eq!(h.preview_stamp(page, &url.replace("index.html", "..%2F..%2Fetc%2Fhosts")), None);
     h.page_reads(page, &url);
     for n in 0..300 { h.page_reads(page, &url.replace("index.html", &format!("{n}.js"))); }
     assert!(h.page_changed(page), "too many to follow");
@@ -709,4 +709,157 @@ fn a_page_is_told_from_one_whose_files_have_changed() {
     h.page_reads(page, &url);
     assert!(h.tabs[0].read.is_empty());
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Both mounted card pages remain live, each with its own exact folder, even as another page is opened.
+#[test]
+fn two_mounted_pages_keep_their_own_folder_and_revoke_only_the_one_closed() {
+    let a = Temp::new();
+    let b = Temp::new();
+    fs::write(a.0.join("index.html"), "page a").unwrap();
+    fs::write(b.0.join("index.html"), "page b").unwrap();
+    let mut h = Host { places: Some(Default::default()), workspace: Some(a.0.clone()), ..Default::default() };
+    let one = h.add(Profile(None)).unwrap();
+    h.open_page(one, &a.0.join("index.html"), &a.0).unwrap();
+    let Some(Command::Load(first)) = h.tabs[0].commands.pop_front() else { panic!("first was not mounted") };
+    h.workspace = Some(b.0.clone());
+    let two = h.add(Profile(None)).unwrap();
+    h.open_page(two, &b.0.join("index.html"), &b.0).unwrap();
+    let Some(Command::Load(second)) = h.tabs[1].commands.pop_front() else { panic!("second was not mounted") };
+    assert_eq!(h.read_preview(one, &first).body, b"page a");
+    assert_eq!(h.read_preview(two, &second).body, b"page b");
+    // An address is not an authority. Even a known valid token for the other page is refused.
+    assert_ne!(h.read_preview(two, &first).status, 200);
+    assert_ne!(h.read_preview(one, &second).status, 200);
+    h.close(one);
+    assert_eq!(h.read_preview(one, &first).status, 404);
+    assert_eq!(h.read_preview(two, &second).body, b"page b");
+}
+
+#[test]
+fn reopening_a_page_in_the_same_or_new_tab_revokes_the_old_token_even_for_the_same_folder() {
+    let t = Temp::new();
+    fs::write(t.0.join("index.html"), "one").unwrap();
+    fs::write(t.0.join("other.html"), "two").unwrap();
+    let mut h = Host { workspace: Some(t.0.clone()), ..Default::default() };
+    let a = h.add(Profile(None)).unwrap();
+    h.open_page(a, &t.0.join("index.html"), &t.0).unwrap();
+    let Some(Command::Load(one)) = h.tabs[0].commands.pop_front() else { panic!("first page") };
+    h.open_page(a, &t.0.join("other.html"), &t.0).unwrap();
+    let Some(Command::Load(two)) = h.tabs[0].commands.pop_front() else { panic!("second page") };
+    assert_ne!(url::Url::parse(&one).unwrap().host_str(), url::Url::parse(&two).unwrap().host_str());
+    assert_eq!(h.read_preview(a, &one).status, 404);
+    assert_eq!(h.read_preview(a, &two).body, b"two");
+    let b = h.add(Profile(None)).unwrap();
+    h.open_page(b, &t.0.join("index.html"), &t.0).unwrap();
+    let Some(Command::Load(three)) = h.tabs[1].commands.pop_front() else { panic!("third page") };
+    assert_ne!(url::Url::parse(&three).unwrap().host_str(), url::Url::parse(&two).unwrap().host_str());
+    assert_eq!(h.read_preview(a, &three).status, 404);
+    assert_eq!(h.read_preview(b, &two).status, 404);
+
+    h.navigate(a, "https://example.test/", true).unwrap(); // only queues; no network
+    assert_eq!(h.read_preview(a, &two).status, 404);
+    h.close(b);
+    assert_eq!(h.read_preview(b, &three).status, 404);
+}
+
+#[cfg(unix)]
+#[test]
+fn mounted_page_refuses_climbs_and_links_even_when_the_target_is_in_its_own_folder() {
+    let t = Temp::new();
+    let outside = Temp::new();
+    fs::write(t.0.join("index.html"), "page").unwrap();
+    fs::write(t.0.join("fine.txt"), "fine").unwrap();
+    fs::write(outside.0.join("fine.txt"), "outside").unwrap();
+    std::os::unix::fs::symlink(t.0.join("fine.txt"), t.0.join("alias.txt")).unwrap();
+    std::os::unix::fs::symlink(outside.0.join("fine.txt"), t.0.join("outside.txt")).unwrap();
+    std::os::unix::fs::symlink(t.0.join("index.html"), t.0.join("alias.html")).unwrap();
+    let mut h = Host { places: Some(Default::default()), ..Default::default() };
+    let id = h.add(Profile(None)).unwrap();
+    assert!(h.open_page(id, &t.0.join("alias.html"), &t.0).is_err());
+    h.open_page(id, &t.0.join("index.html"), &t.0).unwrap();
+    let Some(Command::Load(url)) = h.tabs[0].commands.pop_front() else { panic!("no page") };
+    let resource = |path| url.replace("index.html", path);
+    assert_eq!(h.read_preview(id, &resource("fine.txt")).body, b"fine");
+    for reach in ["../index.html", "%2e%2e/index.html", "..%2findex.html", "alias.txt", "outside.txt"] {
+        assert_ne!(h.read_preview(id, &resource(reach)).status, 200, "{reach}");
+        assert_eq!(h.preview_stamp(id, &resource(reach)), None, "{reach}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn mounted_page_never_reads_the_old_folder_after_its_name_is_replaced() {
+    let t = Temp::new();
+    let root = t.0.join("site");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("index.html"), "old folder").unwrap();
+    let mut h = Host::default();
+    let id = h.add(Profile(None)).unwrap();
+    h.open_page(id, &root.join("index.html"), &root).unwrap();
+    let Some(Command::Load(url)) = h.tabs[0].commands.pop_front() else { panic!("no page") };
+    assert_eq!(h.read_preview(id, &url).body, b"old folder");
+    fs::rename(&root, t.0.join("moved")).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("index.html"), "another folder").unwrap();
+    assert_ne!(h.read_preview(id, &url).status, 200);
+    assert_eq!(h.preview_stamp(id, &url), None);
+}
+
+#[test]
+fn one_card_never_tracks_the_other_cards_resource_changes() {
+    let a = Temp::new();
+    let b = Temp::new();
+    fs::write(a.0.join("index.html"), "a").unwrap();
+    fs::write(b.0.join("index.html"), "b").unwrap();
+    let mut h = Host { places: Some(Default::default()), ..Default::default() };
+    let one = h.add(Profile(None)).unwrap();
+    let two = h.add(Profile(None)).unwrap();
+    h.open_page(one, &a.0.join("index.html"), &a.0).unwrap();
+    h.open_page(two, &b.0.join("index.html"), &b.0).unwrap();
+    let Some(Command::Load(first)) = h.tabs[0].commands.pop_front() else { panic!("first") };
+    let Some(Command::Load(second)) = h.tabs[1].commands.pop_front() else { panic!("second") };
+    h.page_reads(one,&first);
+    h.page_reads(one,&second);
+    h.page_reads(two,&second);
+    fs::write(b.0.join("index.html"), "changed b").unwrap();
+    assert!(!h.page_changed(one), "foreign token cannot enter this page's read list");
+    assert!(h.page_changed(two), "its own resource did change");
+}
+
+#[test]
+fn mounted_page_cannot_make_profile_root_a_page_folder_or_keep_authority_after_policy_refusal() {
+    let t = Temp::new();
+    let private = t.0.join("profile");
+    let project = t.0.join("project");
+    let reply = private.join("reply-pages").join("made-up");
+    fs::create_dir_all(&reply).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    fs::write(private.join("index.html"), "private").unwrap();
+    fs::write(project.join("index.html"), "project").unwrap();
+    fs::write(reply.join("index.html"), "reply").unwrap();
+    let mut h = Host { data_root: Some(private.clone()), workspace: Some(project.clone()), ..Default::default() };
+    let tab = h.add(Profile(None)).unwrap();
+    h.open_page(tab, &project.join("index.html"), &project).unwrap();
+    let Some(Command::Load(address)) = h.tabs[0].commands.pop_front() else { panic!("project") };
+    assert!(h.open_page(tab, &private.join("index.html"), &private).is_err());
+    assert_eq!(h.read_preview(tab, &address).body, b"project");
+    h.open_page(tab, &reply.join("index.html"), &reply).unwrap();
+    let Some(Command::Load(address)) = h.tabs[0].commands.pop_front() else { panic!("reply") };
+    assert_eq!(h.read_preview(tab, &address).body, b"reply");
+    h.refusal = Some("The browser panel is off.".into());
+    assert_ne!(h.read_preview(tab, &address).status, 200);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_profile_reply_directory_that_points_outside_is_not_a_grant() {
+    let root = Temp::new();
+    let outside = Temp::new();
+    fs::write(outside.0.join("index.html"), "outside").unwrap();
+    std::os::unix::fs::symlink(&outside.0, root.0.join("reply-pages")).unwrap();
+    let mut h = Host { data_root: Some(root.0.clone()), ..Default::default() };
+    let tab = h.add(Profile(None)).unwrap();
+    let linked = root.0.join("reply-pages");
+    assert!(h.open_page(tab, &linked.join("index.html"), &linked).is_err());
 }

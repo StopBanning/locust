@@ -152,7 +152,7 @@ define_class!(
                 rules::Go::Save | rules::Go::Refuse => WKNavigationActionPolicy::Cancel,
             },));
             if go == rules::Go::Save {
-                dialogs::save_own(view, &self.ivars().host, &url);
+                dialogs::save_own(view, &self.ivars().host, self.ivars().id, &url);
             }
         }
         /// What WebKit does by itself when nobody answers this: show what it can, drop the rest. A previewed page's own
@@ -184,7 +184,7 @@ define_class!(
                 .map(|t| t.url.clone())
                 .unwrap_or_default();
             if rules::navigation(&page, &url, false, true) == rules::Go::Save {
-                dialogs::save_own(view, &self.ivars().host, &url);
+                dialogs::save_own(view, &self.ivars().host, self.ivars().id, &url);
             }
         }
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
@@ -344,7 +344,7 @@ define_class!(
                 let mut h = crate::invariants::lock(&self.ivars().host);
                 let address = url.absoluteString().map(|s| s.to_string()).unwrap_or_default();
                 h.page_reads(self.ivars().id, &address);
-                h.read_preview(&address)
+                h.read_preview(self.ivars().id, &address)
             };
             let keys = [
                 NSString::from_str("Content-Type"),
