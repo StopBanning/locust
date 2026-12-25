@@ -219,3 +219,39 @@ fn beside_reply_link_reads_only_its_recorded_folder() {
     assert_eq!(words.as_ref().unwrap(),"Words in the side conversation.");
     assert_eq!(rt.state.file_view_folder.as_ref().unwrap().canonicalize().unwrap(),side.canonicalize().unwrap());
 }
+
+/// A closed surface must never install its held file answer into a newly
+/// opened surface, even with the exact same mission and folder.
+#[test]
+fn beside_closed_and_reopened_drops_its_old_file_answer() {
+    let mut record=Record::new();
+    let folder=record.dir.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("notes.md"),"The old requested words.").unwrap();
+    record.lines[0]["metadata"]["command"]=json!({"cwd":folder});
+    record.says("[Read the note](notes.md)",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    landed(&mut rt,&woke);
+    let (entered,started)=std::sync::mpsc::channel();
+    let (release,held)=std::sync::mpsc::channel();
+    rt.state.file_open_hold=Some(Box::new(move||{
+        entered.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    let link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn link");
+    let (x,y)=(link.rect[0]+link.rect[2]/2.,link.rect[1]+link.rect[3]/2.);
+    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    started.recv_timeout(Duration::from_secs(30)).expect("the actual link's read is held");
+    let old=rt.state.beside.as_ref().unwrap();
+    let new=BesideState {mission_id:old.mission_id.clone(),title:old.title.clone(),owner_name:old.owner_name.clone(),
+        items:old.items.clone(),metas:old.metas.clone(),..Default::default()};
+    let (x,y)=rt.find("beside-close").expect("real close button");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);
+    assert!(rt.state.beside.is_none());
+    rt.update(|s,_|s.beside=Some(new));
+    release.send(()).unwrap();
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    assert!(rt.state.file_view.is_none(),"the previous visit's file answer never takes the new pane");
+    assert!(rt.state.beside.is_some());
+}
