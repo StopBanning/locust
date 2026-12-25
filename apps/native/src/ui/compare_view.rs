@@ -2901,6 +2901,44 @@ impl NativeRerunsHost {
         let waker=self.waker.lock().unwrap_or_else(|e|e.into_inner()).clone();
         if let Some(waker)=waker{waker();}
     }
+    fn tidy_copy(&self,compare:&Compare,recovery:bool){
+        let copy_root=compare_root(&self.store);
+        if compare.changes&&compare.changes_in.is_none(){
+            let slots:Vec<_>=compare.slots.iter().map(|c|c.slot).collect();
+            // A recovery uses the same saved worktree's repository as
+            // startup, not the folder a window happens to show now.
+            if recovery{
+                locust_core::compare_copies::discard_compare_worktrees_of(&compare.compare_id,&slots,&copy_root);
+            }else if let Some(folder)=self.folder.as_deref(){
+                discard_compare_worktrees(folder,&compare.compare_id,&slots,&copy_root);
+            }
+        }
+        let _=remove_compare_copies(&compare.compare_id,&copy_root);
+    }
+    /// Startup and a deliberate Run again share the same checked child
+    /// recovery. Holding the parent's operation for the latter does not
+    /// replace the child's own gate or its fresh receipt read.
+    fn recover_checked_leftover(&self,store:&locust_core::compare::CompareStore,listed:&Compare,expected_origin:Option<&str>)->Result<Option<Compare>,String>{
+        let (_operation,compare,linked)=store.recovery_operation(&listed.compare_id)?;
+        if let Some(origin)=expected_origin && (!linked||compare.rerun_of.as_deref()!=Some(origin)){
+            return Err(locust_core::compare::UNKNOWN_COMPARISON.into());
+        }
+        let ids:Vec<_>=compare.slots.iter().flat_map(|c|c.mission_ids.iter().chain(c.retried.iter())).cloned()
+            .chain(compare.judge.as_ref().into_iter().flat_map(|j|j.mission_ids.iter().chain(j.panel_mission_ids.iter())).cloned()).collect();
+        // A durable linked child has exact admission/column history.
+        // Its earlier snapshot may have omitted a just-repaired run.
+        // An old, unlinked interrupted row retains the pre-existing
+        // Electron startup cleanup (including a killed ledger without end).
+        if linked{
+            let live=if let Some(owner)=&self.recovery_live{(owner.fresh)()}else{self.engine().running_missions_now()}
+                .map_err(|_|locust_core::compare::UNKNOWN_COMPARISON)?;
+            if live.iter().any(|id|ids.contains(id)){return Ok(None);}
+            for id in &ids{self.phase_checked(id)?;}
+            for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,&compare,col)?;}
+        }else if !self.live_checked(&ids)?.is_empty(){return Ok(None);}
+        self.tidy_copy(&compare,true);
+        store.settle(&compare.compare_id).map(Some)
+    }
     fn start_column(&self, compare:&Compare, col:&locust_core::compare::CompareSlot,
         retry:bool,operation:&mut locust_core::compare::CompareOperation)->Result<(),String>{
         let tm=locust_core::desk_compare::teammate(&self.store,compare.teammate_id.as_deref(),&col.route)?;
@@ -2986,20 +3024,7 @@ impl CompareRerunsHost for NativeRerunsHost {
             Err(_)=>Err(locust_core::compare::UNKNOWN_COMPARISON.into()),
         }
     }
-    fn tidy(&self,compare:&Compare){
-        let copy_root=compare_root(&self.store);
-        if compare.changes&&compare.changes_in.is_none(){
-            let slots:Vec<_>=compare.slots.iter().map(|c|c.slot).collect();
-            // A running batch owns its original checked project. On
-            // restart only, use the saved worktree's own repository.
-            if self.recovery_live.is_some(){
-                locust_core::compare_copies::discard_compare_worktrees_of(&compare.compare_id,&slots,&copy_root);
-            }else if let Some(folder)=self.folder.as_deref(){
-                discard_compare_worktrees(folder,&compare.compare_id,&slots,&copy_root);
-            }
-        }
-        let _=remove_compare_copies(&compare.compare_id,&copy_root);
-    }
+    fn tidy(&self,compare:&Compare){self.tidy_copy(compare,self.recovery_live.is_some());}
     fn tidy_checked(&self,compare:&Compare,held:bool)->Result<(),String>{
         let _operation=if held{None}else{Some(locust_core::compare::begin_operation(&self.store,&compare.compare_id)?)};
         if held{for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,compare,col)?;}}
@@ -3007,21 +3032,7 @@ impl CompareRerunsHost for NativeRerunsHost {
         Ok(())
     }
     fn recover_leftover(&self,store:&locust_core::compare::CompareStore,listed:&Compare)->Result<Option<Compare>,String>{
-        let (_operation,compare,linked)=store.recovery_operation(&listed.compare_id)?;
-        let ids:Vec<_>=compare.slots.iter().flat_map(|c|c.mission_ids.iter().chain(c.retried.iter())).cloned()
-            .chain(compare.judge.as_ref().into_iter().flat_map(|j|j.mission_ids.iter().chain(j.panel_mission_ids.iter())).cloned()).collect();
-        // A durable linked child has exact admission/column history.
-        // Its earlier snapshot may have omitted a just-repaired run.
-        // An old, unlinked interrupted row retains the pre-existing
-        // Electron startup cleanup (including a killed ledger without end).
-        if linked{
-            let owner=self.recovery_live.as_ref().ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
-            if (owner.fresh)()?.iter().any(|id|ids.contains(id)){return Ok(None);}
-            for id in &ids{self.phase_checked(id)?;}
-            for col in &compare.slots{locust_core::desk_compare::checked_copy(&self.store,&compare,col)?;}
-        }else if !self.live_checked(&ids)?.is_empty(){return Ok(None);}
-        self.tidy(&compare);
-        store.settle(&compare.compare_id).map(Some)
+        self.recover_checked_leftover(store,listed,None)
     }
     fn tell(&self,_compares:Vec<Compare>,progress:Vec<RerunProgress>){
         *self.progress.lock().unwrap_or_else(|e|e.into_inner())=progress;
@@ -3048,12 +3059,6 @@ impl RerunOwner {
         let operation=locust_core::compare::begin_operation(store,id)?;
         let cmp=self.host.cmp_store.get(id)?.ok_or("That comparison is no longer here.")?;
         if let Some(why)=locust_core::compare::rerun_refusal_of(&cmp){return Err(why.into());}
-        for child in &cmp.reruns {
-            let previous=self.host.cmp_store.get(child)?.ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
-            if previous.rerun_of.as_deref()!=Some(id) || !previous.settled {
-                return Err(locust_core::compare::UNKNOWN_COMPARISON.into());
-            }
-        }
         let folder=locust_core::desk_compare::checked_project(store,chosen,&cmp)?;
         let host=Arc::new(NativeRerunsHost{store:store.clone(),cmp_store:self.host.cmp_store.clone(),
             folder:Some(folder),progress:self.host.progress.clone(),dirty:self.host.dirty.clone(),
@@ -3063,6 +3068,19 @@ impl RerunOwner {
         if !host.live_checked(&ids)?.is_empty(){return Err("Wait for the comparison to finish before running it again.".into());}
         for id in &ids{let snap=locust_core::desk_compare::snapshot(store,id)?;
             if snap.run_end.is_none()||snap.running{return Err(locust_core::compare::UNKNOWN_COMPARISON.into());}}
+        // The origin has been checked in its own folder and owns the
+        // parent gate. A deliberate new batch may repair an earlier
+        // linked child; no background read, timer or retry does this.
+        for child in &cmp.reruns {
+            let previous=self.host.cmp_store.get(child)?.ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+            if previous.settled {
+                if previous.rerun_of.as_deref()!=Some(id){return Err(locust_core::compare::UNKNOWN_COMPARISON.into());}
+            }else{
+                let over=host.recover_checked_leftover(&self.host.cmp_store,&previous,Some(id))?
+                    .ok_or(locust_core::compare::UNKNOWN_COMPARISON)?;
+                host.tell(vec![over],self.runner.progress());
+            }
+        }
         self.runner.start_checked(cmp,times,wait,host,operation)
     }
     fn checked(&self,origin:&str,cmp:&str)->Result<bool,String>{
