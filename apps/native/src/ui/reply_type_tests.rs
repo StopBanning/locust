@@ -452,7 +452,7 @@ fn job229_code_actions_keep_one_number_through_formula_and_runtime_gap() {
     let mut s=State::default();
     s.image_cache=Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
     let body="\x60\x60\x60text\nFirst bytes\n\x60\x60\x60\n\nThe width is $w \\le 1215$.\n\n\x60\x60\x60text\nSecond bytes\n\x60\x60\x60\n\n<truncated 99 bytes>\n\n\x60\x60\x60text\nThird bytes\n\x60\x60\x60";
-    let mut rt=Box::new(Runtime::with_text((s,body),|(s,body),_|reply_with(s,body,false,false,true,true,&Palette::new(true)),
+    let mut rt=Box::new(Runtime::with_text(s,move|s,_|reply_with(s,body,false,false,true,true,&Palette::new(true)),
         (720.0,1200.0),Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
     let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
     rt.frame(0.016);rt.settle_all();rt.frame(0.016);
@@ -475,20 +475,21 @@ fn job229_code_actions_keep_one_number_through_formula_and_runtime_gap() {
 #[inline(never)]
 fn code_corner(width:f32,dark:bool) {
     let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
-    let s=State::default();
+    let mut s=State::default();
     let body=format!("\x60\x60\x60rust\nlet long = \"{} ending_here\";\n\x60\x60\x60\n\n\x60\x60\x60\nNo language\n\x60\x60\x60\n\n\x60\x60\x60html\n<!DOCTYPE html><html><body>Page</body></html>\n\x60\x60\x60",
         "x".repeat(180));
-    let mut rt=Box::new(Runtime::with_text((s,body,false,dark),|(s,body,live,dark),_|
-        reply_markdown(s,body,*live,false,true,true,&Palette::new(*dark)),
+    s.draft.text=body;
+    let mut rt=Box::new(Runtime::with_text(s,move|s,_|
+        reply_markdown(s,&s.draft.text,s.off_the_queue,false,true,true,&Palette::new(dark)),
         (width,800.0),Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
     rt.set_tab_visits_controls(true);rt.window_focus(true);
     let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
     rt.frame(0.016);rt.settle_all();rt.frame(0.016);
-    let at=|rt:&Runtime<(State,String,bool,bool)>,key:&str|rt.elements().into_iter()
+    let at=|rt:&Runtime<State>,key:&str|rt.elements().into_iter()
         .find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"));
-    let frame_for=|rt:&Runtime<(State,String,bool,bool)>,path:&str|rt.elements().into_iter()
+    let frame_for=|rt:&Runtime<State>,path:&str|rt.elements().into_iter()
         .find(|e|!e.exiting&&e.role=="code"&&path.starts_with(&(e.path.clone()+"/"))).expect("action is INSIDE its code card");
-    let scroll_for=|rt:&Runtime<(State,String,bool,bool)>,path:&str|rt.elements().into_iter()
+    let scroll_for=|rt:&Runtime<State>,path:&str|rt.elements().into_iter()
         .find(|e|!e.exiting&&e.key.as_deref()==Some("scroll")&&e.path.starts_with(&(path.to_owned()+"/"))).expect("the card's own horizontal scroll");
     for i in 0..3 {
         let actions=at(&rt,&format!("reply-code-actions-{i}"));
@@ -533,7 +534,7 @@ fn code_corner(width:f32,dark:bool) {
                     // No profile exists in this test, so the real page
                     // action can only give its documented plain refusal.
                     rt.key(rune::Key::Enter.into());rt.frame(0.016);
-                    assert_eq!(rt.state.0.status,"This page could not be opened. Its code is in the reply.");
+                    assert_eq!(rt.state.status,"This page could not be opened. Its code is in the reply.");
                 }
                 order.push(key);
             }
@@ -544,7 +545,7 @@ fn code_corner(width:f32,dark:bool) {
     rt.key(rune::Key::Enter.into());rt.frame(0.016);
     assert_eq!(clipboard.text().as_deref().map(|s| s.trim()),Some("<!DOCTYPE html><html><body>Page</body></html>"));
     // A new, still-arriving page remains code and never offers Open page.
-    rt.update(|(_,body,live,_),_|{*body="\x60\x60\x60html\n<!DOCTYPE html><html><body>Page</body></html>".into();*live=true;});
+    rt.update(|s,_|{s.draft.text="\x60\x60\x60html\n<!DOCTYPE html><html><body>Page</body></html>".into();s.off_the_queue=true;});
     rt.settle_all();rt.frame(0.016);rt.settle_all();rt.frame(0.016);
     assert!(rt.find("reply-page-0").is_none());
     let actions=at(&rt,"reply-code-actions-0");
