@@ -4192,9 +4192,25 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
         }
     }
     let skill_copies = SkillCopies { copies: crate::skills::copies_of(&claude_plugins, run_skills.as_ref()), mission: id.clone() };
-    let kilo_home = match kilo_home {
-        None if runtime_name == "kilo" => Some(crate::runtime::kilo::conversation_home(&store, &id).map_err(|e| e.to_string())?.0),
-        held => held,
+    // A panel never continues this Kilo session. Unlike a conversation's
+    // durable home, its one-shot directory is ours to remove. Take its
+    // guard before any later refusal and move it into the actual worker.
+    struct PanelKiloHome(PathBuf);
+    impl Drop for PanelKiloHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let panel_kilo_home = if is_panel && runtime_name == "kilo" {
+        let home = std::env::temp_dir().join(format!("locust-kilo-{id}"));
+        // Exclusive creation: never take ownership of a pre-existing path.
+        std::fs::create_dir(&home).map_err(|e| e.to_string())?;
+        Some(PanelKiloHome(home))
+    } else { None };
+    let kilo_home = match (kilo_home, panel_kilo_home.as_ref()) {
+        (_, Some(home)) => Some(home.0.clone()),
+        (None, None) if runtime_name == "kilo" => Some(crate::runtime::kilo::conversation_home(&store, &id).map_err(|e| e.to_string())?.0),
+        (held, None) => held,
     };
     // The conversation counts as busy for `/context` from here until this start returns, running or refused
     // (codex-mission.ts `contextStarting`): before the turn registers and writes its ledger row, no read starts.
@@ -4916,6 +4932,10 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
                     std::thread::sleep(Duration::from_millis(5));
                 }
             }
+            // The one-shot panel's process has really exited (or the
+            // turn caught its failure). Remove only its own home BEFORE
+            // releasing the run slot and answering the panel.
+            drop(panel_kilo_home);
             // Released as the turn stops being this window's (codex-mission.ts clearActive), before anything its ending
             // starts: a queued message, a carry-on or a check-fix resumes the same session.
             drop(session_lock);
