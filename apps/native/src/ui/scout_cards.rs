@@ -312,6 +312,9 @@ pub(super) fn poll(s: &mut State) -> bool {
                 if let Some(pending) = s.scout.goal_pending.take() {
                     s.scout.goal_draft.get_or_insert_with(|| TextEdit::new(&pending));
                 }
+                if let Some(pending)=s.scout.notes_pending.take(){
+                    s.scout.notes_draft.get_or_insert_with(||TextEdit::new(&pending));
+                }
             }
             ActionOutcome::State(st) => {
                 s.scout.setting_busy = false;
@@ -592,7 +595,9 @@ pub(super) fn save_notes(s: &mut State, text: String) {
     s.scout.setting_busy = true;
     s.scout.setting_message = None;
     s.scout.action_job.request((), move |()| {
-        ActionOutcome::State(host.scout.save_notes(&text))
+        match host.scout.save_notes_checked(&text){
+            Ok(state)=>ActionOutcome::State(state),Err(_)=>ActionOutcome::SettingFailed,
+        }
     });
 }
 
@@ -661,7 +666,7 @@ pub(super) fn edit_post(s: &mut State, card_id: String, message: String) {
         let id = card_id.clone();
         s.scout.action_job.request((), move |()| ActionOutcome::PostEdited {
             card_id: id.clone(),
-            result: host.scout.edit_post(&id, &message),
+            result: host.scout.edit_post_checked(&id, &message),
         });
     } else if let Some(st) = &mut s.scout.state {
         if message.trim().is_empty() {

@@ -2601,12 +2601,44 @@ impl Scout {
         })
     }
 
+    fn notes_kept(latest:&Kept, text:&str)->Kept {
+        let mut next=latest.clone();
+        next.notes=notes_from(text);
+        next
+    }
     pub fn save_notes(&self, text: &str) -> ScoutState {
-        self.mutate(|latest| {
-            let mut next = latest.clone();
-            next.notes = notes_from(text);
-            next
-        })
+        self.mutate(|latest| Self::notes_kept(latest,text))
+    }
+
+    /// Browser and Settings writes share the existing kept state and file
+    /// owner, but cannot turn a damaged saved record into an empty one.
+    /// Check before load(): its legacy recovery renames damaged files.
+    fn local_record_readable(&self)->Result<(),String> {
+        const REFUSED:&str="Scout’s record could not be read. Nothing was changed.";
+        let files=self.deps.files();
+        let native=files.scout_path().map_err(|_|REFUSED)?;
+        let mut paths=vec![native];if let Some(electron)=files.electron_scout_path(){paths.push(electron);}
+        for path in paths{
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind()==std::io::ErrorKind::NotFound=>continue,
+                Ok(meta) if meta.is_file()=>{},
+                _=>return Err(REFUSED.into()),
+            }
+            let raw=fs::read_to_string(&path).map_err(|_|REFUSED)?;
+            let record:Value=serde_json::from_str(&raw).map_err(|_|REFUSED)?;
+            if !record.is_object()
+                || record.get("settings").is_some_and(|v|!v.is_object())
+                || ["cards","notes","prs"].iter().any(|key|record.get(*key).is_some_and(|v|!v.is_array())){
+                return Err(REFUSED.into());
+            }
+            return Ok(());
+        }
+        Ok(())
+    }
+
+    pub fn save_notes_checked(&self,text:&str)->Result<ScoutState,String>{
+        self.local_record_readable()?;
+        self.try_mutate(|latest|Ok(Self::notes_kept(latest,text)),true)
     }
 
     pub fn provider_refused(self: &Arc<Self>, mission_id: &str, why: &str) {
@@ -2708,6 +2740,15 @@ impl Scout {
     }
 
     pub fn edit_post(&self, card_id: &str, message: &str) -> Result<ScoutState, String> {
+        self.edit_post_with(card_id,message,false)
+    }
+
+    pub fn edit_post_checked(&self,card_id:&str,message:&str)->Result<ScoutState,String>{
+        self.local_record_readable()?;
+        self.edit_post_with(card_id,message,true)
+    }
+
+    fn edit_post_with(&self,card_id:&str,message:&str,must_write:bool)->Result<ScoutState,String>{
         if message.trim().is_empty() {
             return Err("Write a reply before keeping it.".to_owned());
         }
@@ -2730,7 +2771,7 @@ impl Scout {
                 post.message = body.clone();
                 Ok(next)
             },
-            false,
+            must_write,
         )
     }
 

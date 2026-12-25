@@ -82,3 +82,56 @@ fn job221_d_browser_remove_stops_only_its_runs_and_uses_the_real_cascade() {
     assert_eq!(std::fs::read(path).unwrap(),b"damaged");
     assert_eq!(engine.calls.lock().unwrap().len(),1);
 }
+
+// index.ts:8787,8789. Shared Scout host, only its local notes and unposted
+// comment edit. A fake GitHub runner fails if either edit attempts a look
+// or a post. Corrupting a saved record must not turn it into empty Scout.
+#[test]
+fn job221_d_browser_scout_edits_the_existing_local_host_without_a_look() {
+    use serde_json::json;
+    let(root,store)=temp_store("desk-d-scout");
+    let project=root.0.join("project");std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
+    let seed=json!({"settings":{"on":false},"notes":["old note"],"cards":[
+        {"cardId":"card-local","at":"2026-09-16T10:00:00Z","key":"comment-answer:fixture/project:30","urgency":"now","said":"A draft",
+            "post":{"repository":"fixture/project","number":212,"message":"old draft"}},
+        {"cardId":"card-locked","at":"2026-09-16T10:00:00Z","key":"comment-answer:fixture/project:31","urgency":"now","said":"A tried draft",
+            "post":{"repository":"fixture/project","number":213,"message":"tried draft","attempted":true}}
+    ]});
+    store.save_json("scout.json",&seed).unwrap();
+    let relay=FakeRelay::new();let engine=BrowserEngine::new(store.clone());
+    let mut rt=job219_browser_action_window(store.clone(),&relay,engine,&project);
+    pump_until(&mut rt,"the ordinary Scout host exists",|s|s.scout.host.is_some()&&s.scout.state.is_some());
+    let host=rt.state.scout.host.as_ref().unwrap().clone();
+    host.deps.set_gh_hook(Some(Arc::new(|_,_|panic!("notes and draft edits may not call GitHub"))));
+    let browser=pair_desk_browser(&mut rt,&relay);
+    desk_frame(&relay,&browser,1,json!([{"kind":"take","id":"take-scout"}]));
+    pump_until(&mut rt,"active",|s|s.elsewhere_cover.covered&&job219_desk_answer(&relay,&browser,"take-scout").is_some());
+    let call=|id:&str,channel:&str,args:serde_json::Value|json!({"kind":"call","id":id,"channel":channel,"args":args.to_string()});
+    desk_frame(&relay,&browser,2,json!([call("notes","scout:notes",json!(["- new note\n- another"]))]));
+    pump_until(&mut rt,"new notes on the existing host",|s|job219_desk_answer(&relay,&browser,"notes").is_some()&&
+        s.scout.state.as_ref().is_some_and(|state|state.notes==["new note","another"]));
+    assert_eq!(job219_read_value(&relay,&browser,"notes")["notes"],json!(["new note","another"]));
+    assert!(Arc::ptr_eq(rt.state.scout.host.as_ref().unwrap(),&host));
+    desk_frame(&relay,&browser,3,json!([call("edit","scout:edit-post",json!(["card-local","new draft"]))]));
+    pump_until(&mut rt,"post draft on the existing host",|s|job219_desk_answer(&relay,&browser,"edit").is_some()&&
+        s.scout.state.as_ref().is_some_and(|state|state.cards.iter().any(|card|card.card_id=="card-local"&&card.fact.post.as_ref().is_some_and(|post|post.message=="new draft"))));
+    let reply=job219_read_value(&relay,&browser,"edit");
+    assert_eq!(reply["cards"][0]["post"]["message"],"new draft");
+    desk_frame(&relay,&browser,4,json!([call("already-tried","scout:edit-post",json!(["card-locked","cannot replace"]))]));
+    pump_until(&mut rt,"tried draft refused",|_|job219_desk_answer(&relay,&browser,"already-tried").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"already-tried").unwrap()["ok"],false);
+    assert_eq!(host.scout.state().cards[1].fact.post.as_ref().unwrap().message,"tried draft");
+    let path=store.root().join("scout.json");let saved:serde_json::Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["notes"],json!(["new note","another"]));
+    assert_eq!(saved["cards"][0]["post"]["message"],"new draft");
+    std::fs::write(&path,b"damaged").unwrap();
+    desk_frame(&relay,&browser,5,json!([call("bad-note","scout:notes",json!(["cannot replace"]))]));
+    pump_until(&mut rt,"bad note refused",|_|job219_desk_answer(&relay,&browser,"bad-note").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"bad-note").unwrap()["ok"],false);
+    assert_eq!(std::fs::read(&path).unwrap(),b"damaged");
+    desk_frame(&relay,&browser,6,json!([call("bad-edit","scout:edit-post",json!(["card-local","cannot replace"]))]));
+    pump_until(&mut rt,"bad edit refused",|_|job219_desk_answer(&relay,&browser,"bad-edit").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"bad-edit").unwrap()["ok"],false);
+    assert_eq!(std::fs::read(&path).unwrap(),b"damaged");
+    assert_eq!(host.scout.state().notes,["new note","another"]);
+}
