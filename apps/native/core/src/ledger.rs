@@ -2951,6 +2951,18 @@ mod read_headers {
         assert!(!cache.entries.contains_key(&b));
         assert_eq!(cache.entries.get(&a).unwrap().metadata.mission_id, metadata.mission_id);
         assert!(cache.entries.contains_key(&c));
+        // A rewritten header may change its byte charge without reaching either limit. Keeping a stale
+        // charge or duplicate order entry here would eventually evict unrelated live memo rows.
+        let mut cache = Cache::default();
+        cache.keep(&a, make(), 9, usize::MAX);
+        let mut rewritten = make();
+        rewritten.metadata.prompt = "A different recorded prompt".repeat(100);
+        let changed_charge = estimated_bytes(&a, &rewritten);
+        assert_ne!(cache.bytes, changed_charge);
+        cache.keep(&a, rewritten, 9, usize::MAX);
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.order.len(), 1);
+        assert_eq!(cache.bytes, changed_charge);
         let budget = estimated_bytes(&a, &make());
         let mut cache = Cache::default();
         cache.keep(&a, make(), 9, budget);
