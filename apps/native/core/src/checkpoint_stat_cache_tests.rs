@@ -147,7 +147,16 @@ fn job227_git_listing_initializes_once_and_notices_removed_store(){
     assert!(stat_cache::git_here(&w),"local Git fixture");
     metrics::take();drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,2); // init+ls
     drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,1); // ls
-    fs::remove_dir_all(base(&s,&w).unwrap().join("listing.git")).unwrap();
+    let dir=base(&s,&w).unwrap().join("listing.git");
+    for file in ["HEAD","config","locust-owner"]{
+        fs::remove_file(dir.join(file)).unwrap();
+        drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,2,"missing {file} reinitializes the private listing");
+    }
+    for folder in ["objects","refs"]{
+        fs::remove_dir_all(dir.join(folder)).unwrap();
+        drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,2,"missing {folder} reinitializes the private listing");
+    }
+    fs::remove_dir_all(dir).unwrap();
     drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,2);
 }
 
