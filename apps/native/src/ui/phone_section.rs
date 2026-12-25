@@ -3090,7 +3090,6 @@ mod tests {
     // only the epoch check between deliveries can suppress the second.
     #[test]
     fn job219_a_turning_off_between_phone_alerts_suppresses_the_second_delivery() {
-        use std::sync::mpsc;
         let (_root, store, other_id) = job219_alert_store("off-between-alerts");
         let relay = FakeRelay::new();
         let reads = Arc::new(AtomicU64::new(0));
