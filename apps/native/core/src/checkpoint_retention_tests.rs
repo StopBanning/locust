@@ -491,6 +491,11 @@ fn job227_contradictory_or_unreadable_capture_receipts_never_mean_empty(){
     f.age(&r,f.old(1));
     assert!(f.collect().is_err(),"a turn naming the supposedly unpublished receipt contradicts proof");
     assert!(f.blob(&before).is_file()&&f.blob(&obsolete).is_file()&&path.is_file());
+    let after=Held{phase:Phase::CapturingAfter,mission:Some("other_mission".into()),before:BTreeSet::from([before.clone()]),..held};
+    durable_save(&f.store,&f.dir.join("holds"),&format!("{token}.json"),&serde_json::to_vec(&after).unwrap()).unwrap();
+    f.age(&path,f.old(0));
+    assert!(f.collect().is_err(),"the token's mission must agree with every turn naming it");
+    assert!(f.blob(&before).is_file()&&f.blob(&obsolete).is_file()&&path.is_file());
     fs::write(&path,b"incomplete hold").unwrap();
     assert!(f.collect().is_err(),"unreadable is not an empty receipt");
     assert!(f.blob(&before).is_file()&&f.blob(&obsolete).is_file());
@@ -498,4 +503,46 @@ fn job227_contradictory_or_unreadable_capture_receipts_never_mean_empty(){
     fs::write(f.dir.join("holds/not-a-generated-temp.part"),b"unknown").unwrap();
     assert!(f.collect().is_err(),"unrecognized scratch spelling is not proof of an atomic write");
     assert!(f.blob(&before).is_file()&&f.blob(&obsolete).is_file());
+}
+
+
+#[test]
+fn job227_an_unpublished_after_pins_the_named_before_and_any_matching_turn(){
+    let f=Fixture::new();let (before,other_after,obsolete)=f.seed();
+    let token="after-exact";
+    let hold=Held{version:HOLD_VERSION,workspace:f.work.clone(),token:token.into(),mission:Some("old_before".into()),phase:Phase::CapturingAfter,before:BTreeSet::from([before.clone()]),after:BTreeSet::new()};
+    durable_save(&f.store,&f.dir.join("holds"),&format!("{token}.json"),&serde_json::to_vec(&hold).unwrap()).unwrap();
+    f.age(&f.dir.join("holds").join(format!("{token}.json")),f.old(0));
+    let row_path=f.row_path("old_before");
+    let mut row:Value=serde_json::from_slice(&fs::read(&row_path).unwrap()).unwrap();
+    row["holdId"]=json!(token);
+    durable_save(&f.store,&f.dir.join("turns"),"old_before.json",&serde_json::to_vec(&row).unwrap()).unwrap();
+    f.age(&row_path,f.old(1));
+    f.collect().unwrap();
+    assert!(row_path.is_file()&&f.blob(&before).exists()&&f.blob(&obsolete).exists(),"the exact mission and its row remain pinned");
+    assert!(!f.row_path("old_after").exists()&&!f.blob(&other_after).exists(),"no unrelated turn is pinned");
+}
+
+#[test]
+fn job227_each_young_unpublished_part_keeps_the_sweep_due_without_a_timer(){
+    for kind in ["managed-blobs","blobs","holds"]{
+        let f=Fixture::new();
+        let child=HeldChild::spawn(&f,"job227-after-held-holds-part");
+        child.kill();
+        let hash=super::super::hash(b"interrupted after only");
+        let copy=f.blob(&hash);
+        let birth=f.dir.join("managed-blobs").join(&hash);
+        let temp=fs::read_dir(f.dir.join("holds")).unwrap().map(|e|e.unwrap().path())
+            .find(|p|p.extension().and_then(|s|s.to_str())==Some("part")).unwrap();
+        age_capture_files(&f);
+        let young=match kind{"managed-blobs"=>&birth,"blobs"=>&copy,_=>&temp};
+        f.age(young,SystemTime::now());
+        later_turn(&f,"first");
+        assert!(young.exists(),"a young {kind} is not removed");
+        assert!(f.dir.join("collection-pending").is_file(),"its age alone keeps recovery due: {kind}");
+        age_capture_files(&f);
+        later_turn(&f,"second");
+        assert!(!young.exists(),"a later real finish frees that aged item");
+        assert!(!f.dir.join("collection-pending").exists());
+    }
 }
