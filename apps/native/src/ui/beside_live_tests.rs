@@ -166,9 +166,9 @@ fn nothing_is_read_while_it_is_not_drawn_and_a_late_answer_for_another_is_droppe
     assert!(beside.items.is_empty() && beside.reader.is_none(), "the other conversation keeps to itself");
 }
 
-/// A run of steps is its one line, and is not a button: there is nothing to open in a conversation that is only watched.
+/// BesideConversation.tsx:77–103 mounts Thread; ActivityCard.tsx:501 opens its step group.
 #[test]
-fn its_steps_are_one_line_with_nothing_to_press() {
+fn its_steps_open_without_changing_the_middle_fold() {
     let mut record = Record::new();
     record.event("tool.started", json!({"itemId": "look", "name": "shell", "toolKind": "command", "command": "git status", "title": "git status"}));
     record.event("tool.completed", json!({"itemId": "look", "name": "shell", "toolKind": "command", "exitCode": 0}));
@@ -179,8 +179,15 @@ fn its_steps_are_one_line_with_nothing_to_press() {
     let els = rt.elements();
     let line = els.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&format!("fold/beside/{ID}/group/")))).expect("the steps line");
     assert!(els.iter().any(|e| e.path.starts_with(&line.path) && e.text.as_deref().is_some_and(|t| !t.is_empty())), "the line says what was done");
-    assert_ne!(line.role, "button");
-    let thread = els.iter().find(|e| e.key.as_deref() == Some("beside-thread")).expect("the thread").path.clone();
-    let pressed: Vec<_> = els.iter().filter(|e| e.path.starts_with(&thread) && e.role == "button").map(|e| e.label.clone().or(e.text.clone())).collect();
-    assert!(pressed.is_empty(), "{pressed:?}");
+    assert_eq!(line.role, "button");
+    let key = line.key.clone().unwrap();
+    let middle_key=key.strip_prefix("fold/beside/").unwrap().to_owned();
+    rt.state.activity_open.insert(middle_key.clone(),false);
+    let (x,y)=rt.find(&key).unwrap();
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    rt.frame(0.016);
+    assert!(rt.state.activity_open.get(key.strip_prefix("fold/").unwrap()).copied().unwrap_or(false));
+    assert_eq!(rt.state.activity_open.get(&middle_key),Some(&false));
+    assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|t|t.contains("git status"))),"the real command is shown under the step");
 }
