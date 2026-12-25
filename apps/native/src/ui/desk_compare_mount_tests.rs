@@ -296,3 +296,112 @@ fn job221_browser_compare_wrong_project_and_unknown_live_keep_never_touch_a_file
     assert_eq!(std::fs::read(copy.join("a.txt")).unwrap(),b"column\n");
     assert!(engine.stops.lock().unwrap().is_empty());
 }
+
+// Electron main/index.ts:8389–8403: the encrypted paired browser reaches
+// the same benchmark runner as the window's controls.
+fn job223_scored_origin(rt:&mut rune::Runtime<State>,relay:&FakeRelay,browser:&DeskBrowser)->String{
+    let start=compare_call(rt,relay,browser,2,"compare:start",compare_start_request(false));
+    assert_eq!(start["ok"],true,"{start}");
+    let id=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+    let judge=compare_call(rt,relay,browser,3,"compare:judge",serde_json::json!([{"compareId":id,"route":{"runtime":"codex","model":"judge"}}]));
+    assert_eq!(judge["ok"],true,"{judge}");
+    id
+}
+#[test]
+fn job223_browser_rerun_checks_only_its_recorded_child_and_shares_the_operation(){
+    use serde_json::json;
+    use locust_core::compare::{CompareStore,RerunStep};
+    let (root,store)=temp_store("desk-rerun-check");
+    let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let origin=job223_scored_origin(&mut rt,&relay,&browser);
+    let start=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,1,true]));
+    assert_eq!(start["ok"],true,"{start}");
+    assert_eq!(start["compare"]["compareId"],origin);
+    let mut child=None;
+    pump_until(&mut rt,"benchmark waiting for exact child check",|s|{
+        child=s.compare.rerun_progress.lock().unwrap().iter().find(|p|p.origin_id==origin&&p.step==RerunStep::Checking).and_then(|p|p.compare_id.clone());
+        child.is_some()
+    });
+    let child=child.unwrap();
+    let comparisons=CompareStore::from_store(&store).unwrap();
+    let row=comparisons.get(&child).unwrap().unwrap();
+    assert_eq!(row.rerun_of.as_deref(),Some(origin.as_str()));
+    assert_eq!(row.slots.iter().map(|c|c.mission_ids.len()).collect::<Vec<_>>(),vec![1,1]);
+    assert_eq!(engine.sends.lock().unwrap().len(),5);
+    assert!(locust_core::compare::begin_operation(&store,&origin).is_err(),"the desktop shares the active origin operation");
+    let duplicate=compare_call(&mut rt,&relay,&browser,5,"compare:rerun",json!([origin,1,true]));
+    assert_eq!(duplicate["ok"],false,"{duplicate}");
+    assert_eq!(compare_call(&mut rt,&relay,&browser,6,"compare:rerun-checked",json!([origin,origin])),false);
+    assert_eq!(engine.sends.lock().unwrap().len(),5);
+    assert_eq!(compare_call(&mut rt,&relay,&browser,7,"compare:rerun-checked",json!([origin,child])),true);
+    assert_eq!(compare_call(&mut rt,&relay,&browser,8,"compare:rerun-checked",json!([origin,child])),false);
+    pump_until(&mut rt,"benchmark settled",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+    let row=comparisons.get(&child).unwrap().unwrap();
+    assert!(row.settled);
+    assert!(row.judge.is_some());
+    assert_eq!(engine.sends.lock().unwrap().len(),6);
+}
+#[test]
+fn job223_browser_rerun_stop_names_only_its_admitted_mission_and_waits_for_end(){
+    use serde_json::json;
+    use locust_core::compare::CompareStore;
+    let (root,store)=temp_store("desk-rerun-stop");
+    let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let origin=job223_scored_origin(&mut rt,&relay,&browser);
+    let (seen,heard)=std::sync::mpsc::channel();let (release,wait)=std::sync::mpsc::channel();
+    *engine.hold.lock().unwrap()=Some((seen,wait));
+    let start=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,3,false]));
+    assert_eq!(start["ok"],true,"{start}");
+    let mut held=false;pump_until(&mut rt,"held column admission",|_|{held|=heard.try_recv().is_ok();held});
+    let mission=engine.sends.lock().unwrap().last().unwrap().mission.clone();
+    *engine.live.lock().unwrap()=Ok(vec![mission.clone(),"other-mission".into()]);
+    let comparisons=CompareStore::from_store(&store).unwrap();
+    let child=comparisons.get(&origin).unwrap().unwrap().reruns[0].clone();
+    desk_frame(&relay,&browser,5,json!([{"kind":"call","id":"stop","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
+    pump_until(&mut rt,"stop receipt",|_|job219_desk_answer(&relay,&browser,"stop").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"stop").unwrap()["ok"],true);
+    release.send(()).unwrap();
+    pump_until(&mut rt,"exact stop reached engine",|_|!engine.stops.lock().unwrap().is_empty());
+    assert_eq!(*engine.stops.lock().unwrap(),vec![mission.clone()]);
+    assert!(!comparisons.get(&child).unwrap().unwrap().settled,"a requested Stop is not its ending");
+    *engine.live.lock().unwrap()=Ok(vec!["other-mission".into()]);
+    pump_until(&mut rt,"stopped benchmark settles",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+    assert!(comparisons.get(&child).unwrap().unwrap().settled);
+    assert_eq!(comparisons.get(&origin).unwrap().unwrap().reruns.len(),1);
+    assert_eq!(engine.sends.lock().unwrap().len(),4,"no second column or second benchmark starts after Stop");
+}
+#[test]
+fn job223_browser_rerun_unknown_live_or_admission_never_becomes_finished_or_retried(){
+    use serde_json::json;
+    use locust_core::compare::CompareStore;
+    for unknown_send in [false,true]{
+        let (root,store)=temp_store("desk-rerun-unknown");
+        let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+        let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+        let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+        let origin=job223_scored_origin(&mut rt,&relay,&browser);
+        let (seen,heard)=std::sync::mpsc::channel();let (release,wait)=std::sync::mpsc::channel();
+        *engine.hold.lock().unwrap()=Some((seen,wait));
+        let answer=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,3,false]));
+        assert_eq!(answer["ok"],true,"{answer}");
+        let mut held=false;pump_until(&mut rt,"held column admission",|_|{held|=heard.try_recv().is_ok();held});
+        if unknown_send{engine.lose_next.store(true,Ordering::Release);}else{*engine.live.lock().unwrap()=Err("fixture engine reply lost".into());}
+        release.send(()).unwrap();
+        pump_until(&mut rt,"unknown benchmark releases its worker",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+        let comparisons=CompareStore::from_store(&store).unwrap();
+        let row=comparisons.get(&origin).unwrap().unwrap();
+        assert_eq!(row.reruns.len(),1);
+        let child=comparisons.get(&row.reruns[0]).unwrap().unwrap();
+        assert!(!child.settled);
+        assert!(child.judge.is_none());
+        assert!(engine.stops.lock().unwrap().is_empty());
+        if unknown_send{
+            assert_eq!(engine.sends.lock().unwrap().len(),4);
+            assert!(matches!(locust_core::compare::begin_operation(&store,&child.compare_id),Err(e) if e==locust_core::compare::UNKNOWN_COMPARISON));
+        }else{assert_eq!(engine.sends.lock().unwrap().len(),5);}
+    }
+}

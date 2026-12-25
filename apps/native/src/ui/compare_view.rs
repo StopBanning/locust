@@ -2888,6 +2888,9 @@ impl RerunOwner {
     fn start(&self,store:&crate::store::Store,chosen:Option<&Path>,id:&str,times:usize,wait:bool,
         engine:Option<Arc<dyn locust_core::engine_api::EngineApi>>)->Result<Compare,String>{
         if self.host.store.root()!=store.root()||self.host.store.electron()!=store.electron(){return Err("That comparison is no longer here.".into());}
+        if self.runner.progress().iter().any(|p|p.origin_id==id){
+            return Err("It is running again already. Stop it, or wait for it to finish.".into());
+        }
         let operation=locust_core::compare::begin_operation(store,id)?;
         let cmp=self.host.cmp_store.get(id)?.ok_or("That comparison is no longer here.")?;
         if let Some(why)=locust_core::compare::rerun_refusal_of(&cmp){return Err(why.into());}
