@@ -42,7 +42,9 @@ pub struct WorkspaceSettings {
     pub metal_bend: bool,
     pub terminal_faces: bool,
     pub plush: bool,
-    /// `geist` (default) or `paper`: the face for code and the machine's words; read at start.
+    /// Figtree by default; the conversation's prose, never the UI face.
+    pub reply_font: String,
+    /// The code face, including the two native-only choices.
     pub code_font: String,
     pub account_on_chip: bool,
     /// `normal` (default) or `verbose`: how a conversation's steps are drawn (transcriptView.ts). Electron keeps it in
@@ -73,6 +75,7 @@ impl Default for WorkspaceSettings {
             metal_bend: false,
             terminal_faces: true,
             plush: false,
+            reply_font: "figtree".into(),
             code_font: "geist".into(),
             account_on_chip: false,
             transcript_view: "normal".into(),
@@ -190,6 +193,7 @@ pub fn parse_settings(raw: &Value) -> WorkspaceSettings {
         },
         terminal_faces: raw.get("terminalFaces") != Some(&Value::Bool(false)),
         plush: raw.get("plush") == Some(&Value::Bool(true)),
+        reply_font: "figtree".into(),
         code_font: one_of(raw.get("codeFont").unwrap_or(&Value::Null), &["geist", "paper"], "geist"),
         account_on_chip: raw["accountOnChip"] == true,
         transcript_view: one_of(raw.get("transcriptView").unwrap_or(&Value::Null), &["normal", "verbose"], "normal"),
@@ -218,7 +222,7 @@ pub fn settings_to_json(settings: &WorkspaceSettings) -> Value {
         "metalBend": settings.metal_bend,
         "terminalFaces": settings.terminal_faces,
         "plush": settings.plush,
-        "codeFont": settings.code_font,
+        "codeFont": if settings.code_font == "paper" { "paper" } else { "geist" },
         "accountOnChip": settings.account_on_chip,
         "transcriptView": settings.transcript_view,
         "claudeOwnSkills": settings.claude_own_skills,
@@ -243,6 +247,7 @@ pub fn load(store: &Store) -> Result<WorkspaceSettings, String> {
     if !auto_allowed() {
         settings.auto_mode = false;
     }
+    apply_native_fonts(store, &mut settings);
     Ok(settings)
 }
 
@@ -270,6 +275,79 @@ pub fn ask_sizes(reply_size: &str) -> AskSizes {
         "largest" => AskSizes { said: 17.0, ask: 15.0, ask_foot: 12.5 },
         _ => AskSizes { said: 14.5, ask: 12.0, ask_foot: 10.5 },
     }
+}
+
+/// Native's extra reader faces belong to a separate preference receipt. Older
+/// Electron versions reconstruct their settings object (teammate-store.ts
+/// parsedCodeFont and writeSettings) and drop unfamiliar fields. A native
+/// choice must survive that ordinary rewrite of the shared teammates file.
+pub const READING_FONTS_FILE: &str = "reading-fonts.json";
+pub const REPLY_FONTS: &[&str] = &["figtree", "geist", "inter", "atkinson", "system"];
+pub const CODE_FONTS: &[&str] = &["geist", "paper", "jetbrains", "atkinson"];
+const NATIVE_CODE_FONTS: &[&str] = &["jetbrains", "atkinson"];
+
+fn native_fonts(store: &Store) -> Value {
+    use std::io::Read;
+    let path = store.root().join(READING_FONTS_FILE);
+    // The companion belongs to Native; never seed it from Electron, and
+    // an absent or unknown preference is not a refusal of ordinary use.
+    let read = || -> Option<Value> {
+        let path = store.check(&path).ok()?;
+        if !std::fs::metadata(&path).ok()?.is_file() { return None; }
+        let file = std::fs::File::open(&path).ok()?;
+        store.check_open_file(&file).ok()?;
+        let mut bytes = Vec::new();
+        file.take(4097).read_to_end(&mut bytes).ok()?;
+        if bytes.len() > 4096 { return None; }
+        serde_json::from_slice(&bytes).ok()
+    };
+    read().unwrap_or(Value::Null)
+}
+fn apply_native_fonts(store: &Store, settings: &mut WorkspaceSettings) {
+    let raw = native_fonts(store);
+    settings.reply_font = one_of(&raw["replyFont"], REPLY_FONTS, "figtree");
+    if let Some(value) = raw["codeFont"].as_str().filter(|v| NATIVE_CODE_FONTS.contains(v)) {
+        settings.code_font = value.to_owned();
+    }
+}
+
+/// A desktop reader-font press, not a browser setting patch. The ordinary
+/// shared-file gate orders this alongside other window/profile changes.
+pub fn write_native_font(store: &Store, key: &str, value: &str) -> Result<WorkspaceSettings, String> {
+    let _lock = crate::people::hold_writes_for(store)?;
+    let file = crate::people::team_locked(store)?;
+    let mut settings = parse_settings(&file["settings"]);
+    if !auto_allowed() { settings.auto_mode = false; }
+    let raw = native_fonts(store);
+    let mut reply = one_of(&raw["replyFont"], REPLY_FONTS, "figtree");
+    let mut code = raw["codeFont"].as_str().filter(|v| NATIVE_CODE_FONTS.contains(v)).map(str::to_owned);
+    match key {
+        "replyFont" => {
+            reply = one_of(&json!(value), REPLY_FONTS, "figtree");
+        }
+        "codeFont" => {
+            let picked = one_of(&json!(value), CODE_FONTS, "geist");
+            if NATIVE_CODE_FONTS.contains(&picked.as_str()) {
+                code = Some(picked);
+            } else {
+                // Preserve the established Electron-readable codeFont choice.
+                // If a native override existed, it stays effective until its
+                // companion write succeeds; no browser write can clear it.
+                settings = write_settings_locked(store, &json!({"codeFont":picked}))?.0;
+                settings.code_font = picked;
+                code = None;
+            }
+        }
+        _ => return Ok(settings),
+    }
+    // Avoid creating a companion for an ordinary legacy-font write on a
+    // fresh profile. A prior receipt is replaced atomically, even on reset.
+    if raw != Value::Null || reply != "figtree" || code.is_some() {
+        store.save_json(READING_FONTS_FILE, &json!({"replyFont":reply, "codeFont":code}))?;
+    }
+    settings.reply_font = reply;
+    if let Some(code) = code { settings.code_font = code; }
+    Ok(settings)
 }
 
 /// The code font to start with: the saved one, or Geist Mono when there is no store or the file does not read.
@@ -324,7 +402,8 @@ const A_BROWSER_MAY_CHANGE: [&str; 16] = [
 /// What a settings change from a browser may set, whatever else it names (workspace-settings-change.ts).
 pub fn settings_change_kept(change: &Value) -> Value {
     Value::Object(change.as_object().into_iter().flatten()
-        .filter(|(key, _)| A_BROWSER_MAY_CHANGE.contains(&key.as_str()))
+        .filter(|(key, value)| A_BROWSER_MAY_CHANGE.contains(&key.as_str())
+            && (key.as_str() != "codeFont" || !value.as_str().is_some_and(|v| NATIVE_CODE_FONTS.contains(&v))))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect())
 }
@@ -343,6 +422,10 @@ pub fn write_settings_read_back(store: &Store, patch: &Value) -> Result<(Workspa
         return Err(crate::secrets::about_you_secret_refusal(kind, None));
     }
     let _lock = crate::people::hold_writes_for(store)?;
+    write_settings_locked(store, patch)
+}
+
+fn write_settings_locked(store: &Store, patch: &Value) -> Result<(WorkspaceSettings, Value), String> {
     let mut file = crate::people::team_locked(store)?;
     let mut combined = file["settings"]
         .as_object()
@@ -381,6 +464,7 @@ pub fn write_settings_read_back(store: &Store, patch: &Value) -> Result<(Workspa
     }
     file["settings"] = merged.clone();
     store.save_json("teammates.json", &file)?;
+    apply_native_fonts(store, &mut next);
     Ok((next, merged))
 }
 
