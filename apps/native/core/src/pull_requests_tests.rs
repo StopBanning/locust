@@ -507,7 +507,7 @@ fn job223_two_watched_folders_share_one_look_and_end_only_their_own_watch() {
     assert!(watch.timer_armed());
     watch.look();
     a.state=PullRequestState::Merged;
-    *lock(&reads)=vec![a.clone(),b.clone()];
+    *lock(&reads)=vec![b.clone(),a.clone()];
     watch.look();
     assert_eq!(lock(&saw).len(),1);
     assert_eq!(lock(&saw)[0].url,a.url);
