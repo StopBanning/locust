@@ -909,6 +909,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                 actions = actions.child(
                     el().padding(6.0)
                         .key("queued-stop-and-send")
+                        .role("button").label(composer::STOP_AND_SEND_NOW_LABEL).focusable(true)
                         .help(format!("Stops {} and sends this now ({} while typing)", working_name(s), crate::sidebar::window_keys("Ctrl+Enter")))
                         .child(
                             text(composer::STOP_AND_SEND_NOW_LABEL)
@@ -933,6 +934,7 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
             actions = actions
                 .child(
                     el().padding(6.0)
+                        .key("queued-edit").role("button").label(composer::EDIT_LABEL).focusable(true)
                         .child(text(composer::EDIT_LABEL).font(type_::LABEL).color(p.text))
                         .on_press(move |s: &mut State| {
                             if queue_front(s).is_some_and(|held| held.key==edit_key&&held.id==edit_id){unqueue(s, true);}
@@ -2090,6 +2092,7 @@ pub(super) fn model_picker_for(
         .child(
             text_input(&s.model_query, l.ty.control.lh(l.ty.control.size * type_::LEADING))
                 .key("model-search")
+                .label("Search runtimes and models")
                 .grow(1.0)
                 .color(l.c("text-primary"))
                 .placeholder("Search runtimes and models", l.c("text-muted"))
@@ -2114,7 +2117,8 @@ pub(super) fn model_picker_for(
     // keeps its keys, as `isTypingTarget` leaves them. A press anywhere else in the picker gives it the keys, as a press
     // off the field leaves Electron's focus on the page.
     let digit_rows = digit_rows.into_inner();
-    let card = picker_card_with(l, Some(head), list, Some(foot)).focusable(true).no_focus_ring().on_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
+    let card = picker_card_with(l, Some(head), list, Some(foot))
+        .label("Choose runtime and model").focusable(true).no_focus_ring().on_key(move |s: &mut State, event: &KeyEvent, _: &mut Tx| {
         use crate::look::select_keys::{Held, menu_row_from_digit};
         let Key::Text(typed) = &event.key else { return false };
         let held = Held { ctrl: event.mods.ctrl, meta: event.mods.cmd, alt: event.mods.alt, shift: event.mods.shift };
