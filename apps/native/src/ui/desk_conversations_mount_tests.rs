@@ -77,12 +77,15 @@ struct D1CarryEngine {
     store:locust_core::store::Store,
     calls: Mutex<Vec<(String,String,Option<String>,Option<String>)>>,
     lost: std::sync::atomic::AtomicBool,
+    missing_receipt: std::sync::atomic::AtomicBool,
+    live: Mutex<Result<Vec<String>,String>>,
 }
 impl locust_core::engine_api::EngineApi for D1CarryEngine {
     fn send(&self,_:locust_core::native::Send,_:locust_core::native::Origin)->Result<locust_core::engine::Started,String>{panic!("not a new send")}
     fn stop(&self,_:&str)->Result<String,String>{panic!("not Stop")}
     fn owns(&self,_:&str)->bool{false}
     fn running(&self)->Vec<String>{vec![]}
+    fn running_now(&self)->Result<Vec<String>,String>{self.live.lock().unwrap().clone()}
     fn waiting(&self)->Vec<locust_core::approval::Request>{vec![]}
     fn decide(&self,_:&str,_:locust_core::approval::Decision,_:Option<String>)->Result<(),String>{panic!("not Decide")}
     fn answer(&self,_:&str,_:Vec<(String,Vec<String>)>)->Result<(),String>{panic!("not Answer")}
@@ -91,6 +94,7 @@ impl locust_core::engine_api::EngineApi for D1CarryEngine {
     fn carry_with(&self,mission:&str,runtime:&str,model:Option<&str>,also:&locust_core::carry_on::CarryOnAlso)->Result<(String,Option<String>,String),String>{
         self.calls.lock().unwrap().push((mission.into(),runtime.into(),model.map(str::to_owned),also.account.clone()));
         if self.lost.load(Ordering::Acquire){return Err("Locust's engine did not answer: held fixture".into())}
+        if self.missing_receipt.load(Ordering::Acquire){return Ok(("m_without_receipt".into(),None,"ask".into()))}
         let writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&self.store,"m_carried_d1","Carried","fixture-model","claude","claude",&[],None,&serde_json::json!({"mode":"ask"})).unwrap();
         drop(writer);
         Ok(("m_carried_d1".into(),None,"ask".into()))
@@ -110,7 +114,7 @@ fn job220_d1_browser_carry_replies_with_ledger_receipt_and_does_not_retry_unknow
     let writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"m_old_d1","Original","fixture","codex","codex",&[],None,&json!({"mode":"ask"})).unwrap();
     drop(writer);
     let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
-    let engine=Arc::new(D1CarryEngine{store:store.clone(),calls:Mutex::default(),lost:std::sync::atomic::AtomicBool::new(false)});
+    let engine=Arc::new(D1CarryEngine{store:store.clone(),calls:Mutex::default(),lost:std::sync::atomic::AtomicBool::new(false),missing_receipt:std::sync::atomic::AtomicBool::new(false),live:Mutex::new(Ok(vec![]))});
     rt.update(|s,_|{s.home.folder_path=Some(project.to_string_lossy().into_owned());s.phone_anywhere_link.desk_reads.lock().unwrap().action_engine=Some(engine.clone());});
     click_key(&mut rt,"phone-switch");
     pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
@@ -131,6 +135,26 @@ fn job220_d1_browser_carry_replies_with_ledger_receipt_and_does_not_retry_unknow
     assert_eq!(engine.calls.lock().unwrap().len(),2);
     rt.update(|s,_|{poll_desk(s);});
     assert_eq!(engine.calls.lock().unwrap().len(),2);
+    engine.lost.store(false,Ordering::Release);
+    engine.missing_receipt.store(true,Ordering::Release);
+    desk_frame(&relay,&browser,4,json!([request("missing-receipt")]));
+    pump_until(&mut rt,"accepted receipt is absent",|_|job219_desk_answer(&relay,&browser,"missing-receipt").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"missing-receipt").unwrap()["ok"],false);
+    assert_eq!(engine.calls.lock().unwrap().len(),3);
+
+    // No destructive write from a held/unknown or live engine answer.
+    let path=store.ledger_dir().unwrap().join("m_old_d1.jsonl");
+    let request=job219_request;
+    *engine.live.lock().unwrap()=Err("The engine did not answer.".into());
+    desk_frame(&relay,&browser,5,json!([request("unknown-delete","mission:delete",json!("m_old_d1"))]));
+    pump_until(&mut rt,"unknown engine",|_|job219_desk_answer(&relay,&browser,"unknown-delete").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"unknown-delete")["ok"],false);
+    assert!(path.is_file());
+    *engine.live.lock().unwrap()=Ok(vec!["m_old_d1".into()]);
+    desk_frame(&relay,&browser,6,json!([request("live-delete","mission:delete",json!("m_old_d1"))]));
+    pump_until(&mut rt,"live engine",|_|job219_desk_answer(&relay,&browser,"live-delete").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"live-delete")["error"]["code"],"LIVE");
+    assert!(path.is_file());
 }
 
 // main/index.ts:9448–9455: seen remembers the app's own version, never a
