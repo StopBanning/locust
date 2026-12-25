@@ -3132,10 +3132,23 @@ pub(super) fn desk_rerun_owner(s:&State)->Option<RerunOwner>{
 }
 
 pub(super) fn start_benchmark_rerun(s:&mut State,times:usize){
-    if s.compare.startup_recovery || s.compare.rerun_start.is_pending(){return;}
+    // App.tsx:5303–5314 and CompareBenchmark.tsx:96,115 keep each
+    // refused press's reason in its benchmark. Recovery owns the old
+    // cleanup; an ignored press must neither replay nor look like it went.
+    let origin=s.compare.active_id.clone().map(|id|{
+        s.compare.compares.iter().find(|c|c.compare_id==id).and_then(|c|c.rerun_of.clone()).unwrap_or(id)
+    });
+    let held=if s.compare.startup_recovery {
+        Some("Locust is still cleaning up earlier runs. Wait for it to finish, then run again.")
+    }else if s.compare.rerun_start.is_pending(){
+        Some("Locust is still starting a benchmark. Wait for its answer, then run again.")
+    }else{None};
+    if let Some(why)=held{
+        if let Some(id)=origin{s.compare.benchmark_problem=Some((id,why.into()));}
+        return;
+    }
     s.compare.recover_when_joined=false;
-    let Some(id)=s.compare.active_id.clone() else{return};
-    let id=s.compare.compares.iter().find(|c|c.compare_id==id).and_then(|c|c.rerun_of.clone()).unwrap_or(id);
+    let Some(id)=origin else{return};
     let Some(folder)=active_folder(s) else{s.compare.benchmark_problem=Some((id,"No conversation folder.".into()));return;};
     let Some(store)=s.data.clone() else{return};
     let Some(owner)=ensure_reruns(s) else{return};
