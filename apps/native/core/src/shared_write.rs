@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub struct Locked(File);
 
 impl Locked {
-    /// `file` must already be locked by the caller.
+    /// `file` is already locked by the caller, or is locked through this later.
     pub(crate) fn new(file: File) -> Self { Self(file) }
 }
 impl Drop for Locked {
