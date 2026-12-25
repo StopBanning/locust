@@ -93,6 +93,11 @@ fn job226_retires_only_old_copies_beyond_sixty_and_keeps_every_undo_receipt(){
     let rows=checkpoints::records(&f.store,&f.work).unwrap();
     assert_eq!(rows.len(),KEPT_TURNS+1);
     assert_eq!(rows.iter().find(|(id,_)|id=="unknown").unwrap().1["undoUnknown"],true);
+    let marked_young=f.born("new birth, old byte timestamp");
+    f.row("young_mark",&marked_young,&marked_young,f.old(0));
+    f.age(&f.dir.join("managed-blobs").join(&marked_young),f.now-Duration::from_secs(10));
+    assert_eq!(f.collect().unwrap().turns,1);
+    assert!(f.blob(&marked_young).is_file(),"a young birth mark protects its bytes too");
     // A damaged retirement receipt never masquerades as a known absent undo.
     fs::write(f.dir.join("retired/done.json"),b"broken").unwrap();
     assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"done"),UndoState::Unknown(_)));
@@ -263,4 +268,17 @@ fn job226_a_lost_checkpoint_read_is_not_cached_as_a_completed_empty_diff(){
     assert_eq!(session.poll().unwrap().turn_edits.get("old_before"),Some(&None),"an unreadable completed checkpoint is still unknown");
     fs::write(&copy,content).unwrap();
     assert!(session.poll().unwrap().turn_edits.get("old_before").and_then(Option::as_ref).is_some(),"no new ledger event was needed to recover the real edits");
+}
+
+
+#[test]
+fn job226_collection_budget_refuses_incomplete_authority_before_unlinking(){
+    let f=Fixture::new();let (before,_,_)=f.seed();
+    let mut exhausted=Budget::new();exhausted.entries=MAX_SCAN_ENTRIES;
+    assert!(entries(&f.dir.join("turns"),".json",&mut exhausted).is_err());
+    let mut deadline=Budget::new();deadline.deadline=Instant::now();
+    assert!(entries(&f.dir.join("turns"),".json",&mut deadline).is_err());
+    let mut bytes=Budget::new();
+    assert!(bytes.metadata(MAX_SCAN_BYTES+1).is_err());
+    assert!(f.row_path("old_before").is_file()&&f.blob(&before).is_file());
 }
