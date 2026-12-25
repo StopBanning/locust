@@ -22,7 +22,7 @@ pub fn new_queue_id() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    format!("q-{ms}-{n}")
+    format!("q-{ms}-{}-{n}", std::process::id())
 }
 
 /// The nonce keeps concurrent starts apart; the non-authoritative origin is only
@@ -229,13 +229,26 @@ pub(crate) fn recover_queue(store: &Store) -> Result<Vec<QueuedRow>, String> {
     let _write = store.hold_queue_writes(true)?;
     let (mut rows, mut dispatches) = read_file(store)?;
     if dispatches.is_empty() { return Ok(rows); }
-    rows.retain(|row| !dispatches.iter().any(|entry| entry.id == row.id));
-    for row in &mut dispatches {
+    let mut leases = std::collections::HashMap::new();
+    for entry in &dispatches {
+        if leases.contains_key(&entry.key) { continue; }
+        let lease = match store.hold_queue_dispatch(&entry.key) {
+            Ok(lease) => Some(lease),
+            Err(why) if why.starts_with("Another Locust is saving this data.") => None,
+            Err(why) => return Err(why),
+        };
+        leases.insert(entry.key.clone(), lease);
+    }
+    let (mut recovered, pending): (Vec<_>, Vec<_>) = dispatches.drain(..)
+        .partition(|entry|leases.get(&entry.key).is_some_and(Option::is_some));
+    if recovered.is_empty() { return Ok(rows); }
+    rows.retain(|row| !recovered.iter().any(|entry| entry.id == row.id));
+    for row in &mut recovered {
         row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
     }
-    dispatches.append(&mut rows);
-    write_file(store, &dispatches, &[])?;
-    Ok(dispatches)
+    recovered.append(&mut rows);
+    write_file(store, &recovered, &pending)?;
+    Ok(recovered)
 }
 
 /// Write the rows which remain and their removed originals together, before
@@ -277,6 +290,130 @@ pub fn write_queue(store: &Store, rows: &[QueuedRow]) -> Result<Vec<QueuedRow>, 
     }
     write_file(store, &saved, &pending)?;
     Ok(saved.into_iter().filter(|r| r.origin == Origin::Person).collect())
+}
+
+/// Compare the persisted fields, not transient retry/held state. A local
+/// caller's observed list is an edit baseline, never authority to replace
+/// rows that another window saved after that observation.
+fn durable_row(row: &QueuedRow) -> Result<String, String> {
+    serialize_queued(std::slice::from_ref(row))
+}
+
+const QUEUE_CHANGED: &str = "Saved messages changed in another Locust window. Review them before trying again.";
+
+fn validate_unique(rows: &[QueuedRow]) -> Result<(), String> {
+    let mut ids = std::collections::HashSet::new();
+    if rows.iter().filter(|r| r.origin == Origin::Person).any(|r| !ids.insert(&r.id)) {
+        return Err(QUEUE_CHANGED.into());
+    }
+    Ok(())
+}
+
+/// Apply only the current window's changes to the list it has seen. Unseen
+/// disk rows keep their words; rows which disappeared in the meantime stay
+/// gone. A conflicting mutation refuses the whole transaction.
+fn merge_observed(
+    disk: &[QueuedRow], pending: &[QueuedRow], before: &[QueuedRow],
+    after: &[QueuedRow], returning: &[String],
+) -> Result<Vec<QueuedRow>, String> {
+    for rows in [disk, pending, before, after] { validate_unique(rows)?; }
+    let mut result = Vec::new();
+    for row in after {
+        if row.origin != Origin::Person {
+            result.push(row.clone());
+            continue;
+        }
+        let old = before.iter().find(|r| r.id == row.id);
+        let now = disk.iter().find(|r| r.id == row.id);
+        let reserved = pending.iter().any(|r| r.id == row.id);
+        if let Some(old) = old {
+            if durable_row(old)? == durable_row(row)? {
+                // No edit. Keep the current disk version (or its absence),
+                // preserving local transient state when the bytes still match.
+                if let Some(now) = now {
+                    result.push(if durable_row(now)? == durable_row(row)? { row.clone() } else { now.clone() });
+                }
+                continue;
+            }
+            if reserved || now.map(durable_row).transpose()?.as_ref() != Some(&durable_row(old)?) {
+                return Err(QUEUE_CHANGED.into());
+            }
+        } else if now.is_some() || (reserved && !returning.contains(&row.id)) {
+            return Err(QUEUE_CHANGED.into());
+        }
+        result.push(row.clone());
+    }
+    for old in before.iter().filter(|r| r.origin == Origin::Person && !after.iter().any(|a| a.id == r.id)) {
+        // A stale remove is not authority to dispatch the old words again.
+        if pending.iter().any(|r| r.id == old.id)
+            || disk.iter().find(|r| r.id == old.id).map(durable_row).transpose()?.as_ref() != Some(&durable_row(old)?)
+        {
+            return Err(QUEUE_CHANGED.into());
+        }
+    }
+    // Keep the disk's relative order, including recovered uncertain rows that
+    // did not exist in before. In the no-concurrency case the requested order
+    // itself is authoritative (a refused send can return to the front).
+    if serialize_queued(disk)? == serialize_queued(before)? { return Ok(result); }
+    let mut ordered = Vec::new();
+    for current in disk {
+        if let Some(at) = result.iter().position(|r| r.id == current.id) {
+            let preceding = result[..at].iter().filter(|r| !disk.iter().any(|d| d.id == r.id)).cloned().collect::<Vec<_>>();
+            // Do not insert a new row ahead of an unseen earlier disk row.
+            for row in preceding {
+                if !ordered.iter().any(|r: &QueuedRow| r.id == row.id) { ordered.push(row); }
+            }
+            ordered.push(result[at].clone());
+        } else if !before.iter().any(|r| r.id == current.id) {
+            ordered.push(current.clone());
+        }
+    }
+    for row in result {
+        if !ordered.iter().any(|r| r.id == row.id) { ordered.push(row); }
+    }
+    Ok(ordered)
+}
+
+/// The observed edit and its durable dispatch reserve share the transaction
+/// gate. Only the caller's own acknowledged reservation may be returned.
+pub(crate) fn write_observed(
+    store: &Store, before: &[QueuedRow], after: &[QueuedRow],
+    originals: Option<&[QueuedRow]>, returning: &[String], wait: bool,
+) -> Result<Vec<QueuedRow>, String> {
+    let _write = store.hold_queue_writes(wait)?;
+    let (disk, mut pending) = read_file(store)?;
+    let mut merged = merge_observed(&disk, &pending, before, after, returning)?;
+    if let Some(originals) = originals {
+        validate_unique(originals)?;
+        if let Some(first) = originals.first() {
+            let front = disk.iter().filter(|r| r.key == first.key).take(originals.len());
+            if !front.map(|r| &r.id).eq(originals.iter().map(|r| &r.id))
+                || pending.iter().any(|r| r.key == first.key)
+            {
+                return Err(QUEUE_CHANGED.into());
+            }
+        }
+        for original in originals {
+            if pending.iter().any(|r| r.id == original.id)
+                || merged.iter().any(|r| r.id == original.id)
+                || disk.iter().find(|r| r.id == original.id).map(durable_row).transpose()?.as_ref() != Some(&durable_row(original)?)
+            {
+                return Err(QUEUE_CHANGED.into());
+            }
+            pending.push(original.clone());
+        }
+    } else {
+        for row in &mut merged {
+            if returning.contains(&row.id) && pending.iter().any(|r| r.id == row.id) {
+                if row.held.is_none() && row.retry_at.is_none() {
+                    row.held = Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE.into());
+                }
+                pending.retain(|r| r.id != row.id);
+            }
+        }
+    }
+    write_file(store, &merged, &pending)?;
+    Ok(merged)
 }
 
 /// Browser replacement has no operation or message ID that distinguishes
@@ -449,6 +586,69 @@ mod tests {
         assert_eq!(recovered.len(),1);
         assert_eq!(recovered[0].text,"Do not lose these words");
         assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+    }
+
+    #[test]
+    fn job222_b_live_dispatch_protects_only_its_own_address() {
+        let root=std::env::temp_dir().join(format!("queue-address-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let rows=saved_queued_messages(&serde_json::json!([
+            {"id":"one","key":"m_one","text":"First words"},
+            {"id":"two","key":"m_two","text":"Second words"}
+        ])).unwrap();
+        write_queue(&store,&rows).unwrap();
+        let live=store.hold_queue_dispatch("m_one").unwrap();
+        let other=store.hold_queue_dispatch("m_two").unwrap();
+        let remaining=write_observed(&store,&rows,&rows[1..],Some(&rows[..1]),&[],true).unwrap();
+        write_observed(&store,&remaining,&[],Some(&rows[1..]),&[],true).unwrap();
+        assert!(recover_queue(&store).unwrap().is_empty(),"neither live receipt may be recovered");
+        drop(other);
+        let recovered=recover_queue(&store).unwrap();
+        assert_eq!(recovered.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["two"]);
+        assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        assert!(read_for_desk(&store).is_err(),"the first receipt is still live");
+        drop(live);
+        let recovered=recover_queue(&store).unwrap();
+        assert_eq!(recovered.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["one","two"]);
+        assert!(recovered.iter().all(|r|r.held.as_deref()==Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn job222_b_observed_edits_never_reorder_or_replace_unseen_receipts() {
+        let root = std::env::temp_dir().join(format!("queue-observed-{}",new_queue_id()));
+        std::fs::create_dir_all(root.join("electron")).unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let original=saved_queued_messages(&serde_json::json!([
+            {"id":"old","key":"m_run","text":"Old words"},
+            {"id":"next","key":"m_run","text":"Later words"}
+        ])).unwrap();
+        write_queue(&store,&original).unwrap();
+        let stale=original.clone();
+        let reserved=write_observed(&store,&original,&original[1..],Some(&original[..1]),&[],true).unwrap();
+        assert_eq!(reserved,original[1..]);
+        // The existing desktop edit must keep the dispatch journal, even
+        // though its own unchanged list still contains that removed row.
+        let added=saved_queued_messages(&serde_json::json!([{"id":"new","key":"m_run","text":"New words"}])).unwrap();
+        let mut proposed=stale.clone();proposed.extend(added);
+        let saved=write_observed(&store,&stale,&proposed,None,&[],false).unwrap();
+        assert_eq!(saved.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["next","new"]);
+        assert!(read_for_desk(&store).is_err());
+        // Neither a stale send of the original nor of the next message may
+        // pass the first still-unconfirmed original.
+        assert!(write_observed(&store,&stale,&stale[1..],Some(&stale[..1]),&[],true).is_err());
+        assert!(write_observed(&store,&saved,&saved[1..],Some(&saved[..1]),&[],true).is_err());
+        let recovered=recover_queue(&store).unwrap();
+        assert_eq!(recovered.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["old","next","new"]);
+        assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        // A stale unchanged full array must never move the newly restored
+        // held message after a newer addition.
+        let mut later=saved.clone();later.push(saved_queued_messages(&serde_json::json!([{"id":"last","key":"m_run","text":"Last words"}])).unwrap().remove(0));
+        let saved=write_observed(&store,&saved,&later,None,&[],false).unwrap();
+        assert_eq!(saved.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["old","next","new","last"]);
+        assert_eq!(saved[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

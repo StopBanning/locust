@@ -505,3 +505,93 @@ fn job189_receipt_rekeys_a_queued_disk_write_that_lands_later() {
     land(&mut rt, &ready);
     assert_eq!(pairs(&disk.rows()), [("named_run", "New words.")]);
 }
+
+fn job222_window(mut s: State) -> (Box<Runtime<State>>, mpsc::Receiver<()>) {
+    let (wake,ready)=mpsc::channel();
+    s.queue_io.set_waker(Arc::new(move || {let _=wake.send(());}));
+    let store=s.data.clone().unwrap();
+    begin(&mut s,store);
+    let mut rt=Box::new(Runtime::new(s, |s,_| crate::thread_view(s,&Palette::new(true)),(1000.,900.),Env::new(true,1.)));
+    rt.frame(0.);
+    (rt,ready)
+}
+
+fn job222_land(rt:&mut Runtime<State>,ready:&mpsc::Receiver<()>) {
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    loop {
+        let mut changed=false;
+        rt.update(|s,tx|changed=poll_queue_io(s,tx));
+        rt.frame(0.016);
+        if changed || !rt.state.queue_io.blocked() { return; }
+        ready.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("queue worker did not answer");
+    }
+}
+
+// Two separately opened copies of the same window each saw the initial
+// saved row. Pressing the real composer Queue in the second must retain
+// what the first already saved, even though the second has not drawn it.
+#[test]
+fn job222_b_two_stale_windows_keep_each_others_new_words() {
+    let disk = Disk::new(json!([{"id":"saved","key":"some_else","text":"Already saved."}]));
+    let mut first = disk.state();
+    busy_elsewhere(&mut first);
+    let (mut first, ready1) = job222_window(first);
+    job222_land(&mut first, &ready1);
+    let mut second = disk.state();
+    busy_elsewhere(&mut second);
+    let (mut second, ready2) = job222_window(second);
+    job222_land(&mut second, &ready2);
+    type_and_queue(&mut first);
+    job222_land(&mut first, &ready1);
+    assert_eq!(disk.rows().len(),2);
+    let mut ids = disk.rows().iter().map(|r|r.id.clone()).collect::<Vec<_>>();
+    assert_eq!(second.state.queue_rows.len(),1);
+    type_and_queue(&mut second);
+    job222_land(&mut second, &ready2);
+    let rows = disk.rows();
+    assert_eq!(rows.len(),3);
+    assert!(ids.drain(..).all(|id|rows.iter().any(|r|r.id==id)));
+    assert_eq!(rows.iter().filter(|r| r.text=="New words.").count(),2);
+    assert_eq!(second.state.queue_rows.len(),3);
+}
+
+// The first window actually commits a Send's durable removal while the
+// second still draws the same old Send now. The second press cannot claim
+// that same packet. Nothing new reaches the fake host, and its receipt is
+// still present for reopening.
+#[test]
+fn job222_b_a_second_windows_stale_send_cannot_claim_the_reserved_words() {
+    let disk = Disk::new(json!([{"id":"one","key":"run_one","text":"First words."}]));
+    let (mut first, ready1) = job222_window(disk.state());
+    job222_land(&mut first,&ready1);
+    let (mut second, ready2) = job222_window(disk.state());
+    job222_land(&mut second,&ready2);
+    let (started, answered)=mpsc::channel();
+    second.state.queue_io.dispatch_hook=Some(Arc::new(move |_,_| {
+        let _=started.send(());
+        "Unexpected duplicate send".into()
+    }));
+    press_send(&mut first);
+    // Hold the first answer outside its window, before the host starts.
+    let deadline=std::time::Instant::now()+Duration::from_secs(30);
+    while !disk.rows().is_empty() {
+        ready1.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).expect("first durable removal");
+    }
+    let (mut opened, ready_opened) = job222_window(disk.state());
+    job222_land(&mut opened,&ready_opened);
+    assert!(opened.state.queue_rows.is_empty(),"a newly opened window must not recover live words");
+    drop(opened);
+    press_send(&mut second);
+    job222_land(&mut second,&ready2);
+    assert!(second.state.queue_error.is_some(),"stale Send must refuse");
+    assert!(answered.try_recv().is_err());
+    assert!(second.state.flight.is_none());
+    assert!(composer::queue_store::read_for_desk(&disk.1).is_err());
+    assert!(disk.rows().is_empty());
+    drop(first);
+    drop(second);
+    let (mut reopened, ready)=job222_window(disk.state());
+    job222_land(&mut reopened,&ready);
+    assert_eq!(reopened.state.queue_rows[0].text,"First words.");
+    assert_eq!(reopened.state.queue_rows[0].held.as_deref(),Some(composer::queue::QUEUE_UNCERTAIN_NOTE));
+}

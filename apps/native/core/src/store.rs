@@ -81,6 +81,12 @@ pub fn local_folders(
     Some((PathBuf::from(native), electron))
 }
 
+/// Kept by the window that admitted a durable queue removal. The receipt
+/// survives the lease, but a second window cannot recover a still-live send.
+pub struct QueueDispatchLease {
+    _lock: crate::shared_write::Locked,
+}
+
 impl Store {
     pub fn local() -> io::Result<Self> {
         let (root, electron) = local_folders(|name| std::env::var_os(name), crate::engine::default_data_folder())
@@ -193,6 +199,17 @@ impl Store {
         if wait { crate::shared_write::lock(self,"queued-messages.json") }
         else {crate::shared_write::try_lock(self,"queued-messages.json")}
     }
+    /// A live window's queued Send owns its receipt until an answer, or
+    /// until the operating system releases the descriptor when it dies.
+    pub fn hold_queue_dispatch(&self, key: &str) -> Result<QueueDispatchLease, String> {
+        use sha2::{Digest, Sha256};
+        // Address keys can contain ':' and be long. A stable digest is a
+        // bounded filename on every supported filesystem.
+        let name = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let dir = self.root.join("queue-dispatch");
+        crate::shared_write::try_lock_at(self, &dir, &name).map(|lock| QueueDispatchLease { _lock: lock })
+    }
+
     /// Pasted / copied-in attachments (Electron `.locust/attachments`), native folder only.
     pub fn attachments_dir(&self) -> io::Result<PathBuf> {
         self.check(&self.root.join(".locust").join("attachments"))

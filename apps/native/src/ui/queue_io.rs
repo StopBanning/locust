@@ -3,6 +3,7 @@
 use super::*;
 
 type Rows = Vec<composer::QueuedRow>;
+type SendLease = std::sync::Arc<locust_core::store::QueueDispatchLease>;
 #[cfg(test)]
 type ReadHook = std::sync::Arc<dyn Fn(&store::Store) -> Result<Rows, String> + Send + Sync>;
 #[cfg(test)]
@@ -12,8 +13,8 @@ type DispatchHook = std::sync::Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
 
 enum Answer {
     Read(Result<Rows, String>),
-    Written(Rows, Result<(), String>),
-    Finished(Result<(), String>),
+    Written(Rows, Result<(), String>, Option<SendLease>),
+    Finished(Vec<String>, Result<(), String>),
 }
 
 #[derive(Default)]
@@ -21,6 +22,9 @@ pub(crate) struct QueueIo {
     answer: Latest<Answer>,
     managed: bool,
     readable: Option<bool>,
+    observed: Rows,
+    pending_owned: Vec<String>,
+    dispatch_leases: Vec<(Vec<String>, SendLease)>,
     writing: Option<Intent>,
     closing: bool,
     flush_result: Option<Result<(), String>>,
@@ -131,6 +135,9 @@ enum Intent {
 pub(super) fn begin(s: &mut State, store: store::Store) {
     s.queue_io.managed = true;
     s.queue_io.readable = None;
+    s.queue_io.observed.clear();
+    s.queue_io.pending_owned.clear();
+    s.queue_io.dispatch_leases.clear();
     #[cfg(test)]
     let hook = s.queue_io.read_hook.clone();
     s.queue_io.answer.request(store, move |store| {
@@ -268,20 +275,31 @@ fn write(s: &mut State, rows: Rows, intent: Intent) {
         Intent::DeskAppend{workspace,before,..}=>Some((workspace.clone(),before.clone())),
         _=>None,
     };
+    let before = s.queue_io.observed.clone();
+    let returning = s.queue_io.pending_owned.clone();
     s.queue_io.writing = Some(intent);
     #[cfg(test)]
     let desk_gate=s.queue_io.desk_gate.clone();
     #[cfg(test)]
     let hook = s.queue_io.write_hook.clone();
-    s.queue_io.answer.request((store, rows, originals,desk), move |(store, mut rows, originals,desk)| {
+    s.queue_io.answer.request((store, rows, originals,desk,before,returning), move |(store, rows, originals,desk,before,returning)| {
         if let Some((workspace,before))=desk{
             let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
                 #[cfg(test)]
                 if let Some(gate)=desk_gate{gate();}
                 composer::queue_store::append_for_desk(&store,&workspace,&before,&rows)
             })).unwrap_or_else(|_|Err("The queue change could not be confirmed. Review saved messages before trying again.".into()));
-            return match result{Ok(saved)=>Answer::Written(saved,Ok(())),Err(why)=>Answer::Written(rows,Err(why))};
+            return match result{Ok(saved)=>Answer::Written(saved,Ok(()),None),Err(why)=>Answer::Written(rows,Err(why),None)};
         }
+        // The lease is taken on this worker before reserving any words. It
+        // travels with the acknowledgement, so even a resting/unread window
+        // keeps the journal live until its own answer clears the last ID.
+        let lease = if let Some(first) = originals.as_ref().and_then(|rows|rows.first()) {
+            match store.hold_queue_dispatch(&first.key) {
+                Ok(lease) => Some(std::sync::Arc::new(lease)),
+                Err(why) => return Answer::Written(rows,Err(why),None),
+            }
+        } else { None };
         #[cfg(test)]
         if let Some(write) = hook {
             // The seam holds the removal itself, not the original-word receipt.
@@ -289,14 +307,12 @@ fn write(s: &mut State, rows: Rows, intent: Intent) {
                 composer::read_queue(&store).and_then(|before| composer::queue_store::write_dispatch(&store, &before, originals))
             } else { Ok(()) };
             let reply = reply.and_then(|()| write(&store, &rows));
-            return Answer::Written(rows, reply);
+            return Answer::Written(rows, reply, lease);
         }
-        let reply = if let Some(originals) = originals {
-            composer::queue_store::write_dispatch(&store, &rows, &originals)
-        } else {
-            composer::write_queue(&store, &rows).map(|saved| carry_uncertainty(&mut rows, &saved))
-        };
-        Answer::Written(rows, reply)
+        match composer::queue_store::write_observed(&store, &before, &rows, originals.as_deref(), &returning, true) {
+            Ok(saved) => Answer::Written(saved, Ok(()), lease),
+            Err(why) => Answer::Written(rows, Err(why), None),
+        }
     });
 }
 
@@ -323,6 +339,7 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
             s.queue_io.readable = Some(result.is_ok());
             match result {
                 Ok(mut rows) => {
+                    s.queue_io.observed = rows.clone();
                     composer::queue_store::recover_starting_keys(&mut rows);
                     s.queue_rows = rows;
                     s.queue_error = None;
@@ -334,7 +351,7 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
             }
             true
         }
-        Some(Answer::Written(rows, result)) => {
+        Some(Answer::Written(rows, result, lease)) => {
             if let Some(intent) = s.queue_io.writing.take() {
                 if let Intent::DeskAppend { store, answer, .. } = intent {
                     let same=s.data.as_ref().is_some_and(|current|current.root()==store.root()&&current.electron()==store.electron());
@@ -342,7 +359,7 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                         Ok(())=>{
                             let public=composer::queue_store::serialize_queued(&rows).and_then(|text|
                                 serde_json::from_str::<serde_json::Value>(&text).map_err(|_|"Saved messages could not be read.".into()));
-                            if same{s.queue_rows=rows;s.queue_error=None;}
+                            if same{s.queue_io.observed=rows.clone();s.queue_rows=rows;s.queue_error=None;}
                             public.map(|public|serde_json::json!({"ok":true,"rows":public["rows"]}))
                         }
                         Err(message)=>Ok(serde_json::json!({"ok":false,"message":message})),
@@ -354,6 +371,16 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
                 }
                 match result {
                     Ok(()) => {
+                        if let Intent::Send { originals, .. } = &intent {
+                            let ids: Vec<_> = originals.iter().map(|r|r.id.clone()).collect();
+                            s.queue_io.pending_owned.extend(ids.iter().cloned());
+                            if let Some(lease) = lease { s.queue_io.dispatch_leases.push((ids,lease)); }
+                        } else {
+                            s.queue_io.pending_owned.retain(|id| !rows.iter().any(|r| &r.id == id));
+                            let owned = &s.queue_io.pending_owned;
+                            s.queue_io.dispatch_leases.retain(|(ids,_)|ids.iter().any(|id|owned.contains(id)));
+                        }
+                        s.queue_io.observed = rows.clone();
                         s.queue_rows = rows;
                         s.queue_error = None;
                         acknowledged(s, tx, intent);
@@ -374,10 +401,15 @@ pub(crate) fn poll_queue_io(s: &mut State, tx: &mut Tx) -> bool {
             }
             true
         }
-        Some(Answer::Finished(result)) => {
+        Some(Answer::Finished(ids, result)) => {
             s.queue_io.writing = None;
-            if let Err(message) = result {
-                s.queue_error = Some(format!("The sent queue receipt could not be saved. Its words may be offered back held. ({message})"));
+            match result {
+                Err(message) => s.queue_error = Some(format!("The sent queue receipt could not be saved. Its words may be offered back held. ({message})")),
+                Ok(()) => {
+                    s.queue_io.pending_owned.retain(|id| !ids.contains(id));
+                    let owned = &s.queue_io.pending_owned;
+                    s.queue_io.dispatch_leases.retain(|(ids,_)|ids.iter().any(|id|owned.contains(id)));
+                }
             }
             true
         }
@@ -397,8 +429,22 @@ fn finish_proven_receipts(s: &mut State) {
     let ids = std::mem::take(&mut s.queue_io.settled_ids);
     s.queue_io.writing = Some(Intent::FinishReceipt);
     s.queue_io.answer.request((store, ids), move |(store, ids)| {
-        Answer::Finished(composer::queue_store::finish_dispatch(&store, &ids))
+        let result = composer::queue_store::finish_dispatch(&store, &ids);
+        Answer::Finished(ids, result)
     });
+}
+
+/// The few synchronous queue changes (restoring a refused send, steering,
+/// a live handoff) must use the same observed baseline as the disk worker.
+pub(super) fn persist_observed(s: &mut State, store: &store::Store) -> Result<(), String> {
+    let saved = composer::queue_store::write_observed(store, &s.queue_io.observed,
+        &s.queue_rows, None, &s.queue_io.pending_owned, false)?;
+    s.queue_io.pending_owned.retain(|id| !saved.iter().any(|r| &r.id == id));
+    let owned = &s.queue_io.pending_owned;
+    s.queue_io.dispatch_leases.retain(|(ids,_)|ids.iter().any(|id|owned.contains(id)));
+    s.queue_io.observed = saved.clone();
+    s.queue_rows = saved;
+    Ok(())
 }
 
 /// Carry the one new durable hold into visible rows without dropping host

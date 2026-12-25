@@ -318,12 +318,17 @@ pub(super) fn persist_queue(s: &mut State) -> bool {
     // unread queue back in that window would silently erase the saved queue.
     if s.queue_io.reading() { return s.queue_rows.is_empty(); }
 
-    let Some(store) = s.data.as_ref() else {
+    let Some(store) = s.data.clone() else {
         return s.demo;
     };
-    match composer::write_queue(store, &s.queue_rows) {
-        Ok(saved) => {
-            queue_io::carry_uncertainty(&mut s.queue_rows, &saved);
+    let written = if s.queue_io.managed() {
+        queue_io::persist_observed(s, &store)
+    } else {
+        composer::write_queue(&store, &s.queue_rows).map(|saved|
+            queue_io::carry_uncertainty(&mut s.queue_rows, &saved))
+    };
+    match written {
+        Ok(()) => {
             s.queue_error = None;
             return true;
         }

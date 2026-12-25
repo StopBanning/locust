@@ -146,6 +146,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("engine.lock", "the shared engine process lock on this computer"),
     ("compare-operations", "the worker locks of comparisons in progress on this computer"),
     ("compares-write.lock", "the shared comparison receipt writer lock on this computer"),
+    ("queue-dispatch", "the live queued Send receipt leases on this computer"),
     ("queued-messages.json.lock", "the queue’s OS-held transaction lock: not part of saved messages"),
     ("phone-alert-recipient.lock", "this window’s temporary phone alert receipt: the next window takes its own lease"),
     ("engine.sock", "the shared engine process socket on this computer"),
