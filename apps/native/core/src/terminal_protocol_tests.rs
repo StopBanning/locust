@@ -95,3 +95,17 @@ fn mouse_reports_match_xterm_modes_encodings_and_reset_even_when_another_mode_wa
     p.process(b"\x1bc");
     assert_eq!(p.mouse_mode().protocol,P::Off);
 }
+
+
+#[test]
+fn origin_query_follows_the_real_buffer_origin_and_saved_cursor(){
+    let (mut p,rx,_pipe)=test_protocol(TerminalColors::default());
+    p.process(b"\x1b[?6$p\x1b[?6h\x1b[?6$p\x1b7\x1b[?6l\x1b[?6$p\x1b8\x1b[?6$p");
+    for expected in [b"\x1b[?6;2$y".as_slice(),b"\x1b[?6;1$y",b"\x1b[?6;2$y",b"\x1b[?6;1$y"]{
+        assert_eq!(rx.try_recv().unwrap(),expected);
+    }
+    p.process(b"\x1b[?1049h\x1b[?6$p\x1b[?1049l\x1b[?6$p\x1bc\x1b[?6$p");
+    for expected in [b"\x1b[?6;2$y".as_slice(),b"\x1b[?6;1$y",b"\x1b[?6;2$y"]{
+        assert_eq!(rx.try_recv().unwrap(),expected);
+    }
+}

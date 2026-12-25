@@ -69,9 +69,10 @@ pub struct Responses {
     pipe: InputPipe,
     colors: Arc<Mutex<TerminalColors>>,
     mouse:MouseMode,
+    origin:bool,
 }
 impl Responses {
-    pub(super) fn new(pipe:InputPipe,colors:TerminalColors)->Self{Self{pipe,colors:Arc::new(Mutex::new(colors)),mouse:MouseMode::default()}}
+    pub(super) fn new(pipe:InputPipe,colors:TerminalColors)->Self{Self{pipe,colors:Arc::new(Mutex::new(colors)),mouse:MouseMode::default(),origin:false}}
     pub(super) fn colors(&self)->Arc<Mutex<TerminalColors>>{self.colors.clone()}
     fn send(&self,bytes:impl Into<Vec<u8>>){self.pipe.answer(bytes.into());}
 }
@@ -89,7 +90,9 @@ impl LiveParser {
         for (i,b) in bytes.iter().copied().enumerate(){
             if let Some(mode)=self.scan.advance(b,self.mouse_mode()){
                 self.inner.process(&bytes[start..=i]);
-                self.inner.callbacks_mut().mouse=mode;
+                let responses=self.inner.callbacks_mut();
+                responses.mouse=mode;
+                responses.origin=self.scan.origin();
                 start=i+1;
             }
         }
@@ -97,13 +100,14 @@ impl LiveParser {
     }
 }
 
-fn mode_status(screen:&vt100::Screen,mouse:MouseMode,private:bool,n:u16)->u8{
+fn mode_status(screen:&vt100::Screen,mouse:MouseMode,origin:bool,private:bool,n:u16)->u8{
     use MouseProtocol as M;
     use MouseEncoding as E;
     let flag=|b|if b{1}else{2};
     if !private{return match n{2=>4,12=>3,_=>0}}
     match n{
         1=>flag(screen.application_cursor()),
+        6=>flag(origin),
         8=>3,
         9=>flag(mouse.protocol==M::Press),
         25=>flag(!screen.hide_cursor()),
@@ -138,7 +142,7 @@ impl vt100::Callbacks for Responses {
             (Some(b'$'),None,'p',_)|(Some(b'?'),Some(b'$'),'p',_)=>{
                 let private=i1==Some(b'?');
                 let prefix=if private{"?"}else{""};
-                self.send(format!("\x1b[{prefix}{first};{}$y",mode_status(screen,self.mouse,private,first)).into_bytes());
+                self.send(format!("\x1b[{prefix}{first};{}$y",mode_status(screen,self.mouse,self.origin,private,first)).into_bytes());
             }
             _=>{}
         }

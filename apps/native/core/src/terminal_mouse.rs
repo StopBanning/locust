@@ -49,9 +49,10 @@ impl MouseMode {
 
 #[derive(Clone,Copy,Default)]
 enum State { #[default] Ground, Escape, Csi, IgnoreCsi, String{osc:bool} }
-pub(super) struct ModeScan { state:State, bytes:[u8;64], len:usize }
-impl Default for ModeScan {fn default()->Self{Self{state:State::Ground,bytes:[0;64],len:0}}}
+pub(super) struct ModeScan { state:State, bytes:[u8;64], len:usize, alt:bool, origin:[bool;2], saved:[bool;2] }
+impl Default for ModeScan {fn default()->Self{Self{state:State::Ground,bytes:[0;64],len:0,alt:false,origin:[false;2],saved:[false;2]}}}
 impl ModeScan {
+    pub(super) fn origin(&self)->bool{self.origin[usize::from(self.alt)]}
     /// Returns a change only at the final byte. Long or malformed sequences
     /// are ignored, and a string's data cannot become a mouse mode.
     pub(super) fn advance(&mut self,b:u8,mut mode:MouseMode)->Option<MouseMode>{
@@ -63,7 +64,9 @@ impl ModeScan {
                 b'['=>{self.len=0;self.state=Csi;}
                 b']'=>self.state=String{osc:true},
                 b'P'|b'X'|b'^'|b'_'=>self.state=String{osc:false},
-                b'c'=>{self.state=Ground;return Some(MouseMode::default())}
+                b'7'=>{self.saved[usize::from(self.alt)]=self.origin();self.state=Ground;}
+                b'8'=>{self.origin[usize::from(self.alt)]=self.saved[usize::from(self.alt)];self.state=Ground;return Some(mode)}
+                b'c'=>{*self=Self::default();return Some(MouseMode::default())}
                 27=>{}
                 _=>self.state=Ground,
             },
@@ -83,6 +86,20 @@ impl ModeScan {
                         use MouseProtocol as P;
                         use MouseEncoding as E;
                         match n{
+                            // vt100's origin is private grid state. Follow
+                            // its actual DECSET and buffer save/restore
+                            // operations, not a made-up mode flag.
+                            6=>{self.origin[usize::from(self.alt)]=enabled;changed=true;}
+                            47=>{self.alt=enabled;changed=true;}
+                            1049=>{
+                                if enabled{
+                                    self.saved[usize::from(self.alt)]=self.origin();
+                                    self.origin[1]=false;self.saved[1]=false;self.alt=true;
+                                }else{
+                                    self.alt=false;self.origin[0]=self.saved[0];
+                                }
+                                changed=true;
+                            }
                             9|1000|1002|1003=>{
                                 mode.protocol=if !enabled{P::Off}else{match n{9=>P::Press,1000=>P::PressRelease,1002=>P::Drag,_=>P::Any}};
                                 changed=true;
