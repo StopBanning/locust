@@ -1340,6 +1340,8 @@ fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     remote_control_card::set_waker(s, waker.clone());
     remote_mcp_card::set_waker(s, waker.clone());
     backup_section::set_waker(s, waker.clone());
+    settings_panel::set_io_waker(s, waker.clone());
+    update_banner::set_waker(s, waker.clone());
     #[cfg(target_os = "macos")]
     {
         crate::invariants::lock(&s.browser.host).wake_first_tab = Some(waker.clone());
@@ -4143,6 +4145,10 @@ fn flush_queue_before_exit(s: &mut State, tx: &mut Tx) {
 fn flush_local_receipts_before_exit(s: &mut State, tx: &mut Tx) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     flush_queue_before_exit(s, tx);
+    if let Err(why)=settings_panel::flush_for_quit(s,deadline){
+        eprintln!("{why}");
+        if !cfg!(test) {QUEUE_QUIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(why);}
+    }
     if let Err(why) = background_runs::flush_for_quit(s, deadline) {
         eprintln!("{why}");
         if !cfg!(test) {

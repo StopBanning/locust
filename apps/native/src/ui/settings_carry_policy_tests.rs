@@ -75,6 +75,8 @@ fn push(rt: &mut Runtime<State>, key: &str) {
 fn press(rt: &mut Runtime<State>, key: &str) {
     push(rt, key);
     rt.frame(1.0);
+    crate::settings_panel::finish_io_test(&mut rt.state);
+    rt.invalidate(); rt.frame(0.0);
 }
 
 fn selection(agent: &str, automatic: bool) -> PlanRunsOut {
@@ -168,6 +170,7 @@ fn a_press_on_the_unredrawn_policy_cannot_select_a_missing_agent_or_toggle_a_new
     set_plan(&mut rt.state, Some(replacement.clone()));
     rt.pointer_up(x, y);
     rt.frame(1.0);
+    crate::settings_panel::finish_io_test(&mut rt.state);
     assert_eq!(f.saved(), Some(replacement));
     assert_eq!(rt.state.settings_panel.plan_runs_out, f.saved());
 }

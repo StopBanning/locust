@@ -119,6 +119,7 @@ fn the_window_reads_the_code_face_again_when_settings_reopens() {
     workspace_settings::write_settings(&store, &json!({"codeFont": "geist"})).unwrap();
     rt.update(|s, tx| {
         open(s);
+        crate::settings_panel::finish_io_test(s);
         sync_code_font(s, tx);
     });
     rt.frame(0.016);

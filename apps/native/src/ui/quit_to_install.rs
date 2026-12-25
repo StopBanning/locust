@@ -40,13 +40,14 @@ impl LastStep {
 /// A press of Restart and install, in the banner or in Settings: `install` asks the service, and when the service agreed,
 /// the app quits as from Quit (`app.quit()`, main/index.ts:9615). A quit under way is not asked about again
 /// (quit_guard_dialog.rs `request_close`).
-pub(super) fn press(s: &mut State, tx: &mut Tx, install: fn(&mut State)) {
-    let already = s.settings_panel.update_installing;
+pub(super) fn press(s: &mut State, _tx: &mut Tx, install: fn(&mut State)) {
     install(s);
-    if s.settings_panel.update_installing && !already {
-        s.quit_guard.quit_requested = true;
-        tx.quit();
-    }
+}
+
+/// Only the worker's accepted answer requests the ordinary app quit.
+pub(super) fn accepted(s:&mut State,tx:&mut Tx){
+    s.quit_guard.quit_requested=true;
+    tx.quit();
 }
 
 #[cfg(test)]

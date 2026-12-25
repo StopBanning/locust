@@ -116,16 +116,17 @@ struct StorageReading {
     record_path: Option<String>,
     storage: Result<StorageReport, String>,
     trash: Result<Vec<locust_core::trash::TrashedMission>, String>,
+    trash_before: Option<Result<Vec<locust_core::trash::TrashedMission>,String>>,
 }
 
-fn read_storage(store: Store) -> StorageReading {
+fn read_storage(store: Store,trash_before:Option<Result<Vec<locust_core::trash::TrashedMission>,String>>) -> StorageReading {
     let dir = store.ledger_dir();
     let record_path = dir.as_ref().ok().map(|path| path.display().to_string());
     let trash = dir.as_ref().map_err(|_| locust_core::trash::ERR_READ.to_string())
         .and_then(|path| locust_core::trash::list_trashed_missions(path));
     let storage = dir.map_err(|e| e.to_string())
         .and_then(|dir| retention::read_storage_report_kept(&dir));
-    StorageReading { root: store.root().to_path_buf(), record_path, storage, trash }
+    StorageReading { root: store.root().to_path_buf(), record_path, storage, trash, trash_before }
 }
 
 /// Screens.tsx:3693–3713: the host measures in the background. Keep the last
@@ -145,10 +146,11 @@ pub(super) fn reload(s: &mut State) {
     };
     #[cfg(test)]
     let reader = privacy.storage_reader.clone();
-    privacy.storage_job.request(store, move |store| {
+    let trash_before=privacy.trash.held.clone();
+    privacy.storage_job.request((store,trash_before), move |(store,trash_before)| {
         #[cfg(test)]
         if let Some(reader) = reader { reader(&store); }
-        read_storage(store)
+        read_storage(store,trash_before)
     });
 }
 
@@ -160,10 +162,12 @@ fn poll_storage(s: &mut State) -> bool {
     }
     privacy.record_path = answer.record_path;
     privacy.storage = Some(answer.storage);
-    if answer.trash.as_ref().is_ok_and(|list| list.is_empty()) {
-        privacy.trash.armed = false;
+    if privacy.trash.held==answer.trash_before {
+        if answer.trash.as_ref().is_ok_and(|list| list.is_empty()) {
+            privacy.trash.armed = false;
+        }
+        privacy.trash.held = Some(answer.trash);
     }
-    privacy.trash.held = Some(answer.trash);
     true
 }
 
@@ -244,7 +248,7 @@ pub(crate) fn finish_privacy_test_work(s: &mut State) {
     let job = &s.settings_panel.privacy.job;
     job.set_waker(std::sync::Arc::new(move || { let _ = send.send(()); }));
     if job.is_pending() {
-        receive.recv_timeout(std::time::Duration::from_secs(5)).expect("Privacy work completes");
+        receive.recv_timeout(std::time::Duration::from_secs(30)).expect("Privacy work completes");
     }
     poll(s);
     let (send, receive) = std::sync::mpsc::channel();

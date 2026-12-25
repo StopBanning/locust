@@ -25,6 +25,8 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.016);
+    crate::settings_panel::finish_io_test(&mut rt.state);
+    rt.invalidate(); rt.frame(0.0);
 }
 
 #[test]

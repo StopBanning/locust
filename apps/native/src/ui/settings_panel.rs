@@ -13,6 +13,8 @@ mod memory_settings;
 pub(crate) mod project_folder_settings;
 #[path = "settings_updates_job.rs"]
 mod settings_updates_job;
+#[path = "settings_io.rs"]
+mod settings_io;
 use crate::settings_pages::{
     self, RUNS_IN_LOCUST, SEARCH_EMPTY, SEARCH_PLACEHOLDER, SETTINGS_PAGES,
     SETTINGS_TITLE, SettingsGroup, SettingsPageId,
@@ -43,6 +45,7 @@ pub(super) struct Panel {
     /// the effect on `[landOn, shownPage]`): the pane moves only when one of the two changes.
     landed: (Option<SettingsPageId>, Option<&'static str>),
     pub settings: workspace_settings::WorkspaceSettings,
+    io: settings_io::SettingsIo,
     code_font_refresh: bool,
     pub theme: ThemeChoice,
     /// Where the theme segment's sliding thumb last came to rest, in window points (`components::sliding_segmented`).
@@ -105,6 +108,8 @@ pub(super) struct Panel {
     pub update: locust_core::updates::AppUpdateState,
     pub update_refusal: Option<String>,
     pub update_installing: bool,
+    pub(super) install_pending: bool,
+    pub(super) install_job: Latest<locust_core::updates::AppUpdateResponse>,
     pub update_service: Option<AppUpdates>,
     /// The service of a copy with a feed, being made away from the window's thread.
     update_making: Latest<AppUpdates>,
@@ -134,7 +139,9 @@ pub(super) fn check_fix_note(has_check: bool, fix_tries: Option<u32>) -> String 
 }
 
 /// Reads whether Locust starts when the person logs in (the Startup switch), for Settings and the routines screen.
-pub(super) fn read_login_item(s: &mut State) {
+pub(super) fn read_login_item(s: &mut State) { settings_io::login(s); }
+
+fn read_login_item_on_worker() -> locust_core::login_item::LoginItemState {
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
@@ -146,7 +153,7 @@ pub(super) fn read_login_item(s: &mut State) {
         std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         platform,
     );
-    s.settings_panel.login_item = item.read();
+    item.read()
 }
 
 pub(super) fn open(s: &mut State) {
@@ -201,7 +208,7 @@ fn build_update_service(s: &mut State) {
             feed,
             lane_file.as_deref(),
             &version,
-            std::sync::Arc::new(|| locust_core::engine_api::api().running().len()),
+            std::sync::Arc::new(|| locust_core::engine_api::api().quit_running_now().map_or(locust_core::updates::UNKNOWN_MISSION_COUNT, |runs| runs.len())),
             // Install and restart: the installer's own step is held for the end of the window's quit, which the press
             // asks for (quit_to_install.rs).
             std::sync::Arc::new(|then| crate::quit_to_install::LAST_STEP.hold(then)),
@@ -254,6 +261,10 @@ pub(super) fn keep_update_service(from: &mut State, to: &mut State) {
     to.update_service = from.update_service.take();
     to.update_making = std::mem::take(&mut from.update_making);
     to.by_hand = std::mem::take(&mut from.by_hand);
+    to.io = std::mem::take(&mut from.io);
+    to.install_pending=from.install_pending;
+    to.install_job=std::mem::take(&mut from.install_job);
+    to.update_installing=from.update_installing;
 }
 
 fn active_project_folder(s: &State) -> Option<String> {
@@ -262,42 +273,11 @@ fn active_project_folder(s: &State) -> Option<String> {
 
 fn reload(s: &mut State) {
     s.settings_panel.check_command = std::mem::take(&mut s.settings_panel.check_command).html_input_max_length(500);
-    let active_ws = active_project_folder(s)
-        .map(|p| workspace_settings::workspace_id_for(std::path::Path::new(&p)));
     match &s.data {
-        None => {
-            s.settings_panel.error = "Native data folder could not be determined.".into();
-        }
+        None => s.settings_panel.error = "Native data folder could not be determined.".into(),
         Some(store) => {
             s.settings_panel.data_folder = store.root().display().to_string();
-            match workspace_settings::load(store) {
-                Ok(settings) => {
-                    let saved_cmd = active_ws
-                        .as_deref()
-                        .and_then(|ws| settings.check_commands.get(ws))
-                        .cloned()
-                        .unwrap_or_default();
-                    s.settings_panel.check_command.replace_text(saved_cmd);
-                    s.settings_panel.code_font_refresh |= s.settings_panel.settings.code_font != settings.code_font || s.settings_panel.settings.reply_font != settings.reply_font;
-                    s.settings_panel.settings = settings;
-                    s.settings_panel.error.clear();
-                }
-                Err(e) => s.settings_panel.error = e,
-            }
-            s.settings_panel.plan_runs_out = locust_core::people::team(store)
-                .ok()
-                .and_then(|team| locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"]));
-            s.settings_panel.carry_choices = locust_core::carry_on::installed_runtimes();
-            let prefs = workspace_settings::load_appearance(store);
-            s.settings_panel.look = prefs.look;
-            s.settings_panel.glass_ground = prefs.glass_ground;
-            s.settings_panel.keep_running = locust_core::keep_awake::read_keep_running(
-                &store.root().join(locust_core::keep_awake::BACKGROUND_FILE),
-            );
-            s.settings_panel.stay_awake = locust_core::keep_awake::read_stay_awake(
-                &store.root().join(locust_core::keep_awake::AWAKE_FILE),
-            );
-            apply_theme(s, prefs.theme);
+            settings_io::reload(s);
             read_login_item(s);
             crate::phone_section::read(s);
             crate::your_account_section::read(s);
@@ -324,27 +304,26 @@ fn reload(s: &mut State) {
 /// ⌘O: Normal or Verbose steps, remembered (App.tsx `toggleTranscriptView`). A window whose store refuses still
 /// switches for this moment.
 pub(super) fn toggle_transcript_view(s: &mut State) {
-    let settings = &mut s.settings_panel.settings;
-    settings.transcript_view = if settings.verbose() { "normal" } else { "verbose" }.into();
-    persist(s, "transcriptView");
+    let next = if s.settings_panel.settings.verbose() { "normal" } else { "verbose" };
+    write_patch(s, serde_json::json!({"transcriptView":next}));
 }
 
-/// Writes the one setting the person just changed, laid over what the file holds: a paired browser may have changed
-/// another since this window read them (teammate-store.ts:1083, 0.850).
-fn persist(s: &mut State, key: &str) {
-    let Some(store) = s.data.clone() else {
-        s.settings_panel.error = "Native data folder could not be determined.".into();
-        return;
-    };
-    let patch = serde_json::json!({ key: workspace_settings::settings_to_json(&s.settings_panel.settings)[key] });
-    match workspace_settings::write_settings(&store, &patch) {
-        Ok(_) => {
-            s.settings_panel.error.clear();
-            // memoryMode is read by people::brief and memory acceptance.
-        }
-        Err(e) => s.settings_panel.error = e,
-    }
+/// Writes only the pressed preference on the ordered settings worker; the
+/// frame uses its optimistic value until the actual saved receipt lands.
+pub(super) fn write_patch(s: &mut State, patch: serde_json::Value) {
+    settings_io::write(s, patch, false);
 }
+
+#[cfg(test)]
+fn persist(s:&mut State,key:&str){
+    let patch=serde_json::json!({key:workspace_settings::settings_to_json(&s.settings_panel.settings)[key]});
+    write_patch(s,patch);
+}
+
+pub(super) fn set_io_waker(s:&State,waker:rune::Waker){ settings_io::set_waker(s,waker); }
+pub(super) fn flush_for_quit(s:&mut State,deadline:std::time::Instant)->Result<(),String>{settings_io::flush(s,deadline)}
+#[cfg(test)]
+pub(crate) fn finish_io_test(s:&mut State){settings_io::finish_test(s);}
 
 fn apply_code_font(font: &str, tx: &mut Tx) {
     let (sans, mono) = crate::look::families_for(font);
@@ -379,18 +358,19 @@ fn forget_closed_settings(s: &mut State) -> bool {
 pub(super) fn sync_code_font(s: &mut State, tx: &mut Tx) -> bool {
     let unmounted = forget_closed_settings(s);
     let update_changed = settings_updates_job::tick(s, tx);
+    let settings_changed = settings_io::poll(s);
     crate::agent_accounts_card::schedule(s, tx);
     let mut refresh = std::mem::take(&mut s.settings_panel.code_font_refresh);
     if let Some((settings, file)) = crate::phone_section::take_desk_settings(s) {
         s.layout_pref = settings.layout.clone();
-        s.settings_panel.settings = settings;
+        settings_io::external_settings(s, settings);
         crate::people_panel::settings_changed_elsewhere(s, &file);
         refresh = true;
     }
     if refresh {
         apply_code_font(&s.settings_panel.settings.code_font, tx);
     }
-    refresh || unmounted || update_changed
+    refresh || unmounted || update_changed || settings_changed
 }
 
 fn set_reply_font(s: &mut State, font: &str) {
@@ -429,36 +409,19 @@ pub(super) fn apply_theme(s: &mut State, theme: ThemeChoice) {
 }
 
 pub(super) fn set_theme(s: &mut State, theme: ThemeChoice) {
-    apply_theme(s, theme);
-    save_appearance_panel(s);
+    settings_io::appearance(s,settings_io::AppearanceChange::Theme(theme));
 }
 
 fn set_look(s: &mut State, look: LookChoice) {
-    s.settings_panel.look = look;
-    // The window changes in place, and a glass refused before is asked for again (main/index.ts:9682-9684).
+    settings_io::appearance(s,settings_io::AppearanceChange::Look(look));
+    // A glass refused before is asked for again (main/index.ts:9682–9684).
     crate::window_glass::attach_glass(s);
-    save_appearance_panel(s);
 }
 
 fn set_glass_ground(s: &mut State, ground: GlassGround) {
-    s.settings_panel.glass_ground = ground;
-    save_appearance_panel(s);
+    settings_io::appearance(s,settings_io::AppearanceChange::Ground(ground));
 }
 
-fn save_appearance_panel(s: &mut State) {
-    let prefs = AppearancePrefs {
-        theme: s.settings_panel.theme,
-        look: s.settings_panel.look,
-        glass_ground: s.settings_panel.glass_ground,
-    };
-    if let Some(store) = &s.data
-        && let Err(e) = workspace_settings::save_appearance(store, prefs)
-    {
-        s.settings_panel.error = e;
-    }
-}
-
-/// Screens.tsx's Sidebar line: Auto follows the window, Full and Rail hold whatever its width.
 fn sidebar_line(s: &State, p: &Palette, first: bool) -> El {
     let pref = s.layout_pref.as_str();
     let l = crate::look::controls::Look::of(p);
@@ -493,8 +456,7 @@ fn reply_size_line(s: &State, l: &crate::look::controls::Look, p: &Palette, firs
         let choice = if on { choice.fill(p.selected) } else { choice };
         choice.on_press(move |s: &mut State| {
             if appearance_row_active(s, "Reply text size") {
-                s.settings_panel.settings.reply_size = option.into();
-                persist(s, "replySize");
+                write_patch(s,serde_json::json!({"replySize":option}));
             }
         })
     });
@@ -514,8 +476,8 @@ fn plans_line(s: &State, p: &Palette) -> El {
     let on = s.settings_panel.settings.keep_a_todo_list;
     let said = if on { "Stop asking teammates to keep a todo list" } else { "Ask teammates to keep a todo list" };
     let knob = crate::look::controls::switch(&l, on, said, false).key("settings-plans").on_press(|s: &mut State| {
-        s.settings_panel.settings.keep_a_todo_list = !s.settings_panel.settings.keep_a_todo_list;
-        persist(s, "keepATodoList");
+        let next=!s.settings_panel.settings.keep_a_todo_list;
+        write_patch(s,serde_json::json!({"keepATodoList":next}));
     });
     teammates_line(s, &l, "settings-line-plans", "plans", true, components::line_words(&l, "Plans", if on { PLANS_ON } else { PLANS_OFF }), knob)
 }
@@ -530,8 +492,8 @@ fn own_skills_line(s: &State, p: &Palette) -> El {
     let on = s.settings_panel.settings.claude_own_skills;
     let said = if on { "Stop lending your skills to Claude Code teammates" } else { "Lend your skills to Claude Code teammates" };
     let knob = crate::look::controls::switch(&l, on, said, false).key("settings-own-skills").on_press(|s: &mut State| {
-        s.settings_panel.settings.claude_own_skills = !s.settings_panel.settings.claude_own_skills;
-        persist(s, "claudeOwnSkills");
+        let next=!s.settings_panel.settings.claude_own_skills;
+        write_patch(s,serde_json::json!({"claudeOwnSkills":next}));
     });
     let lede = if on { OWN_SKILLS_ON } else { OWN_SKILLS_OFF };
     teammates_line(s, &l, "settings-line-own-skills", "own-skills", true, components::line_words(&l, "Your skills", lede), knob)
@@ -551,8 +513,7 @@ fn boot_screen_line(s: &State, p: &Palette) -> El {
         components::segmented_choice(&l, &format!("settings-boot-screen-{option}"), label, tube == option)
             .on_press(move |s: &mut State| {
                 if appearance_row_active(s, "Boot screen") {
-                    s.settings_panel.settings.tube = option.into();
-                    persist(s, "tube");
+                    write_patch(s,serde_json::json!({"tube":option}));
                 }
             })
     });
@@ -810,8 +771,8 @@ fn auto_mode_section(s: &State, p: &Palette) -> El {
     let mut knob = crate::look::controls::switch(&l, on, "Auto mode", managed).key("settings-auto-mode");
     if !managed {
         knob = knob.on_press(|s: &mut State| {
-            s.settings_panel.settings.auto_mode = !s.settings_panel.settings.auto_mode;
-            persist(s, "autoMode");
+            let next=!s.settings_panel.settings.auto_mode;
+            write_patch(s,serde_json::json!({"autoMode":next}));
         });
     }
     teammates_line(s, &l, "settings-line-auto-mode", "auto-mode", false, words, knob)
@@ -1064,16 +1025,7 @@ fn by_hand_fold(s: &State, l: &crate::look::controls::Look, door: &locust_core::
 }
 
 pub(super) fn set_plan(s: &mut State, plan: Option<locust_core::carry_on::PlanRunsOut>) {
-    let Some(store) = s.data.clone() else { return };
-    match locust_core::people::set_plan_runs_out(&store, plan.as_ref()) {
-        Ok(()) => {
-            s.settings_panel.plan_runs_out = plan;
-            s.settings_panel.error.clear();
-            // App.tsx:6561: the open conversation's carry-on card follows the choice at once.
-            crate::refresh_carry_offer(s);
-        }
-        Err(e) => s.settings_panel.error = e,
-    }
+    settings_io::plan(s,plan);
 }
 
 /// Screens.tsx:2771–2795: say the selected policy immediately beside its switch.
@@ -1267,22 +1219,8 @@ fn org_policy_section(p: &Palette) -> Option<El> {
 
 /// Commit a ready install once. A stale display without an updater cannot request a restart.
 fn install_ready_update(s: &mut State) {
-    use locust_core::updates::{AppUpdateResponse, NOT_READY_MESSAGE};
-    if s.settings_panel.update_installing || s.settings_panel.update_jobs.checking() {
-        return;
-    }
-    s.settings_panel.update_refusal = None;
-    let Some(svc) = s.settings_panel.update_service.clone() else {
-        s.settings_panel.update_refusal = Some(NOT_READY_MESSAGE.to_owned());
-        return;
-    };
-    match svc.install() {
-        AppUpdateResponse::Ok(next) => {
-            s.settings_panel.update = next;
-            s.settings_panel.update_installing = true;
-        }
-        AppUpdateResponse::Err(err) => s.settings_panel.update_refusal = Some(err.message),
-    }
+    if s.settings_panel.update_jobs.checking(){return;}
+    crate::update_banner::request_install(s);
 }
 
 /// Screens.tsx "Updates" on the General (`app`) page.
@@ -1294,7 +1232,7 @@ fn updates_section(s: &State, p: &Palette) -> El {
     let phase = update.phase;
     let line_text = update_control_line(Some(update), s.settings_panel.update_installing);
     let check_disabled = settings_updates_job::check_disabled(update, s.settings_panel.update_jobs.checking())
-        || s.settings_panel.update_installing;
+        || s.settings_panel.update_installing || s.settings_panel.install_pending;
 
     let mut check_btn = controls::button(&l, "Check now", Tone::Neutral, check_disabled)
         .key("settings-update-check")
@@ -1328,7 +1266,7 @@ fn updates_section(s: &State, p: &Palette) -> El {
 
     if phase == AppUpdatePhase::Ready {
         row_el = row_el.child(
-            controls::button(&l, "Install and restart", Tone::Neutral, s.settings_panel.update_installing || s.settings_panel.update_jobs.checking())
+            controls::button(&l, "Install and restart", Tone::Neutral, s.settings_panel.update_installing || s.settings_panel.install_pending || s.settings_panel.update_jobs.checking())
                 .key("settings-update-install")
                 .role("button")
                 .on_press_tx(|s: &mut State, tx| crate::quit_to_install::press(s, tx, install_ready_update)),
@@ -1356,7 +1294,7 @@ fn updates_section(s: &State, p: &Palette) -> El {
             "settings-update-beta-row",
             text("Beta builds").font(type_::BODY.lh(type_::BODY.size * 1.42)).color(p.text)
                 .grow(1.0).shrink().min_w(0.0).wrap(),
-            controls::switch(&l, every_build, "Beta builds", false)
+            controls::switch(&l, every_build, "Beta builds", s.settings_panel.install_pending || s.settings_panel.update_installing)
                 .key("settings-update-beta-builds")
                 .on_press_tx(settings_updates_job::choose_lane),
         ).gap(l.t.px("space-6")).min_h(44.0).py(11.0).mt(4.0));
@@ -1672,13 +1610,8 @@ fn face_preference(s: &State, l: &crate::look::controls::Look, first: bool, term
                 if !appearance_row_active(s, name) { return; }
                 let current = if terminal { s.settings_panel.settings.terminal_faces } else { s.settings_panel.settings.plush };
                 if current == choice { return; }
-                match (terminal, choice) {
-                    (true, true) => s.settings_panel.settings.terminal_faces = choice,
-                    (true, false) => s.settings_panel.settings.terminal_faces = choice,
-                    (false, true) => s.settings_panel.settings.plush = choice,
-                    (false, false) => s.settings_panel.settings.plush = choice,
-                }
-                persist(s, if terminal { "terminalFaces" } else { "plush" });
+                let key=if terminal { "terminalFaces" } else { "plush" };
+                write_patch(s,serde_json::json!({key:choice}));
             })
     });
     appearance_line(l, &format!("settings-line-{key}"), first, components::line_words(l, name, lede),
@@ -1756,34 +1689,17 @@ impl SendMetalField {
         if !matches!(self, Self::Preset) && settings.metal == "off" {
             return;
         }
-        let Some(store) = s.data.as_ref() else {
-            s.settings_panel.error = "Native data folder could not be determined.".into();
+        if s.data.is_none(){
+            s.settings_panel.error="Native data folder could not be determined.".into();
             return;
+        }
+        let wanted=match self{
+            Self::Preset=>serde_json::json!({"metal":choice}),
+            Self::Strength=>serde_json::json!({"metalStrength":choice}),
+            Self::Motion=>serde_json::json!({"metalMotion":choice}),
+            Self::Bend=>serde_json::json!({"metalBend":choice=="on"}),
         };
-        let mut wanted = serde_json::json!({
-            "metal": settings.metal,
-            "metalStrength": settings.metal_strength,
-            "metalMotion": settings.metal_motion,
-            "metalBend": settings.metal_bend,
-        });
-        match self {
-            Self::Preset => wanted["metal"] = choice.into(),
-            Self::Strength => wanted["metalStrength"] = choice.into(),
-            Self::Motion => wanted["metalMotion"] = choice.into(),
-            Self::Bend => wanted["metalBend"] = (choice == "on").into(),
-        }
-        // Use the saved readback only on success. A refused write leaves all four visible choices unchanged.
-        match workspace_settings::write_settings(store, &wanted) {
-            Ok(saved) => {
-                let settings = &mut s.settings_panel.settings;
-                settings.metal = saved.metal;
-                settings.metal_strength = saved.metal_strength;
-                settings.metal_motion = saved.metal_motion;
-                settings.metal_bend = saved.metal_bend;
-                s.settings_panel.error.clear();
-            }
-            Err(e) => s.settings_panel.error = e,
-        }
+        write_patch(s,wanted);
     }
 }
 
@@ -1946,32 +1862,19 @@ fn change_relay(s: &mut State, change: RelayChange, drawn_root: Option<&std::pat
     if !matches!(change, RelayChange::Replies(_)) && !s.settings_panel.settings.relay {
         return;
     }
-    let Some(store) = s.data.clone() else {
-        s.settings_panel.error = "Native data folder could not be determined.".into();
+    if s.data.is_none(){
+        s.settings_panel.error="Native data folder could not be determined.".into();
         return;
-    };
-    let result = workspace_settings::load(&store).and_then(|stored| {
-        // A reading from a paired window may be newer than the one the current panel drew.
-        if !stored.relay && !matches!(change, RelayChange::Replies(_)) {
-            return Ok(stored);
-        }
-        // App.tsx:9899–9919: each action patches just its own setting and accepts the persisted reading.
-        let patch = match change {
-            RelayChange::Replies(next) => serde_json::json!({ "relay": next }),
-            RelayChange::Interrupt(next) => serde_json::json!({ "interrupt": next }),
-            RelayChange::Limit(next) => serde_json::json!({ "relayHopCap": next }),
-        };
-        workspace_settings::write_settings(&store, &patch)
-    });
-    match result {
-        Ok(reading) => {
-            s.settings_panel.settings.relay = reading.relay;
-            s.settings_panel.settings.interrupt = reading.interrupt;
-            s.settings_panel.settings.relay_hop_cap = reading.relay_hop_cap;
-            s.settings_panel.error.clear();
-        }
-        Err(error) => s.settings_panel.error = error,
     }
+    // The worker checks Relay again against the shared file before a dependent
+    // press; another window's Off is never overwritten by an obsolete switch.
+    let guarded=!matches!(change,RelayChange::Replies(_));
+    let patch=match change{
+        RelayChange::Replies(next)=>serde_json::json!({"relay":next}),
+        RelayChange::Interrupt(next)=>serde_json::json!({"interrupt":next}),
+        RelayChange::Limit(next)=>serde_json::json!({"relayHopCap":next}),
+    };
+    settings_io::write(s,patch,guarded);
 }
 
 fn between_teammates(s: &State, p: &Palette) -> El {
@@ -2645,9 +2548,11 @@ mod tests {
             ..State::default()
         };
         open(&mut s);
+        finish_io_test(&mut s);
         assert_eq!(s.appearance, Some(false));
         for theme in [ThemeChoice::Dark, ThemeChoice::Light, ThemeChoice::System] {
             set_theme(&mut s, theme);
+            finish_io_test(&mut s);
             assert_eq!(
                 workspace_settings::load_theme(s.data.as_ref().unwrap()),
                 theme
@@ -2656,6 +2561,7 @@ mod tests {
         for mode in ["ask", "off", "auto"] {
             s.settings_panel.settings.memory_mode = mode.into();
             persist(&mut s, "memoryMode");
+            finish_io_test(&mut s);
             assert_eq!(
                 workspace_settings::load(s.data.as_ref().unwrap())
                     .unwrap()
@@ -2829,6 +2735,7 @@ mod tests {
             ..State::default()
         };
         open(&mut s);
+        finish_io_test(&mut s);
         s.settings_panel.page = Some(SettingsPageId::Relay);
         let _ = view(&s, &Palette::new(true));
 
@@ -2838,6 +2745,7 @@ mod tests {
         for key in ["relay", "interrupt", "relayHopCap"] {
             persist(&mut s, key);
         }
+        finish_io_test(&mut s);
 
         let saved = workspace_settings::load(&store).unwrap();
         assert!(!saved.relay);

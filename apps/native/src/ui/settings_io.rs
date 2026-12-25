@@ -1,0 +1,379 @@
+//! Ordered window settings receipts. Workers own every file read and write;
+//! a pending optimistic press is not permission to overwrite another field.
+use super::*;
+use std::{collections::VecDeque, path::PathBuf, time::{Duration, Instant}};
+use serde_json::{Value, json};
+use locust_core::{carry_on::PlanRunsOut, login_item::LoginItemState, store::Store};
+
+#[derive(Clone)]
+pub(super) enum AppearanceChange {
+    Theme(ThemeChoice), Look(LookChoice), Ground(GlassGround),
+}
+impl AppearanceChange {
+    fn apply(&self, p: &mut AppearancePrefs) {
+        match self { Self::Theme(v)=>p.theme=*v, Self::Look(v)=>p.look=*v, Self::Ground(v)=>p.glass_ground=*v }
+    }
+    fn same_field(&self, other: &Self) -> bool { std::mem::discriminant(self)==std::mem::discriminant(other) }
+    fn from_prefs(&self, p: AppearancePrefs) -> Self {
+        match self { Self::Theme(_)=>Self::Theme(p.theme), Self::Look(_)=>Self::Look(p.look), Self::Ground(_)=>Self::Ground(p.glass_ground) }
+    }
+}
+
+#[derive(Clone)]
+enum Work {
+    Read { folder: Option<String>, check_at_press: String, revision: u64, seen: Value, keep: bool, stay: bool },
+    Workspace { wanted: Value, before: Value, relay_guard: bool },
+    Appearance { wanted: AppearanceChange, before: AppearanceChange },
+    Plan { wanted: Option<PlanRunsOut>, before: Option<PlanRunsOut> },
+    Login { before: LoginItemState },
+}
+impl Work {
+    fn writes(&self) -> bool { !matches!(self, Self::Read{..} | Self::Login{..}) }
+}
+#[derive(Clone)]
+struct Job { store: Option<Store>, work: Work }
+impl Job { fn root(&self)->Option<&std::path::Path>{self.store.as_ref().map(|s|s.root())} }
+
+struct Reading {
+    settings: Result<workspace_settings::WorkspaceSettings, String>,
+    plan: Result<Option<PlanRunsOut>, String>,
+    choices: Vec<String>,
+    appearance: Result<AppearancePrefs, String>,
+    keep_running: Result<bool, String>,
+    stay_awake: Result<bool, String>,
+}
+
+enum Answer {
+    Read(Reading), Workspace(Result<workspace_settings::WorkspaceSettings,String>),
+    Appearance(Result<AppearancePrefs,String>), Plan(Result<(),String>), Login(LoginItemState), Lost,
+}
+
+#[derive(Default)]
+pub(super) struct SettingsIo {
+    active: Option<Job>,
+    queued: VecDeque<Job>,
+    answer: Latest<Answer>,
+    revision: u64,
+    closing: bool,
+    failed_write: Option<String>,
+    #[cfg(test)]
+    pub(super) before_io: Option<std::sync::Arc<dyn Fn(bool) + Send + Sync>>,
+}
+
+const NO_STORE: &str = "Native data folder could not be determined.";
+const LOST: &str = "The settings request could not finish.";
+
+fn checked_appearance(store: &Store) -> Result<AppearancePrefs,String> {
+    let value = store.seeded_json("appearance.json", json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?;
+    Ok(AppearancePrefs {
+        theme: ThemeChoice::from_str(value["theme"].as_str().unwrap_or("dark")),
+        look: LookChoice::from_str(value["look"].as_str().unwrap_or("standard")),
+        glass_ground: GlassGround::from_str(value["glassGround"].as_str().unwrap_or("desktop")),
+    })
+}
+
+fn checked_flag(path: PathBuf, key: &str) -> Result<bool, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes)=>bytes,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(false),
+        Err(e)=>return Err(e.to_string()),
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(value[key].as_bool()==Some(true))
+}
+
+fn read(store: &Store) -> Reading {
+    Reading {
+        settings: workspace_settings::load(store),
+        plan: locust_core::people::team(store).map(|team|locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"])),
+        choices: locust_core::carry_on::installed_runtimes(),
+        appearance: checked_appearance(store),
+        keep_running: checked_flag(store.root().join(locust_core::keep_awake::BACKGROUND_FILE),"keepRunning"),
+        stay_awake: checked_flag(store.root().join(locust_core::keep_awake::AWAKE_FILE),"stayAwake"),
+    }
+}
+
+fn run(job: Job) -> Answer {
+    let store = job.store.as_ref().ok_or_else(||NO_STORE.to_owned());
+    match job.work {
+        Work::Read{..}=>match store { Ok(store)=>Answer::Read(read(store)),Err(_)=>Answer::Lost },
+        Work::Workspace { wanted, relay_guard,.. }=>Answer::Workspace(store.and_then(|store|{
+            if relay_guard {
+                let stored=workspace_settings::load(store)?;
+                if !stored.relay {return Ok(stored);}
+            }
+            workspace_settings::write_settings(store,&wanted)
+        })),
+        Work::Appearance { wanted,.. }=>Answer::Appearance(store.and_then(|store|{
+            // Only the pressed field changes; unlike the old complete
+            // preference save, a queued Look does not repeat a failed Theme.
+            let mut reading=checked_appearance(store)?;
+            wanted.apply(&mut reading);
+            workspace_settings::save_appearance(store,reading)?;
+            Ok(reading)
+        })),
+        Work::Plan { wanted,.. }=>Answer::Plan(store.and_then(|store|locust_core::people::set_plan_runs_out(store,wanted.as_ref()))),
+        Work::Login{..}=>Answer::Login(read_login_item_on_worker()),
+    }
+}
+
+fn start_next(io: &mut SettingsIo) {
+    if io.active.is_some(){ return; }
+    let Some(job)=io.queued.pop_front() else{return};
+    io.active=Some(job.clone());
+    #[cfg(test)]
+    let hook=io.before_io.clone();
+    io.answer.request(job,move|job|{
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            #[cfg(test)]
+            if let Some(hook)=hook{hook(job.work.writes());}
+            run(job)
+        })).unwrap_or(Answer::Lost)
+    });
+}
+fn queue(s:&mut State, work:Work){
+    let io=&mut s.settings_panel.io;
+    if io.closing {return;}
+    let job=Job{store:s.data.clone(),work};
+    io.queued.push_back(job);
+    start_next(io);
+}
+
+pub(super) fn reload(s:&mut State){
+    let work=Work::Read{folder:active_project_folder(s),check_at_press:s.settings_panel.check_command.text.clone(),
+        revision:s.settings_panel.io.revision,seen:workspace_value(&s.settings_panel.settings),
+        keep:s.settings_panel.keep_running,stay:s.settings_panel.stay_awake};
+    queue(s,work);
+}
+pub(super) fn login(s:&mut State) {let before=s.settings_panel.login_item.clone();queue(s,Work::Login{before});}
+
+fn workspace_value(settings:&workspace_settings::WorkspaceSettings)->Value{
+    let mut value=workspace_settings::settings_to_json(settings);
+    // The effective face, not a browser's compatibility setting, is
+    // needed for rollback and rebasing pending native preferences.
+    value["codeFont"]=settings.code_font.clone().into();
+    value
+}
+fn select_keys(values:&Value, keys:&Value)->Value{
+    Value::Object(keys.as_object().into_iter().flatten().map(|(k,_)|(k.clone(),values[k].clone())).collect())
+}
+fn merged(settings:&workspace_settings::WorkspaceSettings, patch:&Value)->workspace_settings::WorkspaceSettings{
+    let mut value=workspace_value(settings);
+    if let (Some(full),Some(patch))=(value.as_object_mut(),patch.as_object()){
+        full.extend(patch.clone());
+    }
+    workspace_settings::parse_settings(&value)
+}
+fn apply_patch(s:&mut State, patch:&Value){
+    let settings=merged(&s.settings_panel.settings,patch);
+    s.settings_panel.code_font_refresh|=settings.code_font!=s.settings_panel.settings.code_font;
+    s.settings_panel.settings=settings;
+}
+
+pub(super) fn write(s:&mut State, wanted:Value,relay_guard:bool){
+    if s.settings_panel.io.closing {return;}
+    let before=select_keys(&workspace_value(&s.settings_panel.settings),&wanted);
+    apply_patch(s,&wanted);
+    if s.data.is_none(){s.settings_panel.error=NO_STORE.into();return;}
+    queue(s,Work::Workspace{wanted,before,relay_guard});
+}
+
+fn prefs(s:&State)->AppearancePrefs { AppearancePrefs{theme:s.settings_panel.theme,look:s.settings_panel.look,glass_ground:s.settings_panel.glass_ground} }
+fn apply_appearance(s:&mut State,p:AppearancePrefs){
+    let look_changed=s.settings_panel.look!=p.look;
+    s.settings_panel.look=p.look;
+    s.settings_panel.glass_ground=p.glass_ground;
+    if p.theme!=s.settings_panel.theme || s.appearance!=p.theme.to_appearance() {apply_theme(s,p.theme);}
+    if look_changed{crate::window_glass::attach_glass(s);}
+}
+pub(super) fn appearance(s:&mut State,wanted:AppearanceChange){
+    if s.settings_panel.io.closing {return;}
+    let mut p=prefs(s);
+    let before=wanted.from_prefs(p);
+    wanted.apply(&mut p);
+    apply_appearance(s,p);
+    if s.data.is_none(){return;} // existing scene preference is session-only
+    queue(s,Work::Appearance{wanted,before});
+}
+
+pub(super) fn plan(s:&mut State,wanted:Option<PlanRunsOut>){
+    if s.settings_panel.io.closing || s.data.is_none(){return;}
+    let before=std::mem::replace(&mut s.settings_panel.plan_runs_out,wanted.clone());
+    crate::refresh_carry_offer(s);
+    queue(s,Work::Plan{wanted,before});
+}
+
+fn same_root(s:&State,job:&Job)->bool{s.data.as_ref().map(|s|s.root())==job.root()}
+
+/// Rebase the earliest queued write for a field to this confirmed answer.
+/// Do not retract a later optimistic press when its earlier write answers.
+fn workspace_receipt(s:&mut State, confirmed:&Value){
+    let root=s.data.as_ref().map(|s|s.root().to_path_buf());
+    let mut shown=confirmed.clone();
+    if let Some(fields)=confirmed.as_object(){
+        for (key, value) in fields{
+            let mut rebased=false;
+            for job in &mut s.settings_panel.io.queued{
+                if job.root()!=root.as_deref(){continue;}
+                if let Work::Workspace{wanted,before,..}=&mut job.work{
+                    if let Some(next)=wanted.get(key){
+                        if !rebased{before[key]=value.clone();rebased=true;}
+                        shown[key]=next.clone();
+                    }
+                }
+            }
+        }
+    }
+    apply_patch(s,&shown);
+}
+fn appearance_receipt(s:&mut State, confirmed:AppearancePrefs, fields:Option<&AppearanceChange>){
+    let root=s.data.as_ref().map(|s|s.root().to_path_buf());
+    let mut shown=prefs(s);
+    for field in [AppearanceChange::Theme(confirmed.theme),AppearanceChange::Look(confirmed.look),AppearanceChange::Ground(confirmed.glass_ground)]{
+        if fields.is_some_and(|f|!field.same_field(f)){continue;}
+        let mut rebased=false;
+        field.apply(&mut shown);
+        for job in &mut s.settings_panel.io.queued{
+            if job.root()!=root.as_deref(){continue;}
+            if let Work::Appearance{wanted,before}=&mut job.work{
+                if wanted.same_field(&field){
+                    if !rebased{*before=field.clone();rebased=true;}
+                    wanted.apply(&mut shown);
+                }
+            }
+        }
+    }
+    apply_appearance(s,shown);
+}
+fn plan_receipt(s:&mut State, confirmed:Option<PlanRunsOut>){
+    let root=s.data.as_ref().map(|s|s.root().to_path_buf());
+    let mut shown=confirmed.clone();
+    let mut rebased=false;
+    for job in &mut s.settings_panel.io.queued{
+        if job.root()!=root.as_deref(){continue;}
+        if let Work::Plan{wanted,before}=&mut job.work{
+            if !rebased{*before=confirmed.clone();rebased=true;}
+            shown=wanted.clone();
+        }
+    }
+    if shown!=s.settings_panel.plan_runs_out {s.settings_panel.plan_runs_out=shown;crate::refresh_carry_offer(s);}
+}
+
+fn apply_read(s:&mut State,work:&Work, reading:Reading){
+    let Work::Read{folder,check_at_press,revision,seen,keep,stay}=work else{return};
+    match reading.settings {
+        Ok(settings) if *revision==s.settings_panel.io.revision=>{
+            // A read started before typing or a folder switch may not
+            // put an older check command into the active input.
+            if *folder==active_project_folder(s) && *check_at_press==s.settings_panel.check_command.text {
+                let key=folder.as_ref().map(|path|workspace_settings::workspace_id_for(std::path::Path::new(path)));
+                let saved=key.as_deref().and_then(|id|settings.check_commands.get(id)).cloned().unwrap_or_default();
+                s.settings_panel.check_command.replace_text(saved);
+            }
+            let current=workspace_value(&s.settings_panel.settings);
+            let root=s.data.as_ref().map(|store|store.root());
+            let mut values=workspace_value(&settings);
+            // Other checked settings owners (account chip, rail etc.) may
+            // already have landed while this read was on its worker.
+            if let Some(fields)=values.as_object_mut(){
+                fields.retain(|key,_| current[key]==seen[key] || s.settings_panel.io.queued.iter().any(|job|
+                    job.root()==root && matches!(&job.work,Work::Workspace{wanted,..} if wanted.get(key).is_some())));
+            }
+            workspace_receipt(s,&values);
+        }
+        Ok(_)=>{}, Err(e)=>s.settings_panel.error=e,
+    }
+    match reading.plan{Ok(plan)=>plan_receipt(s,plan),Err(e)=>s.settings_panel.error=e}
+    s.settings_panel.carry_choices=reading.choices;
+    match reading.appearance{Ok(p)=>appearance_receipt(s,p,None),Err(e)=>s.settings_panel.error=e}
+    match reading.keep_running{Ok(on) if s.settings_panel.keep_running==*keep=>s.settings_panel.keep_running=on,Ok(_)=>{},Err(e)=>s.settings_panel.error=e}
+    match reading.stay_awake{Ok(on) if s.settings_panel.stay_awake==*stay=>s.settings_panel.stay_awake=on,Ok(_)=>{},Err(e)=>s.settings_panel.error=e}
+}
+
+pub(super) fn poll(s:&mut State)->bool{
+    if s.settings_panel.io.answer.is_pending(){return false;}
+    let Some(job)=s.settings_panel.io.active.take() else{return false};
+    let answer=s.settings_panel.io.answer.take().unwrap_or(Answer::Lost);
+    let here=same_root(s,&job);
+    let mut failure=None;
+    if here {
+        // An in-flight write for a different profile still saves to that
+        // profile. Its receipt may never mutate the new window.
+        match (&job.work,answer){
+            (work@Work::Read{..},Answer::Read(reading))=>{s.settings_panel.error.clear();apply_read(s,work,reading);},
+            (Work::Login{before},Answer::Login(reading))=>{if s.settings_panel.login_item==*before{s.settings_panel.login_item=reading;}},
+            (Work::Workspace{wanted,before,relay_guard},answer)=>{
+                let value=match answer {
+                    Answer::Workspace(Ok(reading))=>{
+                        let keys=if *relay_guard{json!({"relay":true,"interrupt":true,"relayHopCap":true})}else{wanted.clone()};
+                        select_keys(&workspace_value(&reading),&keys)
+                    },
+                    Answer::Workspace(Err(e))=>{failure=Some(e);before.clone()},
+                    _=>{failure=Some(LOST.into());before.clone()}
+                };
+                workspace_receipt(s,&value);
+            }
+            (Work::Appearance{wanted,..},Answer::Appearance(Ok(p)))=>appearance_receipt(s,p,Some(wanted)),
+            (Work::Appearance{before,..},answer)=>{
+                let mut p=prefs(s);before.apply(&mut p);
+                failure=Some(match answer{Answer::Appearance(Err(e))=>e,_=>LOST.into()});
+                appearance_receipt(s,p,Some(before));
+            }
+            (Work::Plan{wanted,..},Answer::Plan(Ok(())))=>plan_receipt(s,wanted.clone()),
+            (Work::Plan{before,..},answer)=>{
+                failure=Some(match answer{Answer::Plan(Err(e))=>e,_=>LOST.into()});
+                plan_receipt(s,before.clone());
+            }
+            _=>s.settings_panel.error=LOST.into(),
+        }
+        if job.work.writes(){s.settings_panel.error=failure.clone().unwrap_or_default();}
+    } else if job.work.writes() {
+        // Never hide a failed write merely because the user navigated.
+        failure=match answer {
+            Answer::Workspace(Err(e))|Answer::Appearance(Err(e))|Answer::Plan(Err(e))=>Some(e),
+            Answer::Lost=>Some(LOST.into()),_=>None
+        };
+    }
+    if s.settings_panel.io.closing {if let Some(why)=failure{s.settings_panel.io.failed_write=Some(why);}}
+    start_next(&mut s.settings_panel.io);
+    true
+}
+
+pub(super) fn external_settings(s:&mut State, settings:workspace_settings::WorkspaceSettings){
+    s.settings_panel.io.revision=s.settings_panel.io.revision.wrapping_add(1);
+    // Preserve the in-flight optimistic patch until its real answer.
+    let mut held=workspace_value(&settings);
+    let root=s.data.as_ref().map(|s|s.root());
+    if let Some(job)=s.settings_panel.io.active.as_ref().filter(|job|job.root()==root){
+        if let Work::Workspace{wanted,..}=&job.work{
+            if let(Some(full),Some(patch))=(held.as_object_mut(),wanted.as_object()){full.extend(patch.clone());}
+        }
+    }
+    workspace_receipt(s,&held);
+}
+
+pub(super) fn set_waker(s:&State,waker:rune::Waker){s.settings_panel.io.answer.set_waker(waker);}
+
+/// Reuse the app's existing local-shutdown deadline. No idle read is held
+/// at exit merely to update a view which is closing.
+pub(super) fn flush(s:&mut State,deadline:Instant)->Result<(),String>{
+    s.settings_panel.io.closing=true;
+    s.settings_panel.io.queued.retain(|job|job.work.writes());
+    while s.settings_panel.io.active.as_ref().is_some_and(|job|job.work.writes()) || s.settings_panel.io.queued.iter().any(|job|job.work.writes()){
+        poll(s);
+        if Instant::now()>=deadline && (s.settings_panel.io.active.as_ref().is_some_and(|job|job.work.writes()) || s.settings_panel.io.queued.iter().any(|job|job.work.writes())){s.settings_panel.io.closing=false;return Err("Shutdown did not finish saving Settings.".into());}
+        if s.settings_panel.io.answer.is_pending(){std::thread::sleep(Duration::from_millis(5));}
+    }
+    s.settings_panel.io.closing=false;
+    s.settings_panel.io.failed_write.take().map_or(Ok(()),Err)
+}
+
+#[cfg(test)]
+pub(crate) fn finish_test(s:&mut State){
+    let deadline=Instant::now()+Duration::from_secs(30);
+    while s.settings_panel.io.active.is_some(){
+        poll(s);
+        assert!(Instant::now()<deadline,"Settings worker did not finish");
+        if s.settings_panel.io.answer.is_pending(){std::thread::yield_now();}
+    }
+}

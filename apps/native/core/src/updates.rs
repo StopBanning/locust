@@ -26,6 +26,11 @@ pub const CHECK_FAILED_MESSAGE: &str = "The update check could not complete.";
 pub const NOT_READY_MESSAGE: &str = "There is no downloaded update to install yet.";
 pub const BUSY_MESSAGE: &str =
     "A mission is still running. Stop it first, then install — restarting now would cut it off mid-run.";
+/// A fresh engine read could not establish a count. Periodic checks
+/// already defer while the count is nonzero; Install says what is unknown
+/// rather than treating a disconnected owner as no work.
+pub const UNKNOWN_MISSION_COUNT: usize = usize::MAX;
+pub const UNKNOWN_MISSIONS_MESSAGE: &str = "Locust could not check whether a teammate is still working. Try again before installing.";
 pub const NO_FEED_MESSAGE: &str = "This copy has no updates to look for yet";
 pub const INSTALL_TAKES: &str =
     "Locust closes while it installs and opens again by itself in a minute or two.";
@@ -1563,10 +1568,11 @@ impl<U: UpdaterLike + 'static> UpdateService<U> {
                 message: NOT_READY_MESSAGE.to_owned(),
             });
         }
-        if (self.live_mission_count)() > 0 {
+        let live=(self.live_mission_count)();
+        if live > 0 {
             return AppUpdateResponse::Err(AppUpdateError {
                 code: AppUpdateErrorCode::UpdateBusy,
-                message: BUSY_MESSAGE.to_owned(),
+                message: if live==UNKNOWN_MISSION_COUNT {UNKNOWN_MISSIONS_MESSAGE} else {BUSY_MESSAGE}.to_owned(),
             });
         }
         let updater = Arc::clone(&self.updater);

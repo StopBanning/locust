@@ -74,6 +74,8 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
     for _ in 0..40 {
         rt.frame(0.016);
     }
+    crate::settings_panel::finish_io_test(&mut rt.state);
+    rt.invalidate(); rt.frame(0.0);
 }
 
 fn words(rt: &rune::Runtime<State>) -> String {

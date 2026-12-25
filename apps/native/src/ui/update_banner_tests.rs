@@ -109,10 +109,13 @@ fn window_with(setup: impl FnOnce(&mut State)) -> Runtime<State> {
 fn tick(rt: &mut Runtime<State>) {
     rt.update(|s, tx| {
         poll(s, 0.0, tx);
+        crate::update_banner::finish_install_test(s,tx);
     });
     for _ in 0..10 {
         rt.frame(0.05);
     }
+    rt.update(crate::update_banner::finish_install_test);
+    rt.frame(0.0);
 }
 
 fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {

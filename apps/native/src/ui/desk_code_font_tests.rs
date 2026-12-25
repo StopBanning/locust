@@ -63,6 +63,8 @@ fn press(rt: &mut rune::Runtime<State>, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(0.05);
+    crate::settings_panel::finish_io_test(&mut rt.state);
+    rt.invalidate(); rt.frame(0.0);
 }
 
 // case: keeps Plans, the look and what teammates remember
@@ -105,6 +107,7 @@ fn a_browser_turns_plans_off_and_the_window_shows_it_and_does_not_undo_it() {
 
     // The window writes a setting of its own before it has read the browser's: only that one key is written.
     crate::settings_panel::toggle_transcript_view(&mut state);
+    crate::settings_panel::finish_io_test(&mut state);
     let now = file();
     assert_eq!(now["transcriptView"], "verbose");
     assert_eq!((&now["keepATodoList"], &now["replySize"], &now["aboutYou"]), (&json!(false), &json!("large"), &json!("Short answers.")));
