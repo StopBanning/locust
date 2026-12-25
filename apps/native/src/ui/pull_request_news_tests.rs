@@ -287,6 +287,8 @@ fn job229_pr_news_asks_for_a_wake_on_the_existing_attention_deadline() {
         crate::attention_watch::pull_request_news(s, &news());
         crate::attention_watch::wake_finish(s, tx);
     });
+    // The transaction asks for the deadline; the next frame schedules it.
+    rt.frame(0.0);
     let next = rt.wake_deadline().expect("resting window must wake to say PR news");
     assert!(next > 3.0 && next <= 4.1, "four second finish burst, got {next}");
 }
