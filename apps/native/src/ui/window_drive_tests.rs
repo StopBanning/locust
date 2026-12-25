@@ -8006,8 +8006,9 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     });
     settle(&mut rt);
     assert!(says(&rt,"Running conversations are not known yet."));
-    assert!(says(&rt,"Not known yet"));
-    assert!(!says(&rt,"Interrupted"));
+    let tag=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("missions-tag-m_other_owner")).unwrap();
+    assert_eq!(tag.text.as_deref(),Some("Not known yet"));
+    assert!(rt.find("missions-pick-m_other_owner").is_none(),"unknown cannot authorize a delete selection");
     click(&mut rt,"missions-filter-running");
     assert!(says(&rt,"Running conversations are not known yet."));
     assert!(!says(&rt,"No conversations match this filter."));
