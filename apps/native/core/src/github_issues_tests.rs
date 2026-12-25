@@ -248,7 +248,7 @@ fn job221_browser_issues_refuse_unreadable_and_wrong_repository_and_return_exact
     let expected=Path::new("fixture");
     let repo=|given:&str|json!({"nameWithOwner":given}).to_string();
     for invalid in ["", "one","two/three/four","one /two", "one/two?x"] {
-        let gh=|args:&[&str],folder:&Path|{
+        let gh=move|args:&[&str],folder:&Path|{
             assert_eq!(folder,expected);assert_eq!(args[0],"repo");
             Ok(repo(invalid))
         };
@@ -265,9 +265,9 @@ fn job221_browser_issues_refuse_unreadable_and_wrong_repository_and_return_exact
         let gh=move|args:&[&str],_:&Path|Ok(if args[0]=="repo"{json!({"nameWithOwner":"fixture/project"}).to_string()}else{raw.clone()});
         assert_eq!(desk_issues(&gh,expected,None,|_|panic!("no image")).is_ok(),good);
     }
-    let broken=|args:&[&str],_:&Path|if args[0]=="repo"{Ok(repo("fixture/project"))}else{Err("credential-shaped failure".into())};
+    let broken=move|args:&[&str],_:&Path|if args[0]=="repo"{Ok(repo("fixture/project"))}else{Err("credential-shaped failure".into())};
     assert_eq!(desk_issues(&broken,expected,None,|_|None).unwrap_err(),"The folder's GitHub issues could not be read.");
-    let open=|args:&[&str],_:&Path|Ok(if args[0]=="repo"{repo("fixture/project")}else{
+    let open=move|args:&[&str],_:&Path|Ok(if args[0]=="repo"{repo("fixture/project")}else{
         json!({"title":"Fixture","url":"https://github.com/fixture/project/issues/5","body":"![x](https://user-images.githubusercontent.com/f.png)\n![y](https://example.invalid/not.png)","comments":[],"labels":[]}).to_string()
     });
     let answer=desk_issues(&open,expected,Some(5),|url|{
@@ -276,9 +276,9 @@ fn job221_browser_issues_refuse_unreadable_and_wrong_repository_and_return_exact
     }).unwrap().to_json_lossy();
     assert_eq!(answer["images"],json!([{"name":"issue-5-1.png","base64":"AQIDBA=="}]));
     assert!(desk_issues(&open,expected,Some(6),|_|panic!("wrong issue")).is_err());
-    let outside=|args:&[&str],_:&Path|{assert_eq!(args[0],"repo","invalid number cannot reach the issue read");Ok(repo("fixture/project"))};
+    let outside=move|args:&[&str],_:&Path|{assert_eq!(args[0],"repo","invalid number cannot reach the issue read");Ok(repo("fixture/project"))};
     assert!(desk_issues(&outside,expected,Some(1_000_000_000),|_|panic!("out of range")).is_err());
-    let wrong_repository=|args:&[&str],_:&Path|Ok(if args[0]=="repo"{repo("fixture/project")}else{
+    let wrong_repository=move|args:&[&str],_:&Path|Ok(if args[0]=="repo"{repo("fixture/project")}else{
         json!({"title":"Fixture","url":"https://github.com/other/project/issues/5","body":"","comments":[],"labels":[]}).to_string()
     });
     assert!(desk_issues(&wrong_repository,expected,Some(5),|_|panic!("other repository")).is_err());
