@@ -896,10 +896,8 @@ impl PointView for Retained<WKWebView> {
     fn take_keyboard(&self) {
         // A hidden/replaced tab must never steal the keyboard from the page now shown.
         let view: &NSView = self;
-        unsafe {
-            if !view.isHidden() && let Some(window) = view.window() {
-                window.makeFirstResponder(Some(view));
-            }
+        if !view.isHidden() && let Some(window) = view.window() {
+            window.makeFirstResponder(Some(view));
         }
     }
 
