@@ -89,7 +89,7 @@ fn job219_browser_action_window(store: locust_core::store::Store, relay: &FakeRe
     });
     click_key(&mut rt, "phone-switch");
     pump_until(&mut rt, "connected", |s| s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
-    rt.update(|s,_| poll_desk(s));
+    rt.update(|s,_| {poll_desk(s);});
     rt
 }
 
