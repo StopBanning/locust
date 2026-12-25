@@ -2810,6 +2810,13 @@ fn resume_recorded_from(store:&Store,request:ResumeRequest,desktop:bool,active:&
     if crate::auto_compact::tip(store,&anchor).as_deref()!=Some(mission.as_str())||active(&anchor)||active(mission){
         return Ok(refused("A later turn continues this conversation, so this one is not resumed."));
     }
+    // Even an in-process owner in a second Locust must see the same
+    // admission note. Native's normal shared engine holds engine.lock, but
+    // tooling can open the profile without it. Serialize just check/write.
+    let ledger_dir=store.ledger_dir().map_err(|_|"The mission could not be reconciled, so nothing was resumed.")?;
+    let disk_claim=match crate::shared_write::try_lock_at(store,&ledger_dir,&format!("resume-{mission}")){
+        Ok(lock)=>lock,Err(why)=>return Ok(refused(&why)),
+    };
     let (path,record)=match crate::desk_actions::recorded_ledger(store,mission){
         Ok(r)=>r,Err(_)=>return Ok(refused("That mission could not be read back from the local ledger, so there is nothing to continue from.")),
     };
@@ -2871,6 +2878,7 @@ fn resume_recorded_from(store:&Store,request:ResumeRequest,desktop:bool,active:&
     if crate::ledger_write::append_note_with_level(&path,"info",RESUME_ADMISSION,"pending").is_err(){
         return Ok(refused("The mission could not be reconciled, so nothing was resumed."));
     }
+    drop(disk_claim);
     let started=match start(job,origin,&prepared){
         Ok(started)=>started,
         Err(why) if resume_answer_unknown(&why)=>return Err(RESUME_UNKNOWN.into()),
@@ -6584,6 +6592,24 @@ mod job222_resume_tests{
             Ok(Started{conversation_id:"m_resume_source".into(),mode:mode.as_str().into(),turn:Some("m_resume_new".into())})
         });
         assert!(result.unwrap_err().contains("Resume not confirmed"));
+    }
+    #[test]
+    fn job229_resume_another_profile_owner_cannot_claim_the_same_source() {
+        let f=Fixture::new();
+        let dir=f.store.ledger_dir().unwrap();
+        let existing=crate::shared_write::try_lock_at(&f.store,&dir,"resume-m_resume_source").unwrap();
+        let path=f.store.write_path("m_resume_source").unwrap();
+        let before=std::fs::read(&path).unwrap();
+        let value=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|_,_,_|panic!("second owner started")).unwrap();
+        assert_eq!(value["ok"],false);
+        assert_eq!(std::fs::read(&path).unwrap(),before);
+        drop(existing);
+        let value=resume_recorded_with(&f.store,f.request("claude"),&|_|false,|job,origin,prepared| {
+            let not_held=crate::shared_write::try_lock_at(&f.store,&dir,"resume-m_resume_source").expect("no lock across admission");
+            drop(not_held);
+            f.start(job,origin,prepared)
+        }).unwrap();
+        assert_eq!(value["ok"],true);
     }
     #[test]
     fn job229_resume_window_rechecks_offer_before_checkpoint_and_launch() {
