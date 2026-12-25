@@ -76,7 +76,8 @@ fn walk_minute(rt:&mut Runtime<State>,name:&str,mode:&str) -> Walk {
         if next>end {break;}
         for (i,due) in delays.into_iter().enumerate(){if due.is_some_and(|d|d<=next+1e-8){out.timers[i]+=1;}}
         consecutive=if next-rt.clock<0.20{consecutive+1}else{0};
-        let (_,requests)=frame(rt,next-rt.clock);
+        let dt=next-rt.clock;
+        let (_,requests)=frame(rt,dt);
         out.ask(requests);out.frames+=1;
         let new_paint=paint_signature(rt);
         out.draws+=usize::from(new_paint!=paint);paint=new_paint;
