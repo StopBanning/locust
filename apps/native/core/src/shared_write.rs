@@ -31,11 +31,17 @@ impl std::ops::DerefMut for Locked {
 /// The lock file beside an index. Creation uses Store's anchored writer; an
 /// existing file is opened without creating or truncating anything.
 pub(crate) fn open(store: &Store, name: &str) -> Result<File, String> {
+    open_at(store, store.root(), name)
+}
+
+/// A bounded index may give each member its own operation lock in a
+/// dedicated directory; keep the same checked creation and OS lock.
+fn open_at(store: &Store, dir: &std::path::Path, name: &str) -> Result<File, String> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
         return Err("Invalid data lock name. Nothing was changed.".into());
     }
     let leaf = format!("{name}.lock");
-    let path = store.root().join(&leaf);
+    let path = dir.join(&leaf);
     let safe = store.check(&path).map_err(|e| e.to_string())?;
     if safe != path {
         return Err("The data lock moved. Nothing was changed.".into());
@@ -50,7 +56,7 @@ pub(crate) fn open(store: &Store, name: &str) -> Result<File, String> {
     let file = match options.open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            match store.create_new_file_in(store.root(), &leaf) {
+            match store.create_new_file_in(dir, &leaf) {
                 Ok(file) => drop(file),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e.to_string()),
@@ -71,7 +77,11 @@ pub(crate) fn open(store: &Store, name: &str) -> Result<File, String> {
 /// Immediate variant for repairing an empty legacy seed: no wait during a
 /// read. When another process is changing the index, leave it alone.
 pub(crate) fn try_lock(store: &Store, name: &str) -> Result<Locked, String> {
-    let file = open(store, name)?;
+    try_lock_at(store, store.root(), name)
+}
+
+pub(crate) fn try_lock_at(store: &Store, dir: &std::path::Path, name: &str) -> Result<Locked, String> {
+    let file = open_at(store, dir, name)?;
     match file.try_lock() {
         Ok(()) => Ok(Locked::new(file)),
         Err(TryLockError::WouldBlock) => Err("Another Locust is saving this data. Nothing was changed; please try again.".into()),

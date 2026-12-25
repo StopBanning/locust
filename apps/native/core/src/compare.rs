@@ -827,7 +827,24 @@ pub struct CreateCompareInput {
 pub struct CompareStore {
     root_dir: PathBuf,
     copy_root: Option<PathBuf>,
+    profile: Option<Store>,
 }
+
+/// The worker's operation gate is distinct from the brief index write
+/// gate below. It includes Stop, all copy/engine work and its receipt,
+/// and is shared across browser and desktop windows in this profile.
+pub struct CompareOperation { _gate:crate::shared_write::Locked }
+const OPERATIONS: &str = "compare-operations";
+pub const OPERATION_BUSY: &str = "This comparison is busy with another request. Try again when it has finished.";
+
+pub fn begin_operation(store:&Store,id:&str)->Result<CompareOperation,String> {
+    if !id.strip_prefix("cmp_").is_some_and(|s|(1..=40).contains(&s.len())&&s.bytes().all(|b|b.is_ascii_alphanumeric())){
+        return Err("That comparison is no longer here.".into());
+    }
+    let dir=store.root().join(OPERATIONS);
+    crate::shared_write::try_lock_at(store,&dir,id).map(|gate|CompareOperation{_gate:gate}).map_err(|_|OPERATION_BUSY.into())
+}
+
 
 /// The receipt has already been admitted by the engine, even if its comparison is now gone.
 pub fn admitted_receipt_problem(mission_id: &str) -> String {
@@ -849,14 +866,31 @@ impl CompareStore {
         if !root_dir.is_absolute() {
             return Err("Compare store directory is invalid".into());
         }
-        Ok(Self { root_dir, copy_root })
+        Ok(Self { root_dir, copy_root, profile:None })
     }
 
     pub fn from_store(store: &Store) -> Result<Self, String> {
         let root_dir = store.root().to_path_buf();
         let copy_root = crate::compare_copies::compare_root(store);
-        Self::new(root_dir, Some(copy_root))
+        let mut own=Self::new(root_dir, Some(copy_root))?;
+        own.profile=Some(store.clone());
+        Ok(own)
     }
+
+    fn index_write(&self)->Result<Option<crate::shared_write::Locked>,String>{
+        self.profile.as_ref().map(|store|crate::shared_write::lock(store,"compares-write")).transpose()
+    }
+
+    /// Reserve the ID and operation before the row can be read in another
+    /// window or by a paired browser. No visible row exists without its gate.
+    pub fn create_guarded(&self,input:CreateCompareInput)->Result<(Compare,CompareOperation),String>{
+        let store=self.profile.as_ref().ok_or("No Locust profile for the comparison.")?;
+        let id=new_compare_id();
+        let gate=begin_operation(store,&id)?;
+        let row=self.create_at(input,id)?;
+        Ok((row,gate))
+    }
+
 
     fn file_path(&self) -> PathBuf {
         self.root_dir.join("compares.json")
@@ -928,6 +962,7 @@ impl CompareStore {
     where
         F: FnOnce(Compare) -> Result<Compare, String>,
     {
+        let _profile_write = self.index_write()?;
         let writes = crate::invariants::gate(&COMPARE_WRITES);
         let mut compares = self.read_all()?;
         let pos = compares
@@ -954,6 +989,10 @@ impl CompareStore {
     }
 
     pub fn create(&self, input: CreateCompareInput) -> Result<Compare, String> {
+        self.create_at(input,new_compare_id())
+    }
+
+    fn create_at(&self,input:CreateCompareInput,compare_id:String)->Result<Compare,String>{
         let prompt = input.prompt.trim().to_owned();
         if let Some(msg) = compare_instructions_refusal(input.teammate_id.as_deref(), &input.routes) {
             return Err(msg);
@@ -969,9 +1008,9 @@ impl CompareStore {
                 "A comparison is {MIN_COMPARE_SLOTS} or {MAX_COMPARE_SLOTS} models."
             ));
         }
+        let _profile_write = self.index_write()?;
         let writes = crate::invariants::gate(&COMPARE_WRITES);
         let mut compares = self.read_all()?;
-        let compare_id = new_compare_id();
         let created_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
         let slots = input
             .routes
@@ -1019,6 +1058,8 @@ impl CompareStore {
             compares.drain(0..compares.len() - MAX_COMPARES);
         }
         self.write_all(&compares)?;
+        #[cfg(test)]
+        ON_COMPARE_VISIBLE.with(|hook|{if let Some(hook)=hook.borrow_mut().take(){hook(&compare);}});
         drop(writes);
         Ok(self.shown(compare))
     }
@@ -1213,6 +1254,7 @@ impl CompareStore {
     }
 
     pub fn remove(&self, compare_id: &str) -> Result<(), String> {
+        let _profile_write = self.index_write()?;
         let _writes = crate::invariants::gate(&COMPARE_WRITES);
         let mut compares = self.read_all()?;
         compares.retain(|c| c.compare_id != compare_id);
@@ -1869,3 +1911,9 @@ mod compare_parity_named_tests;
 #[cfg(test)]
 #[path = "compare_store_125_cases.rs"]
 mod judge_125_cases;
+
+#[cfg(test)]
+thread_local!{static ON_COMPARE_VISIBLE:std::cell::RefCell<Option<Box<dyn FnOnce(&Compare)>>> = std::cell::RefCell::new(None);}
+#[cfg(test)]
+#[path="compare_operation_tests.rs"]
+mod compare_operation_tests;

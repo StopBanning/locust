@@ -1154,7 +1154,7 @@ fn create_and_start_columns(
     let prompt = input.prompt.clone();
     let cmp_store = locust_core::compare::CompareStore::from_store(&store)
         .map_err(|_| "Could not open comparisons store.".to_owned())?;
-    let created = cmp_store.create(input)?;
+    let (created,_operation)=cmp_store.create_guarded(input)?;
     let copy_root = compare_root(&store);
     let mut receipt_problems = Vec::new();
     let mut current = created;
@@ -1295,6 +1295,7 @@ fn keep_files(
     slot: CompareSlotId,
     initial: bool,
 ) -> Result<Option<FileReceipt>, String> {
+    let _operation=locust_core::compare::begin_operation(&store,cmp_id)?;
     let Ok(cmp_store) = locust_core::compare::CompareStore::from_store(&store) else { return Ok(None) };
     let Ok(Some(cmp)) = cmp_store.get(cmp_id) else { return Ok(None) };
     if cmp.kept.is_some() {
@@ -1677,6 +1678,7 @@ fn admit_judge(
     criteria: &str, spoken: HashMap<String, (String, Option<ColumnCheck>)>,
 ) -> Result<Compare, String> {
     const FAIL: &str = "The judge could not be asked. Nothing was started.";
+    let _operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
     let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
     let criteria_opt = (!criteria.is_empty()).then_some(criteria);
@@ -1852,6 +1854,7 @@ fn admit_draft(
     route: CompareRoute, folder: Option<PathBuf>,
 ) -> Result<DraftReceipt, String> {
     const FAIL: &str = "The points could not be drafted. Write them yourself.";
+    let _operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| FAIL)?;
     let cmp = cmp_store.get(id).map_err(|_| FAIL)?.ok_or(FAIL)?;
     let prompt = points_draft_request(&cmp.prompt);
@@ -2307,6 +2310,7 @@ fn admit_retry(
     store: &crate::store::Store, id: &str, slot: CompareSlotId, folder: Option<PathBuf>,
     tm: locust_core::engine::Teammate,
 ) -> Result<ColumnReceipt, String> {
+    let _operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| "That column could not be asked again. Nothing was started.")?;
     let cmp = cmp_store.get(id).map_err(|_| "That column could not be asked again. Nothing was started.")?.ok_or("That comparison is no longer here.")?;
     if cmp.kept.is_some() { return Err("You kept one already; this conversation carries on with it.".into()) }
@@ -2381,6 +2385,7 @@ fn admit_ask(
     mut send: impl FnMut(locust_core::engine::Teammate, &CompareRoute, &str, Option<String>, Origin) -> Result<locust_core::engine::Started, String>,
 ) -> Result<FileReceipt, String> {
     const NOT_ASKED: &str = "The comparison could not be asked. Nothing was started.";
+    let _operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| NOT_ASKED)?;
     let cmp = cmp_store.get(id).map_err(|_| NOT_ASKED)?.ok_or("That comparison is no longer here.")?;
     if cmp.kept.is_some() { return Err("You kept one already; this conversation carries on with it.".into()); }
@@ -2463,6 +2468,7 @@ fn admit_model(
     store: &crate::store::Store, id: &str, route: CompareRoute, folder: Option<PathBuf>,
     tm: locust_core::engine::Teammate,
 ) -> Result<ColumnReceipt, String> {
+    let _operation=locust_core::compare::begin_operation(store,id)?;
     let cmp_store = locust_core::compare::CompareStore::from_store(store).map_err(|_| "That model could not be asked. Nothing was started.")?;
     let cmp = cmp_store.get(id).map_err(|_| "That model could not be asked. Nothing was started.")?.ok_or("That comparison is no longer here.")?;
     if cmp.rerun_of.is_some() {

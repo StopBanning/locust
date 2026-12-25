@@ -144,6 +144,8 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("guard", "command guard hooks and settings generated for runs on this computer"),
     ("buddy-hook-header", "Locust Buddy's token for the hooks Claude Code runs on this computer: a new one is made when the buddy is set up again after a restore"),
     ("engine.lock", "the shared engine process lock on this computer"),
+    ("compare-operations", "the worker locks of comparisons in progress on this computer"),
+    ("compares-write.lock", "the shared comparison receipt writer lock on this computer"),
     ("phone-alert-recipient.lock", "this window’s temporary phone alert receipt: the next window takes its own lease"),
     ("engine.sock", "the shared engine process socket on this computer"),
     ("engine.log", "the shared engine process log on this computer"),
