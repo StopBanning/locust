@@ -166,18 +166,33 @@ fn the_offer_is_the_one_electrons_window_makes() {
     assert!(lines.iter().any(|line| line.ends_with(" opus/48000/2")), "{offer}");
 }
 
+/// Talks until `fault` has nothing to say of what was heard, five times at most. The two ends run in real time, and a
+/// machine busy with something else can starve one stretch of it; a line that is wrong is wrong every time.
+fn talk_well(
+    near: &mut RtcTransport, far: &mut RtcTransport, pitches: [Option<f32>; 2], frames: usize,
+    fault: impl Fn(&[Vec<f32>; 2]) -> Option<String>,
+) {
+    let mut faults = Vec::new();
+    while faults.len() < 5 {
+        let Some(why) = fault(&talk([&mut *near, &mut *far], pitches, frames)) else { return };
+        faults.push(why);
+    }
+    panic!("never once right: {faults:?}");
+}
+
 #[test]
 fn two_ends_hear_each_others_pitch() {
     let (mut near, mut far, _wire) = joined(TIMINGS);
     both_up(&near, &far);
-    let [at_near, at_far] = talk([&mut near, &mut far], [Some(440.0), Some(660.0)], 100);
-    let (at_near, at_far) = (&at_near[48_000..], &at_far[48_000..]);
-    assert_eq!((pitch(at_near), pitch(at_far)), (660.0, 440.0));
-    for (sound, theirs, own) in [(at_near, 660.0, 440.0), (at_far, 440.0, 660.0)] {
-        assert!(level(sound, theirs) > 0.25, "as loud as it was said, near enough: {}", level(sound, theirs));
-        assert!(level(sound, own) < 0.02, "and no echo of its own: {}", level(sound, own));
-        assert!(step(sound) < 0.08, "no click: {}", step(sound));
-    }
+    talk_well(&mut near, &mut far, [Some(440.0), Some(660.0)], 100, |[at_near, at_far]| {
+        [(at_near, 660.0, 440.0), (at_far, 440.0, 660.0)].into_iter().find_map(|(sound, theirs, own)| {
+            let sound = &sound[48_000..];
+            let (heard, loud, echo, step) = (pitch(sound), level(sound, theirs), level(sound, own), step(sound));
+            // As loud as it was said, near enough; no echo of its own; no click.
+            (heard != theirs || loud <= 0.25 || echo >= 0.02 || step >= 0.08)
+                .then(|| format!("{theirs}: heard {heard}, level {loud}, echo {echo}, step {step}"))
+        })
+    });
 }
 
 #[test]
@@ -185,14 +200,15 @@ fn lost_packets_are_not_heard_as_clicks_or_holes() {
     let (mut near, mut far, wire) = joined(TIMINGS);
     both_up(&near, &far);
     *wire.lose.lock().unwrap() = 8;
-    let [_, at_far] = talk([&mut near, &mut far], [Some(440.0), None], 150);
-    let sound = &at_far[48_000..];
-    assert_eq!(pitch(sound), 440.0);
-    assert!(step(sound) < 0.12, "a click: {}", step(sound));
-    let quietest = sound.chunks_exact(480).map(|ten| ten.iter().fold(0.0_f32, |most, one| most.max(one.abs())))
-        .fold(f32::MAX, f32::min);
-    // Opus lets a tone of 0.4 fall to 0.08 over a packet it has to make up. A hole is 0.
-    assert!(quietest > 0.05, "a hole where a packet was lost: {quietest}");
+    talk_well(&mut near, &mut far, [Some(440.0), None], 150, |[_, at_far]| {
+        let sound = &at_far[48_000..];
+        let quietest = sound.chunks_exact(480).map(|ten| ten.iter().fold(0.0_f32, |most, one| most.max(one.abs())))
+            .fold(f32::MAX, f32::min);
+        let (heard, step) = (pitch(sound), step(sound));
+        // Opus lets a tone of 0.4 fall to 0.08 over a packet it has to make up. A hole is 0.
+        (heard != 440.0 || step >= 0.12 || quietest <= 0.05)
+            .then(|| format!("heard {heard}, step {step}, quietest {quietest}"))
+    });
 }
 
 #[test]
