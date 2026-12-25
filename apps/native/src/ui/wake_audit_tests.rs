@@ -141,7 +141,7 @@ pub(super) fn audit_mounted(name:&str,rt:&mut Runtime<State>) {
         let sample=s.recent.iter_mut().find(|r|r.id=="sample-2"&&r.teammate=="Argon"&&r.state=="running");
         if let Some(sample)=sample {
             sample.state="completed".into();
-            s.seen_live.remove("sample-2");
+            s.seen_live.retain(|id| id != "sample-2");
             if let Some(argon)=s.teammates.iter_mut().find(|t|t.id=="argon"){argon.busy=false;}
         }
         s.cover=None;
