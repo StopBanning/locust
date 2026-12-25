@@ -477,3 +477,42 @@ fn job220_desk_flush_drains_queued_work_without_waiting_behind_held_tell() {
     assert!(find_answer(&two,"two").is_some());
     first.join().unwrap(); second.join().unwrap();
 }
+
+#[test]
+fn job220_desk_action_rechecks_browser_after_resolving_queued_sender() {
+    use std::sync::{Condvar,mpsc};
+    use std::time::Duration;
+    let gate=Arc::new((Mutex::new(false),Condvar::new()));
+    let hold=gate.clone();
+    let (entered,waiting)=mpsc::channel();
+    let lookups=Arc::new(AtomicUsize::new(0));
+    let seen=Arc::new(AtomicUsize::new(0));
+    let count=seen.clone();
+    let mut handlers=HashMap::<String,DeskHandler>::new();
+    handlers.insert("appearance:set".into(),Arc::new(move |_,_| { count.fetch_add(1,Ordering::SeqCst); Ok(DeskValue::Json(json!(true))) }));
+    let host=Arc::new(DeskHost::new(DeskHostDeps {
+        handlers: Arc::new(Mutex::new(handlers)),
+        window: Arc::new(move || {
+            if lookups.fetch_add(1,Ordering::SeqCst)==1 {
+                entered.send(()).unwrap();
+                let (lock,cv)=&*hold;
+                let (open,_)=cv.wait_timeout_while(lock.lock().unwrap(),Duration::from_secs(30),|open| !*open).unwrap();
+                assert!(*open,"held sender was not released");
+            }
+            Some(DeskWindow{destroyed:false,web_contents:DeskSender{id:1,main_frame_id:1,process_id:1,destroyed:false}})
+        }),
+        tell:Arc::new(|_,_|true),
+        cover:Arc::new(|_|{}),
+        hello:Arc::new(||Ok(DeskHelloInfo{version:"1".into(),computer:"Desk".into(),theme:"dark".into()})),
+        waiting:Arc::new(Vec::new),
+        changed:None,
+    }));
+    host.handle("old",&[DeskAsk::Take{id:"take".into()}]);
+    let h=host.clone();
+    let task=std::thread::spawn(move || h.handle("old",&[call_ask("act","appearance:set",&[])]));
+    waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+    host.handle("new",&[DeskAsk::Take{id:"take".into()}]);
+    *gate.0.lock().unwrap()=true; gate.1.notify_all();
+    task.join().unwrap();
+    assert_eq!(seen.load(Ordering::SeqCst),0,"the old browser never starts its queued action");
+}
