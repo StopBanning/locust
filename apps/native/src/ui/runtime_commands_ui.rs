@@ -294,6 +294,34 @@ fn read_compact_choice(s: &mut State) -> bool {
     changed
 }
 
+/// The desk may receive an estimate this window already read. It may
+/// not ask for another estimate, or give an earlier tip's answer to a
+/// different conversation. Composer.tsx:1100–1106 uses the exact shown tip.
+pub(super) fn held_context_for_desk(s: &State) -> Option<(&str, &str, &locust_core::claude_context::ClaudeContextBreakdown)> {
+    if !crate::pages::is(s, crate::pages::Page::Conversation)
+        || !s.runtime_commands.ring_open || turn_running(s)
+        || conversation_runtime(s).as_deref() != Some("claude") {
+        return None;
+    }
+    let shown = selected_conversation(s)?.1.conversation_id.as_deref()?;
+    let tip = &s.ledger.as_ref()?.snapshot.tip;
+    if s.runtime_commands.breakdown_for.as_deref() != Some(shown)
+        || s.runtime_commands.breakdown_tip.as_ref() != Some(tip)
+        || !locust_core::ledger::safe_id(tip) {
+        return None;
+    }
+    Some((shown, tip, s.runtime_commands.breakdown.as_ref()?))
+}
+
+#[cfg(test)]
+pub(super) fn held_context_fixture(s: &mut State, conversation: &str, tip: &str,
+    reading: locust_core::claude_context::ClaudeContextBreakdown) {
+    s.runtime_commands.ring_open = true;
+    s.runtime_commands.breakdown_for = Some(conversation.into());
+    s.runtime_commands.breakdown_tip = Some(tip.into());
+    s.runtime_commands.breakdown = Some(reading);
+}
+
 /// Composer.tsx's breakdown effect: read when the menu opens on a Claude conversation whose turn has ended, and
 /// dropped whenever that stops being so; read off the window's thread, as the engine runs `/context` to answer.
 fn read_breakdown(s: &mut State, running: bool) -> bool {

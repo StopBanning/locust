@@ -254,3 +254,153 @@ fn job222_browser_discovery_log_reads_ordered_events_without_starting_a_sweep(){
     assert_eq!(job219_read_value(&relay,&browser,"complete"),json!(actual));
     assert_eq!(job219_desk_answer(&relay,&browser,"forged").unwrap()["ok"],false);
 }
+
+/// Read actual sealed replies without another application poll: held
+/// receipts are already published, and the desk worker alone answers them.
+fn job223_d_wait_for_held_read(relay:&FakeRelay,browser:&DeskBrowser,id:&str) {
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(60);
+    while job219_desk_answer(relay,browser,id).is_none() {
+        assert!(std::time::Instant::now()<deadline,"held desk receipt did not arrive: {id}");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn job223_d_browser_context_uses_only_the_held_finished_mission_and_never_an_anchor_or_stale_tip() {
+    use serde_json::json;
+    use locust_core::claude_context::{ClaudeContextBreakdown,ContextCategory};
+    let(root,store)=temp_store("held-context");
+    let project=root.0.join("project");std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
+    let relay=FakeRelay::new();let engine=BrowserEngine::new(store.clone());
+    let mut rt=job219_browser_action_window(store,&relay,engine,&project);
+    let browser=pair_desk_browser(&mut rt,&relay);
+    let report=ClaudeContextBreakdown{categories:vec![ContextCategory::new("Messages",24_500)],used:24_500,window:200_000};
+    let expected=json!({"categories":[{"name":"Messages","tokens":24500}],"used":24500,"window":200000});
+    let none=json!({"$undefined":true});
+    let frame=|id:&str,args:serde_json::Value|json!({"kind":"call","id":id,"channel":"mission:claude-context","args":args.to_string()});
+    rt.update(|s,_|{
+        crate::pages::show(s,crate::pages::Page::Conversation);
+        s.ledger=Some(crate::LedgerPane {
+            header:locust_core::engine::Teammate{id:"tm_fixture".into(),name:"Fixture".into(),role:String::new(),runtime:Some("claude".into()),model:None,
+                account:None,busy:false,runs_in:"ask".into(),folder:None},
+            conversation:crate::Conversation{conversation_id:Some("m_anchor".into()),turns:vec![]},
+            items:vec![],dir:project.clone(),worker:None,snapshot:locust_core::ledger::Snapshot{tip:"m_tip".into(),..Default::default()},
+            cold_tip:None,due:0.0,loading:false,after_tip:None,after_tip_deadline:None,backoff:0.0,
+        });
+        s.engine_presentation_poll=true;s.engine_presentation_known=true;
+        s.engine_presentation=Some(Arc::new(locust_core::engine_api::PresentationReads::default()));
+        crate::runtime_commands_ui::held_context_fixture(s,"m_anchor","m_tip",report.clone());
+        mirror_desk(s);
+    });
+    desk_frame(&relay,&browser,1,json!([frame("tip",json!(["m_tip"])),frame("anchor",json!(["m_anchor"])),
+        frame("other",json!(["m_other"])),frame("unsafe",json!(["../m_tip"])),frame("extra",json!(["m_tip","m_other"]))]));
+    for id in ["tip","anchor","other","unsafe","extra"] {job223_d_wait_for_held_read(&relay,&browser,id);}
+    assert_eq!(job219_read_value(&relay,&browser,"tip"),expected);
+    for id in ["anchor","other","unsafe","extra"]{assert_eq!(job219_read_value(&relay,&browser,id),none);}
+    // A held estimate cannot survive a new tip, a selected conversation
+    // change, or a finished turn that is no longer known to be idle.
+    rt.update(|s,_|{s.ledger.as_mut().unwrap().snapshot.tip="m_later".into();mirror_desk(s);});
+    desk_frame(&relay,&browser,2,json!([frame("stale",json!(["m_tip"])),frame("new",json!(["m_later"]))]));
+    for id in ["stale","new"]{job223_d_wait_for_held_read(&relay,&browser,id);assert_eq!(job219_read_value(&relay,&browser,id),none);}
+    rt.update(|s,_|{let pane=s.ledger.as_mut().unwrap();pane.snapshot.tip="m_tip".into();pane.conversation.conversation_id=Some("m_other".into());mirror_desk(s);});
+    desk_frame(&relay,&browser,3,json!([frame("wrong-owner",json!(["m_tip"]))]));
+    job223_d_wait_for_held_read(&relay,&browser,"wrong-owner");assert_eq!(job219_read_value(&relay,&browser,"wrong-owner"),none);
+    rt.update(|s,_|{s.ledger.as_mut().unwrap().conversation.conversation_id=Some("m_anchor".into());
+        s.ledger.as_mut().unwrap().snapshot.running=true;mirror_desk(s);});
+    desk_frame(&relay,&browser,4,json!([frame("running",json!(["m_tip"]))]));
+    job223_d_wait_for_held_read(&relay,&browser,"running");assert_eq!(job219_read_value(&relay,&browser,"running"),none);
+    rt.update(|s,_|{s.ledger.as_mut().unwrap().snapshot.running=false;s.engine_presentation_known=false;mirror_desk(s);});
+    desk_frame(&relay,&browser,5,json!([frame("unknown",json!(["m_tip"]))]));
+    job223_d_wait_for_held_read(&relay,&browser,"unknown");assert_eq!(job219_read_value(&relay,&browser,"unknown"),none);
+    rt.update(|s,_|{
+        s.engine_presentation_known=true;
+        // The engine has one live turn even if the held pane has not yet
+        // incorporated it. The estimate is not a receipt of idle.
+        let mut live=locust_core::engine_api::PresentationReads::default();live.running=vec!["m_tip".into()];
+        s.engine_presentation=Some(Arc::new(live));mirror_desk(s);
+    });
+    desk_frame(&relay,&browser,6,json!([frame("live-owner",json!(["m_tip"]))]));
+    job223_d_wait_for_held_read(&relay,&browser,"live-owner");assert_eq!(job219_read_value(&relay,&browser,"live-owner"),none);
+    rt.update(|s,_|{s.engine_presentation=Some(Arc::new(locust_core::engine_api::PresentationReads::default()));
+        s.runtime_commands.ring_open=false;mirror_desk(s);});
+    desk_frame(&relay,&browser,7,json!([frame("closed-ring",json!(["m_tip"]))]));
+    job223_d_wait_for_held_read(&relay,&browser,"closed-ring");assert_eq!(job219_read_value(&relay,&browser,"closed-ring"),none);
+}
+
+// index.ts:9599–9605,6843–6846. Here the browser may read what this
+// copy's already-running updater and GH card know; never perform another
+// check or probe. An absent receipt is not a current/empty answer.
+#[test]
+fn job223_d_browser_update_and_github_versions_are_held_receipts_not_new_checks() {
+    use serde_json::json;
+    use locust_core::updates::{self,AppUpdateState,AppUpdatePhase,UpdateServiceOptions,UpdaterLike,NoFeedUpdater,
+        CheckForUpdatesResult,UpdateInfo,EventListener};
+    use std::sync::atomic::{AtomicUsize,Ordering};
+    struct FakeUpdate {config:NoFeedUpdater,checks:Arc<AtomicUsize>}
+    impl UpdaterLike for FakeUpdate {
+        fn auto_download(&self)->bool{self.config.auto_download}
+        fn set_auto_download(&mut self,v:bool){self.config.auto_download=v;}
+        fn allow_prerelease(&self)->bool{self.config.allow_prerelease}
+        fn set_allow_prerelease(&mut self,v:bool){self.config.allow_prerelease=v;}
+        fn auto_install_on_app_quit(&self)->bool{self.config.auto_install_on_app_quit}
+        fn set_auto_install_on_app_quit(&mut self,v:bool){self.config.auto_install_on_app_quit=v;}
+        fn check_for_updates(&mut self)->Result<Option<CheckForUpdatesResult>,String>{
+            self.checks.fetch_add(1,Ordering::SeqCst);
+            Ok(Some(CheckForUpdatesResult{update_info:UpdateInfo{version:"0.2.0".into(),files:None},
+                download_result:None,is_update_available:Some(true)}))
+        }
+        fn download_update(&mut self)->Result<(),String>{panic!("a held update receipt cannot download")}
+        fn quit_and_install(&mut self,_:Option<bool>,_:Option<bool>){panic!("a held update receipt cannot install")}
+        fn on(&mut self,_:&str,_:EventListener){}
+    }
+    let(root,store)=temp_store("held-update-cli");
+    let project=root.0.join("project");std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
+    let relay=FakeRelay::new();let engine=BrowserEngine::new(store.clone());
+    let mut rt=job219_browser_action_window(store,&relay,engine,&project);
+    let browser=pair_desk_browser(&mut rt,&relay);
+    let call=|id:&str,ch:&str,args:serde_json::Value|json!({"kind":"call","id":id,"channel":ch,"args":args.to_string()});
+    let send=|seq,ids:&[&str],body:serde_json::Value|{desk_frame(&relay,&browser,seq,body);for id in ids{job223_d_wait_for_held_read(&relay,&browser,id);}};
+    rt.update(|s,_|{
+        s.settings_panel.update_service=None;s.settings_panel.update=AppUpdateState::default();
+        s.github.versions=None;mirror_desk(s);
+    });
+    send(1,&["unknown-update","unknown-gh"],json!([call("unknown-update","app:update-check",json!([])),call("unknown-gh","locust:github-cli-versions",json!([]))]));
+    assert_eq!(job219_read_value(&relay,&browser,"unknown-update")["ok"],false);
+    assert_eq!(job219_desk_answer(&relay,&browser,"unknown-gh").unwrap()["ok"],false);
+    let count=Arc::new(AtomicUsize::new(0));
+    let service=updates::create_update_service(UpdateServiceOptions{
+        updater:Box::new(FakeUpdate{config:NoFeedUpdater::default(),checks:count.clone()}) as Box<dyn UpdaterLike>,
+        current_version:"0.1.0".into(),supported:true,held_back:None,check_only:true,
+        package_url:Some(Arc::new(|_|Some("https://example.invalid/update.deb".into()))),
+        live_mission_count:Arc::new(||0),request_quit:Arc::new(|_|panic!("no quit")),
+        on_state_change:None,every_build:true,
+    });
+    // The already existing owner's one completed check supplies both
+    // the desktop state and the browser receipt.
+    let _=service.check();assert_eq!(service.state().phase,AppUpdatePhase::Available);
+    rt.update(|s,_|{
+        s.settings_panel.update=service.state();s.settings_panel.update_service=Some(service.clone());
+        s.github.versions=Some(locust_core::github_account::CliVersions{installed:Some("2.70.0".into()),latest:Some("2.71.0".into())});
+        mirror_desk(s);
+    });
+    let update=json!({"ok":true,"data":{"phase":"available","currentVersion":"0.1.0","everyBuild":true,
+        "availableVersion":"0.2.0","downloadUrl":"https://example.invalid/update.deb"}});
+    let versions=json!({"installed":"2.70.0","latest":"2.71.0"});
+    send(2,&["update","gh","extra-update","extra-gh"],json!([call("update","app:update-check",json!([])),
+        call("gh","locust:github-cli-versions",json!([])),call("extra-update","app:update-check",json!(["bad"])),call("extra-gh","locust:github-cli-versions",json!(["bad"]))]));
+    assert_eq!(job219_read_value(&relay,&browser,"update"),update);
+    assert_eq!(job219_read_value(&relay,&browser,"gh"),versions);
+    assert_eq!(job219_read_value(&relay,&browser,"extra-update")["ok"],false);
+    assert_eq!(job219_desk_answer(&relay,&browser,"extra-gh").unwrap()["ok"],false);
+    send(3,&["again","again-gh"],json!([call("again","app:update-check",json!([])),call("again-gh","locust:github-cli-versions",json!([]))]));
+    assert_eq!(job219_read_value(&relay,&browser,"again"),update);assert_eq!(job219_read_value(&relay,&browser,"again-gh"),versions);
+    assert_eq!(count.load(Ordering::SeqCst),1,"the browser never repeats the owner's update check");
+    rt.update(|s,_|{
+        s.github.versions=Some(locust_core::github_account::CliVersions{installed:Some("2.70.0".into()),latest:None});mirror_desk(s);
+    });
+    send(4,&["partial-gh"],json!([call("partial-gh","locust:github-cli-versions",json!([]))]));
+    assert_eq!(job219_read_value(&relay,&browser,"partial-gh"),json!({"installed":"2.70.0"}));
+    rt.update(|s,_|{s.github.versions=None;mirror_desk(s);});
+    send(5,&["not-known"],json!([call("not-known","locust:github-cli-versions",json!([]))]));
+    assert_eq!(job219_desk_answer(&relay,&browser,"not-known").unwrap()["ok"],false);
+}

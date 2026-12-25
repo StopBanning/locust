@@ -36,6 +36,7 @@ const LOCAL: &[&str] = &[
     "runtime-discovery:get", "runtime-discovery:log", "models:list", "queued-messages:read", "agent-accounts:call",
     "app:changelog", "runtime:setup", "worktrees:list", "compare:reruns", "runtime-artifacts:list",
     "github-issues:ready", "github-issues:remembered", "runtime-updates:read", "away:since", "background:list",
+    "mission:claude-context", "app:update-check", "locust:github-cli-versions",
 ];
 const HISTORY: &[&str] = &["mission-history:list", "mission-history:read"];
 const CHANGED: &str = "The folder or profile changed. Open Locust there again.";
@@ -94,6 +95,9 @@ struct Held {
     updates: Cached<locust_core::agent_updates::State>,
     background: Cached<Vec<locust_core::claude_background::BackgroundRun>>,
     changelog: Cached<ChangelogReceipt>,
+    context: Cached<(String, locust_core::claude_context::ClaudeContextBreakdown)>,
+    app_update: Cached<locust_core::updates::AppUpdateState>,
+    github_cli: Cached<locust_core::github_account::CliVersions>,
 }
 impl Held {
     fn answer(&self, channel: &str) -> Option<Arc<DeskValue>> {
@@ -109,6 +113,9 @@ impl Held {
             "runtime-updates:read" => self.updates.answer(),
             "background:list" => self.background.answer(),
             "app:changelog" => self.changelog.answer(),
+            "mission:claude-context" => self.context.answer(),
+            "app:update-check" => self.app_update.answer(),
+            "locust:github-cli-versions" => self.github_cli.answer(),
             _ => None,
         }
     }
@@ -160,6 +167,43 @@ pub(super) fn publish(s: &State, shared: &Shared) {
     }
     let held = &mut view.held;
     held.asking.set(Some(&s.keychain_asking), |asking| value(json!({"asking":asking})));
+    // Electron index.ts:9329–9332,9599–9605,6843–6846. Only publish
+    // receipts the app already holds: no context command, update check,
+    // GitHub probe, or extra timer belongs to a browser read.
+    let context = engine.as_ref().and_then(|engine| {
+        let (anchor,tip,reading)=crate::runtime_commands_ui::held_context_for_desk(s)?;
+        (!engine.owns(anchor) && !engine.owns(tip)).then_some((tip,reading))
+    });
+    let same_context = match (held.context.kept.as_ref(), context) {
+        (Some(((was,reading),_)),Some((tip,now))) => was==tip && reading==now,
+        (None,None) => true,
+        _ => false,
+    };
+    if !same_context {
+        let context=context.map(|(tip,reading)|(tip.to_owned(),reading.clone()));
+        held.context.set(context.as_ref(), |(mission, breakdown)| {
+            let categories: Vec<_> = breakdown.categories.iter().map(|c| json!({"name":c.name,"tokens":c.tokens})).collect();
+            // Internal scope tag is stripped before the answer goes over the link.
+            value(json!({"missionId":mission,"breakdown":{"categories":categories,"used":breakdown.used,"window":breakdown.window}}))
+        });
+    }
+    held.app_update.set(s.settings_panel.update_service.as_ref().map(|_| &s.settings_panel.update), |state| {
+        let mut data=json!({"phase":state.phase.as_str(),"currentVersion":state.current_version,"everyBuild":state.every_build});
+        if let Some(version)=&state.available_version {data["availableVersion"]=json!(version);}
+        if let Some(url)=&state.download_url {data["downloadUrl"]=json!(url);}
+        if let Some(percent)=state.percent {data["percent"]=json!(percent);}
+        if let Some(message)=&state.message {data["message"]=json!(message);}
+        // "no-feed" is Native's additional unsupported reason; Electron's
+        // response enum cannot represent it. Unsupported itself remains true.
+        if let Some(why)=state.held_back.filter(|why|*why!=locust_core::updates::HeldBack::NoFeed) {data["heldBack"]=json!(why.as_str());}
+        value(json!({"ok":true,"data":data}))
+    });
+    held.github_cli.set(s.github.versions.as_ref(), |versions| {
+        let mut v=json!({});
+        if let Some(installed)=&versions.installed {v["installed"]=json!(installed);}
+        if let Some(latest)=&versions.latest {v["latest"]=json!(latest);}
+        value(v)
+    });
     held.login.set(Some(&(s.settings_panel.login_item.open_at_login, s.settings_panel.login_item.available)),
         |(open, available)| value(json!({"openAtLogin":open,"available":available})));
     held.scout.set(s.scout.state.as_ref(), |scout| value(scout.to_json()));
@@ -403,6 +447,22 @@ fn remembered(store:&Store,args:&[DeskValue])->Result<DeskValue,String>{
 fn read_local(store:&Store,workspace:Option<&Path>,made:bool,held:Option<DeskValue>,channel:&str,args:&[DeskValue])->Result<DeskValue,String>{
     match channel {
         "app:info"=>app_info(store,workspace,made),
+        "mission:claude-context"=>{
+            let [DeskValue::Json(Value::String(mission))]=args else{return Ok(DeskValue::Undefined);};
+            if !locust_core::ledger::safe_id(mission){return Ok(DeskValue::Undefined);}
+            let Some(DeskValue::Json(v))=held else{return Ok(DeskValue::Undefined);};
+            // Context belongs to this exact finished mission, never the old anchor.
+            if v["missionId"] != *mission{return Ok(DeskValue::Undefined);}
+            Ok(value(v["breakdown"].clone()))
+        }
+        "app:update-check"=>{
+            if !args.is_empty(){return Ok(fail("INTERNAL_ERROR","The request was rejected."));}
+            Ok(held.unwrap_or_else(||fail("INTERNAL_ERROR",NOT_KNOWN)))
+        }
+        "locust:github-cli-versions"=>{
+            if !args.is_empty(){return Err("That request was rejected.".into());}
+            held.ok_or_else(||NOT_KNOWN.into())
+        }
         "runtime-discovery:get"=>Ok(discovery()),
         "models:list"=>models(store),
         "keep-running:get"=>read_switch(store,locust_core::keep_awake::BACKGROUND_FILE,"keepRunning"),
