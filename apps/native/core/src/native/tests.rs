@@ -4938,6 +4938,28 @@ fn job222_panel_run_is_hidden_but_counted_and_uses_the_ordinary_gates() {
 }
 
 #[test]
+fn job222_panel_owner_uses_the_recorded_route_and_never_guesses_a_missing_account(){
+    let t=Temp::new();let store=t.store();
+    let _hook=hooks::install(store.clone(),fake("success"));
+    for (id,account) in [("m_panel_default","default"),("m_panel_named","acct_missing")] {
+        let extra=json!({"resolvedRouteId":format!("codex:synthetic-model-account:{account}"),"effort":"low","mode":"ask"});
+        let mut writer=crate::ledger_write::LedgerWriter::create_runtime_with(&store,id,"Original","synthetic-model","fixture","codex",&[],None,&extra).unwrap();
+        writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+    }
+    let refusal=run_recorded_panel("m_panel_named",&t.0,"Synthetic prompt","commit-draft").unwrap_err();
+    assert!(!refusal.is_empty());
+    assert_eq!(turns_recorded(&store),2,"a named account never falls back to the machine");
+    assert_eq!(run_recorded_panel("m_panel_default",&t.0,"Synthetic prompt","commit-draft").unwrap(),"Hello world");
+    let hidden=crate::panel_runs::PanelRuns::of_electron(store.root()).list();
+    assert_eq!(hidden.len(),1);
+    let written=records(&store.write_path(&hidden[0]).unwrap());
+    let meta=&written[0]["metadata"];
+    assert_eq!(meta["model"],"synthetic-model");
+    assert_eq!(meta["effort"],"low");
+    assert_eq!(meta["resolvedRouteId"],"codex:synthetic-model-account:default");
+}
+
+#[test]
 fn job222_panel_run_refuses_a_damaged_hidden_receipt_before_an_agent_runs(){
     let t=Temp::new();let store=t.store();
     let _hook=hooks::install(store.clone(),fake("success"));
