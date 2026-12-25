@@ -528,10 +528,11 @@ impl Store {
             .write(true)
             .open(self.check(&self.root.join(crate::engine_process::LOCK)).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
-        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes.
+        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` drops.
         if lock.try_lock().is_err() {
             return Err("Locust is running on this data folder. Quit it, then seed again.".into());
         }
+        let lock = crate::shared_write::Locked::new(lock);
         let mut done = Reseeded::default();
         let mut fresh = Vec::new();
         for name in SEEDED_FILES.into_iter().chain(SEEDED_SETTINGS) {

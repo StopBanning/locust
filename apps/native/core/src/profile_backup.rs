@@ -669,7 +669,7 @@ pub fn apply_pending_restore_alone(
         .ok()?;
     let end = std::time::Instant::now() + wait;
     loop {
-        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows; let go when `lock` closes.
+        // flock(LOCK_EX | LOCK_NB) on Unix, LockFileEx on Windows.
         if lock.try_lock().is_ok() {
             break;
         }
@@ -678,7 +678,8 @@ pub fn apply_pending_restore_alone(
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    // The lock is let go when `lock` closes, after the restore.
+    // Let go after the restore, even while a program starting now holds a copy of the descriptor.
+    let lock = crate::shared_write::Locked::new(lock);
     let outcome = apply_pending_restore(profile, app_version, now);
     drop(lock);
     outcome

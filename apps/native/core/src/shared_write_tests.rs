@@ -256,3 +256,39 @@ fn a_lock_let_go_is_free_while_a_program_being_started_still_holds_the_file() {
         assert!(crate::shared_write::try_lock(&store, "routines.json").is_ok(), "the writer let go");
     }
 }
+
+/// A lock that is let go only when its file closes stays taken while a program being started holds a copy of the file.
+/// So each lock on a file is handed to a type whose drop unlocks it: `Locked`, or one with the same drop.
+#[test]
+fn every_lock_on_a_file_is_let_go_by_name() {
+    // Locks in memory, no file behind them.
+    const MEMORY: [&str; 9] = ["self.serial.", "self.wire.", "self.inner.", "self.look_gate.", "self.fix_actions.",
+        "self.changing.", "self.ticking.", "self.copy_actions.", "COMPARE_WRITES."];
+    fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() { walk(&path, out); }
+            else if path.extension().is_some_and(|e| e == "rs") && !path.to_string_lossy().contains("test") { out.push(path); }
+        }
+    }
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    walk(&core.join("src"), &mut files);
+    walk(&core.join("../src"), &mut files);
+    let (mut seen, mut kept) = (0, Vec::new());
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            let taken = [".try_lock()", ".try_lock_shared()"].iter().any(|call| line.contains(call));
+            if !taken || line.contains("assert!") || MEMORY.iter().any(|name| line.contains(name)) { continue; }
+            seen += 1;
+            let after = lines[i..lines.len().min(i + 30)].join("\n");
+            if !["Locked::new(", "Lease(file)", "ReceiptLock("].iter().any(|held| after.contains(held)) {
+                kept.push(format!("{}:{}", file.display(), i + 1));
+            }
+        }
+    }
+    assert!(seen >= 18, "the scan still finds the locks: {seen}");
+    assert!(kept.is_empty(), "let go only when the file closes; hand it to shared_write::Locked: {kept:#?}");
+}

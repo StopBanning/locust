@@ -92,7 +92,7 @@ pub struct ChatHost {
     watcher: Mutex<Option<std::thread::JoinHandle<()>>>,
     // An in-process fallback also holds this lease. A second process cannot create
     // chat transports even when it could not reach the existing owner's socket.
-    _lease: Option<std::fs::File>,
+    _lease: Option<crate::shared_write::Locked>,
 }
 
 impl ChatHost {
@@ -292,8 +292,8 @@ fn is_mission_live(mission_id: &str) -> bool {
         .is_some_and(|snap| snap.running)
 }
 
-/// The one owner of a data folder's chat apps: held while the returned file is open, refused to everyone else until then.
-fn owner_lease(dir: &Path) -> Option<std::fs::File> {
+/// The one owner of a data folder's chat apps: held while the returned lock is kept, refused to everyone else until then.
+fn owner_lease(dir: &Path) -> Option<crate::shared_write::Locked> {
     std::fs::create_dir_all(dir).ok()?;
     let mut open = std::fs::OpenOptions::new();
     open.create(true).truncate(false).write(true);
@@ -304,7 +304,7 @@ fn owner_lease(dir: &Path) -> Option<std::fs::File> {
     }
     let lease = open.open(dir.join("chat-host.lock")).ok()?;
     lease.try_lock().ok()?;
-    Some(lease)
+    Some(crate::shared_write::Locked::new(lease))
 }
 
 fn host() -> Option<Arc<ChatHost>> {
