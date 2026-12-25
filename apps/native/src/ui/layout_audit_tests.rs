@@ -32,7 +32,8 @@ fn inspect(rt:&Runtime<State>,name:&str,variant:&str,size:(f32,f32)) {
     let elements=rt.elements();let probes=rt.layout_audit();
     let elements_by_path:HashMap<_,_>=elements.iter().map(|e|(e.path.as_str(),e)).collect();
     let facts:HashMap<_,_>=probes.iter().map(|p|(p.path.as_str(),p)).collect();
-    let visible=|e:&ElementInfo| !e.exiting&&!e.inert&&!e.virtual_extent&&e.opacity>0.01&&area(intersect(e.visible,bounds));
+    let eligible=|e:&ElementInfo| !e.exiting&&!e.inert&&!e.virtual_extent&&e.opacity>0.01;
+    let visible=|e:&ElementInfo| eligible(e)&&area(intersect(e.visible,bounds));
     let all_semantic=|e:&ElementInfo,p:&LayoutAuditProbe|p.pressable||e.text_style.is_some()&&e.text.as_ref().is_some_and(|t|!t.trim().is_empty());
     let mut seen=HashSet::new();let mut count=0usize;let mut exclusions=0usize;
     let mut report=|kind:&str,e:&ElementInfo,owner:&str,extra:String| {
@@ -40,9 +41,20 @@ fn inspect(rt:&Runtime<State>,name:&str,variant:&str,size:(f32,f32)) {
         if seen.insert(detail.clone()){eprintln!("LAYOUT_FINDING\t{detail}");count+=1;}
     };
     let mut semantic=HashSet::new();
-    for e in elements.iter().filter(|e|visible(e)) {
+    for e in elements.iter().filter(|e|eligible(e)) {
         let Some(p)=facts.get(e.path.as_str()) else {continue;};
         if !all_semantic(e,p){continue;}
+        if !visible(e) {
+            // The worst case of text squeezed out of a row has no visible
+            // area at all. Count it if its own parent is on screen, its
+            // allocated origin stands in that parent, and it is not a
+            // deliberately off-screen scroll child.
+            if !area(e.rect) && p.parent.as_deref().and_then(|at|elements_by_path.get(at)).is_some_and(|a|
+                visible(a)&&inside([e.rect[0],e.rect[1],0.0,0.0],a.visible,true)&&inside([e.rect[0],e.rect[1],0.0,0.0],a.visible,false)) {
+                report(if p.pressable{"ZERO_CONTROL"}else{"ZERO_TEXT"},e,p.parent.as_deref().unwrap_or("window"),"no drawable box in a visible parent".into());
+            }
+            continue;
+        }
         semantic.insert(e.path.as_str());
         assert!(e.rect.iter().all(|n|n.is_finite()), "{name}/{variant}: nonfinite box at {}",e.path);
         // A child's own clipping can be intentional (ellipse/fade) but a
@@ -198,6 +210,7 @@ fn audit_one(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
     let mut rt=Box::new(Runtime::with_text(s,crate::view,SMALL,rune::Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
     settle(&mut rt);
     if open.is_some_and(|key|!pressed(&mut rt,key,name)){return;}
+    rt.pointer_leave();settle(&mut rt);
     let expected=match name {
         "routine-new"|"routine-edit"=>Some("routine-editor-name"),
         "routine-run"=>Some("routine-run-cancel"),
