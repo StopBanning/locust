@@ -937,6 +937,13 @@ pub(crate) fn with_marked_admission(store:&Store,marker:&str,send:impl FnOnce()-
     }
     answer
 }
+// The mounted fake engine uses the same durable guard as InProcess::send;
+// a lost reply after admission must not leave an unused permit in tests.
+#[cfg(any(test, feature="test-hooks"))]
+pub fn test_marked_admission(store:&Store, marker:&str,
+    send:impl FnOnce()->Result<crate::engine::Started,String>)->Result<crate::engine::Started,String>{
+    with_marked_admission(store,marker,send)
+}
 enum Settled { Found, FoundElsewhere, FoundMissing, NeverStarted }
 
 /// A pending send marker lives in its own stable operation-lock inode.

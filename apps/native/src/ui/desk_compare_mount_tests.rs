@@ -59,8 +59,8 @@ impl CompareWireEngine{
             lose_next:std::sync::atomic::AtomicBool::new(false),hold:Mutex::default()})
     }
 }
-impl locust_core::engine_api::EngineApi for CompareWireEngine{
-    fn send(&self,job:locust_core::native::Send,origin:locust_core::native::Origin)->Result<locust_core::engine::Started,String>{
+impl CompareWireEngine{
+    fn send_admitted(&self,job:locust_core::native::Send,origin:locust_core::native::Origin)->Result<locust_core::engine::Started,String>{
         use serde_json::json;
         let project=origin.folder.expect("recorded project");
         let mode=origin.mode.unwrap();
@@ -85,6 +85,14 @@ impl locust_core::engine_api::EngineApi for CompareWireEngine{
             "evidence":{"runtimeEventType":"fixture","redacted":true}}),None).unwrap();
         writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
         Ok(locust_core::engine::Started{conversation_id:mission.clone(),mode:mode.as_str().into(),turn:Some(mission)})
+    }
+}
+impl locust_core::engine_api::EngineApi for CompareWireEngine{
+    fn send(&self,job:locust_core::native::Send,origin:locust_core::native::Origin)->Result<locust_core::engine::Started,String>{
+        match origin.window_send_id.clone().filter(|marker|marker.starts_with("compare_send_v2_")){
+            Some(marker)=>locust_core::compare::test_marked_admission(&self.store,&marker,||self.send_admitted(job,origin)),
+            None=>self.send_admitted(job,origin),
+        }
     }
     fn running(&self)->Vec<String>{vec!["anchor-alias".into()]}
     fn running_missions_now(&self)->Result<Vec<String>,String>{self.live.lock().unwrap().clone()}
