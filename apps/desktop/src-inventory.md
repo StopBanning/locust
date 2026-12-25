@@ -194,9 +194,6 @@ This inventory contains every file under `src`, including ignored/generated file
 - `src/renderer/src/App.tsx` — Renders the main Locust shell, navigation, mission surfaces, and application-level state.
 - `src/renderer/src/approval-patch.test.ts` — Tests the approval patch behavior and its boundary cases.
 - `src/renderer/src/a-signed-out-teammate-is-not-idle.test.ts` — Tests the a signed out teammate is not idle behavior and its boundary cases.
-- `src/renderer/src/assets/fonts/ANTHROPIC-FONTS-LICENSE.txt` — Contains the license text for the bundled ANTHROPIC FONTS LICENSE font family.
-- `src/renderer/src/assets/fonts/AnthropicSans-Variable.woff2` — Stores the AnthropicSans Variable font asset used by the renderer.
-- `src/renderer/src/assets/fonts/AnthropicSerif-Variable.woff2` — Stores the AnthropicSerif Variable font asset used by the renderer.
 - `src/renderer/src/assets/fonts/GEIST-LICENSE.txt` — Contains the license text for the bundled GEIST LICENSE font family.
 - `src/renderer/src/assets/fonts/Geist-Medium.woff2` — Stores the Geist Medium font asset used by the renderer.
 - `src/renderer/src/assets/fonts/GeistMono-Medium.woff2` — Stores the GeistMono Medium font asset used by the renderer.

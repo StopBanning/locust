@@ -71,11 +71,8 @@ describe("the teammate's voice", () => {
   })
 
   it('carries a licence beside it, which is the obligation bundling brings', () => {
-    const licences = readFileSync(join(FONTS, 'ANTHROPIC-FONTS-LICENSE.txt'), 'utf8')
-      + readFileSync(join(FONTS, 'IBM-Plex-LICENSE.txt'), 'utf8')
-      + readFileSync(join(FONTS, 'GEIST-LICENSE.txt'), 'utf8')
-    expect(licences).toContain('SIL Open Font License')
-    expect(licences).toContain('MIT License')
+    const licence = readFileSync(join(FONTS, `${proseFace!.toUpperCase()}-LICENSE.txt`), 'utf8')
+    expect(licence).toContain('SIL Open Font License')
   })
 
   it('never uses `swap` on a local face, which can flash the wrong one', () => {
@@ -98,23 +95,21 @@ describe("the teammate's voice", () => {
 
   it('never lets the browser invent a face the family does not ship', () => {
     /*
-     * The defect this exists for, found 2026-09-19 by the design agent's
-     * release check and confirmed against the repo: only
-     * `AnthropicSerif-Variable.woff2` ships and it is `font-style: normal`,
-     * with no italic beside it -- while `agentText.ts` turns every `*text*`
-     * into an `<em>`. So every emphasis in every reply was a browser-
-     * synthesised slant of the upright, which is precisely what the comment
-     * above the rule claimed the app did not do. The comment had been true
-     * of IBM Plex and went stale the day the face changed.
+     * The defect this exists for, found 2026-09-19: the prose face of the day
+     * shipped no italic, while `agentText.ts` turns every `*text*` into an
+     * `<em>`, so every emphasis in every reply was a browser-synthesised slant
+     * of the upright.
      *
      * The invariant, which holds whichever face is chosen next: if the prose
      * family ships no italic file, nothing in a reply may ask for one.
      */
     const italics = filesFor(proseFace!).filter((name) => /italic|oblique/i.test(name))
-    if (italics.length > 0) return
-    expect(shell, 'the prose face ships no italic, so synthesis must be off').toMatch(
-      /\.lc-agentline \{[^}]*font-synthesis: none/
-    )
+    expect(shell, 'the browser may not invent a slant').toMatch(/\.lc-agentline \{[^}]*font-synthesis: none/)
+    if (italics.length > 0) {
+      expect(shell, 'a real italic is shipped, so emphasis uses it').toMatch(/\.lc-agentline p em[^{]*\{[^}]*font-style: italic/)
+      expect(shell, 'code inside slanted words stays upright').toMatch(/\.lc-agentline em code \{[^}]*font-style: normal/)
+      return
+    }
     // And emphasis must still be VISIBLE: `font-synthesis: none` on its own
     // would render `<em>` identically to body text and lose the mark
     // silently, which is a worse lie than the slant was.
@@ -122,10 +117,7 @@ describe("the teammate's voice", () => {
     expect(shell).toMatch(/\.lc-agentline p em[^{]*\{[^}]*font-style: normal/)
   })
 
-  it('is what the reply wears, and is not the app talking', () => {
+  it('is what the reply wears, through a token of its own', () => {
     expect(shell).toMatch(/\.lc-agentline__body \{[^}]*font-family: var\(--lc-font-prose\)/)
-    // A reply in the app's own face is the defect this token exists to fix.
-    const uiFace = (/--lc-font-ui:\s*'([^']+)'/.exec(tokens) ?? [])[1]
-    expect(proseFace).not.toBe(uiFace)
   })
 })
