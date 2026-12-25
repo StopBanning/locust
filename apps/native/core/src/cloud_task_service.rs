@@ -23,6 +23,22 @@ use crate::cloud_tasks::{
 
 const KEEP: usize = 200;
 static TASK_FILE_WRITE: Mutex<()> = Mutex::new(());
+// Refresh/diff of the same task across desktop and paired browser must
+// not run two provider commands at once. Distinct tasks remain independent.
+static TASK_READS: OnceLock<Mutex<std::collections::HashSet<(PathBuf,String)>>> = OnceLock::new();
+struct TaskRead((PathBuf,String));
+impl Drop for TaskRead {
+    fn drop(&mut self) {
+        TASK_READS.get_or_init(Default::default).lock().unwrap_or_else(|e|e.into_inner()).remove(&self.0);
+    }
+}
+fn task_read(file:&Path,id:&str)->Result<TaskRead,String>{
+    let key=(file.to_path_buf(),id.to_owned());
+    let mut active=TASK_READS.get_or_init(Default::default).lock().unwrap_or_else(|e|e.into_inner());
+    if !active.insert(key.clone()){return Err("That cloud task is already being read.".into());}
+    Ok(TaskRead(key))
+}
+
 
 const CLOUD_STREAM_DISCONNECTED: &str =
     "app-server stream disconnected: Cloud stream ended. Reopen the conversation to reconnect.";
@@ -331,6 +347,55 @@ impl<'a> CloudTaskService<'a> {
         self.read().into_iter().find(|t| t.task_id == task_id)
     }
 
+    fn desk_rows(&self) -> Result<Vec<CloudTask>,String> {
+        let Some(v)=crate::desk_reads::read_json(&self.file)? else{return Ok(vec![]);};
+        let rows=v.as_array().ok_or("The saved cloud tasks could not be read.")?;
+        if rows.len()>KEEP{return Err("The saved cloud tasks could not be read.".into());}
+        let mut ids=std::collections::HashSet::new();
+        rows.iter().map(|row|{
+            if ["taskId","url","runtime","repo","prompt","folder","createdAt"].iter().any(|key|!row[*key].is_string())
+                || !row["status"]["state"].as_str().and_then(CloudState::from_str_opt).is_some() {
+                return Err("The saved cloud tasks could not be read.".into());
+            }
+            let task=task_from_json(row).filter(|t|t.runtime=="codex"&&!t.folder.is_empty()&&!t.created_at.is_empty())
+                .ok_or("The saved cloud tasks could not be read.")?;
+            if !ids.insert(task.task_id.clone()){return Err("The saved cloud tasks could not be read.".into());}
+            Ok(task)
+        }).collect()
+    }
+
+    /// Read the exact workspace, never case-fold paths from other projects.
+    pub(crate) fn desk_list(&self,folder:&Path)->Result<Vec<CloudTask>,String>{
+        Ok(self.desk_rows()?.into_iter().filter(|t|Path::new(&t.folder)==folder).collect())
+    }
+    fn desk_task(&self,folder:&Path,id:&str)->Result<Option<CloudTask>,String>{
+        Ok(self.desk_list(folder)?.into_iter().find(|t|t.task_id==id))
+    }
+
+    // Explicit read requests only. Scope and record are checked before
+    // touching the existing maker runner; no start or land belongs here.
+    pub(crate) fn desk_refresh(&self,folder:&Path,id:&str)->Result<Option<CloudTask>,String>{
+        let _read=task_read(&self.file,id)?;
+        let Some(task)=self.desk_task(folder,id)? else{return Ok(None);};
+        let next=self.refresh_task(&task);
+        if next!=task {
+            let _guard=TASK_FILE_WRITE.lock().unwrap_or_else(|e|e.into_inner());
+            let mut rows=self.desk_rows()?;
+            let Some(row)=rows.iter_mut().find(|t|**t==task) else{return Err("That cloud task changed while it was being read.".into());};
+            *row=next.clone();
+            self.write(&rows)?;
+        }
+        if self.desk_task(folder,id)?.as_ref()!=Some(&next){return Err("That cloud task changed while it was being read.".into());}
+        Ok(Some(next))
+    }
+    pub(crate) fn desk_diff(&self,folder:&Path,id:&str)->Result<Option<String>,String>{
+        let _read=task_read(&self.file,id)?;
+        let Some(task)=self.desk_task(folder,id)? else{return Ok(None);};
+        let result=self.diff_task(&task);
+        if self.desk_task(folder,id)?.as_ref()!=Some(&task){return Err("That cloud task changed while it was being read.".into());}
+        Ok(result)
+    }
+
     pub fn list(&self, folder: Option<&str>) -> Vec<CloudTask> {
         let tasks = self.read();
         match folder {
@@ -345,6 +410,20 @@ impl<'a> CloudTaskService<'a> {
         }
     }
 
+    pub(crate) fn desk_repo(&self,folder:&Path)->Result<Option<String>,String>{
+        let ran=(self.git)(&["remote","get-url","origin"],folder).map_err(|_|"The project repository could not be read.")?;
+        Ok((ran.code==0).then(||crate::cloud_tasks::github_repo_of(&ran.stdout)).flatten())
+    }
+    pub(crate) fn desk_where(&self,folder:&Path)->Result<FolderOnGitHub,String>{
+        let failed=std::cell::Cell::new(false);
+        let where_=folder_on_github(folder,&|args,cwd|{
+            let ran=(self.git)(args,cwd);
+            if ran.is_err(){failed.set(true);}
+            ran
+        });
+        if failed.get(){return Err("The project repository could not be read.".into());}
+        Ok(where_)
+    }
     pub fn where_folder(&self, folder: &Path) -> FolderOnGitHub {
         folder_on_github(folder, &*self.git)
     }
@@ -556,30 +635,40 @@ impl<'a> CloudTaskService<'a> {
     }
 
     pub fn refresh(&self, task_id: &str) -> Option<CloudTask> {
+        let _read=task_read(&self.file,task_id).ok()?;
         let task = self.find(task_id)?;
-        if task.applied_at.is_some() || task.is_cloud_thread()
-            || !self.supports_legacy_cloud(Path::new(&task.folder))
-        {
-            return Some(task);
-        }
-        let Ok(ran) = (self.codex)(&["cloud", "status", task_id], Path::new(&task.folder)) else {
-            return Some(task);
-        };
-        let status = status_answer(&format!("{}\n{}", ran.stdout, ran.stderr));
-        if status.state == CloudState::Unknown {
-            return Some(task);
-        }
-        let next = CloudTask { status, ..task };
-        let _ = self.replace(&next);
+        let next=self.refresh_task(&task);
+        if next!=task {let _=self.replace(&next);}
         Some(next)
     }
 
+    fn refresh_task(&self, task:&CloudTask) -> CloudTask {
+        if task.applied_at.is_some() || task.is_cloud_thread()
+            || !self.supports_legacy_cloud(Path::new(&task.folder))
+        {
+            return task.clone();
+        }
+        let Ok(ran) = (self.codex)(&["cloud", "status", &task.task_id], Path::new(&task.folder)) else {
+            return task.clone();
+        };
+        let status = status_answer(&format!("{}\n{}", ran.stdout, ran.stderr));
+        if status.state == CloudState::Unknown {
+            return task.clone();
+        }
+        CloudTask { status, ..task.clone() }
+    }
+
     pub fn diff(&self, task_id: &str) -> Option<String> {
+        let _read=task_read(&self.file,task_id).ok()?;
         let task = self.find(task_id)?;
+        self.diff_task(&task)
+    }
+
+    fn diff_task(&self,task:&CloudTask)->Option<String>{
         if task.is_cloud_thread() || !self.supports_legacy_cloud(Path::new(&task.folder)) {
             return None;
         }
-        let ran = (self.codex)(&["cloud", "diff", task_id], Path::new(&task.folder)).ok()?;
+        let ran = (self.codex)(&["cloud", "diff", &task.task_id], Path::new(&task.folder)).ok()?;
         let has_diff = ran.stdout.lines().any(|l| l.starts_with("diff --git "));
         if ran.code == 0 && has_diff {
             Some(ran.stdout)
@@ -642,7 +731,7 @@ fn uncertain_start() -> CloudStartResult {
     }
 }
 
-fn task_to_json(task: &CloudTask) -> Value {
+pub(crate) fn task_to_json(task: &CloudTask) -> Value {
     let mut status = serde_json::Map::new();
     status.insert("state".into(), json!(task.status.state.as_str()));
     if let Some(title) = &task.status.title {

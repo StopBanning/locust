@@ -278,7 +278,7 @@ fn codex_side(s: &State) -> bool {
     !crate::claude_cloud_panel::claude_picked(s) || !s.cloud.codex.tasks.is_empty()
 }
 
-fn build_service(store: &Store, make: &Option<MakeCodex>) -> CloudTaskService<'static> {
+pub(super) fn build_service(store: &Store, make: &Option<MakeCodex>) -> CloudTaskService<'static> {
     match make {
         Some(make) => make(store),
         None => cloud_task_service::on_this_computer(store),

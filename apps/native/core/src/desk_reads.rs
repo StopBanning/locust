@@ -23,7 +23,7 @@ const MAX_READ: u64 = 4 * 1024 * 1024;
 
 /// Only absence falls through to the read-only Electron seed. A bad native
 /// receipt (including a directory or dangling link at its name) never does.
-fn read_json(path: &Path) -> Result<Option<Value>, String> {
+pub(crate) fn read_json(path: &Path) -> Result<Option<Value>, String> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Ok(meta) if meta.is_file() && meta.len() <= MAX_READ => {},
