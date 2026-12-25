@@ -56,16 +56,22 @@ fn job221_compare_operation_releases_after_panic_and_never_holds_other_compariso
 fn job221_unknown_send_marker_survives_lost_worker_and_never_grants_an_empty_receipt(){
     let f=Fixture::new();
     std::fs::create_dir_all(f.store.ledger_dir().unwrap()).unwrap();
+    let marker_a;
     {
         let mut op=begin_operation(&f.store,"cmp_unknown").unwrap();
-        op.begin_send("start-a").unwrap();
+        marker_a=op.begin_send("start-a").unwrap();
         op.begin_send("start-b").unwrap();
         op.finish_send("start-b").unwrap();
         assert!(op.has_uncertain());
         // a lost response leaves start-a pending even after a known reply
         // for another column, and the worker/process releases its lock.
     }
+    // The worker died but the engine still holds the admission. No
+    // timestamp, even one older than the previous cutoff, authorizes reask.
+    let engine_gate=AdmissionGate::open(&f.store,"cmp_unknown").unwrap();
+    assert!(engine_gate.allowed.contains(&marker_a));
     assert!(matches!(begin_operation(&f.store,"cmp_unknown"),Err(e) if e==UNKNOWN_COMPARISON));
+    drop(engine_gate);
     let marker=f.store.root().join("compare-operations").join("cmp_unknown.lock");
     let words=std::fs::read_to_string(&marker).unwrap();
     assert!(words.starts_with("begin start-a compare_send_"),"{words}");
@@ -91,9 +97,11 @@ fn job221_late_exact_column_marker_reconciles_once_and_unrelated_marker_never_cl
             &json!({"windowSendId":marker})).unwrap();
     };
     record("m_unrelated",&format!("{marker}-wrong"));
+    let gate=AdmissionGate::open(&f.store,&compare.compare_id).unwrap();
     assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
     assert!(store.get(&compare.compare_id).unwrap().unwrap().slots[0].mission_ids.is_empty());
     record("m_exact",&marker);
+    drop(gate);
     assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e.contains("earlier send was found")));
     drop(begin_operation(&f.store,&compare.compare_id).unwrap());
     let saved=store.get(&compare.compare_id).unwrap().unwrap();
@@ -110,9 +118,11 @@ fn pending(f:&Fixture,id:&str,key:&str,minutes:u128)->String{
     marker
 }
 
-// The engine was down when the ask was made. Nothing was sent, so the comparison must open again, Keep included.
+// Correct the former ten-minute assertion: absence of a ledger is proof
+// only when the engine cannot still admit that marker. A legacy marker
+// can never acquire the new owner-side permission retroactively.
 #[test]
-fn a_send_no_ledger_ever_carried_is_let_go_after_ten_minutes_and_not_before(){
+fn a_send_no_ledger_ever_carried_is_let_go_only_when_the_engine_cannot_admit_it(){
     let f=Fixture::new();
     std::fs::create_dir_all(f.store.ledger_dir().unwrap()).unwrap();
     let store=CompareStore::from_store(&f.store).unwrap();
@@ -121,14 +131,64 @@ fn a_send_no_ledger_ever_carried_is_let_go_after_ten_minutes_and_not_before(){
     let says=|key:&str,minutes:u128|{pending(&f,id,key,minutes);begin_operation(&f.store,id).err()};
     assert_eq!(says("start-a",9).as_deref(),Some(UNKNOWN_COMPARISON));
     assert_eq!(store.get(id).unwrap().unwrap().slots[0].refused,None);
+    // Even a legacy marker hours old was never protected by the new gate.
+    std::fs::write(f.store.root().join(OPERATIONS).join(format!("{id}.lock")),"").unwrap();
+    assert_eq!(says("start-a",600).as_deref(),Some(UNKNOWN_COMPARISON));
+    assert_eq!(store.get(id).unwrap().unwrap().slots[0].refused,None);
     std::fs::write(f.store.root().join(OPERATIONS).join(format!("{id}.lock")),"").unwrap();
     for key in ["start-a","draft","judge-1","judge-2"]{
-        assert_eq!(says(key,11).as_deref(),Some(NEVER_STARTED),"{key}");
+        let mut op=begin_operation(&f.store,id).unwrap();
+        let marker=op.begin_send(key).unwrap();drop(op);
+        // The same gate the engine consumes is currently idle. This
+        // recovery takes it and revokes permission before reopening.
+        assert_eq!(begin_operation(&f.store,id).err().as_deref(),Some(NEVER_STARTED),"{key}");
         assert!(begin_operation(&f.store,id).is_ok(),"{key}: the next press goes through");
+        let mut entered=false;
+        assert!(with_marked_admission(&f.store,&marker,||{entered=true;Ok(())}).is_err());
+        assert!(!entered,"a delayed request cannot start after the reopen");
     }
     let saved=store.get(id).unwrap().unwrap();
     assert_eq!(saved.slots[0].refused.as_deref(),Some(NEVER_STARTED));
     assert_eq!(saved.slots[1].refused,None);
+}
+
+#[test]
+fn job223_compare_owner_held_after_window_lost_and_dirty_ledger_never_grants_another_send(){
+    let f=Fixture::new();
+    let store=CompareStore::from_store(&f.store).unwrap();
+    let (compare,mut op)=store.create_guarded(input()).unwrap();
+    let id=&compare.compare_id;
+    let marker=op.begin_send("start-a").unwrap();
+    drop(op);
+    // Real owner entry consumes the permit and holds its gate across the
+    // callback, even after the window's operation lock was released.
+    let second_attempt=with_marked_admission(&f.store,&marker,||{
+        assert!(matches!(begin_operation(&f.store,id),Err(e) if e==UNKNOWN_COMPARISON));
+        assert!(with_marked_admission(&f.store,&marker,||panic!("the same marker was admitted twice")).is_err());
+        Ok(())
+    });
+    assert!(second_attempt.is_ok());
+    let dir=f.store.ledger_dir().unwrap();std::fs::create_dir_all(&dir).unwrap();
+    let dirty=dir.join("m_unreadable.jsonl");std::fs::write(&dirty,b"damaged header").unwrap();
+    assert!(matches!(begin_operation(&f.store,id),Err(e) if e==UNKNOWN_COMPARISON));
+    std::fs::remove_file(&dirty).unwrap();
+    // No marker in a now-readable ledger and no live admission lock:
+    // the owner cannot start it later, even if its reply was lost.
+    assert!(matches!(begin_operation(&f.store,id),Err(e) if e==NEVER_STARTED));
+    assert!(begin_operation(&f.store,id).is_ok());
+    assert!(with_marked_admission(&f.store,&marker,||panic!("a consumed marker was revived")).is_err());
+}
+
+#[test]
+fn job223_first_compare_never_entered_can_reopen_without_a_ledger_directory(){
+    let f=Fixture::new();let store=CompareStore::from_store(&f.store).unwrap();
+    let (compare,mut op)=store.create_guarded(input()).unwrap();
+    let marker=op.begin_send("start-a").unwrap();drop(op);
+    let dir=f.store.ledger_dir().unwrap();
+    if dir.exists(){std::fs::remove_dir_all(dir).unwrap();}
+    assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e==NEVER_STARTED));
+    assert!(begin_operation(&f.store,&compare.compare_id).is_ok());
+    assert!(with_marked_admission(&f.store,&marker,||panic!("an old request entered")).is_err());
 }
 
 // A judge or a draft that did start is never put in the comparison by guesswork, and never keeps it closed.
