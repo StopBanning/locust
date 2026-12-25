@@ -398,3 +398,26 @@ fn job226_room_answer_long_model_wraps_with_its_own_column(){
     assert!(inside(open.rect,card.rect,true),"answer action remains in its own column");
     assert!(rt.layout_audit().iter().find(|p|p.path==open.path).unwrap().centre_hits,"the actual centre reaches this answer");
 }
+
+/// Optional focused default geometry manifest: in the independent mutation
+/// build run this once without a fault and once with only the old layout
+/// restored. These are actual drawn boxes at the ordinary 1215x800 startup
+/// size, not a new picture lock. Compare only the affected room's elements.
+#[test]
+fn job226_room_default_geometry_manifest(){
+    let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut rt=room_window_for_fit(false,false);
+    rt.set_viewport((1215.0,800.0),1.0);settle(&mut rt);
+    let elements=rt.elements();
+    let post=elements.iter().find(|e|e.key.as_deref()==Some("room-post-audit-room-post")).expect("actual room post");
+    let prefix=format!("{}/",post.path);
+    for e in elements.iter().filter(|e|!e.exiting && e.path.starts_with(&prefix)) {
+        let relevant=e.text_style.is_some() || e.key.as_deref().is_some_and(|k|
+            k.starts_with("room-posthead-face-")||k.starts_with("room-answer-")||k.starts_with("room-post-time-"));
+        if !relevant || e.opacity<=0.01 {continue;}
+        let rect=[e.rect[0]-post.rect[0],e.rect[1]-post.rect[1],e.rect[2],e.rect[3]];
+        let label=e.key.as_deref().unwrap_or("unkeyed");
+        let words=e.text.as_deref().unwrap_or("").replace(['\n','\t']," ");
+        eprintln!("LAYOUT_GEOMETRY\t{label}\t{words}\t{:?}",rect);
+    }
+}
