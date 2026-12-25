@@ -28,7 +28,7 @@ impl PngCache {
     // Each prepared reply already owns its Arc, so this is only a memo of reusable renderings.
     // Never make a drawing disappear to stay within a cache budget.
     fn keep(&mut self, key: u64, entry: PngEntry, count: usize, byte_limit: usize) {
-        if self.images.contains_key(&key) || count == 0 || entry.0.len() > byte_limit { return; }
+        if self.images.contains_key(&key) || entry.0.len() > byte_limit { return; }
         while self.images.len() >= count || self.bytes.saturating_add(entry.0.len()) > byte_limit {
             let Some(old) = self.order.pop_front() else { return };
             if let Some(discarded) = self.images.remove(&old) { self.bytes -= discarded.0.len(); }
@@ -646,6 +646,9 @@ fn job225_math_memo_keeps_its_budget_without_dropping_a_prepared_reply() {
     assert!(!cache.images.contains_key(&1));
     assert_eq!(&prepared[..8], b"\x89PNG\r\n\x1a\n");
     assert_eq!(cache.bytes, 6);
+    cache.keep(3, small(9), 3, budget);
+    assert_eq!(cache.images.get(&3).unwrap().0.as_ref(), &[3,3,3]);
+    assert_eq!(cache.bytes, 6);
     // A new entry at the row cap removes the oldest remaining row, not the latest one.
     cache.keep(4, small(4), 2, budget);
     assert_eq!(cache.images.len(), 2);
@@ -654,4 +657,18 @@ fn job225_math_memo_keeps_its_budget_without_dropping_a_prepared_reply() {
     cache.keep(5, (Arc::<[u8]>::from(vec![0; budget + 1]), 0.0), 2, budget);
     assert!(!cache.images.contains_key(&5));
     assert_eq!(cache.bytes, 6);
+}
+
+#[cfg(test)]
+#[test]
+fn job225_math_renderer_records_the_actual_image_in_the_budget() {
+    let tex = "x_{225017}^2";
+    let key = tex_key(tex, false, true);
+    let drawn = render_png(tex, false, true).expect("draw");
+    let cache = cache_map();
+    let cache = cache.as_ref().expect("renderer memo");
+    assert!(cache.order.contains(&key));
+    assert!(cache.images.get(&key).is_some_and(|(bytes, _)| Arc::ptr_eq(bytes, &drawn)));
+    assert!(cache.bytes >= drawn.len());
+    assert!(cache.bytes <= MAX_RETAINED_PNG_BYTES);
 }
