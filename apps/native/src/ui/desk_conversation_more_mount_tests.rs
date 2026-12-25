@@ -8,7 +8,7 @@ impl locust_core::engine_api::EngineApi for CConversationEngine {
     fn send(&self,job:locust_core::native::Send,origin:locust_core::native::Origin)->Result<locust_core::engine::Started,String>{
         use serde_json::json;
         self.calls.lock().unwrap().push(json!({"kind":"send","teammate":job.teammate.id,"prompt":job.prompt,
-            "origin":origin.started_by,"mode":origin.mode.map(|m|m.as_str()),"folder":origin.folder}));
+            "origin":origin.started_by,"mode":origin.mode.map(|m|m.as_str()),"folder":origin.folder,"effort":job.effort}));
         if self.lost.load(Ordering::Acquire){return Err("Locust's engine did not answer: fixture".into());}
         let mission=format!("m_c_received_{}",self.calls.lock().unwrap().len());
         let mode=origin.mode.unwrap_or_default().as_str();
@@ -65,7 +65,7 @@ fn job221_c_window(store:locust_core::store::Store,relay:&FakeRelay,project:&std
     ],"missionOwners":{"m_c_source":"t_source"},"settings":{}})).unwrap();
     let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"m_c_source","Original question",
         "actual-model","fixture","codex",&[],None,&json!({"mode":"ask","sandbox":"read-only",
-            "workspaceId":locust_core::people::workspace_id(project)})).unwrap();
+            "workspaceId":locust_core::people::workspace_id(project),"effort":"medium"})).unwrap();
     writer.append("run.started",json!({"runtimeThreadId":"fixture-session"}),None).unwrap();
     writer.append("message.delta",json!({"itemId":"reply","operation":"replace","text":"The source final words","final":true}),None).unwrap();
     if !running { writer.append("run.completed",json!({"runtimeThreadId":"fixture-session","process":{"exitCode":0}}),None).unwrap(); }
@@ -113,7 +113,7 @@ fn job221_c_tags_and_side_questions_keep_the_recorded_scope_and_unknown_is_not_r
     pump_until(&mut rt,"mismatch",|_|job219_desk_answer(&relay,&browser,"mismatch").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"mismatch")["ok"],false);
     assert_eq!(engine.calls.lock().unwrap().len(),1);
-    let side=|id:&str,of:&str|json!({"kind":"call","id":id,"channel":"side:ask","args":json!([of,"A side question",1]).to_string()});
+    let side=|id:&str,of:&str|json!({"kind":"call","id":id,"channel":"side:ask","args":json!([of,"  A side question  ",0]).to_string()});
     desk_frame(&relay,&browser,4,json!([side("side","m_c_source")]));
     pump_until(&mut rt,"side",|_|job219_desk_answer(&relay,&browser,"side").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"side"),json!({"ok":true,"data":{"missionId":"m_c_received_2","runId":"run_m_c_received_2"}}));
@@ -122,6 +122,8 @@ fn job221_c_tags_and_side_questions_keep_the_recorded_scope_and_unknown_is_not_r
         assert_eq!(calls[1]["origin"],json!({"kind":"side","of":"m_c_source","question":1}));
         assert_eq!(calls[1]["mode"],"ask");
         assert_eq!(calls[1]["teammate"],"t_source");
+        assert_eq!(calls[1]["prompt"],"A side question");
+        assert_eq!(calls[1]["effort"],"medium");
     }
     engine.lost.store(true,Ordering::Release);
     let lost=side("lost","m_c_source");
