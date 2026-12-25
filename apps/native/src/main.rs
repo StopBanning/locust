@@ -3453,6 +3453,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= cloud_window::poll(s, cloud_window::FRAME_DRAWN.load(std::sync::atomic::Ordering::Acquire));
     changed |= s.handoff_glances.expire(now);
     changed |= teammate_faces::tick(s, now);
+    poll_visual_tail(s, now, stood, changed, tx)
+}
+
+// The production visual work after the non-demo data poll. The mounted
+// idle audit also exercises this exact road with synthetic fixture data,
+// without installing or calling account, cloud or ledger readers.
+fn poll_visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: &mut Tx) -> bool {
     cover_watch::observe(s, now, rune::last_input());
     s.bot_stage.set_awake(cover_watch::awake_until(s, now));
     changed |= s
@@ -4330,7 +4337,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let _memo = s.view_memo.open();
     // The sidebar says so as it draws a shimmering title (`ViewMemo::drew_shimmer`); none drawn, none shimmers.
     s.view_memo.set_shimmer(false);
-    s.scout.watch_drawn.set(false);
+    s.scout.watch_drawn.set(0);
     // Electron's main.tsx:25 installs the pointer/keyboard modality before any component handles a key.
     cx.focus_on_activation_keys();
     #[cfg(test)]
@@ -5753,6 +5760,12 @@ mod reading_font_tests;
 #[cfg(test)]
 #[path = "ui/layout_audit_tests.rs"]
 mod layout_audit_tests;
+#[cfg(test)]
+#[path = "ui/wake_audit_tests.rs"]
+mod wake_audit_tests;
+#[cfg(test)]
+#[path = "ui/keyboard_audit_tests.rs"]
+mod keyboard_audit_tests;
 
 #[cfg(test)]
 #[path = "ui/tests.rs"]

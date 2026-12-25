@@ -1,0 +1,581 @@
+//! Mounted idle audit: follow only requests the real Runtime makes for the next
+//! frame, never advance an idle scene with a synthetic display-link pulse.
+use super::*;
+use rune::{Runtime,Tx};
+use std::collections::BTreeMap;
+use std::hash::{Hash,Hasher};
+
+const MINUTE:f64=60.0;
+const FRAME:f64=1.0/60.0;
+// This is a dense-wake witness, not a fictional count over 60 seconds. A
+// spinner asking for every frame is fully identified in a short sample. Only
+// quiet/sparse scenes follow their exact deadlines for a whole minute.
+const DENSE_LIMIT:usize=12;
+const MAX_EVENTS:usize=64;
+
+fn geometry(rt:&Runtime<State>)->BTreeMap<String,[f32;5]> {
+    rt.elements().into_iter().filter(|e|!e.exiting&&e.visible[2]>0.5&&e.visible[3]>0.5)
+        .map(|e|(e.path,[e.rect[0],e.rect[1],e.rect[2],e.rect[3],e.scale])).collect()
+}
+
+fn paint_signature(rt:&Runtime<State>)->u64 {
+    let mut hash=std::collections::hash_map::DefaultHasher::new();
+    rt.instances.len().hash(&mut hash);
+    for i in &rt.instances {
+        for v in [i.rect,i.radii,i.fill,i.border,i.params,i.uv,i.clip] {
+            for n in v {n.to_bits().hash(&mut hash);}
+        }
+        i.fade.hash(&mut hash);
+    }
+    hash.finish()
+}
+
+// The actual cover's existing test clock must follow the same simulated
+// time as main::poll (instead of relying on wall seconds during compilation).
+fn frame(rt:&mut Runtime<State>,dt:f64)->(bool,Vec<(&'static str,u32,bool,std::time::Duration)>) {
+    home_panel::COVER_CLOCK.with(|v|v.set(Some(1000.0+rt.clock+dt)));
+    Tx::audit_wakes(||rt.frame(dt))
+}
+struct CoverClock(Option<f64>,Option<f64>);
+impl CoverClock {
+    fn new()->Self {
+        let cover=home_panel::COVER_CLOCK.with(|v|v.get());
+        let labels=crate::LABEL_WALL_BASE.with(|v|v.replace(Some(1_800_000_000.0)));
+        Self(cover,labels)
+    }
+}
+impl Drop for CoverClock {
+    fn drop(&mut self){home_panel::COVER_CLOCK.with(|v|v.set(self.0));crate::LABEL_WALL_BASE.with(|v|v.set(self.1));}
+}
+
+#[derive(Default)]
+struct Walk {
+    frames:usize, draws:usize, commits:u64, dense:bool,
+    asks:BTreeMap<(&'static str,u32,bool),(usize,f64,f64)>,
+    timers:[usize;3],
+    animations:BTreeMap<&'static str,usize>,
+    tracks:BTreeMap<(String,u16),usize>,
+    geometry_changes:BTreeMap<String,usize>,
+    loops:BTreeMap<String,(bool,bool)>,
+}
+impl Walk {
+    fn ask(&mut self,reqs:Vec<(&'static str,u32,bool,std::time::Duration)>) {
+        for (file,line,paint,duration) in reqs {
+            let delay=duration.as_secs_f64();
+            let at=self.asks.entry((file,line,paint)).or_insert((0,delay,delay));
+            at.0+=1;at.1=at.1.min(delay);at.2=at.2.max(delay);
+        }
+    }
+    fn loops(&mut self,rt:&Runtime<State>) {
+        for e in rt.elements().into_iter().filter(|e|e.loop_phase.is_some()) {
+            let drawn=e.opacity>1.0/255.0&&e.visible[2]>0.5&&e.visible[3]>0.5&&!e.inert&&!e.exiting;
+            let old=self.loops.entry(e.path).or_insert((false,false));
+            old.0|=drawn;old.1|=e.moving;
+        }
+    }
+}
+
+#[inline(never)]
+fn walk_minute(rt:&mut Runtime<State>,name:&str,mode:&str) -> Walk {
+    let start=rt.clock;let end=start+MINUTE;
+    let mut out=Walk::default();let mut consecutive=0usize;
+    let mut paint=paint_signature(rt);let commits=rt.stats.commits;
+    let original_geometry=(mode=="reduced").then(||geometry(rt));
+    out.loops(rt);
+    while out.frames<MAX_EVENTS {
+        let wake=rt.wake_deadline();
+        let moving=rt.animating||rt.live_pending();
+        let Some(target)=wake.into_iter().chain(moving.then_some(rt.clock+FRAME)).min_by(f64::total_cmp) else {break;};
+        if target>end{break;}
+        let delays=rt.wake_audit_deadlines();
+        let next=target.max(rt.clock+FRAME);
+        if next>end {break;}
+        for (i,due) in delays.into_iter().enumerate(){if due.is_some_and(|d|d<=next+1e-8){out.timers[i]+=1;}}
+        consecutive=if next-rt.clock<0.20{consecutive+1}else{0};
+        let dt=next-rt.clock;
+        let (_,requests)=frame(rt,dt);
+        out.ask(requests);out.frames+=1;
+        let lanes=rt.wake_audit_animations();
+        if mode!="normal"&&lanes.contains(&"tracks") {
+            // This is the store's actual sampled tracks, not an inference
+            // from a moving element's descendants or a painted shape.
+            for (track,node,prop) in rt.scene.store().touched_tracks() {
+                if !rt.scene.store().is_active(track){continue;}
+                if let Some((path,_))=rt.element_path(node) {*out.tracks.entry((path.to_owned(),prop.0)).or_default()+=1;}
+            }
+        }
+        for source in lanes{*out.animations.entry(source).or_default()+=1;}
+        if let Some(original)=&original_geometry {
+            for (path,rect) in geometry(rt) {
+                if original.get(&path).is_some_and(|old|rect.iter().zip(old).any(|(a,b)|(a-b).abs()>0.05)) {
+                    *out.geometry_changes.entry(path).or_default()+=1;
+                }
+            }
+        }
+        let new_paint=paint_signature(rt);
+        out.draws+=usize::from(new_paint!=paint);paint=new_paint;
+        if consecutive>=if mode=="normal"{6}else{DENSE_LIMIT} {out.dense=true;break;}
+    }
+    out.loops(rt);
+    out.commits=rt.stats.commits-commits;
+    let complete=!out.dense&&out.frames<MAX_EVENTS;
+    eprintln!("WAKE_CASE\t{name}\t{mode}\t{}\t{}\t{}\t{}\t{}\t{:?}\t{:?}",out.frames,out.draws,out.commits,if complete{MINUTE}else{rt.clock-start},if complete{"complete"}else{"dense-or-capped"},out.timers,rt.wake_audit_deadlines().map(|d|d.map(|v|v-rt.clock)));
+    for ((file,line,paint),(count,least,most)) in &out.asks {
+        // Rust dependency paths may contain a local prefix. Print only the source-relative suffix.
+        let file=file.split_once("apps/native/").map_or_else(||file.split_once("vendor/rune/").map_or(*file,|(_,p)|p),|(_,p)|p);
+        eprintln!("WAKE_SOURCE\t{name}\t{mode}\t{file}:{line}\t{}\t{count}\t{least:.6}\t{most:.6}",if *paint{"paint"}else{"data"});
+    }
+    for (lane,count) in &out.animations {eprintln!("WAKE_ANIMATION\t{name}\t{mode}\t{lane}\t{count}");}
+    for ((path,prop),count) in &out.tracks {eprintln!("WAKE_TRACK\t{name}\t{mode}\t{path}\t{prop}\t{count}");}
+    for (path,count) in &out.geometry_changes {eprintln!("WAKE_GEOMETRY_MOVE\t{name}\t{mode}\t{path}\t{count}");}
+    if out.frames>0 {
+        for (path,(drawn,moving)) in &out.loops {
+            if *moving {eprintln!("WAKE_LOOP\t{name}\t{mode}\t{drawn}\t{path}");}
+        }
+    }
+    out
+}
+
+fn poll_fixture(s:&mut State,now:f64,tx:&mut Tx)->bool {
+    let stood=s.frame_clock;
+    assert!(s.demo,"fixture may not enter the real data road");
+    let changed=crate::poll(s,now,tx);
+    crate::poll_visual_tail(s,now,stood,changed,tx)
+}
+
+// Preserve the unrelated picture fixture's original activity, rather than
+// drive a working rig through an artificial finish/reduced-motion cycle and
+// then mislabel its finite settling as idle. This is the same actual scene
+// mounted once, with its own cards and active conversations unchanged.
+struct SampleWork {
+    retired:bool,
+    retired_busy:bool,
+    argon_busy:Option<bool>,
+    seen:Vec<String>,
+    cover:Option<locust_core::cover_activity::CoverActivity>,
+    lit_count:u32,
+}
+impl SampleWork {
+    fn quiet(s:&mut State)->Self {
+        let argon_work=s.recent.iter().any(|r|r.id!="sample-2"&&r.teammate.eq_ignore_ascii_case("argon")&&(r.state=="running"||r.state=="starting"))
+            ||s.ledger.as_ref().is_some_and(|p|p.header.id=="argon"&&p.snapshot.running)
+            ||s.flight.as_ref().is_some_and(|f|f.teammate_id=="argon")
+            ||s.seen_live.iter().any(|id|id!="sample-2"&&s.mission_owners.get(id).is_some_and(|owner|owner=="argon"));
+        let saved=Self{
+            retired:s.recent.iter().any(|r|r.id=="sample-2"&&r.teammate=="Argon"&&r.state=="running"),
+            retired_busy:!argon_work&&s.teammates.iter().any(|t|t.id=="argon"&&t.busy),
+            argon_busy:s.teammates.iter().find(|t|t.id=="argon").map(|t|t.busy),
+            seen:s.seen_live.clone(),cover:s.cover.take(),lit_count:s.home.cover_lit_count,
+        };
+        if saved.retired {
+            if let Some(row)=s.recent.iter_mut().find(|r|r.id=="sample-2"){row.state="completed".into();}
+            s.seen_live.retain(|id|id!="sample-2");
+        }
+        if saved.retired_busy {
+            if let Some(argon)=s.teammates.iter_mut().find(|t|t.id=="argon"){argon.busy=false;}
+        }
+        s.reduced_motion.set(false);
+        // A ready cover after its first finite power-on has no light track
+        // waiting. Preserve the actual normal sample's initial receipt below.
+        if crate::pages::is(s,crate::pages::Page::Home)&&s.settings_panel.agents.is_some()&&s.home.cover_lit_count==0 {
+            s.home.cover_lit_count=1;
+        }
+        crate::cover_watch::observe(s,-60.0,rune::last_input());
+        saved
+    }
+    fn restore(self,s:&mut State) {
+        if self.retired {
+            if let Some(row)=s.recent.iter_mut().find(|r|r.id=="sample-2"){row.state="running".into();}
+            s.seen_live=self.seen;
+        }
+        if self.retired_busy {
+            if let Some(argon)=s.teammates.iter_mut().find(|t|t.id=="argon") {argon.busy=self.argon_busy.unwrap_or(false);}
+        }
+        s.cover=self.cover;
+        s.home.cover_lit_count=self.lit_count;
+    }
+}
+
+fn actual_work(s:&State)->bool {
+    crate::turn_running(s)||s.recent.iter().any(|r|r.state=="running"||r.state=="starting")||!s.seen_live.is_empty()||s.teammates.iter().any(|t|t.busy)
+}
+// DecisionCard is a finished turn awaiting a person's answer. The waiting
+// face's actual CSS eyes (`lcStare`, shell.css:15704; face_motion Waiting)
+// remain visibly active, distinct from an unattended idle teammate. The
+// New teammate/Look editor preview is explicitly working/full in Electron
+// (NewTeammateDialog.tsx:515); the actual preview, not the whole modal, owns it.
+fn visible_deliberate_face(rt:&Runtime<State>)->bool {
+    use locust_core::bot_rig::FaceActivity;
+    let elements=rt.elements();
+    let on=|e:&rune::ElementInfo|!e.inert&&!e.exiting&&e.opacity>0.01&&e.visible[2]>0.5&&e.visible[3]>0.5;
+    let decision=elements.iter().any(|e|on(e)&&e.key.as_deref()==Some("decision-card"));
+    elements.iter().any(|e|{
+        if !on(e){return false;}
+        let Some(slot)=e.key.as_deref().and_then(|key|key.strip_prefix("bot-"))else{return false;};
+        let activity=rt.state.bot_stage.desired_activity(slot);
+        (slot=="team-look-preview"&&activity==Some(FaceActivity::Working))
+            || (decision&&activity==Some(FaceActivity::Waiting)&&(slot.starts_with("rail-")||slot.starts_with("roster-")||slot.starts_with("thread-")))
+    })
+}
+
+fn reviewed_visible_loop(idle:&Walk)->bool {
+    idle.loops.iter().any(|(path,(visible,moving))|*visible&&*moving&&(
+        path.ends_with("/titlebar-working-dot")||path.contains("/rail-codec/")||path.contains("/thread-header-face")
+        ||path.contains("/stop-beam-canvas")||path.contains("/home-cover-beam-light")||path.contains("/home-cover-bot-")
+        ||path.ends_with("/boot-glass")||path.ends_with("/boot-sweep")||path.ends_with("/pulse")
+        ||path.contains("/spark-glyph-")||path.contains("/cloud-setup-active-dot-")
+    ))
+}
+
+#[inline(never)]
+fn audit_mounted(name:&str,rt:&mut Runtime<State>,saved:SampleWork,opened_by_press:bool) {
+    // Demo mode guards the entry to real storage/transport/setup. Use the
+    // application's production callback and the shared real visual tail.
+    assert!(rt.state.demo&&rt.state.browser.initialized);
+    // The dialog opener was a real key/button; this quiet variant represents
+    // the same open dialog sixty seconds after that input, not a new press.
+    let rested_at=rt.clock-60.0;
+    rt.state.cover=None;
+    crate::cover_watch::observe(&mut rt.state,rested_at,rune::last_input());
+    rt.poll=Some(poll_fixture);
+    rt.settle_all();frame(rt,FRAME);frame(rt,FRAME);rt.settle_all();frame(rt,FRAME);frame(rt,FRAME);
+    if opened_by_press {
+        // The real routine dialog button opened an entrance transition.
+        // Allow only its actual finite retained tracks to finish before
+        // asking about idle. Do not advance any timer or declarative loop.
+        let mut frames=0;
+        while frames<12&&rt.animating&&rt.wake_deadline().is_none()&&rt.wake_audit_animations()==["tracks"] {
+            let (_,requests)=frame(rt,FRAME);frames+=1;
+            assert!(requests.is_empty(),"{name}: a finishing dialog track asked a new timer: {requests:?}");
+        }
+        if frames>0 {eprintln!("WAKE_SETTLE\t{name}\tactual opener's finite tracks\t{frames}");}
+    }
+    let idle=walk_minute(rt,name,"idle");
+    if std::env::var_os("LOCUST_WAKE_DIAGNOSTIC").is_none(){
+        let work=actual_work(&rt.state);
+        let visible_work_face=work&&rt.state.bot_stage.active_count()>0;
+        let visible_live=work&&(rt.state.live_word_on_screen||rt.state.live_clock_on_screen);
+        let owned=reviewed_visible_loop(&idle)||visible_work_face||visible_live||visible_deliberate_face(rt);
+        if idle.dense {
+            assert!(owned,"{name}: repeated frame without a reviewed visible owner: {:?}, asks {:?}",idle.animations,idle.asks);
+        }
+        if !owned {
+            let timed_receipt=rt.elements().iter().any(|e|!e.inert&&e.opacity>0.01&&e.visible[2]>0.5&&e.visible[3]>0.5&&matches!(e.key.as_deref(),Some("home-card-watch"|"scout-watching-receipt")));
+            let mut named_due=false;
+            for ((file,_line,paint),(count,least,most)) in &idle.asks {
+                let minute=!*paint&&file.ends_with("scout_cards.rs")&&timed_receipt&&*count<=1&&*least>=59.9&&*most<=60.1;
+                let find=!*paint&&file.ends_with("thread_find_bar.rs")&&rt.state.find_open&&*count<=2&&*most<=0.05;
+                let snooze=!*paint&&file.ends_with("sidebar.rs")&&*count<=1&&*most>0.0
+                    &&rt.state.org.settled.values().any(|e|e.until.is_some());
+                named_due|=minute||find||snooze;
+                assert!(minute||find||snooze,"{name}: quiet owner asks an unexplained wake {file} {count} {least} {most}");
+            }
+            if !named_due&&!timed_receipt&&!rt.state.find_open {
+                assert_eq!(idle.frames,0,"{name}: quiet scene still has a frame/timer without an owner");
+            }
+        }
+    }
+    // The original full picture state, including the unrelated sample run,
+    // now gets its own active and reduced-motion measurement.
+    rt.update(|s,_|saved.restore(s));rt.settle_all();frame(rt,FRAME);frame(rt,FRAME);
+    let _normal=walk_minute(rt,name,"normal");
+    rt.set_system_reduced_motion(true);rt.settle_all();
+    frame(rt,FRAME);frame(rt,FRAME);
+    // The preference toggle may finish an existing finite track. Keep that
+    // measurement separate from the fresh-preference Job164 witness below;
+    // don't use another settle_all to hide a real repeated animation.
+    let reduced=walk_minute(rt,name,"reduced");
+    if std::env::var_os("LOCUST_WAKE_DIAGNOSTIC").is_none(){assert!(!reduced.dense,"{name}: reduced motion still drives a frame-rate chain");}
+}
+
+use super::layout_audit_tests::{routine_fixture,compared_fixture,room_fixture,scout_fixture};
+
+#[inline(never)]
+fn mount(name:&str,fixture:impl FnOnce(&mut State),open:Option<&str>){
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let _clock=CoverClock::new();
+    home_panel::COVER_CLOCK.with(|v|v.set(Some(1000.0)));
+    locust_core::teammate_tooltip::remember_own_models(std::iter::empty());
+    let mut s=State::default();fixture(&mut s);
+    s.demo=true;s.browser.initialized=true;
+    let saved=SampleWork::quiet(&mut s);
+    let dark=s.appearance.unwrap_or(true);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1120.0,720.0),rune::Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.settle_all();rt.frame(FRAME);
+    if let Some(key)=open {
+        let Some((x,y))=rt.find(key) else {eprintln!("WAKE_INACCESSIBLE\t{name}\t{key}");return;};
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();rt.frame(FRAME);
+    }
+    rt.pointer_leave();rt.settle_all();rt.frame(FRAME);
+    audit_mounted(name,&mut rt,saved,open.is_some());
+}
+
+fn named(shard:usize){
+    for (i,(name,scene)) in SCENES.iter().enumerate(){
+        if i%12!=shard {continue;}
+        if name.starts_with("replay"){eprintln!("WAKE_INACCESSIBLE\t{name}\tsaved exchange not a fixture");continue;}
+        mount(name,*scene,None);
+    }
+}
+macro_rules! shards {($($name:ident=$n:expr),*)=>{$(#[test]fn $name(){named($n);})*}}
+shards!(job227_wake_sweep_00=0,job227_wake_sweep_01=1,job227_wake_sweep_02=2,
+    job227_wake_sweep_03=3,job227_wake_sweep_04=4,job227_wake_sweep_05=5,
+    job227_wake_sweep_06=6,job227_wake_sweep_07=7,job227_wake_sweep_08=8,
+    job227_wake_sweep_09=9,job227_wake_sweep_10=10,job227_wake_sweep_11=11);
+
+#[test]
+fn job227_wake_sweep_settings(){
+    for page in settings_pages::SETTINGS_PAGES {
+        let name=format!("settings:{}",page.id.as_str());
+        mount(&name,|s|{
+            team_scene(s);pages::show(s,pages::Page::Settings);
+            s.settings_panel.page=Some(page.id);
+        },None);
+    }
+}
+
+#[test]
+fn job227_wake_sweep_dialogs(){
+    for (name,key) in [("routine-new","routine-new"),("routine-edit","routine-edit-rt_review"),
+        ("routine-run","routine-run-rt_review"),("routine-templates","routine-templates-open"),("routine-export","routine-export-rt_review")]{
+        mount(name,routine_fixture,Some(key));
+    }
+    mount("feedback",|s|{team_scene(s);s.feedback_dialog.suppress_os_open=true;feedback_dialog::open(s,None);},None);
+    mount("quit-guard",|s|{team_scene(s);s.quit_guard.open=true;s.quit_guard.message="A teammate is still working.".into();s.quit_guard.detail="Synthetic detail".into();},None);
+    mount("new-teammate",|s|{people_scene(s);people_panel::edit(s,None);},None);
+    mount("tune",|s|{team_scene(s);s.tune_card=Some(tune_teammate::sample_card("codex"));},None);
+    mount("import",|s|{
+        use locust_core::session_import::{ImportRuntime,ImportableSession};
+        team_scene(s);s.import_dialog.open=true;
+        s.import_dialog.sessions=Some(vec![ImportableSession{runtime:ImportRuntime::Claude,session_id:"synthetic".into(),title:"A sample session".into(),cwd:"/sample/workspace".into(),folder_name:"workspace".into(),updated_at:"2026-11-29T14:00:00Z".into(),bytes:10,open_now:false,folder_missing:false}]);
+    },None);
+}
+#[test]
+fn job227_wake_sweep_panels(){
+    mount("compare-list",|s|{compared_fixture(s,false);s.compare.active_id=None;},None);
+    mount("compare-three-columns",|s|compared_fixture(s,false),None);
+    mount("compare-blind-three-columns",|s|compared_fixture(s,true),None);
+    mount("room-list",|s|room_fixture(s,true),None);
+    mount("room-conversation",|s|room_fixture(s,false),None);
+    mount("room-side-by-side",|s|{room_fixture(s,false);s.rooms.side_by_side=true;},None);
+    mount("new-room",|s|{team_scene(s);room_screen::open_new(s);},None);
+    mount("side-chat",|s|{ledger_transcript_scene(s);s.side_chat=Some(side_chat::presentation_side_fixture("audit-side"));},None);
+    mount("terminal-command",terminal_panel::seed_command_scene,None);
+    mount("scout-ready-card",scout_fixture,None);
+    mount("scout-invite",|s|{scout_fixture(s);s.scout.invite_open=true;},None);
+    mount("scout-settings",|s|{scout_fixture(s);pages::show(s,pages::Page::Settings);s.settings_panel.page=Some(settings_pages::SettingsPageId::App);},None);
+    mount("group-settings",|s|{org_sidebar_scene(s);if let Some(group)=s.org.groups.first(){let id=group.group_id.clone();group_settings_dialog::open(s,&id);}},None);
+    mount("folder-confirmation",|s|{team_scene(s);s.home.folder_path=Some("/".into());folder_confirmation::hold_send(s);},None);
+}
+
+#[inline(never)]
+fn running_compare()->Box<Runtime<State>>{
+    let mut s=crate::working_spark::working_spark_tests::benchmark(true,false);
+    s.browser.initialized=true;
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1280.0,1400.0),rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.poll=Some(poll_fixture);rt.on_key=Some(crate::on_key);
+    rt.settle_all();rt.frame(FRAME);rt.frame(FRAME);rt.frame(0.2);
+    rt
+}
+fn compare_spark(rt:&Runtime<State>)->Vec<(String,u32)> {
+    rt.elements().into_iter().filter(|e|e.path.contains("/compare-state-a-spark/")
+        &&e.key.as_deref().is_some_and(|key|key.starts_with("spark-glyph-")))
+        .map(|e|(e.path,e.opacity.to_bits())).collect()
+}
+
+#[test]
+fn job227_comparison_spark_sleeps_behind_the_real_keyboard_sheet_and_resumes(){
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut rt=running_compare();
+    assert_eq!(compare_spark(&rt).len(),6,"actual running comparison spark is present");
+    assert!(rt.wake_audit_deadlines()[2].is_some(),"the visible working spark asks for its next slot");
+    let before=compare_spark(&rt);rt.frame(0.12);assert_ne!(compare_spark(&rt),before,"its actual lit glyph changes");
+    rt.key(rune::KeyEvent{key:rune::Key::Command('/'),mods:rune::Mods{cmd:true,..Default::default()}});
+    rt.settle_all();rt.frame(FRAME);rt.frame(0.2);
+    assert!(rt.find("keyboard-sheet").is_some(),"real shortcut opened the active modal");
+    assert!(rt.elements().iter().any(|e|e.path.contains("/compare-state-a-spark/")&&e.inert));
+    assert!(rt.wake_audit_deadlines()[2].is_none(),"no slot deadline while the spark is behind the modal");
+    let covered=compare_spark(&rt);
+    // A view under the translucent scrim need not be repainted for an
+    // empty frame: the normal cache also holds its last pixels. Make the
+    // actual same column's visible heading change as a stand-in receipt
+    // would. This invalidates its containing paint cache without replacing
+    // its stable spark key or changing its activity; the held pose must
+    // survive the rebuild and each of the different 120ms glyph slots.
+    for n in 0..6 {
+        let name=format!("Covered model label {n}");
+        let label=name.clone();let commits=rt.stats.commits;
+        rt.update(|s,_|{
+            let cmp=s.compare.compares.iter_mut().find(|c|c.compare_id=="cmp_origin").expect("same comparison");
+            cmp.slots[0].route.label=Some(label);
+        });
+        rt.frame(0.12);
+        assert!(rt.stats.commits>commits,"real covered content change rebuilt the view");
+        assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("compare-name-text-a")&&e.text.as_deref()==Some(name.as_str())),"new column heading is actually drawn under the sheet");
+        assert!(rt.find("keyboard-sheet").is_some(),"the same covering modal remains");
+        assert!(rt.wake_audit_deadlines()[2].is_none(),"the covered repaint itself cannot rearm the spark");
+        assert_eq!(compare_spark(&rt),covered,"covered glyphs hold their actually drawn pose at independent slot {n}");
+    }
+    let (x,y)=rt.find("keyboard-close").expect("the real modal close button");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();rt.frame(FRAME);
+    assert!(rt.find("keyboard-sheet").is_none());
+    assert!(rt.wake_audit_deadlines()[2].is_some(),"the same running comparison resumes without another run");
+    let resumed=compare_spark(&rt);rt.frame(0.12);assert_ne!(compare_spark(&rt),resumed);
+}
+
+#[test]
+fn job227_comparison_spark_does_not_wake_when_window_hidden_or_motion_reduced(){
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut rt=running_compare();
+    assert!(rt.wake_audit_deadlines()[2].is_some());
+    rt.set_live_visible(false);rt.frame(0.2);
+    assert!(rt.wake_audit_deadlines()[2].is_none());
+    let held=compare_spark(&rt);rt.frame(0.12);assert_eq!(compare_spark(&rt),held);
+    rt.set_live_visible(true);rt.frame(FRAME);
+    assert!(rt.wake_audit_deadlines()[2].is_some());
+    rt.set_system_reduced_motion(true);rt.settle_all();rt.frame(FRAME);
+    assert!(rt.wake_audit_deadlines()[2].is_none());
+    let still=compare_spark(&rt);rt.frame(0.12);assert_eq!(compare_spark(&rt),still);
+}
+
+#[inline(never)]
+fn cover_window(with_watch:bool)->Box<Runtime<State>>{
+    let mut s=State::default();home_cover_scene(&mut s);
+    s.demo=true;s.browser.initialized=true;
+    s.settings_panel.settings.tube="off".into();
+    if with_watch {
+        use locust_core::scout::types::{ScoutSettings,ScoutState};
+        s.scout.state=Some(ScoutState{settings:ScoutSettings{on:true,teammate_id:Some("scout".into()),..Default::default()},cards:vec![],look_ids:vec![],last_look_at:Some(chrono::DateTime::<chrono::Utc>::from_timestamp(1_799_999_880,0).unwrap().to_rfc3339()),model_said:None,today:None,notes:vec![]});
+    }
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.0,1600.0),rune::Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.poll=Some(poll_fixture);rt.on_key=Some(crate::on_key);
+    rt.set_system_reduced_motion(with_watch);rt.settle_all();
+    for _ in 0..5 {frame(&mut rt,FRAME);}
+    rt
+}
+fn source_count(requests:&[(&str,u32,bool,std::time::Duration)],file:&str)->usize {
+    requests.iter().filter(|(source,_,_,_)|source.ends_with(file)).count()
+}
+fn keyboard_modal(rt:&mut Runtime<State>){
+    rt.key(rune::KeyEvent{key:rune::Key::Command('/'),mods:rune::Mods{cmd:true,..Default::default()}});
+    rt.settle_all();frame(rt,FRAME);frame(rt,FRAME);
+    assert!(rt.find("keyboard-sheet").is_some());
+}
+#[test]
+fn job227_home_cover_asks_no_own_frames_when_the_real_sheet_covers_it_or_window_is_hidden(){
+    let _clock=CoverClock::new();
+    let mut rt=cover_window(false);
+    assert!(rt.find("home-cover").is_some());
+    let (_,awake)=frame(&mut rt,0.1);
+    assert!(source_count(&awake,"home_panel.rs")>0,"visible awake cover has a real cadence");
+    keyboard_modal(&mut rt);
+    let (_,covered)=frame(&mut rt,0.1);
+    assert_eq!(source_count(&covered,"home_panel.rs"),0,"covered Home should not ask its own frame");
+    let (x,y)=rt.find("keyboard-close").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let (_,uncovered)=frame(&mut rt,0.1);
+    assert!(source_count(&uncovered,"home_panel.rs")>0,"same visible Home resumes");
+    rt.set_live_visible(false);let (_,hidden)=frame(&mut rt,0.1);
+    assert_eq!(source_count(&hidden,"home_panel.rs"),0,"hidden Home should not ask its own frame");
+}
+
+#[test]
+fn job227_visible_scout_receipts_share_one_minute_wake_and_modal_stops_it(){
+    let _clock=CoverClock::new();
+    let mut rt=cover_window(true);
+    assert!(rt.find("scout-watching-receipt").is_some()||rt.find("home-card-watch").is_some(),"actual timed receipt on Home");
+    // Normal interval continues under reduced animation motion because these
+    // are words about time, not animation. One owner, not one per label.
+    let receipts=|rt:&Runtime<State>|rt.elements().into_iter().filter(|e|matches!(e.key.as_deref(),Some("scout-watching-receipt"|"home-card-watch"))).filter_map(|e|e.text).collect::<Vec<_>>();
+    let before=receipts(&rt);assert!(!before.is_empty());
+    let (_,minute)=frame(&mut rt,60.0);
+    assert_eq!(source_count(&minute,"scout_cards.rs"),1,"visible receipt clock asks exactly once in a minute");
+    assert_ne!(receipts(&rt),before,"actual words advance to the next minute");
+    keyboard_modal(&mut rt);
+    let held=receipts(&rt);
+    let (_,covered)=frame(&mut rt,60.0);
+    assert_eq!(source_count(&covered,"scout_cards.rs"),0,"a covered receipt does not keep reading time");
+    assert_eq!(receipts(&rt),held,"actual receipt words stand while covered");
+}
+
+#[test]
+fn job227_home_cover_stops_its_cadence_when_a_real_scroll_clips_it(){
+    let _clock=CoverClock::new();
+    let mut rt=cover_window(false);
+    rt.set_viewport((1120.0,720.0),1.0);
+    rt.update(|s,_|{
+        for n in 0..24 {
+            let mut mate=s.teammates[0].clone();
+            mate.id=format!("audit-teammate-{n}");mate.name=format!("Fixture {n}");mate.busy=false;
+            s.teammates.push(mate);
+        }
+    });rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let (_,before)=frame(&mut rt,0.1);
+    assert!(source_count(&before,"home_panel.rs")>0);
+    let pane=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("home-pane")).unwrap().rect;
+    rt.wheel(pane[0]+pane[2]/2.0,pane[1]+pane[3]/2.0,-10000.0);
+    rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let cover=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("home-cover")).expect("cover still mounted");
+    assert!(cover.visible[2]<=0.5||cover.visible[3]<=0.5,"actual scroll clips cover: {:?}",cover.visible);
+    let (_,after)=frame(&mut rt,0.1);
+    assert_eq!(source_count(&after,"home_panel.rs"),0,"offscreen cover asks no own frames");
+    rt.wheel(pane[0]+pane[2]/2.0,pane[1]+pane[3]/2.0,10000.0);
+    rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let (_,back)=frame(&mut rt,0.1);
+    assert!(source_count(&back,"home_panel.rs")>0,"same cover visible again resumes");
+}
+
+#[test]
+fn job227_working_roster_faces_hold_their_actual_pose_and_ask_no_wake_behind_a_modal(){
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut s=State::default();s.demo=true;s.browser.initialized=true;s.layout_pref="wide".into();
+    crate::apply_team(&mut s,["audit-working-one","audit-working-two"].into_iter().map(|id|Teammate{
+        id:id.into(),name:id.into(),role:String::new(),runtime:Some("codex".into()),model:None,account:None,busy:true,runs_in:"ask".into(),folder:None,
+    }).collect());
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.0,800.0),rune::Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.poll=Some(poll_fixture);rt.on_key=Some(crate::on_key);rt.window_focus(true);
+    rt.settle_all();for _ in 0..6 {frame(&mut rt,FRAME);}
+    let poses=|rt:&Runtime<State>|["roster-audit-working-one","roster-audit-working-two"].map(|key|{
+        assert!(rt.presented(&format!("bot-{key}")).is_some());
+        format!("{:?}",rt.state.bot_stage.drawn_pose(key).expect("actual mounted face"))
+    });
+    let before=poses(&rt);let (_,moving)=frame(&mut rt,0.1);
+    assert!(source_count(&moving,"bot_stage.rs")>0,"actual working face asks its cadence");
+    assert_ne!(poses(&rt),before);
+    keyboard_modal(&mut rt);
+    let held=poses(&rt);let (_,covered)=frame(&mut rt,0.1);
+    assert_eq!(source_count(&covered,"bot_stage.rs"),0,"covered face stage asks nothing");
+    assert_eq!(poses(&rt),held,"actual held rigs do not advance while the foreground redraws");
+    let (x,y)=rt.find("keyboard-close").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let (_,back)=frame(&mut rt,0.1);assert!(source_count(&back,"bot_stage.rs")>0);
+}
+
+// Unlike the ordinary mode transition measurement, this starts from the
+// actual system preference before the first draw. The two Job164 themes
+// showed a finite retained track when switched from their prior normal
+// state; this distinguishes fresh reduced-idle from an old track landing.
+#[inline(never)]
+fn job164_fresh_reduced(fixture:fn(&mut State)) {
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let _clock=CoverClock::new();
+    let mut s=State::default();fixture(&mut s);s.demo=true;s.browser.initialized=true;
+    let _saved=SampleWork::quiet(&mut s);
+    let dark=s.appearance.unwrap_or(true);
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1120.0,720.0),rune::Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.set_system_reduced_motion(true);rt.poll=Some(poll_fixture);rt.settle_all();
+    frame(&mut rt,FRAME);frame(&mut rt,FRAME);frame(&mut rt,FRAME);frame(&mut rt,FRAME);
+    let quiet=walk_minute(&mut rt,"job164-fresh-reduced","reduced");
+    // Rune's documented reduced-property policy permits a bounded 180ms
+    // color/opacity/presence fade (props.rs:63–80), not travel. Establish
+    // the actual properties and drawn positions before accepting one.
+    let fade_property=|p:u16|matches!(p,0|7|10|64..=78|80..=87|94|96);
+    assert!(!quiet.dense&&quiet.asks.is_empty()&&quiet.frames<=12&&!rt.animating&&rt.wake_deadline().is_none(),
+        "fresh reduced quiet leaves no repeating timer/track: {:?}",quiet.animations);
+    assert!(quiet.geometry_changes.is_empty(),"fresh reduced must not move actual drawn positions: {:?}",quiet.geometry_changes);
+    assert!(quiet.tracks.keys().all(|(_,p)|fade_property(*p)),"fresh reduced touched a non-fade track: {:?}",quiet.tracks);
+}
+#[test]
+fn job227_job164_fresh_reduced_motion_does_not_start_a_track(){
+    job164_fresh_reduced(crate::scenes::thread_busy_164_scene::dark);
+    job164_fresh_reduced(crate::scenes::thread_busy_164_scene::light);
+}

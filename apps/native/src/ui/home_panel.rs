@@ -86,6 +86,8 @@ pub(super) struct Panel {
     cover_bot_wake: Option<i64>,
     cover_last_beats: std::cell::Cell<Option<(&'static str, &'static str)>>,
     cover_was_playing: bool,
+    // None until the mounted cover reports its actual window intersection.
+    cover_on_screen: Option<bool>,
     cover_pleased_at: Option<f64>,
     cover_pane_origin: [f32; 2],
     cover_had_focus: bool,
@@ -1052,7 +1054,7 @@ fn cover_ready(s: &State) -> bool {
 
 /// The parts' clock runs only while the cover is on, in front, and not asked to hold still.
 fn cover_playing(s: &State) -> bool {
-    cover_ready(s) && s.window_focused && !s.reduced_motion.get() && !crate::cover_watch::away(s, s.frame_clock)
+    cover_ready(s) && s.home.cover_on_screen != Some(false) && s.window_focused && !s.reduced_motion.get() && !crate::cover_watch::away(s, s.frame_clock)
 }
 
 #[cfg(test)]
@@ -1125,6 +1127,16 @@ pub(super) fn poll_cover(s: &mut State, tx: &mut Tx) -> bool {
         s.home.cover_clock.set_playing(false, cover_now());
         s.home.cover_pointer_at = None;
         return false;
+    }
+    if !tx.shown() || s.home.cover_on_screen == Some(false) {
+        // No owner for the cover's data or paint cadence. Keep its banked
+        // clock and clear only the request markers so re-entry can wake once.
+        s.home.cover_clock.set_playing(false, cover_now());
+        s.home.cover_pointer_at = None;
+        s.home.cover_frame_wake = None;
+        s.home.cover_bot_wake = None;
+        s.home.cover_zzz.wake = None;
+        return std::mem::take(&mut s.home.cover_was_playing);
     }
     let now = cover_now();
     crate::cover_watch::observe(s, s.frame_clock, rune::last_input());
@@ -1491,6 +1503,12 @@ fn cover(s: &State, l: &crate::look::controls::Look, status: Option<String>) -> 
         .h(at.height as f32)
         .mt(at.reach as f32)
         .key("home-cover")
+        .on_intersection(|s: &mut State, on, tx| {
+            if s.home.cover_on_screen.replace(on) != Some(on) {
+                tx.paint_after(Duration::ZERO);
+            }
+            tx.live_only();
+        })
         .on_layout_tx(|s: &mut State, [_, _, w, _], tx| {
             let w = f64::from(w);
             if s.home.fit.card_width == Some(w) {
@@ -2287,7 +2305,7 @@ fn home_team_card(
         // Scout's watch takes its role's place on its own card; the role is still the line's hover.
         role = role.help(mate.role.clone()).key("home-card-watch");
         if !s.scout.looking {
-            role = crate::scout_cards::timed_watch(s, role);
+            role = crate::scout_cards::timed_watch(s, crate::scout_cards::WATCH_TEAM, role);
         }
     }
     let hovered = s.home.hovered_card.as_deref() == Some(mate.id.as_str());

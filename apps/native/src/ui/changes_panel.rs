@@ -129,7 +129,9 @@ fn walk_through(s: &mut State) {
     });
 }
 fn button(label: impl Into<String>, p: &Palette) -> El {
-    text(label.into())
+    let label = label.into();
+    text(label.clone())
+        .role("button").label(label).focusable(true)
         .font(type_::LABEL)
         .color(p.secondary)
         .padding(7.0)
@@ -818,9 +820,12 @@ fn render_file_tree(
                         s.changes.closed_folders.insert(toggle_key.clone());
                     }
                 });
+        // ChangesPanel.tsx:338–353 uses a button with aria-expanded. The
+        // full-page presentation uses the same action and keyboard seat.
+        let group = group.key(format!("changes-tree-folder-{key}"))
+            .expanded(open).focusable(true);
         out.push(if beside {
-            group.w_full().pr(8.0).key(format!("changes-tree-folder-{key}"))
-                .expanded(open).focusable(true).hover(l.c("hover-surface"))
+            group.w_full().pr(8.0).hover(l.c("hover-surface"))
         } else { group });
         if open {
             render_file_tree(child, files, closed, beside_folder, &key, depth + 1, p, out);

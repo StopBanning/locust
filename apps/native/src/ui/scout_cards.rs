@@ -60,7 +60,8 @@ pub(super) struct Panel {
     /// Optional fixed timestamp for deterministic rendering in unit tests.
     pub now_ms: Option<i64>,
     // ScoutWatching/ScoutLooked own a minute clock only while mounted on Home.
-    pub(super) watch_drawn: std::cell::Cell<bool>,
+    pub(super) watch_drawn: std::cell::Cell<u8>,
+    watch_visible: u8,
     watch_ms: Option<i64>,
     watch_due: Option<f64>,
     pub looking: bool,
@@ -115,7 +116,8 @@ impl Default for Panel {
             state_seq: 0,
             change_waker:None,
             now_ms: None,
-            watch_drawn: std::cell::Cell::new(false),
+            watch_drawn: std::cell::Cell::new(0),
+            watch_visible: 0,
             watch_ms: None,
             watch_due: None,
             looking: false,
@@ -184,17 +186,22 @@ fn watch_now_ms(s: &State) -> i64 {
 /// ScoutCards.tsx:210–218,239–246: only the two last-look receipts
 /// own this interval. The main view clears the drawn mark before rebuilding
 /// and the actual timed text sets it, not a guessed team/status condition.
-pub(super) fn timed_watch(s: &State, words: El) -> El {
+pub(super) const WATCH_TEAM: u8 = 1;
+const WATCH_INBOX: u8 = 2;
+pub(super) fn timed_watch(s: &State, owner: u8, words: El) -> El {
     let has_time = s.scout.state.as_ref().and_then(|state| state.last_look_at.as_deref())
         .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).is_ok());
     if s.scout.now_ms.is_some() || !has_time {
         return words;
     }
-    s.scout.watch_drawn.set(true);
-    words.on_layout_tx(|s: &mut State, _, tx| {
-        // The first draw has no clock yet. Ask a single data frame to
-        // anchor it, even when there is no cover motion.
-        if s.scout.watch_due.is_none() && tx.shown() {
+    s.scout.watch_drawn.set(s.scout.watch_drawn.get() | owner);
+    words.on_intersection(move |s: &mut State, on, tx| {
+        let before = s.scout.watch_visible & s.scout.watch_drawn.get() != 0;
+        if on { s.scout.watch_visible |= owner; } else { s.scout.watch_visible &= !owner; }
+        let after = s.scout.watch_visible & s.scout.watch_drawn.get() != 0;
+        if before != after && tx.shown() {
+            // Start or retire the one shared minute deadline. The other
+            // receipt entering/leaving cannot start a parallel clock.
             tx.wake_after(std::time::Duration::ZERO);
         }
         tx.live_only();
@@ -206,10 +213,11 @@ pub(super) fn timed_watch(s: &State, words: El) -> El {
 pub(super) fn poll_watch(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     const WATCH_EVERY: f64 = 60.0;
     if !crate::pages::is(s, crate::pages::Page::Home) || !tx.shown()
-        || !s.scout.watch_drawn.get() || s.scout.now_ms.is_some()
+        || s.scout.watch_drawn.get() & s.scout.watch_visible == 0 || s.scout.now_ms.is_some()
     {
         s.scout.watch_due = None;
-        s.scout.watch_ms = None;
+        // Keep the last sampled minute under a modal or off-screen. Re-entry
+        // asks once and replaces it; an unrelated redraw cannot advance it.
         return false;
     }
     let next = match s.scout.watch_due {
@@ -1459,7 +1467,7 @@ pub(super) fn home_section(s: &State, l: &Look) -> Option<El> {
                         .grow(1.0),
                 )
                 .child(
-                    timed_watch(s, text(line).key("scout-watching-receipt")
+                    timed_watch(s, WATCH_INBOX, text(line).key("scout-watching-receipt")
                         .font(rune::TextStyle::new(crate::look::type_::SCOUT_WATCH_STATUS_PX, 400.0).mono())
                         .color(l.c("text-secondary"))
                         .wrap()),
