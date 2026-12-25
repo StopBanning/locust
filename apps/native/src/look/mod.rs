@@ -632,6 +632,10 @@ mod message_box_tests;
 mod ui_face_tests;
 
 #[cfg(test)]
+#[path = "prose_face_tests.rs"]
+mod prose_face_tests;
+
+#[cfg(test)]
 #[path = "stop_button_tests.rs"]
 mod controls_stop_button_tests;
 

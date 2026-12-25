@@ -94,7 +94,9 @@ pub(crate) use cursor::{cursor_from_point, cursor_geometry, line_edge, letter_bo
 pub use decorations::Deco;
 pub(crate) use decorations::PaintedDeco;
 pub use span::{Ink, Link, LinkPaint, Span, TextHighlight};
-pub(crate) use span::{BareIcon, PillChip, PillMetrics, flatten_spans};
+#[doc(hidden)]
+pub use span::flatten_spans;
+pub(crate) use span::{BareIcon, PillChip, PillMetrics};
 
 /// Coverage exponents for black and for white text with font smoothing off: the curve Skia's
 /// text gamma (sRGB, contrast 1) draws grayscale text with, for outlines rasterised elsewhere.

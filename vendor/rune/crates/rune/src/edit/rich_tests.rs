@@ -359,6 +359,7 @@ fn flatten_spans_matches_the_naive_merge_and_later_spans_win() {
                 m.mono |= s.mono;
                 m.italic |= s.italic;
             }
+            if let Some(m) = m.as_mut().filter(|m| m.mono) { m.italic = false; }
             if let Some(m) = m {
                 match out.last_mut() {
                     Some(last) if last.end == m.start && Span { start: m.start, end: m.end, ..last.clone() } == m => last.end = m.end,

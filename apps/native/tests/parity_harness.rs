@@ -865,15 +865,15 @@ fn the_register_in_the_tree_reads_cleanly_and_holds_only_approved_rows() {
                 "settings,settings-light",
                 "region:content/Geist Mono",
                 "words",
-                "Big Brother, confirmed by Colin",
-                "2026-12-11"
+                "Big Brother",
+                "2026-12-25"
             ],
             [
                 "settings,settings-light",
                 "region:content/Paper Mono",
                 "words",
-                "Big Brother, confirmed by Colin",
-                "2026-12-11"
+                "Big Brother",
+                "2026-12-25"
             ],
             [
                 "settings,settings-light",
