@@ -287,22 +287,13 @@ pub const CODE_FONTS: &[&str] = &["geist", "paper", "jetbrains", "atkinson"];
 const NATIVE_CODE_FONTS: &[&str] = &["jetbrains", "atkinson"];
 
 fn native_fonts(store: &Store) -> Value {
-    use std::io::Read;
-    let path = store.root().join(READING_FONTS_FILE);
-    // The companion belongs to Native; never seed it from Electron, and
-    // an absent or unknown preference is not a refusal of ordinary use.
-    let read = || -> Option<Value> {
-        let path = store.check(&path).ok()?;
-        if !std::fs::metadata(&path).ok()?.is_file() { return None; }
-        let file = std::fs::File::open(&path).ok()?;
-        store.check_open_file(&file).ok()?;
-        let mut bytes = Vec::new();
-        file.take(4097).read_to_end(&mut bytes).ok()?;
-        if bytes.len() > 4096 { return None; }
-        serde_json::from_slice(&bytes).ok()
-    };
-    read().unwrap_or(Value::Null)
+    // Native-only, bounded checked descriptor read. A symlink, a swapped
+    // FIFO or a damaged preference cannot block startup/read a foreign
+    // profile. Unknown choices fall back without refusing ordinary use.
+    crate::scout::store::checked_receipt(&store.root().join(READING_FONTS_FILE), 4096)
+        .ok().flatten().unwrap_or(Value::Null)
 }
+
 fn apply_native_fonts(store: &Store, settings: &mut WorkspaceSettings) {
     let raw = native_fonts(store);
     settings.reply_font = one_of(&raw["replyFont"], REPLY_FONTS, "figtree");
@@ -824,6 +815,73 @@ mod tests {
         assert_eq!(held(), Some(json!([good])));
         write_settings(&store, &json!({"aboutYouSuggestions": [{"id": "bad", "text": "x"}]})).unwrap();
         assert_eq!(held(), None);
+    }
+
+    #[test]
+    fn job225_the_native_fonts_survive_an_electron_settings_rewrite_and_legacy_browser_change() {
+        let (_dir, store) = temp_store();
+        assert_eq!((load(&store).unwrap().reply_font.as_str(), load(&store).unwrap().code_font.as_str()), ("figtree","geist"));
+        assert!(!store.root().join(READING_FONTS_FILE).exists(), "the unpicked default creates no receipt");
+        write_native_font(&store, "replyFont", "inter").unwrap();
+        write_native_font(&store, "codeFont", "jetbrains").unwrap();
+        write_native_font(&store, "replyFont", "atkinson").unwrap();
+        // Electron's writer at teammate-store.ts:1102–1175 reconstructs
+        // the known settings keys; parsedCodeFont only recognizes paper.
+        let mut file = crate::people::team(&store).unwrap();
+        assert!(file["settings"].get("replyFont").is_none());
+        assert_ne!(file["settings"]["codeFont"], "jetbrains");
+        file["settings"] = json!({"codeFont":"geist","replySize":"large","relay":true});
+        store.save_json("teammates.json", &file).unwrap();
+        let saved = load(&store).unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str(),saved.reply_size.as_str()),("atkinson","jetbrains","large"));
+        // The browser's old, allowed settings are still Electron-readable.
+        // It cannot choose a new face or clear the native override.
+        let asked = json!({"replyFont":"geist","codeFont":"atkinson","reading-fonts.json":{"replyFont":"inter"}});
+        assert_eq!(settings_change_kept(&asked), json!({}));
+        let (saved, public) = write_settings_read_back(&store,&settings_change_kept(&json!({"codeFont":"paper","replySize":"largest"}))).unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str(),saved.reply_size.as_str()),("atkinson","jetbrains","largest"));
+        assert_eq!(public["codeFont"], "paper");
+        assert!(public.get("replyFont").is_none());
+        let saved = write_native_font(&store,"codeFont","geist").unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str()),("atkinson","geist"));
+        assert_eq!(load(&store).unwrap().code_font,"geist");
+        for value in CODE_FONTS {
+            assert_eq!(write_native_font(&store,"codeFont",value).unwrap().code_font,*value);
+        }
+        for value in REPLY_FONTS {
+            assert_eq!(write_native_font(&store,"replyFont",value).unwrap().reply_font,*value);
+        }
+    }
+
+    #[test]
+    fn job225_unknown_native_font_values_fall_back_without_erasing_another_saved_setting() {
+        let (_dir,store)=temp_store();
+        write_settings(&store,&json!({"codeFont":"paper","replySize":"largest"})).unwrap();
+        store.save_json(READING_FONTS_FILE,&json!({"replyFont":"invented","codeFont":"unknown"})).unwrap();
+        let saved=load(&store).unwrap();
+        assert_eq!((saved.reply_font.as_str(),saved.code_font.as_str(),saved.reply_size.as_str()),("figtree","paper","largest"));
+        std::fs::write(store.root().join(READING_FONTS_FILE),b"malformed").unwrap();
+        assert_eq!(load(&store).unwrap().reply_font,"figtree");
+        std::fs::write(store.root().join(READING_FONTS_FILE),vec![b'x';4097]).unwrap();
+        assert_eq!(load(&store).unwrap().code_font,"paper");
+        assert_eq!(write_native_font(&store,"replyFont","not-a-face").unwrap().reply_font,"figtree");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job225_foreign_or_fifo_font_receipt_is_not_opened() {
+        let (_dir,store)=temp_store();
+        let path=store.root().join(READING_FONTS_FILE);
+        let elsewhere=store.electron().join("foreign-reader");
+        std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+        std::fs::write(&elsewhere,b"{\"replyFont\":\"inter\",\"codeFont\":\"jetbrains\"}").unwrap();
+        std::os::unix::fs::symlink(&elsewhere,&path).unwrap();
+        assert_eq!(load(&store).unwrap().reply_font,"figtree");
+        std::fs::remove_file(&path).unwrap();
+        use std::os::unix::ffi::OsStrExt;
+        let name=std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe{libc::mkfifo(name.as_ptr(),0o600)},0);
+        assert_eq!(load(&store).unwrap().code_font,"geist");
     }
 
     #[test]
