@@ -25,6 +25,10 @@ impl locust_core::engine_api::EngineApi for CConversationEngine {
         self.calls.lock().unwrap().push(json!({"kind":"handoff","anchor":r.anchor,"mission":r.mission,"run":r.run,"runtime":r.runtime,"mode":r.mode}));
         if self.lost.load(Ordering::Acquire){return Err("Locust's engine did not answer: fixture".into());}
         let path=self.store.ledger_dir().unwrap().join(format!("{}.jsonl",r.mission));
+        assert!(!locust_core::ledger::read_ledger(&path).unwrap().records.iter().any(|r|r["event"]["type"]=="run.completed"));
+        locust_core::ledger_write::append_events(&path, |run,mission,adapter,seq,at|vec![json!({
+            "id":"fixture-handoff-ended","runId":run,"missionId":mission,"sourceAdapter":adapter,"sequence":seq,
+            "occurredAt":at,"type":"run.cancelled","payload":{"runtimeThreadId":"fixture-session","process":{"exitCode":0}}})]).unwrap();
         let read=locust_core::ledger::read_ledger(&path).unwrap();
         let metadata=read.records[0]["metadata"].clone();
         let events=read.records.iter().filter_map(|r|r.get("event").cloned()).collect::<Vec<_>>();
@@ -52,7 +56,7 @@ impl locust_core::engine_api::EngineApi for CConversationEngine {
     fn room_notices(&self)->Vec<locust_core::room_tasks::RoomNotice>{vec![]}
 }
 
-fn job221_c_window(store:locust_core::store::Store,relay:&FakeRelay,project:&std::path::Path,engine:Arc<CConversationEngine>)->Box<rune::Runtime<State>>{
+fn job221_c_window(store:locust_core::store::Store,relay:&FakeRelay,project:&std::path::Path,engine:Arc<CConversationEngine>,running:bool)->Box<rune::Runtime<State>>{
     use serde_json::json;
     store.save_json("teammates.json",&json!({"schemaVersion":1,"teammates":[
         {"teammateId":"t_source","name":"Source","role":"Code & Migrations","hue":"lime","createdAt":"2026-01-01T00:00:00Z","route":{"runtime":"codex","model":"account-default","mode":"ask"}},
@@ -64,7 +68,7 @@ fn job221_c_window(store:locust_core::store::Store,relay:&FakeRelay,project:&std
             "workspaceId":locust_core::people::workspace_id(project)})).unwrap();
     writer.append("run.started",json!({"runtimeThreadId":"fixture-session"}),None).unwrap();
     writer.append("message.delta",json!({"itemId":"reply","operation":"replace","text":"The source final words","final":true}),None).unwrap();
-    writer.append("run.completed",json!({"runtimeThreadId":"fixture-session","process":{"exitCode":0}}),None).unwrap();
+    if !running { writer.append("run.completed",json!({"runtimeThreadId":"fixture-session","process":{"exitCode":0}}),None).unwrap(); }
     drop(writer);
     let mut rt=Box::new(headless_phone_window(store,relay));
     rt.update(|s,_|{s.home.folder_path=Some(project.to_string_lossy().into_owned());
@@ -84,7 +88,7 @@ fn job221_c_tags_and_side_questions_keep_the_recorded_scope_and_unknown_is_not_r
     let project=root.0.join("project");std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
     let relay=FakeRelay::new();
     let engine=Arc::new(CConversationEngine{store:store.clone(),calls:Mutex::default(),lost:AtomicBool::new(false)});
-    let mut rt=job221_c_window(store.clone(),&relay,&project,engine.clone());
+    let mut rt=job221_c_window(store.clone(),&relay,&project,engine.clone(),false);
     let browser=pair_desk_browser(&mut rt,&relay);
     desk_frame(&relay,&browser,1,json!([{"kind":"take","id":"take-c-tags"}]));
     pump_until(&mut rt,"active",|s|s.elsewhere_cover.covered);
@@ -127,12 +131,17 @@ fn job221_c_tags_and_side_questions_keep_the_recorded_scope_and_unknown_is_not_r
     desk_frame(&relay,&browser,6,json!([lost]));
     rt.update(|s,_|poll_desk(s));
     assert_eq!(engine.calls.lock().unwrap().len(),3);
+    let unknown_tag=job219_request("unknown-tag","teammates:tag",json!({"message":"May have gone","teammateIds":["t_target","t_source"]}));
+    desk_frame(&relay,&browser,7,json!([unknown_tag]));
+    pump_until(&mut rt,"unknown tag",|_|job219_desk_answer(&relay,&browser,"unknown-tag").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"unknown-tag").unwrap()["ok"],false);
+    assert_eq!(engine.calls.lock().unwrap().len(),4,"a lost first tag does not start the remaining tag");
     // Damaged source is not an empty context or a new side conversation.
     std::fs::write(store.ledger_dir().unwrap().join("m_c_source.jsonl"),b"damaged").unwrap();
-    desk_frame(&relay,&browser,7,json!([side("damaged","m_c_source")]));
+    desk_frame(&relay,&browser,8,json!([side("damaged","m_c_source")]));
     pump_until(&mut rt,"damaged",|_|job219_desk_answer(&relay,&browser,"damaged").is_some());
     assert_eq!(job219_desk_answer(&relay,&browser,"damaged").unwrap()["ok"],false);
-    assert_eq!(engine.calls.lock().unwrap().len(),3);
+    assert_eq!(engine.calls.lock().unwrap().len(),4);
 }
 
 // index.ts:6417–6422 and 11065–11113. Preview and typed live handoff
@@ -144,7 +153,7 @@ fn job221_c_handoff_preview_and_live_handoff_use_the_exact_source_and_complete_a
     let project=root.0.join("project");std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
     let relay=FakeRelay::new();
     let engine=Arc::new(CConversationEngine{store:store.clone(),calls:Mutex::default(),lost:AtomicBool::new(false)});
-    let mut rt=job221_c_window(store.clone(),&relay,&project,engine.clone());
+    let mut rt=job221_c_window(store.clone(),&relay,&project,engine.clone(),true);
     let browser=pair_desk_browser(&mut rt,&relay);
     desk_frame(&relay,&browser,1,json!([{"kind":"take","id":"take-c-handoff"}]));
     pump_until(&mut rt,"active",|s|s.elsewhere_cover.covered);
@@ -162,7 +171,11 @@ fn job221_c_handoff_preview_and_live_handoff_use_the_exact_source_and_complete_a
     pump_until(&mut rt,"bad target",|_|job219_desk_answer(&relay,&browser,"bad").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"bad")["ok"],false);
     assert_eq!(engine.calls.lock().unwrap().len(),0);
-    desk_frame(&relay,&browser,4,json!([handoff("live","run_m_c_source")]));
+    desk_frame(&relay,&browser,4,json!([job219_request("auto","mission:hand-off",json!({"runId":"run_m_c_source","runtime":"claude","mode":"auto"}))]));
+    pump_until(&mut rt,"Auto refused",|_|job219_desk_answer(&relay,&browser,"auto").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"auto").unwrap()["ok"],false);
+    assert_eq!(engine.calls.lock().unwrap().len(),0);
+    desk_frame(&relay,&browser,5,json!([handoff("live","run_m_c_source")]));
     pump_until(&mut rt,"handoff answered",|_|job219_desk_answer(&relay,&browser,"live").is_some());
     let answer=job219_read_value(&relay,&browser,"live");
     assert_eq!(answer["ok"],true,"{answer}");

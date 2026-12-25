@@ -51,7 +51,7 @@ fn job221_c_queue_append_is_owned_once_and_never_replaces_a_reserved_send(){
     std::fs::create_dir(&project).unwrap();let project=project.canonicalize().unwrap();
     let relay=FakeRelay::new();
     let engine=Arc::new(CConversationEngine{store:store.clone(),calls:Mutex::default(),lost:AtomicBool::new(false)});
-    let mut rt=job221_c_window(store.clone(),&relay,&project,engine.clone());
+    let mut rt=job221_c_window(store.clone(),&relay,&project,engine.clone(),false);
     rt.update(|s,_|crate::composer_wiring::begin_queue_for_test(s));
     pump_until(&mut rt,"ordinary queue read",|s|!s.queue_io.reading());
     let browser=pair_desk_browser(&mut rt,&relay);
@@ -60,6 +60,14 @@ fn job221_c_queue_append_is_owned_once_and_never_replaces_a_reserved_send(){
     let write=|id:&str,rows:serde_json::Value|job219_request(id,"queued-messages:write",rows);
     let one=json!({"id":"q_c_one","key":"m_c_source","text":"Saved one"});
     let two=json!({"id":"q_c_two","key":"m_c_source","text":"Saved two"});
+    let queue_path=crate::composer::queue_store::queue_path(&store).unwrap();
+    std::fs::create_dir_all(queue_path.parent().unwrap()).unwrap();
+    std::fs::write(&queue_path,b"damaged original queue").unwrap();
+    desk_frame(&relay,&browser,2,json!([write("bad-before",json!([one]))]));
+    pump_until(&mut rt,"bad-before",|_|job219_desk_answer(&relay,&browser,"bad-before").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"bad-before")["ok"],false);
+    assert_eq!(std::fs::read(&queue_path).unwrap(),b"damaged original queue");
+    std::fs::remove_file(&queue_path).unwrap();
     let(entered,arrived)=mpsc::channel();let(release,held)=mpsc::channel();let held=Mutex::new(held);
     let caller=std::thread::current().id();
     rt.update(|s,_|crate::composer_wiring::hold_desk_queue_write_for_test(s,Some(Arc::new(move||{
@@ -67,12 +75,12 @@ fn job221_c_queue_append_is_owned_once_and_never_replaces_a_reserved_send(){
         held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap();
     }))));
     let first=write("first",json!([one]));
-    desk_frame(&relay,&browser,2,json!([first.clone()]));
+    desk_frame(&relay,&browser,3,json!([first.clone()]));
     pump_until(&mut rt,"ordinary queue worker began",|_|arrived.try_recv().is_ok());
     assert!(rt.state.queue_io.writing());
     assert!(rt.state.queue_rows.is_empty());
     assert!(crate::composer::read_queue(&store).unwrap().is_empty());
-    desk_frame(&relay,&browser,3,json!([first]));
+    desk_frame(&relay,&browser,4,json!([first]));
     release.send(()).unwrap();
     pump_until(&mut rt,"saved one",|s|!s.queue_io.writing()&&s.queue_rows.len()==1&&job219_desk_answer(&relay,&browser,"first").is_some());
     rt.update(|s,_|crate::composer_wiring::hold_desk_queue_write_for_test(s,None));
@@ -82,8 +90,8 @@ fn job221_c_queue_append_is_owned_once_and_never_replaces_a_reserved_send(){
     assert!(engine.calls.lock().unwrap().is_empty());
     // A destructive replacement and a fabricated attachment are ambiguous:
     // the old protocol cannot say whether this removes a row for Send or Edit.
-    for(seq,id,rows)in [(4,"remove",json!([])),(5,"change",json!([{"id":"q_c_one","key":"m_c_source","text":"changed"}])),
-        (6,"forged",json!([one,{"id":"q_bad","key":"m_c_source","text":"bad","attachments":["/outside"]}]))]{
+    for(seq,id,rows)in [(5,"remove",json!([])),(6,"change",json!([{"id":"q_c_one","key":"m_c_source","text":"changed"}])),
+        (7,"forged",json!([one,{"id":"q_bad","key":"m_c_source","text":"bad","attachments":["/outside"]}]))]{
         desk_frame(&relay,&browser,seq,json!([write(id,rows)]));
         pump_until(&mut rt,id,|_|job219_desk_answer(&relay,&browser,id).is_some());
         assert_eq!(job219_read_value(&relay,&browser,id)["ok"],false);
@@ -92,8 +100,25 @@ fn job221_c_queue_append_is_owned_once_and_never_replaces_a_reserved_send(){
     // A durable dispatch receipt not yet acknowledged belongs to a possibly
     // already-sent message. Neither an append nor replacement may erase it.
     let before=crate::composer::read_queue(&store).unwrap();
+    for(seq,id,rows)in [(8,"duplicate",json!([one,one])),(9,"unrecorded",json!([one,{"id":"q_other","key":"m_nonexistent","text":"Do not send"}]))]{
+        desk_frame(&relay,&browser,seq,json!([write(id,rows)]));
+        pump_until(&mut rt,id,|_|job219_desk_answer(&relay,&browser,id).is_some());
+        assert_eq!(job219_read_value(&relay,&browser,id)["ok"],false);
+    }
+    // A concurrent completed ordinary write may change the durable words
+    // while the browser still holds its old list: compare the actual file.
+    let mut changed=before.clone();changed[0].text="A newer saved word".into();
+    crate::composer::write_queue(&store,&changed).unwrap();
+    desk_frame(&relay,&browser,10,json!([write("stale",json!([one,two]))]));
+    pump_until(&mut rt,"stale",|_|job219_desk_answer(&relay,&browser,"stale").is_some());
+    assert_eq!(job219_read_value(&relay,&browser,"stale")["ok"],false);
+    assert_eq!(crate::composer::read_queue(&store).unwrap()[0].text,"A newer saved word");
+    crate::composer::write_queue(&store,&before).unwrap();
     crate::composer::queue_store::write_dispatch(&store,&[],&before).unwrap();
-    desk_frame(&relay,&browser,7,json!([write("reserved",json!([one,two]))]));
+    // The ordinary Send removal's visible acknowledgement has landed;
+    // its original words still belong to the durable dispatch receipt.
+    rt.state.queue_rows.clear();
+    desk_frame(&relay,&browser,11,json!([write("reserved",json!([one,two]))]));
     pump_until(&mut rt,"reserved",|_|job219_desk_answer(&relay,&browser,"reserved").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"reserved")["ok"],false);
     let recovered=crate::composer::queue_store::recover_queue(&store).unwrap();
@@ -102,7 +127,7 @@ fn job221_c_queue_append_is_owned_once_and_never_replaces_a_reserved_send(){
     assert_eq!(recovered[0].held.as_deref(),Some(crate::composer::queue::QUEUE_UNCERTAIN_NOTE));
     let queue_path=crate::composer::queue_store::queue_path(&store).unwrap();
     std::fs::write(&queue_path,b"damaged queue").unwrap();
-    desk_frame(&relay,&browser,8,json!([write("unreadable",json!([one,two]))]));
+    desk_frame(&relay,&browser,12,json!([write("unreadable",json!([one,two]))]));
     pump_until(&mut rt,"unreadable",|_|job219_desk_answer(&relay,&browser,"unreadable").is_some());
     assert_eq!(job219_read_value(&relay,&browser,"unreadable")["ok"],false);
     assert_eq!(std::fs::read(&queue_path).unwrap(),b"damaged queue");
