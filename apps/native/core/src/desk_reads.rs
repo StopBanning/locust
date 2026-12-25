@@ -452,7 +452,7 @@ mod tests {
         let key=workspace_id(Some(&path));
         let other_key=workspace_id(Some(&other));
         put(store.root(),"teammates.json",json!({"schemaVersion":1,"teammates":[],"settings":{
-            "checkCommands":{(key):"make test",(other_key):"do not send another folder's command"},
+            "checkCommands":{(key.clone()):"make test",(other_key):"do not send another folder's command"},
             "checkFixes":{(key):2},
             "notASetting":"do not send"
         }}));
