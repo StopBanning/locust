@@ -2,7 +2,11 @@ use super::*;
 use stat_cache::metrics;
 use std::{cell::RefCell,time::{Duration,Instant,SystemTime}};
 
-thread_local!{static AFTER_READ:RefCell<Option<Box<dyn FnOnce(&Path)>>> =const{RefCell::new(None)};}
+thread_local!{
+    static AFTER_READ:RefCell<Option<Box<dyn FnOnce(&Path)>>> =const{RefCell::new(None)};
+    static BEFORE_OPEN:RefCell<Option<Box<dyn FnOnce(&Path)>>> =const{RefCell::new(None)};
+}
+pub(super) fn before_open(path:&Path){if let Some(f)=BEFORE_OPEN.with(|slot|slot.borrow_mut().take()){f(path);}}
 pub(super) fn after_read(path:&Path){if let Some(f)=AFTER_READ.with(|slot|slot.borrow_mut().take()){f(path);}}
 fn fixture()->(tests::Temp,Store,PathBuf){
     let (t,s,w)=tests::setup();
@@ -219,4 +223,32 @@ fn job227_measure_old_and_reused_copies_at_5000(){
     }
     serial.sort();parallel.sort();
     println!("5000 safe+lstat serial median={:?}, four workers median={:?}",serial[2],parallel[2]);
+}
+
+#[test]
+#[cfg(unix)]
+fn job227_a_pipe_replacing_a_listed_file_never_blocks_the_copy(){
+    use std::{ffi::CString,os::unix::{ffi::OsStrExt,fs::OpenOptionsExt},sync::mpsc};
+    let (_t,s,w)=fixture();let p=w.join("file");fs::write(&p,b"first").unwrap();
+    let (ready,at_open)=mpsc::channel();let (answer,done)=mpsc::channel();
+    let worker=std::thread::spawn(move||{
+        BEFORE_OPEN.with(|slot|*slot.borrow_mut()=Some(Box::new(move|p|{
+            fs::remove_file(p).unwrap();
+            let fifo=CString::new(p.as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe{libc::mkfifo(fifo.as_ptr(),0o600)},0);
+            ready.send(()).unwrap();
+        })));
+        let snapshot=take(&s,&w).unwrap();
+        answer.send(snapshot.not_kept.clone()).unwrap();
+    });
+    at_open.recv_timeout(Duration::from_secs(30)).expect("copy reached substituted pipe");
+    let result=done.recv_timeout(Duration::from_secs(30));
+    if result.is_err(){
+        // Release the old blocking open in the broken build so a failed
+        // witness can also exit rather than leaving a hanging test process.
+        let _=fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&p);
+    }
+    let result=result.expect("a pipe without a writer must not hold the copy");
+    worker.join().unwrap();
+    assert_eq!(result,vec!["file"]);
 }

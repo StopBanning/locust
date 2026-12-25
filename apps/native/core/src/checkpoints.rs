@@ -142,6 +142,7 @@ fn bytes(path: &Path) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 fn read_copy(path: &Path) -> io::Result<(Vec<u8>,fs::Metadata,fs::Metadata)> {
+    #[cfg(test)] stat_cache_tests::before_open(path);
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
