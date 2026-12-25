@@ -14,11 +14,73 @@ use locust_core::pets::PetState;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::path::{Path, PathBuf};
 
 /// A sheet cut into cells: (row, column) to its pixels, how many rows it has, its in-betweens (`sheet_tweens`), and, for one of the pets Colin kept on
 /// the sheet measured, its puppet and its resting drawing's pixels (`locust_core::pet_puppets::measured_puppet`).
 type Cells = (Vec<((u32, u32), u32, u32, Vec<u8>)>, u8, u8, Option<PuppetCut>, bool);
 type PuppetCut = (&'static PetPuppet, u32, u32, Vec<u8>);
+type SheetAnswer = (u64, String, Option<Cells>);
+
+// These are allowance for *unworn* faces, not a limit on the people drawn in a window.
+// Charge two copies of the RGBA bytes (Rune retains a mip chain, at most 4/3 of that size).
+// A larger atlas can be worn, but is not saved for another visit when its last owner goes.
+const IDLE_SHEETS: usize = 8;
+const IDLE_BYTES: usize = 64 * 1024 * 1024;
+const IDLE_SLOTS: usize = 128;
+const SHEET_READS: usize = 2;
+
+#[derive(Clone, Copy)]
+struct Limits { sheets: usize, bytes: usize, slots: usize }
+impl Default for Limits {
+    fn default() -> Self { Self { sheets: IDLE_SHEETS, bytes: IDLE_BYTES, slots: IDLE_SLOTS } }
+}
+
+#[derive(Default)]
+struct Use {
+    seen: u64,
+    // Belongs to the last *completed* build. A failed build cannot release its leases.
+    owned: bool,
+    bytes: Option<usize>,
+}
+
+#[derive(Default)]
+struct Owners {
+    serial: u64,
+    building: Option<u64>,
+    sheets: HashMap<String, Use>,
+    slots: HashMap<String, Use>,
+}
+
+impl Owners {
+    fn mark(&mut self, key: &str, slot: bool) {
+        let entries = if slot { &mut self.slots } else { &mut self.sheets };
+        // The slot and sheet maps borrow their keys on ordinary animation frames.
+        if !entries.contains_key(key) { entries.insert(key.to_owned(), Use::default()); }
+        let used = entries.get_mut(key).unwrap();
+        used.seen = self.serial;
+        if self.building.is_none() { used.owned = true; }
+    }
+}
+
+/// The view owns each sheet it draws until the next completed view drops that face. Every
+/// cell is held, not just the Pixels of the current frame: the following frame must be able
+/// to advance without reading it again. Retiring an idle sheet drops its Rune image handles.
+pub(crate) struct PetFrame<'a>(&'a PetFaces);
+impl Drop for PetFrame<'_> {
+    fn drop(&mut self) {
+        let mut owners = self.0.owners.borrow_mut();
+        let frame = owners.building.take().expect("a pet build was open");
+        if std::thread::panicking() { return; }
+        let Owners { sheets, slots, .. } = &mut *owners;
+        for used in sheets.values_mut().chain(slots.values_mut()) {
+            used.owned = used.seen == frame;
+        }
+        drop(owners);
+        self.0.trim();
+    }
+}
+
 
 #[derive(Clone)]
 pub(crate) enum Sheet {
@@ -51,8 +113,15 @@ pub(crate) struct PetFaces {
     paint: RefCell<HashMap<String, PetPaint>>,
     /// The next absolute paint deadline on the pet clock: poll wakes and invalidates there.
     next_change: Cell<Option<f64>>,
-    tx: Sender<(String, Option<Cells>)>,
-    rx: Receiver<(String, Option<Cells>)>,
+    owners: RefCell<Owners>,
+    limits: Limits,
+    profile: RefCell<Option<Option<PathBuf>>>,
+    generation: Cell<u64>,
+    reads: RefCell<HashSet<(u64, String)>>,
+    tx: Sender<SheetAnswer>,
+    rx: Receiver<SheetAnswer>,
+    #[cfg(test)]
+    loader: Option<std::sync::Arc<dyn Fn(&locust_core::store::Store, &PetRef) -> Option<Cells> + Send + Sync>>,
     pub(crate) waker: RefCell<Option<rune::Waker>>,
 }
 
@@ -64,6 +133,85 @@ pub(crate) struct PetSheets {
 }
 
 impl PetFaces {
+    fn sync_profile(&self, root: Option<&Path>) {
+        let mut profile = self.profile.borrow_mut();
+        if profile.as_ref().map(|root| root.as_deref()) == Some(root) { return; }
+        if profile.replace(root.map(Path::to_path_buf)).is_none() { return; }
+        // A different profile may have a different sheet with the same pet id. An old
+        // worker may still answer, but cannot land its bytes under the new profile.
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.sheets.borrow_mut().clear();
+        self.wanted.borrow_mut().clear();
+        self.other_buddies.borrow_mut().clear();
+        self.clocks.borrow_mut().clear();
+        self.paint.borrow_mut().clear();
+        *self.owners.borrow_mut() = Owners::default();
+        self.next_change.set(None);
+        // Do not release the read slots until their workers actually answer.
+    }
+
+    pub(crate) fn begin_frame(&self, root: Option<&Path>) -> PetFrame<'_> {
+        self.sync_profile(root);
+        let mut owners = self.owners.borrow_mut();
+        owners.serial = owners.serial.wrapping_add(1);
+        owners.building = Some(owners.serial);
+        PetFrame(self)
+    }
+
+    fn own_sheet(&self, key: &str) { self.owners.borrow_mut().mark(key, false); }
+    fn own_slot(&self, key: &str) { self.owners.borrow_mut().mark(key, true); }
+
+    fn trim(&self) {
+        let mut owners = self.owners.borrow_mut();
+        let mut sheets = self.sheets.borrow_mut();
+        let idle = |key: &str, sheet: &Sheet| {
+            !matches!(sheet, Sheet::Asked) && !owners.sheets.get(key).is_some_and(|used| used.owned)
+        };
+        let charge = |key: &str, sheet: &Sheet| {
+            // Production receipts always record the charge before a Ready lands. Test and
+            // export snapshots with an unknown charge are not a free idle atlas.
+            owners.sheets.get(key).and_then(|used| used.bytes).unwrap_or_else(|| match sheet {
+                Sheet::Ready { .. } => usize::MAX, _ => 0,
+            })
+        };
+        let (count, bytes) = sheets.iter().filter(|(key, sheet)| idle(key, sheet))
+            .fold((0usize, 0usize), |(count, total), (key, sheet)| (count + 1, total.saturating_add(charge(key, sheet))));
+        if count > self.limits.sheets || bytes > self.limits.bytes {
+            let mut candidates: Vec<_> = sheets.iter().filter(|(key, sheet)| idle(key, sheet))
+                .map(|(key, sheet)| (owners.sheets.get(key).map_or(0, |used| used.seen), key.clone(), charge(key, sheet)))
+                .collect();
+            candidates.sort_unstable_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+            let (mut count, mut bytes) = (0, 0usize);
+            let mut buddies = self.other_buddies.borrow_mut();
+            for (_, key, cost) in candidates {
+                if count < self.limits.sheets && cost <= self.limits.bytes.saturating_sub(bytes) {
+                    count += 1;
+                    bytes += cost;
+                } else {
+                    sheets.remove(&key);
+                    buddies.remove(&key);
+                }
+            }
+        }
+        // Only requests from the completed view count. Already-running reads never get
+        // another permit; an unmounted one is free when it finishes, not before.
+        self.wanted.borrow_mut().retain(|pet| owners.sheets.get(&key_of(pet)).is_some_and(|used| used.owned));
+        owners.sheets.retain(|key, used| used.owned || sheets.contains_key(key));
+        let idle_count = owners.slots.values().filter(|used| !used.owned).count();
+        if idle_count > self.limits.slots {
+            let mut old: Vec<_> = owners.slots.iter().filter(|(_, used)| !used.owned)
+                .map(|(slot, used)| (used.seen, slot.clone())).collect();
+            old.sort_unstable();
+            let mut clocks = self.clocks.borrow_mut();
+            let mut paint = self.paint.borrow_mut();
+            for (_, key) in old.into_iter().take(idle_count - self.limits.slots) {
+                owners.slots.remove(&key);
+                clocks.remove(&key);
+                paint.remove(&key);
+            }
+        }
+    }
+
     pub(crate) fn snapshot<'a>(&self, pets: impl Iterator<Item = &'a PetRef>) -> PetSheets {
         let sheets = self.sheets.borrow();
         let other_buddies = self.other_buddies.borrow();
@@ -102,8 +250,15 @@ impl Default for PetFaces {
             clocks: RefCell::default(),
             paint: RefCell::default(),
             next_change: Cell::new(None),
+            owners: RefCell::default(),
+            limits: Limits::default(),
+            profile: RefCell::default(),
+            generation: Cell::new(0),
+            reads: RefCell::default(),
             tx,
             rx,
+            #[cfg(test)]
+            loader: None,
             waker: RefCell::new(None),
         }
     }
@@ -187,6 +342,7 @@ fn ask_for(faces: &PetFaces, pet: &PetRef, key: &str) {
 pub(crate) fn buddy_uses_own_sheet(s: &State, pet: &PetRef) -> bool {
     let faces = &s.pet_faces;
     let key = key_of(pet);
+    faces.own_sheet(&key);
     if !faces.sheets.borrow().contains_key(&key) {
         ask_for(faces, pet, &key);
     }
@@ -217,6 +373,8 @@ pub(crate) fn pet_face(
 ) -> Option<El> {
     let faces = &s.pet_faces;
     let key = key_of(pet);
+    faces.own_sheet(&key);
+    faces.own_slot(slot_key);
     let sheets = faces.sheets.borrow();
     let Some(sheet) = sheets.get(&key) else {
         drop(sheets);
@@ -297,9 +455,14 @@ pub(crate) fn pet_face(
 /// Terminal faces on, and its look not "as drawn" (`wears_puppet`). None while the sheet is not read, or for any
 /// other pet: it is drawn as its maker drew it (`pet_face`), which also asks for the sheet.
 pub(crate) fn worn_puppet(s: &State, pet: &PetRef, terminal_faces: bool) -> Option<(&'static PetPuppet, rune::Image)> {
-    let sheets = s.pet_faces.sheets.borrow();
-    let Some(Sheet::Ready { puppet: Some((puppet, image)), .. }) = sheets.get(&key_of(pet)) else { return None };
-    wears_puppet(pet, true, terminal_faces).then(|| (*puppet, image.clone()))
+    let faces = &s.pet_faces;
+    let key = key_of(pet);
+    let sheets = faces.sheets.borrow();
+    let Some(Sheet::Ready { puppet: Some((puppet, image)), .. }) = sheets.get(&key) else { return None };
+    wears_puppet(pet, true, terminal_faces).then(|| {
+        faces.own_sheet(&key);
+        (*puppet, image.clone())
+    })
 }
 
 /// Whether `pet`'s sheet has been read and is the one measured for a puppet: its look offers As drawn / Screen.
@@ -307,35 +470,42 @@ pub(crate) fn is_measured_puppet(s: &State, pet: &PetRef) -> bool {
     matches!(s.pet_faces.sheets.borrow().get(&key_of(pet)), Some(Sheet::Ready { puppet: Some(_), .. }))
 }
 
+fn load_sheet(store: &locust_core::store::Store, pet: &PetRef) -> Option<Cells> {
+    let library = crate::pet_picks::library_for(store);
+    let (bytes, rows) = library.sheet(pet.source, &pet.id).ok()?;
+    let (w, h, rgba) = crate::pet_picks::decode_webp(&bytes)?;
+    Some(atlas_cells(&pet.id, w, h, &rgba, rows))
+}
+
+fn sheet_bytes(cells: &Cells) -> usize {
+    let raw = cells.0.iter().map(|(_, _, _, px)| px.len())
+        .chain(cells.3.as_ref().map(|(_, _, _, px)| px.len()))
+        .fold(0usize, usize::saturating_add);
+    raw.saturating_mul(2)
+}
+
 /// Reads the sheets faces asked for, takes the cut ones in, and wakes the window when a drawn pet changes cell.
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let faces = &s.pet_faces;
+    faces.sync_profile(s.data.as_ref().map(|store| store.root()));
+    let generation = faces.generation.get();
     let mut changed = false;
-    let wanted: Vec<PetRef> = s.pet_faces.wanted.borrow_mut().drain(..).collect();
-    if !wanted.is_empty()
-        && let Some(store) = s.data.as_ref()
-    {
-        for pet in wanted {
-            let key = key_of(&pet);
-            s.pet_faces.sheets.borrow_mut().insert(key.clone(), Sheet::Asked);
-            let library = crate::pet_picks::library_for(store);
-            let send = s.pet_faces.tx.clone();
-            let waker = s.pet_faces.waker.borrow().clone();
-            std::thread::spawn(move || {
-                let cut = library.sheet(pet.source, &pet.id).ok().and_then(|(bytes, rows)| {
-                    let (w, h, rgba) = crate::pet_picks::decode_webp(&bytes)?;
-                    Some(atlas_cells(&pet.id, w, h, &rgba, rows))
-                });
-                let _ = send.send((key, cut));
-                if let Some(wake) = waker {
-                    wake();
-                }
-            });
+    let mut finished = false;
+    while let Ok((owner, key, cut)) = faces.rx.try_recv() {
+        finished = true;
+        faces.reads.borrow_mut().remove(&(owner, key.clone()));
+        if owner != generation { continue; }
+        // If the face went away during its disk read do not enqueue an atlas of Rune mip
+        // jobs for it. If it comes back after this receipt it asks again as a new owner.
+        if !faces.owners.borrow().sheets.get(&key).is_some_and(|used| used.owned) {
+            faces.sheets.borrow_mut().remove(&key);
+            faces.other_buddies.borrow_mut().remove(&key);
+            continue;
         }
-    }
-    while let Ok((key, cut)) = s.pet_faces.rx.try_recv() {
+        let bytes = cut.as_ref().map_or(0, sheet_bytes);
         let sheet = match (cut, s.image_cache.as_ref()) {
             (Some((cells, rows, tweens, puppet, other_buddy)), Some(cache)) => {
-                let mut other_buddies = s.pet_faces.other_buddies.borrow_mut();
+                let mut other_buddies = faces.other_buddies.borrow_mut();
                 if other_buddy {
                     other_buddies.insert(key.clone());
                 } else {
@@ -349,13 +519,50 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 }
             }
             _ => {
-                s.pet_faces.other_buddies.borrow_mut().remove(&key);
+                faces.other_buddies.borrow_mut().remove(&key);
                 Sheet::Missing
             }
         };
-        s.pet_faces.sheets.borrow_mut().insert(key, sheet);
+        faces.owners.borrow_mut().sheets.get_mut(&key).expect("the drawn owner was checked").bytes = Some(bytes);
+        faces.sheets.borrow_mut().insert(key, sheet);
         changed = true;
     }
+    if let Some(store) = s.data.as_ref() {
+        while faces.reads.borrow().len() < SHEET_READS {
+            let pet = {
+                let mut wanted = faces.wanted.borrow_mut();
+                if wanted.is_empty() { break; }
+                wanted.remove(0)
+            };
+            let key = key_of(&pet);
+            faces.sheets.borrow_mut().insert(key.clone(), Sheet::Asked);
+            faces.reads.borrow_mut().insert((generation, key.clone()));
+            let send = faces.tx.clone();
+            let waker = faces.waker.borrow().clone();
+            let store = store.clone();
+            let worker_key = key.clone();
+            #[cfg(test)]
+            let loader = faces.loader.clone();
+            let worker = std::thread::Builder::new().name("pet-sheet".into()).spawn(move || {
+                let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    if let Some(loader) = loader { return loader(&store, &pet); }
+                    load_sheet(&store, &pet)
+                })).ok().flatten();
+                let _ = send.send((generation, worker_key, cut));
+                if let Some(wake) = waker { wake(); }
+            });
+            if worker.is_err() {
+                faces.reads.borrow_mut().remove(&(generation, key.clone()));
+                faces.sheets.borrow_mut().insert(key, Sheet::Missing);
+                changed = true;
+            }
+        }
+    } else {
+        faces.wanted.borrow_mut().clear();
+    }
+    // A poll can land the last receipt and go idle without another view.
+    if changed || finished { faces.trim(); }
     if let Some(deadline) = s.pet_faces.next_change.get() {
         let remaining = deadline - now();
         if remaining <= 0.0 {

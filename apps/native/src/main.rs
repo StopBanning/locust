@@ -4337,6 +4337,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.window_fallback.throw_if_asked();
     s.reduced_motion.set(cx.is_reduced_motion());
     s.bot_stage.begin_frame();
+    let _pet_frame = s.pet_faces.begin_frame(s.data.as_ref().map(|store| store.root()));
     look::faces::set_plush(s.settings_panel.settings.plush);
     // The lights move for the glass whatever page is open, and move back once no view asks (mac-glass.ts `apply`).
     if let Some(titlebar) = window_glass::liquid_titlebar(s) {
