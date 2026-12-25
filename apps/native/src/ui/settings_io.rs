@@ -388,11 +388,11 @@ mod job225_tests {
     }
     impl Drop for Temp {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
 
-    fn window(store:Store,page:SettingsPageId)->rune::Runtime<State>{
+    fn window(store:Store,page:SettingsPageId)->Box<rune::Runtime<State>>{
         let mut s=State{data:Some(store),..Default::default()};
         crate::pages::show(&mut s,crate::pages::Page::Settings);
         s.settings_panel.page=Some(page);
-        let mut rt=rune::Runtime::new(s,|s,_|super::super::view(s,&Palette::new(true)),(1200.0,4000.0),rune::Env::new(true,1.0));
+        let mut rt=Box::new(rune::Runtime::new(s,|s,_|super::super::view(s,&Palette::new(true)),(1200.0,4000.0),rune::Env::new(true,1.0)));
         rt.frame(0.0);rt
     }
     fn press(rt:&mut rune::Runtime<State>,key:&str){

@@ -1122,9 +1122,13 @@ mod job225_storage_tests {
         std::fs::create_dir_all(first.ledger_dir().unwrap()).unwrap();
         std::fs::write(other.ledger_dir().unwrap(), "not a directory").unwrap();
         let (active, release, gate) = held();
-        let mut s = State { data: Some(first), ..Default::default() };
+        let mut s = State { data: Some(first.clone()), ..Default::default() };
+        s.settings_panel.privacy.storage_root = Some(first.root().to_path_buf());
+        s.settings_panel.privacy.storage = Some(Ok(StorageReport { mission_count: 3, ..Default::default() }));
+        s.settings_panel.privacy.record_path = Some(first.ledger_dir().unwrap().display().to_string());
         s.settings_panel.privacy.storage_reader = Some(gate);
         reload(&mut s); active.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(on_disk(s.settings_panel.privacy.storage.as_ref()).starts_with("3 turns"));
         s.data = Some(other.clone());
         reload(&mut s);
         assert_eq!(on_disk(s.settings_panel.privacy.storage.as_ref()), "measuring…");
