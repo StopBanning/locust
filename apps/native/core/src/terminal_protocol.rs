@@ -31,8 +31,7 @@ impl InputPipe {
         let(pipe,rx)=Self::channel();
         let closed=pipe.closed.clone();
         std::thread::spawn(move||{
-            while !closed.load(Ordering::Acquire) {
-                let Ok(bytes)=rx.recv() else{break};
+            while let Ok(bytes)=rx.recv() {
                 if closed.load(Ordering::Acquire){break}
                 if writer.write_all(&bytes).and_then(|_|writer.flush()).is_err(){break}
             }

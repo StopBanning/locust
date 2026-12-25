@@ -109,3 +109,32 @@ fn origin_query_follows_the_real_buffer_origin_and_saved_cursor(){
         assert_eq!(rx.try_recv().unwrap(),expected);
     }
 }
+
+#[test]
+fn close_drops_queued_writes_without_joining_a_writer_that_is_already_held(){
+    use std::sync::mpsc;
+    struct HeldWriter{
+        began:mpsc::Sender<Vec<u8>>, release:mpsc::Receiver<()>, dropped:mpsc::Sender<()>,
+    }
+    impl std::io::Write for HeldWriter{
+        fn write(&mut self,b:&[u8])->std::io::Result<usize>{
+            self.began.send(b.to_vec()).unwrap();
+            self.release.recv().unwrap();
+            Ok(b.len())
+        }
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    impl Drop for HeldWriter{fn drop(&mut self){let _=self.dropped.send(());}}
+    let(began,seen)=mpsc::channel();let(release,held)=mpsc::channel();let(dropped,done)=mpsc::channel();
+    let pipe=InputPipe::start(Box::new(HeldWriter{began,release:held,dropped}));
+    let ceiling=std::time::Duration::from_secs(30);
+    pipe.input(b"in flight").unwrap();
+    assert_eq!(seen.recv_timeout(ceiling).unwrap(),b"in flight");
+    // No operation waits for the held writer, even close.
+    pipe.input(b"queued before close").unwrap();
+    pipe.close();
+    assert!(pipe.input(b"after close").is_err());
+    release.send(()).unwrap();
+    done.recv_timeout(ceiling).expect("writer ends without writing the queued bytes");
+    assert!(seen.try_recv().is_err());
+}
