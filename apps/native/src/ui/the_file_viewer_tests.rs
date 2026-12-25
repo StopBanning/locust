@@ -336,7 +336,7 @@ fn a_file_still_being_read_does_not_open_the_viewer_after_it_is_closed() {
     }));
     let next = FileTarget { path: "next.md".into(), start: 0, end: 0 };
     let read = FileRead { target: next.clone(), folder: root.clone(), document: Err("Read too late.".into()) };
-    request_file(&mut s, next, Some(root), None, move || Some(read));
+    request_file(&mut s, next, Some(root), None, None, move || Some(read));
     entered.recv_timeout(Duration::from_secs(30)).expect("the read began");
     let mut rt = Box::new(rune::Runtime::new(s, |s, _| row().children(viewer_on(s, &Palette::new(true), "darwin", &[])),
         (1100., 900.), rune::Env::new(true, 1.)));

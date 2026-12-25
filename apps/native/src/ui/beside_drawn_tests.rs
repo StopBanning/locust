@@ -179,7 +179,7 @@ fn beside_and_middle_keep_independent_scroll_positions(){
         let owner=s.teammates[0].clone();
         s.ledger=Some(LedgerPane{header:owner,conversation:Conversation{conversation_id:Some("mission_wren".into()),turns:vec![]},
             items:items.clone(),dir:Default::default(),worker:None,snapshot:ledger::Snapshot{tip:"mission_wren".into(),items,..Default::default()},
-            cold_tip:None,due:0.,loading:false,after_tip:None,after_tip_deadline:0.,backoff:0.});
+            cold_tip:None,due:0.,loading:false,after_tip:None,after_tip_deadline:None,backoff:0.});
         s.beside.as_mut().unwrap().items=own_turn("Beside");
     });
     rt.settle_all();rt.frame(0.016);
