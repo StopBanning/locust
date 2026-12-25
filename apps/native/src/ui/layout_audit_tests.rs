@@ -434,3 +434,60 @@ fn job226_room_default_geometry_manifest(){
         eprintln!("LAYOUT_GEOMETRY\t{label}\t{words}\t{:?}",rect);
     }
 }
+
+#[inline(never)]
+fn fit_fixture(fixture:fn(&mut State),size:(f32,f32),long:bool)->Box<Runtime<State>>{
+    let mut s=State::default();fixture(&mut s);
+    s.demo=true;s.browser.initialized=true;s.reduced_motion.set(true);
+    if long {lengthen(&mut s);}
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,size,rune::Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    settle(&mut rt);rt
+}
+
+#[test]
+fn job226_long_model_picker_label_ellipsizes_within_its_own_clickable_row(){
+    let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut rt=fit_fixture(models_scene,WIDE,true);
+    let elements=rt.elements();
+    let key="model-codex-gpt-6-astra";
+    let row=elements.iter().find(|e|e.key.as_deref()==Some(key)).expect("the actual available model row");
+    let label=elements.iter().find(|e|e.path.starts_with(&format!("{}/",row.path))&&e.text.as_deref()==Some(LONG_MODEL)).expect("the real long display name");
+    let proof=rt.layout_audit().into_iter().find(|p|p.path==label.path).unwrap();
+    let (words,space)=proof.text_width.expect("actual laid-out text");
+    assert!(inside(label.rect,row.rect,true),"label stays in row: {:?} vs {:?}",label.rect,row.rect);
+    assert!(label.rect[2]<=row.rect[2]*0.6+0.5,"the label does not consume the detail's seat");
+    assert!(words<=space+1.0&&rune::text::measure(LONG_MODEL,&[],label.text_style.unwrap(),None).0>space+1.0,
+        "the full model name is genuinely longer, and the laid-out words fit: {words} vs {space}");
+    assert!(rt.layout_audit().iter().find(|p|p.path==row.path).unwrap().centre_hits);
+    assert!(pressed(&mut rt,key,"picker-witness"));
+    assert!(rt.state.model_menu.is_none(),"the visible row takes its own model's press");
+    assert!(rt.state.picks.values().any(|p|p.model=="gpt-6-astra"),"the pressed row selected its own model");
+}
+
+#[inline(never)]
+fn title_fit(fixture:fn(&mut State),prefix:&str){
+    let rt=fit_fixture(fixture,SMALL,true);let els=rt.elements();
+    let title=els.iter().find(|e|e.key.as_deref().is_some_and(|k|k.starts_with(prefix))&&e.text.as_deref().is_some_and(|t|t.contains("And its second line"))).expect("a long real conversation title");
+    let facts=rt.layout_audit();
+    let mut at=facts.iter().find(|p|p.path==title.path).unwrap().parent.as_deref();
+    let owner=loop {
+        let p=at.expect("title has a real row");
+        let e=els.iter().find(|e|e.path==p).unwrap();
+        if e.role=="button"{break e;}
+        at=facts.iter().find(|f|f.path==p).unwrap().parent.as_deref();
+    };
+    assert!(inside(title.rect,owner.rect,false),"one line title stays in its own row: {:?} vs {:?}",title.rect,owner.rect);
+    assert!(title.rect[3]<owner.rect[3],"a clipped title is one actual text line");
+    assert!(title.text.as_deref().is_some_and(|t|!t.contains('\n')&&t.contains("And its second line")));
+    assert!(owner.label.as_deref().is_some_and(|w|w.contains("\n")&&w.contains("And its second line")),"the original title hasn't been rewritten in the stored/semantic label");
+}
+#[test]
+fn job226_sidebar_title_keeps_a_two_line_name_on_the_css_one_line_row(){
+    let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    title_fit(org_sidebar_scene,"conversation-title-");
+}
+#[test]
+fn job226_rail_title_keeps_a_two_line_name_on_the_css_one_line_row(){
+    let _scope=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    title_fit(rail::flyout_scene,"rail-title-");
+}
