@@ -430,6 +430,10 @@ fn comparison_worktree_from_home_folder_and_kept_column_serve_while_discarded_co
 fn file_viewer_page_uses_workspace_json_fallback_refuses_outside_and_stays_confined_when_workspace_changes() {
     let (_t, root) = temp("viewer-confinement");
     let store = crate::store::Store::new(root.join("native"), root.join("electron")).unwrap();
+    // The real window creates its native root before opening (main.rs:
+    // diagnostic_log::begin, which calls diagnostic_log::note_at). Store::new
+    // alone only resolves its path; the page grant must not guess a missing root.
+    std::fs::create_dir_all(store.root()).unwrap();
     let folder_a = root.join("folder-a");
     let folder_b = root.join("folder-b");
     let outside = root.join("outside");
@@ -477,7 +481,7 @@ fn file_viewer_page_uses_workspace_json_fallback_refuses_outside_and_stays_confi
     );
     rt.frame(0.0);
     let urls = viewer_loaded(&rt.state);
-    assert_eq!(urls.len(), 1, "status: {}", rt.state.status);
+    assert_eq!(urls.len(), 1, "status: {}; viewer refusal: {:?}", rt.state.status, rt.state.handed_file_refusal);
     let url = urls[0].clone();
     let tab = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).active.unwrap();
     let res = crate::invariants::lock(crate::file_view_page::test_host(&rt.state).unwrap()).read_preview(tab, &url, &url);
