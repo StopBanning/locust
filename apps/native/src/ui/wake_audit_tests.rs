@@ -567,7 +567,7 @@ fn job164_fresh_rail(fixture:fn(&mut State),reduced:bool) -> Walk {
     for key in ["prompt-rail","prompt-rail-mark-0","prompt-rail-mark-1","prompt-rail-mark-2","prompt-rail-mark-3"] {
         assert!(rt.presented(key).is_some(),"the measured rail really mounted: {key}");
     }
-    let walk=walk_minute(&mut rt,if reduced{"job164-fresh-reduced"}else{"job164-fresh-ordinary"},"reduced");
+    let walk=walk_minute(&mut rt,if reduced{"job164-fresh-reduced"}else{"job164-fresh-ordinary"},if reduced{"reduced"}else{"entrance"});
     if reduced {
         assert_eq!(walk.draws,0,"fresh reduced motion leaves the rail paint unchanged");
         assert!(walk.tracks.is_empty(),"fresh reduced motion starts no rail presence track: {:?}",walk.tracks);

@@ -376,6 +376,10 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
     let keys_hint = crate::keyboard_shortcuts::keys_on(PROMPT_RAIL_KEYS, platform, true);
 
     let mut track = el().key("prompt-rail-track").w(TRACK_WIDTH).h(track_h);
+    // A transparent track still owns presence for everything painted inside it.
+    if s.reduced_motion.get() {
+        track = track.transition(rune::Transition::none());
+    }
     for (index, (bubble_key, line)) in marks.iter().enumerate() {
         let top = s.prompt_rail.tops.get(index).copied().unwrap_or(0.0);
         // PromptRail.tsx:100,116 and shell.css:785–790: rounded positions,
@@ -387,6 +391,10 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         let dot_size = if active { 8.0 } else { 6.0 };
         let dot_color = l.c(if active { "text-primary" } else { "text-muted" });
         let key_owned = bubble_key.clone();
+        let mut dot = el().size(dot_size, dot_size).radius(crate::look::shape::disc_radius(dot_size)).fill(dot_color);
+        if s.reduced_motion.get() {
+            dot = dot.transition(rune::Transition::none());
+        }
         let mut mark = el()
             .key(format!("prompt-rail-mark-{index}"))
             .pin(Some(0.0), Some(y), None, None)
@@ -395,7 +403,7 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
             .center()
             .role("button").focusable(true)
             .label(line.clone())
-            .child(el().size(dot_size, dot_size).radius(crate::look::shape::disc_radius(dot_size)).fill(dot_color))
+            .child(dot)
             .on_hover_change(move |s: &mut State, over, _| {
                 if over {
                     s.prompt_rail.hovered = Some(index);
