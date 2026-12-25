@@ -29,6 +29,8 @@ fn job220_desk_groups_go_through_checked_writers_and_refuse_auto() {
     let held=groups::load_groups(&store).unwrap().groups[0].clone();
     assert_eq!(held.name,"Changed");assert_eq!(held.instructions,"Run the checks.");
     assert_eq!(held.route.as_ref().unwrap().mode,"ask");
+    let bad=asked(&store,None,"groups:route",json!({"groupId":id,"route":{"runtime":"not-an-agent","model":"account-default","mode":"ask"}}));
+    assert_eq!(bad["ok"],false);
     let denied=asked(&store,None,"groups:route",json!({"groupId":id,"route":{"runtime":"codex","model":"account-default","mode":"auto"}}));
     assert_eq!(denied["ok"],false);assert_eq!(groups::load_groups(&store).unwrap().groups[0],held);
     assert_eq!(asked(&store,None,"groups:route",json!({"groupId":id})),empty());
@@ -77,6 +79,8 @@ fn job220_desk_memory_uses_host_project_and_checked_history() {
     assert_eq!(edited["data"]["memories"][0]["text"],"Check the plan.");
     let refused=asked(&store,Some(&folder),"memory:update",json!({"memoryId":id,"text":"Overwrite","enabled":true}));
     assert_eq!(refused["ok"],false);
+    let not_kept=asked(&store,Some(&folder),"memory:update",json!({"memoryId":id,"keep":false}));
+    assert_eq!(not_kept["ok"],false);
     let removed=asked(&store,Some(&folder),"memory:remove",json!(id));
     assert_eq!(removed["ok"],true);assert!(removed["data"]["memories"].as_array().unwrap().is_empty());
     let restored=asked(&store,Some(&folder),"memory:restore",json!(id));
