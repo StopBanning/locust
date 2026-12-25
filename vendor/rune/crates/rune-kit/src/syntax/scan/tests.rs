@@ -498,7 +498,7 @@ fn job230_markdown_source_keeps_delimiters_and_code() {
 
 #[test]
 fn job230_powershell_source_has_its_own_quoting() {
-    let src = "# note\n<# comment #>\nif ($env:PATH -ne $null) { Get-Item -Path 'can''t' ; Write-Host \"hi $name `\"!\" }\n@'\n# literal\n'@";
+    let src = "# note\n<# comment #> if ($env:PATH -ne $null) { Get-Item -Path 'can''t' ; Write-Host \"hi $name `\"!\" }\n@'\n# literal\n'@";
     has(Lang::Powershell,src,&[("# note",Comment),("<# comment #>",Comment),("if",Keyword),("$env:PATH",Property),("-ne",Keyword),("$null",Number),("Get-Item",Function),("-Path",Parameter),("'can''t'",String),("Write-Host",Function),("\"hi ",String),("$name",Property),(" `\"!\"",String),("@'\n# literal\n'@",String)]);
     has(Lang::Powershell,"$x = 3; FOREACH ($item in $items) { Write-Host '$literal' }",&[("$x",Property),("3",Number),("FOREACH",Keyword),("'$literal'",String)]);
     assert_eq!(kind_of(Lang::Powershell,"`# not comment","# not comment"),None);
