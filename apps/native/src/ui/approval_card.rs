@@ -409,7 +409,7 @@ fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
     }
     let label_face = type_::FACT_LABEL.lh(type_::FACT_LABEL.size * type_::LEADING);
     let label_column = facts.iter().map(|(label, ..)| rune::text::advance(label, label_face)).fold(0.0, f32::max);
-    let value_cap = rune::text::advance("0", value_face) * 60.0;
+    let value_cap = crate::look::controls::ch_width(value_face,60.0);
     // ApprovalCard.tsx:387 renders a dl. shell.css:2826–2845 keeps Chromium's block margins of 1em.
     let mut receipt = col().key("approval-receipt").w_full().my(value_face.size)
         .gap(l.t.px("space-3")).px(l.t.px("space-5")).pb(l.t.px("space-5"));
@@ -532,17 +532,17 @@ fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
                 .pb(l.t.px("space-4"))
                 .child(
                     crate::look::controls::primary_button(&l, "Allow once", busy)
-                        .key("approve-once")
+                        .opacity(if busy { 0.5 } else { 1.0 }).key("approve-once")
                         .on_press(approval_press(card, |s, id| decide(s, id, approval::Decision::ApproveOnce))),
                 )
                 .children((!approval::asks_every_time(card)).then(|| {
                     crate::look::controls::ghost_button(&l, "Always allow this session")
-                        .key("approve-always").disabled(busy)
+                        .key("approve-always").disabled(busy).opacity(if busy { 0.5 } else { 1.0 })
                         .on_press(approval_press(card, |s, id| decide(s, id, approval::Decision::ApproveAlways)))
                 }))
                 .children(approval::can_save_allow_rule(card).then(|| {
                     let mut button = crate::look::controls::ghost_button(&l, "Allow this command from now on")
-                        .key("dont-ask-again").disabled(busy);
+                        .key("dont-ask-again").disabled(busy).opacity(if busy { 0.5 } else { 1.0 });
                     if let Some(title) = rule_hover(crate::approval_rules::RuleEffect::Allow) {
                         button = button.help(title);
                     }
@@ -552,7 +552,7 @@ fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
                 }))
                 .child(
                     crate::look::controls::deny_button(&l, "Deny…")
-                        .key("deny").disabled(busy)
+                        .key("deny").disabled(busy).opacity(if busy { 0.5 } else { 1.0 })
                         .on_press(approval_press(card, |s, id| {
                             let form = s.approval_forms.entry(id.to_owned()).or_default();
                             form.denying = true;
@@ -607,14 +607,14 @@ fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
                         &l,
                         if reason.text.trim().is_empty() { "Deny" } else { "Deny and say why" },
                     )
-                    .key("approval-confirm-denial").disabled(busy)
+                    .key("approval-confirm-denial").disabled(busy).opacity(if busy { 0.5 } else { 1.0 })
                     .on_press(approval_press(card, |s, id| decide(s, id, approval::Decision::Deny))),
                 )
                 .child(
                     if approval::can_save_allow_rule(card)
                     {
                         let mut button = crate::look::controls::deny_button(&l, "Never allow this (saves a rule)")
-                            .key("approval-save-deny").disabled(busy);
+                            .key("approval-save-deny").disabled(busy).opacity(if busy { 0.5 } else { 1.0 });
                         if let Some(title) = rule_hover(crate::approval_rules::RuleEffect::Deny) {
                             button = button.help(title);
                         }
@@ -627,7 +627,7 @@ fn render_card(s: &State, card: &approval::Request, p: &Palette) -> El {
                 )
                 .child(
                     crate::look::controls::ghost_button(&l, "Back")
-                        .key("approval-denial-back").disabled(busy)
+                        .key("approval-denial-back").disabled(busy).opacity(if busy { 0.5 } else { 1.0 })
                         .on_press(approval_press(card, close_denial)),
                 ),
         );

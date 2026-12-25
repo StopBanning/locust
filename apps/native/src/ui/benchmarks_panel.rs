@@ -66,7 +66,7 @@ fn draw(s: &State, p: &Palette, entries: &[BenchmarkEntry], now_ms: i64) -> El {
 }
 
 fn ch(font: rune::TextStyle, n: f32) -> f32 {
-    rune::text::measure("0", &[], font, None).0 * n
+    crate::look::controls::ch_width(font,n)
 }
 
 // .lc-settingcard (3f8b2e0b2 shell.css:12472–12479) under .lc-benchmarks (:17509 and :17514).

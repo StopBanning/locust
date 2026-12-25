@@ -152,9 +152,9 @@ fn card_meters(
     meters.children(card.read.clone().map(|read| {
         let font = card_caption.lh(caption.size * 1.4);
         // CSS ch is the advance of the zero in the current face, not a pixel constant.
-        let zero = rune::text::measure("0", &[], font, None).0;
+        let measure = crate::look::controls::ch_width(font,30.0);
         text(read).key("usage-meters-read").color(l.c("text-muted")).wrap()
-            .font(font).max_w(30.0 * zero).mt(4.0)
+            .font(font).max_w(measure).mt(4.0)
     }))
 }
 

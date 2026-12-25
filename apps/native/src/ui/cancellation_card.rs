@@ -54,10 +54,10 @@ pub(super) fn card(summary: &Summary, by_person: bool, stopped_at: Option<&str>,
         }
         let label = type_::FACT_LABEL.lh(type_::FACT_LABEL.size * type_::LEADING);
         let label_width = labels.into_iter()
-            .map(|label_text| rune::text::measure(label_text, &[], label, None).0)
+            .map(|label_text| rune::text::advance(label_text, label))
             .fold(0.0, f32::max);
         // .lc-receipt: one shared max-content label column, then the 60ch-limited value column.
-        let value_cap = rune::text::measure("0", &[], caption, None).0 * 60.0;
+        let value_cap = crate::look::controls::ch_width(caption,60.0);
         let line = |words: &str, body: El| {
             row().key(format!("stopped-fact-{words}")).w_full().gap(l.t.px("space-6"))
                 // A one-line label starts the value's row, but does not occupy

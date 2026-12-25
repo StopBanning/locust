@@ -3255,9 +3255,9 @@ fn changelog_button(s: &State, l: &crate::look::controls::Look, key: &'static st
 
 fn changelog_note(l: &crate::look::controls::Look, note: &str) -> El {
     let family = type_::WHATS_NEW_NOTE;
-    let one_ch = rune::text::measure("0", &[], family, None).0;
+    let measure = crate::look::controls::ch_width(family,58.0);
     text(note.to_owned()).key("whats-new-note").font(family).color(l.c("text-secondary"))
-        .self_start().w_full().max_w(58.0 * one_ch).pretty_lines()
+        .self_start().w_full().max_w(measure).pretty_lines()
 }
 
 /// WhatsNew.tsx ReleaseNotes; shell.css:6051–6104 and the label override at 25947–25952.

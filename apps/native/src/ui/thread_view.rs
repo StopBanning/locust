@@ -1173,14 +1173,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                             .wrap(),
                     )
                     .child(
-                        text(button_label)
-                            .font(type_::LABEL)
-                            .color(p.text)
-                            .px(l.t.px("space-3")).h(28.0).shrink_weight(0.0)
-                            .radius(crate::look::shape::THREAD_VIEW_REPLACEMENT_MODEL_BUTTON)
-                            .fill(p.raised)
-                            .border(1.0, p.hairline)
-                            .role("button").focusable(true)
+                        crate::look::controls::button(&l,&button_label,crate::look::controls::Tone::Neutral,false)
+                            .shrink_weight(0.0)
                             .key("model-dropped-switch")
                             .on_press(move |s: &mut State| {
                                 s.dropped_problem = None;

@@ -136,6 +136,12 @@ pub(crate) fn mix_in(under: Color, ink: Color, t: f32) -> Color {
     Color { r: ch(0), g: ch(1), b: ch(2), a }
 }
 
+/// CSS ch is the zero's unrounded advance in the current face. Rounding
+/// the glyph before multiplying can add tens of points (e.g. 60ch).
+pub(crate) fn ch_width(font: TextStyle,count: f32)->f32 {
+    rune::text::advance("0",font)*count
+}
+
 /// `.lc-primarybutton`: the one filled control in a dialog, ivory on dark and ink on light, 32 high, semibold 14.
 pub fn primary_button(l: &Look, label: &str, disabled: bool) -> El {
     let mut e = row()
@@ -144,9 +150,10 @@ pub fn primary_button(l: &Look, label: &str, disabled: bool) -> El {
         .center_y()
         .radius(l.t.px("radius-button"))
         .fill(l.c("primary-bg"))
+        .border(1.0, Color::TRANSPARENT).border_layout()
         .child(text(label.to_owned()).font(TextStyle { weight: 600.0, ..l.ty.control }).color(l.c("primary-fg")));
     if disabled {
-        e = e.opacity(0.5);
+        e = e.opacity(0.38);
     } else {
         // shell.css:11327–11336: background uses motion-hover; only the
         // primary control also transitions transform on the way in and out.
@@ -532,7 +539,7 @@ pub(crate) fn composer_folder_chip(l: &Look, lead: El, words: &str, icon_only: b
         .min_w(0.0).shrink();
     if !icon_only {
         let writing = super::type_::COMPOSER_CHIP;
-        let cap = rune::text::advance("0", writing) * 16.0;
+        let cap = ch_width(writing,16.0);
         e = e.child(text(words.to_owned()).key("folder-chip-name").font(writing)
             .color(composer_footer_ink(l, hovered)).truncate().min_w(0.0).shrink().max_w(cap));
     }
@@ -547,7 +554,7 @@ const COMPARE_SLOT_MAX_W: f32 = 190.0;
 pub(crate) fn composer_slot_chip(l: &Look, lead: Option<El>, name: &str, joined: bool, narrow: bool, hovered: bool) -> El {
     let corners = if joined { crate::look::shape::COMPARE_SLOT_JOINED } else { [crate::look::shape::CONTROLS_COMPOSER_FOOTER_ROW_CORNER; 4] };
     let writing = super::type_::COMPOSER_CHIP;
-    let cap = rune::text::advance("0", writing) * if narrow { 9.0 } else { 24.0 };
+    let cap = ch_width(writing,if narrow { 9.0 } else { 24.0 });
     let mut e = composer_footer_row_cornered(l, lead, 6.0, hovered, corners).min_w(0.0).shrink().max_w(COMPARE_SLOT_MAX_W)
         .child(text(name.to_owned()).font(writing).color(composer_footer_ink(l, hovered)).truncate().min_w(0.0).shrink().max_w(cap));
     if !joined {
@@ -583,7 +590,7 @@ pub(crate) fn composer_route_chip(
             .child(text("/").font(writing).color(l.c("text-faint")));
     }
     // In the footer, .lc-control__mono inherits the UI face. A CSS ch is the advance of 0 in that face.
-    let cap = rune::text::advance("0", writing) * if narrow { 9.0 } else { 24.0 };
+    let cap = ch_width(writing,if narrow { 9.0 } else { 24.0 });
     // shell.css:9158–9161 and :25210 restore the UI face on the named model but not inherited ink.
     let model_ink = composer_footer_ink(l, hovered && model_inherits_ink);
     e = e.child(text(model.to_owned()).key("model-chip-name").font(writing).color(model_ink)
