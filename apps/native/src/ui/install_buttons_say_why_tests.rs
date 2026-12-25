@@ -266,3 +266,30 @@ fn home_shows_the_active_install_as_a_status_and_vendor_download_as_quiet_text()
     assert_eq!(download.label.as_deref(), Some("Get it ↗"));
     drop(release);
 }
+
+#[test]
+fn job231_home_checking_and_missing_dots_keep_distinct_drawn_states() {
+    let mut checking = runtime("codex", "Codex", false);
+    checking.installed = true;
+    checking.checking = true;
+    checking.status = Probe::ProbeFailed;
+    let mut rt = Box::new(draw_home(vec![checking, runtime("opencode","OpenCode",false)], false));
+    let dot = |rt:&rune::Runtime<State>, key:&str| rt.elements().into_iter()
+        .find(|e| !e.exiting&&e.key.as_deref()==Some(key)).unwrap();
+    // FirstLaunch.tsx:749–779; shell.css:7622–7635.
+    let waiting = dot(&rt,"agents-checking-dot-codex");
+    assert_eq!([waiting.rect[2],waiting.rect[3]],[6.0,6.0]);
+    let l=crate::look::controls::Look::new(true);
+    assert_eq!(waiting.fill,l.c("text-muted"));
+    assert!(waiting.loop_phase.is_some());
+    assert!(rt.find("agents-home-need-codex").is_none());
+    let missing=dot(&rt,"agents-missing-dot-opencode");
+    assert_eq!(missing.fill,l.c("lime"));
+    assert!(missing.loop_phase.is_none());
+    let need=dot(&rt,"agents-home-need-opencode");
+    assert_eq!(need.help.as_deref(),Some("ready to install · no account needed"));
+    assert!(words(&rt).contains("ready to install"));
+    rt.update(|s,_|s.reduced_motion.set(true));
+    rt.frame(0.016);
+    assert!(dot(&rt,"agents-checking-dot-codex").loop_phase.is_none());
+}

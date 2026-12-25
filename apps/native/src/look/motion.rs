@@ -242,3 +242,8 @@ pub(crate) const VOICE_PREVIEW_COMPLETION_POLL: std::time::Duration = std::time:
 
 /// shell.css:11898–11914.
 pub const TEAM_ROSTER_ACTIONS_SECONDS: f32 = 0.12;
+
+
+// FirstLaunch.tsx:749,753, shell.css:7627–7635: discovery's muted dot pulses while checking.
+pub const HOME_RUNTIME_CHECK_SECONDS: f32 = 1.0;
+pub const HOME_RUNTIME_CHECK_FPS: f32 = 30.0;
