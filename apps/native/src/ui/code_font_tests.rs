@@ -102,9 +102,12 @@ fn pressing_paper_changes_only_the_live_code_face() {
     assert_eq!(rt.font_families(), ("Figtree, Geist", "Geist Mono"));
     press(&mut rt, "settings-code-font-paper");
     assert_eq!(rt.font_families(), ("Figtree, Geist", "Paper Mono, Geist Mono"));
+    rt.update(|s,tx| { crate::settings_panel::finish_io_test(s); sync_code_font(s,tx); });
+    rt.frame(0.016);
     assert_eq!(workspace_settings::load(&store).unwrap().code_font, "paper");
     press(&mut rt, "settings-code-font-geist");
     assert_eq!(rt.font_families(), ("Figtree, Geist", "Geist Mono"));
+    rt.update(|s,tx| { crate::settings_panel::finish_io_test(s); sync_code_font(s,tx); });
 }
 
 #[test]
@@ -136,12 +139,16 @@ fn font_click_keeps_newer_settings_and_a_failed_write_keeps_the_old_face() {
     // A writer changed another setting since the window read it.
     workspace_settings::write_settings(&store, &json!({"replySize": "large"})).unwrap();
     press(&mut rt, "settings-code-font-paper");
+    rt.update(|s,tx| { crate::settings_panel::finish_io_test(s); sync_code_font(s,tx); });
+    rt.frame(0.016);
     assert_eq!(workspace_settings::load(&store).unwrap().reply_size, "large");
     // A directory in place of the settings file makes a real save fail, even under a privileged user.
     let settings = store.root().join("teammates.json");
     std::fs::remove_file(&settings).unwrap();
     std::fs::create_dir(&settings).unwrap();
     press(&mut rt, "settings-code-font-geist");
+    rt.update(|s,tx| { crate::settings_panel::finish_io_test(s); sync_code_font(s,tx); });
+    rt.frame(0.016);
     assert!(!rt.state.settings_panel.error.is_empty());
     assert_eq!(rt.state.settings_panel.settings.code_font, "paper");
     assert_eq!(rt.font_families(), ("Figtree, Geist", "Paper Mono, Geist Mono"));
