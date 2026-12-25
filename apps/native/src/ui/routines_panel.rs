@@ -763,7 +763,7 @@ fn may_do_view(s: &State, p: &Palette) -> Option<El> {
         choice = choice.child(
             button(label, p)
                 .key(key)
-                .role("radio")
+                .role("radio").focusable(true).checked(chosen)
                 .label(format!("{label}{}", if chosen { ", chosen" } else { "" }))
                 .fill(if chosen { p.selected } else { p.raised })
                 .on_press(move |s: &mut State| s.routines.reads_only = Some(only)),
@@ -2037,7 +2037,7 @@ fn step_choices(s: &State, i: usize, p: &Palette) -> El {
         };
         let ids: Vec<String> = s.teammates.iter().map(|t| t.id.clone()).filter(|id| *id != owner).collect();
         choices = choices
-            .child(button(&format!("Takes step {}: {who}", i + 1), p).key(format!("routine-step-who-{i}")).label(format!("Who takes step {}", i + 1)).on_press(move |s: &mut State| {
+            .child(button(&format!("Takes step {}: {who}", i + 1), p).key(format!("routine-step-who-{i}")).role("button").focusable(true).label(format!("Who takes step {}: {who}", i + 1)).on_press(move |s: &mut State| {
                 let at = hand_off(s, i);
                 let now = at["teammateId"].as_str().map(str::to_owned);
                 let next = match now.and_then(|n| ids.iter().position(|id| *id == n)) {
@@ -2050,7 +2050,7 @@ fn step_choices(s: &State, i: usize, p: &Palette) -> El {
                     _ => {}
                 }
             }))
-            .child(button(&tick_box(entry["check"] == true, "Checker: must approve"), p).key(format!("routine-step-check-{i}")).on_press(move |s: &mut State| {
+            .child(button(&tick_box(entry["check"] == true, "Checker: must approve"), p).key(format!("routine-step-check-{i}")).role("checkbox").focusable(true).label("Checker: must approve").checked(entry["check"] == true).on_press(move |s: &mut State| {
                 let at = hand_off(s, i);
                 let on = at["check"] == true;
                 if let Some(o) = at.as_object_mut() {
@@ -2063,7 +2063,7 @@ fn step_choices(s: &State, i: usize, p: &Palette) -> El {
         choices = choices.child(text(format!("Role: {role}")).key(format!("routine-step-role-{i}")).font(type_::LABEL).color(p.muted));
     }
     if i > 0 {
-        choices = choices.child(button(&tick_box(entry["askFirst"] == true, "Wait for my OK first"), p).key(format!("routine-step-ok-{i}")).on_press(move |s: &mut State| {
+        choices = choices.child(button(&tick_box(entry["askFirst"] == true, "Wait for my OK first"), p).key(format!("routine-step-ok-{i}")).role("checkbox").focusable(true).label("Wait for my OK first").checked(entry["askFirst"] == true).on_press(move |s: &mut State| {
             let at = hand_off(s, i);
             let on = at["askFirst"] == true;
             if let Some(o) = at.as_object_mut() {
@@ -2156,13 +2156,13 @@ fn where_and_goal(s: &State, p: &Palette) -> El {
     let tries = entry["untilCheck"]["tries"].as_u64();
     let mut places = row().gap(6.0).child(text("Where it works").font(type_::LABEL).color(p.secondary));
     for (copy, label) in [(false, "In the folder"), (true, "In a copy, you keep")] {
-        places = places.child(button(label, p).role("radio").label(format!("{label}{}", if in_copy == copy { ", chosen" } else { "" })).fill(if in_copy == copy { p.selected } else { p.raised }).key(format!("routine-in-copy-{copy}")).on_press(move |s: &mut State| {
+        places = places.child(button(label, p).role("radio").focusable(true).checked(in_copy == copy).label(format!("{label}{}", if in_copy == copy { ", chosen" } else { "" })).fill(if in_copy == copy { p.selected } else { p.raised }).key(format!("routine-in-copy-{copy}")).on_press(move |s: &mut State| {
             s.routines.entry["inCopy"] = json!(copy);
         }));
     }
     let check = s.routines.check_command.clone();
     let mut goal = row().gap(6.0).child(text("When its steps are done").font(type_::LABEL).color(p.secondary));
-    goal = goal.child(button("Stop", p).role("radio").label(format!("Stop{}", if tries.is_none() { ", chosen" } else { "" })).fill(if tries.is_none() { p.selected } else { p.raised }).on_press(|s: &mut State| {
+    goal = goal.child(button("Stop", p).key("routine-goal-stop").role("radio").focusable(true).checked(tries.is_none()).label(format!("Stop{}", if tries.is_none() { ", chosen" } else { "" })).fill(if tries.is_none() { p.selected } else { p.raised }).on_press(|s: &mut State| {
         s.routines.entry["untilCheck"] = Value::Null;
     }));
     // With no check command it cannot be chosen (a goal saved before stays shown, so it can be turned off).
@@ -2171,7 +2171,7 @@ fn where_and_goal(s: &State, p: &Palette) -> El {
         .role("radio")
         .label(format!("Keep going until the check passes{}", if tries.is_some() { ", chosen" } else { "" }))
         .fill(if tries.is_some() { p.selected } else { p.raised })
-        .key("routine-goal");
+        .key("routine-goal").focusable(can_choose).checked(tries.is_some());
     if can_choose {
         keep_going = keep_going.on_press(move |s: &mut State| {
             // at most 1 to 5 fixes, round again; three first, as RoutineDialog starts.
