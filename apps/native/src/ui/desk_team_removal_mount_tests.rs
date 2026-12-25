@@ -42,7 +42,7 @@ fn job221_d_browser_remove_stops_only_its_runs_and_uses_the_real_cascade() {
         "missionOwners":{"m_d_removed":"t_first","m_d_other":"t_second"},"settings":{}});
     store.save_json("teammates.json",&team).unwrap();
     let room=locust_core::room_store::create(&store,"Fixture",&["t_first".into(),"t_second".into()]).unwrap();
-    locust_core::routines::save(&store,json!({"name":"Read","teammateId":"t_first","steps":["Read"]})).unwrap();
+    locust_core::routines::save(&store,json!({"name":"Read","teammateId":"t_first","steps":["Read"],"workspaceId":locust_core::people::workspace_id(&project)})).unwrap();
     locust_core::tune_lesson_store::add(&store,locust_core::tune_lesson_store::NewTuneLesson{
         teammate_id:"t_first",compare_id:"cmp_fixture",lesson:&locust_core::tune::TuneLessonDraft{when:"Reading".into(),r#do:"Check it".into(),because:"Fixture".into(),confidence:locust_core::tune::TuneLessonConfidence::Low}}).unwrap();
     locust_core::teammate_skills::add(&store,"t_first",&locust_core::tune::TuneSkill{
