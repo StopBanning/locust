@@ -195,3 +195,58 @@ fn job227_wake_sweep_panels(){
     mount("group-settings",|s|{org_sidebar_scene(s);if let Some(group)=s.org.groups.first(){let id=group.group_id.clone();group_settings_dialog::open(s,&id);}},None);
     mount("folder-confirmation",|s|{team_scene(s);s.home.folder_path=Some("/".into());folder_confirmation::hold_send(s);},None);
 }
+
+#[inline(never)]
+fn running_compare()->Box<Runtime<State>>{
+    let mut s=crate::working_spark::working_spark_tests::benchmark(true,false);
+    s.browser.initialized=true;
+    let mut rt=Box::new(Runtime::with_text(s,crate::view,(1280.0,1400.0),rune::Env::new(true,1.0),
+        rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+    rt.poll=Some(crate::poll);rt.on_key=Some(crate::on_key);
+    rt.settle_all();rt.frame(FRAME);rt.frame(FRAME);rt.frame(0.2);
+    rt
+}
+fn compare_spark(rt:&Runtime<State>)->Vec<(String,u32)> {
+    rt.elements().into_iter().filter(|e|e.path.contains("/compare-state-a-spark/")
+        &&e.key.as_deref().is_some_and(|key|key.starts_with("spark-glyph-")))
+        .map(|e|(e.path,e.opacity.to_bits())).collect()
+}
+
+#[test]
+fn job227_comparison_spark_sleeps_behind_the_real_keyboard_sheet_and_resumes(){
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut rt=running_compare();
+    assert_eq!(compare_spark(&rt).len(),6,"actual running comparison spark is present");
+    assert!(rt.wake_audit_deadlines()[2].is_some(),"the visible working spark asks for its next slot");
+    let before=compare_spark(&rt);rt.frame(0.12);assert_ne!(compare_spark(&rt),before,"its actual lit glyph changes");
+    rt.key(rune::KeyEvent{key:rune::Key::Command('/'),mods:rune::Mods{cmd:true,..Default::default()}});
+    rt.settle_all();rt.frame(FRAME);rt.frame(0.2);
+    assert!(rt.find("keyboard-sheet").is_some(),"real shortcut opened the active modal");
+    assert!(rt.elements().iter().any(|e|e.path.contains("/compare-state-a-spark/")&&e.inert));
+    assert!(rt.wake_audit_deadlines()[2].is_none(),"no slot deadline while the spark is behind the modal");
+    let covered=compare_spark(&rt);
+    // These frames belong to unrelated foreground redraws; the background
+    // must still not step even though it is dimly visible through the scrim.
+    rt.frame(0.12);rt.frame(0.24);
+    assert_eq!(compare_spark(&rt),covered,"covered glyphs hold their actually drawn pose");
+    let (x,y)=rt.find("keyboard-close").expect("the real modal close button");
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.settle_all();rt.frame(FRAME);
+    assert!(rt.find("keyboard-sheet").is_none());
+    assert!(rt.wake_audit_deadlines()[2].is_some(),"the same running comparison resumes without another run");
+    let resumed=compare_spark(&rt);rt.frame(0.12);assert_ne!(compare_spark(&rt),resumed);
+}
+
+#[test]
+fn job227_comparison_spark_does_not_wake_when_window_hidden_or_motion_reduced(){
+    let _families=rune::text::with_families(look::FAMILIES.0,look::FAMILIES.1);
+    let mut rt=running_compare();
+    assert!(rt.wake_audit_deadlines()[2].is_some());
+    rt.set_live_visible(false);rt.frame(0.2);
+    assert!(rt.wake_audit_deadlines()[2].is_none());
+    let held=compare_spark(&rt);rt.frame(0.12);assert_eq!(compare_spark(&rt),held);
+    rt.set_live_visible(true);rt.frame(FRAME);
+    assert!(rt.wake_audit_deadlines()[2].is_some());
+    rt.set_system_reduced_motion(true);rt.settle_all();rt.frame(FRAME);
+    assert!(rt.wake_audit_deadlines()[2].is_none());
+    let still=compare_spark(&rt);rt.frame(0.12);assert_eq!(compare_spark(&rt),still);
+}
