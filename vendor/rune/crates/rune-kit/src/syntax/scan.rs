@@ -13,6 +13,8 @@
 //! literals, comments); no other highlighter's grammar was used.
 
 mod c_like;
+mod config;
+mod dockerfile;
 mod markup;
 mod python;
 mod shell;
@@ -21,6 +23,8 @@ mod yaml;
 
 use super::Syntax;
 use c_like::{Next, c_like, code_line, type_parameters, utf8_len};
+use config::config;
+use dockerfile::dockerfile;
 use markup::{css, markup};
 use python::python;
 use shell::shell;
@@ -38,6 +42,14 @@ pub(crate) enum Lang {
     Rust,
     Swift,
     Go,
+    C,
+    Cpp,
+    Csharp,
+    Java,
+    Kotlin,
+    Toml,
+    Ini,
+    Dockerfile,
     Python,
     Css,
     Shell,
@@ -52,7 +64,7 @@ pub(crate) enum Lang {
 impl Lang {
     /// The language a fence's info word names (case-insensitive), if it is one we colour.
     pub(crate) fn from_name(name: &str) -> Option<Lang> {
-        Some(match name.to_ascii_lowercase().as_str() {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
             "js" | "javascript" | "jsx" | "mjs" | "cjs" => Lang::Js,
             "ts" | "typescript" | "mts" | "cts" => Lang::Ts,
             "tsx" => Lang::Tsx,
@@ -60,9 +72,17 @@ impl Lang {
             "rust" | "rs" => Lang::Rust,
             "swift" => Lang::Swift,
             "go" | "golang" => Lang::Go,
+            "c" | "h" => Lang::C,
+            "cpp" | "c++" | "cc" | "hpp" => Lang::Cpp,
+            "csharp" | "cs" | "c#" => Lang::Csharp,
+            "java" => Lang::Java,
+            "kotlin" | "kt" => Lang::Kotlin,
+            "toml" => Lang::Toml,
+            "ini" | "cfg" | "conf" => Lang::Ini,
+            "dockerfile" | "docker" => Lang::Dockerfile,
             "python" | "py" | "python3" | "py3" | "pyi" => Lang::Python,
             "css" => Lang::Css,
-            "bash" | "sh" | "shell" | "zsh" | "shellscript" => Lang::Shell,
+            "bash" | "sh" | "shell" | "zsh" | "shellscript" | "console" => Lang::Shell,
             "html" | "htm" | "xhtml" | "xml" | "svg" => Lang::Html,
             "sql" | "postgres" | "postgresql" | "mysql" | "sqlite" => Lang::Sql,
             "yaml" | "yml" => Lang::Yaml,
@@ -142,7 +162,8 @@ impl Out {
 
 fn scan(lang: Lang, s: &[u8], i: usize, end: usize, out: &mut Out, depth: u8) {
     match lang {
-        Lang::Js | Lang::Ts | Lang::Tsx | Lang::Json | Lang::Rust | Lang::Swift | Lang::Go => c_like(s, i, end, lang, out, depth),
+        Lang::Js | Lang::Ts | Lang::Tsx | Lang::Json | Lang::Rust | Lang::Swift | Lang::Go
+        | Lang::C | Lang::Cpp | Lang::Csharp | Lang::Java | Lang::Kotlin => c_like(s, i, end, lang, out, depth),
         Lang::Python => python(s, i, end, out, depth),
         Lang::Diff => diff(s, i, end, out),
         Lang::Css => css(s, i, end, out),
@@ -150,6 +171,8 @@ fn scan(lang: Lang, s: &[u8], i: usize, end: usize, out: &mut Out, depth: u8) {
         Lang::Html => markup(s, i, end, out, depth),
         Lang::Sql => sql(s, i, end, out),
         Lang::Yaml => yaml(s, i, end, out),
+        Lang::Toml | Lang::Ini => config(s, i, end, lang, out),
+        Lang::Dockerfile => dockerfile(s, i, end, out, depth),
     }
 }
 

@@ -1,6 +1,6 @@
 //! Electron's `code-in-a-reply-is-coloured.test.tsx` (cases 1, 3, 4, 5 on `reply_actions::highlight_reply_code`
 //! and `rune_kit::syntax::highlight`), with Electron's exact values.
-//! Note: `rune_kit::syntax` does not carry `ps1` or `c++` fences, unlike Electron's Shiki.
+//! Note: `rune_kit::syntax` does not carry `ps1` fences, unlike Electron's Shiki.
 use crate::reply_actions::{highlight_reply_code, language_of_path};
 
 // case: knows an opened file’s language by its name
@@ -49,4 +49,45 @@ fn reply_actions_never_colours_while_it_is_being_written() {
     let spans = highlight_reply_code(false, Some("py"), code);
     assert!(!spans.is_empty());
     assert_eq!(highlight_reply_code(false, Some("py"), code), spans);
+}
+
+// ColouredCode.tsx:12–29, codeColors.ts:25–57 and :60–112. The reply
+// callback is also called by file_code_view::code_view; a declared grammar
+// must actually colour a language-specific word, not merely name the file.
+#[test]
+fn job230_new_grammar_names_and_aliases_colour_real_reply_code() {
+    use rune_kit::syntax::{Paint, Syntax, known};
+    let fixtures = [
+        (&["c", "h"][..], "int main(void) { return 1; }", "return", Syntax::Keyword),
+        (&["cpp", "c++", "cc", "hpp"][..], "constexpr int n = 2;", "constexpr", Syntax::Keyword),
+        (&["csharp", "cs", "c#"][..], "using System; record Item(string name);", "record", Syntax::Keyword),
+        (&["java"][..], "public class Paper { int read() { return 1; } }", "public", Syntax::Keyword),
+        (&["kotlin", "kt"][..], "suspend fun work() { val n = 2 }", "suspend", Syntax::Keyword),
+        (&["toml"][..], "name = 'paper'\nactive = true", "'paper'", Syntax::String),
+        (&["ini", "cfg", "conf"][..], "[core]\neditor = vim", "vim", Syntax::String),
+        (&["dockerfile", "docker"][..], "FROM alpine:3\nRUN echo done", "FROM", Syntax::Keyword),
+        (&["shellscript", "console"][..], "echo done", "echo", Syntax::Function),
+    ];
+    for (aliases, source, word, kind) in fixtures {
+        for alias in aliases {
+            assert!(known(alias), "the shared scanner recognizes {alias}");
+            let actual = highlight_reply_code(false, Some(alias), source);
+            assert!(actual.iter().any(|(range, paint)| &source[range.clone()] == word && *paint == Paint::Kind(kind)), "{alias}: {actual:?}");
+            assert_eq!(actual, highlight_reply_code(false, Some(&format!(" {alias} ")), source));
+            assert!(highlight_reply_code(true, Some(alias), source).is_empty(), "{alias}: live reply remains plain");
+            let path = format!("made-up.{alias}");
+            assert_eq!(language_of_path(&path).as_deref(), Some(*alias));
+            assert!(actual.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+        }
+    }
+    for unsupported in ["powershell", "ps1", "bat", "markdown", "ruby", "php", "lua", "brainfudge"] {
+        assert!(highlight_reply_code(false, Some(unsupported), "if x = 'y' # note").is_empty(), "do not pretend to know {unsupported}");
+    }
+}
+
+#[test]
+fn job230_large_new_grammar_blocks_keep_the_existing_plain_limit() {
+    let code = "constexpr int answer = 42;\n".repeat(3000);
+    assert!(code.encode_utf16().count() > 60_000);
+    assert!(highlight_reply_code(false, Some("cpp"), &code).is_empty());
 }

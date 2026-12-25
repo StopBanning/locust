@@ -47,6 +47,7 @@ pub(crate) fn highlight_reply_code(
         Vec::new()
     } else {
         use rune_kit::syntax::{Paint, Syntax};
+        let language = language.map(str::trim);
         let is = |names: &[&str]| language.is_some_and(|lang| names.iter().any(|name| lang.eq_ignore_ascii_case(name)));
         // The measured Shiki shellscript light and dark colors (codeColors.ts:34,65–70,
         // 136–143; shell.css:1544–1561): the command is a function, and bare flags and

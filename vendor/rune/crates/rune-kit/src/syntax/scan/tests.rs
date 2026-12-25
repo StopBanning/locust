@@ -306,6 +306,7 @@ fn ranges_are_ordered_and_on_char_boundaries() {
     let langs = [
         Lang::Js, Lang::Ts, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html,
         Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff,
+        Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile,
     ];
     for src in fixed.into_iter().chain(fuzz.iter().map(std::string::String::as_str)) {
         let end = coloured_len(src);
@@ -347,12 +348,12 @@ fn hostile_input_finishes_quickly_and_stays_bounded() {
     ];
     let t0 = std::time::Instant::now();
     for src in &inputs {
-        for lang in [Lang::Js, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html, Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff] {
+        for lang in [Lang::Js, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html, Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff, Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile] {
             let t = highlight(lang, src);
             assert!(t.len() <= MAX_TOKENS);
         }
     }
-    // 247 scans of ~32 KiB each; linear scanning takes milliseconds even in a debug build.
+    // Hundreds of scans of ~32 KiB each; linear scanning takes milliseconds even in a debug build.
     assert!(t0.elapsed().as_secs_f32() < 5.0, "{:?}", t0.elapsed());
 }
 
@@ -454,5 +455,33 @@ fn goldens() {
     for (lang, src, want) in GOLDENS {
         let want: Vec<(std::string::String, Syntax)> = want.iter().map(|&(t, k)| (t.to_owned(), k)).collect();
         assert_eq!(toks(*lang, src), want, "{lang:?}");
+    }
+}
+
+#[test]
+fn job230_c_family_languages_have_their_own_keywords_and_literals() {
+    // No alias to Rust/JavaScript: the language's own declarations and
+    // strings are recognized, while old JS/TS grammar remains unchanged.
+    has(Lang::C, "#include <stdio.h>\nint main(void) { return 1; } // note", &[("#include", Keyword), ("<stdio.h>", String), ("int", Type), ("main", Function), ("return", Keyword), ("1", Number), ("// note", Comment)]);
+    has(Lang::Cpp, "constexpr int n = 2; namespace app { auto s = R\"tag(a\"b)tag\"; }", &[("constexpr", Keyword), ("namespace", Keyword), ("R\"tag(a\"b)tag\"", String)]);
+    has(Lang::Csharp, "using System; public record Item(string name); var p = @\"C:\\tmp\"\"x\";", &[("using", Keyword), ("record", Keyword), ("string", Type), ("@\"C:\\tmp\"\"x\"", String)]);
+    has(Lang::Java, "@Override public int count() { return 2; }", &[("@Override", Keyword), ("public", Keyword), ("int", Type), ("count", Function)]);
+    has(Lang::Kotlin, "/* outer /* inner */ still */ suspend fun work(): Int { val x = 2 }", &[("/* outer /* inner */ still */", Comment), ("suspend", Keyword), ("fun", Keyword), ("work", Function), ("Int", Type), ("val", Keyword)]);
+    assert_eq!(kind_of(Lang::C,"namespace app", "namespace"), None);
+    assert_eq!(kind_of(Lang::Java,"suspend();", "suspend"), Some(Function));
+}
+
+#[test]
+fn job230_configuration_and_docker_have_their_own_syntax() {
+    has(Lang::Toml, "[package]\nname = 'app'\nversion = 1\nactive = true # note\nitems = [1,\n 2]\nmessage = \"\"\"long\ntext\"\"\"", &[("package", Type), ("name", Property), ("'app'", String), ("true", Number), ("# note", Comment), ("\"\"\"long\ntext\"\"\"", String)]);
+    has(Lang::Ini, "[core]\neditor = vim\npath=C:\\src\n; note\nactive = false", &[("core", Type), ("editor", Property), ("vim", String), ("C:\\src", String), ("; note", Comment), ("false", Number)]);
+    has(Lang::Dockerfile, "# stage\nFROM alpine:3\nRUN echo hi && \\\n  echo bye\nCMD [\"echo\", \"hello\"]", &[("# stage", Comment), ("FROM", Keyword), ("alpine:3", String), ("RUN", Keyword), ("echo", Function), ("CMD", Keyword), ("\"hello\"", String)]);
+    assert_eq!(count(Lang::Dockerfile, "RUN echo hi && \\\n  echo bye", "echo", Function), 2);
+}
+
+#[test]
+fn job230_new_aliases_name_the_same_scanner() {
+    for (name, lang) in [(" c++ ", Lang::Cpp), ("cc", Lang::Cpp), ("hpp", Lang::Cpp), ("h", Lang::C), ("cs", Lang::Csharp), ("C#", Lang::Csharp), ("kt", Lang::Kotlin), ("docker", Lang::Dockerfile), ("cfg", Lang::Ini), ("conf", Lang::Ini), ("console", Lang::Shell)] {
+        assert_eq!(Lang::from_name(name), Some(lang), "{name}");
     }
 }

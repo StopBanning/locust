@@ -150,3 +150,29 @@ fn the_lines_asked_for_are_marked_and_the_view_starts_three_lines_before_them() 
     }
     assert_eq!(el(&rt, "file-reader/line-15").fill, Color::TRANSPARENT);
 }
+
+#[test]
+fn job230_opened_cpp_and_dockerfile_words_use_the_real_viewers_ink() {
+    // The file reader uses language_of_path -> highlight_reply_code ->
+    // line_spans before handing its source to the mounted text. No invented
+    // language from content; a plain file with the same words stays plain.
+    for dark in [true, false] {
+        let l = crate::look::controls::Look::new(dark);
+        for (path, source, keyword) in [("code.cpp", "constexpr int n = 2;", "constexpr"), ("Dockerfile", "FROM alpine:3", "FROM")] {
+            let lang = crate::reply_actions::language_of_path(path);
+            let spans = crate::reply_actions::highlight_reply_code(false, lang.as_deref(), source);
+            let at = source.find(keyword).unwrap();
+            let ink = l.c("text-secondary");
+            let colors = crate::file_code_view::line_spans(&l, source, 0, &spans, ink);
+            let actual = colors.iter().find(|s| s.start as usize <= at && at < s.end as usize).and_then(|s| s.color);
+            assert_eq!(actual, Some(l.c("violet-text")), "{path}: keyword has the existing theme ink");
+            let coloured = viewer(path, source, dark);
+            let plain = viewer("notes.txt", source, dark);
+            let a = el(&coloured, "file-reader/text-1");
+            let b = el(&plain, "file-reader/text-1");
+            assert_eq!(a.text.as_deref(), Some(source));
+            assert_eq!(a.text, b.text);
+            assert_eq!(a.rect[2..], b.rect[2..], "colour neither changes line width nor height");
+        }
+    }
+}
