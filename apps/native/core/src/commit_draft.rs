@@ -112,6 +112,32 @@ pub fn drafted_commit_message(answer: &str) -> Option<String> {
     Some(if body.is_empty() { head } else { format!("{head}\n\n{body}") })
 }
 
+fn read_new_file(folder: &Path, relative: &Path) -> Option<Vec<u8>> {
+    #[cfg(unix)]
+    use std::io::Read;
+    if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return None;
+    }
+    #[cfg(unix)]
+    let file = crate::page_preview::open_beneath(&std::fs::File::open(folder).ok()?, relative).ok()?;
+    #[cfg(not(unix))]
+    {
+        // Without a descriptor-location check this cannot safely follow a link.
+        let root = folder.canonicalize().ok()?;
+        let full = root.join(relative);
+        return crate::file_authority::checked_read(&full.to_string_lossy(), &[root], |_| false)
+            .ok()?.bytes(MAX_NEW_FILE_BYTES).ok();
+    };
+    #[cfg(unix)]
+    {
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > MAX_NEW_FILE_BYTES { return None; }
+        let mut bytes = Vec::new();
+        file.take(MAX_NEW_FILE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= MAX_NEW_FILE_BYTES).then_some(bytes)
+    }
+}
+
 /// What a commit would take, as text the model can read (folder-commit.ts `pending`): the uncommitted changes against
 /// HEAD, new files whole, `.locust/` never; every file changed, even when the diff is cut; the last commits' subjects.
 pub fn pending(folder: &Path) -> Option<Pending> {
@@ -127,11 +153,11 @@ pub fn pending(folder: &Path) -> Option<Pending> {
     let mut counted = String::new();
     if born {
         let mut args = plain.to_vec();
-        args.extend(["diff", "--no-color", "--no-ext-diff", "-M", "HEAD"]);
+        args.extend(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "HEAD"]);
         args.extend(NOT_LOCUST);
         diff = git(&args);
         let mut stat = plain.to_vec();
-        stat.extend(["diff", "--stat=100", "--no-color", "-M", "HEAD"]);
+        stat.extend(["diff", "--stat=100", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "HEAD"]);
         stat.extend(NOT_LOCUST);
         counted = git(&stat).trim_end().to_owned();
     }
@@ -142,11 +168,9 @@ pub fn pending(folder: &Path) -> Option<Pending> {
         if diff.len() >= MAX_DRAFT_DIFF_CHARS {
             break;
         }
-        let full = folder.join(path);
-        if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(u64::MAX) > MAX_NEW_FILE_BYTES {
-            continue;
-        }
-        if let Ok(bytes) = std::fs::read(&full) {
+        // An untracked link is not the file it points at. The project descriptor
+        // also prevents a parent-directory link swap after the listing.
+        if let Some(bytes) = read_new_file(folder, Path::new(path)) {
             diff.push_str(&crate::changes::new_file(path, &bytes));
         }
     }
@@ -261,6 +285,25 @@ mod tests {
         assert_eq!(p.recent, vec!["Totals round to the cent".to_owned()]);
         assert!(!p.cut);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job222_commit_draft_never_reads_an_untracked_link_outside_the_project() {
+        let dir=std::env::temp_dir().join(format!("locust-panel-beneath-{}",crate::invariants::unique_nanos()));
+        let work=dir.join("project");
+        std::fs::create_dir_all(&work).unwrap();
+        let run=|args:&[&str]| assert!(std::process::Command::new("git").current_dir(&work).args(args).output().unwrap().status.success());
+        run(&["init","-q"]);
+        std::fs::write(dir.join("outside.txt"), "private outside fixture").unwrap();
+        std::fs::write(work.join("new.txt"), "inside fixture").unwrap();
+        std::os::unix::fs::symlink(dir.join("outside.txt"),work.join("escape.txt")).unwrap();
+        let p=pending(&work).unwrap();
+        assert!(p.stat.contains("escape.txt"));
+        assert!(p.diff.contains("inside fixture"));
+        assert!(!p.diff.contains("private outside fixture"));
+        assert!(read_new_file(&work,Path::new("../outside.txt")).is_none());
+        let _=std::fs::remove_dir_all(dir);
     }
 
     /// Real OpenCode (free model), real git, throwaway folders: the teammate writes a message from a real diff.
