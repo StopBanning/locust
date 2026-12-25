@@ -60,6 +60,10 @@ fn job220_desk_compare_non_editing_in_place_or_kept_returns_no_count_but_damaged
     }
     let cmp=f.create(true,Some(ChangesIn::Copy));
     f.admitted(&cmp,CompareSlotId::A,"m_compare_a",&f.folder);
+    let copy=compare_copies::make_compare_copy(&f.folder,&cmp.compare_id,CompareSlotId::A,&compare_copies::compare_root(&f.store),None).unwrap();
+    std::fs::write(copy.join("left-after-keep.txt"),"still here\n").unwrap();
+    // A kept comparison whose copy cleanup has not finished does not count
+    // the stale copy. It still records Keep as the person's decision.
     CompareStore::from_store(&f.store).unwrap().keep(&cmp.compare_id,CompareSlotId::A,Some(vec![])).unwrap();
     assert_eq!(f.counts(&cmp,&f.folder),json!({"ok":true,"data":{"columns":{}}}));
     std::fs::write(f.store.root().join("compares.json"),"bad").unwrap();
