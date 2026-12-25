@@ -585,6 +585,98 @@ fn job225_deliberate_rerun_recovers_only_its_ended_linked_copy_before_a_new_batc
 
 #[cfg(unix)]
 #[test]
+fn job225_rerun_recovers_a_lost_settlement_only_when_its_exact_cleanup_is_complete(){
+    use locust_core::compare::{CompareStore,CompareSlotId,RerunStep};
+    use serde_json::json;
+    let (root,store)=temp_store("desk-rerun-settlement-lost");
+    let folder=root.0.join("project");std::fs::create_dir(&folder).unwrap();let folder=folder.canonicalize().unwrap();
+    let git=|args:&[&str]|assert!(std::process::Command::new("git").current_dir(&folder).args(args).output().unwrap().status.success());
+    git(&["init","-q"]);std::fs::write(folder.join("note.txt"),"original\n").unwrap();
+    git(&["add","."]);git(&["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-qm","initial"]); // public-guard: allow
+    let relay=FakeRelay::new();let engine=CompareWireEngine::new(store.clone());
+    let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
+    let start=compare_call(&mut rt,&relay,&browser,2,"compare:start",compare_start_request(true));
+    assert_eq!(start["ok"],true,"{start}");
+    let origin=start["data"]["compare"]["compareId"].as_str().unwrap().to_owned();
+    assert_eq!(compare_call(&mut rt,&relay,&browser,3,"compare:judge",json!([{"compareId":origin,"route":{"runtime":"codex","model":"judge"}}]))["ok"],true);
+    assert_eq!(compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,1,true]))["ok"],true);
+    let mut child=None;pump_until(&mut rt,"previous benchmark waits for checks",|s|{
+        child=s.compare.rerun_progress.lock().unwrap().iter().find(|p|p.origin_id==origin&&p.step==RerunStep::Checking).and_then(|p|p.compare_id.clone());child.is_some()
+    });
+    let child=child.unwrap();
+    let comparisons=CompareStore::from_store(&store).unwrap();
+    let copy_root=locust_core::compare_copies::compare_root(&store);
+    let copy=copy_root.join(locust_core::compare::compare_tree_id(&child,CompareSlotId::A));
+    let other_copy=copy_root.join(locust_core::compare::compare_tree_id(&child,CompareSlotId::B));
+    let origin_copy=copy_root.join(locust_core::compare::compare_tree_id(&origin,CompareSlotId::A));
+    assert!(copy.is_dir()&&other_copy.is_dir());
+    desk_frame(&relay,&browser,5,json!([{"kind":"call","id":"stop-to-tidy","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
+    pump_until(&mut rt,"Stop answered",|_|job219_desk_answer(&relay,&browser,"stop-to-tidy").is_some());
+    pump_until(&mut rt,"cleanup completed",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+    let old=comparisons.get(&child).unwrap().unwrap();
+    assert!(old.settled&&!copy.exists()&&!other_copy.exists());
+    // Precisely the durable state if tidy succeeded but its final
+    // CompareStore::settle write failed. No new admission is fabricated.
+    let index=store.root().join("compares.json");
+    let mut unfinished:serde_json::Value=serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    unfinished["compares"].as_array_mut().unwrap().iter_mut().find(|r|r["compareId"]==child).unwrap()["settled"]=json!(false);
+    std::fs::write(&index,unfinished.to_string()).unwrap();
+    let count=engine.sends.lock().unwrap().len();
+    let refused=|rt:&mut rune::Runtime<State>,q:u64|{
+        let reply=compare_call(rt,&relay,&browser,q,"compare:rerun",json!([origin,1,true]));
+        assert_eq!(reply["ok"],false,"{reply}");
+        assert!(!comparisons.get(&child).unwrap().unwrap().settled);
+        assert_eq!(comparisons.get(&origin).unwrap().unwrap().reruns,[child.clone()]);
+        assert_eq!(engine.sends.lock().unwrap().len(),count);
+    };
+    let absent=copy_root.with_extension("held");
+    std::fs::rename(&copy_root,&absent).unwrap();
+    std::fs::write(&copy_root,"not a readable directory").unwrap();
+    refused(&mut rt,6);
+    std::fs::remove_file(&copy_root).unwrap();
+    std::fs::rename(&absent,&copy_root).unwrap();
+    let outside=root.0.join("unrelated");std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("keep.txt"),"keep").unwrap();
+    std::os::unix::fs::symlink(&outside,&copy).unwrap();
+    refused(&mut rt,7);
+    assert!(std::fs::symlink_metadata(&copy).unwrap().is_symlink()&&outside.join("keep.txt").is_file());
+    std::fs::remove_file(&copy).unwrap();
+    // A copy from a partially finished cleanup must not be treated as
+    // completely absent; even its manifest is evidence to keep.
+    let manifest=copy_root.join(format!("{}.manifest.json",locust_core::compare::compare_tree_id(&child,CompareSlotId::A)));
+    std::fs::write(&manifest,"{}").unwrap();
+    refused(&mut rt,8);assert!(manifest.exists());std::fs::remove_file(&manifest).unwrap();
+    let ledger=store.write_path(old.slots[0].mission_ids.last().unwrap()).unwrap();
+    let correct=std::fs::read_to_string(&ledger).unwrap();
+    let mut wrong:Vec<serde_json::Value>=correct.lines().map(|l|serde_json::from_str(l).unwrap()).collect();
+    wrong[0]["metadata"]["command"]["cwd"]=json!(outside.join(copy.file_name().unwrap()).to_string_lossy());
+    std::fs::write(&ledger,wrong.iter().map(|r|format!("{r}\n")).collect::<String>()).unwrap();
+    refused(&mut rt,9);
+    std::fs::write(&ledger,&correct).unwrap();
+    let branch=format!("locust/{}",locust_core::compare::compare_tree_id(&child,CompareSlotId::A));
+    git(&["branch",&branch]);
+    refused(&mut rt,10);
+    git(&["branch","-D",&branch]);
+    // A deleted directory alone is not proof that git removed the
+    // worktree record. The shortcut must not run git's mutating actions.
+    git(&["worktree","add","--detach",copy.to_str().unwrap()]);
+    std::fs::remove_dir_all(&copy).unwrap();
+    refused(&mut rt,11);
+    git(&["worktree","prune","--expire","now"]);
+    assert!(!copy.exists()&&!other_copy.exists());
+    let next=compare_call(&mut rt,&relay,&browser,12,"compare:rerun",json!([origin,1,true]));
+    assert_eq!(next["ok"],true,"a deliberate press may mark an already-cleaned exact child settled: {next}");
+    assert!(comparisons.get(&child).unwrap().unwrap().settled);
+    assert!(!copy.exists()&&!other_copy.exists()&&origin_copy.is_dir());
+    pump_until(&mut rt,"new benchmark safely waits",|s|s.compare.rerun_progress.lock().unwrap().iter().any(|p|p.origin_id==origin&&p.step==RerunStep::Checking));
+    assert_eq!(engine.sends.lock().unwrap().len(),count+2);
+    desk_frame(&relay,&browser,13,json!([{"kind":"call","id":"stop-new","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
+    pump_until(&mut rt,"new Stop answered",|_|job219_desk_answer(&relay,&browser,"stop-new").is_some());
+    pump_until(&mut rt,"new benchmark settled",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
 fn job223_browser_rerun_never_admits_a_replaced_column_copy(){
     use serde_json::json;
     use locust_core::compare::{CompareStore,CompareSlotId};
