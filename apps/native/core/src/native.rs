@@ -2714,8 +2714,8 @@ pub struct ResumeRequest{
     pub folder:PathBuf,
 }
 struct ResumePrepared{anchor:String,mission:String,link:Value,omitted:Vec<String>}
-static RESUMING:Mutex<Vec<String>>=Mutex::new(Vec::new());
-struct ResumeClaim(String);
+static RESUMING:Mutex<Vec<(PathBuf,String)>>=Mutex::new(Vec::new());
+struct ResumeClaim((PathBuf,String));
 impl Drop for ResumeClaim{
     fn drop(&mut self){crate::invariants::lock(&RESUMING).retain(|m|m!=&self.0);}
 }
@@ -2740,9 +2740,10 @@ fn resume_recorded_with(store:&Store,request:ResumeRequest,active:&dyn Fn(&str)-
         return Ok(refused("A later turn continues this conversation, so this one is not resumed."));
     }
     let _claim={
+        let key=(store.root().to_owned(),mission.clone());
         let mut claims=crate::invariants::lock(&RESUMING);
-        if claims.contains(mission){return Ok(refused("That mission is already being resumed."));}
-        claims.push(mission.clone());ResumeClaim(mission.clone())
+        if claims.contains(&key){return Ok(refused("That mission is already being resumed."));}
+        claims.push(key.clone());ResumeClaim(key)
     };
     if crate::auto_compact::tip(store,&anchor).as_deref()!=Some(mission.as_str())||active(&anchor)||active(mission){
         return Ok(refused("A later turn continues this conversation, so this one is not resumed."));
