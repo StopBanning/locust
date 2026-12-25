@@ -40,3 +40,14 @@ test('a_popup_moved_as_a_whole_is_one_shift_in_its_own_region', () => {
     { kind: 'shifted', region: 'context-popup', subject: 'region:context-popup', measure: [45, -60] }
   ])
 })
+
+test('a_text_boxs_spoken_name_is_not_a_difference_and_a_buttons_still_is', () => {
+  const named = (role) => {
+    const at = { path: host + '/named', opacity: 1, rect: [60, 540, 70, 14], fill: '#00000000', ground: '#000000' }
+    return compareScene({ viewport: [800, 600], elements: [{ ...at, role, label: 'Message', text: '' }] }, { elements: [] }, 'thread-end')
+      .map(({ kind, subject }) => ({ kind, subject }))
+  }
+  assert.deepEqual(named('textbox'), [])
+  assert.deepEqual(named('searchbox'), [])
+  assert.deepEqual(named('button'), [{ kind: 'extra', subject: 'label:Message' }])
+})

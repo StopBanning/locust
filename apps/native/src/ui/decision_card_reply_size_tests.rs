@@ -99,12 +99,12 @@ fn reply_text_size_is_chosen_in_appearance_said_for_each_choice_and_kept() {
         assert_eq!(rt.state.settings_panel.settings.reply_size, size);
         assert_eq!(locust_core::workspace_settings::load(&store).unwrap().reply_size, size, "kept");
         assert!(words(&rt).contains(lede), "{size}");
-        // The choice is the one drawn chosen.
-        let p = Palette::new(true);
+        // The choice is the one drawn chosen: raised, as every segment is (shell.css:3630-3635), not a grey of its own.
+        let raised = crate::look::controls::Look::new(true).c("segment-thumb");
         let fill = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().fill;
         for other in ["standard", "large", "largest"] {
             let drawn = fill(&format!("settings-reply-size-{other}"));
-            assert_eq!(drawn == p.selected, other == size, "{other} while {size} is chosen");
+            assert_eq!(drawn == raised, other == size, "{other} while {size} is chosen");
         }
     }
 }

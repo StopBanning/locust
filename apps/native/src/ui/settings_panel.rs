@@ -430,7 +430,7 @@ const DOOR_HEADING: &str = "Let your other AI apps use Locust";
 
 /// Reply text size (Screens.tsx, Appearance): how big a teammate's reply is set, with the person's own messages and the
 /// question cards growing with it. Saved at once; the words below the name say what the choice is.
-fn reply_size_line(s: &State, l: &crate::look::controls::Look, p: &Palette, first: bool) -> El {
+fn reply_size_line(s: &State, l: &crate::look::controls::Look, first: bool) -> El {
     let chosen = s.settings_panel.settings.reply_size.as_str();
     let lede = match chosen {
         "largest" => "Largest. For reading at a distance, or a long reply you want to sit with.",
@@ -440,8 +440,6 @@ fn reply_size_line(s: &State, l: &crate::look::controls::Look, p: &Palette, firs
     let choices = [("standard", "Standard"), ("large", "Large"), ("largest", "Largest")].into_iter().map(|(option, label)| {
         let on = chosen == option || (option == "standard" && !matches!(chosen, "large" | "largest"));
         let choice = components::segmented_choice(l, &format!("settings-reply-size-{option}"), label, on);
-        // Keep the selected-control paint pinned by the existing Reply size case.
-        let choice = if on { choice.fill(p.selected) } else { choice };
         choice.on_press(move |s: &mut State| {
             if appearance_row_active(s, "Reply text size") {
                 write_patch(s,serde_json::json!({"replySize":option}));
@@ -1769,7 +1767,7 @@ fn appearance_body(s: &State, p: &Palette) -> El {
         let section = |row: El| col().key(section_key(heading)).w_full().child(row);
         match heading {
             "Reply text size" => {
-                group = group.child(section(reply_size_line(s, &l, p, false).pb(0.0).child(appearance_more(s, &l, "reply-size", "Reply text size"))));
+                group = group.child(section(reply_size_line(s, &l, false).pb(0.0).child(appearance_more(s, &l, "reply-size", "Reply text size"))));
             }
             "Reply font" => {
                 let options = [
