@@ -191,6 +191,7 @@ pub trait ScoutDeps: Send + Sync {
     fn held_alerts(&self, _since_ms: i64) -> Vec<ScoutHeldAlert> {
         Vec::new()
     }
+    fn held_alerts_checked(&self,since_ms:i64)->Result<Vec<ScoutHeldAlert>,String>{Ok(self.held_alerts(since_ms))}
     fn has_fixes(&self) -> bool {
         false
     }
@@ -1877,6 +1878,20 @@ impl Scout {
     pub fn fix_again_checked(self:&Arc<Self>,id:&str)->Result<ScoutState,String>{self.state_checked()?;Ok(self.fix_again(id))}
     pub fn post_checked(&self,id:&str)->Result<ScoutState,String>{self.state_checked()?;self.post(id)}
 
+    /// A refused/lost GitHub response leaves the durable attempted card and
+    /// its failure for the window to display, not a retryable blank draft.
+    pub fn post_visible_checked(&self,id:&str)->Result<ScoutState,String>{
+        match self.post_checked(id){
+            Ok(state)=>Ok(state),
+            Err(why)=>{
+                let Ok(latest)=self.state_checked()else{return Err(why)};
+                if latest.cards.iter().find(|c|c.card_id==id).and_then(|c|c.fact.post.as_ref()).is_some_and(|p|p.failed.is_some()){
+                    Ok(latest)
+                }else{Err(why)}
+            }
+        }
+    }
+
     pub fn state(&self) -> ScoutState {
         self.load().state(self.deps.now())
     }
@@ -2076,7 +2091,8 @@ impl Scout {
         let mut state=self.state.lock().unwrap_or_else(|e|e.into_inner());
         if state.look_log.is_none(){state.look_log=Some(entries);state.log_to_disk=true;}
         let entries=state.look_log.clone().unwrap_or_default();drop(state);
-        Ok(ScoutLogSnapshot{entries,held:self.held_in_log()})
+        let since_ms=self.deps.now().timestamp_millis()-SCOUT_LOG_DAYS*86_400_000;
+        Ok(ScoutLogSnapshot{entries,held:self.deps.held_alerts_checked(since_ms)?})
     }
 
     pub fn log(&self) -> ScoutLogSnapshot {
@@ -2241,6 +2257,10 @@ impl Scout {
             || state.settings.watches.comments != before.watches.comments
         {
             self.restart(&state.settings);
+        }
+        if (before.quiet,before.brief_at)!=(state.settings.quiet,state.settings.brief_at){
+            let away=self.away.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade);
+            if let Some(away)=away{away.hours_changed(state.settings.quiet,state.settings.brief_at);}
         }
         if before.on && !state.settings.on {
             self.stop_looks(OFF_SAYS);

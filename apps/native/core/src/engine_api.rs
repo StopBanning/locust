@@ -244,6 +244,9 @@ pub trait EngineApi: std::marker::Send + Sync {
     fn chat_shutdown(&self) {}
     fn alert_event(&self,_event:crate::phone_alert_owner::Event)->Result<(),String>{Err("This engine does not know alerts.".into())}
     fn alert_held_since(&self,_since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{Vec::new()}
+    fn alert_held_since_checked(&self,_since:i64)->Result<Vec<crate::scout::log::ScoutHeldAlert>,String>{
+        Err("Scout's held alerts could not be read.".into())
+    }
     fn phone_alert_receipt(&self,_token:&str,_night:bool)->Result<Vec<crate::phone_alert_owner::Delivery>,String>{Err("This engine does not know phone alert receipts.".into())}
     fn phone_alert_retire(&self,_token:&str){}
 
@@ -440,6 +443,9 @@ impl EngineApi for InProcess {
     fn chat_shutdown(&self) { crate::cloud_service::close_owner(); crate::chat_host::stop_local(); }
     fn alert_event(&self,event:crate::phone_alert_owner::Event)->Result<(),String>{crate::chat_host::alert_event(event)}
     fn alert_held_since(&self,since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{crate::chat_host::held_alerts(since)}
+    fn alert_held_since_checked(&self,since:i64)->Result<Vec<crate::scout::log::ScoutHeldAlert>,String>{
+        crate::chat_host::held_alerts_checked(since)
+    }
     fn phone_alert_receipt(&self,token:&str,night:bool)->Result<Vec<crate::phone_alert_owner::Delivery>,String>{Ok(crate::chat_host::phone_receipt(token,night))}
     fn phone_alert_retire(&self,token:&str){crate::chat_host::phone_retire(token);}
 

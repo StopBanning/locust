@@ -92,7 +92,7 @@ pub(crate) struct PhoneAnywhereLink {
     settings_failure: Option<&'static str>,
     away: Option<Arc<ScoutAway>>,
     away_status: Option<ScoutAwayStatus>,
-    away_job: rune::Latest<ScoutAwayStatus>,
+    away_job: rune::Latest<Result<ScoutAwayStatus,String>>,
     /// One PhoneSettings request at a time (PhoneSettings.tsx:76–83).
     phone_job: Option<PhoneJob>,
     away_pulse: Arc<AtomicBool>,
@@ -229,6 +229,7 @@ struct DeskHeard {
     update: locust_core::updates::AppUpdateState,
     pr_news: Option<locust_core::pull_requests::PullRequestNews>,
     scout: Option<locust_core::scout::types::ScoutState>,
+    scout_away: Option<ScoutAwayStatus>,
 }
 
 /// The browser last told, and what the window had heard then.
@@ -694,6 +695,7 @@ fn desk_heard(s: &State) -> DeskHeard {
         update,
         pr_news: s.pr.news.clone(),
         scout: s.scout.state.clone(),
+        scout_away:s.phone_anywhere_link.away_status.clone(),
     }
 }
 
@@ -776,6 +778,9 @@ fn desk_news(was: &DeskHeard, now: &DeskHeard) -> Vec<(&'static str, serde_json:
         #[cfg(test)]
         crate::desk_reads::count_json_build();
         news.push(("scout:changed", st.to_json()));
+    }
+    if was.scout_away!=now.scout_away&&let Some(status)=&now.scout_away{
+        news.push(("scout:away-changed",status.to_public_json()));
     }
     news
 }
@@ -1120,8 +1125,11 @@ fn scout_away_time_zone() -> String {
 
 fn ensure_scout_away(s: &mut State) -> Option<Arc<ScoutAway>> {
     if s.demo || scout_away_policy().is_some() { return None; }
-    if let Some(away) = &s.phone_anywhere_link.away { return Some(away.clone()); }
     let root = s.data.as_ref()?.root().to_path_buf();
+    if let Some(away)=s.phone_anywhere_link.away.as_ref().filter(|away|away.matches_file(&root.join(SCOUT_AWAY_FILE))){
+        return Some(away.clone());
+    }
+    s.phone_anywhere_link.away=None;
     let host = crate::scout_cards::ensure_host(s)?;
     let weak_deps = Arc::downgrade(&host.deps);
     let relay = Arc::new(ScoutRelay(Arc::downgrade(&s.phone_anywhere_link.shared.live)));
@@ -1144,6 +1152,16 @@ fn ensure_scout_away(s: &mut State) -> Option<Arc<ScoutAway>> {
     Some(away)
 }
 
+pub(super) fn scout_away_owner(s:&State)->Option<Arc<ScoutAway>>{
+    let root=s.data.as_ref()?.root();
+    s.phone_anywhere_link.away.as_ref().filter(|away|away.matches_file(&root.join(SCOUT_AWAY_FILE))).cloned()
+}
+pub(super) fn land_desk_away(s:&mut State,status:ScoutAwayStatus)->bool{
+    if s.phone_anywhere_link.away_job.is_pending(){return false;}
+    s.phone_anywhere_link.away_status=Some(status);
+    true
+}
+
 pub(super) fn scout_away_view(s: &State) -> (Option<&ScoutAwayStatus>, bool) {
     (s.phone_anywhere_link.away_status.as_ref(), s.phone_anywhere_link.away_job.is_pending())
 }
@@ -1156,12 +1174,13 @@ pub(super) fn set_scout_away_test_status(s: &mut State, status: ScoutAwayStatus)
 pub(super) fn set_scout_away(s: &mut State, action: ScoutAwaySet) {
     if let Some(away) = ensure_scout_away(s) {
         s.phone_anywhere_link.away_job.request(action, move |action| {
+            away.status_checked(false)?;
             let on = action == ScoutAwaySet::On;
             let status = away.set(action);
             if on && !matches!(&status, ScoutAwayStatus::Off { .. }) {
                 away.leave_told();
             }
-            status
+            Ok(status)
         });
     }
 }
@@ -1206,7 +1225,7 @@ fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<
     let mut changed = false;
     if let Some(status) = result {
         changed = true;
-        link.away_status = Some(status);
+        match status{Ok(status)=>link.away_status=Some(status),Err(why)=>s.scout.setting_message=Some(why)}
     }
     link.away_gone |= phone_went_off;
     if link.away_job.is_pending() { return changed; }
@@ -1221,7 +1240,8 @@ fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<
             let room_gone = marker.is_some_and(|path| {
                 std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             });
-            away.phone_gone(room_gone)
+            away.status_checked(false)?;
+            Ok(away.phone_gone(room_gone))
         });
         return true;
     }
@@ -1244,8 +1264,9 @@ fn poll_scout_away_at(s: &mut State, phone_went_off: bool, now: f64, tx: Option<
     }
     if refresh || check {
         link.away_job.request((), move |()| {
+            away.status_checked(false)?;
             if refresh { away.refresh(); }
-            away.status(check)
+            away.status_checked(check)
         });
         changed = true;
     }
@@ -3664,7 +3685,7 @@ mod tests {
 
     fn probe_away_merge(rt: &mut rune::Runtime<State>) {
         let away = rt.state.phone_anywhere_link.away.as_ref().unwrap().clone();
-        rt.update(move |s, _| s.phone_anywhere_link.away_job.request((), move |()| away.status(true)));
+        rt.update(move |s, _| s.phone_anywhere_link.away_job.request((), move |()| away.status_checked(true)));
         rt.frame(0.05);
         pump_until(rt, "Scout away GitHub check", |s| !s.phone_anywhere_link.away_job.is_pending());
         rt.update(|s, _| { poll(s); });

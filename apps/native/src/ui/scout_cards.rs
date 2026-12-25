@@ -56,6 +56,7 @@ pub(super) struct Panel {
     pub started: bool,
     pub state: Option<ScoutState>,
     pub state_seq: u64,
+    change_waker:Option<rune::Waker>,
     /// Optional fixed timestamp for deterministic rendering in unit tests.
     pub now_ms: Option<i64>,
     // ScoutWatching/ScoutLooked own a minute clock only while mounted on Home.
@@ -112,6 +113,7 @@ impl Default for Panel {
             started: false,
             state: None,
             state_seq: 0,
+            change_waker:None,
             now_ms: None,
             watch_drawn: std::cell::Cell::new(false),
             watch_ms: None,
@@ -158,6 +160,8 @@ impl Default for Panel {
 }
 
 pub(super) fn setup_wakers(s: &mut State, waker: &rune::Waker) {
+    s.scout.change_waker=Some(waker.clone());
+    if let Some(host)=&s.scout.host{host.deps.set_change_waker(waker.clone());}
     s.scout.state_job.set_waker(waker.clone());
     s.scout.action_job.set_waker(waker.clone());
     for work in s.scout.fix_jobs.values() {
@@ -241,6 +245,7 @@ pub(super) fn ensure_host(s: &mut State) -> Option<Arc<ScoutHost>> {
         return s.scout.host.clone();
     }
     let host = Arc::new(ScoutHost::start(store.clone()));
+    if let Some(waker)=s.scout.change_waker.clone(){host.deps.set_change_waker(waker);}
     host.deps.set_folder(workspace_folder(s));
     s.scout.host = Some(host.clone());
     s.scout.host_root = Some(store.root().to_path_buf());
@@ -715,25 +720,7 @@ pub(super) fn post_comment(s: &mut State, card_id: String) {
     s.scout.post_busy.insert(card_id.clone());
     s.scout.post_errors.remove(&card_id);
     s.scout.action_job.request((), move |()| {
-        let result = host.scout.post_checked(&card_id);
-        let result = match result {
-            Ok(st) => Ok(st),
-            Err(why) => {
-                let Ok(latest)=host.scout.state_checked() else{return ActionOutcome::Posted{card_id,result:Err(why)};};
-                let recorded = latest
-                    .cards
-                    .iter()
-                    .find(|c| c.card_id == card_id)
-                    .and_then(|c| c.fact.post.as_ref())
-                    .and_then(|p| p.failed.as_deref())
-                    .is_some();
-                if recorded {
-                    Ok(latest)
-                } else {
-                    Err(why)
-                }
-            }
-        };
+        let result=host.scout.post_visible_checked(&card_id);
         ActionOutcome::Posted { card_id, result }
     });
 }

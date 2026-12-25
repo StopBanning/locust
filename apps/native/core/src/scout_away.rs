@@ -11,7 +11,7 @@ use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, NaiveTim
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path,PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const AWAY_LETTER_VERSION: u32 = 1;
@@ -888,6 +888,27 @@ pub enum ScoutAwayStatus {
     },
 }
 
+impl ScoutAwayStatus {
+    /// shared/scout-away.ts:9–38. Only the status, never the away key,
+    /// token, room, private account information or raw saved record.
+    pub fn to_public_json(&self)->Value{
+        let (mut out,message)=match self{
+            Self::Off{blocked,message}=>{let mut v=json!({"state":"off"});if let Some(blocked)=blocked{v["blocked"]=json!(blocked);} (v,message.as_deref())},
+            Self::Cleaning{message}=>(json!({"state":"busy","doing":message}),None),
+            Self::Waiting{repo,pr,message}=>(json!({"state":"waiting","repo":repo,"pr":pr}),message.as_deref()),
+            Self::On{repo,every,private,last_look,outdated,update,message}=>{
+                let mut v=json!({"state":"on","repo":repo,"every":every,"private":private});
+                if let Some(at)=last_look{v["lastLook"]=json!(at);}
+                if *outdated{v["outdated"]=json!(true);}
+                if let Some(update)=update{v["update"]=json!(update);}
+                (v,message.as_deref())
+            }
+        };
+        if let Some(message)=message{out["message"]=json!(crate::secrets::redact_secrets(message));}
+        out
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScoutAwaySet {
     On,
@@ -1451,23 +1472,38 @@ impl ScoutAway {
 
     /// The browser and the Settings card must not turn a damaged away
     /// record into an 'Off' answer. Never return the private record here.
+    pub fn matches_file(&self,file:&Path)->bool{self.deps.file==file}
+
     pub fn status_checked(&self,check:bool)->Result<ScoutAwayStatus,String>{
         const BAD:&str="Scout’s away record could not be read.";
-        match std::fs::symlink_metadata(&self.deps.file){
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        let mut st=self.state.lock().unwrap();
+        let saved=match std::fs::symlink_metadata(&self.deps.file){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
             Ok(meta) if meta.is_file()&&meta.len()<=1024*1024=>{
                 let raw=fs::read_to_string(&self.deps.file).map_err(|_|BAD)?;
                 let value:Value=serde_json::from_str(&raw).map_err(|_|BAD)?;
-                SavedAway::from_json(&value).ok_or(BAD)?;
+                let saved=SavedAway::from_json(&value).ok_or(BAD)?;
+                if [&saved.pr,&saved.update].into_iter().flatten().any(|pr|
+                    !pr.url.eq_ignore_ascii_case(&format!("https://github.com/{}/pull/{}",saved.repo,pr.number))){
+                    return Err(BAD.into());
+                }
+                Some(saved)
             }
             _=>return Err(BAD.into()),
+        };
+        if !st.loaded{
+            st.loaded=true;st.saved=saved;self.phone_snapshot(st.saved.as_ref());
         }
-        Ok(self.status(check))
+        Ok(self.status_locked(&mut st,check))
     }
 
     pub fn status(&self, check: bool) -> ScoutAwayStatus {
         let mut st = self.state.lock().unwrap();
         self.load_inner(&mut st);
+        self.status_locked(&mut st,check)
+    }
+
+    fn status_locked(&self,mut st:&mut ScoutAwayState,check:bool)->ScoutAwayStatus{
         self.know_carried(&mut st);
         let Some(held) = st.saved.clone() else {
             return self.status_from(&st);
@@ -1516,6 +1552,20 @@ impl ScoutAway {
             }
         }
         self.status_from(&st)
+    }
+
+    /// main/scout-away.ts:526–534. A changed setting is already durable;
+    /// send the same away configuration once only to this saved room.
+    /// Failure leaves the last secret alone, as Electron does.
+    pub fn hours_changed(&self,quiet:Option<ScoutQuietHours>,brief_at:Option<u32>){
+        if self.status_checked(false).is_err(){return;}
+        let st=self.state.lock().unwrap();
+        let Some(saved)=st.saved.as_ref().filter(|saved|saved.cleanup.is_none())else{return;};
+        let Some((relay,room))=(self.deps.relay)().and_then(|relay|relay.room())else{return;};
+        if room!=saved.room{return;}
+        let cfg=AwayConfig{v:1,relay,room,token:saved.token.clone(),key:saved.key.clone(),login:saved.login.clone(),tz:(self.deps.tz)(),quiet,brief_at};
+        let folder=(self.deps.folder)().unwrap_or_else(||saved.folder.clone());
+        let _=self.deps.gh.run(&["secret","set",AWAY_SECRET,"--repo",&saved.repo],&folder,Some(&cfg.to_json().to_string()));
     }
 
     pub fn set(&self, action: ScoutAwaySet) -> ScoutAwayStatus {

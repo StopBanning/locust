@@ -555,7 +555,10 @@ pub struct ScoutHostDeps {
     comment_reader: CommentReader,
     state_seq: AtomicU64,
     latest_state: Mutex<Option<ScoutState>>,
+    change_waker:Mutex<Option<Arc<dyn Fn()+Send+Sync>>>,
     pending_notifications: Mutex<Vec<ScoutCard>>,
+    #[cfg(any(test,feature="test-hooks"))]
+    held_hook: Mutex<Option<Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+Send+Sync>>>,
 }
 
 impl ScoutHostDeps {
@@ -575,7 +578,10 @@ impl ScoutHostDeps {
             comment_reader: CommentReader::new(),
             state_seq: AtomicU64::new(0),
             latest_state: Mutex::new(None),
+            change_waker:Mutex::new(None),
             pending_notifications: Mutex::new(Vec::new()),
+            #[cfg(any(test,feature="test-hooks"))]
+            held_hook: Mutex::new(None),
         });
         let _ = arc.self_weak.set(Arc::downgrade(&arc));
         arc
@@ -606,6 +612,10 @@ impl ScoutHostDeps {
         self.state_seq.load(Ordering::Acquire)
     }
 
+    pub fn set_change_waker(&self,waker:Arc<dyn Fn()+Send+Sync>){
+        *self.change_waker.lock().unwrap_or_else(|e|e.into_inner())=Some(waker);
+    }
+
     pub fn latest_state(&self) -> Option<ScoutState> {
         self.latest_state
             .lock()
@@ -619,6 +629,11 @@ impl ScoutHostDeps {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *queue)
+    }
+
+    #[cfg(any(test,feature="test-hooks"))]
+    pub fn set_held_hook(&self,hook:Arc<dyn Fn(i64)->Result<Vec<super::log::ScoutHeldAlert>,String>+Send+Sync>){
+        *self.held_hook.lock().unwrap_or_else(|e|e.into_inner())=Some(hook);
     }
 
     pub fn has_workspace_folder(&self) -> bool {
@@ -1183,6 +1198,7 @@ impl ScoutDeps for ScoutHostDeps {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(state.clone());
         self.state_seq.fetch_add(1, Ordering::Release);
+        if let Some(wake)=self.change_waker.lock().unwrap_or_else(|e|e.into_inner()).clone(){wake();}
         let _=crate::engine_api::api().alert_event(crate::phone_alert_owner::Event::ScoutState{
             quiet:state.settings.quiet.map(|q|[q.from,q.to]),
             cards:state.cards.iter().map(|c|c.card_id.clone()).collect(),
@@ -1201,6 +1217,11 @@ impl ScoutDeps for ScoutHostDeps {
 
     fn held_alerts(&self,since_ms:i64)->Vec<super::log::ScoutHeldAlert>{
         crate::engine_api::api().alert_held_since(since_ms)
+    }
+    fn held_alerts_checked(&self,since_ms:i64)->Result<Vec<super::log::ScoutHeldAlert>,String>{
+        #[cfg(any(test,feature="test-hooks"))]
+        if let Some(hook)=self.held_hook.lock().unwrap_or_else(|e|e.into_inner()).clone(){return hook(since_ms);}
+        crate::engine_api::api().alert_held_since_checked(since_ms)
     }
 
     fn notify(&self, card: &ScoutCard) {

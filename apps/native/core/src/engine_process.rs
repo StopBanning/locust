@@ -635,6 +635,10 @@ fn answer(engine: &dyn EngineApi, request: &Value) -> Value {
             let since=request["since"].as_i64().ok_or("Unreadable alert date.")?;
             Ok(json!(engine.alert_held_since(since).iter().map(|r|r.to_json()).collect::<Vec<_>>()))
         }
+        "alert-held-since-checked" => {
+            let since=request["since"].as_i64().ok_or("Unreadable alert date.")?;
+            Ok(json!(engine.alert_held_since_checked(since)?.iter().map(|r|r.to_json()).collect::<Vec<_>>()))
+        }
         "phone-alert-retire" => {
             let token=needed(request,"receipt")?;
             engine.phone_alert_retire(&token);
@@ -1812,6 +1816,13 @@ impl EngineApi for Client {
     }
     fn alert_held_since(&self,since:i64)->Vec<crate::scout::log::ScoutHeldAlert>{
         self.call(json!({"op":"alert-held-since","since":since})).ok().map_or_else(Vec::new,|v|crate::phone_alert_owner::held_from(&v))
+    }
+    fn alert_held_since_checked(&self,since:i64)->Result<Vec<crate::scout::log::ScoutHeldAlert>,String>{
+        let v=self.call(json!({"op":"alert-held-since-checked","since":since}))?;
+        let count=v.as_array().ok_or("Scout's held alerts could not be read.")?.len();
+        let rows=crate::phone_alert_owner::held_from(&v);
+        if rows.len()!=count{return Err("Scout's held alerts could not be read.".into());}
+        Ok(rows)
     }
     fn phone_alert_retire(&self,token:&str){
         let _=self.call(json!({"op":"phone-alert-retire","receipt":token}));
