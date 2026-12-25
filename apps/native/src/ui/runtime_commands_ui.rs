@@ -34,6 +34,9 @@ pub(super) struct Commands {
     /// The conversation the breakdown is read for, while the menu is open on a finished Claude turn.
     pub breakdown_for: Option<String>,
     breakdown_tip: Option<String>,
+    // The same mission names can exist in two profile copies. Keep
+    // the source of the existing reader with the receipt.
+    breakdown_scope: Option<(std::path::PathBuf, std::path::PathBuf, Option<String>)>,
     /// A new conversation or tip asks again or cancels. Latest discards even an already-landed older answer.
     pub breakdown_job: Latest<Option<locust_core::claude_context::ClaudeContextBreakdown>>,
     compact_for: Option<CompactScope>,
@@ -303,6 +306,9 @@ pub(super) fn held_context_for_desk(s: &State) -> Option<(&str, &str, &locust_co
         || conversation_runtime(s).as_deref() != Some("claude") {
         return None;
     }
+    let store = s.data.as_ref()?;
+    let (root,electron,folder)=s.runtime_commands.breakdown_scope.as_ref()?;
+    if root != store.root() || electron != store.electron() || folder != &s.home.folder_path { return None; }
     let shown = selected_conversation(s)?.1.conversation_id.as_deref()?;
     let tip = &s.ledger.as_ref()?.snapshot.tip;
     if s.runtime_commands.breakdown_for.as_deref() != Some(shown)
@@ -319,7 +325,13 @@ pub(super) fn held_context_fixture(s: &mut State, conversation: &str, tip: &str,
     s.runtime_commands.ring_open = true;
     s.runtime_commands.breakdown_for = Some(conversation.into());
     s.runtime_commands.breakdown_tip = Some(tip.into());
+    s.runtime_commands.breakdown_scope = context_scope(s);
     s.runtime_commands.breakdown = Some(reading);
+}
+
+fn context_scope(s: &State) -> Option<(std::path::PathBuf,std::path::PathBuf,Option<String>)> {
+    let store=s.data.as_ref()?;
+    Some((store.root().to_owned(),store.electron().to_owned(),s.home.folder_path.clone()))
 }
 
 /// Composer.tsx's breakdown effect: read when the menu opens on a Claude conversation whose turn has ended, and
@@ -331,11 +343,14 @@ fn read_breakdown(s: &mut State, running: bool) -> bool {
         None
     };
     let tip = wanted.as_ref().and_then(|_| s.ledger.as_ref().map(|pane| pane.snapshot.tip.clone()));
+    let scope = wanted.as_ref().and_then(|_|context_scope(s));
     let mut changed = false;
-    if wanted != s.runtime_commands.breakdown_for || tip != s.runtime_commands.breakdown_tip {
+    if wanted != s.runtime_commands.breakdown_for || tip != s.runtime_commands.breakdown_tip
+        || scope != s.runtime_commands.breakdown_scope {
         changed = s.runtime_commands.breakdown.take().is_some();
         s.runtime_commands.breakdown_for = wanted.clone();
         s.runtime_commands.breakdown_tip = tip;
+        s.runtime_commands.breakdown_scope = scope;
         match wanted {
             Some(id) => s.runtime_commands.breakdown_job.request(id, |id| locust_core::engine_api::api().read_claude_context(&id)),
             None => s.runtime_commands.breakdown_job.cancel(),

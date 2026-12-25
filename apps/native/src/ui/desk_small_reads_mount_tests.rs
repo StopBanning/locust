@@ -348,6 +348,14 @@ fn job223_d_browser_context_uses_only_the_held_finished_mission_and_never_an_anc
     });
     desk_frame(&relay,&browser,10,json!([frame("home",json!(["m_tip"]))]));
     job223_d_wait_for_held_read(&relay,&browser,"home");assert_eq!(job219_read_value(&relay,&browser,"home"),none);
+    let other=root.0.join("other-project");std::fs::create_dir(&other).unwrap();
+    rt.update(|s,_|{
+        crate::pages::show(s,crate::pages::Page::Conversation);
+        crate::runtime_commands_ui::held_context_fixture(s,"m_anchor","m_tip",report.clone());
+        s.home.folder_path=Some(other.to_string_lossy().into_owned());mirror_desk(s);
+    });
+    desk_frame(&relay,&browser,11,json!([frame("other-project",json!(["m_tip"]))]));
+    job223_d_wait_for_held_read(&relay,&browser,"other-project");assert_eq!(job219_read_value(&relay,&browser,"other-project"),none);
 }
 
 // index.ts:9599–9605,6843–6846. Here the browser may read what this
