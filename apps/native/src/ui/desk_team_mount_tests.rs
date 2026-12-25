@@ -20,6 +20,13 @@ fn job220_desk_team_actions_are_registered_and_use_the_actual_profile_once() {
     assert!(locust_core::groups::load_groups(&store).unwrap().groups.is_empty());
     desk_frame(&relay,&browser,2,json!([{"kind":"take","id":"take-team"}]));
     pump_until(&mut rt,"active paired browser",|s|s.elsewhere_cover.covered);
+    let (release,wait)=std::sync::mpsc::channel();
+    rt.update(|s,_|{
+        s.rooms.load_job.request((),move|()|{
+            wait.recv_timeout(Duration::from_secs(30)).expect("release old room read");
+            Ok(crate::room_screen::RoomsSnapshot{readable:true,..Default::default()})
+        });
+    });
     desk_frame(&relay,&browser,3,json!([
         call("create","groups:create",json!("Project")),
         call("room","rooms:create",json!({"name":"A room","teammateIds":["tm_one"]})),
@@ -30,6 +37,9 @@ fn job220_desk_team_actions_are_registered_and_use_the_actual_profile_once() {
     assert_eq!(job219_read_value(&relay,&browser,"room")["data"]["room"]["name"],"A room");
     assert_eq!(job219_read_value(&relay,&browser,"memory")["data"]["memories"][0]["workspaceId"],locust_core::people::workspace_id(&project));
     assert_eq!(locust_core::groups::load_groups(&store).unwrap().groups.len(),1);
+    pump_until(&mut rt,"group receipt lands without new press",|s|s.org.groups.iter().any(|g|g.name=="Project"));
+    release.send(()).unwrap();
+    pump_until(&mut rt,"room receipt reloads after old read",|s|s.rooms.rooms.iter().any(|r|r.name=="A room"));
     desk_frame(&relay,&browser,4,json!([call("create","groups:create",json!("Project"))]));
     pump_until(&mut rt,"duplicate action refused",|_|told_desk(&relay,&browser,0).iter()
         .flat_map(|f|f["items"].as_array().into_iter().flatten())
