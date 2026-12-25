@@ -910,8 +910,9 @@ impl CompareOperation {
     /// process. An exact column receipt can repair a lost reply and a lost
     /// index write; a judge panel/draft needs its own full receipt, so stays
     /// held rather than fabricating panel criteria or retrying it.
-    fn reconcile(&mut self,store:&Store,id:&str)->Result<(),String>{
-        if self.pending.is_empty(){return Ok(());}
+    fn reconcile(&mut self,store:&Store,id:&str)->Result<bool,String>{
+        if self.pending.is_empty(){return Ok(false);}
+        let mut repaired=false;
         let pending=self.pending.clone();
         let comparisons=CompareStore::from_store(store)?;
         for (key,marker) in pending {
@@ -927,8 +928,9 @@ impl CompareOperation {
                 else{comparisons.add_turn(id,slot,&mission)?;}
             }
             self.finish_send(&key)?;
+            repaired=true;
         }
-        if self.pending.is_empty(){Ok(())}else{Err(UNKNOWN_COMPARISON.into())}
+        if self.pending.is_empty(){Ok(repaired)}else{Err(UNKNOWN_COMPARISON.into())}
     }
 }
 fn exact_sent_mission(store:&Store,marker:&str)->Result<Option<String>,String>{
@@ -957,7 +959,11 @@ pub fn begin_operation(store:&Store,id:&str)->Result<CompareOperation,String> {
     let dir=store.root().join(OPERATIONS);
     let gate=crate::shared_write::try_lock_at(store,&dir,id).map_err(|_|OPERATION_BUSY.to_owned())?;
     let mut operation=CompareOperation::opened(gate)?;
-    operation.reconcile(store,id)?;
+    // The press that found the earlier admission is not another send.
+    // Return to the refreshed comparison before allowing a deliberate retry.
+    if operation.reconcile(store,id)?{
+        return Err("The earlier send was found in this comparison. Open it again before sending.".into());
+    }
     Ok(operation)
 }
 

@@ -92,7 +92,7 @@ fn job221_late_exact_column_marker_reconciles_once_and_unrelated_marker_never_cl
     assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
     assert!(store.get(&compare.compare_id).unwrap().unwrap().slots[0].mission_ids.is_empty());
     record("m_exact",&marker);
-    drop(begin_operation(&f.store,&compare.compare_id).unwrap());
+    assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e.contains("earlier send was found")));
     drop(begin_operation(&f.store,&compare.compare_id).unwrap());
     let saved=store.get(&compare.compare_id).unwrap().unwrap();
     assert_eq!(saved.slots[0].mission_ids,vec!["m_exact".to_owned()]);
