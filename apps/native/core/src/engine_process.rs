@@ -1660,7 +1660,7 @@ impl EngineApi for Client {
     fn steer_message(&self, mission: &str, text: &str, from: &str, message_id: &str) -> crate::mid_turn::Given {
         // A lost answer is not a no: the engine may have given it, so the caller reconciles from the run's record.
         match self.call(json!({"op": "steer", "mission": mission, "text": text, "from": from, "messageId": message_id})) {
-            Ok(v) => crate::mid_turn::Given::from_word(v.as_str().unwrap_or("refused")),
+            Ok(v) => crate::mid_turn::Given::from_word(v.as_str().unwrap_or("unknown")),
             Err(_) => crate::mid_turn::Given::Unknown,
         }
     }

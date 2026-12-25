@@ -634,3 +634,46 @@ fn a_full_engine_log_is_put_aside_at_the_next_start_and_a_small_one_is_kept() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "the new start\n");
     assert_eq!(std::fs::metadata(t.0.join("engine.log.1")).unwrap().len() as usize, full, "one before it, never more");
 }
+
+// An engine's non-answer or malformed successful envelope cannot prove that
+// the running agent refused a queued mid-turn handover. The actual client
+// must tell its queue owner Unknown, not return these words as an ordinary
+// retry. No external service is involved.
+#[test]
+fn job222_b_a_malformed_steering_answer_is_not_a_refusal() {
+    use crate::mid_turn::Given;
+    use std::io::{BufRead, Write};
+    let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address=listener.local_addr().unwrap();
+    let answers=[
+        (json!({"ok":"steered"}),Given::Steered),
+        (json!({"ok":"already"}),Given::Already),
+        (json!({"ok":"refused"}),Given::Refused),
+        (json!({"ok":"unknown"}),Given::Unknown),
+        (json!({"ok":"new-answer"}),Given::Unknown),
+        (json!({"ok":null}),Given::Unknown),
+        (json!({"ok":{"answer":"refused"}}),Given::Unknown),
+        (json!({"error":"No confirmed reply"}),Given::Unknown),
+        (json!({}),Given::Unknown),
+    ];
+    let words=answers.clone();
+    let worker=std::thread::spawn(move ||{
+        for (reply,_) in words {
+            let (mut socket,_)=listener.accept().unwrap();
+            let mut line=String::new();
+            std::io::BufReader::new(&mut socket).read_line(&mut line).unwrap();
+            let request:Value=serde_json::from_str(&line).unwrap();
+            assert_eq!(request["op"],"steer");
+            assert_eq!(request["mission"],"m_fixture");
+            assert_eq!(request["messageId"],"steer_fixture");
+            assert_eq!(request["text"],"Queued words");
+            writeln!(socket,"{reply}").unwrap();
+        }
+    });
+    let client=Client::chat_loopback(address);
+    // Collect all answers before asserting so a red mutant cannot leave the
+    // stand-in waiting forever for a connection that will never be made.
+    let got:Vec<_>=answers.iter().map(|_|client.steer_message("m_fixture","Queued words","person","steer_fixture")).collect();
+    worker.join().unwrap();
+    assert_eq!(got,answers.map(|(_,given)|given));
+}
