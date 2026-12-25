@@ -406,6 +406,12 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 jump(s, index, &key_owned, tx);
             });
+        // Electron's rail marks have no entrance transition (shell.css:785–821).
+        // Keep the ordinary entrance, but do not inherit Rune's reduced
+        // presence fade for these later-mounted navigation controls.
+        if s.reduced_motion.get() {
+            mark = mark.transition(rune::Transition::none());
+        }
         if s.prompt_rail.hovered == Some(index) {
             mark = mark.child(crate::window_glass::frosted_surface(
                 s,
@@ -441,13 +447,17 @@ pub(super) fn view(s: &State, items: &[ledger::Item], p: &Palette) -> Option<El>
         track = track.child(mark);
     }
 
-    Some(
-        el().key("prompt-rail")
-            .pin(None, Some(top_inset), Some(right_inset), None)
-            .w(TRACK_WIDTH)
-            .label("Your messages")
-            .child(track),
-    )
+    let rail = el().key("prompt-rail")
+        .pin(None, Some(top_inset), Some(right_inset), None)
+        .w(TRACK_WIDTH)
+        .label("Your messages")
+        .child(track);
+    // shell.css:764–783: the measured rail appears there, without a fade.
+    Some(if s.reduced_motion.get() {
+        rail.transition(rune::Transition::none())
+    } else {
+        rail
+    })
 }
 
 #[cfg(test)]
