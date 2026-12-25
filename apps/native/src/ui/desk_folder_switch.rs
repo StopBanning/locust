@@ -132,11 +132,36 @@ mod tests {
         assert_eq!(on_worker(&f.store,&shared,&[],None).err().unwrap(),UNKNOWN);
     }
     #[test]
+    fn job221_folder_switch_worker_does_not_save_a_replaced_origin_and_wakes_only_for_a_receipt(){
+        let f=Fixture::new();let mut s=f.state();let shared=Shared::default();publish(&s,&shared);
+        let folder=locust_core::folders::use_folder(&f.store,&f.b,STAMP).unwrap();
+        let before=native::open_folder_receipt(&f.store).unwrap();
+        let (wake,waiting)=mpsc::sync_channel(1);let notify:Waker=Arc::new(move||{let _=wake.try_send(());});
+        let work_store=f.store.clone();let work_shared=shared.clone();let ask=folder.id.clone();
+        let handle=std::thread::spawn(move||on_worker(&work_store,&work_shared,&[DeskValue::Json(json!(ask))],Some(&notify)));
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(native::open_folder_receipt(&f.store).unwrap()!=before);
+        assert!(poll(&mut s,&shared,&mut Tx::default()));publish(&s,&shared);
+        assert_eq!(handle.join().unwrap().unwrap().to_json_lossy()["ok"],true);
+        let back=locust_core::folders::use_folder(&f.store,&f.a,STAMP).unwrap();let before=native::open_folder_receipt(&f.store).unwrap();
+        // Replace just the window scope while the old action's read is held;
+        // the durable file of that old profile has not changed.
+        let lane=shared.clone();shared.lock().unwrap().before_save=Some(Arc::new(move||{lane.lock().unwrap().origin=None;}));
+        // If an erroneous worker makes it through, unblock it immediately
+        // so the witness does not depend on the thirty-second failure limit.
+        let lane=shared.clone();let wake:Waker=Arc::new(move||{if let Some(pending)=lane.lock().unwrap().landed.take(){let _=pending.answer.send(said("unexpected receipt"));}});
+        let value=on_worker(&f.store,&shared,&[DeskValue::Json(json!(back.id))],Some(&wake)).unwrap().to_json_lossy();
+        assert_eq!(value["message"],CHANGED);
+        assert!(native::open_folder_receipt(&f.store).unwrap()==before);
+    }
+    #[test]
     fn job221_folder_switch_requires_one_absolute_known_id_and_readable_registry(){
         let f=Fixture::new();let ask=|id:&str|prepare(&f.store,&[DeskValue::Json(json!(id))]);
         assert!(ask("ws_x").is_err());
         let file=locust_core::folders::FOLDERS_FILE;
-        f.store.save_json(file,&json!({"schemaVersion":1,"folders":[{"id":"ws_x","path":"relative"}]})).unwrap();
+        f.store.save_json(file,&json!({"schemaVersion":1,"folders":[{"id":"ws_x","path":"."}]})).unwrap();
+        assert!(ask("ws_x").is_err());
+        f.store.save_json(file,&json!({"schemaVersion":1,"folders":[{"id":"ws_x","path":7}]})).unwrap();
         assert!(ask("ws_x").is_err());
         f.store.save_json(file,&json!({"schemaVersion":2,"folders":[{"id":"ws_x","path":f.b}]})).unwrap();
         assert!(ask("ws_x").is_err());
