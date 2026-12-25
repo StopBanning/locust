@@ -451,6 +451,8 @@ impl MarkdownStyle {
         self.body = f;
         self
     }
+    /// Keep every existing size, weight and spacing while opting the reading runs into the prose slot.
+    pub fn prose_family(mut self) -> Self { self.body = self.body.prose(); self.headings = self.headings.map(TextStyle::prose); self.list_body = self.list_body.map(TextStyle::prose); self.table_font = self.table_font.map(TextStyle::prose); self }
     /// A list item's first paragraph and its marker, where they differ from paragraphs (a page whose `li` text
     /// inherits a smaller size than its `p`). A later paragraph in the item stays in the body font. (Locust patch.)
     pub fn list_font(mut self, f: TextStyle) -> Self {
