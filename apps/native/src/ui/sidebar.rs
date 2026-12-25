@@ -2252,6 +2252,10 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         if not_drawn > 0 {
             recent = recent.child(list_more_button(&l, not_drawn, budget));
         }
+        if missions.is_empty() && !s.sidebar_query.text.trim().is_empty() {
+            recent = recent.child(text(NO_MATCH).key("sidebar-empty-list").font(type_::LABEL).color(p.muted)
+                .w_full().px(10.0).pb(l.t.px("space-4")).pretty_lines());
+        }
         recent = notes.child(recent);
     }
 

@@ -52,3 +52,22 @@ fn job231_empty_sidebar_guides_the_reader_only_toward_a_visible_composer() {
     rt.frame(0.016);
     assert_eq!(entry(&rt).text.as_deref(), Some("No conversations yet. Write below and it is kept on this machine as it happens."));
 }
+
+
+#[test]
+fn job231_empty_project_keeps_its_own_heading_even_without_conversations() {
+    let mut s = State::default();
+    s.demo = true;
+    s.org.groups.push(locust_core::groups::Group::new("g_test".into(), "Made-up project".into(),
+        "2026-09-23T04:00:00.000Z".into(), String::new(), None));
+    let mut rt = Box::new(rune::Runtime::new(s, |s,_| sidebar(s, &Palette::new(true)),
+        (280.0, 800.0), rune::Env::new(true, 1.0)));
+    rt.frame(0.0);
+    let els=rt.elements();
+    let note=els.iter().find(|e| e.key.as_deref()==Some("group-empty-g_test")).unwrap();
+    assert_eq!(note.text.as_deref(), Some("Nothing in here yet."));
+    assert!(rt.find("group-head-g_test").is_some());
+    rt.update(|s,_| s.sidebar_query.replace_text("not in this project"));
+    rt.frame(0.016);
+    assert!(rt.elements().iter().any(|e| e.text.as_deref()==Some(NO_MATCH)));
+}
