@@ -944,8 +944,14 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                         msg = msg.child(chips);
                     }
                 }
+                // Thread.tsx:436–467: the files it handed over and the tasks it suggests are each a row of their own under
+                // the reply, at its indent, the column's gap apart; a reply's own row is as tall as its face at least.
+                let mut rows = Vec::new();
+                if !shown.is_empty() {
+                    rows.push(agentline(face, msg));
+                }
                 if let Some(files_el) = handed_files::view(s, &files, &refused, &scope, p) {
-                    msg = msg.child(files_el);
+                    rows.push(agentline(None, files_el));
                 }
                 let can_here = !running
                     && s.flight.is_none()
@@ -953,9 +959,9 @@ pub(super) fn message_column(items: &[ledger::Item], name: &str, p: &Palette, s:
                     && s.pending_approvals.is_empty();
                 // Thread.tsx:1853 passes no `nextSteps` while a turn is running: the cards come once it is over.
                 if !running && let Some(steps_el) = next_steps::view(s, &steps, &scope, can_here, p) {
-                    msg = msg.child(steps_el);
+                    rows.push(agentline(None, steps_el));
                 }
-                let line = agentline(face, msg);
+                let line = col().w_full().gap(COLUMN_GAP).children(rows);
                 match foot_index {
                     Some(foot) => line.hover_group_shared(format!("{conversation}/copy-turn/{foot}")),
                     None => line,

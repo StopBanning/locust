@@ -83,6 +83,22 @@ fn a_reopened_thread_next_turn_puts_details_below_the_tasks_at_the_replys_edge()
 }
 
 #[test]
+fn the_tasks_have_a_row_of_their_own_under_a_reply_as_tall_as_its_face() {
+    // Thread.tsx:436-450: the card is an `.lc-agentline` of its own, the column's gap under the reply's. A one-line reply
+    // is shorter than the face beside it, so its row is the face's 24 (`.lc-agentline__gutter` is as wide).
+    assert!(rule(".lc-nextsteps").contains("margin-top: 10px;"));
+    let face: f32 = rule(".lc-agentline__gutter").split_once("width: ").unwrap().1.split_once("px").unwrap().0.parse().unwrap();
+    for_each_window(true, |rt| {
+        let els = rt.elements();
+        let reply = els.iter().find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with("Done: the update images"))).expect("the reply");
+        let tasks = keyed(&els, "next-steps-synthetic-ledger-1-reply-next").expect("the suggestions card");
+        assert!(reply.rect[3] < face, "one line, shorter than the face: {}", reply.rect[3]);
+        let down = tasks.rect[1] - reply.rect[1];
+        assert!((down - (face + px("space-5") + 10.0)).abs() <= 0.6, "the card is {down}px under the reply's top");
+    });
+}
+
+#[test]
 fn the_same_suggestions_finished_live_still_do_not_show_a_receipt() {
     for_each_window(false, |rt| {
         let els = rt.elements();
