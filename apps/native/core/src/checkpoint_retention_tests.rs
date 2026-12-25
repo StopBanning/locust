@@ -1,0 +1,243 @@
+use super::*;
+use crate::checkpoints::{self,Turn,UndoState,valid_id};
+use serde_json::json;
+use std::{io::{BufRead,BufReader},process::{Child,Command,Stdio},sync::mpsc};
+
+struct Fixture{root:PathBuf,store:Store,work:PathBuf,dir:PathBuf,now:SystemTime}
+impl Fixture{
+    fn new()->Self{
+        let root=std::env::temp_dir().join(format!("checkpoint-retention-{}-{}",std::process::id(),crate::invariants::unique_nanos()));
+        let work=root.join("work");fs::create_dir_all(&work).unwrap();
+        let work=work.canonicalize().unwrap();
+        let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+        let dir=base(&store,&work).unwrap();
+        Self{root,store,work,dir,now:SystemTime::now()}
+    }
+    fn age(&self,path:&Path,at:SystemTime){
+        File::options().write(true).open(path).unwrap().set_times(fs::FileTimes::new().set_modified(at)).unwrap();
+    }
+    fn old(&self,n:u64)->SystemTime{self.now-YOUNG-Duration::from_secs(600-n)}
+    fn born(&self,text:&str)->String{
+        let h=super::super::hash(text.as_bytes());
+        save_blob(&self.store,&self.dir,&h,text.as_bytes()).unwrap();
+        self.age(&self.dir.join("blobs").join(&h),self.old(0));
+        self.age(&self.dir.join("managed-blobs").join(&h),self.old(0));
+        h
+    }
+    fn row(&self,id:&str,before:&str,after:&str,at:SystemTime){
+        valid_id(id).unwrap();
+        durable_save(&self.store,&self.dir.join("turns"),&format!("{id}.json"),
+            json!({"workspace":self.work,"before":{"note.txt":before},"after":{"note.txt":after},"notKept":[],"shared":false}).to_string().as_bytes()).unwrap();
+        self.age(&self.dir.join("turns").join(format!("{id}.json")),at);
+    }
+    fn row_path(&self,id:&str)->PathBuf{self.dir.join("turns").join(format!("{id}.json"))}
+    fn blob(&self,h:&str)->PathBuf{self.dir.join("blobs").join(h)}
+    fn collect(&self)->io::Result<Collected>{collect_at(&self.store,&self.work,self.now)}
+    fn seed(&self)->(String,String,String){
+        let before=self.born("held before");
+        let after=self.born("held after");
+        let obsolete=self.born("obsolete");
+        let common=self.born("common");
+        self.row("old_before",&before,&obsolete,self.old(1));
+        self.row("old_after",&after,&obsolete,self.old(2));
+        for i in 0..KEPT_TURNS{self.row(&format!("keep_{i:02}"),&common,&common,self.old(3+i as u64));}
+        fs::write(self.work.join("note.txt"),"held before").unwrap();
+        (before,after,obsolete)
+    }
+}
+impl Drop for Fixture{fn drop(&mut self){let _=fs::remove_dir_all(&self.root);}}
+
+#[test]
+fn job226_retires_only_old_copies_beyond_sixty_and_keeps_every_undo_receipt(){
+    let f=Fixture::new();
+    let (before,after,obsolete)=f.seed();
+    let legacy=super::super::hash(b"legacy orphan");
+    save(&f.store,&f.dir.join("blobs"),&legacy,b"legacy orphan").unwrap();
+    f.age(&f.blob(&legacy),f.old(0));
+    let claimed=f.born("unknown claim before");
+    let done=f.born("resolved receipt before");
+    f.row("unknown",&claimed,&claimed,f.old(0));
+    f.row("done",&done,&done,f.old(0));
+    claim(&f.store,&f.dir,"unknown").unwrap();
+    claim(&f.store,&f.dir,"done").unwrap();
+    let receipt=json!({"at":crate::ledger_write::now(),"restored":["note.txt"],"leftAlone":[]});
+    durable_save(&f.store,&f.dir.join("receipts"),"done.json",receipt.to_string().as_bytes()).unwrap();
+    // Old receipt from the existing app: the record has no hold and the
+    // blob has no birth mark. Its metadata can retire, unknown unowned
+    // bytes cannot be collected.
+    f.row("legacy",&legacy,&legacy,f.old(0));
+    f.age(&f.blob(&after),f.now-Duration::from_secs(60));
+    let result=f.collect().unwrap();
+    assert_eq!(result.turns,4,"exactly the old unclaimed/answered records retire");
+    assert!(f.row_path("unknown").is_file()&&f.blob(&claimed).is_file());
+    assert!(!f.row_path("old_before").exists()&&!f.blob(&before).exists()&&!f.blob(&obsolete).exists());
+    assert!(f.blob(&after).is_file(),"an unreferenced young blob stays");
+    assert!(!f.row_path("legacy").exists()&&f.blob(&legacy).is_file(),"legacy unowned bytes remain");
+    assert!(!f.row_path("done").exists()&&!f.blob(&done).exists());
+    for id in ["old_before","old_after","legacy","done"]{
+        assert!(checkpoints::turn_recorded(&f.store,&f.work,id),"retired still means recorded: {id}");
+        assert!(checkpoints::turn_diffs(&f.store,&f.work,id).unwrap().is_empty());
+    }
+    assert_eq!(checkpoints::undo_state(&f.store,&f.work,"old_before"),UndoState::None);
+    assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"unknown"),UndoState::Unknown(why) if why==CLAIMED));
+    assert!(checkpoints::undo_state_checked(&f.store,&f.work,"unknown").is_err());
+    assert_eq!(checkpoints::undo_state_checked(&f.store,&f.work,"done").unwrap()["kind"],"undone");
+    assert_eq!(checkpoints::undo_state(&f.store,&f.work,"done"),UndoState::Undone{restored:vec!["note.txt".into()],left_alone:vec![]});
+    assert_eq!(checkpoints::undo_here(&f.store,&f.work,"done").unwrap(),json!({"restored":["note.txt"],"leftAlone":[]}));
+    assert_eq!(fs::read_to_string(f.work.join("note.txt")).unwrap(),"held before");
+    assert!(checkpoints::plan_put_back(&f.store,&f.work,&["old_before".into()]).unwrap().cannot.len()==1);
+    let rows=checkpoints::records(&f.store,&f.work).unwrap();
+    assert_eq!(rows.len(),KEPT_TURNS+1);
+    assert_eq!(rows.iter().find(|(id,_)|id=="unknown").unwrap().1["undoUnknown"],true);
+    // A damaged retirement receipt never masquerades as a known absent undo.
+    fs::write(f.dir.join("retired/done.json"),b"broken").unwrap();
+    assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"done"),UndoState::Unknown(_)));
+    assert!(checkpoints::undo_state_checked(&f.store,&f.work,"done").is_err());
+}
+
+#[test]
+fn job226_young_rows_and_unreadable_holds_never_authorize_deletion(){
+    let f=Fixture::new();
+    let (before,_,obsolete)=f.seed();
+    for entry in fs::read_dir(f.dir.join("turns")).unwrap(){f.age(&entry.unwrap().path(),f.now-Duration::from_secs(10));}
+    assert_eq!(f.collect().unwrap(),Collected::default(),"young turns can exceed sixty");
+    assert!(f.row_path("old_before").exists()&&f.blob(&before).exists());
+    f.age(&f.row_path("old_before"),f.old(1));
+    f.age(&f.row_path("old_after"),f.old(2));
+    fs::create_dir_all(f.dir.join("holds")).unwrap();
+    fs::write(f.dir.join("holds/unknown.json"),b"not a complete hold").unwrap();
+    assert!(f.collect().is_err());
+    assert!(f.row_path("old_before").exists()&&f.blob(&obsolete).exists());
+    assert!(!f.dir.join("retired").exists(),"no record deletion before every hold was read");
+    fs::remove_file(f.dir.join("holds/unknown.json")).unwrap();
+    let snapshot=checkpoints::take(&f.store,&f.work).unwrap();
+    assert_eq!(snapshot.files["note.txt"],before);
+    assert_eq!(f.collect().unwrap(),Collected::default(),"a direct snapshot owns a shared lease through use");
+    drop(snapshot);
+    fs::write(f.work.join("direct.txt"),"standalone capture").unwrap();
+    let snap=checkpoints::take(&f.store,&f.work).unwrap();
+    let direct=snap.files["direct.txt"].clone();
+    assert!(!f.dir.join("managed-blobs").join(&direct).exists(),"a direct capture has no durable Turn to retire it");
+    drop(snap);
+    assert_eq!(f.collect().unwrap().turns,2);
+    assert!(f.blob(&direct).is_file());
+}
+
+#[test]
+fn job226_finish_is_the_collection_call_site_and_respects_an_active_before_copy(){
+    let f=Fixture::new();
+    let (before,_,_)=f.seed();
+    let active=Turn::begin(&f.store,&f.work);
+    fs::write(f.work.join("note.txt"),"another turn").unwrap();
+    let next=Turn::begin(&f.store,&f.work);
+    next.finish(&f.store,"newest").unwrap();
+    assert!(f.row_path("old_before").exists()&&f.blob(&before).exists(),"a second live capture blocks collection");
+    fs::write(f.work.join("note.txt"),"held after").unwrap();
+    active.finish(&f.store,"last").unwrap();
+    assert!(!f.row_path("old_before").exists(),"ordinary finish collects on its own worker");
+    assert!(f.blob(&before).exists(),"the finished record still holds the earlier before bytes");
+    assert!(checkpoints::turn_recorded(&f.store,&f.work,"old_before"));
+}
+
+struct HeldChild(Child);
+impl Drop for HeldChild{fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}}
+impl HeldChild{
+    fn spawn(f:&Fixture,point:&str)->Self{
+        let child=Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","checkpoints::retention::tests::job226_checkpoint_child","--nocapture","--test-threads=1"])
+            .env("LOCUST_JOB226_CHECKPOINT_ROOT",&f.root)
+            .env("LOCUST_JOB226_CHECKPOINT_PAUSE",point)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child=Self(child);
+        let stdout=child.0.stdout.take().unwrap();
+        let (tx,rx)=mpsc::channel();
+        std::thread::spawn(move||{
+            let mut r=BufReader::new(stdout);
+            loop{
+                let mut line=String::new();
+                if r.read_line(&mut line).unwrap_or(0)==0{let _=tx.send(false);break;}
+                if line.trim_end().ends_with("checkpoint-held"){let _=tx.send(true);break;}
+            }
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(30)).expect("checkpoint child ready"),"child exited before {point}");
+        child
+    }
+    fn kill(mut self){self.0.kill().unwrap();let _=self.0.wait().unwrap();}
+}
+
+#[test]
+fn job226_checkpoint_child(){
+    let Some(root)=std::env::var_os("LOCUST_JOB226_CHECKPOINT_ROOT").map(PathBuf::from) else{return};
+    let point=std::env::var("LOCUST_JOB226_CHECKPOINT_PAUSE").unwrap();
+    let store=Store::with_codex(root.join("native"),root.join("electron"),vec![]).unwrap();
+    let work=root.join("work").canonicalize().unwrap();
+    match point.as_str(){
+        "reader-held"=>{let _=checkpoints::turn_diffs(&store,&work,"old_before").unwrap();}
+        "undo-claimed"|"undo-written"=>{let _=checkpoints::undo_here(&store,&work,"old_before").unwrap();}
+        "put-back-written"=>{let _=checkpoints::put_back_here(&store,&work,&["old_before".into()]).unwrap();}
+        _=>{
+            let turn=Turn::begin(&store,&work);
+            fs::write(work.join("note.txt"),"held after").unwrap();
+            turn.finish(&store,"completed_child").unwrap();
+        }
+    }
+}
+
+#[test]
+fn job226_second_process_and_death_respect_each_capture_boundary(){
+    for point in ["before-pending","before-held","after-pending","after-held","record-written"]{
+        let f=Fixture::new();let (before,after,obsolete)=f.seed();
+        let child=HeldChild::spawn(&f,point);
+        assert_eq!(f.collect().unwrap(),Collected::default(),"a live second process owns the checkpoint lease at {point}");
+        assert!(f.row_path("old_before").is_file()&&f.blob(&before).is_file());
+        child.kill();
+        if point.ends_with("pending"){
+            assert!(f.collect().is_err(),"unfinished capture {point} is unknown, not empty");
+            assert!(f.row_path("old_before").is_file()&&f.blob(&obsolete).is_file());
+        }else{
+            assert!(f.collect().unwrap().turns>=2,"a definite hold {point} permits collecting unrelated copies");
+            assert!(f.blob(&before).is_file(),"before survived {point}");
+            if point!="before-held"{assert!(f.blob(&after).is_file(),"after survived {point}");}
+            assert!(!f.blob(&obsolete).exists(),"unrelated old bytes may go");
+            if point=="record-written"{
+                assert!(f.row_path("completed_child").is_file());
+                assert_eq!(fs::read_dir(f.dir.join("holds")).unwrap().count(),0,"matching durable record releases a stale completed hold");
+            }else{
+                assert_eq!(fs::read_dir(f.dir.join("holds")).unwrap().count(),1);
+            }
+        }
+    }
+}
+
+#[test]
+fn job226_undo_and_put_back_death_leave_a_durable_unknown_claim(){
+    for point in ["undo-claimed","undo-written","put-back-written"]{
+        let f=Fixture::new();let (before,_,obsolete)=f.seed();
+        fs::write(f.work.join("note.txt"),"obsolete").unwrap();
+        let child=HeldChild::spawn(&f,point);
+        assert_eq!(f.collect().unwrap(),Collected::default(),"Undo owns the lease");
+        assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"old_before"),UndoState::Unknown(_)));
+        child.kill();
+        assert!(f.collect().unwrap().turns>=1);
+        assert!(f.row_path("old_before").is_file()&&f.blob(&before).is_file()&&f.blob(&obsolete).is_file(),"unknown claim pins its original record and bytes");
+        assert!(matches!(checkpoints::undo_state(&f.store,&f.work,"old_before"),UndoState::Unknown(why) if why==CLAIMED));
+        assert!(checkpoints::undo_state_checked(&f.store,&f.work,"old_before").unwrap_err().to_string().contains("not confirmed"));
+        let exact=fs::read_to_string(f.work.join("note.txt")).unwrap();
+        assert_eq!(exact,if point=="undo-claimed"{"obsolete"}else{"held before"});
+        assert!(checkpoints::undo_here(&f.store,&f.work,"old_before").is_err());
+        assert!(!checkpoints::plan_put_back(&f.store,&f.work,&["old_before".into()]).unwrap().cannot.is_empty());
+        assert_eq!(fs::read_to_string(f.work.join("note.txt")).unwrap(),exact,"an explicit repeat cannot apply an uncertain undo again");
+    }
+}
+
+#[test]
+fn job226_actual_diff_reader_leases_bytes_until_its_process_dies(){
+    let f=Fixture::new();let (before,_,_)=f.seed();
+    let reader=HeldChild::spawn(&f,"reader-held");
+    assert_eq!(f.collect().unwrap(),Collected::default());
+    assert!(f.blob(&before).exists());
+    reader.kill();
+    assert_eq!(f.collect().unwrap().turns,2);
+    assert!(!f.blob(&before).exists());
+    assert!(checkpoints::turn_recorded(&f.store,&f.work,"old_before"));
+}

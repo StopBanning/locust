@@ -36,7 +36,7 @@ pub(crate) fn open(store: &Store, name: &str) -> Result<File, String> {
 
 /// A bounded index may give each member its own operation lock in a
 /// dedicated directory; keep the same checked creation and OS lock.
-fn open_at(store: &Store, dir: &std::path::Path, name: &str) -> Result<File, String> {
+pub(crate) fn open_at(store: &Store, dir: &std::path::Path, name: &str) -> Result<File, String> {
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
         return Err("Invalid data lock name. Nothing was changed.".into());
     }

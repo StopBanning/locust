@@ -3487,17 +3487,16 @@ impl Session {
                 // a turn read as ended in between has no diff yet. Until then its notes wear no outcome, never a wrong one.
                 let recorded = self.checkpoints.as_ref().is_none_or(|(s, w)| crate::checkpoints::turn_recorded(s, w, &reader.id));
                 if reader.edits.is_none() && recorded {
-                    let cp = self
-                        .checkpoints
-                        .as_ref()
-                        .and_then(|(s, w)| crate::checkpoints::turn_diffs(s, w, &reader.id).ok())
-                        .unwrap_or_default();
-                    let folder = self.folder.as_deref();
-                    reader.edits = Some(crate::diff_notes::edited_files(
-                        reader.transcript.events.values(),
-                        folder,
-                        &cp,
-                    ));
+                    // The collector may take the lease between the
+                    // readiness probe and this reader. A failed read is
+                    // still unknown, not a permanent empty checkpoint.
+                    let cp=self.checkpoints.as_ref().map_or_else(||Ok(Vec::new()),|(s,w)|crate::checkpoints::turn_diffs(s,w,&reader.id));
+                    if let Ok(cp)=cp{
+                        let folder=self.folder.as_deref();
+                        reader.edits=Some(crate::diff_notes::edited_files(
+                            reader.transcript.events.values(),folder,&cp,
+                        ));
+                    }
                 }
                 reader.edits.clone()
             };

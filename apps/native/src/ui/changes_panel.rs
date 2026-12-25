@@ -1017,6 +1017,11 @@ fn panel_view(s: &State, p: &Palette, width: Option<f32>, body_height: Option<f3
             );
             continue;
         }
+        if record["undoUnknown"]==true{
+            body=body.child(text("Undo was started but its answer was not confirmed. Check the files before asking again.")
+                .color(p.muted).wrap());
+            continue;
+        }
         let count = checkpoints::changed(record).len();
         if count == 0 {
             continue;
