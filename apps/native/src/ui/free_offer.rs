@@ -116,7 +116,7 @@ pub(super) fn limit_replacement(s: &State, now_ms: i64) -> Option<(LimitModelWhy
     Some((why, next))
 }
 
-fn limit_offer(s: &State, p: &Palette, now_ms: i64) -> Option<El> {
+fn limit_offer(s: &State, p: &Palette, column_width: f32, now_ms: i64) -> Option<El> {
     let (why, next) = limit_replacement(s, now_ms)?;
     let pane = s.ledger.as_ref()?;
     let turn = pane.snapshot.turn_metas.last()?;
@@ -125,11 +125,7 @@ fn limit_offer(s: &State, p: &Palette, now_ms: i64) -> Option<El> {
     let (prompt, attachments) = locust_core::attachments::split_attachments(&turn.prompt);
     let label = format!("Switch to {}", connectors_off::opencode_model_display_name(&next));
     let look = crate::look::controls::Look::of(p);
-    Some(row().key("limit-model-offer").w_full().max_w(720.0).px(24.0).pb(12.0)
-        .gap(10.0).center_y()
-        .child(text(connectors_off::limit_model_offer_sentence(Some(why)))
-            .font(type_::LABEL).color(p.muted).grow(1.0).shrink().wrap())
-        .child(crate::look::controls::button(&look, &label, crate::look::controls::Tone::Neutral, false)
+    let press = crate::rerun_note::press(&look, None, &label, false)
             .key("limit-model-switch")
             .on_press(move |s: &mut State| {
                 if !failed_free_model(s).is_some_and(|(turn, _)| turn.mission_id == tip) {
@@ -144,17 +140,19 @@ fn limit_offer(s: &State, p: &Palette, now_ms: i64) -> Option<El> {
                 s.draft.replace_text(prompt.clone());
                 s.attached.clone_from(&attachments);
                 s.draft.focused = true;
-            })))
+            });
+    let note = crate::rerun_note::view(&look, Some(connectors_off::limit_model_offer_sentence(Some(why)).to_string()), press);
+    Some(crate::rerun_note::in_column(note.key("limit-model-offer"), column_width))
 }
 
-pub(super) fn view(s: &State, p: &Palette) -> Option<El> {
-    view_at(s, p, chrono::Utc::now().timestamp_millis())
+pub(super) fn view(s: &State, p: &Palette, column_width: f32) -> Option<El> {
+    view_at(s, p, column_width, chrono::Utc::now().timestamp_millis())
 }
 
-fn view_at(s: &State, p: &Palette, now_ms: i64) -> Option<El> {
+fn view_at(s: &State, p: &Palette, column_width: f32, now_ms: i64) -> Option<El> {
     let pane = s.ledger.as_ref()?;
     if !turn_running(s) {
-        return limit_offer(s, p, now_ms);
+        return limit_offer(s, p, column_width, now_ms);
     }
     let teammate_id = pane.header.id.clone();
     let last_meta = pane.snapshot.turn_metas.last();
@@ -240,33 +238,12 @@ fn view_at(s: &State, p: &Palette, now_ms: i64) -> Option<El> {
             let sentence = format!(
                 "{current_name} has said nothing in two minutes. Free models get busy; your message goes back in the chat box, to send there."
             );
-            return Some(
-                row()
-                    .key("quiet-free-offer")
-                    .w_full()
-                    .max_w(720.0)
-                    .px(24.0)
-                    .pb(12.0)
-                    .gap(10.0)
-                    .center_y()
-                    .child(
-                        text(sentence)
-                            .font(type_::LABEL)
-                            .color(p.muted)
-                            .grow(1.0)
-                            .shrink()
-                            .wrap(),
-                    )
-                    .child(offer_button(
-                        "quiet-free-offer-action",
-                        label,
-                        teammate_id,
-                        "opencode".into(),
-                        next.id.clone(),
-                        prompt,
-                        p,
-                    )),
-            );
+            let l = crate::look::controls::Look::of(p);
+            let next = next.id.clone();
+            let press = crate::rerun_note::press(&l, None, &label, false).key("quiet-free-offer-action").label(label)
+                .on_press(move |s: &mut State| apply_switch(s, &teammate_id, "opencode", &next, &prompt));
+            return Some(crate::rerun_note::in_column(
+                crate::rerun_note::view(&l, Some(sentence), press).key("quiet-free-offer"), column_width));
         }
     }
 
@@ -356,7 +333,7 @@ mod tests {
         fn test_view(s: &State, _cx: &mut Cx<State>) -> El {
             let p = Palette::new(true);
             let now = NOW_MS.with(|c| c.get());
-            col().w_full().h_full().children(view_at(s, &p, now))
+            col().w_full().h_full().children(view_at(s, &p, 720.0, now))
         }
         let mut rt = Runtime::new(s, test_view, (800.0, 200.0), Env::new(true, 1.0));
         rt.frame(0.0);

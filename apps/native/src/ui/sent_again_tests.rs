@@ -95,7 +95,7 @@ fn draw_with(turns: &[Vec<ledger::Item>], runtime: &str, cold: bool, busy_contin
     // The window's whole state lives on the heap: a test's thread has 2 MB.
     let mut rt = Box::new(rune::Runtime::new(
         s,
-        |s, _| col().w_full().child(message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s)).children(crate::busy_continue::view(s, &Palette::new(true))),
+        |s, _| col().w_full().child(message_column(&s.ledger.as_ref().unwrap().items, "Codec", &Palette::new(true), s)).children(crate::busy_continue::view(s, &Palette::new(true), 720.0)),
         (800.0, 3000.0),
         rune::Env::new(true, 1.0),
     ));
