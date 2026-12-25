@@ -6425,6 +6425,29 @@ mod job222_resume_tests{
         }
     }
     #[test]
+    fn job222_resume_production_admission_writes_epoch_and_requested_effort_before_fake_runtime(){
+        let f=Fixture::new();
+        let fake=(PathBuf::from("python3"),vec![
+            concat!(env!("CARGO_MANIFEST_DIR"),"/../scripts/fixtures/m1-app-server.py").into(),"success".into()]);
+        let _guard=hooks::install(f.store.clone(),Some(fake));
+        // A real ordinary admission, not the test's fabricated receipt.
+        let value=resume_recorded(f.request("codex")).unwrap();
+        assert_eq!(value["ok"],true,"{value}");
+        let id=value["data"]["missionId"].as_str().unwrap();
+        let meta=crate::ledger::read_metadata(&f.store.ledger_dir().unwrap().join(format!("{id}.jsonl"))).unwrap();
+        assert_eq!(meta.mode.as_deref(),Some("plan"));
+        assert_eq!(meta.effort.as_deref(),Some("high"));
+        assert_eq!(meta.checkpoint_epoch,Some(2));
+        assert_eq!(meta.parent.as_deref(),Some("m_resume_source"));
+        assert_eq!(meta.continues_reason.as_deref(),Some("follow-up"));
+        assert_eq!(value["data"]["continuesFrom"],json!({"missionId":"m_resume_source","checkpointEpoch":2}));
+        let deadline=std::time::Instant::now()+crate::load_waits::UNDER_LOAD;
+        while owns(id){
+            assert!(std::time::Instant::now()<deadline,"fake Resume did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[test]
     fn job222_resume_wrong_successor_epoch_is_unconfirmed_not_success(){
         let f=Fixture::new();
         let result=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|job,origin,prepared|{
