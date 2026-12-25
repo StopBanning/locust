@@ -13,6 +13,9 @@
 //! literals, comments); no other highlighter's grammar was used.
 
 mod c_like;
+mod batch;
+mod lua;
+mod php_ruby;
 mod config;
 mod dockerfile;
 mod markup;
@@ -54,6 +57,10 @@ pub(crate) enum Lang {
     Dockerfile,
     Powershell,
     Markdown,
+    Php,
+    Ruby,
+    Lua,
+    Batch,
     Python,
     Css,
     Shell,
@@ -86,6 +93,10 @@ impl Lang {
             "dockerfile" | "docker" => Lang::Dockerfile,
             "powershell" | "ps1" | "pwsh" | "ps" => Lang::Powershell,
             "markdown" | "md" => Lang::Markdown,
+            "php" => Lang::Php,
+            "ruby" | "rb" => Lang::Ruby,
+            "lua" => Lang::Lua,
+            "bat" | "cmd" | "batch" => Lang::Batch,
             "python" | "py" | "python3" | "py3" | "pyi" => Lang::Python,
             "css" => Lang::Css,
             "bash" | "sh" | "shell" | "zsh" | "shellscript" | "console" => Lang::Shell,
@@ -181,6 +192,9 @@ fn scan(lang: Lang, s: &[u8], i: usize, end: usize, out: &mut Out, depth: u8) {
         Lang::Dockerfile => dockerfile(s, i, end, out, depth),
         Lang::Powershell => powershell::powershell(s, i, end, out),
         Lang::Markdown => raw_markdown::raw_markdown(s, i, end, out),
+        Lang::Php | Lang::Ruby => php_ruby::php_ruby(s,i,end,lang,out,depth),
+        Lang::Lua => lua::lua(s,i,end,out),
+        Lang::Batch => batch::batch(s,i,end,out),
     }
 }
 

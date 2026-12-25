@@ -16,7 +16,7 @@
 //!
 //! **Languages.** The built-in scanners (no dependencies) know Rust, JavaScript and JSX,
 //! TypeScript and TSX, JSON, Python, Go, Swift, C, C++, C#, Java, Kotlin,
-//! shell, PowerShell, raw Markdown, SQL, HTML and XML, CSS, YAML, TOML, INI, Dockerfiles and unified diffs, under their common fence names (see [`known`]). Anything else, and code with no
+//! shell, PowerShell, raw Markdown, PHP, Ruby, Lua, batch, SQL, HTML and XML, CSS, YAML, TOML, INI, Dockerfiles and unified diffs, under their common fence names (see [`known`]). Anything else, and code with no
 //! language, stays plain: a fence without a language is as often program output or prose as
 //! code, so guessing would colour text that isn't code.
 //!
@@ -106,6 +106,7 @@ pub type Highlight = (Range<usize>, Paint);
 /// `rust`/`rs`, `js`/`javascript`/`jsx`/`mjs`/`cjs`, `ts`/`typescript`/`mts`/`cts`, `tsx`,
 /// `json`/`jsonc`/`json5`, `python`/`py`/`python3`/`py3`/`pyi`, `go`/`golang`, `swift`,
 /// `c`/`h`, `cpp`/`c++`/`cc`/`hpp`, `csharp`/`cs`/`c#`, `java`, `kotlin`/`kt`,
+/// `php`, `ruby`/`rb`, `lua`, `bat`/`cmd`/`batch`,
 /// `powershell`/`ps1`/`pwsh`/`ps`, `markdown`/`md`,
 /// `toml`, `ini`/`cfg`/`conf`, `dockerfile`/`docker`,
 /// `sh`/`bash`/`zsh`/`shell`/`shellscript`/`console`, `sql`/`postgres`/`postgresql`/`mysql`/`sqlite`,

@@ -306,7 +306,7 @@ fn ranges_are_ordered_and_on_char_boundaries() {
     let langs = [
         Lang::Js, Lang::Ts, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html,
         Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff,
-        Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile, Lang::Markdown, Lang::Powershell,
+        Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile, Lang::Markdown, Lang::Powershell, Lang::Php, Lang::Ruby, Lang::Lua, Lang::Batch,
     ];
     for src in fixed.into_iter().chain(fuzz.iter().map(std::string::String::as_str)) {
         let end = coloured_len(src);
@@ -348,7 +348,7 @@ fn hostile_input_finishes_quickly_and_stays_bounded() {
     ];
     let t0 = std::time::Instant::now();
     for src in &inputs {
-        for lang in [Lang::Js, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html, Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff, Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile, Lang::Markdown, Lang::Powershell] {
+        for lang in [Lang::Js, Lang::Tsx, Lang::Rust, Lang::Swift, Lang::Go, Lang::Python, Lang::Shell, Lang::Html, Lang::Css, Lang::Sql, Lang::Yaml, Lang::Json, Lang::Diff, Lang::C, Lang::Cpp, Lang::Csharp, Lang::Java, Lang::Kotlin, Lang::Toml, Lang::Ini, Lang::Dockerfile, Lang::Markdown, Lang::Powershell, Lang::Php, Lang::Ruby, Lang::Lua, Lang::Batch] {
             let t = highlight(lang, src);
             assert!(t.len() <= MAX_TOKENS);
         }
@@ -513,5 +513,23 @@ fn job230_new_raw_language_names_and_caps() {
         assert!(got.len()<=MAX_TOKENS);
         assert!(got.iter().all(|&(a,b,_)| src.is_char_boundary(a as usize) && src.is_char_boundary(b as usize) && b as usize<=MAX_SOURCE));
         assert!(got.windows(2).all(|pair| pair[0].1<=pair[1].0));
+    }
+}
+
+#[test]
+fn job230_php_and_ruby_have_distinct_code_and_comments() {
+    has(Lang::Php,"<p><?= $title ?></p>\n<?php function render($id) { /* note */ return true; } // done",&[("p",Keyword),("<?=",Keyword),("$title",Property),("?>",Keyword),("<?php",Keyword),("function",Keyword),("render",Function),("$id",Property),("/* note */",Comment),("return",Keyword),("true",Number),("// done",Comment)]);
+    has(Lang::Php,"$item = 'value'; new Item(); # note",&[("$item",Property),("'value'",String),("new",Keyword),("Item",Type),("# note",Comment)]);
+    has(Lang::Ruby,"=begin\ntext\n=end\nclass Item\ndef save(item)\n  @item = :value # note\n  return nil\nend\nend",&[("=begin\ntext\n=end",Comment),("class",Keyword),("Item",Type),("def",Keyword),("save",Function),("@item",Property),(":value",Property),("# note",Comment),("return",Keyword),("nil",Number)]);
+    assert_eq!(kind_of(Lang::Ruby,"x // y","// y"),None);
+}
+
+#[test]
+fn job230_lua_and_batch_have_their_own_variables_and_comments() {
+    has(Lang::Lua,"--[=[long\ncomment]=]\nlocal s = [==[text ]] here]==]\nfunction call(x) return nil end",&[("--[=[long\ncomment]=]",Comment),("local",Keyword),("[==[text ]] here]==]",String),("function",Keyword),("call",Function),("return",Keyword),("nil",Number)]);
+    has(Lang::Batch,"@echo off\nREM note\n:: note\n:again\nset name=%USERPROFILE%\necho !name! %1 %%a %~dp0\necho \"hi %name%\" ^& more",&[("echo",Function),("REM note",Comment),(":: note",Comment),(":again",Type),("set",Function),("%USERPROFILE%",Property),("!name!",Property),("%1",Property),("%%a",Property),("%~dp0",Property),("\"hi ",String),("%name%",Property),("\"",String)]);
+    assert_eq!(kind_of(Lang::Batch,"echo ^& more","&"),None);
+    for (name,lang) in [("php",Lang::Php),("ruby",Lang::Ruby),("rb",Lang::Ruby),("lua",Lang::Lua),("bat",Lang::Batch),("cmd",Lang::Batch),("batch",Lang::Batch)] {
+        assert_eq!(Lang::from_name(name),Some(lang));
     }
 }
