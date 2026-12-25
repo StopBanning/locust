@@ -750,6 +750,9 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     after_note = true;
                     messages = messages.child(note);
                 }
+                if group_joins.iter().any(|j|j.before_turn==ui)||group_leavings.iter().any(|j|j.before_turn==ui){
+                    after_note=true;
+                }
                 messages = emit_group_lines_at(
                     messages,
                     &group_joins,
@@ -1064,7 +1067,7 @@ fn message_column_at(items:&[ledger::Item],name:&str,p:&Palette,s:&State,
                     if !locust_core::sent_again::stopped_before_saying(&items[from..=index]) {
                         continue;
                     }
-                    text(locust_core::sent_again::STOPPED_BEFORE_IT_REPLIED).key(format!("{key}-stopped-before-it-replied")).font(type_::LABEL).color(p.muted).w_full()
+                    thread_note(locust_core::sent_again::STOPPED_BEFORE_IT_REPLIED,p).key(format!("{key}-stopped-before-it-replied"))
                 } else {
                     // The time of the turn's last event, as Electron's stoppedAt reads it from the record.
                     let stopped_at = timing.and_then(|(_, time)| time.last_at.as_deref()).map(locust_core::time_marker::clock_time).filter(|at| at != "--:--");
@@ -2032,22 +2035,20 @@ fn emit_group_lines_at(
 ) -> El {
     for (idx, leaving) in leavings.iter().enumerate().filter(|(_, l)| pred(l.before_turn)) {
         messages = messages.child(
-            text(format!(
+            thread_note(&format!(
                 "{}'s instructions no longer apply from here",
                 leaving.group_name
-            ))
+            ),p).border_dash(6.0,4.0).mt(12.0)
             .key(format!("group-leaving-{idx}"))
-            .font(type_::LABEL)
-            .color(p.muted)
-            .w_full()
-            .wrap(),
+           ,
         );
     }
+    let l=crate::look::controls::Look::of(p);
     for (idx, join) in joins.iter().enumerate().filter(|(_, j)| pred(j.before_turn)) {
         let toggle_key = format!("group-join:{idx}:{}", join.group_name);
         let open = s.activity_open.get(&toggle_key).copied().unwrap_or(false);
         let toggle_id = toggle_key.clone();
-        let mut block = col().w_full().gap(6.0).child(
+        let mut block = col().gap(4.0).child(
             row()
                 .w_full()
                 .center_y()
@@ -2058,14 +2059,14 @@ fn emit_group_lines_at(
                         join.group_name
                     ))
                     .key(format!("group-join-line-{idx}"))
-                    .font(type_::LABEL)
-                    .color(p.muted),
+                    .font(type_::BODY)
+                    .color(p.muted).shrink().wrap(),
                 )
-                .child(text("·").font(type_::LABEL).color(p.muted))
+                .child(text("·").font(type_::BODY).color(p.muted))
                 .child(
                     text(if open { "hide" } else { "view" })
                         .key(format!("group-join-toggle-{idx}"))
-                        .font(type_::LABEL)
+                        .font(type_::BODY)
                         .color(p.secondary)
                         .role("button")
                         .on_press(move |s: &mut State| {
@@ -2077,13 +2078,13 @@ fn emit_group_lines_at(
         if open {
             let mut quote = col()
                 .w_full()
-                .pl(12.0)
+                .px(6.0).py(4.0)
                 .gap(4.0)
-                .border_sides([0.0, 0.0, 0.0, 2.0], p.hairline)
+                .border_sides([0.0, 0.0, 0.0, 2.0], l.c("border-button")).border_layout()
                 .child(
                     text(join.instructions.clone())
                         .font(type_::BODY)
-                        .color(p.secondary)
+                        .color(p.text)
                         .wrap(),
                 );
             if let Some(gid) = active_group_id {
@@ -2091,7 +2092,7 @@ fn emit_group_lines_at(
                 quote = quote.child(
                     text("edit in Project settings")
                         .key(format!("group-join-edit-{idx}"))
-                        .font(type_::LABEL)
+                        .font(type_::COMMAND_NOTE.mono())
                         .color(p.muted)
                         .role("button")
                         .on_press(move |s: &mut State| {
@@ -2101,7 +2102,7 @@ fn emit_group_lines_at(
             }
             block = block.child(quote);
         }
-        messages = messages.child(block);
+        messages = messages.child(thread_note_of(block,p).key(format!("group-join-note-{idx}")).mt(12.0));
     }
     messages
 }
