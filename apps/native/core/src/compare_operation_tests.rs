@@ -45,6 +45,8 @@ fn job221_compare_operation_releases_after_panic_and_never_holds_other_compariso
         panic!("fixture operation panicked");
     });
     assert!(panicked.is_err());
+    let payload=panicked.unwrap_err();
+    assert_eq!(payload.downcast_ref::<&str>().copied(),Some("fixture operation panicked"));
     assert!(begin_operation(&f.store,"cmp_first").is_ok());
     assert!(begin_operation(&f.store,"cmp_second").is_ok());
     assert!(begin_operation(&f.store,"../not-a-comparison").is_err());
