@@ -8062,13 +8062,25 @@ fn job225_startup_join_keeps_the_window_and_actions_unknown_until_the_owner_answ
     // Palette item already offered by a prior frame: it still rechecks the
     // owner on the actual press rather than pretending no turn runs.
     rt.update(|s,_|{
+        s.status="Ready".into();
+        s.composer_note=None;
+        s.draft_return_note=None;
         s.palette_open=true;
         s.palette_actions=default_palette_actions(&[],true,true);
-        s.palette_query.clear();
+        // Like typing the command, filter the held action into the actual
+        // scroll viewport. Finding an unscrolled row by key is not a hit.
+        s.palette_query.replace_text("Stop the running reply");
+        s.palette_index=0;
     });
+    settle(&mut rt);
+    let (x,y)=rt.find("palette-stop").expect("the stale offered action remains visible");
+    assert!(rt.element_at(x,y).is_some_and(|hit| hit.key()==Some("palette-stop")||hit.path().contains("/palette-stop")),
+        "the pointer must address the Stop row, not the scrim or a clipped row");
     click(&mut rt,"palette-stop");
+    assert!(!rt.state.palette_open,"the actual row consumed the press");
     assert_eq!(rt.state.composer_note.as_deref(),Some(OWNER_UNKNOWN));
     assert_eq!(rt.state.status,OWNER_UNKNOWN);
+    assert!(says(&rt,OWNER_UNKNOWN),"the attempted Stop draws the explanation");
     assert!(!rt.state.stopping.is_pending());
     assert_eq!(crate::stop_press_ui::stop_by_id(true,"m_other_owner").unwrap_err(),OWNER_UNKNOWN);
 
