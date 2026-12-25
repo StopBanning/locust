@@ -297,6 +297,10 @@ pub fn report(connectors: &[Connector], now_iso: &str, now_ms: i64) -> String {
 pub fn read_with_claude(limit: Duration) -> Option<Read> {
     let claude = crate::runtime::discovery::find_named("claude").ok()?;
     let answer = crate::github_account::run_bounded(std::process::Command::new(claude).args(["mcp", "list"]), limit);
+    read_answer(answer)
+}
+
+fn read_answer(answer:crate::github_account::GhAnswer)->Option<Read>{
     match answer.exit {
         crate::github_account::Exit::Missing => None,
         _ if answer.stderr == "It took too long." => Some(Read::TimedOut),

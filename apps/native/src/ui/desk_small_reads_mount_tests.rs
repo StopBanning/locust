@@ -48,6 +48,7 @@ fn job221_desk_issues_read_the_current_project_on_worker_and_refuse_unknown_or_f
     let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
     let mode=Arc::new(std::sync::atomic::AtomicU8::new(0));
     let state=mode.clone();
+    let gh_calls=Arc::new(AtomicU64::new(0));let counted=gh_calls.clone();
     let project_asked=project.clone();
     let here=std::thread::current().id();
     let (entered,heard)=std::sync::mpsc::channel();
@@ -55,6 +56,7 @@ fn job221_desk_issues_read_the_current_project_on_worker_and_refuse_unknown_or_f
     let wait=std::sync::Mutex::new(Some(held));
     let gh=Arc::new(move|args:&[&str],folder:&std::path::Path|->Result<String,String>{
         assert_eq!(folder,project_asked);
+        counted.fetch_add(1,Ordering::SeqCst);
         assert_ne!(std::thread::current().id(),here);
         if args[0]=="repo" {return Ok(json!({"nameWithOwner":"fixture/project"}).to_string())}
         if args[1]=="list" {
@@ -110,6 +112,16 @@ fn job221_desk_issues_read_the_current_project_on_worker_and_refuse_unknown_or_f
         assert_eq!(job219_desk_answer(&relay,&browser,&id).unwrap()["ok"],expected);
         if expected{assert_eq!(job219_read_value(&relay,&browser,&id),json!([]));}
     }
+    // A forged number at the boundary cannot even read the repository.
+    let before=gh_calls.load(Ordering::SeqCst);
+    desk_frame(&relay,&browser,6,json!([job219_request("outside","github-issues:open",json!({"number":1_000_000_000_u64})),
+        job219_request("wrong","github-issues:open",json!({"number":3,"folder":"outside"}))]));
+    pump_until(&mut rt,"boundary refused",|_|job219_desk_answer(&relay,&browser,"outside").is_some()&&job219_desk_answer(&relay,&browser,"wrong").is_some());
+    assert_eq!(gh_calls.load(Ordering::SeqCst),before);
+    rt.update(|s,_|{s.home.folder_invented=true;mirror_desk(s);});
+    desk_frame(&relay,&browser,7,json!([{"kind":"call","id":"invented","channel":"github-issues:list","args":"[]"}]));
+    pump_until(&mut rt,"invented folder refused",|_|job219_desk_answer(&relay,&browser,"invented").is_some());
+    assert_eq!(gh_calls.load(Ordering::SeqCst),before);
 }
 
 #[test]
@@ -138,5 +150,9 @@ fn job221_browser_connector_list_uses_the_windows_held_reader_not_a_second_probe
     assert_eq!(job219_read_value(&relay,&browser,"connectors")["data"]["connectors"][0]["name"],"Fixture");
     desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"again","channel":"connectors:list","args":"[]"}]));
     pump_until(&mut rt,"connectors held",|_|job219_desk_answer(&relay,&browser,"again").is_some());
+    
+    desk_frame(&relay,&browser,3,json!([job219_request("bad","connectors:list",json!({"probe":"outside"}))]));
+    pump_until(&mut rt,"bad connector read",|_|job219_desk_answer(&relay,&browser,"bad").is_some());
+    assert_eq!(job219_desk_answer(&relay,&browser,"bad").unwrap()["ok"],false);
     assert_eq!(probes.load(Ordering::SeqCst),1);
 }

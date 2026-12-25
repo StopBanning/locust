@@ -295,3 +295,10 @@ fn job221_desk_connectors_do_not_confuse_unknown_empty_and_keep_only_public_rece
         assert!(!answer.to_string().contains(private));
     }
 }
+
+#[test]
+fn job221_connector_cli_nonzero_is_not_an_empty_receipt() {
+    use crate::github_account::{Exit,GhAnswer};
+    assert_eq!(read_answer(GhAnswer{exit:Exit::Code(1),stdout:String::new(),stderr:"fixture failure".into()}),None);
+    assert_eq!(read_answer(GhAnswer{exit:Exit::Code(0),stdout:"fixture".into(),stderr:String::new()}),Some(Read::Text("fixture".into())));
+}
