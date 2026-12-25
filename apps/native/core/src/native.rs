@@ -4420,6 +4420,10 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     if !sealed && !is_side && !is_slot {
         extra[crate::auto_compact::SETTING] = crate::auto_compact::snapshot(auto_compact);
     }
+    // A column/panel's ledger exists before the comparison store can
+    // remember its admission. Mark it at the admission itself; never offer
+    // it as a normal conversation queue while that other receipt is pending.
+    if is_slot { extra["panelSlot"] = json!(true); }
     if runtime_name == "opencode" {
         if let Some(version) = opencode_cli_version(&command) {
             extra["cliVersion"] = json!(version);

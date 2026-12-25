@@ -305,3 +305,23 @@ fn job221_compare_slot_follow_up_records_its_exact_send_marker_in_the_real_ledge
     let recorded=turn_records(id).unwrap();
     assert_eq!(recorded.metadata["windowSendId"],"compare_send_fixture_followup");
 }
+
+// The browser's ordinary queue cannot target a column whose mission was
+// admitted but whose CompareStore::add_turn receipt has not landed yet.
+#[test]
+fn job221_comparison_slot_admission_is_never_an_ordinary_queue_destination() {
+    let t=Temp::new();
+    let store=t.store();
+    let _g=hooks::install(store.clone(),codex_commands_hook(&t));
+    wren_with_standing_words(&t);
+    let hold=turns_wait(&t);
+    let started=send_from(wren_turn(&t,"Check this fixture.","synthetic-model"),
+        column(compare_slot_key(Some("tm_wren"),"cmp_1",CompareSlotId::A),None)).unwrap();
+    let id=started.turn.as_deref().unwrap();
+    let path=store.ledger_dir().unwrap().join(format!("{id}.jsonl"));
+    assert_eq!(crate::ledger::read_ledger(&path).unwrap().records[0]["metadata"]["panelSlot"],true);
+    assert!(crate::compare::CompareStore::from_store(&store).unwrap().list().unwrap().is_empty(),
+        "the independent comparison receipt has deliberately not been written");
+    assert!(crate::desk_actions::desk_queue_destination(&store,&t.0.join("work"),id).is_err());
+    release(hold,&[&started]);
+}
