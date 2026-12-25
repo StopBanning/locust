@@ -509,6 +509,8 @@ fn code_corner(width:f32,dark:bool) {
             let badge=badge.expect("code's language is still drawn");
             assert!(actions.rect[0]+actions.rect[2]<=badge.rect[0]+0.5,"the actions stand LEFT of the language");
             assert!((card.rect[0]+card.rect[2]-badge.rect[0]-badge.rect[2]-9.0).abs()<0.5,"the label keeps its seat");
+            let middle=|r:[f32;4]|r[1]+r[3]/2.0;
+            assert!((middle(copy.rect)-middle(badge.rect)).abs()<0.3,"Copy and the language share a middle: {:?} {:?}",copy.rect,badge.rect);
         }
     }
     let actions=at(&rt,"reply-code-actions-0");

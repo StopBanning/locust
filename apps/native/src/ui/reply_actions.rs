@@ -1877,6 +1877,8 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                         rune::text::measure(said, &[], type_::BODY, None).0 + 2.0 * l.t.px("space-1")
                     };
                     let mut controls = row().key(format!("reply-code-actions-{index}"))
+                        // As tall as the badge (its line and 2 above and below), so the two share a middle.
+                        .h(type_::REPLY_CODE_BADGE.line_height + 4.0)
                         .pin(None, Some(7.0), Some(right), None).gap(gap).center_y();
                     let mut width = copy_width;
                     if let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, index, p) {
