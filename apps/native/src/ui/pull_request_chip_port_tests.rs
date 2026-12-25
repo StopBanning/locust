@@ -291,6 +291,16 @@ fn job223_watch_landing_rechecks_the_window_project_and_profile_generation() {
     assert!(!poll_browser_watch(&mut s));
     assert!(received.recv().unwrap().is_err());
     assert!(!s.pr.watch.watching(URL));
+    #[cfg(unix)] {
+        let current=crate::desk_reads::scope_stamp(&desk,&store).unwrap();
+        let received=enqueue(&s,current);
+        let moved=root.join("moved");
+        std::fs::rename(&original,&moved).unwrap();
+        std::os::unix::fs::symlink(&replacement,&original).unwrap();
+        assert!(!poll_browser_watch(&mut s));
+        assert!(received.recv().unwrap().is_err());
+        assert!(!s.pr.watch.watching(URL));
+    }
     let _=std::fs::remove_dir_all(root);
 }
 

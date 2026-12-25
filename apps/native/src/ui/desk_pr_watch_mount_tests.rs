@@ -33,10 +33,12 @@ fn job223_browser_watch_uses_its_project_and_persists_the_exact_url() {
     git(&["remote","add","origin","https://github.com/fixture/notes.git"]);
     git(&["checkout","-qb","feature"]);
     let asked=Arc::new(Mutex::new(vec![]));
+    #[cfg(unix)] let chosen={let alias=root.0.join("chosen");std::os::unix::fs::symlink(&project,&alias).unwrap();alias};
+    #[cfg(not(unix))] let chosen=project.clone();
     let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
     rt.update(|s,_|{
         s.pr.commits=Arc::new(FolderCommits::new(Box::new(Gh{asked:asked.clone()})));
-        s.home.folder_path=Some(project.to_string_lossy().into_owned());
+        s.home.folder_path=Some(chosen.to_string_lossy().into_owned());
         s.home.folder_invented=false;
     });
     click_key(&mut rt,"phone-switch");pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
