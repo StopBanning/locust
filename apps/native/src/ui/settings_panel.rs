@@ -53,6 +53,9 @@ pub(super) struct Panel {
     pub look: LookChoice,
     pub glass_ground: GlassGround,
     pub liquid_offered: bool,
+    /// The face the Reply font row writes "System" in, for a picture: the computer's own is a different width on each
+    /// (two points wider on Linux, where the row's words then wrapped and moved the page). None in the app.
+    pub picture_system_face: Option<&'static str>,
     pub keep_running: bool,
     pub stay_awake: bool,
     pub login_item: locust_core::login_item::LoginItemState,
@@ -1775,7 +1778,9 @@ fn appearance_body(s: &State, p: &Palette) -> El {
                     ("atkinson", "Atkinson", "Atkinson Hyperlegible Next"), ("system", "System", "System"),
                 ].into_iter().map(|(value, label, full)| {
                     components::segmented_font_choice(&l, &format!("settings-reply-font-{value}"), label, full,
-                        s.settings_panel.settings.reply_font == value, crate::look::preview_reply_face(value), move |s: &mut State, _| {
+                        s.settings_panel.settings.reply_font == value,
+                        s.settings_panel.picture_system_face.filter(|_| value == "system")
+                            .map_or_else(|| crate::look::preview_reply_face(value), rune::Family::Named), move |s: &mut State, _| {
                             if appearance_row_active(s, "Reply font") { set_reply_font(s, value); }
                         })
                 });
@@ -2415,6 +2420,7 @@ pub(super) fn scene(s: &mut State) {
         theme: ThemeChoice::Dark,
         data_folder: "/Users/locust/Library/Application Support/Locust-native".into(),
         settings: workspace_settings::WorkspaceSettings::default(),
+        picture_system_face: Some("Geist"),
         ..Panel::default()
     };
     crate::scenes::seed_picture_agents(s);
