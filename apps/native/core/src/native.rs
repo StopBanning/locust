@@ -3002,7 +3002,7 @@ impl NativeRelayHost {
 }
 
 /// The turn's actual route, not today's profile. Imported Electron headers may keep the account only in the route id.
-fn recorded_turn_route(metadata: &Value) -> Option<crate::relay::TurnRoute> {
+pub(crate) fn recorded_turn_route(metadata: &Value) -> Option<crate::relay::TurnRoute> {
     let text = |key: &str| metadata[key].as_str().filter(|s| !s.is_empty());
     Some(crate::relay::TurnRoute {
         runtime: text("runtime")?.to_owned(),
@@ -4424,6 +4424,9 @@ fn send_inner_with_place(mut job: Send, mut origin: Origin, mut handoff: Option<
     }
     if let Some(switch) = &switched {
         extra["continuesFrom"] = switch.link.clone();
+        // The browser's start receipt (codex-mission.ts:2148–2155) says
+        // exactly what was unsettled at the switch, not what a later read sees.
+        if let Some(actions)=switch.checkpoint["unsettledActions"].as_array() { extra["switchUnsettledCount"] = json!(actions.len()); }
         // The stopped turn's checkpoint, written into its own ledger when that ledger is the native engine's;
         // Electron's ledgers are only read.
         if let Some(path) = &switch.native_prior {

@@ -27,6 +27,7 @@ impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.
 enum Asked {
     Send { who: String, prompt: String, model: Option<String>, runtime: Option<String>,
         mode: Option<Mode>, folder: Option<PathBuf>, refs: Option<Vec<String>>, account: Option<Option<String>> },
+    Continue { conversation: Option<String>, rewind: Option<native::Rewind>, left_out:Vec<String>, issue:Option<crate::github_issues::StartedIssue> },
     Stop(String), Decide(String, Decision, Option<String>), Answer(String, Vec<(String, Vec<String>)>),
 }
 struct Fake {
@@ -47,9 +48,14 @@ impl Fake {
 }
 impl EngineApi for Fake {
     fn send(&self, job: native::Send, origin: native::Origin) -> Result<Started,String> {
-        assert_eq!(job.conversation, None);
+        let conversation = job.conversation.clone();
+        let rewind = origin.rewind.clone();
+        if conversation.is_some() || rewind.is_some() || origin.issue.is_some() {
+            self.got().push(Asked::Continue{conversation:conversation.clone(),rewind:rewind.clone(),left_out:origin.left_out_by_you.clone(),issue:origin.issue.clone()});
+        }
         assert!(origin.as_runtime_command);
         assert!(origin.started_by.is_none());
+        let switched=origin.runtime.as_deref()==Some("claude");
         self.got().push(Asked::Send { who:job.teammate.id, prompt:job.prompt.clone(), model:job.model,
             runtime:origin.runtime, mode:origin.mode, folder:origin.folder, refs:origin.reference_ids, account:origin.account });
         if self.unknown.load(Ordering::Acquire) { return Err("Locust's engine did not answer: fake lost reply".into()); }
@@ -58,10 +64,20 @@ impl EngineApi for Fake {
             // The fake engine admits exactly once and writes the real ledger
             // format. Its actual model differs deliberately from the request.
             let mode = origin.mode.unwrap_or_default();
+            let mut metadata = json!({"mode":mode.as_str(),"sandbox":mode.sandbox(),"peerDeliveryFailed":self.peer_failed.load(Ordering::Acquire),
+                    "receivedPeerCount":usize::from(self.peer.lock().unwrap().is_some())});
+            if let Some(before)=rewind.as_ref().and_then(|r|r.before.as_ref()) {
+                metadata["continuesFrom"]=json!({"missionId":before,"checkpointEpoch":1,"reason":"follow-up","edited":true});
+            } else if let Some(before)=conversation.as_ref() {
+                if switched {
+                    metadata["continuesFrom"]=json!({"missionId":before,"checkpointEpoch":2,"reason":"route-switch","leftOut":["earlier"],"leftOutByYou":origin.left_out_by_you});
+                    metadata["switchUnsettledCount"]=json!(3);
+                } else {
+                    metadata["continuesFrom"]=json!({"missionId":before,"checkpointEpoch":1,"reason":"follow-up","runtimeThreadId":"fixture-session"});
+                }
+            }
             let mut writer = crate::ledger_write::LedgerWriter::create_runtime_with(&self.store, mission, &job.prompt,
-                "actual-model", "fixture", "codex", &[], None,
-                &json!({"mode":mode.as_str(),"sandbox":mode.sandbox(),"peerDeliveryFailed":self.peer_failed.load(Ordering::Acquire),
-                    "receivedPeerCount":usize::from(self.peer.lock().unwrap().is_some())})).unwrap();
+                "actual-model", "fixture", "codex", &[], None,&metadata).unwrap();
             if let Some(peer) = self.peer.lock().unwrap().as_ref().filter(|_| !self.omit_peer.load(Ordering::Acquire)) {
                 writer.write_peer_link("received", &peer.message_id, &peer.from.teammate_id, &peer.posted_at).unwrap();
             }
@@ -72,7 +88,7 @@ impl EngineApi for Fake {
                 writeln!(std::fs::OpenOptions::new().append(true).open(path).unwrap(),"not a ledger record").unwrap();
             }
         }
-        Ok(Started {conversation_id:mission.into(), mode:origin.mode.unwrap_or_default().as_str().into(), turn:Some(mission.into())})
+        Ok(Started {conversation_id:conversation.unwrap_or_else(||mission.into()), mode:origin.mode.unwrap_or_default().as_str().into(), turn:Some(mission.into())})
     }
     fn stop(&self, _: &str) -> Result<String,String> { panic!("A browser must not stop a conversation alias") }
     fn stop_mission(&self, mission: &str) -> Result<String,String> {
@@ -402,4 +418,97 @@ fn job219_browser_current_project_does_not_answer_a_teammates_different_folder_c
     let h=Harness::new(store,Some(t.work()),port.clone());h.take("browser");
     assert_eq!(h.result("different",START,json!({"prompt":"Task","teammateId":"tm_codec"}))["error"]["code"],"FOLDER_NOT_CONFIRMED");
     assert!(port.got().is_empty());
+}
+
+fn previous(t: &Temp,id:&str,parent:Option<&str>,folder:&Path, extra:Value) {
+    let store=t.store();
+    let mut meta=json!({"workspaceId":crate::people::workspace_id(folder),"mode":"ask"});
+    if let Some(parent)=parent { meta["continuesFrom"]=json!({"missionId":parent,"checkpointEpoch":1,"reason":"follow-up"}); }
+    for (k,v) in extra.as_object().unwrap() {meta[k]=v.clone();}
+    let mut writer=crate::ledger_write::LedgerWriter::create_runtime_with(&store,id,"Earlier words","earlier-model",
+        "fixture","codex",&[],None,&meta).unwrap();
+    writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+    let mut team=crate::people::team_read_only(&store).unwrap().as_ref().clone();
+    team["missionOwners"][id]=json!("tm_codec");
+    store.save_json("teammates.json",&team).unwrap();
+}
+fn project(t:&Temp,name:&str)->PathBuf {
+    let dir=t.0.join(name);std::fs::create_dir_all(&dir).unwrap();let folder=dir.canonicalize().unwrap();
+    crate::folders::learn(&t.store(),&[(crate::people::workspace_id(&folder),folder.to_string_lossy().into_owned())]).unwrap();
+    folder
+}
+
+// index.ts:10195–10219, codex-mission.ts:2190–2199,3523–3529.
+#[test]
+fn job220_desk_follow_up_admits_the_recorded_conversation_owner_and_folder_once() {
+    let t=Temp::make();t.team();let shown=t.work();let other=project(&t,"other-project");
+    previous(&t,"m_first",None,&other,json!({}));
+    previous(&t,"m_tip",Some("m_first"),&other,json!({}));
+    let engine=Fake::new(t.store());let h=Harness::new(t.store(),Some(shown),engine.clone());h.take("browser");
+    let request=json!({"prompt":"Follow up","followUpOf":"m_first","mode":"ask","runtime":"claude","model":"not-picked"});
+    let receipt=h.result("send",START,request.clone());
+    assert_eq!(receipt["ok"],true,"{receipt}");
+    assert_eq!(receipt["data"]["missionId"],"m_admitted");
+    assert_eq!(receipt["data"]["followsUp"],json!({"missionId":"m_tip","runtimeThreadId":"fixture-session"}));
+    assert_eq!(*engine.got(),vec![
+        Asked::Continue{conversation:Some("m_tip".into()),rewind:None,left_out:vec![],issue:None},
+        Asked::Send{who:"tm_codec".into(),prompt:"Follow up".into(),model:None,runtime:None,mode:Some(Mode::Ask),folder:Some(other),refs:None,account:None}
+    ]);
+    assert!(matches!(h.send("browser","send",START,request),Some(DeskTell::ResErr{refused:true,..})));
+    assert_eq!(engine.got().len(),2);
+}
+
+#[test]
+fn job220_desk_follow_up_refuses_malformed_missing_moved_cloud_or_other_owner_before_admission() {
+    let t=Temp::make();t.team();let chosen=t.work();let other=project(&t,"old-project");
+    previous(&t,"m_gone",None,&other,json!({}));std::fs::remove_dir(&other).unwrap();
+    previous(&t,"m_other",None,&chosen,json!({}));
+    previous(&t,"m_cloud",None,&chosen,json!({"cloudComputer":true}));
+    previous(&t,"m_legacy",None,&chosen,json!({"workspaceId":"native"}));
+    let port=Fake::new(t.store());let h=Harness::new(t.store(),Some(chosen.clone()),port.clone());h.take("browser");
+    for (id,follow) in [("missing","m_missing"),("malformed","../path"),("gone","m_gone"),("cloud","m_cloud")] {
+        assert_eq!(h.result(id,START,json!({"prompt":"Reply","followUpOf":follow}))["ok"],false);
+    }
+    assert!(matches!(h.send("browser","legacy",START,json!({"prompt":"Reply","followUpOf":"m_legacy"})),Some(DeskTell::ResErr{message,..}) if message.contains("folder could not be read")));
+    assert_eq!(h.result("wrong-owner",START,json!({"prompt":"Reply","teammateId":"tm_other","followUpOf":"m_other"}))["ok"],false);
+    std::fs::write(t.store().root().join("cloud-turns.json"),"damaged").unwrap();
+    assert_eq!(h.result("unknown-cloud",START,json!({"prompt":"Reply","followUpOf":"m_other"}))["ok"],false);
+    assert!(port.got().is_empty());
+}
+
+#[test]
+fn job220_desk_rewind_uses_exact_ancestor_suffix_and_refuses_an_unrelated_or_stale_one() {
+    let t=Temp::make();t.team();let folder=t.work();
+    previous(&t,"m_before",None,&folder,json!({}));
+    previous(&t,"m_edited",Some("m_before"),&folder,json!({}));
+    previous(&t,"m_tip",Some("m_edited"),&folder,json!({}));
+    previous(&t,"m_unrelated",None,&folder,json!({}));
+    let port=Fake::new(t.store());let h=Harness::new(t.store(),Some(folder),port.clone());h.take("browser");
+    for (id,request) in [
+        ("unrelated",json!({"prompt":"Edit","followUpOf":"m_unrelated","rewind":{"tip":"m_tip"}})),
+        ("malicious",json!({"prompt":"Edit","followUpOf":"m_before","rewind":{"tip":"m_tip","setAside":["m_unrelated"]}})),
+        ("stale",json!({"prompt":"Edit","followUpOf":"m_before","rewind":{"tip":"m_edited"}})),
+    ] { assert_eq!(h.result(id,START,request)["ok"],false); }
+    assert!(port.got().is_empty());
+    let response=h.result("edit",START,json!({"prompt":"Edit","followUpOf":"m_before","rewind":{"tip":"m_tip","setAside":["m_edited","m_tip"]}}));
+    assert_eq!(response["ok"],true,"{response}");
+    assert_eq!(response["data"]["followsUp"],json!({"missionId":"m_before"}));
+    assert!(matches!(&port.got()[0],Asked::Continue{conversation:None,rewind:Some(r),..}
+        if r.tip=="m_tip"&&r.before.as_deref()==Some("m_before")&&r.set_aside==["m_edited","m_tip"]));
+}
+
+#[test]
+fn job220_desk_route_switch_and_issue_are_the_engine_requests_and_receipt() {
+    let t=Temp::make();t.team();let folder=t.work();
+    previous(&t,"m_first",None,&folder,json!({}));
+    let port=Fake::new(t.store());let h=Harness::new(t.store(),Some(folder),port.clone());h.take("browser");
+    let issue=json!({"number":7,"title":"Check fixture","url":"https://github.com/fixture/example/issues/7"});
+    let response=h.result("switch",START,json!({"prompt":"Carry on","followUpOf":"m_first","teammateId":"tm_codec","runtime":"claude",
+        "routeOverrideFor":"tm_codec","model":"picked","leaveOut":["summary","unknown"],"keepSavedRoute":true,"issue":issue}));
+    assert_eq!(response["ok"],true,"{response}");
+    assert_eq!(response["data"]["switchedFrom"],json!({"missionId":"m_first","runtime":"codex","model":"earlier-model",
+        "unsettledCount":3,"omittedBriefing":["earlier"],"leftOutByYou":["summary"]}));
+    assert!(matches!(&port.got()[0],Asked::Continue{conversation:Some(c),left_out,issue:Some(i),..}
+        if c=="m_first"&&left_out==&["summary"]&&i.to_json()==issue));
+    assert!(matches!(&port.got()[1],Asked::Send{runtime:Some(r),model:Some(m),..} if r=="claude"&&m=="picked"));
 }

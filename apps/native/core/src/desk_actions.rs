@@ -117,6 +117,100 @@ fn named_project(prompt: &str, chosen: &Path) -> Option<PathBuf> {
     })
 }
 
+const BAD_CONVERSATION: &str = "That conversation cannot be continued: its earlier mission is not in the ledger.";
+const MOVED_CONVERSATION: &str = "The conversation moved on before this reply could start. Send it again.";
+const CLOUD_SEND: &str = "Send to your cloud computer from Locust on your computer.";
+const DESKTOP_SEND: &str = "This kind of message must be sent from Locust on your computer.";
+
+fn recorded(store: &Store, id: &str) -> Result<Value, String> {
+    use std::io::ErrorKind;
+    if !crate::ledger::safe_id(id) { return Err(BAD_CONVERSATION.into()); }
+    // Native wins; only a missing file may fall back. No browser path, no
+    // symlink, and no corrupt prefix may supply folder or continuation authority.
+    let native = store.check(&store.ledger_dir().map_err(|_| BAD_CONVERSATION)?.join(format!("{id}.jsonl")))
+        .map_err(|_| BAD_CONVERSATION)?;
+    let electron = store.electron().join("mission-ledger").join(format!("{id}.jsonl"));
+    for path in [native, electron] {
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Ok(m) if m.is_file() => {},
+            _ => return Err(BAD_CONVERSATION.into()),
+        }
+        let read = crate::ledger::read_ledger(&path).map_err(|_| BAD_CONVERSATION)?;
+        if read.unreadable || !read.issues.is_empty() { return Err(BAD_CONVERSATION.into()); }
+        let metadata = read.records.first().and_then(|r| r.get("metadata")).filter(|m| m["missionId"] == id)
+            .ok_or(BAD_CONVERSATION)?;
+        return Ok(metadata.clone());
+    }
+    Err(BAD_CONVERSATION.into())
+}
+
+fn locally_recorded(store: &Store, id: &str) -> Result<Value, String> {
+    let metadata = recorded(store, id)?;
+    if metadata["cloudComputer"] == true ||
+        crate::cloud_turns::checked_recorded_of(&store.root().join("cloud-turns.json"),
+            &store.electron().join("cloud-turns.json"), id)?.is_some()
+    { return Err(CLOUD_SEND.into()); }
+    Ok(metadata)
+}
+
+fn requested_id(request: &Value, key: &str) -> Result<Option<String>, String> {
+    if !supplied(request,key) { return Ok(None); }
+    text(request,key).filter(|id| crate::ledger::safe_id(id)).map(|id| Some(id.to_owned()))
+        .ok_or_else(|| BAD_CONVERSATION.into())
+}
+
+struct Earlier {
+    tip: String,
+    metadata: Value,
+    before: Option<String>,
+    rewind: Option<native::Rewind>,
+}
+
+/// The browser's followUpOf is an address, never permission to look up an
+/// arbitrary path. Use the same chain tip as native admission. An edit's
+/// setAside is destructive to unread workroom messages; derive its exact
+/// ancestor suffix, and refuse a stale or unrelated selection.
+fn earlier(store: &Store, request: &Value) -> Result<Option<Earlier>, String> {
+    let before = requested_id(request,"followUpOf")?;
+    let Some(rewind) = request.get("rewind").filter(|r| !r.is_null()) else {
+        let Some(id) = before else { return Ok(None); };
+        locally_recorded(store,&id)?;
+        let tip = crate::auto_compact::tip(store,&id).ok_or(BAD_CONVERSATION)?;
+        let metadata = locally_recorded(store,&tip)?;
+        return Ok(Some(Earlier { before:Some(tip.clone()), tip, metadata, rewind:None }));
+    };
+    let tip = requested_id(rewind,"tip")?.ok_or(BAD_CONVERSATION)?;
+    let metadata = locally_recorded(store,&tip)?;
+    let mut current = Some(tip.clone());
+    let mut aside = Vec::new();
+    while current.as_deref() != before.as_deref() {
+        let id = current.ok_or(BAD_CONVERSATION)?;
+        if aside.len() >= 2_000 || aside.contains(&id) { return Err(BAD_CONVERSATION.into()); }
+        let row = locally_recorded(store,&id)?;
+        aside.push(id);
+        current = requested_id(&row["continuesFrom"],"missionId")?;
+    }
+    if aside.is_empty() { return Err(BAD_CONVERSATION.into()); }
+    let oldest = before.as_ref().or_else(|| aside.last()).ok_or(BAD_CONVERSATION)?;
+    let oldest_metadata = locally_recorded(store,oldest)?;
+    if oldest_metadata["workspaceId"] != metadata["workspaceId"] {
+        return Err("The conversation's folder could not be read.".into());
+    }
+    if crate::auto_compact::tip(store,oldest).as_deref()!=Some(tip.as_str()) {
+        return Err(MOVED_CONVERSATION.into());
+    }
+    aside.reverse();
+    if supplied(rewind,"setAside") && rewind["setAside"] != json!(aside) {
+        return Err(BAD_CONVERSATION.into());
+    }
+    // Electron index.ts:10231 only retires a supplied list, and only
+    // when partway through. Missing input must not retire messages.
+    if before.is_none() || !supplied(rewind,"setAside") { aside.clear(); }
+    let re = native::Rewind { tip: tip.clone(), before: before.clone(), set_aside: aside };
+    Ok(Some(Earlier { tip, metadata, before, rewind:Some(re) }))
+}
+
 fn start(store: &Store, chosen: Option<&Path>, engine: &dyn EngineApi, request: &Value) -> Result<Value, String> {
     let Some(folder) = chosen.filter(|folder| folder.is_absolute()).and_then(|folder| folder.canonicalize().ok())
         .filter(|folder| folder.is_dir() && !installation(folder)) else {
@@ -128,43 +222,92 @@ fn start(store: &Store, chosen: Option<&Path>, engine: &dyn EngineApi, request: 
     if prompt.contains('\0') || prompt.encode_utf16().count() > native::MAX_PROMPT_LENGTH {
         return Ok(refused("INVALID_PROMPT", native::INVALID_PROMPT));
     }
-    // Deliberately bounded to an ordinary fresh send. These requests need
-    // another host workflow; especially never turn a cloud or earlier turn
-    // into a new local stranger merely because the wire can start one.
     if request["cloud"] == true || request["cloudSetUp"] == true {
-        return Ok(refused("RUNTIME_START_FAILED", "Send to your cloud computer from Locust on your computer."));
+        return Ok(refused("RUNTIME_START_FAILED", CLOUD_SEND));
     }
-    if ["followUpOf", "rewind", "issue", "scoutCardId", "keepSavedRoute", "leaveOut"].iter().any(|key| supplied(request, key)) {
-        return Ok(refused("RUNTIME_START_FAILED", "This kind of message must be sent from Locust on your computer."));
+    if supplied(request,"scoutCardId") {
+        return Ok(refused("RUNTIME_START_FAILED", DESKTOP_SEND));
     }
-    if named_project(prompt, &folder).is_some() {
-        return Ok(refused("RUNTIME_START_FAILED", "This message names another project. Choose that project in Locust on your computer before sending it."));
+    let earlier = match earlier(store,request) {
+        Ok(prior) => prior,
+        Err(error) => return Ok(refused("RUNTIME_START_FAILED",&error)),
+    };
+    let left_out_by_you = crate::carry_on::chosen_leave_out(&request["leaveOut"]);
+    if earlier.is_none() && supplied(request,"leaveOut") {
+        return Ok(refused("RUNTIME_START_FAILED", DESKTOP_SEND));
     }
-    if let Some(refusal) = caution_refusal(store, &folder)? { return Ok(refusal) }
+    let issue = if supplied(request,"issue") {
+        let Some(issue) = crate::github_issues::StartedIssue::from_json(&request["issue"]) else {
+            return Ok(refused("RUNTIME_START_FAILED","That issue could not be read."));
+        }; Some(issue)
+    } else { None };
+    if earlier.is_none() {
+        if named_project(prompt, &folder).is_some() {
+            return Ok(refused("RUNTIME_START_FAILED", "This message names another project. Choose that project in Locust on your computer before sending it."));
+        }
+        if let Some(refusal) = caution_refusal(store, &folder)? { return Ok(refusal) }
+    }
 
     let team = crate::people::team_read_only(store)?;
     let roster = native::parse_roster(&team.to_string())?;
-    let teammate_id = text(request, "teammateId");
-    if supplied(request, "teammateId") && teammate_id.is_none() {
+    let requested = text(request, "teammateId");
+    if supplied(request, "teammateId") && requested.is_none() {
         return Err("The teammate could not be read.".into());
     }
+    let owners = if earlier.is_some() { Some(crate::people::presentation_owners(store)?.0) } else { None };
+    let kept_owner = earlier.as_ref().and_then(|p| owners.as_ref()?.get(&p.tip)).map(String::as_str);
+    if earlier.is_some() && requested.is_some() && requested != kept_owner {
+        return Ok(refused("RUNTIME_START_FAILED","That conversation belongs to another teammate. Open it again before sending."));
+    }
+    let teammate_id = if earlier.is_some() { kept_owner } else { requested };
     let teammate = match teammate_id {
         Some(id) => roster.into_iter().find(|t| t.id == id).ok_or("That teammate is no longer in the team.")?,
         None => native::nobody(None, None),
     };
-    // A teammate's existing folder can differ from the currently shown
-    // project. Inspect that one too; no name in the packet picks a directory.
-    let effective = teammate.folder.as_deref().map(Path::new).filter(|p| p.is_absolute() && p.is_dir())
-        .and_then(|p| p.canonicalize().ok()).unwrap_or(folder);
+    // A conversation stands in its recorded workspace, irrespective of where
+    // the current window stands. A legacy placeholder cannot prove where it
+    // ran; never substitute the current project's folder for it.
+    let effective = if let Some(p) = &earlier {
+        let recorded = p.metadata["workspaceId"].as_str().filter(|w| !w.is_empty() && *w!="native")
+            .ok_or("The conversation's folder could not be read.")?;
+        let choice = native::run_folder_choice(store,store.electron(),&teammate,Some(folder),Some(recorded))?;
+        match choice {
+            native::RunFolder::Here(path) => path.canonicalize().map_err(|_| "The conversation's folder could not be read.")?,
+            refusal => return Ok(refused("RUNTIME_START_FAILED",&refusal.refusal().unwrap_or_default())),
+        }
+    } else {
+        teammate.folder.as_deref().map(Path::new).filter(|p| p.is_absolute() && p.is_dir())
+            .and_then(|p| p.canonicalize().ok()).unwrap_or(folder)
+    };
     if installation(&effective) { return Ok(refused("NO_WORKSPACE", NO_WORKSPACE)); }
-    if let Some(refusal) = caution_refusal(store, &effective)? { return Ok(refusal) }
+    if earlier.is_none() && let Some(refusal) = caution_refusal(store, &effective)? { return Ok(refusal) }
     let input = crate::route_at_start::StartRouteInput {
         runtime: text(request,"runtime").map(str::to_owned), model: text(request,"model").map(str::to_owned),
         account: text(request,"account").map(str::to_owned), effort: text(request,"effort").map(str::to_owned),
         model_choice: text(request,"modelChoice").map(str::to_owned), route_override_for: text(request,"routeOverrideFor").map(str::to_owned),
     };
     let saved = crate::route_at_start::saved_route_in(&team, &teammate.id);
-    let route = crate::route_at_start::route_at_start(&input, teammate_id.map(|id| (id, saved.as_ref())));
+    // Native keeps existing saved routes; there is no one-off flag for an
+    // owner with no route yet. Do not invent one by changing that owner.
+    if request["keepSavedRoute"] == true && saved.is_none() {
+        return Ok(refused("RUNTIME_START_FAILED", DESKTOP_SEND));
+    }
+    let explicit = teammate_id.is_some() && input.route_override_for.as_deref() == teammate_id
+        || teammate_id.is_none() && (input.runtime.is_some() || input.model.is_some());
+    let (runtime, model, effort, account) = if let Some(p) = earlier.as_ref().filter(|_| !explicit) {
+        // An ordinary follow-up lets native re-read its own current route.
+        // Rewind is cold, so give it the last recorded route instead of the
+        // teammate's unrelated default.
+        if p.rewind.is_none() { (None,None,None,None) }
+        else {
+            let r = native::recorded_turn_route(&p.metadata).ok_or("The conversation's route could not be read.")?;
+            (Some(r.runtime),r.model,r.effort,Some(r.account))
+        }
+    } else {
+        let r = crate::route_at_start::route_at_start(&input, teammate_id.map(|id| (id, saved.as_ref())));
+        (Some(r.runtime),r.model,r.effort,
+            if teammate_id.is_some() && input.route_override_for.as_deref() == teammate_id { Some(r.account) } else { r.account.map(Some) })
+    };
     // Electron startMission reads missing/malformed mode as Ask, not the
     // teammate's last Edit/Auto choice. The engine checks the persisted Auto
     // setting, current account and organization policy again at admission.
@@ -175,11 +318,12 @@ fn start(store: &Store, chosen: Option<&Path>, engine: &dyn EngineApi, request: 
             .map(|v| v.as_str().filter(|id| crate::ledger::safe_id(id)).map(str::to_owned).ok_or("The reference IDs could not be read."))
             .collect::<Result<Vec<_>,_>>()?),
     };
-    let job = native::Send { teammate, conversation: None, prompt: prompt.to_owned(), model: route.model, effort: route.effort };
+    let conversation = earlier.as_ref().filter(|p| p.rewind.is_none()).map(|p| p.tip.clone());
+    let previous = earlier.as_ref().and_then(|p| p.before.clone());
+    let job = native::Send { teammate, conversation: conversation.clone(), prompt: prompt.to_owned(), model, effort };
     let origin = native::Origin {
-        as_runtime_command: true, mode: Some(mode), folder: Some(effective), runtime: Some(route.runtime),
-        account: if teammate_id.is_some() && input.route_override_for.as_deref() == teammate_id { Some(route.account) } else { route.account.map(Some) },
-        reference_ids: refs, ..Default::default()
+        as_runtime_command: true, mode: Some(mode), folder: Some(effective), runtime, account,
+        issue, reference_ids: refs, left_out_by_you, rewind: earlier.and_then(|p| p.rewind), ..Default::default()
     };
     let started = match engine.send(job, origin) {
         Ok(receipt) => receipt,
@@ -189,7 +333,7 @@ fn start(store: &Store, chosen: Option<&Path>, engine: &dyn EngineApi, request: 
     // The named response is a receipt, not another start. If the record
     // cannot say what was admitted, do not manufacture a normal refusal
     // which would encourage the person to send these same words again.
-    start_receipt(store, started).ok_or_else(unknown_start)
+    start_receipt(store, started, conversation.as_deref(), previous.as_deref()).ok_or_else(unknown_start)
 }
 
 fn start_error_code(error: &str) -> &'static str {
@@ -203,8 +347,9 @@ fn start_error_code(error: &str) -> &'static str {
 /// Only the new run's admitted record supplies the receipt's actual route,
 /// never the browser's requested route. Native's admission writes the same
 /// ids as the engine returns (`ledger_write.rs:1167–1195`).
-fn start_receipt(store: &Store, started: Started) -> Option<Value> {
-    let mission = started.turn.filter(|id| crate::ledger::safe_id(id) && id == &started.conversation_id)?;
+fn start_receipt(store: &Store, started: Started, conversation: Option<&str>, previous: Option<&str>) -> Option<Value> {
+    let mission = started.turn.filter(|id| crate::ledger::safe_id(id))?;
+    if started.conversation_id != conversation.unwrap_or(&mission) || previous == Some(mission.as_str()) { return None; }
     let path = store.check(&store.ledger_dir().ok()?.join(format!("{mission}.jsonl"))).ok()?;
     let read = crate::ledger::read_ledger(&path).ok()?;
     if read.unreadable || read.issues.iter().any(|issue| *issue != crate::ledger::Issue::TruncatedTail) { return None; }
@@ -242,6 +387,22 @@ fn start_receipt(store: &Store, started: Started) -> Option<Value> {
         "resolvedRouteId":route,"cliVersion":cli,"sandbox":recorded_sandbox,"mode":mode.as_str(),
         "peerMessages":peers,"peerDeliveryFailed":failed});
     if let Some(account) = metadata["account"].as_str() { data["account"] = json!(account); }
+    let link = &metadata["continuesFrom"];
+    if link["missionId"].as_str() != previous { return None; }
+    if let Some(prior) = previous {
+        if link["reason"] == "route-switch" {
+            let record = recorded(store,prior).ok()?;
+            let mut switched = json!({"missionId":prior,"runtime":record["runtime"].as_str()?,
+                "model":record["model"].as_str()?,"unsettledCount":metadata["switchUnsettledCount"].as_u64()?,
+                "omittedBriefing":link["leftOut"].as_array().cloned().unwrap_or_default()});
+            if let Some(omitted) = link["leftOutByYou"].as_array().filter(|a| !a.is_empty()) { switched["leftOutByYou"] = json!(omitted); }
+            data["switchedFrom"] = switched;
+        } else if link["reason"] == "follow-up" {
+            let mut follows = json!({"missionId":prior});
+            if let Some(thread) = link["runtimeThreadId"].as_str() { follows["runtimeThreadId"] = json!(thread); }
+            data["followsUp"] = follows;
+        } else { return None; }
+    }
     Some(json!({"ok":true,"data":data}))
 }
 
