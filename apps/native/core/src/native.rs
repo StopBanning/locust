@@ -6450,6 +6450,15 @@ mod job222_resume_tests{
         }
     }
     #[test]
+    fn job222_resume_preserves_a_known_start_refusal_and_unknown_answer(){
+        let f=Fixture::new();
+        let refused=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|_,_,_|Err(too_many_live())).unwrap();
+        assert_eq!(refused["error"]["code"],"RUN_ALREADY_ACTIVE");
+        assert!(refused["error"]["message"].as_str().unwrap().starts_with("The mission could not be resumed."));
+        let result=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|_,_,_|Err("Locust's engine did not answer: fixture lost receipt".into()));
+        assert!(result.unwrap_err().contains("Resume not confirmed"));
+    }
+    #[test]
     fn job222_resume_wrong_successor_epoch_is_unconfirmed_not_success(){
         let f=Fixture::new();
         let result=resume_recorded_with(&f.store,f.request("codex"),&|_|false,|job,origin,prepared|{
