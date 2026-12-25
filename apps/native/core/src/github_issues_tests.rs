@@ -242,3 +242,39 @@ fn a_picture_address_is_refused_for_a_user_name_a_github_page_or_a_look_alike_ho
     assert_eq!(allowed_image_url("https://github.com/StopBanning/locust/raw/main/one.png"), None, "a github.com page, not an attachment");
     assert_eq!(allowed_image_url("https://evilgithubusercontent.com/one.png"), None, "a look-alike host");
 }
+
+#[test]
+fn job221_browser_issues_refuse_unreadable_and_wrong_repository_and_return_exact_images() {
+    let expected=Path::new("fixture");
+    let repo=|given:&str|json!({"nameWithOwner":given}).to_string();
+    for invalid in ["", "one","two/three/four","one /two", "one/two?x"] {
+        let gh=|args:&[&str],folder:&Path|{
+            assert_eq!(folder,expected);assert_eq!(args[0],"repo");
+            Ok(repo(invalid))
+        };
+        assert!(desk_issues(&gh,expected,None,|_|panic!("no image")).is_err());
+    }
+    for (raw,good) in [
+        ("[]".to_owned(),true),("not json".to_owned(),false),
+        ("{}".to_owned(),false),
+        (json!([{}]).to_string(),false),
+        (json!([{"number":5,"title":"Fixture","url":"https://github.com/other/project/issues/5"}]).to_string(),false),
+        (json!([{"number":5,"title":"Fixture","url":"https://github.com/fixture/project/issues/5?key=opaque"}]).to_string(),false),
+        (json!([{"number":5,"title":"Fixture","url":"https://github.com/fixture/project/issues/5"}]).to_string(),true),
+    ] {
+        let gh=move|args:&[&str],_:&Path|Ok(if args[0]=="repo"{json!({"nameWithOwner":"fixture/project"}).to_string()}else{raw.clone()});
+        assert_eq!(desk_issues(&gh,expected,None,|_|panic!("no image")).is_ok(),good);
+    }
+    let broken=|args:&[&str],_:&Path|if args[0]=="repo"{Ok(repo("fixture/project"))}else{Err("credential-shaped failure".into())};
+    assert_eq!(desk_issues(&broken,expected,None,|_|None).unwrap_err(),"The folder's GitHub issues could not be read.");
+    let open=|args:&[&str],_:&Path|Ok(if args[0]=="repo"{repo("fixture/project")}else{
+        json!({"title":"Fixture","url":"https://github.com/fixture/project/issues/5","body":"![x](https://user-images.githubusercontent.com/f.png)\n![y](https://example.invalid/not.png)","comments":[],"labels":[]}).to_string()
+    });
+    let answer=desk_issues(&open,expected,Some(5),|url|{
+        assert_eq!(url,"https://user-images.githubusercontent.com/f.png");
+        Some(ImageResponse{status:200,location:None,bytes:vec![1,2,3,4]})
+    }).unwrap().to_json_lossy();
+    assert_eq!(answer["images"],json!([{"name":"issue-5-1.png","base64":"AQIDBA=="}]));
+    assert!(desk_issues(&open,expected,Some(6),|_|panic!("wrong issue")).is_err());
+    assert!(desk_issues(&open,expected,Some(1_000_000_000),|_|panic!("out of range")).is_err());
+}

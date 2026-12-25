@@ -914,6 +914,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         DESK_DRAWN.iter().map(|&channel| (channel.to_owned(), drawn_read(view.clone(), channel))).collect();
     if let Some(store) = s.data.clone() {
         crate::desk_reads::register(&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::issue_list::register_desk_reads(s,&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_reads::register_actions(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_reads::register_projects(&mut handlers,store.clone(),link.desk_reads.clone());
         crate::desk_folder_switch::register(&mut handlers,store.clone(),link.desk_folder_switch.clone(),link.waker.clone());

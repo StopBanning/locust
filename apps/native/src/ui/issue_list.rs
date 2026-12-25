@@ -78,6 +78,46 @@ pub(super) fn use_gh(gh: Arc<GhIn>) {
     *GH.lock().unwrap_or_else(|e| e.into_inner()) = Some(gh);
 }
 
+/// index.ts:3633–3647: the browser's request worker takes the exact
+/// current workspace, not the covered desktop's selected teammate or a
+/// folder supplied with the request. Use our existing gh and image ports.
+pub(super) fn register_desk_reads(s:&State,handlers:&mut std::collections::HashMap<String,locust_core::desk_host::DeskHandler>,
+    store:locust_core::store::Store,desk:crate::desk_reads::Shared){
+    use locust_core::desk_host::DeskValue;
+    let gh=gh(s);
+    #[cfg(test)]
+    let image_get=s.issues.image_get.clone();
+    for channel in ["github-issues:list","github-issues:open"] {
+        let store=store.clone();let desk=desk.clone();let gh=gh.clone();
+        #[cfg(test)]
+        let image_get=image_get.clone();
+        handlers.insert(channel.to_owned(),Arc::new(move|_,args|{
+            let number=match (channel,args){
+                ("github-issues:list",[]|[DeskValue::Undefined])=>None,
+                ("github-issues:open",[DeskValue::Json(input)]) if input.as_object().is_some_and(|obj|obj.len()==1&&obj.contains_key("number"))=>
+                    Some(input["number"].as_u64().filter(|n|(1..1_000_000_000).contains(n))
+                        .ok_or("That issue request was rejected.")?),
+                _=>return Err("That issue request was rejected.".into()),
+            };
+            crate::desk_reads::in_scope(&desk,&store,|workspace,made,_,_|{
+                let folder=workspace.filter(|p|!made&&p.is_dir()).ok_or("Choose a folder first.")?;
+                let gh=gh.as_ref().ok_or("The folder's GitHub issues could not be read.")?;
+                github_issues::desk_issues(gh.as_ref(),folder,number,|url|{
+                    #[cfg(test)]
+                    return image_get.as_ref().and_then(|get|get(url));
+                    #[cfg(not(test))]
+                    github_issues::real_image_get(url)
+                })
+            },channel)
+        }));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn desk_test_ports(s:&mut State,gh:Arc<GhIn>,images:Arc<ImageGet>){
+    s.issues.gh=Some(gh);s.issues.image_get=Some(images);
+}
+
 fn folder(s: &State) -> Option<PathBuf> {
     s.home.folder_path.as_ref()
         .or_else(|| selected_conversation(s).and_then(|(t, _)| t.folder.as_ref()))
