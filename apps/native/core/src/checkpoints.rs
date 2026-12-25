@@ -1086,6 +1086,17 @@ mod tests {
         fs::remove_file(ws.join("gone")).unwrap();
         fs::write(ws.join("made"), b"new\n").unwrap();
     }
+    /// An Undo that was started for a turn whose record is gone is not "nothing to undo".
+    #[test]
+    fn a_started_undo_without_its_record_is_not_called_none() {
+        let (_t, s, w) = setup();
+        assert_eq!(undo_state_checked(&s, &w, "run_1").unwrap()["kind"], "none");
+        let claims = base(&s, &w.canonicalize().unwrap()).unwrap().join("claims");
+        fs::create_dir_all(&claims).unwrap();
+        fs::write(claims.join("run_1.json"), b"{}").unwrap();
+        assert!(undo_state_checked(&s, &w, "run_1").is_err());
+        assert_eq!(undo_state_checked(&s, &w, "run_2").unwrap()["kind"], "none", "only that turn");
+    }
     #[test]
     fn restores_bytes_edits_additions_and_deletions_once() {
         let (_t, s, w) = setup();

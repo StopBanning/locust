@@ -679,6 +679,8 @@ mod tests {
         write_queue(&store,&rows).unwrap();
         // Another window only saw next, but the disk now has first before it.
         assert!(write_observed(&store,&rows[1..],&[],Some(&rows[1..]),&[],true).is_err());
+        // A row can't be handed to a send and stay in the list too: it would go twice.
+        assert_eq!(write_observed(&store,&rows,&rows,Some(&rows[..1]),&[],true).unwrap_err(),QUEUE_CHANGED);
         let saved=write_observed(&store,&rows,&rows[1..],Some(&rows[..1]),&[],true).unwrap();
         // A new row with a reserved ID is not a restoration by this owner.
         assert!(write_observed(&store,&saved,&rows,None,&[],false).is_err());

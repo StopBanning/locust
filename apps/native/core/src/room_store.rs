@@ -1476,6 +1476,24 @@ mod tests {
         );
     }
 
+    /// The post whose start was never confirmed is the only record of that start, so the next oldest makes room.
+    #[test]
+    fn a_full_room_keeps_a_post_whose_start_is_not_confirmed() {
+        let t = TempStore::new("full-starting");
+        let room = create(&t.store, "Release", &["tm_wren".into()]).unwrap();
+        let mut held = post_with_missions("Not confirmed", &[]);
+        held.queued = vec!["tm_wren".into()];
+        let held = add_post(&t.store, &room.room_id, held).unwrap();
+        assert!(reserve_starting(&t.store, &room.room_id, &held.post_id, "tm_wren").unwrap());
+        for i in 0..MAX_ROOM_POSTS {
+            add_post(&t.store, &room.room_id, post_with_missions(&format!("Post {i}"), &[])).unwrap();
+        }
+        let posts = get(&t.store, &room.room_id).unwrap().unwrap().posts;
+        assert_eq!(posts.len(), MAX_ROOM_POSTS);
+        assert_eq!((posts[0].text.as_str(), posts[0].starting.as_slice()), ("Not confirmed", &["tm_wren".to_owned()][..]));
+        assert_eq!(posts[1].text, "Post 1", "the oldest settled post went");
+    }
+
     #[test]
     fn store_refuses_empty_post_missing_room_and_drops_malformed_mission_ids() {
         let t = TempStore::new("c4");

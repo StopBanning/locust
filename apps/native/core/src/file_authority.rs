@@ -202,3 +202,22 @@ fn job221_desk_checked_descriptor_rejects_parent_swap_between_check_and_open(){
     assert_eq!(result,Err(ReadRefusal::LinkedOut));
     let _=std::fs::remove_dir_all(root);
 }
+
+/// The length was measured when the file was opened. A file that grew since is refused by what was read, not cut short.
+#[cfg(all(test,any(target_os="linux",target_os="macos")))]
+#[test]
+fn a_file_that_grew_after_it_was_measured_is_refused_whole(){
+    use std::io::Write as _;
+    let root=std::env::temp_dir().join(format!("locust-file-grew-{}",crate::invariants::unique_nanos()));
+    std::fs::create_dir_all(&root).unwrap();
+    let root=root.canonicalize().unwrap();let file=root.join("paper.pdf");
+    std::fs::write(&file,b"1234").unwrap();
+    let opened=||checked_read(&file.to_string_lossy(),std::slice::from_ref(&root),|_|false).unwrap();
+    let (kept,bytes)=opened().locked_bytes(4).map_err(|e|format!("{e:?}")).unwrap();
+    assert_eq!(bytes,b"1234","as long as the limit is allowed");drop(kept);
+    let (locked,plain)=(opened(),opened());
+    std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"56789").unwrap();
+    assert_eq!(locked.locked_bytes(4).map(|(_,bytes)|bytes),Err(ReadRefusal::TooLarge(5)));
+    assert_eq!(plain.bytes(4),Err(ReadRefusal::TooLarge(5)));
+    let _=std::fs::remove_dir_all(root);
+}
