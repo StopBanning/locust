@@ -774,3 +774,45 @@ fn job231_roster_routine_title_ellipsizes_above_the_controls_and_meta_is_thirtee
     assert!((title.rect[1]-meta.rect[1]).abs()<2.0, "meta is inline with the title");
     assert!(run.rect[1]>=detail.rect[1]+detail.rect[3]-0.5, "controls get their own row, never steal name width");
 }
+
+#[test]
+fn job231_routine_cards_and_editor_name_both_remembered_duplicate_folders_by_id() {
+    let f = folder("duplicate-labels");
+    let store = crate::store::Store::new(f.0.join("native"), f.0.join("electron")).unwrap();
+    let first=f.0.join("First").join("Shared");
+    let second=f.0.join("Second").join("Shared");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let a=locust_core::folders::use_folder(&store,&first,"2026-01-01T00:00:01Z").unwrap();
+    let b=locust_core::folders::use_folder(&store,&second,"2026-01-01T00:00:02Z").unwrap();
+    let mut one=routine(None);one["workspaceId"]=json!(a.id);one["routineId"]=json!("rt_first");
+    let mut two=routine(None);two["workspaceId"]=json!(b.id);two["routineId"]=json!("rt_second");
+    store.save_json("routines.json",&json!({"schemaVersion":1,"routines":[one,two]})).unwrap();
+    let mut s=screen(vec![],None);s.data=Some(store.clone());
+    open(&mut s);
+    let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+    while !land_shelf_refresh(&mut s) {
+        assert!(std::time::Instant::now()<until,"shelf worker did not return");
+        std::thread::yield_now();
+    }
+    let mut rt=Runtime::new(s,crate::view,(1200.0,1800.0),Env::new(true,1.0));
+    rt.frame(0.0);
+    let info=|rt:&Runtime<State>,key:&str|rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting).unwrap();
+    let first=info(&rt,"routine-folder-rt_first");
+    let second=info(&rt,"routine-folder-rt_second");
+    assert_eq!(first.text.as_deref(),Some(" · in Shared (First)"));
+    assert_eq!(second.text.as_deref(),Some(" · in Shared (Second)"));
+    assert_eq!(first.help.as_deref(),Some(a.path.as_str()));
+    assert_eq!(second.help.as_deref(),Some(b.path.as_str()));
+    let (x,y)=rt.find("routine-edit-rt_second").unwrap();
+    rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+    let label=info(&rt,"routine-schedule-folder");
+    assert_eq!(label.text.as_deref(),Some(" On a schedule it runs in Shared (Second)."));
+    assert_eq!(label.help.as_deref(),Some(b.path.as_str()));
+    assert_eq!(rt.state.routines.entry["workspaceId"],b.id);
+    // A failed read must not discard a previously read list. No new path authority or record is minted.
+    std::fs::write(store.root().join(locust_core::folders::FOLDERS_FILE),b"not-json").unwrap();
+    rt.update(|s,_| {let revision=s.routines.read_revision;land_team_read(s,revision,read_for_team(&store));});
+    rt.frame(0.016);
+    assert_eq!(info(&rt,"routine-schedule-folder").text.as_deref(),Some(" On a schedule it runs in Shared (Second)."));
+}

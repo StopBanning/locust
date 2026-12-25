@@ -78,6 +78,7 @@ pub(super) struct Panel {
     recovery_busy: std::collections::HashSet<(String, String)>,
     recovery_error: std::collections::HashMap<(String, String), String>,
     pub file: Value,
+    folder_receipt: Option<(PathBuf, PathBuf, Vec<locust_core::folders::KnownFolder>)>,
     pub(super) read_revision: u64,
     pub(super) shelf_job: Latest<ShelfRead>,
     pub(super) write_job: Latest<WriteReceipt>,
@@ -196,6 +197,7 @@ impl Default for Panel {
             recovery_busy: Default::default(),
             recovery_error: Default::default(),
             file: Value::Null,
+            folder_receipt: None,
             read_revision: 0,
             shelf_job: Latest::default(),
             write_job: Latest::default().own_workers(),
@@ -277,12 +279,24 @@ pub(super) fn reload_file(s: &mut State) {
 pub(super) struct TeamRoutineRead {
     file: Result<Value, String>,
     names: Vec<crate::org::RoutineName>,
+    folders: Option<(PathBuf, PathBuf, Vec<locust_core::folders::KnownFolder>)>,
 }
 pub(super) fn read_for_team(store: &crate::store::Store) -> TeamRoutineRead {
-    TeamRoutineRead { file: crate::routines::list(store), names: crate::org::routine_names(store) }
+    TeamRoutineRead { file: crate::routines::list(store), names: crate::org::routine_names(store),
+        // App.tsx:7460: use the complete remembered list, through the existing shelf/profile worker.
+        folders: locust_core::folders::load(store).ok().map(|rows| (store.root().to_owned(), store.electron().to_owned(), rows)) }
+}
+fn land_folder_receipt(s: &mut State, receipt: Option<(PathBuf, PathBuf, Vec<locust_core::folders::KnownFolder>)>) {
+    // A failed read does not replace the last known labels; another profile cannot borrow them.
+    if let Some((root, electron, rows)) = receipt {
+        if s.data.as_ref().is_some_and(|store| store.root() == root && store.electron() == electron) {
+            s.routines.folder_receipt = Some((root, electron, rows));
+        }
+    }
 }
 pub(super) fn land_team_read(s: &mut State, revision: u64, read: TeamRoutineRead) {
     if s.routines.read_revision != revision { return; }
+    land_folder_receipt(s, read.folders);
     land_file(s, read.file, Some(read.names));
 }
 fn land_file(s: &mut State, result: Result<Value, String>, names: Option<Vec<crate::org::RoutineName>>) {
@@ -372,6 +386,7 @@ fn land_shelf_answer(s: &mut State, answer: ShelfRead) -> bool {
     }
     // A shelf read has no authority over an open editor's own Save answer.
     let editor_error = (!s.routines.fields.is_empty()).then(|| s.routines.error.clone());
+    land_folder_receipt(s, answer.read.folders);
     land_file(s, answer.read.file, Some(answer.read.names));
     if let Some(error) = editor_error { s.routines.error = error; }
     if let Some(savable) = answer.savable { s.routines.savable = savable; }
@@ -431,7 +446,7 @@ fn request_write(s: &mut State, action: WriteAction) {
                 read_shelf(&store, scope.clone(), revision, read_saved, || {})
             })).unwrap_or_else(|_| ShelfRead {
                 scope: scope.clone(), revision,
-                read: TeamRoutineRead { file: Err("The routine list could not be read.".into()), names: Vec::new() },
+                read: TeamRoutineRead { file: Err("The routine list could not be read.".into()), names: Vec::new(), folders: None },
                 savable: None,
             })
         });
@@ -523,6 +538,11 @@ pub(super) fn open(s: &mut State) {
     crate::pages::show(s, crate::pages::Page::Routines);
     let _ = engine(s);
     reload(s);
+    // The shelf's existing synchronous admission supplies immediate cards. For the
+    // remembered-folder labels use its guarded reader; an empty shelf needs none.
+    if s.routines.file["routines"].as_array().is_some_and(|rows| rows.iter().any(|row| row["workspaceId"].is_string())) {
+        request_shelf_refresh(s);
+    }
     // The note under the list says whether Locust starts at login, so read it as Settings does.
     #[cfg(not(test))]
     crate::settings_panel::read_login_item(s);
@@ -669,6 +689,12 @@ fn edit(s: &mut State, r: Value) {
     s.routines.check_command = s.data.as_ref().and_then(|store| locust_core::edit_check::check_command_for(store, workspace.as_deref()));
     s.routines.opened_as_chain = r["handOffs"].as_array().is_some_and(|h| h.iter().any(|e| e["check"] == true));
     s.routines.entry = r.clone();
+    // The direct Save as routine/Team editor path need not have opened Routines.
+    // Obtain the remembered labels through the same guarded worker, not a draw-time read.
+    if !s.routines.shelf_job.is_pending()
+        && !s.routines.folder_receipt.as_ref().is_some_and(|(root, electron, _)| s.data.as_ref().is_some_and(|store| store.root() == root && store.electron() == electron)) {
+        request_shelf_refresh(s);
+    }
     s.routines.hook_state = None;
     s.routines.hook_copied = false;
     s.routines.hook_busy = false;
@@ -795,20 +821,40 @@ fn change_words(s: &State) -> &'static str {
 }
 
 /// The folders Locust knows: the one it has open and each teammate's own, as their paths are on disk.
-fn known_folders(s: &State) -> Vec<std::path::PathBuf> {
-    let mut known: Vec<std::path::PathBuf> = locust_core::native::open_folder().into_iter().collect();
-    known.extend(s.teammates.iter().filter_map(|t| t.folder.as_deref()).map(std::path::PathBuf::from));
-    known.into_iter().map(|p| p.canonicalize().unwrap_or(p)).collect()
+fn known_folders(s: &State) -> Vec<locust_core::folders::KnownFolder> {
+    use locust_core::folders::{KnownFolder, folder_labels, folder_name};
+    let mut rows = s.routines.folder_receipt.as_ref()
+        .filter(|(root, electron, _)| s.data.as_ref().is_some_and(|store| store.root() == root && store.electron() == electron))
+        .map(|(_, _, rows)| rows.clone()).unwrap_or_default();
+    // Preserve the original current/team fallback before a first profile read (also used by synthetic screens).
+    let paths = locust_core::native::open_folder().into_iter()
+        .chain(s.teammates.iter().filter_map(|t| t.folder.as_deref()).map(PathBuf::from));
+    for path in paths {
+        let path = path.canonicalize().unwrap_or(path);
+        let id = locust_core::people::workspace_id(&path);
+        let path = path.to_string_lossy().into_owned();
+        if !rows.iter().any(|row| row.id == id || row.path == path) {
+            rows.push(KnownFolder { id, name: folder_name(&path), path, previous_path: None, remote: None, last_used_at: None });
+        }
+    }
+    folder_labels(&rows)
+}
+
+/// Only the label changes: a routine still carries its recorded workspace ID, never the decorated name.
+fn routine_folder_label(routine: &Value, known: &[locust_core::folders::KnownFolder]) -> Option<(String, String)> {
+    let id = routine["workspaceId"].as_str()?;
+    known.iter().find(|folder| folder.id == id).map(|folder| (folder.name.clone(), folder.path.clone()))
 }
 
 /// The folder a schedule runs this routine in (0.512): its own, or, for one not saved yet, the folder open now.
 fn editor_folder(s: &State) -> Option<(String, String)> {
     let known = known_folders(s);
-    crate::routines::routine_folder(&s.routines.entry, &known).or_else(|| {
-        s.routines.entry["workspaceId"].is_null().then(|| locust_core::native::open_folder()).flatten().map(|p| {
-            let whole = p.to_string_lossy().into_owned();
-            (p.file_name().map_or_else(|| whole.clone(), |n| n.to_string_lossy().into_owned()), whole)
-        })
+    routine_folder_label(&s.routines.entry, &known).or_else(|| {
+        if !s.routines.entry["workspaceId"].is_null() { return None; }
+        let path = locust_core::native::open_folder()?;
+        let path = path.canonicalize().unwrap_or(path);
+        let whole = path.to_string_lossy().into_owned();
+        known.iter().find(|row| row.path == whole).map(|row| (row.name.clone(), row.path.clone()))
     })
 }
 
@@ -1569,7 +1615,7 @@ fn icon_button(l: &crate::look::controls::Look, icon: &'static rune::Icon, label
 /// One routine as the Routines screen draws it (AutomationsScreen.tsx:289-436, `.lc-automations .lc-routinerow`,
 /// shell.css:17502-17605): one line -- the teammate's face, the name over its meta, the schedule chip, Run, then Export,
 /// Pause, Edit and Remove -- with its recovery and kept-changes cards across the row under it.
-fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l: &crate::look::controls::Look, p: &Palette) -> El {
+fn routine_row(s: &State, r: &Value, known: &[locust_core::folders::KnownFolder], last: bool, l: &crate::look::controls::Look, p: &Palette) -> El {
     let panel = &s.routines;
     let id = r["routineId"].as_str().unwrap_or("").to_owned();
     let name = r["name"].as_str().unwrap_or("Routine").to_owned();
@@ -1592,7 +1638,7 @@ fn routine_row(s: &State, r: &Value, known: &[std::path::PathBuf], last: bool, l
             .truncate()
             .shrink(),
     );
-    if let Some((folder, path)) = crate::routines::routine_folder(r, known) {
+    if let Some((folder, path)) = routine_folder_label(r, known) {
         meta = meta.child(text(format!(" · in {folder}")).key(format!("routine-folder-{id}")).help(path).font(description.mono()).color(l.c("text-muted")).truncate().shrink());
     }
     let control = font("text-control", 500.0);

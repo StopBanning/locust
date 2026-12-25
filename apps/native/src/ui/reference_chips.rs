@@ -210,6 +210,8 @@ pub(super) fn toggle_folder_menu(s: &mut State) {
         return;
     }
     let mut recent = s.data.as_ref().and_then(|store| locust_core::folders::load(store).ok()).unwrap_or_default();
+    // App.tsx:7460 labels the whole known list before the Composer excludes install folders and slices to eight.
+    recent = locust_core::folders::folder_labels(&recent);
     recent.retain(|folder| !is_install_folder(std::path::Path::new(&folder.path)));
     recent.sort_by(|a, b| b.last_used_at.as_deref().unwrap_or("").cmp(a.last_used_at.as_deref().unwrap_or("")));
     recent.truncate(8); // Composer.tsx:2657: this menu shows at most eight remembered folders.
@@ -846,4 +848,37 @@ mod composer_redraw_tests {
         frame(&mut rt);
         assert_eq!(rt.state.attached, vec!["replaced.txt"]);
     }
+    #[test]
+    fn job231_recent_folder_names_are_disambiguated_before_the_eight_row_cut_and_press_keeps_the_id() {
+        let (temp, mut s, _) = fixture();
+        let store = s.data.as_ref().unwrap().clone();
+        let first = temp.0.join("First").join("Shared");
+        let second = temp.0.join("Second").join("Shared");
+        let hidden = temp.0.join("Older").join("Collision");
+        let newest = temp.0.join("Newer").join("Collision");
+        for p in [&first,&second,&hidden,&newest] { std::fs::create_dir_all(p).unwrap(); }
+        let old = locust_core::folders::use_folder(&store, &hidden, "2025-01-01T00:00:00Z").unwrap();
+        let a = locust_core::folders::use_folder(&store, &first, "2027-01-01T00:00:01Z").unwrap();
+        let b = locust_core::folders::use_folder(&store, &second, "2027-01-01T00:00:02Z").unwrap();
+        let c = locust_core::folders::use_folder(&store, &newest, "2027-01-01T00:00:03Z").unwrap();
+        s.home.folder_path=Some(first.to_string_lossy().into_owned());
+        let mut rt = window(s, true, rune::FontSmoothing::Off);
+        press(&mut rt, "folder-chip");
+        for (record, words) in [(&a,"Shared (First)"),(&b,"Shared (Second)"),(&c,"Collision (Newer)")] {
+            let key=format!("folder-menu-recent-{}",record.id);
+            let drawn=info(&rt,&key);
+            assert_eq!(drawn.label.as_deref(),Some(words));
+            assert_eq!(drawn.help.as_deref(),Some(record.path.as_str()));
+            assert!(rt.elements().iter().any(|e|e.text.as_deref()==Some(words) && e.path.starts_with(&format!("{}/",drawn.path))),"label is drawn, not only accessible");
+        }
+        assert!(rt.find(&format!("folder-menu-recent-{}",old.id)).is_none());
+        assert_eq!(rt.state.home.folder_path.as_deref(),Some(a.path.as_str()));
+        press(&mut rt,&format!("folder-menu-recent-{}",b.id));
+        assert_eq!(rt.state.home.folder_path.as_deref(),Some(b.path.as_str()));
+        let rows=locust_core::folders::load(&store).unwrap();
+        assert_eq!(rows.iter().find(|r|r.id==a.id).unwrap().name,"Shared");
+        assert_eq!(rows.iter().find(|r|r.id==b.id).unwrap().name,"Shared");
+        assert_eq!(rows.iter().find(|r|r.id==b.id).unwrap().path,b.path);
+    }
+
 }
