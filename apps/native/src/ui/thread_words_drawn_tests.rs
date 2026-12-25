@@ -237,6 +237,10 @@ fn job230_a_recorded_typed_commands_open_with_their_own_terminal_marks() {
     t.metadata=Some(ledger::Metadata{mission_id:"mission_fixture".into(),runtime:"codex".into(),..Default::default()});
     t.apply(case["events"].as_array().unwrap().iter().map(|event|serde_json::json!({"event":event})).collect());
     let items=t.items.into_iter().filter(|i|matches!(i,ledger::Item::Tool{..})).collect::<Vec<_>>();
+    assert_eq!(items.len(),2);
+    let first=activity_id(&items[0]).to_owned();
+    let second=activity_id(&items[1]).to_owned();
+    let fold=format!("recorded/group/{first}");
     let mut state=State::default();
     crate::scenes::ledger_scene(&mut state,false,false);
     state.browser.initialized=true;
@@ -245,21 +249,21 @@ fn job230_a_recorded_typed_commands_open_with_their_own_terminal_marks() {
         |s,_|activity_group(&s.ledger.as_ref().unwrap().items,&Palette::new(true),s,"recorded"),
         (900.0,600.0),rune::Env::new(true,1.0)));
     rt.frame(0.0);
-    let header=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some("fold-words/recorded/group/tool_1")).expect("the recorded step line");
+    let header=rt.elements().into_iter().find(|e|!e.exiting&&e.key.as_deref()==Some(format!("fold-words/{fold}").as_str())).expect("the recorded step line");
     assert_eq!(header.text.as_deref(),
         case["groups"][0]["closed"]["segments"][0]["text"].as_str());
-    let (x,y)=rt.find("fold/recorded/group/tool_1").expect("recorded step disclosure");
+    let (x,y)=rt.find(&format!("fold/{fold}")).expect("recorded step disclosure");
     rt.pointer_down(x,y);rt.pointer_up(x,y);
     for _ in 0..25{rt.frame(0.016);}
     let all=rt.elements();
     let exact=|key:&str|all.iter().find(|e|!e.exiting&&e.key.as_deref()==Some(key)).unwrap_or_else(||panic!("missing {key}"));
-    assert_eq!(exact("fold/recorded/group/tool_1").expanded,Some(true));
-    let a=exact("recorded/tool_1/command");
-    let b=exact("recorded/tool_2/command");
+    assert_eq!(exact(&format!("fold/{fold}")).expanded,Some(true));
+    let a=exact(&format!("recorded/{first}/command"));
+    let b=exact(&format!("recorded/{second}/command"));
     assert_eq!(a.text.as_deref(),Some("git status"));
     assert_eq!(b.text.as_deref(),Some("rg --files"));
     assert!(a.rect[1]<b.rect[1],"the command rows retain admission order");
-    for (id,command) in [("tool_1",a),("tool_2",b)]{
+    for (id,command) in [(&first,a),(&second,b)]{
         let terminal=exact(&format!("recorded/{id}/command-terminal"));
         assert!(terminal.rect[2]>0.0&&terminal.rect[0]<command.rect[0],"the real terminal icon is drawn beside {id}");
     }
