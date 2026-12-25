@@ -5774,7 +5774,7 @@ mod tests {
         // SAFETY: only in the isolated single-test child, before the app or
         // the fake relay has started any thread.
         unsafe{std::env::set_var("LOCUST_GITHUB_API",format!("http://{}",listener.local_addr().unwrap()));}
-        let oauth=format!("gho_{}","d".repeat(36)); // made-up token
+        let oauth=format!("gho_{}","d".repeat(36)); // made-up token; public-guard: allow
         let expected_token=oauth.clone();
         let (asked,requests)=mpsc::channel();
         let (reply,replies)=mpsc::channel::<Option<(String,String)>>();

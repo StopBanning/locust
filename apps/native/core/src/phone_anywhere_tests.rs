@@ -2974,7 +2974,7 @@ fn job229_a_actual_phone_maker_checks_http_and_signout_does_not_wait(){
     listener.set_nonblocking(true).unwrap();
     // SAFETY: this isolated child has not started app workers.
     unsafe{std::env::set_var("LOCUST_GITHUB_API",format!("http://{}",listener.local_addr().unwrap()));}
-    let oauth=format!("gho_{}","e".repeat(36)); // made-up token
+    let oauth=format!("gho_{}","e".repeat(36)); // made-up token; public-guard: allow
     let expected_token=oauth.clone();
     let (asked,heard)=mpsc::channel();
     let (answer,answers)=mpsc::channel::<()>();
@@ -3048,7 +3048,7 @@ fn job229_a_actual_phone_maker_checks_http_and_signout_does_not_wait(){
 
 #[test]
 fn job229_a_a_github_allow_answer_after_signout_never_installs_a_browser(){
-    let oauth=format!("gho_{}","a".repeat(36)); // made-up token
+    let oauth=format!("gho_{}","a".repeat(36)); // made-up token; public-guard: allow
     let relay=MemoryRelay::with_github(Arc::new(|_,_|{}));
     let(_dir,pc,_)=github_pc(&relay);
     let(room,key)=tie_github(&relay,&pc);
@@ -3095,25 +3095,35 @@ fn job229_a_only_four_distinct_browser_checks_wait_and_no_device_checks_twice(){
     let start=|phone:PcKeys|{
         let ticket=relay.github_ticket(42).1["ticket"].as_str().unwrap().to_owned();
         let(r,room,key)=(relay.clone(),room.clone(),key.clone());
-        let token=format!("gho_{}","a".repeat(36)); // made-up token
+        let token=format!("gho_{}","a".repeat(36)); // made-up token; public-guard: allow
         std::thread::spawn(move||come_in_with_keys(&r,&room,&key,ComeInWay::Ticket{ticket:&ticket,github:&token},Duration::from_secs(30),phone))
     };
     let phone=new_pc_keys();
     let same=PcKeys{private_key:phone.private_key,public_key:phone.public_key.clone()};
     let first=start(phone);
     heard.recv_timeout(Duration::from_secs(30)).unwrap();
-    let duplicate=start(same);
-    // We need an actual terminal refusal while the original remains held;
-    // a guard mutation sends a second maker callback instead. Its child
-    // will time out rather than silently accepting that duplicate.
-    let duplicates=duplicate.join().unwrap();
+    let refused=|browser:std::thread::JoinHandle<ComeInResult>|{
+        let deadline=Instant::now()+Duration::from_secs(30);
+        while !browser.is_finished(){
+            if heard.try_recv().is_ok(){
+                // A broken gate has actually called the maker. Release
+                // the held checks before failing, not a lucky timeout.
+                let(lock,wake)=&*gate;*lock.lock().unwrap()=true;wake.notify_all();
+                let _=browser.join();
+                panic!("a second browser check reached the held maker");
+            }
+            assert!(Instant::now()<deadline,"the browser must receive its refusal");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        browser.join().unwrap()
+    };
+    let duplicates=refused(start(same));
     let ComeInResult::Answered{said,..}=duplicates else{panic!("expected sealed duplicate refusal")};
     assert_eq!(said["kind"],"refused");assert_eq!(said["message"],"Locust on your computer could not check your account with GitHub. Sign in again in a moment.");
     assert!(heard.try_recv().is_err());
     let mut waiting=vec![first];
     for _ in 0..3 {waiting.push(start(new_pc_keys()));heard.recv_timeout(Duration::from_secs(30)).unwrap();}
-    let extra=start(new_pc_keys());
-    let ComeInResult::Answered{said,..}=extra.join().unwrap()else{panic!("expected sealed bounded refusal")};
+    let ComeInResult::Answered{said,..}=refused(start(new_pc_keys()))else{panic!("expected sealed bounded refusal")};
     assert_eq!(said["kind"],"refused");
     assert!(heard.try_recv().is_err());
     assert_eq!(pc.github_checks_for_test(),4);

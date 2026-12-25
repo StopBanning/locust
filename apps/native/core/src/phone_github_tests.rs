@@ -1,7 +1,7 @@
 use super::*;
 use std::{io::{Read,Write},net::{TcpListener,TcpStream},sync::mpsc};
 
-fn token()->String{format!("gho_{}","f".repeat(36))} // made-up token
+fn token()->String{format!("gho_{}","f".repeat(36))} // made-up token; public-guard: allow
 fn accept(listener:&TcpListener)->TcpStream{
     listener.set_nonblocking(true).unwrap();
     let until=std::time::Instant::now()+Duration::from_secs(30);
