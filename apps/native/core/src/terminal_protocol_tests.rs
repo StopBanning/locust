@@ -21,6 +21,15 @@ fn queries_are_answered_at_their_cursor_once_across_reads_and_never_echo_titles(
     assert!(rx.try_recv().is_err(),"ESC dispatched each query once");
     p.process(b"\\");
     assert!(rx.try_recv().is_err(),"the split ST backslash does not dispatch another answer");
+    // xterm OSC_END aborts rather than dispatches on CAN/SUB. They are
+    // not valid query terminators even after a complete-looking '?'.
+    p.process(b"\x1b]11;?");
+    p.process(b"\x18");
+    p.process(b"\x1b]10;?\x1a");
+    assert!(rx.try_recv().is_err(),"cancelled OSCs emit no response");
+    p.process(b"\x1b]11;?\x07");
+    assert_eq!(rx.try_recv().unwrap(),b"\x1b]11;rgb:7878/9a9a/bcbc\x1b\\","a fresh valid query still works");
+    assert!(rx.try_recv().is_err());
     p.process(b"\x1b]0;private label?\x07\x1b]2;private title?\x07\x1b[21t\x1b[20t\x1b[?5n\x1b[1c\x1b[>1c\x1b[575n\x1b]52;c;?\x07\x1bPignored\x1b\\");
     assert!(rx.try_recv().is_err(),"no title, clipboard or arbitrary response");
     p.process(b"\x1b[?2004$p\x1b[?2004h\x1b[?2004$p\x1b[?1006h\x1b[?1006$p\x1b[?9000$p");
