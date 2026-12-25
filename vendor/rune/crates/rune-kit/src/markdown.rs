@@ -76,7 +76,7 @@ use links::{LinkHelp, LinkLook, LinkRing, LinkWire, PassiveLinkLook, SecondaryWi
 pub use cache::parse_cached;
 pub use highlight::{Highlight, HighlightItem};
 pub use parser::parse;
-pub use link_notes::add_link_notes;
+pub use link_notes::{add_link_notes, add_link_statuses, wire_statuses, LinkStatus};
 
 use autolink::autolink_inline;
 use cache::{doc_cached, stream_cached};
@@ -98,6 +98,8 @@ pub enum Style {
     Link,
     /// Words [`Markdown::link_note`] added at the end of a link; the parser never makes one.
     LinkNote,
+    /// A derived status outside its link, inserted by the host.
+    LinkStatus,
 }
 
 /// Text with styled and linked byte ranges.
@@ -192,6 +194,7 @@ pub struct Markdown {
     passive_link: Option<PassiveLinkLook>,
     link_help: Option<LinkHelp>,
     link_note: Option<link_notes::LinkNote>,
+    link_status: Option<link_notes::LinkStatus>,
     on_task: Option<TaskWire>,
     tasks_read_only: bool,
     link_ring: Option<LinkRing>,
@@ -215,7 +218,7 @@ thread_local! {
 
 impl Markdown {
     pub fn new(src: impl Into<String>) -> Markdown {
-        Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, keep_lines: false, keep_prose_blanks: false, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, link_look: None, passive_link: None, link_help: None, link_note: None, link_ring: None,
+        Markdown { src: src.into(), style: None, block_keys: Vec::new(), highlights: Vec::new(), autolink: true, keep_lines: false, keep_prose_blanks: false, reveal: -1.0, streaming: false, on_link: None, on_link_secondary: None, link_look: None, passive_link: None, link_help: None, link_note: None, link_status: None, link_ring: None,
             on_task: None, tasks_read_only: false, selectable: false, copy_source: false, scroll_wide: false, highlighter: Highlighter::builtin(),
             #[cfg(feature = "mermaid")]
             diagram_frame: None, code_frame: None, link_favicon: None, images: None, omit_unavailable_images: false, on_image: None }
@@ -419,6 +422,7 @@ impl Markdown {
             && self.passive_link.is_none()
             && self.link_help.is_none()
             && self.link_note.is_none()
+            && self.link_status.is_none()
             && self.link_ring.is_none()
             && self.on_task.is_none()
             && !(self.selectable && self.copy_source)
@@ -466,6 +470,7 @@ impl Markdown {
             }
         };
         let blocks = link_notes::noted(blocks, self.link_note.as_ref());
+        let blocks = link_notes::statused(blocks, self.link_status.as_ref());
         let keys = if self.block_keys.is_empty() { Vec::new() } else {
             starts.iter().map(|at| self.block_keys.iter().find(|(offset, _)| offset == at)
                 .map_or_else(String::new, |(_, key)| key.clone())).collect::<Vec<_>>()
@@ -483,7 +488,7 @@ impl Markdown {
         } else {
             Vec::new()
         };
-        let r = Renderer { s: style.clone(), prose_blanks, highlights: self.highlights, reveal: self.reveal, streaming: self.streaming, on_link: self.on_link, on_link_secondary: self.on_link_secondary, link_look: self.link_look, passive_link: self.passive_link, link_help: self.link_help, link_ring: self.link_ring,
+        let r = Renderer { s: style.clone(), prose_blanks, highlights: self.highlights, reveal: self.reveal, streaming: self.streaming, on_link: self.on_link, on_link_secondary: self.on_link_secondary, link_look: self.link_look, passive_link: self.passive_link, link_help: self.link_help, link_status: self.link_status, link_ring: self.link_ring,
             on_task: self.on_task, tasks_read_only: self.tasks_read_only, selectable: self.selectable, scroll_wide: self.scroll_wide,
             highlighter: self.highlighter, sources, next_source: Cell::new(0), tasks, next_task: Cell::new(0),
             current_block_key: RefCell::new("b0".into()),

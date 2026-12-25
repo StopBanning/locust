@@ -15,6 +15,7 @@ pub(super) struct Renderer {
     pub(super) link_look: Option<LinkLook>,
     pub(super) passive_link: Option<PassiveLinkLook>,
     pub(super) link_help: Option<LinkHelp>,
+    pub(super) link_status: Option<link_notes::LinkStatus>,
     pub(super) on_task: Option<TaskWire>,
     pub(super) tasks_read_only: bool,
     pub(super) link_ring: Option<LinkRing>,
@@ -245,6 +246,7 @@ impl Renderer {
                 Style::Em if prose => sp = s.emphasis_span_drawn(a, b),
                 Style::Em => sp.italic = true,
                 Style::LinkNote => sp = s.link_note_drawn(a, b, base),
+                Style::LinkStatus => sp = sp.size(base * 0.82).weight(500.0),
                 Style::Strike | Style::Link => unreachable!(),
             }
             out.push(sp);
@@ -287,7 +289,7 @@ impl Renderer {
 
     /// `e`, the text of `inl`, with its strikethroughs, highlights, links and selectable, copying
     /// without inline code's padding.
-    pub(super) fn select_inline(&self, mut e: El, inl: &Inline, map: Option<&SpanMap>) -> El {
+    pub(super) fn select_inline(&self, mut e: El, inl: &Inline, map: Option<&SpanMap>, base: f32) -> El {
         for &(a, b, st) in &inl.spans {
             if matches!(st, Style::Strike) {
                 e = e.strike(a, b, None);
@@ -305,7 +307,10 @@ impl Renderer {
             }
         }
         e = e.text_highlights(self.text_highlights_for(&inl.text, map));
-        let e = self.select(self.wire_link(self.link_icons(e, inl), inl));
+        let mut e = self.select(self.wire_link(self.link_icons(e, inl), inl));
+        if let Some(status) = &self.link_status {
+            e = link_notes::wire_statuses(e, inl, base, status);
+        }
         if !self.selectable { return e; }
         inl.spans.iter().filter(|s| matches!(s.2, Style::CodePad)).fold(e, |e, s| e.uncopied(s.0..s.1))
     }
@@ -331,7 +336,7 @@ impl Renderer {
         // Locust patch: a hash, a token or a long address breaks inside itself rather than running past the column, as a
         // page's `overflow-wrap: break-word` does. Only a line holding one asks, so every other keeps its own wrapping.
         let e = if has_long_word(&inl.text) { e.wrap_anywhere() } else { e };
-        self.select_inline(e, inl, map)
+        self.select_inline(e, inl, map, style.size)
     }
 
     /// `blocks` in a column, spaced by their collapsed margins. A heading's bottom margin alone

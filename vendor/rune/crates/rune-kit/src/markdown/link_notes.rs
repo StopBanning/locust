@@ -79,3 +79,65 @@ pub(super) fn noted(blocks: Rc<Vec<Block>>, note: Option<&LinkNote>) -> Rc<Vec<B
     annotate(&mut own, note);
     Rc::new(own)
 }
+
+/// A read, non-interactive standing beside a link, separate from its words and
+/// destination. The callback is pure: it is asked once for the label and again
+/// for its measured appearance at the paragraph or heading's type size.
+pub type LinkStatus = Rc<dyn Fn(&str, f32) -> Option<(String, String, rune::InlineStatusStyle)>>;
+
+impl Markdown {
+    pub fn link_status(mut self, f: LinkStatus) -> Self {
+        self.link_status = Some(f);
+        self
+    }
+}
+
+/// Insert only after the link (including its host note), never into the
+/// link itself. Each repeated address gets its own range.
+pub fn add_link_statuses(inl: &mut Inline, status: &LinkStatus) {
+    for i in 0..inl.links.len() {
+        let (_, at, url) = inl.links[i].clone();
+        let Some((word, _, _)) = status(&url, 1.0).filter(|s| !s.0.is_empty() && !s.0.contains('\n')) else { continue };
+        let n = word.len();
+        inl.text.insert_str(at, &word);
+        for (a,b,_) in &mut inl.spans {
+            if *b > at { *b += n; }
+            if *a >= at { *a += n; }
+        }
+        for (a,b,_) in &mut inl.links {
+            if *b > at { *b += n; }
+            if *a >= at { *a += n; }
+        }
+        inl.spans.push((at, at+n, Style::LinkStatus));
+    }
+}
+
+pub fn wire_statuses(mut e: El, inl: &Inline, base: f32, status: &LinkStatus) -> El {
+    for (i, (a,b,_)) in inl.spans.iter().filter(|s| matches!(s.2,Style::LinkStatus)).enumerate() {
+        let Some((_,_,url)) = inl.links.iter().find(|l| l.1 == *a) else {continue};
+        if let Some((word, said, style)) = status(url, base) {
+            if inl.text.get(*a..*b) == Some(word.as_str()) {
+                e = e.inline_status(*a..*b,format!("link-status-{i}"),said,style);
+            }
+        }
+    }
+    e
+}
+
+pub(super) fn statused(blocks: Rc<Vec<Block>>, status: Option<&LinkStatus>) -> Rc<Vec<Block>> {
+    fn annotate(blocks: &mut [Block], status: &LinkStatus) {
+        for b in blocks {
+            match b {
+                Block::Para(i) | Block::Heading(_, i) => add_link_statuses(i,status),
+                Block::List {items,..} => items.iter_mut().for_each(|item| annotate(item,status)),
+                Block::Quote(inner) => annotate(inner,status),
+                Block::Table(t) => t.head.iter_mut().chain(t.rows.iter_mut().flatten()).for_each(|i| add_link_statuses(i,status)),
+                _ => {}
+            }
+        }
+    }
+    let Some(status) = status.filter(|_| has_links(&blocks)) else {return blocks};
+    let mut own = (*blocks).clone();
+    annotate(&mut own,status);
+    Rc::new(own)
+}
