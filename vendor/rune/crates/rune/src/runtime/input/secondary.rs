@@ -25,6 +25,7 @@ impl<S: 'static> Runtime<S> {
 
     /// Capture a secondary gesture without activating primary actions or text selection.
     pub fn secondary_down(&mut self, x: f32, y: f32) {
+        if self.capture_canvas_button(x,y,PointerButton::Secondary){return}
         self.pointer = Some((x, y));
         self.release_hover_hold();
         self.keyboard_focus = false;
@@ -37,6 +38,10 @@ impl<S: 'static> Runtime<S> {
     }
 
     pub fn secondary_up(&mut self, x: f32, y: f32) {
+        if self.capture.is_some() && self.capture_button==PointerButton::Secondary {
+            self.release_capture(x,y);
+            return;
+        }
         self.pointer = Some((x, y));
         let down_link = self.take_secondary_link();
         self.secondary_region_up(x, y);
