@@ -2244,6 +2244,7 @@ mod tests {
             name: name.into(),
             summary: summary.into(),
             detail: Box::new(ledger::ToolDetail {
+                recorded_step: None,
                 id: id.into(),
                 observed_edit: false,
                 patch: None,
