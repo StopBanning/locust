@@ -103,7 +103,37 @@ fn compare_judge_explains_blind_models_without_the_setup_note() {
 
 // Records the app's actual judge requests. A fake engine here means no tools, account or network is used.
 #[derive(Default)]
-struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool, Mutex<Option<AdmissionGate>>, std::sync::atomic::AtomicBool);
+struct FakeEngine(Mutex<Vec<(native::Send, Origin)>>, std::sync::atomic::AtomicBool, Mutex<Option<AdmissionGate>>, std::sync::atomic::AtomicBool, Mutex<Option<ReceiptFault>>);
+struct ReceiptFault {
+    store:crate::store::Store,
+    fail_at:usize,
+}
+impl ReceiptFault{
+    fn answer(&self,count:usize,job:&native::Send,origin:&Origin)->Result<locust_core::engine::Started,String>{
+        use serde_json::json;
+        let mission=format!("fixture_judge_{count}");
+        let marker=origin.window_send_id.as_deref().expect("a marked benchmark admission");
+        locust_core::compare::test_marked_admission(&self.store,marker,||{
+            let mut writer=locust_core::ledger_write::LedgerWriter::create_runtime_with(&self.store,&mission,&job.prompt,
+                job.model.as_deref().unwrap_or("account-default"),"fixture",origin.runtime.as_deref().unwrap_or("opencode"),&[],None,
+                &json!({"windowSendId":marker})).unwrap();
+            if self.fail_at==4&&count==2{
+                writer.append("run.failed",json!({"message":"Fixture column failed"}),None).unwrap();
+            }else{
+                writer.append("run.completed",json!({"process":{"exitCode":0}}),None).unwrap();
+            }
+            drop(writer);
+            if self.fail_at==count {
+                // The row and link have already been read and written.
+                // Refuse only the receipt write AFTER this admission.
+                let path=self.store.root().join("compares.json");
+                std::fs::copy(&path,self.store.root().join("compares.fixture-saved")).unwrap();
+                std::fs::write(path,b"not a compare index").unwrap();
+            }
+            Ok(locust_core::engine::Started{conversation_id:mission.clone(),mode:"ask".into(),turn:Some(mission)})
+        })
+    }
+}
 struct AdmissionGate {
     window: std::thread::ThreadId,
     entered: std::sync::mpsc::Sender<std::thread::ThreadId>,
@@ -133,6 +163,10 @@ impl EngineApi for FakeEngine {
         }
         if self.3.load(std::sync::atomic::Ordering::SeqCst) || self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err("The fixture judge refused the draft.".into());
+        }
+        if let Some(fault)=self.4.lock().unwrap().as_ref(){
+            let calls=self.0.lock().unwrap();let (job,origin)=&calls[count-1];
+            return fault.answer(count,job,origin);
         }
         Ok(locust_core::engine::Started { conversation_id: format!("fixture_judge_{count}"), mode: "ask".into(), turn: None })
     }
@@ -384,36 +418,50 @@ fn a_benchmark_run_that_started_but_could_not_be_written_down_is_named() {
         assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
         return;
     }
-    let engine = Arc::new(FakeEngine::default());
-    locust_core::engine_api::install(engine.clone()).unwrap();
-    let (_kept, kept_store, mut kept) = window(false);
-    let compare = kept_store.get(kept.state.compare.active_id.as_deref().unwrap()).unwrap().unwrap();
-    // A second store that never had this comparison: every write of its turns is refused.
-    let (_gone, gone_store, _) = window(false);
-    let host = NativeRerunsHost {
-        store: kept.state.data.clone().unwrap(),
-        cmp_store: gone_store,
-        folder: None,
-        teammates: vec![],
-        progress: Arc::clone(&kept.state.compare.rerun_progress),
-        dirty: Arc::clone(&kept.state.compare.rerun_dirty),
-        receipt_problems: Arc::clone(&kept.state.compare.rerun_receipt_problems),
-        recovery_live: None,
-    };
-    let named = |rt: &mut Runtime<State>| {
-        rt.update(|s, _| { s.compare.problem = None; poll(s); });
-        rt.state.compare.problem.clone().unwrap_or_default()
-    };
-
-    assert!(host.retry(&compare, CompareSlotId::B).is_none(), "the engine took the turn: it is not a refusal");
-    assert_eq!(engine.0.lock().unwrap().len(), 1);
-    assert_eq!(named(&mut kept), locust_core::compare::admitted_receipt_problem("fixture_judge_1"));
-
-    host.begin(&compare);
-    assert_eq!(engine.0.lock().unwrap().len(), 4, "each column started once and none was sent again");
-    let said = named(&mut kept);
-    for n in 2..=4 {
-        assert!(said.contains(&locust_core::compare::admitted_receipt_problem(&format!("fixture_judge_{n}"))), "{said}");
+    // An unknown receipt ends a batch instead of starting its remaining
+    // columns. Exercise both actual runner paths on independently saved rows:
+    // first admission whose index write fails, then the once-only retry of B.
+    // Electron compare-reruns.ts:62–165; the safer stopped-on-unknown rule
+    // preserves the original requirement to name every admitted lost receipt.
+    for fail_at in [1,4]{
+        let (_kept, kept_store, mut kept) = window(false);
+        kept.state.browser.initialized=true;
+        let store=kept.state.data.clone().unwrap();
+        let engine=Arc::new(FakeEngine::default());
+        *engine.4.lock().unwrap()=Some(ReceiptFault{store:store.clone(),fail_at});
+        let cmp=kept_store.create(CreateCompareInput{
+            teammate_id:None,prompt:"Explain the cause.".into(),routes:routes(false),
+            changes:false,changes_in:None,blind:false,base:None,rerun_of:None,
+        }).unwrap();
+        let compare=kept_store.judge(&cmp.compare_id,CompareRoute::new("opencode","opencode/example-free"),"fixture_origin_judge",None,vec![]).unwrap();
+        let host=Arc::new(NativeRerunsHost{
+            store:store.clone(),cmp_store:kept_store.clone(),folder:Some(store.root().to_path_buf()),
+            progress:Arc::clone(&kept.state.compare.rerun_progress),dirty:Arc::clone(&kept.state.compare.rerun_dirty),
+            receipt_problems:Arc::clone(&kept.state.compare.rerun_receipt_problems),
+            recovery_live:None,engine:Some(engine.clone()),waker:Default::default(),
+        });
+        let runner=CompareReruns::new(kept_store.clone(),host.clone());
+        let operation=locust_core::compare::begin_operation(&store,&compare.compare_id).unwrap();
+        runner.start_checked(compare,1,false,host,operation).unwrap();
+        let until=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        while !runner.progress().is_empty(){
+            assert!(std::time::Instant::now()<until,"the benchmark never returned its failed receipt");
+            std::thread::yield_now();
+        }
+        // Restore the precise saved index after the worker has answered.
+        // This is a fixture fault only, not a retry of the request.
+        std::fs::rename(store.root().join("compares.fixture-saved"),store.root().join("compares.json")).unwrap();
+        let calls=engine.0.lock().unwrap();
+        assert_eq!(calls.len(),fail_at,"each admitted column started once; an unknown receipt stops the batch");
+        if fail_at==4{
+            let keys:Vec<_>=calls.iter().map(|(_,o)|o.slot.as_ref().unwrap().key.clone()).collect();
+            assert_ne!(keys[0],keys[1]);assert_ne!(keys[1],keys[2]);assert_eq!(keys[1],keys[3],"only B was retried");
+        }
+        drop(calls);
+        kept.update(|s,_|{s.compare.problem=None;poll(s);});
+        assert_eq!(kept.state.compare.problem.as_deref(),Some(locust_core::compare::admitted_receipt_problem(&format!("fixture_judge_{fail_at}")).as_str()));
+        let child=kept_store.list().unwrap().into_iter().find(|row|row.rerun_of.is_some()).unwrap();
+        assert!(!child.settled,"unknown receipt stays held, not complete");
     }
 }
 
