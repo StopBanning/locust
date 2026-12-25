@@ -848,6 +848,7 @@ mod tests {
         assert_eq!(report().unwrap().to_json_lossy(),json!({"path":log,"exists":false,"byteTotal":0}));
         std::fs::write(&log,"fixture log").unwrap();
         assert_eq!(report().unwrap().to_json_lossy(),json!({"path":log,"exists":true,"byteTotal":11}));
+        assert!(read(&store,None,"diagnostics:report",&[DeskValue::Json(json!("outside"))]).is_err());
         std::fs::remove_file(&log).unwrap();std::fs::create_dir(&log).unwrap();
         assert!(report().is_err());
         assert!(read(&store,None,"diagnostics:report",&[DeskValue::Json(json!("outside"))]).is_err());
