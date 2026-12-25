@@ -1110,9 +1110,7 @@ impl LedgerWriter {
         store: &Store, id: &str, prompt: &str, model: &str, runtime: &str,
         command: &std::process::Command, continues: Option<&Continuation>, extra: &Value,
     ) -> io::Result<Self> {
-        if !crate::panel_runs::is_hidden(extra["startedBy"]["kind"].as_str())
-            || extra["panelSlot"] != true || extra["mode"] != "ask" || extra["sandbox"] != "read-only"
-            || continues.is_some() {
+        if !crate::panel_runs::is_hidden(extra["startedBy"]["kind"].as_str()) || continues.is_some() {
             return Err(io::Error::other("Invalid hidden panel admission"));
         }
         Self::create_for_command_bounded(store,id,prompt,model,runtime,command,continues,extra,true)

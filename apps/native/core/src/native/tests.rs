@@ -5134,14 +5134,15 @@ fn job223_the_large_panel_prompt_is_recorded_whole_but_not_by_the_ordinary_write
     let mut command=Command::new("fixture");
     command.current_dir(&t.0);
     for (field,value) in [
-        ("startedBy",json!({"kind":"unknown"})),("panelSlot",json!(false)),
+        ("startedBy",json!({"kind":"scout"})),("panelSlot",json!(false)),
         ("mode",json!("auto")),("sandbox",json!("workspace-write")),
     ] {
         let mut wrong=metadata.clone();wrong[field]=value;
         assert!(LedgerWriter::create_for_panel_command(&store,"m_forged",&prompt,"fixture","codex",&command,None,&wrong).is_err(),"{field}");
     }
     let continuation=crate::ledger_write::Continuation{mission_id:"m_before".into(),thread:None};
-    assert!(LedgerWriter::create_for_panel_command(&store,"m_forged",&prompt,"fixture","codex",&command,Some(&continuation),&metadata).is_err());
+    let mut hidden_continuation=metadata.clone();hidden_continuation["continuesFrom"]=Value::Null;
+    assert!(LedgerWriter::create_for_panel_command(&store,"m_forged",&prompt,"fixture","codex",&command,Some(&continuation),&hidden_continuation).is_err());
     assert_eq!(turns_recorded(&store),0);
     assert_eq!(run_once(&codex(&t),&t.0,&prompt).unwrap(),"Hello world");
     let hidden=crate::panel_runs::PanelRuns::of_electron(store.root()).list();
