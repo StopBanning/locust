@@ -6,9 +6,9 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 pub const CHANNELS: &[&str] = &[
-    "groups:create", "groups:rename", "groups:remove", "groups:instructions", "groups:route",
+    "groups:create", "groups:rename", "groups:remove", "groups:instructions", "groups:route", "groups:assign",
     "rooms:create", "rooms:rename", "rooms:remove",
-    "memory:add", "memory:remove", "memory:restore",
+    "memory:add", "memory:remove", "memory:restore", "memory:update",
     "approval-rules:list",
 ];
 
@@ -28,6 +28,28 @@ fn group(store: &Store, channel: &str, asked: &Value) -> Result<Value,String> {
         "groups:create" => { groups::create_group(store, single(asked)?)?; }
         "groups:rename" => { groups::rename_group(store, need(asked,"groupId")?, need(asked,"name")?)?; }
         "groups:remove" => { groups::remove_group(store, single(asked)?)?; }
+        "groups:assign" => {
+            let selected=need(asked,"missionId")?;
+            let root=crate::desk_actions::conversation_root(store,selected)?;
+            let tip=crate::auto_compact::tip(store,&root).ok_or("That conversation could not be read.")?;
+            let group=match asked.get("groupId"){
+                None|Some(Value::Null)=>None,
+                Some(value)=>Some(single(value)?),
+            };
+            let mut keys=Vec::new();
+            let mut next=tip;
+            loop {
+                if keys.len()>=2000 || keys.contains(&next){return Err("That conversation could not be read.".into());}
+                let record=crate::desk_actions::recorded(store,&next)?;
+                keys.push(next.clone());
+                match record["continuesFrom"]["missionId"].as_str(){
+                    Some(parent)=>next=parent.to_owned(),
+                    None=>break,
+                }
+            }
+            if keys.last()!=Some(&root) || !keys.iter().any(|id|id==selected){return Err("That conversation moved on.".into());}
+            groups::assign_conversation(store,&root,&keys,group)?;
+        }
         "groups:instructions" => { groups::set_group_instructions(store, need(asked,"groupId")?, need(asked,"instructions")?)?; }
         "groups:route" => {
             let id = need(asked,"groupId")?;
@@ -84,6 +106,18 @@ fn memory(store:&Store,workspace:Option<&Path>,channel:&str,asked:&Value)->Resul
         }
         "memory:remove" => { people::change_memory(store,single(asked)?,"remove",None)?; }
         "memory:restore" => { people::change_memory(store,single(asked)?,"restore",None)?; }
+        "memory:update" => {
+            // MemoryScreen sends exactly one of these values per press.
+            // Do not perform partial writes for an ambiguous combined call.
+            let id=need(asked,"memoryId")?;
+            let present=["text","enabled","keep"].into_iter().filter(|key|asked.get(*key).is_some()).count();
+            if present != 1 {return Err("That memory change could not be read.".into());}
+            if let Some(text)=asked.get("text"){people::change_memory(store,id,"edit",Some(single(text)?))?;}
+            else if let Some(enabled)=asked.get("enabled"){
+                people::set_memory_enabled(store,id,enabled.as_bool().ok_or("That memory change could not be read.")?)?;
+            }else if asked["keep"]==true{people::change_memory(store,id,"keep",None)?;}
+            else{return Err("That memory change could not be read.".into());}
+        }
         _ => return Err("That request could not be read.".into()),
     }
     // Same public projection as the initial read, including stale file evidence.

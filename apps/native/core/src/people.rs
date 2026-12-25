@@ -1508,6 +1508,22 @@ pub fn change_memory(
     action: &str,
     text: Option<&str>,
 ) -> Result<(), String> {
+    change_memory_value(store, who, action, text, None)
+}
+
+/// A browser sends a desired enabled value, not a second toggle of the
+/// desktop's possibly older picture. The same checked writer owns both.
+pub(crate) fn set_memory_enabled(store: &Store, who: &str, enabled: bool) -> Result<(), String> {
+    change_memory_value(store, who, "toggle", None, Some(enabled))
+}
+
+fn change_memory_value(
+    store: &Store,
+    who: &str,
+    action: &str,
+    text: Option<&str>,
+    enabled: Option<bool>,
+) -> Result<(), String> {
     let _lock = crate::shared_write::lock(store, "memories.json")?;
     let mut file = memories_locked(store)?;
     if action == "restore" {
@@ -1522,7 +1538,7 @@ pub fn change_memory(
             .ok_or("That memory no longer exists.")?;
         match action {
             "toggle" => {
-                rows[at]["enabled"] = json!(!rows[at]["enabled"].as_bool().unwrap_or(false))
+                rows[at]["enabled"] = json!(enabled.unwrap_or_else(|| !rows[at]["enabled"].as_bool().unwrap_or(false)))
             }
             "keep" => {
                 let proposal = rows.remove(at);
