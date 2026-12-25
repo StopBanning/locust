@@ -557,3 +557,33 @@ fn job223_held_watch_read_cannot_end_a_rewatched_url_and_the_new_look_answers(){
     assert_eq!(calls.load(Ordering::SeqCst),2);
     assert_eq!(*lock(&saw),vec![(next,PullRequestState::Open)]);
 }
+
+#[test]
+fn job224_a_watch_read_panicking_does_not_leave_its_next_look_reserved() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let notices = Arc::new(Mutex::new(Vec::new()));
+    let watch = PullRequestWatch::new_many({
+        let reads = reads.clone();
+        move || {
+            let mut pr = sample_pr();
+            match reads.fetch_add(1, Ordering::SeqCst) {
+                0 => vec![pr],
+                1 => panic!("the stand-in pull request reader failed"),
+                _ => { pr.state = PullRequestState::Merged; vec![pr] }
+            }
+        }
+    }, {
+        let notices = notices.clone();
+        move |news| lock(&notices).push(news)
+    });
+    let url = sample_pr().url;
+    watch.watch(&url, true);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watch.look()));
+    assert!(watch.watching(&url), "an unknown read is not a closed pull request");
+    assert!(lock(&notices).is_empty(), "no news from an unknown read");
+    watch.look();
+    assert_eq!(reads.load(Ordering::SeqCst), 3, "the next requested look must really run");
+    assert_eq!(lock(&notices).len(), 1, "the real merge is seen exactly once");
+    assert!(!watch.watching(&url));
+    assert!(!watch.timer_armed());
+}

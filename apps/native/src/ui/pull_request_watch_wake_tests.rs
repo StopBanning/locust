@@ -84,3 +84,25 @@ fn a_watch_call_out_wakes_the_window_once_a_step_with_no_waker_kept() {
     assert_eq!(rt.wake_deadline(), None, "nothing out: no wake asked");
     WATCH_CLOCK.with(|clock| clock.set(None));
 }
+
+#[test]
+fn job224_a_panicking_watch_worker_releases_its_window_wake_reservation() {
+    let _engine = locust_core::native::hooks::no_saved_rules();
+    let mut rt = Box::new(Runtime::new(State::default(), |_: &State, _: &mut Cx<State>| col(), (400.0, 200.0), Env::new(true, 1.0)));
+    rt.poll = Some(chip_poll);
+    let (wake, woken) = std::sync::mpsc::sync_channel(1);
+    *rt.state.pet_faces.waker.borrow_mut() = Some(Arc::new(move || { let _ = wake.try_send(()); }));
+    let (go, held) = std::sync::mpsc::sync_channel(1);
+    watch_off_thread(&rt.state, move |_| {
+        held.recv_timeout(Duration::from_secs(30)).unwrap();
+        panic!("the stand-in watch worker failed");
+    });
+    rt.frame(0.0);
+    assert_eq!(rt.state.pr.watch_out.load(Ordering::SeqCst), 1);
+    go.send(()).unwrap();
+    woken.recv_timeout(Duration::from_secs(30)).expect("the failed watch wakes the window too");
+    assert_eq!(rt.state.pr.watch_out.load(Ordering::SeqCst), 0, "a panic cannot keep the worker counted as live");
+    rt.frame(TIMER_FRAME);
+    assert_eq!(rt.wake_deadline(), None);
+    WATCH_CLOCK.with(|clock| clock.set(None));
+}
