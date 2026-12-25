@@ -100,13 +100,20 @@ fn walk_minute(rt:&mut Runtime<State>,name:&str,mode:&str) -> Walk {
     out
 }
 
+fn poll_fixture(s:&mut State,now:f64,tx:&mut Tx)->bool {
+    let stood=s.frame_clock;
+    assert!(s.demo,"fixture may not enter the real data road");
+    let changed=crate::poll(s,now,tx);
+    crate::poll_visual_tail(s,now,stood,changed,tx)
+}
+
 #[inline(never)]
 pub(super) fn audit_mounted(name:&str,rt:&mut Runtime<State>) {
     let _clock=CoverClock(home_panel::COVER_CLOCK.with(|v|v.get()));
     // Demo mode guards the entry to real storage/transport/setup. Use the
     // application's production callback, not a hand-written mock poll.
     assert!(rt.state.demo&&rt.state.browser.initialized);
-    rt.poll=Some(crate::poll);
+    rt.poll=Some(poll_fixture);
     rt.set_system_reduced_motion(false);rt.settle_all();
     frame(rt,FRAME);frame(rt,FRAME);
     let normal=walk_minute(rt,name,"normal");
@@ -202,7 +209,7 @@ fn running_compare()->Box<Runtime<State>>{
     s.browser.initialized=true;
     let mut rt=Box::new(Runtime::with_text(s,crate::view,(1280.0,1400.0),rune::Env::new(true,1.0),
         rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
-    rt.poll=Some(crate::poll);rt.on_key=Some(crate::on_key);
+    rt.poll=Some(poll_fixture);rt.on_key=Some(crate::on_key);
     rt.settle_all();rt.frame(FRAME);rt.frame(FRAME);rt.frame(0.2);
     rt
 }
@@ -261,7 +268,7 @@ fn cover_window(with_watch:bool)->Box<Runtime<State>>{
         s.scout.state=Some(ScoutState{settings:ScoutSettings{on:true,teammate_id:Some("scout".into()),..Default::default()},cards:vec![],look_ids:vec![],last_look_at:Some((chrono::Utc::now()-chrono::Duration::minutes(2)).to_rfc3339()),model_said:None,today:None,notes:vec![]});
     }
     let mut rt=Box::new(Runtime::with_text(s,crate::view,(1215.0,1600.0),rune::Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
-    rt.poll=Some(crate::poll);rt.on_key=Some(crate::on_key);
+    rt.poll=Some(poll_fixture);rt.on_key=Some(crate::on_key);
     rt.set_system_reduced_motion(with_watch);rt.settle_all();
     for _ in 0..5 {frame(&mut rt,FRAME);}
     rt

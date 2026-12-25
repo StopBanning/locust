@@ -3453,6 +3453,13 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= cloud_window::poll(s, cloud_window::FRAME_DRAWN.load(std::sync::atomic::Ordering::Acquire));
     changed |= s.handoff_glances.expire(now);
     changed |= teammate_faces::tick(s, now);
+    poll_visual_tail(s, now, stood, changed, tx)
+}
+
+// The production visual work after the non-demo data poll. The mounted
+// idle audit also exercises this exact road with synthetic fixture data,
+// without installing or calling account, cloud or ledger readers.
+fn poll_visual_tail(s: &mut State, now: f64, stood: f64, mut changed: bool, tx: &mut Tx) -> bool {
     cover_watch::observe(s, now, rune::last_input());
     s.bot_stage.set_awake(cover_watch::awake_until(s, now));
     changed |= s
