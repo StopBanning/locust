@@ -63,15 +63,6 @@ pub(super) struct SettingsIo {
 const NO_STORE: &str = "Native data folder could not be determined.";
 const LOST: &str = "The settings request could not finish.";
 
-fn checked_appearance(store: &Store) -> Result<AppearancePrefs,String> {
-    let value = store.seeded_json("appearance.json", json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?;
-    Ok(AppearancePrefs {
-        theme: ThemeChoice::from_str(value["theme"].as_str().unwrap_or("dark")),
-        look: LookChoice::from_str(value["look"].as_str().unwrap_or("standard")),
-        glass_ground: GlassGround::from_str(value["glassGround"].as_str().unwrap_or("desktop")),
-    })
-}
-
 fn checked_flag(path: PathBuf, key: &str) -> Result<bool, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes)=>bytes,
@@ -90,7 +81,7 @@ fn read(store: &Store) -> Reading {
         settings: workspace_settings::load(store),
         plan: locust_core::people::team(store).map(|team|locust_core::carry_on::parse_plan_runs_out(&team["settings"]["planRunsOut"])),
         choices: locust_core::carry_on::installed_runtimes(),
-        appearance: checked_appearance(store),
+        appearance: workspace_settings::load_appearance_checked(store),
         keep_running: checked_flag(store.root().join(locust_core::keep_awake::BACKGROUND_FILE),"keepRunning"),
         stay_awake: checked_flag(store.root().join(locust_core::keep_awake::AWAKE_FILE),"stayAwake"),
     }
@@ -107,14 +98,8 @@ fn run(job: Job) -> Answer {
             }
             workspace_settings::write_settings(store,&wanted)
         })),
-        Work::Appearance { wanted,.. }=>Answer::Appearance(store.and_then(|store|{
-            // Only the pressed field changes; unlike the old complete
-            // preference save, a queued Look does not repeat a failed Theme.
-            let mut reading=checked_appearance(store)?;
-            wanted.apply(&mut reading);
-            workspace_settings::save_appearance(store,reading)?;
-            Ok(reading)
-        })),
+        Work::Appearance { wanted,.. }=>Answer::Appearance(store.and_then(|store|
+            workspace_settings::change_appearance(store,|reading|wanted.apply(reading)))),
         Work::Plan { wanted,.. }=>Answer::Plan(store.and_then(|store|locust_core::people::set_plan_runs_out(store,wanted.as_ref()))),
         Work::Login{..}=>Answer::Login(read_login_item_on_worker()),
     }
@@ -175,7 +160,10 @@ pub(super) fn write(s:&mut State, wanted:Value,relay_guard:bool){
     if s.settings_panel.io.closing {return;}
     let before=select_keys(&workspace_value(&s.settings_panel.settings),&wanted);
     apply_patch(s,&wanted);
-    if s.data.is_none(){s.settings_panel.error=NO_STORE.into();return;}
+    if s.data.is_none(){
+        if !s.demo{apply_patch(s,&before);s.settings_panel.error=NO_STORE.into();}
+        return;
+    }
     queue(s,Work::Workspace{wanted,before,relay_guard});
 }
 
@@ -608,6 +596,19 @@ mod job225_tests {
         assert_eq!(rt.state.settings_panel.check_command.text,"npm test","a real typed edit stays in its field");
         assert!(rt.state.settings_panel.stay_awake);
         assert_eq!(rt.state.settings_panel.settings.reply_size,"large");
+    }
+
+    #[test]
+    fn job225_settings_a_missing_profile_puts_back_the_choice_unless_this_is_a_demo(){
+        let tmp=Temp::new();let store=tmp.store("native");
+        let mut rt=window(store,SettingsPageId::Teammates);
+        rt.state.data=None;
+        press(&mut rt,"settings-plans");
+        assert!(text(&rt,PLANS_ON));
+        assert!(text(&rt,NO_STORE));
+        rt.state.demo=true;
+        press(&mut rt,"settings-plans");
+        assert!(text(&rt,PLANS_OFF),"picture/demo choices stay session-only");
     }
 
 }

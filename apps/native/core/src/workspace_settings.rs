@@ -538,8 +538,9 @@ pub fn load_theme(store: &Store) -> ThemeChoice {
 }
 
 pub fn save_theme(store: &Store, theme: ThemeChoice) -> Result<(), String> {
+    let _lock=crate::shared_write::lock(store,"appearance.json")?;
     let empty = json!({"theme":"dark","look":"standard","glassGround":"desktop"});
-    let mut file = store.seeded_json("appearance.json", empty)?;
+    let mut file = store.seeded_json_locked("appearance.json", empty)?;
     file["theme"] = json!(theme.as_str());
     if file.get("look").is_none() {
         file["look"] = json!("standard");
@@ -702,16 +703,34 @@ pub fn read_theme_str(raw: Result<&str, ()>) -> ThemeChoice {
     ThemeChoice::from_str(val["theme"].as_str().unwrap_or("dark"))
 }
 
+fn appearance_from(value:&Value)->Result<AppearancePrefs,String>{
+    if !value.is_object(){return Err("The saved appearance could not be read.".into());}
+    Ok(AppearancePrefs {
+        theme: ThemeChoice::from_str(value["theme"].as_str().unwrap_or("dark")),
+        look: LookChoice::from_str(value["look"].as_str().unwrap_or("standard")),
+        glass_ground: GlassGround::from_str(value["glassGround"].as_str().unwrap_or("desktop")),
+    })
+}
+pub fn load_appearance_checked(store:&Store)->Result<AppearancePrefs,String>{
+    appearance_from(&store.seeded_json("appearance.json",json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?)
+}
 pub fn load_appearance(store: &Store) -> AppearancePrefs {
-    let empty = json!({"theme":"dark","look":"standard","glassGround":"desktop"});
-    match store.seeded_json("appearance.json", empty) {
-        Ok(file) => AppearancePrefs {
-            theme: ThemeChoice::from_str(file["theme"].as_str().unwrap_or("dark")),
-            look: LookChoice::from_str(file["look"].as_str().unwrap_or("standard")),
-            glass_ground: GlassGround::from_str(file["glassGround"].as_str().unwrap_or("desktop")),
-        },
-        Err(_) => AppearancePrefs::default(),
-    }
+    load_appearance_checked(store).unwrap_or_default()
+}
+
+/// The native window changes one field on its settings worker. Hold the
+/// process-shared file gate from the checked read through the atomic save,
+/// so two desktop owners changing different fields cannot lose either.
+pub fn change_appearance(store:&Store,change:impl FnOnce(&mut AppearancePrefs))->Result<AppearancePrefs,String>{
+    let _lock=crate::shared_write::lock(store,"appearance.json")?;
+    let mut file=store.seeded_json_locked("appearance.json",json!({"theme":"dark","look":"standard","glassGround":"desktop"}))?;
+    let mut prefs=appearance_from(&file)?;
+    change(&mut prefs);
+    file["theme"]=json!(prefs.theme.as_str());
+    file["look"]=json!(prefs.look.as_str());
+    file["glassGround"]=json!(prefs.glass_ground.as_str());
+    store.save_json("appearance.json",&file)?;
+    Ok(prefs)
 }
 
 /// Load appearance for startup, applying `first_theme` when this is a brand-new Linux profile.
@@ -731,6 +750,7 @@ pub fn load_appearance_for_platform(store: &Store, platform: &str) -> Appearance
 }
 
 pub fn save_appearance(store: &Store, prefs: AppearancePrefs) -> Result<(), String> {
+    let _lock=crate::shared_write::lock(store,"appearance.json")?;
     store.save_json(
         "appearance.json",
         &json!({
@@ -1110,3 +1130,38 @@ mod workspace_settings_reply_size_tests;
 #[cfg(test)]
 #[path = "check_command_127_cases.rs"]
 mod check_command_127_cases;
+
+#[cfg(test)]
+mod job225_appearance_gate_tests {
+    use super::*;
+    use std::{sync::mpsc,time::Duration};
+
+    #[test]
+    fn job225_two_appearance_writers_keep_each_others_field_under_the_same_file_gate(){
+        let root=std::env::temp_dir().join(format!("locust-appearance-{}",crate::invariants::unique_nanos()));
+        let store=Store::new(root.join("native"),root.join("electron")).unwrap();
+        save_appearance(&store,AppearancePrefs::default()).unwrap();
+        let (entered,active)=mpsc::channel();let (release,held)=mpsc::channel();
+        let first=store.clone();
+        let a=std::thread::spawn(move||change_appearance(&first,|prefs|{
+            prefs.theme=ThemeChoice::Light;
+            entered.send(()).unwrap();held.recv_timeout(Duration::from_secs(30)).unwrap();
+        }));
+        active.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (event,see)=mpsc::channel();let other=store.clone();
+        let b=std::thread::spawn(move||{
+            let report=event.clone();
+            crate::shared_write::on_contention_for_test(move||{report.send("waiting").unwrap();});
+            let result=change_appearance(&other,|prefs|prefs.look=LookChoice::Liquid);
+            event.send("finished").unwrap();
+            result
+        });
+        let first_event=see.recv_timeout(Duration::from_secs(30));
+        release.send(()).unwrap();
+        a.join().unwrap().unwrap();b.join().unwrap().unwrap();
+        assert_eq!(first_event.unwrap(),"waiting","the second real writer must hold the same file gate");
+        let saved=load_appearance_checked(&store).unwrap();
+        assert_eq!((saved.theme,saved.look),(ThemeChoice::Light,LookChoice::Liquid));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

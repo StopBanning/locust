@@ -12,6 +12,7 @@ fn draw(s: &State, _: &mut Cx<State>) -> El {
 
 fn window(smoothing: rune::FontSmoothing) -> Runtime<State> {
     let mut s = State::default();
+    s.demo=true;
     s.appearance = Some(true);
     crate::pages::show(&mut s, crate::pages::Page::Settings);
     s.settings_panel.page = Some(SettingsPageId::Appearance);
