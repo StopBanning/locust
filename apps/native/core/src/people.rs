@@ -1254,7 +1254,21 @@ pub fn unassign_missions(store: &Store, missions: &[String]) -> Result<(), Strin
     store.save_json("teammates.json", &file)
 }
 
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+enum TeammateCleanup { Routines,Rooms,Lessons,Skills,Keys }
+
 pub fn remove_teammate(store: &Store, who: &str) -> Result<(), String> {
+    remove_teammate_with_cleanup(store,who,|part| match part {
+        TeammateCleanup::Routines=>{let _=crate::routines::remove_for_teammate(store,who);}
+        TeammateCleanup::Rooms=>{let _=crate::room_store::remove_teammate(store,who);}
+        TeammateCleanup::Lessons=>{let _=crate::tune_lesson_store::remove_for_teammate(store,who);}
+        TeammateCleanup::Skills=>{let _=crate::teammate_skills::remove_for_teammate(store,who);}
+        TeammateCleanup::Keys=>crate::teammate_keys::for_store(store).forget(who),
+    })
+}
+
+fn remove_teammate_with_cleanup(store:&Store,who:&str,mut cleanup:impl FnMut(TeammateCleanup))->Result<(),String>{
+
     if crate::native::safe_id(&json!(who)).is_none() {
         return Err("Teammate id is invalid".into());
     }
@@ -1271,12 +1285,10 @@ pub fn remove_teammate(store: &Store, who: &str) -> Result<(), String> {
     }
     // main/index.ts:7438–7445: after the roster, routines, rooms,
     // lessons, skills and keys, in that order. Each is best effort.
-    let _ = crate::routines::remove_for_teammate(store, who);
-    let _ = crate::room_store::remove_teammate(store, who);
-    let _ = crate::tune_lesson_store::remove_for_teammate(store, who);
-    let _ = crate::teammate_skills::remove_for_teammate(store, who);
-    // Its keys go with it (teammate-keys.ts forget). None kept: no keychain is asked.
-    crate::teammate_keys::for_store(store).forget(who);
+    for part in [TeammateCleanup::Routines,TeammateCleanup::Rooms,TeammateCleanup::Lessons,
+        TeammateCleanup::Skills,TeammateCleanup::Keys] {
+        cleanup(part);
+    }
     Ok(())
 }
 pub fn settings(store: &Store, note: &str, suggestions: Option<Vec<Value>>) -> Result<(), String> {
@@ -3362,6 +3374,21 @@ mod tests {
         );
         assert!(save_teammate(&store, person(&"😀".repeat(21))).is_err());
         assert!(save_teammate(&store, person("bad\nname")).is_err());
+    }
+    // main/index.ts:7435–7445. The real profile writer answers first;
+    // stand in for the five cleanup owners, including the keychain.
+    #[test]
+    fn job221_d_profile_removal_precedes_the_ordered_cleanup_including_keys() {
+        let (_dir, store)=fixture();
+        let id=save_teammate_id(&store,person("Fixture")).unwrap();
+        let mut called=Vec::new();
+        remove_teammate_with_cleanup(&store,&id,|part|{
+            let file=team(&store).unwrap();
+            assert!(!file["teammates"].as_array().unwrap().iter().any(|row|row["teammateId"]==id));
+            called.push(part);
+        }).unwrap();
+        assert_eq!(called,[TeammateCleanup::Routines,TeammateCleanup::Rooms,TeammateCleanup::Lessons,
+            TeammateCleanup::Skills,TeammateCleanup::Keys]);
     }
     #[test]
     fn edit_preserves_identity_route_folder_and_ownership_then_remove_clears_owner() {

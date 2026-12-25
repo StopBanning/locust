@@ -60,7 +60,7 @@ fn job221_d_browser_remove_stops_only_its_runs_and_uses_the_real_cascade() {
     desk_frame(&relay,&browser,3,json!([call("remove","teammates:remove",json!("t_first"))]));
     pump_until(&mut rt,"removal lands and Stop issued",|s|
         job219_desk_answer(&relay,&browser,"remove").is_some()&&
-        !engine.calls.lock().unwrap().is_empty()&&!s.teammates.iter().any(|t|t.id=="t_first"));
+        !engine.calls.lock().unwrap().is_empty()&&Arc::strong_count(&engine)==2&&!s.teammates.iter().any(|t|t.id=="t_first"));
     assert_eq!(job219_read_value(&relay,&browser,"remove"),json!({"ok":true,"data":{}}));
     assert_eq!(&*engine.calls.lock().unwrap(),&["m_d_removed".to_owned()]);
     let kept=locust_core::people::team(&store).unwrap();
