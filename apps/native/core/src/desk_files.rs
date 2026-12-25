@@ -179,7 +179,8 @@ fn pdf_pages_with(a:&Authority<'_>,folder:&Path,file:CheckedRead,read:impl FnOnc
     answer
 }
 
-#[cfg(all(test,any(target_os="macos",target_os="linux")))]
+#[cfg(test)]
+#[cfg(any(target_os="macos",target_os="linux"))]
 mod tests{
     use super::*;
     struct Fixture{root:PathBuf,store:Store,folder:PathBuf}
