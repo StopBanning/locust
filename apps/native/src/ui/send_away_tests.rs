@@ -1701,6 +1701,55 @@ fn two_conversations_can_stop_while_the_first_reply_is_held() {
     assert_eq!(turns.stops(), ["first-start", "second-start"]);
 }
 
+
+#[test]
+fn job228_stop_and_send_on_a_starting_row_follows_its_named_receipt() {
+    if ran_in_its_own_process("job228_stop_and_send_on_a_starting_row_follows_its_named_receipt") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = starting_on_this_engine(None);
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    // A queued follow-up on the first screen's independent still-starting
+    // row gets its own queue address. Press its actual Stop and send now.
+    enter(&mut rt,"Send these words after Stop.");
+    let before=composer_wiring::queue_front(&rt.state).unwrap();
+    assert!(before.key.starts_with("pending-start:"));
+    press(&mut rt,"queued-stop-and-send");
+    assert_eq!(rt.state.queue_send_now,Some((before.key.clone(),before.id.clone())));
+    assert!(turns.stops().is_empty(),"the start has no exact id yet");
+    let running=recorded(&rt,"second-start",None);
+    answer(&mut rt,&second,&landed,started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(),["second-start"]);
+    read_until(&mut rt,"the admitted running row",|s|shows_running(s,"second-start"));
+    assert!(drawn(&rt,"Send these words after Stop."));
+    let row=composer_wiring::queue_front(&rt.state).unwrap();
+    assert_eq!(row.key,"second-start");
+    assert_eq!(row.id,before.id);
+    assert_eq!(rt.state.queue_send_now,Some(("second-start".into(),before.id)),
+        "the person's actual press follows that exact admitted row, not its old address");
+    // The cancelled run does not automatically send an ordinary queued
+    // follow-up. The pressed Stop and send is the explicit authority.
+    answer(&mut rt,&first,&landed,Err(REFUSAL.into()));
+    let (sent,seen)=mpsc::channel();
+    let (release,held)=mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.update(|s,_|{
+        s.test_send=Some(Arc::new(move |target,prompt|{
+            sent.send((target,prompt)).unwrap();
+            let _=held.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            Err(REFUSAL.into())
+        }));
+    });
+    let mut running=running;
+    running.append("run.cancelled",serde_json::json!({}),None).unwrap();
+    drop(running);
+    turns.end("second-start");
+    read_until(&mut rt,"the cancelled turn and its forced follow-up",|s|s.queue_rows.is_empty());
+    let (target,words)=seen.recv_timeout(Duration::from_secs(30)).expect("the explicit queue press must send");
+    assert_eq!(target.as_deref(),Some("second-start"));
+    assert_eq!(words,"Send these words after Stop.");
+    assert!(seen.try_recv().is_err());
+    release.send(()).unwrap();
+}
+
 // App.tsx:6136–6140 rekeys on a receipt, never admits a later first send as the earlier one.
 #[test]
 fn job189_an_unconfirmed_starts_queue_cannot_go_behind_a_later_send() {
