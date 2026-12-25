@@ -3281,7 +3281,7 @@ fn template_list(l: &crate::look::controls::Look, templates: &[locust_core::rout
                     .gap(24.0)
                     .items_baseline()
                     .child(text(info.name.clone()).font(l.ty.control).color(l.c("text-primary")).truncate().grow(1.0).shrink())
-                    .child(text(meta).key(format!("routine-template-meta-{}", info.id)).font(type_::SIDEBAR_MONO_CAPTION.features("'tnum' 1")).color(l.c("text-muted"))),
+                    .child(text(meta).key(format!("routine-template-meta-{}", info.id)).font(type_::LABEL.features("'tnum' 1")).color(l.c("text-muted"))),
             )
             .child(text(info.summary.clone()).key(format!("routine-template-what-{}", info.id)).font(type_::BODY.lh(type_::BODY.size * 1.45)).color(l.c("text-muted")).wrap());
         if !info.asks.is_empty() {

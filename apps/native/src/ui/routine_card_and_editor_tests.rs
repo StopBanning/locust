@@ -709,14 +709,14 @@ fn job231_hook_url_has_the_readonly_input_and_separate_ghost_buttons() {
 }
 
 #[test]
-fn job231_template_picker_uses_mono_caption_and_description_leading() {
+fn job231_template_picker_uses_final_ui_caption_and_description_leading() {
     let mut s = screen(vec![], None);
     s.routines.templates_open = true;
     let all = draw(s);
     let meta = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("routine-template-meta-"))).unwrap();
     let summary = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("routine-template-what-"))).unwrap();
-    assert_eq!(meta.text_style.unwrap().size, crate::look::type_::SIDEBAR_MONO_CAPTION.size);
-    assert_eq!(meta.text_style.unwrap().family, crate::look::type_::SIDEBAR_MONO_CAPTION.family);
+    assert_eq!(meta.text_style.unwrap().size, type_::LABEL.size);
+    assert_eq!(meta.text_style.unwrap().family, type_::LABEL.family);
     assert_eq!(summary.text_style.unwrap().size, 13.0);
     assert!((summary.text_style.unwrap().line_height - 18.85).abs() < 0.01);
     assert!(summary.rect[1] >= meta.rect[1]);
