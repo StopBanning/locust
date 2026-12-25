@@ -73,6 +73,9 @@ pub struct Metadata {
     pub left_out_by_you: Vec<String>,
     pub carried_on_for: Option<String>,
     pub cwd: Option<String>,
+    /// A cloud admission records its source workspace in command.cwd.
+    /// That path is not authority for the copy's files without a carried receipt.
+    pub cloud_computer: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -623,6 +626,7 @@ pub fn metadata(record: &Record) -> Option<Metadata> {
             })
             .filter(|reason| matches!(*reason, "plan" | "provider" | "process"))
             .map(str::to_owned),
+        cloud_computer: m.get("cloudComputer").is_some_and(|mark| mark != &Value::Bool(false)),
         cwd: m
             .get("command")
             .and_then(|c| c.get("cwd"))

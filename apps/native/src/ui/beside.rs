@@ -138,7 +138,10 @@ pub(super) struct BesideFiles {
 impl BesideFiles {
     pub(super) fn drawn(s: &State, beside: &BesideState, mission: Option<&str>) -> Self {
         let meta = match mission {Some(id)=>beside.metas.iter().find(|m|m.mission_id==id),None=>beside.metas.last()};
-        let folder = meta.filter(|m| crate::messages::cloud_files_here(s,&m.mission_id)!=Some(false)).and_then(|m|m.cwd.as_deref()).map(std::path::PathBuf::from)
+        let folder = meta.filter(|m| {
+            let here=crate::messages::cloud_files_here(s,&m.mission_id);
+            if m.cloud_computer {here==Some(true)} else {here!=Some(false)}
+        }).and_then(|m|m.cwd.as_deref()).map(std::path::PathBuf::from)
             .filter(|path| path.is_absolute());
         Self { anchor: beside.mission_id.clone(), visit:beside.visit.clone(), mission: meta.map(|m|m.mission_id.clone()), folder,
             profile:s.data.as_ref().map(|store|store.root().to_owned()), running:beside.running }

@@ -455,6 +455,7 @@ mod tests {
             left_out_by_you: vec![],
             carried_on_for: None,
             cwd: None,
+            cloud_computer: false,
             workspace_id: None,
         }
     }
