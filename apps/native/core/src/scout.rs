@@ -1605,6 +1605,12 @@ impl Scout {
                 next.pending_looks.remove(id);
             }
             next.pending_looks.insert(mission_id.clone(),look.clone());
+            // The old receipt's claimed fallback is deliberately not
+            // drawn as a known active address. Once this exact new
+            // admission lands, its cards read as waiting again.
+            for card in &mut next.cards {
+                if look.card_ids.contains(&card.card_id){card.reading=true;}
+            }
             next.look_ids.push(mission_id.clone());
             if next.look_ids.len() > MAX_LOOK_IDS {
                 let start = next.look_ids.len() - MAX_LOOK_IDS;
