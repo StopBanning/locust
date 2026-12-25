@@ -147,8 +147,18 @@ impl<S: 'static> Runtime<S> {
         let px = s / z.max(1e-4);
         let mut out = Vec::new();
         let (spans, offset) = if secondary { (&spec.secondary_spans, spec.links.len()) } else { (&spec.links, 0) };
+        let status_rects=if secondary {crate::text::status_rects(layout,&spec.pills,s,[0.0,0.0])}else{Vec::new()};
         for (index, l) in spans.iter().enumerate() {
             let k = index + offset;
+            if secondary&&l.role=="status" {
+                for &(pill,r) in &status_rects {
+                    let p=&spec.pills[pill];
+                    if p.start==l.start&&p.end==l.end {
+                        out.push((k,[ox+r[0]/px,oy+r[1]/px,ox+(r[0]+r[2])/px,oy+(r[1]+r[3])/px]));
+                    }
+                }
+                continue;
+            }
             let (a, b) = drawn(n, l.start, l.end);
             for (bb, _) in boxes(layout, layout_len(n, spec), a, b) {
                 out.push((k, [ox + bb.x0 as f32 / px, oy + bb.y0 as f32 / px, ox + bb.x1 as f32 / px, oy + bb.y1 as f32 / px]));
@@ -345,20 +355,28 @@ impl<S: 'static> Runtime<S> {
     pub(super) fn link_elements(&self, elements: &mut Vec<ElementInfo>) {
         for i in 0..self.nodes.len() {
             let n = &self.nodes[i];
-            let Some(spec) = n.text.as_ref().filter(|t| !t.links.is_empty()) else { continue };
+            let Some(spec) = n.text.as_ref().filter(|t| !t.links.is_empty()||t.secondary_spans.iter().any(|s|s.role=="status")) else { continue };
             let Some(at) = elements.iter().position(|e| e.path == n.path) else { continue };
             let text = elements[at].clone();
-            elements[at].focusable = false;
-            elements[at].focused = false;
-            elements[at].focus_visible = false;
+            if !spec.links.is_empty() {
+                elements[at].focusable = false;
+                elements[at].focused = false;
+                elements[at].focus_visible = false;
+            }
             let (hovered, pressed, _) = self.link_states(i);
             let focused = self.links.focus.filter(|_| self.focused.as_deref() == Some(&n.path));
-            let boxes = self.link_boxes(i, self.drawn_box(i));
-            let targets = self.link_boxes(i, n.target);
+            let mut boxes = self.link_boxes(i, self.drawn_box(i));
+            let mut targets = self.link_boxes(i, n.target);
+            if spec.secondary_spans.iter().any(|s|s.role=="status") {
+                boxes.extend(self.span_boxes(i,self.drawn_box(i),true));
+                targets.extend(self.span_boxes(i,n.target,true));
+            }
             let union = |k: usize, bs: &[(usize, [f32; 4])]| bs.iter().filter(|(j, _)| *j == k).fold(None, |u: Option<[f32; 4]>, (_, r)| {
                 Some(u.map_or(*r, |u| [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])]))
             });
-            for (k, l) in spec.links.iter().enumerate() {
+            for (k, l) in spec.links.iter().enumerate().chain(spec.secondary_spans.iter().enumerate()
+                .filter(|(_,l)|l.role=="status").map(|(k,l)|(k+spec.links.len(),l))) {
+                let status=spec.pills.iter().find(|p|p.start==l.start&&p.end==l.end).and_then(|p|p.status).filter(|_|k>=spec.links.len());
                 let Some(r) = union(k, &boxes) else { continue };
                 let t = union(k, &targets).unwrap_or(r);
                 let v = text.visible;
@@ -368,7 +386,7 @@ impl<S: 'static> Runtime<S> {
                 elements.push(ElementInfo {
                     stuck: 0.0,
                     material: None,
-                    path: format!("{}#link-{k}", n.path),
+                    path: format!("{}#{}-{k}", n.path,if status.is_some(){"status"}else{"link"}),
                     key: Some(l.id.clone()),
                     role: l.role,
                     label: l.label.clone().or_else(|| words.clone()),
@@ -376,11 +394,14 @@ impl<S: 'static> Runtime<S> {
                     rect: [r[0], r[1], r[2] - r[0], r[3] - r[1]],
                     target: [t[0], t[1], t[2] - t[0], t[3] - t[1]],
                     visible: [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)],
-                    focusable: text.focusable,
-                    focused: focused == Some(k),
-                    focus_visible: self.keyboard_focus && focused == Some(k),
-                    hover: if hovered == Some(k) { 1.0 } else { 0.0 },
-                    press: if pressed == Some(k) { 1.0 } else { 0.0 },
+                    focusable: status.is_none()&&text.focusable,
+                    focused: status.is_none()&&focused == Some(k),
+                    focus_visible: status.is_none()&&self.keyboard_focus && focused == Some(k),
+                    hover: if status.is_none()&&hovered == Some(k) { 1.0 } else { 0.0 },
+                    press: if status.is_none()&&pressed == Some(k) { 1.0 } else { 0.0 },
+                    fill: status.map_or(text.fill,|s|s.bg),
+                    radius: status.map_or(text.radius,|_|(r[3]-r[1])*0.5),
+                    text_color: status.map(|s|s.fg).or(text.text_color),
                     parent: Some(i),
                     caret: None,
                     selected: None,

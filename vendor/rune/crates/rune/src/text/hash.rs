@@ -61,6 +61,10 @@ pub(crate) fn shape_key(text: &str, spans: &[Span], style: TextStyle, scale: f32
     (key, wrap_anywhere).hash(&mut h);
     for p in pills {
         (p.start, p.end, p.icon.is_some(), p.bare.as_ref().map(|b| (b.size.to_bits(), b.gap.to_bits()))).hash(&mut h);
+        if let Some(b)=p.status {
+            (b.margin_before.to_bits(),b.padding.to_bits(),b.height.to_bits(),b.rise.to_bits(),
+                b.dot.map(|(size,gap,_)|(size.to_bits(),gap.to_bits()))).hash(&mut h);
+        }
     }
     h.finish()
 }

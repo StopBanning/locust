@@ -58,7 +58,7 @@ mod measure;
 mod pill_chips;
 mod rich_layout;
 mod run;
-pub(crate) use pill_chips::{bare_icons, pill_chips};
+pub(crate) use pill_chips::{status_rects,bare_icons, pill_chips};
 mod svg_path;
 mod trak;
 mod underline;
@@ -553,7 +553,9 @@ impl TextSystem {
                 let r = (p.start as usize).min(text.len())..(p.end as usize).min(text.len());
                 let (lead, trail) = match &p.bare {
                     Some(b) => (b.size + b.gap, 0.0),
-                    None => (pm.lead(p.icon.is_some()), pm.trail()),
+                    None => if let Some(b)=p.status {
+                        (b.margin_before+b.padding,b.padding+b.dot.map_or(0.0,|(size,gap,_)|size+gap))
+                    } else { (pm.lead(p.icon.is_some()), pm.trail()) },
                 };
                 (i, r, (lead * scale).round() as u32, (trail * scale).round() as u32)
             })
