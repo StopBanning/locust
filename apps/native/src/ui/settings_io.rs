@@ -19,11 +19,14 @@ impl AppearanceChange {
     }
 }
 
+/// Who asked for a save and hears how it went, with the window as the answer left it.
+pub(super) type Told = std::sync::Arc<dyn Fn(&State, Result<(),String>) + Send + Sync>;
+
 #[derive(Clone)]
 enum Work {
     Read { folder: Option<String>, check_at_press: String, revision: u64, seen: Value, keep: bool, stay: bool },
     Workspace { wanted: Value, before: Value, relay_guard: bool },
-    Appearance { wanted: AppearanceChange, before: AppearanceChange },
+    Appearance { wanted: AppearanceChange, before: AppearanceChange, told: Option<Told> },
     Plan { wanted: Option<PlanRunsOut>, before: Option<PlanRunsOut> },
     Login { before: LoginItemState },
 }
@@ -184,14 +187,15 @@ fn apply_appearance(s:&mut State,p:AppearancePrefs){
     if p.theme!=s.settings_panel.theme || s.appearance!=p.theme.to_appearance() {apply_theme(s,p.theme);}
     if look_changed{crate::window_glass::attach_glass(s);}
 }
-pub(super) fn appearance(s:&mut State,wanted:AppearanceChange){
+pub(super) fn appearance(s:&mut State,wanted:AppearanceChange){appearance_then(s,wanted,None);}
+pub(super) fn appearance_then(s:&mut State,wanted:AppearanceChange,told:Option<Told>){
     if s.settings_panel.io.closing {return;}
     let mut p=prefs(s);
     let before=wanted.from_prefs(p);
     wanted.apply(&mut p);
     apply_appearance(s,p);
     if s.data.is_none(){return;} // existing scene preference is session-only
-    queue(s,Work::Appearance{wanted,before});
+    queue(s,Work::Appearance{wanted,before,told});
 }
 
 pub(super) fn plan(s:&mut State,wanted:Option<PlanRunsOut>){
@@ -233,7 +237,7 @@ fn appearance_receipt(s:&mut State, confirmed:AppearancePrefs, fields:Option<&Ap
         field.apply(&mut shown);
         for job in &mut s.settings_panel.io.queued{
             if job.root()!=root.as_deref(){continue;}
-            if let Work::Appearance{wanted,before}=&mut job.work{
+            if let Work::Appearance{wanted,before,..}=&mut job.work{
                 if wanted.same_field(&field){
                     if !rebased{*before=field.clone();rebased=true;}
                     wanted.apply(&mut shown);
@@ -311,11 +315,15 @@ pub(super) fn poll(s:&mut State)->bool{
                 };
                 workspace_receipt(s,&value);
             }
-            (Work::Appearance{wanted,..},Answer::Appearance(Ok(p)))=>appearance_receipt(s,p,Some(wanted)),
-            (Work::Appearance{before,..},answer)=>{
+            (Work::Appearance{wanted,told,..},Answer::Appearance(Ok(p)))=>{
+                appearance_receipt(s,p,Some(wanted));
+                if let Some(told)=told{told(s,Ok(()));}
+            }
+            (Work::Appearance{before,told,..},answer)=>{
                 let mut p=prefs(s);before.apply(&mut p);
                 failure=Some(match answer{Answer::Appearance(Err(e))=>e,_=>LOST.into()});
                 appearance_receipt(s,p,Some(before));
+                if let Some(told)=told{told(s,Err(failure.clone().unwrap_or_default()));}
             }
             (Work::Plan{wanted,..},Answer::Plan(Ok(())))=>plan_receipt(s,wanted.clone()),
             (Work::Plan{before,..},answer)=>{
