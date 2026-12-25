@@ -393,6 +393,15 @@ fn job229_a_waiting_update_is_offered_and_a_tray_pick_uses_the_checked_install_w
     // Only the tray poll: the subsequent app update receipt has not landed yet.
     rig.rt.update(|s,tx| {poll(s,0.0,tx);});
     assert!(rig.seen.menus.borrow().last().unwrap().iter().any(|i|i.id==INSTALL && i.label==RESTART_AND_INSTALL && i.enabled));
+    // A queued old menu callback cannot install while an existing request
+    // is pending, even if it bypassed the OS's disabled control.
+    rig.rt.state.settings_panel.install_pending = true;
+    (rig.seen.pick.borrow().as_ref().unwrap())(INSTALL);
+    rig.rt.update(|s,tx| {poll(s,0.0,tx);});
+    assert!(!rig.seen.visible.get());
+    assert!(rig.seen.menus.borrow().last().unwrap().iter().all(|i|i.id!=INSTALL));
+    rig.rt.state.settings_panel.install_pending = false;
+    rig.rt.update(|s,tx| {poll(s,0.0,tx);});
     (rig.seen.pick.borrow().as_ref().unwrap())(INSTALL);
     rig.rt.update(|s,tx| {poll(s,0.0,tx);});
     assert!(rig.seen.visible.get());

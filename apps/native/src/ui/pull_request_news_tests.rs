@@ -273,6 +273,7 @@ fn job229_pr_news_uses_the_real_watch_poll_and_the_finish_burst_only_once() {
     poll(&mut s, &mut Tx::default());
     s.finishes_due = Some(std::time::Instant::now());
     s.window_focused = true;
+    s.engine_presentation_poll = true; // this look has no engine answer; attention still flushes PR news
     crate::attention_watch::poll(&mut s);
     assert_eq!(shown.lock().unwrap().len(), 1, "focused window does not receive desktop PR news");
 }
