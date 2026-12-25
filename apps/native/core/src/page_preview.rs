@@ -136,56 +136,50 @@ impl Pages {
         if !is_page_path(path) {
             return Err("Only a web page (.html) opens as a page.".into());
         }
-        let full = if path.is_absolute() {
-            path.to_path_buf()
-        } else if let Some(base) = workspace {
-            base.join(path)
-        } else {
-            path.to_path_buf()
-        };
-        let real = full
-            .canonicalize()
-            .ok()
-            .or_else(|| {
-                let base = workspace?;
-                let rel = kept_compare_relative(&full)?;
-                base.join(rel).canonicalize().ok()
-            })
-            .ok_or("That page is not there. The teammate named it but did not write it.")?;
-        let workspace = workspace
-            .and_then(|p| p.canonicalize().ok())
-            .ok_or("No conversation folder.")?;
-        if !real.starts_with(&workspace) {
+        let workspace = workspace.ok_or("No conversation folder.")?;
+        let canonical = workspace.canonicalize().map_err(|_| "No conversation folder.")?;
+        // The chosen folder can itself have a system spelling such as /tmp on a Mac.
+        // Below that root, neither a symlink nor a parent component is authority.
+        let relative = if path.is_absolute() {
+            path.strip_prefix(workspace).or_else(|_| path.strip_prefix(&canonical))
+                .map_err(|_| "That page is outside the folder your teammates work in, so Locust will not open it.")?
+        } else { path };
+        if relative.components().any(|c| !matches!(c, Component::Normal(_))) {
             return Err("That page is outside the folder your teammates work in, so Locust will not open it.".into());
         }
-        let parent = real
-            .parent()
-            .ok_or("That page is not there. The teammate named it but did not write it.")?;
+        let base = open_beneath(&File::open("/").map_err(|_| "No conversation folder.")?,
+            canonical.strip_prefix("/").map_err(|_| "No conversation folder.")?)
+            .map_err(|_| "No conversation folder.")?;
+        let mut relative = relative.to_path_buf();
+        if let Err(why) = open_beneath(&base, &relative) {
+            // A kept comparison moves to the original folder; a symlink, permission
+            // refusal or any other error is not evidence that the copy was kept.
+            if why.kind() != std::io::ErrorKind::NotFound {
+                return Err("That page is not there. The teammate named it but did not write it.".into());
+            }
+            relative = kept_compare_relative(&canonical.join(&relative))
+                .ok_or("That page is not there. The teammate named it but did not write it.")?;
+        }
+        let parent_relative = relative.parent().ok_or("That page is not there. The teammate named it but did not write it.")?;
+        let parent = canonical.join(parent_relative);
+        let directory = open_beneath(&base, parent_relative).map_err(|_| "That page is not there. The teammate named it but did not write it.")?;
+        let file_name = relative.file_name().ok_or("Not an address.")?;
+        let file = open_beneath(&directory, Path::new(file_name)).map_err(|_| "That page is not there. The teammate named it but did not write it.")?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err("That page is not there. The teammate named it but did not write it.".into());
+        }
         let token = if let Some((token, _)) = self.roots.iter().find(|(_, r)| r.path == parent) {
             token.clone()
         } else {
-            let raw = crate::native::uuid_v4()
-                .map_err(|e| e.to_string())?
-                .replace('-', "");
+            let raw = crate::native::uuid_v4().map_err(|e| e.to_string())?.replace('-', "");
             let token = raw[..24.min(raw.len())].to_owned();
-            let directory = open_beneath(
-                &File::open("/").map_err(|e| e.to_string())?,
-                parent.strip_prefix("/").map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
-            self.roots.insert(
-                token.clone(),
-                Root {
-                    path: parent.to_path_buf(),
-                    directory,
-                },
-            );
+            self.roots.insert(token.clone(), Root { path: parent, directory });
             token
         };
         let mut u = Url::parse(&format!("{PAGE_SCHEME}://{token}/")).map_err(|e| e.to_string())?;
         u.path_segments_mut()
             .map_err(|_| "Not an address.")?
-            .push(&real.file_name().ok_or("Not an address.")?.to_string_lossy());
+            .push(&file_name.to_string_lossy());
         Ok(u.to_string())
     }
     pub fn read(&self, address: &str, workspace: Option<&Path>) -> Response {
@@ -197,34 +191,41 @@ impl Pages {
     /// The stamp of the file an address names, or None where there is none. It is only looked at: nothing of it is read,
     /// and what a page may have stays `read_in`'s to say.
     pub fn stamp(&self, address: &str) -> Option<Stamp> {
-        let u = Url::parse(address).ok()?;
+        if !no_climb(address) { return None; }
+        let u = Url::parse(address).ok().filter(|u| local_origin(u))?;
         let root = self.roots.get(u.host_str()?)?;
+        if !root.still_here() { return None; }
         let decoded = decode(u.path()).ok()?;
         let inside = Path::new(decoded.trim_start_matches('/'));
         if inside.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
             return None;
         }
-        let mut file = root.path.join(inside);
-        if file.is_dir() {
-            file.push("index.html");
+        if never_served(inside) { return None; }
+        let mut file = open_beneath(&root.directory, inside).ok()?;
+        if file.metadata().ok()?.is_dir() {
+            file = open_beneath(&file, Path::new("index.html")).ok()?;
         }
-        let meta = std::fs::metadata(file).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() { return None; }
         Some((meta.len(), meta.modified().ok()?))
     }
     /// A browser tool's pinned turn folder, not the window's current selected folder.
     pub(crate) fn belongs_to(&self, address: &str, folder: &Path) -> bool {
-        let Some(url) = Url::parse(address).ok().filter(|u| u.scheme() == PAGE_SCHEME) else { return false; };
+        let Some(url) = Url::parse(address).ok().filter(|u| local_origin(u)) else { return false; };
         let Some(root) = url.host_str().and_then(|host| self.roots.get(host)) else { return false; };
-        folder.canonicalize().is_ok_and(|folder| root.path.starts_with(folder))
+        root.still_here() && folder.canonicalize().is_ok_and(|folder| root.path.starts_with(folder))
     }
     pub fn read_in(&self, address: &str, allowed_roots: &[&Path]) -> Response {
         let Ok(u) = Url::parse(address) else {
             return refused(400, "Not an address.");
         };
+        if !local_origin(&u) || !no_climb(address) {
+            return refused(403, "Outside the page's folder.");
+        }
         let Some(root) = u.host_str().and_then(|h| self.roots.get(h)) else {
             return refused(404, "Nothing is served here.");
         };
-        if u.scheme() != PAGE_SCHEME
+        if !root.still_here()
             || !allowed_roots
                 .iter()
                 .filter_map(|p| p.canonicalize().ok())
@@ -246,27 +247,21 @@ impl Pages {
         if never_served(inside) {
             return refused(403, "Hidden files and keys are never served to a page.");
         }
-        let Ok(mut real) = root.path.join(inside).canonicalize() else {
-            return refused(404, "Not found.");
+        // Never canonicalize a resource path: even a metadata lookup must
+        // not follow a page's symlink. Open each component below the retained
+        // directory, and open a directory's index below that exact handle.
+        let mut file = match open_beneath(&root.directory, inside) {
+            Ok(file) => file,
+            Err(why) => return open_refusal(why),
         };
-        if !real.starts_with(&root.path) {
-            return refused(404, "Not found.");
-        }
-        if real.is_dir() {
-            real = match real.join("index.html").canonicalize() {
-                Ok(p) => p,
-                Err(_) => return refused(404, "Not found."),
+        let mut served = inside.to_path_buf();
+        if file.metadata().is_ok_and(|m| m.is_dir()) {
+            file = match open_beneath(&file, Path::new("index.html")) {
+                Ok(index) => index,
+                Err(why) => return open_refusal(why),
             };
+            served.push("index.html");
         }
-        let Ok(relative) = real.strip_prefix(&root.path) else {
-            return refused(404, "Not found.");
-        };
-        if never_served(relative) {
-            return refused(403, "Hidden files and keys are never served to a page.");
-        }
-        let Ok(file) = open_beneath(&root.directory, relative) else {
-            return refused(404, "Not found.");
-        };
         let Ok(meta) = file.metadata() else {
             return refused(404, "Not found.");
         };
@@ -286,10 +281,85 @@ impl Pages {
         Response {
             status: 200,
             body,
-            mime: mime(&real).into(),
+            mime: mime(&served).into(),
         }
     }
 }
+fn open_refusal(why: std::io::Error) -> Response {
+    #[cfg(unix)]
+    if matches!(why.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR)) {
+        // ENOTDIR includes a non-final symlink opened with O_DIRECTORY|O_NOFOLLOW.
+        return refused(403, "Outside the page's folder.");
+    }
+    let _ = why;
+    refused(404, "Not found.")
+}
+
+/// The authority of one mounted page. A fresh mount issues a fresh random origin even
+/// if another page shows the same folder; dropping it drops the retained descriptor.
+/// No host-wide roots, no other page's origin, and no read by a URL alone.
+pub(crate) struct MountedPage {
+    pages: Pages,
+    address: String,
+    workspace: PathBuf,
+}
+
+impl MountedPage {
+    pub(crate) fn open(path: &Path, folder: &Path) -> Result<Self, String> {
+        let workspace = folder.canonicalize().map_err(|_| "No conversation folder.")?;
+        let mut pages = Pages::default();
+        let address = pages.url_for(path, Some(folder))?;
+        Ok(Self { pages, address, workspace })
+    }
+    pub(crate) fn address(&self) -> &str { &self.address }
+    pub(crate) fn owns(&self, address: &str) -> bool {
+        Url::parse(address).ok().filter(|u| local_origin(u))
+            .and_then(|u| u.host_str().map(|host| self.pages.roots.contains_key(host)))
+            .unwrap_or(false)
+    }
+    pub(crate) fn root(&self) -> &Path {
+        &self.pages.roots.values().next().expect("a mounted page has one root").path
+    }
+    pub(crate) fn read(&self, address: &str) -> Response {
+        self.pages.read_in(address, &[&self.workspace])
+    }
+    pub(crate) fn stamp(&self, address: &str) -> Option<Stamp> {
+        self.pages.stamp(address)
+    }
+    pub(crate) fn belongs_to(&self, address: &str, folder: &Path) -> bool {
+        self.pages.belongs_to(address, folder)
+    }
+}
+
+pub(crate) fn gone() -> Response { refused(404, "Nothing is served here.") }
+
+/// URL's parser normalizes literal and percent-encoded dot segments. Judge the
+/// original path before that normalization, so a forbidden climb never aliases index.
+fn no_climb(address: &str) -> bool {
+    let Some((_, after)) = address.split_once("://") else { return false; };
+    let path = after.split(['?', '#']).next().unwrap_or("");
+    let path = path.split_once('/').map_or("", |(_, path)| path);
+    decode(path).is_ok_and(|path| !path.split(['/', '\\']).any(|segment| segment == ".."))
+}
+fn local_origin(u: &Url) -> bool {
+    u.scheme() == PAGE_SCHEME && u.username().is_empty() && u.password().is_none() && u.port().is_none()
+}
+
+impl Root {
+    fn still_here(&self) -> bool {
+        #[cfg(unix)] {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(base) = File::open("/") else { return false; };
+            let Ok(relative) = self.path.strip_prefix("/") else { return false; };
+            let Ok(now) = open_beneath(&base, relative).and_then(|dir| dir.metadata()) else { return false; };
+            let Ok(held) = self.directory.metadata() else { return false; };
+            now.is_dir() && now.dev() == held.dev() && now.ino() == held.ino()
+        }
+        #[cfg(not(unix))]
+        { false }
+    }
+}
+
 fn decode(s: &str) -> Result<String, ()> {
     let mut bytes = vec![];
     let mut source = s.bytes();

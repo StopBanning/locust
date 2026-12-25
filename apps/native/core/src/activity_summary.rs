@@ -1,7 +1,7 @@
 //! The collapsed activity counts files, commands and calls independently of ledger events.
 use crate::ledger::{Item, Status};
 pub fn is_edit(item: &Item) -> bool {
-    matches!(item, Item::Tool { name, detail, .. } if name == "file_change" || crate::mission_export::edit_tool_name(name) || (crate::command_outcomes::is_shell(name) && crate::mission_export::is_edit_command(&detail.arguments)))
+    matches!(item, Item::Tool { name, detail, .. } if crate::steps_line::kind_of(name,detail)==crate::steps_line::Kind::Edit)
 }
 fn target(item: &Item) -> &str {
     match item {
@@ -11,7 +11,8 @@ fn target(item: &Item) -> &str {
             detail,
             ..
         } => {
-            if !detail.arguments.is_empty() && !detail.arguments.starts_with(['{', '[']) {
+            if let Some(step)=&detail.recorded_step{&step.name}
+            else if !detail.arguments.is_empty() && !detail.arguments.starts_with(['{', '[']) {
                 &detail.arguments
             } else if !summary.is_empty() {
                 summary
@@ -75,7 +76,7 @@ pub fn activity_summary(items: &[Item]) -> String {
                         paths.push(flat);
                     }
                 }
-            } else if crate::command_outcomes::is_shell(name) && !is_edit(item) {
+            } else if crate::steps_line::kind_of(name,detail)==crate::steps_line::Kind::Shell && !is_edit(item) {
                 commands += 1;
             } else if detail.helper {
                 helpers += 1;

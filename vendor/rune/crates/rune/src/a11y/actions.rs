@@ -39,6 +39,9 @@ impl<S: 'static> Runtime<S> {
         let n = &self.nodes[i];
         let path = n.path.clone();
         let link = sub_link(sub);
+        // A noninteractive inline status uses a text-child id but can
+        // never act as a link, even if an assistive client has a stale tree.
+        if link.is_some_and(|k|n.text.as_ref().is_none_or(|t|k>=t.links.len())) {return false;}
         let handlers = n.handlers.get();
         let pressable = handlers.is_some_and(|h| h.on_press.is_some());
         let secondary = handlers.is_some_and(|h| h.on_secondary_press.is_some());

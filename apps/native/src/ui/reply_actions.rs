@@ -47,6 +47,7 @@ pub(crate) fn highlight_reply_code(
         Vec::new()
     } else {
         use rune_kit::syntax::{Paint, Syntax};
+        let language = language.map(str::trim);
         let is = |names: &[&str]| language.is_some_and(|lang| names.iter().any(|name| lang.eq_ignore_ascii_case(name)));
         // The measured Shiki shellscript light and dark colors (codeColors.ts:34,65–70,
         // 136–143; shell.css:1544–1561): the command is a function, and bare flags and
@@ -318,7 +319,7 @@ pub(super) fn open_file_in(s: &mut State, target: FileTarget, folder: Option<&Pa
     let read_target = target.clone();
     let read_folder = folder.clone();
     let images = s.image_cache.clone();
-    request_file(s, target, Some(folder), None, move || Some(read_at(read_target, read_folder, images.as_deref())));
+    request_file(s, target, Some(folder), None, None, move || Some(read_at(read_target, read_folder, images.as_deref())));
 }
 
 /// The column's own worker checks the durable comparison and its file
@@ -329,12 +330,31 @@ pub(super) fn open_file_for_column(
 ) {
     let folder = column.folder().map(Path::to_path_buf);
     let images = s.image_cache.clone();
-    request_file(s, target, folder, Some(column), move || {
+    request_file(s, target, folder, Some(column), None, move || {
         let (target, folder, refused) = check()?;
         Some(match refused {
             Some(why) => FileRead { target, folder, document: Err(why) },
             None => read_at(target, folder, images.as_deref()),
         })
+    });
+}
+
+/// A side file's read belongs to its recorded folder/membership, even if
+/// the middle's project has a different file of the same name.
+pub(super) fn open_file_for_beside(s:&mut State,target:FileTarget,side:crate::beside::BesideFiles){
+    let Some(folder)=side.folder().map(Path::to_path_buf) else {return;};
+    let read_folder=folder.clone();
+    let read_target=target.clone();
+    let images=s.image_cache.clone();
+    request_file(s,target,Some(folder),None,Some(side),move|| {
+        // Images normally defer reading to the viewer. Require the same
+        // physical containment proof before installing a side image.
+        if locust_core::image_files::is_image_path(&read_target.path) {
+            let safe=read_folder.canonicalize().ok().zip(read_folder.join(&read_target.path).canonicalize().ok())
+                .is_some_and(|(root,path)|path.starts_with(&root)&&path.is_file());
+            if !safe{return Some(FileRead{target:read_target,folder:read_folder,document:Err("This file could not be read in the conversation's folder.".into())});}
+        }
+        Some(read_at(read_target,read_folder,images.as_deref()))
     });
 }
 
@@ -362,6 +382,7 @@ struct PendingFile {
     folder: Option<PathBuf>,
     origin: OpenOrigin,
     column: Option<crate::compare_view::ColumnFiles>,
+    side: Option<crate::beside::BesideFiles>,
 }
 #[derive(Default)]
 pub(super) struct FileReads {
@@ -374,13 +395,15 @@ pub(super) struct FileReads {
 fn request_file(
     s: &mut State, target: FileTarget, folder: Option<PathBuf>,
     column: Option<crate::compare_view::ColumnFiles>,
+    side: Option<crate::beside::BesideFiles>,
     read: impl FnOnce() -> Option<FileRead> + Send + 'static,
 ) {
     let origin = OpenOrigin::current(s);
     let column_key = column.as_ref().map(|column| column.menu_key());
     if s.file_open.pending.as_ref().is_some_and(|pending|
         pending.target == target && pending.folder == folder && pending.origin == origin
-            && pending.column.as_ref().map(|column| column.menu_key()) == column_key)
+            && pending.column.as_ref().map(|column| column.menu_key()) == column_key
+            && pending.side == side)
     { return; }
     #[cfg(test)]
     let held = s.file_open_hold.take();
@@ -394,7 +417,7 @@ fn request_file(
         if let Some(held) = held { held(); }
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(panic_refusal)
     });
-    s.file_open.pending = Some(PendingFile { target, folder, origin, column });
+    s.file_open.pending = Some(PendingFile { target, folder, origin, column, side });
 }
 
 pub(super) fn cancel_file_open(s: &mut State) {
@@ -407,8 +430,9 @@ pub(super) fn poll_file_open(s: &mut State) -> bool {
     if job.is_pending() { return false; }
     let Some(pending) = s.file_open.pending.take() else { return false };
     let Some(Some(answer)) = job.take() else { return false };
-    if pending.origin != OpenOrigin::current(s)
-        || pending.column.as_ref().is_some_and(|column| !column.active(s)) { return false; }
+    if (pending.side.is_none() && pending.origin != OpenOrigin::current(s))
+        || pending.column.as_ref().is_some_and(|column| !column.active(s))
+        || pending.side.as_ref().is_some_and(|side| !side.active(s)) { return false; }
     let FileRead { target, folder, document } = answer;
     install_read_document(s, target, &folder, document);
     s.compare.file_column = pending.column;
@@ -697,6 +721,10 @@ pub(super) fn reply_in_thread(s: &State, body: &str, live: bool, copy: bool, p: 
     reply_with(s, body, live, copy, true, true, p)
 }
 
+pub(super) fn reply_beside(s:&State,body:&str,live:bool,p:&Palette,side:&crate::beside::BesideFiles)->El{
+    reply_with_at(s,body,live,false,false,false,p,Some(side))
+}
+
 /// A status in a teammate's tracker, being changed: the reply it is in, its tone now, and the row it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StatusChange {
@@ -794,7 +822,10 @@ fn status_menu(s: &State, change: &StatusChange, p: &Palette) -> El {
     crate::window_glass::frosted_surface(s, p.dark, strip)
 }
 
-fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures: bool, p: &Palette) -> El {
+fn reply_with(s:&State,body:&str,live:bool,copy:bool,can_draft:bool,pictures:bool,p:&Palette)->El{
+    reply_with_at(s,body,live,copy,can_draft,pictures,p,None)
+}
+fn reply_with_at(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures: bool, p: &Palette, side:Option<&crate::beside::BesideFiles>) -> El {
     let mut out = col().w_full().gap(8.0);
     let mut start = 0;
     let mut offset = 0;
@@ -817,7 +848,7 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pi
             .strip_prefix("<truncated ").and_then(|t| t.strip_suffix(" bytes>"))
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
             if start < offset {
-                out = out.child(reply_markdown_at(s, &body[start..offset], live, false, can_draft, pictures, p, &mut code_offset, true));
+                out = out.child(reply_markdown_at(s, &body[start..offset], live, false, can_draft, pictures, p, &mut code_offset, true, side));
             }
             out = out.child(text(format!("{bytes} bytes the runtime did not keep"))
                 .key(format!("runtime-gap-{offset}"))
@@ -827,10 +858,10 @@ fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pi
         offset += line.len();
     }
     if start == 0 {
-        return reply_markdown(s, body, live, copy, can_draft, pictures, p);
+        return reply_markdown_at(s,body,live,copy,can_draft,pictures,p,&mut 0,false,side);
     }
     if start < body.len() {
-        out = out.child(reply_markdown_at(s, &body[start..], live, false, can_draft, pictures, p, &mut code_offset, false));
+        out = out.child(reply_markdown_at(s, &body[start..], live, false, can_draft, pictures, p, &mut code_offset, false, side));
     }
     // A reply with a gap in it still copies whole, once.
     if copy {
@@ -1104,6 +1135,7 @@ pub(super) fn inline_markdown_spans(
                 }
             }
             rune_kit::markdown::Style::LinkNote => sp = style.link_note_drawn(a, b, font.size),
+            rune_kit::markdown::Style::LinkStatus => sp = sp.size(font.size * 0.82).weight(500.0),
             rune_kit::markdown::Style::Strike => continue,
         }
         spans.push(sp);
@@ -1141,6 +1173,14 @@ fn status_help(url: &str, can_draft: bool) -> Option<String> {
     }
     let (_, item) = crate::markdown_prep::status_of_link(url)?;
     Some(format!("Change the status of {item}"))
+}
+
+fn handle_scoped_reply_link(s:&mut State,url:&str,can_draft:bool,chip_reply:u64,tx:&mut Tx,side:Option<&crate::beside::BesideFiles>){
+    if let Some(side)=side {
+        if !side.active(s){return;}
+        if let Some(target)=file_target(url){side.open(s,target);}
+        else if locust_core::published_links::is_web_link(url){crate::published_cards::open_web_link(s,url);}
+    }else{handle_reply_link(s,url,can_draft,chip_reply,tx);}
 }
 
 fn handle_reply_link(s: &mut State, url: &str, can_draft: bool, chip_reply: u64, tx: &mut Tx) {
@@ -1196,6 +1236,7 @@ fn wire_inline_links(
     can_draft: bool,
     chip_reply: u64,
     owner: Option<&inline_file_menu::Owner>,
+    side:Option<&crate::beside::BesideFiles>,
 ) -> El {
     // Hover keeps the ink and draws the underline full (shell.css:16497 `.lc-link:hover`).
     let default_hover = reply_link_hover(p);
@@ -1215,7 +1256,8 @@ fn wire_inline_links(
         }
         item = item.link(link);
     }
-    item = item.on_link(move |s: &mut State, url, tx| handle_reply_link(s, url, can_draft, chip_reply, tx));
+    let side=side.cloned();
+    item = item.on_link(move |s: &mut State, url, tx| handle_scoped_reply_link(s,url,can_draft,chip_reply,tx,side.as_ref()));
     if has_file_label {
         let owner = owner.cloned();
         item = item.on_link_secondary(move |s: &mut State, id, at, _| inline_file_menu::open(s, owner.as_ref(), id, at));
@@ -1285,6 +1327,8 @@ fn prose_flex_items(
     can_draft: bool,
     chip_reply: u64,
     file_menu_owner: Option<&inline_file_menu::Owner>,
+    link_status: &rune_kit::markdown::LinkStatus,
+    side:Option<&crate::beside::BesideFiles>,
 ) -> Vec<El> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -1295,16 +1339,23 @@ fn prose_flex_items(
         rune_kit::markdown::Block::Para(i) => Some(i),
         _ => None,
     });
-    let (plain, spans, strikes, links, rings, file_spans) = match inl {
+    let (plain, spans, strikes, links, rings, file_spans, statuses) = match inl {
         Some(mut i) => {
             rune_kit::markdown::add_link_notes(&mut i, crate::markdown_prep::link_host_note);
+            rune_kit::markdown::add_link_statuses(&mut i,link_status);
+            let statuses:Vec<_>=i.spans.iter().filter_map(|(a,b,kind)| {
+                if !matches!(kind,rune_kit::markdown::Style::LinkStatus){return None}
+                let (_,_,url)=i.links.iter().find(|l|l.1==*a)?;
+                let (_,said,style)=link_status(url,font.size)?;
+                Some((*a,*b,said,style))
+            }).collect();
             let sp = inline_markdown_spans(&i, p, font);
             let st = inline_strike_ranges(&i);
             let rg = inline_code_rings(&i, p);
             let files = inline_file_menu::spans(&i);
-            (i.text, sp, st, i.links, rg, files)
+            (i.text, sp, st, i.links, rg, files, statuses)
         }
-        None => (trimmed.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        None => (trimmed.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
     };
     if plain.is_empty() {
         return Vec::new();
@@ -1322,9 +1373,12 @@ fn prose_flex_items(
             item = item.strike(a, b, None);
         }
         if !links.is_empty() {
-            item = wire_inline_links(item, &links, p, can_draft, chip_reply, file_menu_owner);
+            item = wire_inline_links(item, &links, p, can_draft, chip_reply, file_menu_owner,side);
         }
         item = inline_file_menu::wire(item, &file_spans, 0..total, file_menu_owner);
+        for (i,(a,b,said,style)) in statuses.iter().enumerate(){
+            item=item.inline_status(*a..*b,format!("link-status-{i}"),said.clone(),*style);
+        }
         if trail_space {
             item = item.mr(space_w);
         }
@@ -1338,7 +1392,7 @@ fn prose_flex_items(
             idx += 1;
         }
         let start = idx;
-        while idx < bytes.len() && !bytes[idx].is_ascii_whitespace() {
+        while idx < bytes.len() && (!bytes[idx].is_ascii_whitespace() || statuses.iter().any(|(a,b,_,_)|*a<=idx&&idx<*b)) {
             idx += 1;
         }
         if start < idx {
@@ -1390,9 +1444,14 @@ fn prose_flex_items(
                 })
                 .collect();
             if !word_links.is_empty() {
-                item = wire_inline_links(item, &word_links, p, can_draft, chip_reply, file_menu_owner);
+                item = wire_inline_links(item, &word_links, p, can_draft, chip_reply, file_menu_owner,side);
             }
             item = inline_file_menu::wire(item, &file_spans, start..end, file_menu_owner);
+            for (i,(a,b,said,style)) in statuses.iter().enumerate(){
+                if start<=*a && *b<=end {
+                    item=item.inline_status(a-start..b-start,format!("link-status-{i}"),said.clone(),*style);
+                }
+            }
             if k + 1 < count || trail_space {
                 item = item.mr(space_w);
             }
@@ -1412,6 +1471,8 @@ fn render_inline_math_para(
     can_draft: bool,
     chip_reply: u64,
     file_menu_owner: Option<&inline_file_menu::Owner>,
+    link_status: &rune_kit::markdown::LinkStatus,
+    side:Option<&crate::beside::BesideFiles>,
 ) -> El {
     let space_w = (rune::text::measure("x x", &[], font, None).0
         - rune::text::measure("xx", &[], font, None).0)
@@ -1432,14 +1493,14 @@ fn render_inline_math_para(
                     if let Some(ws) = slice.rfind(char::is_whitespace) {
                         let body = &slice[..ws];
                         let attach = &slice[ws..].trim_start();
-                        items.extend(prose_flex_items(body, p, font, space_w, true, can_draft, chip_reply, file_menu_owner));
+                        items.extend(prose_flex_items(body, p, font, space_w, true, can_draft, chip_reply, file_menu_owner, link_status,side));
                         pending_prefix = Some((*attach).to_owned());
                     } else {
                         pending_prefix = Some(slice.to_owned());
                     }
                 } else {
                     let trail = slice.ends_with(char::is_whitespace) || next_is_math;
-                    items.extend(prose_flex_items(slice, p, font, space_w, trail, can_draft, chip_reply, file_menu_owner));
+                    items.extend(prose_flex_items(slice, p, font, space_w, trail, can_draft, chip_reply, file_menu_owner, link_status,side));
                 }
             }
             InlinePiece::Math { alt, src, baseline } => {
@@ -1490,11 +1551,11 @@ fn render_inline_math_para(
                     });
                 let mut unit = row().items_center();
                 if let Some(pre) = pending_prefix.take() {
-                    unit = unit.children(prose_flex_items(&pre, p, font, space_w, false, can_draft, chip_reply, file_menu_owner));
+                    unit = unit.children(prose_flex_items(&pre, p, font, space_w, false, can_draft, chip_reply, file_menu_owner, link_status,side));
                 }
                 unit = unit.child(img_el);
                 if let Some(suf) = suffix {
-                    unit = unit.children(prose_flex_items(&suf, p, font, space_w, false, can_draft, chip_reply, file_menu_owner));
+                    unit = unit.children(prose_flex_items(&suf, p, font, space_w, false, can_draft, chip_reply, file_menu_owner, link_status,side));
                 }
                 if after_space {
                     unit = unit.mr(space_w);
@@ -1618,11 +1679,11 @@ pub(super) const REPLY_FLOW: rune_kit::markdown::BlockFlow = rune_kit::markdown:
 };
 
 fn reply_markdown(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures_linked: bool, p: &Palette) -> El {
-    reply_markdown_at(s, body, live, copy, can_draft, pictures_linked, p, &mut 0, false)
+    reply_markdown_at(s, body, live, copy, can_draft, pictures_linked, p, &mut 0, false,None)
 }
 
 fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures_linked: bool, p: &Palette,
-    code_offset: &mut usize, more_reply: bool) -> El {
+    code_offset: &mut usize, more_reply: bool, side:Option<&crate::beside::BesideFiles>) -> El {
     let chip_reply = body_key(body);
     let feedback = s.copy_feedback.clone();
     let crate::markdown_prep::Prepared {
@@ -1641,7 +1702,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     }
     let diagram_tabs = s.diagram_code_tab.clone();
     let image_cache = s.image_cache.clone();
-    let pictures = crate::step_pictures::reply_pictures(s, &prepared);
+    let pictures = if side.is_some(){Default::default()}else{crate::step_pictures::reply_pictures(s,&prepared)};
     // The pictures its links name, once the reply is final: nothing is read while the words are arriving (1 Dec 2026).
     // Only a teammate's reply in its thread has the strip; anywhere else the same words ask for nothing.
     let link_pictures = if live || !pictures_linked { Vec::new() } else { crate::step_pictures::link_pictures(s, body) };
@@ -1655,7 +1716,9 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
     let page = *p;
     let secondary = p.secondary;
 
-    let file_menu_owner = inline_file_menu::owner(s);
+    let file_menu_owner = if side.is_some(){None}else{inline_file_menu::owner(s)};
+    let link_status=crate::pull_request_chip::reply_statuses(s,body,p);
+    let side_page_controls = side.is_none();
     let render_md_chunk = |chunk: String, chunk_base: usize| -> El {
         let frame_palette = page;
         let picture_palette = page;
@@ -1668,6 +1731,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
         let framed = framed.clone();
         let link_refusals = link_refusals.clone();
         let file_menu_owner = file_menu_owner.clone();
+        let link_side=side.cloned();
         Markdown::new(chunk)
             .prose_lines()
             .prose_paragraph_gaps()
@@ -1677,7 +1741,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                 file_label_menu(s, file_menu_owner.as_ref(), id, at);
             })
             .passive_links(move |url, base| file_label(url, base, secondary))
-            .on_link_tx(move |s: &mut State, url, tx| handle_reply_link(s, url, can_draft, chip_reply, tx))
+            .on_link_tx(move |s: &mut State, url, tx| handle_scoped_reply_link(s,url,can_draft,chip_reply,tx,link_side.as_ref()))
             // Where a web link really goes, under the pointer, so its label cannot lie about it (linkHost).
             // A link to a local picture the host would not draw says why (1 Dec 2026, step_pictures::link_picture).
             .link_help(move |url| {
@@ -1688,6 +1752,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
             })
             // The same host in the line, muted, when the link's own words do not name it (ThreadItems.tsx:85-94).
             .link_note(crate::markdown_prep::link_host_note)
+            .link_status(link_status.clone())
             // A table's status as a chip, a colour code's swatch (statusChips.ts, hexColourOf).
             .link_style(move |url| crate::markdown_prep::reply_link_look(url, dark))
             .image_frame(move |shown, frame| {
@@ -1716,10 +1781,11 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
             .highlight(move |language, code| highlight_reply_code(live, language, code))
             .diagram_frame({
                 let tabs = diagram_tabs.clone();
+                let side_key=side.map(|side|side.key_prefix());
                 let palette = page;
                 move |card, frame| {
                     let index = reply_base + chunk_base + frame.index;
-                    let key = body_key(frame.source);
+                    let key = side_key.as_ref().map_or_else(||body_key(frame.source),|scope|body_key(&format!("{scope}/{}",frame.source)));
                     let code_on = tabs.get(&key).copied().unwrap_or(false);
                     let kind = crate::diagram::diagram_kind_words(crate::diagram::diagram_kind_of(
                         frame.source,
@@ -1881,7 +1947,7 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                         .h(type_::REPLY_CODE_BADGE.line_height + 4.0)
                         .pin(None, Some(7.0), Some(right), None).gap(gap).center_y();
                     let mut width = copy_width;
-                    if let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, index, p) {
+                    if side_page_controls && let Some(open_page) = crate::reply_page_ui::control(frame.source, frame.language, frame.open, index, p) {
                         width += rune::text::measure(crate::reply_page_ui::OPEN_THE_PAGE, &[], type_::LABEL, None).0 + gap;
                         controls = controls.child(open_page);
                     }
@@ -1933,6 +1999,8 @@ fn reply_markdown_at(s: &State, body: &str, live: bool, copy: bool, can_draft: b
                         can_draft,
                         chip_reply,
                         file_menu_owner.as_ref(),
+                        &link_status,
+                        side,
                     )
                 ),
             };

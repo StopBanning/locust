@@ -448,7 +448,7 @@ impl Renderer {
             r = r.child(
                 // Clipped: a word wider than a shrunk column (or a row still streaming in) must
                 // not run into the next column.
-                cell.pl(self.pad_left(j, pad_x)).pr(pad_x).py(pad_y).clip_soft(0.0).child(self.select_inline(content, inl, maps.get(j))),
+                cell.pl(self.pad_left(j, pad_x)).pr(pad_x).py(pad_y).clip_soft(0.0).child(self.select_inline(content, inl, maps.get(j), font.size)),
             );
         }
         r
@@ -486,7 +486,8 @@ impl Renderer {
             self.s.table_flush_left,
             (link_styles, rune::text::font_epoch()),
         ));
-        if let Some(hit) = WIDTHS.with_borrow_mut(|c| c.get(&key).cloned()) {
+        let with_status=t.head.iter().chain(rows.iter().flatten()).any(|i| i.spans.iter().any(|s|matches!(s.2,Style::LinkStatus)));
+        if !with_status && let Some(hit) = WIDTHS.with_borrow_mut(|c| c.get(&key).cloned()) {
             return hit;
         }
         // Each line's widest cell per column, the header's apart from the body's: their
@@ -501,7 +502,12 @@ impl Renderer {
                     let spans = self.spans(inl, font);
                     // Unrounded, as a browser's table layout sums them; a hair over, so a cell at
                     // its column's natural width never wraps its last word.
-                    let (min, max) = rune::text::content_widths(&inl.text, &spans, font);
+                    let (min, max) = if let Some(status)=self.link_status.as_ref().filter(|_|inl.spans.iter().any(|x|matches!(x.2,Style::LinkStatus))) {
+                        let measured=link_notes::wire_statuses(rich(inl.text.clone(),spans.clone()).font(font),inl,font.size,status);
+                        rune::text::inline_content_widths(&measured).expect("the same measured cell text")
+                    }else{
+                        rune::text::content_widths(&inl.text, &spans, font)
+                    };
                     natural[j] = natural[j].max(max + 0.01);
                     fit[j] = fit[j].max(min + 0.01);
                 }
@@ -522,7 +528,7 @@ impl Renderer {
                 .collect()
         };
         let cols = Rc::new(Columns { natural: padded(&head_natural, &body_natural), min: padded(&head_min, &body_min), fit: padded(&head_fit, &body_fit) });
-        WIDTHS.with_borrow_mut(|c| c.insert(key, cols.clone(), 12 * n + 64));
+        if !with_status { WIDTHS.with_borrow_mut(|c| c.insert(key, cols.clone(), 12 * n + 64)); }
         cols
     }
 }

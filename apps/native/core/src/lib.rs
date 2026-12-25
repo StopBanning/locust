@@ -624,6 +624,8 @@ mod recorded_routes_tests;
 #[cfg(test)]
 mod recorded_words_tests;
 #[cfg(test)]
+mod recorded_steps_tests;
+#[cfg(test)]
 mod recorded_cost_tests;
 #[cfg(test)]
 mod recorded_failure_tests;

@@ -1,4 +1,4 @@
-//! C-like languages: JavaScript, TypeScript, JSX, JSON, Rust, Swift and Go.
+//! C-like languages: JavaScript, TypeScript, JSX, JSON, Rust, Swift, Go, C, C++, C#, Java and Kotlin.
 
 use super::*;
 
@@ -39,6 +39,26 @@ const GO_TYPES: &[&str] = &[
     "int32", "int64", "rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
 ];
 const GO_CONSTANTS: &[&str] = &["true", "false", "nil", "iota"];
+const C_KEYWORDS: &[&str] = &[
+    "auto", "break", "case", "const", "continue", "default", "do", "else", "enum", "extern", "for", "goto", "if", "inline", "register", "restrict", "return", "sizeof", "static", "struct", "switch", "typedef", "union", "volatile", "while", "_Alignas", "_Alignof", "_Atomic", "_Generic", "_Noreturn", "_Static_assert", "_Thread_local",
+];
+const C_TYPES: &[&str] = &["void", "char", "short", "int", "long", "float", "double", "signed", "unsigned", "_Bool", "_Complex", "bool", "size_t", "ptrdiff_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t"];
+const C_CONSTANTS: &[&str] = &["true", "false", "NULL", "nullptr"];
+const CPP_KEYWORDS: &[&str] = &[
+    "alignas", "alignof", "asm", "class", "concept", "consteval", "constexpr", "constinit", "const_cast", "co_await", "co_return", "co_yield", "decltype", "delete", "dynamic_cast", "explicit", "export", "friend", "import", "module", "mutable", "namespace", "new", "noexcept", "operator", "private", "protected", "public", "reinterpret_cast", "requires", "static_assert", "static_cast", "template", "this", "thread_local", "throw", "try", "catch", "typeid", "typename", "using", "virtual", "override", "final",
+];
+const CPP_TYPES: &[&str] = &["void", "char", "char8_t", "char16_t", "char32_t", "wchar_t", "short", "int", "long", "float", "double", "signed", "unsigned", "bool", "size_t", "ptrdiff_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t"];
+const JAVA_KEYWORDS: &[&str] = &[
+    "abstract", "assert", "break", "case", "catch", "class", "const", "continue", "default", "do", "else", "enum", "extends", "final", "finally", "for", "goto", "if", "implements", "import", "instanceof", "interface", "native", "new", "package", "private", "protected", "public", "record", "return", "sealed", "static", "strictfp", "super", "switch", "synchronized", "this", "throw", "throws", "transient", "try", "var", "volatile", "while", "yield", "permits",
+];
+const JAVA_TYPES: &[&str] = &["boolean", "byte", "char", "double", "float", "int", "long", "short", "void"];
+const KOTLIN_KEYWORDS: &[&str] = &[
+    "as", "break", "class", "continue", "do", "else", "for", "fun", "if", "in", "interface", "is", "object", "package", "return", "super", "this", "throw", "try", "typealias", "val", "var", "when", "while", "by", "catch", "constructor", "delegate", "finally", "get", "import", "init", "set", "where", "actual", "abstract", "annotation", "companion", "const", "crossinline", "data", "enum", "expect", "external", "final", "infix", "inline", "inner", "internal", "lateinit", "noinline", "open", "operator", "out", "override", "private", "protected", "public", "reified", "sealed", "suspend", "tailrec", "vararg",
+];
+const CSHARP_KEYWORDS: &[&str] = &[
+    "abstract", "as", "async", "await", "base", "break", "case", "catch", "checked", "class", "const", "continue", "default", "delegate", "do", "else", "enum", "event", "explicit", "extern", "finally", "fixed", "for", "foreach", "goto", "if", "implicit", "in", "interface", "internal", "is", "lock", "namespace", "new", "operator", "out", "override", "params", "private", "protected", "public", "readonly", "record", "ref", "required", "return", "sealed", "sizeof", "stackalloc", "static", "struct", "switch", "this", "throw", "try", "typeof", "unchecked", "unsafe", "using", "virtual", "volatile", "while", "var", "yield", "get", "set", "init", "where", "with",
+];
+const CSHARP_TYPES: &[&str] = &["bool", "byte", "sbyte", "char", "decimal", "double", "float", "int", "uint", "nint", "nuint", "long", "ulong", "short", "ushort", "object", "string", "void", "dynamic"];
 const BOOLS: &[&str] = &["true", "false"];
 const JSON_CONSTANTS: &[&str] = &["true", "false", "null"];
 const SWIFT_CONSTANTS: &[&str] = &["true", "false", "nil"];
@@ -66,6 +86,11 @@ pub(super) fn c_like(s: &[u8], mut i: usize, end: usize, lang: Lang, out: &mut O
         Lang::Rust => (RUST_KEYWORDS, &[], RUST_TYPES, BOOLS),
         Lang::Swift => (SWIFT_KEYWORDS, &[], &[], SWIFT_CONSTANTS),
         Lang::Go => (GO_KEYWORDS, &[], GO_TYPES, GO_CONSTANTS),
+        Lang::C => (C_KEYWORDS, &[], C_TYPES, C_CONSTANTS),
+        Lang::Cpp => (C_KEYWORDS, CPP_KEYWORDS, CPP_TYPES, C_CONSTANTS),
+        Lang::Csharp => (CSHARP_KEYWORDS, &[], CSHARP_TYPES, JSON_CONSTANTS),
+        Lang::Java => (JAVA_KEYWORDS, &[], JAVA_TYPES, JSON_CONSTANTS),
+        Lang::Kotlin => (KOTLIN_KEYWORDS, &[], &[], JSON_CONSTANTS),
         _ => (&[], &[], &[], JSON_CONSTANTS),
     };
     // Whether the last token ends an expression (a name, literal or closing bracket).
@@ -77,10 +102,12 @@ pub(super) fn c_like(s: &[u8], mut i: usize, end: usize, lang: Lang, out: &mut O
     let mut sig_next = false;
     let mut sig: Option<u32> = None;
     let mut want_param = false;
+    let mut line_start = true;
     while i < end && !out.full {
         let b = s[i];
         let start = i;
         if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            line_start |= b == b'\n';
             i += 1;
             continue;
         }
@@ -90,10 +117,29 @@ pub(super) fn c_like(s: &[u8], mut i: usize, end: usize, lang: Lang, out: &mut O
             continue;
         }
         if b == b'/' && at(s, i + 1, end) == b'*' {
-            i = block_comment_end(s, i + 2, end, matches!(lang, Lang::Rust | Lang::Swift));
+            i = block_comment_end(s, i + 2, end, matches!(lang, Lang::Rust | Lang::Swift | Lang::Kotlin));
             out.push(start, i, Comment);
             continue;
         }
+        if line_start && b == b'#' && matches!(lang, Lang::C | Lang::Cpp | Lang::Csharp) {
+            i += 1;
+            while matches!(at(s, i, end), b' ' | b'\t') { i += 1; }
+            let word = i;
+            i = ident_end(s, i, end, &[]);
+            out.push(start, i, Keyword);
+            if matches!(&s[word..i], b"include" | b"include_next") && matches!(lang, Lang::C | Lang::Cpp) {
+                while matches!(at(s, i, end), b' ' | b'\t') { i += 1; }
+                if at(s, i, end) == b'<' {
+                    let head=i; i += 1;
+                    while i < end && !matches!(s[i], b'>' | b'\n') { i += 1; }
+                    if at(s,i,end)==b'>' { i+=1; }
+                    out.push(head,i,String);
+                }
+            }
+            line_start=false;
+            continue;
+        }
+        line_start=false;
         let was_dot = after_dot;
         after_dot = false;
         let was_next = next;
@@ -119,10 +165,23 @@ pub(super) fn c_like(s: &[u8], mut i: usize, end: usize, lang: Lang, out: &mut O
                 out.push(start, i, Punctuation);
             }
             value = true;
-        } else if lang == Lang::Swift && starts(s, i, end, b"\"\"\"") {
+        } else if matches!(lang, Lang::Swift | Lang::Java | Lang::Kotlin | Lang::Csharp) && starts(s, i, end, b"\"\"\"") {
             i = find(s, i + 3, end, b"\"\"\"").map_or(end, |k| k + 3);
             out.push(start, i, String);
             value = true;
+        } else if lang == Lang::Csharp && starts(s, i, end, b"@\"") {
+            i += 2;
+            while i < end {
+                if s[i] == b'"' {
+                    i += 1;
+                    if at(s, i, end) != b'"' { break; }
+                }
+                i += 1;
+            }
+            out.push(start, i, String);
+            value=true;
+        } else if lang == Lang::Cpp && b == b'R' && let Some(e)=cpp_raw(s,i,end) {
+            i=e; out.push(start,i,String); value=true;
         } else if b == b'"' || (b == b'\'' && lang != Lang::Swift) {
             i = string_end(s, i, end, b, lang == Lang::Rust);
             let mut k = i;
@@ -156,7 +215,7 @@ pub(super) fn c_like(s: &[u8], mut i: usize, end: usize, lang: Lang, out: &mut O
             i = number_end(s, i, end);
             out.push(start, i, Number);
             value = true;
-        } else if (b == b'@' && matches!(lang, Lang::Ts | Lang::Tsx | Lang::Js | Lang::Swift)) || (b == b'#' && lang == Lang::Swift) {
+        } else if (b == b'@' && matches!(lang, Lang::Ts | Lang::Tsx | Lang::Js | Lang::Swift | Lang::Java | Lang::Kotlin)) || (b == b'#' && lang == Lang::Swift) {
             i = ident_end(s, i + 1, end, &[]);
             out.push(start, i, Keyword);
             value = false;
@@ -182,7 +241,7 @@ pub(super) fn c_like(s: &[u8], mut i: usize, end: usize, lang: Lang, out: &mut O
                 Some(Number)
             } else if is_word(w, keywords) || is_word(w, extra_keywords) {
                 value = is_word(w, VALUE_KEYWORDS);
-                if is_word(w, DEFINES_FUNCTION) {
+                if is_word(w, DEFINES_FUNCTION) || (lang == Lang::Kotlin && w == b"fun") {
                     next = Next::Function;
                 } else if is_word(w, DEFINES_TYPE) {
                     next = Next::Type;
@@ -193,7 +252,7 @@ pub(super) fn c_like(s: &[u8], mut i: usize, end: usize, lang: Lang, out: &mut O
             } else if param {
                 want_param = false;
                 Some(Parameter)
-            } else if was_next == Next::Function || (lang == Lang::Go && call) {
+            } else if was_next == Next::Function || (matches!(lang, Lang::Go | Lang::C | Lang::Cpp | Lang::Java | Lang::Csharp | Lang::Kotlin) && call) {
                 // Go capitalises exported functions, so a call is a call before it is a type.
                 sig_next = was_next == Next::Function && call;
                 Some(Function)
@@ -234,6 +293,21 @@ pub(super) fn utf8_len(lead: u8) -> usize {
         0xc0.. => 2,
         _ => 1,
     }
+}
+
+/// C++ raw literal: a delimiter at most 16 bytes followed by (body)delimiter".
+fn cpp_raw(s:&[u8], i:usize, end:usize)->Option<usize>{
+    if !starts(s,i,end,b"R\""){return None;}
+    let begin=i+2; let mut at=begin;
+    while at<end && at-begin<=16 && s[at]!=b'(' && !matches!(s[at],b' '|b'\t'|b'\n'|b'\r'|b')'|b'\\') { at+=1; }
+    if at==end || at-begin>16 || s[at]!=b'(' {return None;}
+    let delim=&s[begin..at];
+    for j in at+1..end {
+        if s[j]==b')' && starts(s,j+1,end,delim) && super::at(s,j+1+delim.len(),end)==b'"' {
+            return Some(j+2+delim.len());
+        }
+    }
+    Some(end)
 }
 
 /// Past a Rust `r"…"`, `r#"…"#`, `b"…"`, `br"…"` or `b'…'` literal starting at `i`.

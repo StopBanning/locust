@@ -113,7 +113,7 @@ pub(super) fn opened(s: &mut State) {
         // App.tsx:2336–2341: when the host grants a local page address the current file opens running.
         let prior = s.file_view_page.host.as_ref().map_or(0, |host| crate::invariants::lock(host).next);
         let wake = crate::invariants::lock(&s.browser.host).wake_first_tab.clone();
-        let mut fresh = Host { workspace: Some(place.folder.clone()), next: prior, wake_first_tab: wake, ..Default::default() };
+        let mut fresh = Host { workspace: Some(place.folder.clone()), data_root: s.data.as_ref().map(|store| store.root().to_path_buf()), next: prior, wake_first_tab: wake, ..Default::default() };
         let absolute = crate::file_menu::rooted_path(&place.path, place.folder.to_str());
         let Ok(tab) = fresh.add(Profile(None)) else { return };
         if let Err(why) = fresh.open_page(tab, Path::new(&absolute), &place.folder) {
@@ -139,7 +139,6 @@ pub(super) fn close(s: &mut State) {
         host.open = false;
         host.rect = [0.; 4];
         host.workspace = None;
-        host.preview = Default::default();
         #[cfg(target_os = "macos")]
         { s.file_view_page.sync_pending = true; }
     }
