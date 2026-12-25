@@ -2,10 +2,14 @@
 // second implementation of its cascade. Fake engine only.
 struct DRemoveEngine {
     calls:Mutex<Vec<String>>,
+    store:locust_core::store::Store,
 }
 impl locust_core::engine_api::EngineApi for DRemoveEngine {
     fn send(&self,_:locust_core::native::Send,_:locust_core::native::Origin)->Result<locust_core::engine::Started,String>{panic!("not a send")}
     fn stop(&self,id:&str)->Result<String,String>{
+        let roster=locust_core::people::team(&self.store).unwrap();
+        assert!(roster["teammates"].as_array().unwrap().iter().any(|row|row["teammateId"]=="t_first"),
+            "Stop must reach the engine before the taken-off-roster write");
         self.calls.lock().unwrap().push(id.to_owned());
         Err("fixture refused Stop".into())
     }
@@ -39,7 +43,7 @@ fn job221_d_browser_remove_stops_only_its_runs_and_uses_the_real_cascade() {
     locust_core::teammate_skills::add(&store,"t_first",&locust_core::tune::TuneSkill{
         name:"fixture-skill".into(),description:"When reading".into(),body:"Check.".into()},Some("cmp_fixture")).unwrap();
     let relay=FakeRelay::new();let mut rt=Box::new(headless_phone_window(store.clone(),&relay));
-    let engine=Arc::new(DRemoveEngine{calls:Mutex::default()});
+    let engine=Arc::new(DRemoveEngine{calls:Mutex::default(),store:store.clone()});
     rt.update(|s,_|{
         s.home.folder_path=Some(project.to_string_lossy().into_owned());
         s.teammates=crate::native::parse_roster(&team.to_string()).unwrap();
@@ -60,7 +64,7 @@ fn job221_d_browser_remove_stops_only_its_runs_and_uses_the_real_cascade() {
     desk_frame(&relay,&browser,3,json!([call("remove","teammates:remove",json!("t_first"))]));
     pump_until(&mut rt,"removal lands and Stop issued",|s|
         job219_desk_answer(&relay,&browser,"remove").is_some()&&
-        !engine.calls.lock().unwrap().is_empty()&&Arc::strong_count(&engine)==2&&!s.teammates.iter().any(|t|t.id=="t_first"));
+        !engine.calls.lock().unwrap().is_empty()&&!s.teammates.iter().any(|t|t.id=="t_first"));
     assert_eq!(job219_read_value(&relay,&browser,"remove"),json!({"ok":true,"data":{}}));
     assert_eq!(&*engine.calls.lock().unwrap(),&["m_d_removed".to_owned()]);
     let kept=locust_core::people::team(&store).unwrap();

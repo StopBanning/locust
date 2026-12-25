@@ -2458,19 +2458,19 @@ pub(super) fn remove_on_disk(store:&crate::store::Store,id:&str,demo:bool,
     let theirs: std::collections::HashSet<String> = file["missionOwners"].as_object().into_iter().flatten()
         .filter(|(_, who)| who.as_str() == Some(id)).map(|(mission, _)| mission.clone()).collect();
     if !demo && !theirs.is_empty() {
-        // The engine may be another process: asked off the window's thread, with the names read before they are gone.
-        std::thread::spawn(move || {
-            let engine: &dyn locust_core::engine_api::EngineApi = match &stand_in {
-                Some(engine)=>engine.as_ref(),None=>locust_core::engine_api::api(),
-            };
-            // A refused/unavailable Stop does not make a removal wait
-            // (App.tsx:7157–7172); an unknown list is not a known idle one.
-            if let Ok(running)=engine.running_now() {
-                for run in running.iter().filter(|run| theirs.contains(*run)) {
-                    let _ = engine.stop(run);
-                }
+        // Electron dispatches Stop before the removal IPC (App.tsx:7142–7149).
+        // The native engine exposes a synchronous port, not a fire-and-forget
+        // one. This is the shared removal WORKER, never the window thread:
+        // invoke Stop here so its request cannot race the profile deletion.
+        // Refused/unavailable Stop still does not veto removal, as in Electron.
+        let engine: &dyn locust_core::engine_api::EngineApi = match &stand_in {
+            Some(engine)=>engine.as_ref(),None=>locust_core::engine_api::api(),
+        };
+        if let Ok(running)=engine.running_now() {
+            for run in running.iter().filter(|run| theirs.contains(*run)) {
+                let _ = engine.stop(run);
             }
-        });
+        }
     }
     people::remove_teammate(store, id)?;
     Ok(own)
