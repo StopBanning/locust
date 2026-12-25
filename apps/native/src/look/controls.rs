@@ -252,15 +252,6 @@ pub fn card(l: &Look, title: &str, body: &str, tone: CardTone) -> El {
 
 /// `.lc-switch`: a 32 by 18 track with 2 of padding and a 14 knob, off on a faint fill and on in ivory.
 pub fn switch(l: &Look, on: bool, label: &str, disabled: bool) -> El {
-    switch_surface(l, on, label, disabled, true)
-}
-
-/// .lc-memory__switch (shell.css:3820–3843): same track/knob, no off-hover wash.
-pub(crate) fn memory_switch(l: &Look, on: bool, label: &str, disabled: bool) -> El {
-    switch_surface(l, on, label, disabled, false)
-}
-
-fn switch_surface(l: &Look, on: bool, label: &str, disabled: bool, off_hover: bool) -> El {
     let ease_out = Easing::cubic(0.22, 0.8, 0.24, 1.0);
     let ink_motion = Curve::tween(crate::look::motion::SWITCH_HOVER_SECONDS, ease_out);
     let slide = Curve::tween(crate::look::motion::SWITCH_KNOB_SLIDE_SECONDS, ease_out);
@@ -289,7 +280,7 @@ fn switch_surface(l: &Look, on: bool, label: &str, disabled: bool, off_hover: bo
         .child(knob);
     if disabled {
         e = e.opacity(0.45);
-    } else if !on && off_hover {
+    } else if !on {
         // `button.lc-switch:hover:not(:disabled):not(.is-on) { background: var(--lc-switch-off-hover) }`
         // (shell.css:18814–18819; the curve is tokens.css:784).
         e = e.hover(over_to(l.c("switch-off"), l.c("switch-off-hover"))).hover_motion(ink_motion, ink_motion);

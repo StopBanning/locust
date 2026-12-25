@@ -571,15 +571,3 @@ fn the_meta_shows_the_writers_face_and_opens_the_conversation() {
     assert_eq!(open.text.as_deref(), Some("Open the conversation"));
     assert!(inside(meta.rect, open.rect));
 }
-
-#[test]
-fn job231_d_disabled_memory_track_is_not_the_settings_hover_switch() {
-    let mut memory=kept("m","A made-up memory.");
-    memory["enabled"]=json!(false);
-    let mut rt=draw(screen_state(vec![memory]));
-    let r=info(&rt,"memory-switch-m").rect;
-    rt.pointer_move(r[0]+r[2]/2.0,r[1]+r[3]/2.0);
-    rt.frame(0.05);rt.settle_all();rt.frame(0.2);
-    assert_eq!(info(&rt,"memory-switch-m").fill,look().c("switch-off"));
-    assert_eq!(info(&rt,"memory-switch-m").hover,1.0);
-}
