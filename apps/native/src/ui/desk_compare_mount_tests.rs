@@ -328,10 +328,22 @@ fn job223_browser_rerun_checks_only_its_recorded_child_and_shares_the_operation(
     let (mut rt,browser)=compare_pair(store.clone(),&folder,&relay,engine.clone());
     let origin=job223_scored_origin(&mut rt,&relay,&browser);
     let other=root.0.join("other");std::fs::create_dir(&other).unwrap();
+    std::fs::write(folder.join("own.txt"),"origin bytes").unwrap();
+    std::fs::write(other.join("other.txt"),"other bytes").unwrap();
+    // No linked child yet: its own workspace/recovery checks cannot mask
+    // a bypass of the scored origin's project admission.
+    let index=store.root().join("compares.json");
+    let before=std::fs::read(&index).unwrap();
+    assert!(CompareStore::from_store(&store).unwrap().get(&origin).unwrap().unwrap().reruns.is_empty());
     rt.update(|s,_|{s.home.folder_path=Some(other.to_string_lossy().into_owned());mirror_desk(s);});
     let wrong=compare_call(&mut rt,&relay,&browser,4,"compare:rerun",json!([origin,1,true]));
     assert_eq!(wrong["ok"],false,"{wrong}");
     assert_eq!(engine.sends.lock().unwrap().len(),3);
+    assert_eq!(std::fs::read(&index).unwrap(),before,"a wrong-project Run again must create no comparison");
+    assert_eq!(std::fs::read(folder.join("own.txt")).unwrap(),b"origin bytes");
+    assert_eq!(std::fs::read(other.join("other.txt")).unwrap(),b"other bytes");
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(),1);
+    assert_eq!(std::fs::read_dir(&other).unwrap().count(),1);
     rt.update(|s,_|{s.home.folder_path=Some(folder.to_string_lossy().into_owned());mirror_desk(s);});
     let start=compare_call(&mut rt,&relay,&browser,5,"compare:rerun",json!([origin,1,true]));
     assert_eq!(start["ok"],true,"{start}");
