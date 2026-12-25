@@ -710,18 +710,18 @@ pub(super) fn reply(s: &State, body: &str, live: bool, p: &Palette) -> El {
 /// A reply, with Copy under it only when `copy` (the turn's last reply, `speech_runs::last_speech`). Its status chips
 /// are only drawn: this is a reply with no box to write into (a file preview).
 pub(super) fn reply_with_copy(s: &State, body: &str, live: bool, copy: bool, p: &Palette) -> El {
-    reply_with(s, body, live, copy, false, false, p,None)
+    reply_with(s, body, live, copy, false, false, p)
 }
 
 /// A reply in a conversation's thread, which has the box: a status chip in it can be changed (StatusChip.tsx, 0.733).
 /// It is the one reply with a strip of the pictures its links name (Thread.tsx:338 on Electron main, 3dd0bca, is the
 /// only `AgentText` given `pictures`): a document, a file or a cloud answer drawn the same way reads none.
 pub(super) fn reply_in_thread(s: &State, body: &str, live: bool, copy: bool, p: &Palette) -> El {
-    reply_with(s, body, live, copy, true, true, p,None)
+    reply_with(s, body, live, copy, true, true, p)
 }
 
 pub(super) fn reply_beside(s:&State,body:&str,live:bool,p:&Palette,side:&crate::beside::BesideFiles)->El{
-    reply_with(s,body,live,false,false,false,p,Some(side))
+    reply_with_at(s,body,live,false,false,false,p,Some(side))
 }
 
 /// A status in a teammate's tracker, being changed: the reply it is in, its tone now, and the row it names.
@@ -821,7 +821,10 @@ fn status_menu(s: &State, change: &StatusChange, p: &Palette) -> El {
     crate::window_glass::frosted_surface(s, p.dark, strip)
 }
 
-fn reply_with(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures: bool, p: &Palette, side:Option<&crate::beside::BesideFiles>) -> El {
+fn reply_with(s:&State,body:&str,live:bool,copy:bool,can_draft:bool,pictures:bool,p:&Palette)->El{
+    reply_with_at(s,body,live,copy,can_draft,pictures,p,None)
+}
+fn reply_with_at(s: &State, body: &str, live: bool, copy: bool, can_draft: bool, pictures: bool, p: &Palette, side:Option<&crate::beside::BesideFiles>) -> El {
     let mut out = col().w_full().gap(8.0);
     let mut start = 0;
     let mut offset = 0;

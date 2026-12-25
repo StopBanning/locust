@@ -191,3 +191,31 @@ fn its_steps_open_without_changing_the_middle_fold() {
     assert_eq!(rt.state.activity_open.get(&middle_key),Some(&false));
     assert!(rt.elements().iter().any(|e| !e.exiting && e.text.as_deref().is_some_and(|t|t.contains("git status"))),"the real command is shown under the step");
 }
+
+/// The same spelling in two folders is two files. A press beside reads
+/// that turn's own command.cwd, not the currently selected conversation.
+#[test]
+fn beside_reply_link_reads_only_its_recorded_folder() {
+    let mut record=Record::new();
+    let side=record.dir.join("side");
+    let middle=record.dir.join("middle");
+    std::fs::create_dir(&side).unwrap();
+    std::fs::create_dir(&middle).unwrap();
+    std::fs::write(side.join("notes.md"),"Words in the side conversation.").unwrap();
+    std::fs::write(middle.join("notes.md"),"Words in the middle conversation.").unwrap();
+    record.lines[0]["metadata"]["command"]=json!({"cwd":side});
+    record.says("[Read the note](notes.md)",true);
+    record.event("run.completed",json!({}));
+    let (mut rt,woke)=window(&record);
+    rt.state.teammates[0].folder=Some(middle.to_string_lossy().into_owned());
+    landed(&mut rt,&woke);
+    let link=rt.elements().into_iter().find(|e|!e.exiting&&e.text.as_deref()==Some("Read the note")).expect("drawn reply link");
+    let (x,y)=(link.rect[0]+link.rect[2]/2.0,link.rect[1]+link.rect[3]/2.0);
+    rt.pointer_down(x,y);
+    rt.pointer_up(x,y);
+    crate::reply_actions::wait_for_file_open_test(&mut rt.state);
+    let (target,words)=rt.state.file_view.as_ref().expect("the actual reply link opens a viewer");
+    assert_eq!(target.path,"notes.md");
+    assert_eq!(words.as_ref().unwrap(),"Words in the side conversation.");
+    assert_eq!(rt.state.file_view_folder.as_ref().unwrap().canonicalize().unwrap(),side.canonicalize().unwrap());
+}
