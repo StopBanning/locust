@@ -28,7 +28,7 @@ fn teammate(root: &Path) -> Teammate {
     }
 }
 
-fn window() -> (Dirs, Store, Runtime<State>) {
+fn window_state() -> (Dirs, Store, State) {
     let root = std::env::temp_dir().join(format!(
         "locust-compare-drive-{}-{}",
         std::process::id(),
@@ -67,9 +67,21 @@ fn window() -> (Dirs, Store, Runtime<State>) {
         },
     ];
     apply_team(&mut s, vec![teammate(&root)]);
-    let mut rt = Runtime::new(s, view, (1280.0, 820.0), Env::new(true, 1.0));
+    (Dirs(root), store, s)
+}
+
+fn window() -> (Dirs, Store, Runtime<State>) {
+    let (dirs,store,s)=window_state();
+    let mut rt=Runtime::new(s,view,(1280.0,820.0),Env::new(true,1.0));
     rt.frame(0.0);
-    (Dirs(root), store, rt)
+    (dirs,store,rt)
+}
+
+fn boxed_window() -> (Dirs,Store,Box<Runtime<State>>){
+    let (dirs,store,s)=window_state();
+    let mut rt=Box::new(Runtime::new(s,view,(1280.0,820.0),Env::new(true,1.0)));
+    rt.frame(0.0);
+    (dirs,store,rt)
 }
 
 fn fake(script: &str, scenario: &str) -> Option<(PathBuf, Vec<String>)> {
@@ -2093,7 +2105,7 @@ fn job221_window_keep_cannot_pass_a_browser_held_operation(){
 #[test]
 fn job223_compare_unknown_reopen_button_does_not_send(){
     use locust_core::compare::{CompareRoute,CompareStore,CreateCompareInput,UNKNOWN_COMPARISON,ACKNOWLEDGED_UNKNOWN};
-    let (_dirs,store,rt)=window();let mut rt=Box::new(rt);
+    let (_dirs,store,mut rt)=boxed_window();
     let compare=CompareStore::from_store(&store).unwrap().create(CreateCompareInput{
         teammate_id:None,prompt:"Compare".into(),routes:vec![CompareRoute::new("codex","a"),CompareRoute::new("claude","b")],
         changes:false,changes_in:None,blind:false,base:None,rerun_of:None
