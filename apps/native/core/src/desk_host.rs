@@ -13,8 +13,8 @@ use crate::desk_snapshot::{
 };
 use crate::voice_desk::{self, DeskVoice};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock, mpsc, atomic::{AtomicBool, Ordering}};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc, atomic::{AtomicBool, Ordering}};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MISSION_APPROVAL_CHANNEL: &str = "mission-approval:request";
@@ -279,20 +279,134 @@ const READ_WORKERS: usize = 4;
 const CALL_QUEUE: usize = 200;
 /// Asked of a run that is already going, so they never wait behind other actions.
 const URGENT: &[&str] = &["codex-mission:cancel", "mission-approval:decide", "background:stop", "own-commands:stop", "compare:rerun-stop"];
-/// These answer only when a model has finished, up to four minutes later. Each holds its own comparison or its
-/// conversation's own draft place meanwhile, so nothing else needs their place in the order.
-const SLOW: &[&str] = &["compare:draft-points", "compare:judge", "folder:commit-draft"];
-const SLOW_WORKERS: usize = 2;
+/// Explicit comparison IDs own a checked comparison operation. These
+/// can wait for copies, starts, stops, checks or model output; the same
+/// comparison keeps its accepted order, while another comparison need
+/// not wait for that model's draft. A fresh compare:start has no recorded
+/// id/project binding yet, and stays on the ordinary ordered lane.
+const COMPARE_WORK: &[&str] = &[
+    "compare:draft-points", "compare:judge", "compare:ask", "compare:keep",
+    "compare:retry", "compare:add-model", "compare:rerun", "compare:rerun-checked",
+];
+const COMPARE_WORKERS: usize = 2;
+
+/// Real readers with a network/child, repository or potentially large
+/// filesystem read. A blocked GitHub, PDF or import does not use up the
+/// four slots needed for the window's ordinary presentation receipts.
+const IO_READ: &[&str] = &[
+    "github-issues:list", "github-issues:open", "github:pull-link", "github:issue-link",
+    "folder:pull-request", "folder:repository", "folder:changes", "folder:diff",
+    "worktrees:review", "worktrees:turn-diff", "worktrees:land-preview",
+    "compare:changes", "compare:in-place",
+    "skill-library:preview", "session-import:list", "pets:thumbnail",
+    "workspace:files", "workspace:text", "workspace:image", "pdf:pages",
+    "teammate:setup", "teammates:spend", "usage:read",
+];
+const IO_READ_WORKERS: usize = 2;
+
+/// A slow callback in a Take/Hello frame must not retain the frame
+/// reader. These mutations stay in the ordinary FIFO: e.g. a Send and
+/// newly chosen project, or two operations on the person's checkout, are
+/// not interchangeable. Urgent exact-run actions still pass that FIFO.
+const ORDERED_WAIT: &[&str] = &[
+    "codex-mission:start", "mission:hand-off", "mission:resume", "mission:carry-on",
+    "compare:start", "folder:commit", "worktrees:land", "worktrees:resolve",
+    "routines:create", "routines:update", "routines:remove", "routines:run",
+    "routines:settle", "routine:recovery", "rooms:post", "teammates:tag",
+    "teammates:remove", "mission:delete", "mission:restore", "turn-undo:undo",
+    "queued-messages:write", "workspace:paste", "workspace:download", "folder:switch",
+];
+
+fn takes_time(channel: &str) -> bool {
+    channel == "folder:commit-draft" || COMPARE_WORK.contains(&channel)
+        || IO_READ.contains(&channel) || ORDERED_WAIT.contains(&channel)
+        || URGENT.contains(&channel)
+}
+
+fn comparison_key(channel: &str, args: &[DeskValue]) -> String {
+    let id = match (channel, args.first()) {
+        ("compare:ask" | "compare:keep" | "compare:retry" | "compare:rerun" | "compare:rerun-checked", Some(DeskValue::Json(Value::String(id)))) => Some(id.as_str()),
+        (_, Some(DeskValue::Json(value))) => value["compareId"].as_str(),
+        _ => None,
+    };
+    // Only the exact checked id can select a mutation in the adapter.
+    // Malformed calls still go through it, with no arbitrary lane key.
+    id.filter(|id| id.strip_prefix("cmp_").is_some_and(|s|(1..=40).contains(&s.len()) && s.bytes().all(|b|b.is_ascii_alphanumeric())))
+        .unwrap_or("").to_owned()
+}
 type Job = Box<dyn FnOnce() + Send>;
 struct Work {
     run: Job,
     done: mpsc::Sender<()>,
 }
+/// One bounded FIFO with at most two in-flight comparisons. The scheduler
+/// may skip a job whose own key is active, never an earlier job of the
+/// same key. No lock survives the callback; no thread per comparison.
+#[derive(Default)]
+struct CompareQueue {
+    jobs: VecDeque<(String, Work)>,
+    active: HashSet<String>,
+    closed: bool,
+}
+struct CompareWorkers {
+    state: Arc<(Mutex<CompareQueue>, Condvar)>,
+    workers: usize,
+}
+impl CompareWorkers {
+    fn new() -> Self {
+        let state = Arc::new((Mutex::new(CompareQueue::default()), Condvar::new()));
+        let mut workers = 0;
+        for _ in 0..COMPARE_WORKERS {
+            let shared = state.clone();
+            if std::thread::Builder::new().name("locust-desk-compare".into()).spawn(move || loop {
+                let (lock, wake) = &*shared;
+                let (key, Work { run, done }) = {
+                    let mut st = crate::invariants::lock(lock);
+                    loop {
+                        if let Some(at) = st.jobs.iter().position(|(key,_)|!st.active.contains(key)) {
+                            let (key,work) = st.jobs.remove(at).expect("queued comparison");
+                            st.active.insert(key.clone());
+                            break (key,work);
+                        }
+                        if st.closed && st.jobs.is_empty() { return; }
+                        st = wake.wait(st).unwrap_or_else(|e|e.into_inner());
+                    }
+                };
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+                {
+                    let mut st = crate::invariants::lock(lock);
+                    st.active.remove(&key);
+                }
+                wake.notify_all();
+                let _ = done.send(());
+            }).is_ok() { workers += 1; }
+        }
+        Self { state, workers }
+    }
+    fn submit(&self, key: String, work: Work) -> bool {
+        let (lock,wake)=&*self.state;
+        let mut st=crate::invariants::lock(lock);
+        if self.workers==0 || st.closed || st.jobs.len()>=CALL_QUEUE {return false;}
+        st.jobs.push_back((key,work));
+        wake.notify_all();
+        true
+    }
+}
+impl Drop for CompareWorkers {
+    fn drop(&mut self) {
+        let (lock,wake)=&*self.state;
+        crate::invariants::lock(lock).closed=true;
+        wake.notify_all();
+    }
+}
+
 struct CallWorkers {
     read: mpsc::SyncSender<Work>,
+    io_read: mpsc::SyncSender<Work>,
     act: mpsc::SyncSender<Work>,
     urgent: mpsc::SyncSender<Work>,
-    slow: mpsc::SyncSender<Work>,
+    compare: CompareWorkers,
+    draft: mpsc::SyncSender<Work>,
 }
 impl CallWorkers {
     fn lane(name: &str, count: usize) -> mpsc::SyncSender<Work> {
@@ -312,14 +426,17 @@ impl CallWorkers {
         send
     }
     fn new() -> Self {
-        Self { read: Self::lane("locust-desk-read", READ_WORKERS), act: Self::lane("locust-desk-act", 1),
-            urgent: Self::lane("locust-desk-stop", 1), slow: Self::lane("locust-desk-slow", SLOW_WORKERS) }
+        Self { read: Self::lane("locust-desk-read", READ_WORKERS), io_read: Self::lane("locust-desk-io-read", IO_READ_WORKERS),
+            act: Self::lane("locust-desk-act", 1), urgent: Self::lane("locust-desk-stop", 1),
+            compare: CompareWorkers::new(), draft: Self::lane("locust-desk-draft", 1) }
     }
-    fn submit(&self, access: DeskAccess, channel: &str, work: Work) -> bool {
+    fn submit(&self, access: DeskAccess, channel: &str, key: String, work: Work) -> bool {
         let lane = match access {
+            DeskAccess::Read if IO_READ.contains(&channel) => &self.io_read,
             DeskAccess::Read => &self.read,
             DeskAccess::Act if URGENT.contains(&channel) => &self.urgent,
-            DeskAccess::Act if SLOW.contains(&channel) => &self.slow,
+            DeskAccess::Act if COMPARE_WORK.contains(&channel) => return self.compare.submit(key,work),
+            DeskAccess::Act if channel=="folder:commit-draft" => &self.draft,
             DeskAccess::Act => &self.act,
         };
         lane.try_send(work).is_ok()
@@ -598,7 +715,7 @@ impl DeskHost {
                 let (go, turn) = mpsc::channel();
                 let (release, released) = mpsc::channel();
                 let (noted, _) = mpsc::channel();
-                let queued = workers.submit(access, channel, Work { done: noted, run: Box::new(move || {
+                let queued = workers.submit(access, channel, String::new(), Work { done: noted, run: Box::new(move || {
                     if go.send(()).is_ok() { let _ = released.recv(); }
                 }) });
                 drop(st);
@@ -614,12 +731,13 @@ impl DeskHost {
             return false;
         }
         let Some(handler) = handler else { return false; };
+        let key = if COMPARE_WORK.contains(&channel) {comparison_key(channel,&decoded_args)} else {String::new()};
         let call = PreparedCall { device: device.into(), id: id.into(), channel: channel.into(),
             access, epoch: epoch.clone(), live_epoch:st.live_epoch, window: win, event, args: decoded_args, handler };
         let context = self.call_context();
         // The nonblocking enqueue and admission share the lock: concurrent
         // frames cannot reverse two accepted mutations before the FIFO.
-        let queued = workers.submit(access, channel, Work { done: done.clone(), run: Box::new(move || {
+        let queued = workers.submit(access, channel, key, Work { done: done.clone(), run: Box::new(move || {
             context.run(call);
             if flush_on_answer { context.flush(); }
         }) });
@@ -787,7 +905,7 @@ impl DeskHost {
             asks.iter().filter(|ask| matches!(ask, DeskAsk::Call{channel,..}
                 if registry.contains_key(channel) || (self.voice.is_some() && voice_desk::handles(channel)))).count()
         };
-        let slow = asks.iter().any(|ask| matches!(ask, DeskAsk::Call { channel, .. } if SLOW.contains(&channel.as_str())));
+        let slow = asks.iter().any(|ask| matches!(ask, DeskAsk::Call { channel, .. } if takes_time(channel)));
         let parallel = calls > 1 || (send_ready && calls == 1 && (asks.len() == 1 || slow));
         let (done, finished) = mpsc::channel();
         let mut pending = 0;

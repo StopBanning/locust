@@ -631,3 +631,195 @@ fn job220_desk_live_frame_drops_refusal_if_browser_revoked_during_preflight() {
     assert_eq!(seen.load(Ordering::SeqCst),0);
     assert!(find_answer(&told.lock().unwrap(),"revoked").is_none());
 }
+
+// The paired frame worker, not a lane name, is the witness. Each held
+// callback announces entry before waiting on its test-owned release.
+mod job223_lanes {
+    use super::*;
+    use crate::phone_anywhere::DeskCallbacks;
+    use std::sync::mpsc;
+    use std::time::{Duration,Instant};
+    const WAIT: Duration=Duration::from_secs(30);
+
+    struct Rig {
+        host: Arc<DeskHost>,
+        heard: mpsc::Receiver<Vec<DeskTell>>,
+    }
+    impl Rig {
+        fn new(handlers: HashMap<String,DeskHandler>)->Self {
+            let (told,heard)=mpsc::channel();
+            let window=DeskWindow{destroyed:false,web_contents:DeskSender{id:1,main_frame_id:1,process_id:1,destroyed:false}};
+            let host=Arc::new(DeskHost::new(DeskHostDeps{
+                handlers:Arc::new(Mutex::new(handlers)),
+                window:Arc::new(move||Some(window.clone())),
+                tell:Arc::new(move|_,items|{let _=told.send(items.to_vec());true}),
+                cover:Arc::new(|_|{}),hello:Arc::new(||Ok(DeskHelloInfo{version:"1".into(),computer:"Desk".into(),theme:"dark".into()})),
+                waiting:Arc::new(Vec::new),changed:None,
+            }));
+            Self{host,heard}
+        }
+        fn call(id:&str,channel:&str,args:Value)->Value{
+            json!({"kind":"call","id":id,"channel":channel,"args":args.to_string()})
+        }
+        fn frame(&self,asks:Vec<Value>){
+            let host=self.host.clone();
+            let (returned,done)=mpsc::channel();
+            let worker=std::thread::spawn(move||{host.frame("browser",asks);let _=returned.send(());});
+            done.recv_timeout(WAIT).expect("paired frame reader must not wait on a held callback");
+            worker.join().unwrap();
+        }
+        fn answer(&self,id:&str){
+            let until=Instant::now()+WAIT;
+            loop{
+                let items=self.heard.recv_timeout(until.saturating_duration_since(Instant::now()))
+                    .unwrap_or_else(|_|panic!("{id} did not answer while the other callback was held"));
+                if let Some(answer)=find_answer(&items,id){
+                    assert!(matches!(answer,DeskTell::ResOk{..}),"{id} must succeed: {answer:?}");
+                    return;
+                }
+            }
+        }
+    }
+    fn immediate()->DeskHandler{Arc::new(|_,_|Ok(DeskValue::Json(json!(true))))}
+    fn held(name:&'static str,entered:mpsc::Sender<&'static str>)->(mpsc::Sender<()>,DeskHandler){
+        let (release,wait)=mpsc::channel();
+        let wait=Mutex::new(wait);
+        let callback=Arc::new(move|_:&DeskEvent,_:&[DeskValue]|{
+            let _=entered.send(name);
+            // A panicking witness drops release; the stand-in can unwind
+            // without leaving a test worker hung for the package lifetime.
+            wait.lock().unwrap().recv_timeout(WAIT+WAIT).map_err(|_|"Fixture released".to_owned())?;
+            Ok(DeskValue::Json(json!(name)))
+        });
+        (release,callback)
+    }
+
+    // Electron desk-host.ts:152–153 dispatches the frame's calls without
+    // holding unrelated replies behind a model. The exact comparison gate
+    // must still preserve its own browser's already accepted mutation order.
+    #[test]
+    fn job223_a1_comparison_calls_keep_their_own_fifo_without_holding_another_comparison() {
+        let (entered,heard)=mpsc::channel();
+        let (draft,draft_handler)=held("first A",entered.clone());
+        let (later,later_handler)=held("second A",entered.clone());
+        let (other,other_handler)=held("B",entered.clone());
+        let rig=Rig::new(HashMap::from([
+            ("compare:draft-points".into(),draft_handler),
+            ("compare:keep".into(),later_handler),
+            ("compare:add-model".into(),other_handler),
+            ("folder:commit-draft".into(),immediate()),
+            ("appearance:set".into(),immediate()),
+            ("codex-mission:cancel".into(),immediate()),
+        ]));
+        rig.frame(vec![json!({"kind":"take","id":"take"}),Rig::call("first","compare:draft-points",json!([{"compareId":"cmp_A"}]))]);
+        assert_eq!(heard.recv_timeout(WAIT),Ok("first A"));
+        // Same comparison first, then a different recorded comparison:
+        // the free worker must skip A's pending Keep without running it.
+        rig.frame(vec![Rig::call("second","compare:keep",json!(["cmp_A","a"])),
+                       Rig::call("other","compare:add-model",json!([{"compareId":"cmp_B"}]))]);
+        assert_eq!(heard.recv_timeout(WAIT),Ok("B"));
+        rig.frame(vec![Rig::call("commit","folder:commit-draft",json!([{}]))]);
+        rig.answer("commit");
+        rig.frame(vec![Rig::call("ordinary","appearance:set",json!(["dark"]))]);
+        rig.answer("ordinary");
+        rig.frame(vec![Rig::call("stop","codex-mission:cancel",json!([{}]))]);
+        rig.answer("stop");
+        // B has finished, but A's retry still must not leap over A's draft.
+        other.send(()).unwrap();
+        rig.answer("other");
+        assert!(heard.try_recv().is_err(),"the next call of A is still held by the first");
+        draft.send(()).unwrap();
+        assert_eq!(heard.recv_timeout(WAIT),Ok("second A"));
+        later.send(()).unwrap();
+        rig.answer("second");
+    }
+
+    #[test]
+    fn job223_a1_slow_read_flood_does_not_hold_the_window_reads_or_urgent_stop() {
+        let (entered,heard)=mpsc::channel();
+        let (gh,gh_handler)=held("gh",entered.clone());
+        let (pdf,pdf_handler)=held("pdf",entered.clone());
+        let (import,import_handler)=held("import",entered.clone());
+        let (skill,skill_handler)=held("skill",entered);
+        let rig=Rig::new(HashMap::from([
+            ("github-issues:list".into(),gh_handler),
+            ("pdf:pages".into(),pdf_handler),
+            ("session-import:list".into(),import_handler),
+            ("skill-library:preview".into(),skill_handler),
+            ("appearance:get".into(),immediate()),
+            ("codex-mission:cancel".into(),immediate()),
+        ]));
+        rig.frame(vec![json!({"kind":"take","id":"take"}),
+            Rig::call("gh","github-issues:list",json!([])),
+            Rig::call("pdf","pdf:pages",json!(["fixture.pdf"])),
+            Rig::call("import","session-import:list",json!([])),
+            Rig::call("skill","skill-library:preview",json!(["fixture"]))]);
+        let mut first=[heard.recv_timeout(WAIT).unwrap(),heard.recv_timeout(WAIT).unwrap()];
+        first.sort();
+        assert_eq!(first,["gh","pdf"],"the two bounded slow readers take the first work");
+        rig.frame(vec![Rig::call("appearance","appearance:get",json!([]))]);
+        rig.answer("appearance");
+        rig.frame(vec![Rig::call("stop","codex-mission:cancel",json!([{}]))]);
+        rig.answer("stop");
+        // No read or callback was bypassed or lost.
+        gh.send(()).unwrap();pdf.send(()).unwrap();
+        let mut second=[heard.recv_timeout(WAIT).unwrap(),heard.recv_timeout(WAIT).unwrap()];
+        second.sort();assert_eq!(second,["import","skill"]);
+        import.send(()).unwrap();skill.send(()).unwrap();
+    }
+
+    #[test]
+    fn job223_a1_a_slow_ordered_project_press_does_not_hold_the_paired_frame() {
+        let (entered,heard)=mpsc::channel();
+        let (git,git_handler)=held("git",entered.clone());
+        let (send,send_handler)=held("send",entered);
+        let rig=Rig::new(HashMap::from([
+            ("folder:commit".into(),git_handler),
+            ("codex-mission:start".into(),send_handler),
+            ("codex-mission:cancel".into(),immediate()),
+        ]));
+        // desk_access allows an ordinary commit only, not push/PR.
+        rig.frame(vec![json!({"kind":"take","id":"take"}),
+            Rig::call("git","folder:commit",json!(["Fixture commit","commit",["file.txt"]]))]);
+        assert_eq!(heard.recv_timeout(WAIT),Ok("git"));
+        rig.frame(vec![Rig::call("send","codex-mission:start",json!([{}]))]);
+        rig.frame(vec![Rig::call("stop","codex-mission:cancel",json!([{}]))]);
+        rig.answer("stop");
+        // Do not let a Send cross the preceding unbound project mutation.
+        assert!(heard.try_recv().is_err());
+        git.send(()).unwrap();
+        assert_eq!(heard.recv_timeout(WAIT),Ok("send"));
+        send.send(()).unwrap();
+        rig.answer("send");
+    }
+
+    // Rerun confirmation targets the original comparison, not the new
+    // measurement's id. Its Stop remains the exact urgent existing road.
+    #[test]
+    fn job223_a1_rerun_and_confirmation_share_the_original_comparison_lane() {
+        let (entered,heard)=mpsc::channel();
+        let (run,run_handler)=held("run",entered.clone());
+        let (checked,checked_handler)=held("checked",entered.clone());
+        let (other,other_handler)=held("other",entered);
+        let rig=Rig::new(HashMap::from([
+            ("compare:rerun".into(),run_handler),
+            ("compare:rerun-checked".into(),checked_handler),
+            ("compare:retry".into(),other_handler),
+            ("compare:rerun-stop".into(),immediate()),
+        ]));
+        rig.frame(vec![json!({"kind":"take","id":"take"}),Rig::call("run","compare:rerun",json!(["cmp_A",2,true]))]);
+        assert_eq!(heard.recv_timeout(WAIT),Ok("run"));
+        rig.frame(vec![Rig::call("checked","compare:rerun-checked",json!(["cmp_A","cmp_measurement"])),
+                       Rig::call("other","compare:retry",json!(["cmp_B","a"]))]);
+        assert_eq!(heard.recv_timeout(WAIT),Ok("other"));
+        rig.frame(vec![Rig::call("stop","compare:rerun-stop",json!(["cmp_A"]))]);
+        rig.answer("stop");
+        other.send(()).unwrap();
+        rig.answer("other");
+        assert!(heard.try_recv().is_err());
+        run.send(()).unwrap();
+        assert_eq!(heard.recv_timeout(WAIT),Ok("checked"));
+        checked.send(()).unwrap();
+        rig.answer("checked");
+    }
+}
