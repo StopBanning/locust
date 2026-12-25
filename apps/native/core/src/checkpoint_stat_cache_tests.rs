@@ -146,3 +146,77 @@ fn job227_git_listing_initializes_once_and_notices_removed_store(){
     fs::remove_dir_all(base(&s,&w).unwrap().join("listing.git")).unwrap();
     drop(take(&s,&w).unwrap());assert_eq!(metrics::take().processes,2);
 }
+
+/// Measurement-only copy of the old flat-file capture road, on a fixture with
+/// no skipped/oversized files. Same real Git listing, metadata checks, source
+/// read, digest, save and existing blob equality check. No cache approximation.
+fn legacy_copy(s:&Store,w:&Path)->Files{
+    let dir=base(s,w).unwrap();let _lease=retention::capture_lease(s,&dir).unwrap();
+    assert!(stat_cache::git(w,&["--version"]).is_ok());
+    let git_dir=dir.join("listing.git");
+    save(s,&git_dir,"locust-owner",b"native").unwrap();
+    stat_cache::git(w,&["init","-q","--bare",&git_dir.to_string_lossy()]).unwrap();
+    let listed=stat_cache::git(w,&[&format!("--git-dir={}",git_dir.display()),&format!("--work-tree={}",w.display()),"ls-files","--others","--exclude-standard","-z"]).unwrap();
+    let mut kept=vec![];let mut total=0;
+    for name in listed.split('\0').filter(|s|!s.is_empty()){
+        let full=safe(w,name).unwrap();let meta=fs::symlink_metadata(&full).unwrap();
+        assert!(meta.is_file()&&meta.len()<=MAX_FILE);total+=meta.len();kept.push(name);
+    }
+    assert!(kept.len()<=MAX_FILES&&total<=MAX_BYTES);
+    let mut copied=0;let mut files=Files::new();
+    for name in kept{
+        let full=safe(w,name).unwrap();let content=bytes(&full).unwrap();
+        copied+=content.len() as u64;assert!(copied<=MAX_BYTES);metrics::read(content.len() as u64);
+        let h=hash(&content);save(s,&dir.join("blobs"),&h,&content).unwrap();files.insert(name.to_owned(),h);
+    }
+    files
+}
+
+#[test]
+#[ignore="explicit checkpoint performance measurement, 5000 real files"]
+#[cfg(unix)]
+fn job227_measure_old_and_reused_copies_at_5000(){
+    let (t,s,w)=fixture();
+    let old_store=Store::with_codex(t.0.join("old-native"),t.0.join("old-electron"),vec![]).unwrap();
+    let names:Vec<_>=(0..5000).map(|i|format!("file-{i:05}.txt")).collect();
+    let stamp=old();
+    for (i,name) in names.iter().enumerate(){
+        let mut body=vec![b'x';4096];body[..8].copy_from_slice(&(i as u64).to_le_bytes());
+        let file=w.join(name);fs::write(&file,body).unwrap();age(&file,stamp);
+    }
+    let a=legacy_copy(&old_store,&w);let b=take(&s,&w).unwrap();assert_eq!(a,b.files);drop(b);
+    for changed in [false,true]{
+        let mut before=vec![];let mut after=vec![];
+        for i in 0..3{
+            if changed{
+                let file=w.join(&names[0]);let mut bytes=vec![b'y';4096];bytes[..8].copy_from_slice(&(5001+i as u64).to_le_bytes());
+                fs::write(&file,bytes).unwrap();age(&file,stamp);
+            }
+            metrics::take();let start=Instant::now();let a=legacy_copy(&old_store,&w);let elapsed=start.elapsed();let count=metrics::take();
+            before.push((elapsed,count));
+            let start=Instant::now();let b=take(&s,&w).unwrap();let elapsed=start.elapsed();let count=metrics::take();
+            after.push((elapsed,count));assert_eq!(a,b.files);
+            assert_eq!(count.files,if changed{1}else{0});
+        }
+        before.sort_by_key(|v|v.0);after.sort_by_key(|v|v.0);
+        println!("5000 changed={changed} old={:?} {:?} new={:?} {:?}",before[1].0,before[1].1,after[1].0,after[1].1);
+    }
+    // Same safe path and lstat work as capture's preflight, on the same
+    // warmed files, with no fake clock. Compare serial to four bounded workers.
+    let mut serial=vec![];let mut parallel=vec![];
+    for _ in 0..5{
+        let started=Instant::now();
+        for name in &names{assert!(fs::symlink_metadata(safe(&w,name).unwrap()).unwrap().is_file());}
+        serial.push(started.elapsed());
+        let started=Instant::now();
+        std::thread::scope(|scope|{
+            for chunk in names.chunks(1250){
+                let w=&w;
+                scope.spawn(move||for name in chunk{assert!(fs::symlink_metadata(safe(w,name).unwrap()).unwrap().is_file());});
+            }
+        });
+        parallel.push(started.elapsed());
+    }
+    serial.sort();parallel.sort();
+    println!("5000 safe+lstat serial median={:?}, four workers median={:?}",serial[2],parallel[2]);
+}
