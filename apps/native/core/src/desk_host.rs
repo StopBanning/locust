@@ -1112,6 +1112,11 @@ impl CallContext {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(||self.run_checked(call,&answered))).is_err()
         {
             let mut st=crate::invariants::lock(&self.state);
+            // Currently the only work after marking the answer is to queue
+            // already projected live Values (no callback, bounded queue).
+            // Keep this defensive check if a later projection adds an
+            // unwind-capable step: a queued answer must never be replaced
+            // by a second, contradictory terminal response.
             if !answered.get() && DeskHost::current(&st,&device,&epoch)
                 && (access!=DeskAccess::Act || st.active.as_deref()==Some(device.as_str()))
             {
