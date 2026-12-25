@@ -485,6 +485,7 @@ pub const DISPLAY_MATH_PX: f32 = 22.0;
 pub const INLINE_MATH_PX: f32 = 16.0;
 /// Electron shell.css:92–117 (.lc-runstate / .lc-needsyou), tokens.css:551 (--lc-text-mono-caption).
 pub const TITLE_RUN_STATE_PX: f32 = 11.5;
+pub const TITLE_RUN_STATE: TextStyle = TextStyle::new(TITLE_RUN_STATE_PX, 400.0).mono();
 /// Code Buddy, the floating companion (buddy_view.rs). Rust-only: no Electron surface, so these keep its drawn values.
 pub const BUDDY_PILL_WORDS: TextStyle = TextStyle::new(14.0, 500.0);
 pub const BUDDY_PILL_NAME: TextStyle = TextStyle::new(14.0, 600.0);

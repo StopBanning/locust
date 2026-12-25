@@ -940,7 +940,7 @@ fn build_title_bar(
     if crate::startup_running_unknown(s) {
         right = right.child(text("Running not known yet")
             .key("titlebar-running-unknown").role("status")
-            .font(rune::TextStyle::new(TITLE_STATE_SIZE, 400.0).mono()).color(l.c("text-muted")));
+            .font(crate::look::type_::TITLE_RUN_STATE).color(l.c("text-muted")));
     } else if running > 0 {
         // TitleBar.tsx:44–48 mounts the dot only with a run. shell.css:478–492,7632–7635
         // pulse its primary ink from that mount with CSS's default ease, opacity only.
