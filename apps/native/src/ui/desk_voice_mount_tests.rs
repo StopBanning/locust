@@ -138,7 +138,8 @@ fn a_browser_reads_and_keeps_calls_and_learns_whether_talk_is_ready() {
 
     let mut greeting = vec![0x1a, 0x45, 0xdf, 0xa3];
     greeting.resize(1_200, 7);
-    let not_kept = (true, DeskValue::Undefined.to_json_lossy());
+    // As the wire carries JavaScript's undefined (shared/desk.ts:85), which is what Electron's reader answers.
+    let not_kept = (true, json!({ "$undefined": true }));
     assert_eq!(w.ask("voice-preview:saved", &text("sol")), not_kept);
     locust_core::voice_preview::save(&store, "sol", &greeting).unwrap();
     assert_eq!(w.ask("voice-preview:saved", &text("sol")).1, DeskValue::Bytes(greeting).to_json_lossy());
