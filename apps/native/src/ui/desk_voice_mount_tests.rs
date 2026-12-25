@@ -104,3 +104,64 @@ fn a_browser_reads_what_is_missing_from_this_computers_settings() {
     assert_eq!(w.ask("voice:settings-read", &[]).1, serde_json::json!({ "mode": "openai", "hasKey": false, "openaiConsent": false }));
     assert_eq!(w.uploads(), 0);
 }
+
+struct DeskCallAudio;
+impl locust_core::voice_audio::Audio for DeskCallAudio {
+    fn record(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::Recording>, String> { unreachable!("no browser question opens the microphone") }
+    fn call(&self, _: &std::sync::atomic::AtomicBool) -> Result<Box<dyn locust_core::voice_audio::AudioPeer>, String> { unreachable!("no browser question places a call") }
+    fn can_call(&self) -> bool { true }
+    fn prepare_play(&self, _: &[u8], _: Arc<std::sync::atomic::AtomicBool>) -> Result<Box<dyn locust_core::voice_audio::Playback>, String> { unreachable!("no browser question plays a sound") }
+}
+
+/// main/index.ts:4891-4985 for the window a browser holds: what is kept about calls is read and saved on this computer,
+/// and Talk's own state is said, with no microphone, speaker or call behind any of it.
+#[test]
+fn a_browser_reads_and_keeps_calls_and_learns_whether_talk_is_ready() {
+    use serde_json::json;
+    let mut w = DeskVoiceWindow::new("desk-voice-calls", "darwin", json!({ "mode": "openai" }));
+    let store = w.rt.state.data.clone().unwrap();
+    let text = |words: &str| [DeskValue::Json(json!(words))];
+
+    let call = json!({ "callId": "c1", "teammateId": "tm_wren", "name": "Wren", "startedAt": 1000, "endedAt": 9000,
+        "lines": [{ "role": "you", "text": "Hello.", "at": 2000 }], "turns": [{ "missionId": "m_1", "at": 3000 }] });
+    assert_eq!(w.ask("calls:save", &[DeskValue::Json(call.clone())]), (true, json!(true)));
+    assert_eq!(w.ask("calls:save", &[DeskValue::Json(json!({ "callId": "c2" }))]), (true, json!(false)), "not a call");
+    assert_eq!(locust_core::call_log::list(&store, &["m_1"]), [call.clone()]);
+    assert_eq!(w.ask("calls:list", &[DeskValue::Json(json!(["m_1"]))]), (true, json!([call])));
+    for no_question in [json!(["m_2"]), json!(["m_1", 7]), json!("m_1"), json!(vec!["m_1"; 1_001])] {
+        assert_eq!(w.ask("calls:list", &[DeskValue::Json(no_question)]), (true, json!([])));
+    }
+
+    assert_eq!(w.ask("voice-call:voices", &[]), (true, json!("cove")));
+    locust_core::talk_shortcut::choose_voice(&store, "sol").unwrap();
+    assert_eq!(w.ask("voice-call:voices", &[]), (true, json!("sol")));
+
+    let mut greeting = vec![0x1a, 0x45, 0xdf, 0xa3];
+    greeting.resize(1_200, 7);
+    assert_eq!(w.ask("voice-preview:saved", &text("sol")), (true, json!(null)));
+    locust_core::voice_preview::save(&store, "sol", &greeting).unwrap();
+    assert_eq!(w.ask("voice-preview:saved", &text("sol")).1, DeskValue::Bytes(greeting).to_json_lossy());
+    assert_eq!(w.ask("voice-preview:saved", &text("../voice-call")), (true, json!(null)));
+
+    let why = "Talk from any app is on Windows for now.";
+    if !cfg!(windows) {
+        assert_eq!(w.ask("talk-shortcut:read", &[]), (true, json!({ "keys": "Ctrl+Alt+Space", "working": false, "why": why })));
+    }
+
+    // Nothing here can carry a call until the window's audio says so; then the folder and Codex decide.
+    assert_eq!(w.ask("voice-call:available", &[]), (true, json!({ "available": false, "why": "Voice calls are on Windows and Mac for now." })));
+    w.rt.update(|s, _| {
+        s.voice.audio = Some(Arc::new(DeskCallAudio));
+        s.home.folder_path = Some("/made-up/project".into());
+        s.settings_panel.agents = Some(Vec::new());
+        mirror_desk(s);
+    });
+    assert_eq!(w.ask("voice-call:available", &[]).1["why"], locust_core::runtime::codex_voice::MISSING_CODEX);
+    w.rt.update(|s, _| {
+        crate::voice_panel::codex_answered(s, true);
+        mirror_desk(s);
+    });
+    assert_eq!(w.ask("voice-call:available", &[]), (true, json!({ "available": true })));
+    // Placing one is the window's own.
+    assert_eq!(w.ask("voice-call:start", &text("v=0")), (false, json!("This works in Locust on your computer.")));
+}

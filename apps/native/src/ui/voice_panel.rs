@@ -654,18 +654,37 @@ fn call_refusal(s: &State) -> Option<String> {
     if let Some(managed) = codex_voice::call_policy_refusal(false) {
         return Some(managed);
     }
-    if crate::thread_view::conversation_folder(s).is_none() && s.ledger.as_ref().is_none_or(|pane| pane.header.folder.is_none()) && s.home.folder_path.is_none() {
+    if !call_has_a_folder(s) {
         return Some("Pick a folder first.".into());
     }
     // Still being checked, or not asked yet, is not ready: Electron draws nothing until the answer is in.
-    let codex_ready = s.settings_panel.agents.as_ref()
-        .is_some_and(|found| found.iter().any(|agent| agent.id == "codex" && composer_wiring::usable(agent)));
-    (!codex_ready).then(|| codex_voice::MISSING_CODEX.into())
+    (codex_ready(s) != Some(true)).then(|| codex_voice::MISSING_CODEX.into())
+}
+
+fn call_has_a_folder(s: &State) -> bool {
+    crate::thread_view::conversation_folder(s).is_some()
+        || s.ledger.as_ref().is_some_and(|pane| pane.header.folder.is_some())
+        || s.home.folder_path.is_some()
+}
+
+/// Whether Codex can carry a call; None until the look for agents has said.
+fn codex_ready(s: &State) -> Option<bool> {
+    s.settings_panel.agents.as_ref()
+        .map(|found| found.iter().any(|agent| agent.id == "codex" && composer_wiring::usable(agent)))
+}
+
+/// The window's part of `call_refusal`, for a paired browser that asks whether Talk is ready.
+pub(crate) fn talk_facts(s: &State) -> crate::phone_section::TalkFacts {
+    crate::phone_section::TalkFacts {
+        carries: locust_core::voice_audio::talk_runs_on(platform(s)) && s.voice.audio.as_ref().is_some_and(|audio| audio.can_call()),
+        folder: call_has_a_folder(s),
+        codex: codex_ready(s),
+    }
 }
 
 /// What the last look for agents said of Codex, for a test.
 #[cfg(test)]
-fn codex_answered(s: &mut State, ready: bool) {
+pub(crate) fn codex_answered(s: &mut State, ready: bool) {
     use locust_core::agents::{Auth, Found, Probe};
     s.settings_panel.agents = Some(vec![Found {
         id: "codex".into(), display_name: "Codex CLI".into(), installed: true, version: Some("1.0.0".into()),
