@@ -221,3 +221,56 @@ fn a_marker_line_cut_short_by_a_crash_does_not_close_the_comparison(){
         assert!(begin_operation(&f.store,"cmp_torn").is_ok(),"{torn}");
     }
 }
+
+#[test]
+fn job223_an_entered_compare_without_receipt_stays_unknown_even_with_readable_empty_history(){
+    let f=Fixture::new();let store=CompareStore::from_store(&f.store).unwrap();
+    let (compare,mut op)=store.create_guarded(input()).unwrap();
+    let marker=op.begin_send("start-a").unwrap();drop(op);
+    std::fs::create_dir_all(f.store.ledger_dir().unwrap()).unwrap();
+    let lost=std::panic::catch_unwind(||{
+        let _=with_marked_admission(&f.store,&marker,||panic!("fixture owner died inside admission"));
+    });
+    assert!(lost.is_err());
+    assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e==UNKNOWN_COMPARISON));
+    assert!(store.get(&compare.compare_id).unwrap().unwrap().slots[0].refused.is_none());
+    assert!(with_marked_admission(&f.store,&marker,||panic!("entered was admitted twice")).is_err());
+}
+
+#[test]
+fn job223_started_receipt_is_not_never_started_after_the_history_is_erased(){
+    let f=Fixture::new();let store=CompareStore::from_store(&f.store).unwrap();
+    let (compare,mut op)=store.create_guarded(input()).unwrap();
+    let marker=op.begin_send("start-a").unwrap();drop(op);
+    with_marked_admission(&f.store,&marker,||{
+        crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,"m_started","First","model","fixture","codex",&[],None,
+            &json!({"windowSendId":marker})).unwrap();
+        Ok(crate::engine::Started{conversation_id:"m_started".into(),turn:Some("m_started".into()),mode:"ask".into()})
+    }).unwrap();
+    std::fs::remove_file(f.store.ledger_dir().unwrap().join("m_started.jsonl")).unwrap();
+    assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e.contains("did start")&&e.contains("history")));
+    assert!(begin_operation(&f.store,&compare.compare_id).is_ok());
+    let saved=store.get(&compare.compare_id).unwrap().unwrap();let column=&saved.slots[0];
+    assert!(column.refused.is_none()&&column.mission_ids.is_empty(),"do not invent a reattachment or claim never started");
+    assert!(with_marked_admission(&f.store,&marker,||panic!("deleted history granted another admission")).is_err());
+}
+
+#[test]
+fn job223_exact_trashed_marker_says_it_started_without_reattaching_it(){
+    let f=Fixture::new();let store=CompareStore::from_store(&f.store).unwrap();
+    let (compare,mut op)=store.create_guarded(input()).unwrap();
+    let marker=op.begin_send("start-a").unwrap();drop(op);
+    let lost=std::panic::catch_unwind(||{
+        let _=with_marked_admission(&f.store,&marker,||{
+            crate::ledger_write::LedgerWriter::create_runtime_with(&f.store,"m_trashed","First","model","fixture","codex",&[],None,
+                &json!({"windowSendId":marker})).unwrap();
+            panic!("fixture owner died after its ledger");
+        });
+    });assert!(lost.is_err());
+    let dir=f.store.ledger_dir().unwrap();
+    let trash=dir.join(".trash");std::fs::create_dir(&trash).unwrap();
+    std::fs::rename(dir.join("m_trashed.jsonl"),trash.join("m_trashed.jsonl")).unwrap();
+    assert!(matches!(begin_operation(&f.store,&compare.compare_id),Err(e) if e.contains("did start")&&e.contains("history")));
+    let saved=store.get(&compare.compare_id).unwrap().unwrap();
+    assert!(saved.slots[0].mission_ids.is_empty()&&saved.slots[0].refused.is_none());
+}
