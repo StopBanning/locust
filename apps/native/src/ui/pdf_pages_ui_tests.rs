@@ -582,10 +582,17 @@ fn job226_viewer_paths_are_not_thread_pictures_and_close_releases_them() {
     let mut s = State::default();
     crate::scenes::thread_rich_scene(&mut s);
     s.ledger.as_mut().unwrap().header.folder = Some(dir.0.to_string_lossy().into_owned());
+    let png = made_png(4,2,[32,123,200,255]);
+    std::fs::write(dir.0.join("page.png"), &png).unwrap();
+    // The file worker finished before the window had its image cache. Its page
+    // paths are known nevertheless; an unknown image cache isn't a zero-page PDF.
+    let (words,viewer)=read_pdf_viewer_with(&dir.0,path,path,None,|| {
+        Ok((crate::pdf::ReadablePdf { pdf:path.into(),text:None,pictures:vec!["page.png".into()],pages:1 },
+            crate::pdf::PdfReading { pages:1,text:vec!["words".into()],pictures:vec![png] }))
+    }).unwrap();
+    crate::reply_actions::install_read_document(&mut s,crate::reply_actions::FileTarget { path:path.into(),start:1,end:1 },&dir.0,
+        Ok(crate::reply_actions::ReadDocument::Pdf(words,viewer)));
     s.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
-    std::fs::write(dir.0.join("page.png"), made_png(4,2,[32,123,200,255])).unwrap();
-    keep(&dir.0,path,crate::pdf::ReadablePdf { pdf:path.into(),text:None,pictures:vec!["page.png".into()],pages:1 });
-    crate::reply_actions::install_view(&mut s,crate::reply_actions::FileTarget { path:path.into(),start:1,end:1 },Ok("words".into()),Some(&dir.0));
     let mut rt = Box::new(rune::Runtime::new(s, |s,_| row().w_full().h_full().children(crate::reply_actions::viewer_on(s,&Palette::new(false),"darwin",&[])),(1200.,1000.),rune::Env::new(false,1.)));
     rt.frame(0.0);
     let actual = |rt: &rune::Runtime<State>| rt.elements().iter().any(|e| !e.exiting && e.label.as_deref() == Some("Scope.pdf, page 1"));
