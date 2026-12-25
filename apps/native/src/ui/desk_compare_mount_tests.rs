@@ -544,19 +544,25 @@ fn job225_deliberate_rerun_recovers_only_its_ended_linked_copy_before_a_new_batc
     altered["compares"].as_array_mut().unwrap().iter_mut().find(|r|r["compareId"]==child).unwrap()["rerunOf"]=json!(other_parent.compare_id);
     std::fs::write(&path,altered.to_string()).unwrap();
     refused(&mut rt,11);
+    altered["compares"].as_array_mut().unwrap().iter_mut().find(|r|r["compareId"]==child).unwrap()["settled"]=json!(true);
+    std::fs::write(&path,altered.to_string()).unwrap();
+    let wrong_parent=compare_call(&mut rt,&relay,&browser,12,"compare:rerun",json!([origin,1,true]));
+    assert_eq!(wrong_parent["ok"],false,"a settled row still needs its own parent: {wrong_parent}");
+    assert_eq!(engine.sends.lock().unwrap().len(),count);
+    assert!(copy.is_dir());
     std::fs::write(&path,&correct).unwrap();
     let other=root.0.join("another-project");std::fs::create_dir(&other).unwrap();
     rt.update(|s,_|{s.home.folder_path=Some(other.to_string_lossy().into_owned());mirror_desk(s);});
-    refused(&mut rt,12);
+    refused(&mut rt,13);
     rt.update(|s,_|{s.home.folder_path=Some(folder.to_string_lossy().into_owned());mirror_desk(s);});
     // No background retry, cleanup, or new timer: the old batch remains
     // unchanged through ordinary window looks until the explicit press.
     for _ in 0..10{rt.frame(0.016);}
     still_held();
-    let invalid=compare_call(&mut rt,&relay,&browser,13,"compare:rerun",json!([origin,2,true]));
+    let invalid=compare_call(&mut rt,&relay,&browser,14,"compare:rerun",json!([origin,2,true]));
     assert_eq!(invalid,json!({"ok":false,"message":"Run it again once, or three times."}));
     still_held();
-    let next=compare_call(&mut rt,&relay,&browser,14,"compare:rerun",json!([origin,1,true]));
+    let next=compare_call(&mut rt,&relay,&browser,15,"compare:rerun",json!([origin,1,true]));
     assert_eq!(next["ok"],true,"the later deliberate press recovers its settled copy: {next}");
     let old=comparisons.get(&child).unwrap().unwrap();
     assert!(old.settled&&!copy.exists(),"the checked end permits cleanup of the old copy");
@@ -570,7 +576,7 @@ fn job225_deliberate_rerun_recovers_only_its_ended_linked_copy_before_a_new_batc
     assert_ne!(child,next_child);
     assert_eq!(comparisons.get(&origin).unwrap().unwrap().reruns,[child,next_child.clone()]);
     assert_eq!(engine.sends.lock().unwrap().len(),count+2,"only the two new columns were asked");
-    desk_frame(&relay,&browser,15,json!([{"kind":"call","id":"stop-next","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
+    desk_frame(&relay,&browser,16,json!([{"kind":"call","id":"stop-next","channel":"compare:rerun-stop","args":json!([origin]).to_string()}]));
     pump_until(&mut rt,"new Stop answered",|_|job219_desk_answer(&relay,&browser,"stop-next").is_some());
     pump_until(&mut rt,"new measurement released",|s|s.compare.rerun_progress.lock().unwrap().is_empty());
     assert!(comparisons.get(&next_child).unwrap().unwrap().settled);
