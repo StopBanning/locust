@@ -467,7 +467,7 @@ fn land_profile(s:&mut State,receipt:TeamActivity)->bool {
                 if panel.rule_removals.revision == receipt.rule_revision {
                     panel.rule_removals.revision = panel.rule_removals.revision.wrapping_add(1);
                     match profile.rules {
-                        Ok(rules) => { panel.rules = rules; panel.rules_problem = None; }
+                        Ok(rules) => { panel.rules = rules; panel.rules_problem = None; panel.rule_removals.held_scope=Some((receipt.scope.root.clone(),receipt.scope.electron.clone())); }
                         Err(_) => panel.rules_problem = Some("The saved rules could not be read. Every card asks until they can.".into()),
                     }
                 }
@@ -1092,6 +1092,7 @@ struct RuleRemovals {
     queue: std::collections::VecDeque<RuleRemoval>,
     running: Option<(RuleRemoval, Latest<RuleMutation>)>,
     reading: Option<(RuleScope, u64, Latest<RuleMutation>)>,
+    held_scope: Option<RuleScope>,
     #[cfg(test)]
     read_gate: Option<std::sync::Arc<dyn Fn()+Send+Sync>>,
     // Reloading (including Remove all) invalidates a previously read snapshot.
@@ -1162,6 +1163,7 @@ fn poll_rule_removals(s: &mut State) -> bool {
         match work.take() {
             Some(Ok(rules)) if finished.revision == panel.rule_removals.revision => {
                 panel.rules = rules;
+                panel.rule_removals.held_scope=Some((finished.store.root().to_path_buf(),finished.store.electron().to_path_buf()));
                 panel.rule_removals.revision = panel.rule_removals.revision.wrapping_add(1);
             }
             // An authoritative synchronous reload overtook this snapshot. A successful deletion
@@ -1184,12 +1186,14 @@ pub(super) fn reload_rules(s: &mut State) {
     panel.rule_removals.revision=panel.rule_removals.revision.wrapping_add(1);
     let Some(store)=s.data.clone() else{
         panel.rule_removals.reading=None;
+        panel.rule_removals.held_scope=None;
         panel.rules.clear();
         panel.rules_problem=Some("The saved rules could not be read. Every card asks until they can.".into());
         return;
     };
     let (root,profile)=rule_scope(&store);
     let scope=(root.to_path_buf(),profile.to_path_buf());
+    if panel.rule_removals.held_scope.as_ref().is_some_and(|old|old!=&scope){panel.rule_removals.held_scope=None;panel.rules.clear();}
     // Reuse the same presentation-worker pool as the Team receipt and
     // single-rule removals. The revision fences older reads and writes.
     let work=panel.rule_removals.reading.take().map(|(_,_,work)|work).unwrap_or_else(||panel.month_job.sibling());
@@ -1210,7 +1214,7 @@ fn poll_rule_read(s:&mut State)->bool{
     let (scope,revision,work)=panel.rule_removals.reading.take().unwrap();
     if s.data.as_ref().map(rule_scope)!=Some((scope.0.as_path(),scope.1.as_path())) || panel.rule_removals.revision!=revision{return false;}
     match work.take(){
-        Some(Ok(rules))=>{panel.rules=rules;panel.rules_problem=None;}
+        Some(Ok(rules))=>{panel.rules=rules;panel.rules_problem=None;panel.rule_removals.held_scope=Some(scope);}
         _=>{panel.rules_problem=Some("The saved rules could not be read. Every card asks until they can.".into());}
     }
     true
@@ -1230,7 +1234,7 @@ fn remove_all_rules(s: &mut State) {
     let result = s.data.as_ref().ok_or(()).and_then(|store| crate::approval_rule_store::remove_all(store).map_err(|_| ()));
     s.people_panel.confirming_remove_all = false;
     match result {
-        Ok(_) => {s.people_panel.rules.clear();reload_rules(s);},
+        Ok(_) => {s.people_panel.rules.clear();s.people_panel.rule_removals.held_scope=s.data.as_ref().map(|store|(store.root().to_path_buf(),store.electron().to_path_buf()));reload_rules(s);},
         Err(()) => s.people_panel.rules_problem = Some("The rules could not be removed. They still answer cards; try again.".into()),
     }
 }
@@ -1265,7 +1269,7 @@ pub(super) fn saved_approvals(s: &State, p: &Palette) -> El {
         body = body.child(saved_rule_note(&l, problem.clone()).role("status"));
     }
     if panel.rules.is_empty() {
-        return if panel.rules_problem.is_some() {
+        return if panel.rules_problem.is_some() || (panel.rule_removals.reading.is_some() && panel.rule_removals.held_scope.is_none()) {
             body
         } else {
             body.child(saved_rule_note(&l, rules::SAVED_APPROVALS_EMPTY))

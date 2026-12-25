@@ -127,11 +127,9 @@ fn start_next(io: &mut SettingsIo) {
     #[cfg(test)]
     let hook=io.before_io.clone();
     io.answer.request(job,move|job|{
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
-            #[cfg(test)]
-            if let Some(hook)=hook{hook(job.work.writes());}
-            run(job)
-        })).unwrap_or(Answer::Lost)
+        #[cfg(test)]
+        if let Some(hook)=hook{hook(job.work.writes());}
+        run(job)
     });
 }
 fn queue(s:&mut State, work:Work){
@@ -407,6 +405,12 @@ mod job225_tests {
         rt.elements().iter().any(|el|!el.exiting && el.text.as_deref()==Some(words))
     }
     fn redraw(rt:&mut rune::Runtime<State>){rt.invalidate();rt.frame(0.0);}
+    fn answered(s:&State){
+        let until=Instant::now()+Duration::from_secs(30);
+        while s.settings_panel.io.answer.is_pending(){
+            assert!(Instant::now()<until,"settings worker has not answered");std::thread::yield_now();
+        }
+    }
     fn poll_until(rt:&mut rune::Runtime<State>,mut ready:impl FnMut()->bool){
         let limit=Instant::now()+Duration::from_secs(30);
         while !ready(){rt.update(|s,_|{poll(s);});rt.frame(0.0);assert!(Instant::now()<limit);std::thread::yield_now();}
@@ -433,8 +437,8 @@ mod job225_tests {
         // Two real presses while the first disk write is held. The window
         // still takes the second click and shows its new choice immediately.
         press(&mut rt,"settings-plans");
-        assert!(seen.recv_timeout(Duration::from_secs(30)).unwrap());
         assert!(text(&rt,PLANS_OFF));
+        assert!(seen.recv_timeout(Duration::from_secs(30)).unwrap());
         press(&mut rt,"settings-plans");
         assert!(text(&rt,PLANS_ON));
         assert!(seen.try_recv().is_err(),"only one write can enter at a time");
@@ -552,4 +556,58 @@ mod job225_tests {
         let saved=workspace_settings::load_appearance(&store);
         assert_eq!(saved.theme,ThemeChoice::Dark);assert_eq!(saved.look,LookChoice::Liquid);
     }
+    #[test]
+    fn job225_an_earlier_saved_choice_does_not_undo_the_later_pending_choice(){
+        let tmp=Temp::new();let store=tmp.store("native");
+        workspace_settings::write_settings(&store,&json!({"keepATodoList":true})).unwrap();
+        let mut rt=window(store.clone(),SettingsPageId::Teammates);
+        let (seen,release)=gate(&mut rt.state);
+        press(&mut rt,"settings-plans");assert!(text(&rt,PLANS_OFF));
+        assert!(seen.recv_timeout(Duration::from_secs(30)).unwrap());
+        press(&mut rt,"settings-plans");assert!(text(&rt,PLANS_ON));
+        release.send(()).unwrap();
+        poll_until(&mut rt,||seen.try_recv()==Ok(true));
+        assert!(!workspace_settings::load(&store).unwrap().keep_a_todo_list);
+        assert!(text(&rt,PLANS_ON),"the newer unsaved choice stays on while the older confirmed value is off");
+        release.send(()).unwrap();finish_test(&mut rt.state);redraw(&mut rt);
+        assert!(workspace_settings::load(&store).unwrap().keep_a_todo_list);
+    }
+
+    #[test]
+    fn job225_a_browser_receipt_overtakes_a_settings_read_that_had_already_answered(){
+        let tmp=Temp::new();let store=tmp.store("native");
+        workspace_settings::write_settings(&store,&json!({"keepATodoList":false})).unwrap();
+        let mut rt=window(store.clone(),SettingsPageId::Teammates);
+        // Initial displayed On, older disk read Off. A new browser's actual
+        // checked write is On again, the same as the initial display.
+        rt.update(|s,_|reload(s));answered(&rt.state);
+        let fresh=workspace_settings::write_settings(&store,&json!({"keepATodoList":true})).unwrap();
+        rt.update(|s,_|external_settings(s,fresh));
+        finish_test(&mut rt.state);redraw(&mut rt);
+        assert!(text(&rt,PLANS_ON),"the older Off receipt cannot replace the newer browser answer");
+    }
+
+    #[test]
+    fn job225_a_settings_read_does_not_erase_the_check_field_or_a_newer_startup_receipt(){
+        let tmp=Temp::new();let store=tmp.store("native");
+        let folder=tmp.0.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path=folder.display().to_string();
+        let ws=workspace_settings::workspace_id_for(&folder);
+        workspace_settings::write_settings(&store,&json!({"checkCommands":{ws:"cargo test"},"replySize":"standard"})).unwrap();
+        let mut rt=window(store,SettingsPageId::Workspace);
+        rt.state.home.folder_path=Some(path);
+        redraw(&mut rt);
+        rt.update(|s,_|reload(s));answered(&rt.state);
+        let (x,y)=rt.find("settings-check-command").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);
+        rt.frame(0.0);rt.paste("npm test");rt.frame(0.0);
+        // Two other settings owners already landed a newer choice.
+        rt.state.settings_panel.stay_awake=true;
+        rt.state.settings_panel.settings.reply_size="large".into();
+        finish_test(&mut rt.state);redraw(&mut rt);
+        assert_eq!(rt.state.settings_panel.check_command.text,"npm test","a real typed edit stays in its field");
+        assert!(rt.state.settings_panel.stay_awake);
+        assert_eq!(rt.state.settings_panel.settings.reply_size,"large");
+    }
+
 }

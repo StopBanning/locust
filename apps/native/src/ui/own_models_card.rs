@@ -406,7 +406,6 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
     let card = &s.own_models;
     let mut out = col().w_full().gap(l.t.px("space-4")).key("own-models");
     let mut kept_rows = col().w_full().mt(4.0);
-    if card.list_asked && card.models.is_empty(){kept_rows=kept_rows.child(crate::settings_panel::components::note(&l,"Reading your models…"));}
     let name_style = rune::TextStyle { weight: 600.0, ..l.ty.control };
     for (index, kept) in card.models.iter().enumerate() {
         if index > 0 {
@@ -479,7 +478,7 @@ pub(super) fn section(s: &State, p: &Palette) -> El {
                 }),
         );
     }
-    if !card.models.is_empty() || card.list_asked {
+    if !card.models.is_empty() {
         out = out.child(kept_rows);
     }
     let filled = filled(card);

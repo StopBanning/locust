@@ -290,6 +290,7 @@ fn job225_update_banner_holds_one_install_request_while_the_engine_is_unknown(){
     // Both callbacks are pressed against the same enabled frame.
     for _ in 0..2{rt.pointer_down(point.0,point.1);rt.pointer_up(point.0,point.1);}
     rt.frame(0.016);
+    assert!(rt.state.settings_panel.install_pending,"the real press queued one request");
     seen.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
     let button=rt.elements().into_iter().find(|e|!e.exiting && e.key.as_deref()==Some("update-banner-install")).unwrap();
     assert!(!button.focusable,"the actual held install disables the button");
@@ -297,9 +298,12 @@ fn job225_update_banner_holds_one_install_request_while_the_engine_is_unknown(){
     assert_eq!(quits.load(Ordering::SeqCst),0);
     assert!(rt.find("composer").is_some(),"the same window still draws");
     assert_eq!(rt.shell_request,None);
+    // A hit already queued against the old frame cannot bypass the same guard.
+    crate::update_banner::request_install(&mut rt.state);
     release.send(()).unwrap();
     rt.update(crate::update_banner::finish_install_test);rt.frame(0.0);
     assert_eq!(quits.load(Ordering::SeqCst),0,"an unknown owner must not install");
+    assert_eq!(calls.load(Ordering::SeqCst),1,"the held request was not repeated");
     assert_eq!(text_of(&rt,"update-banner-refusal").as_deref(),Some(locust_core::updates::UNKNOWN_MISSIONS_MESSAGE));
     assert!(rt.elements().into_iter().any(|e|!e.exiting && e.key.as_deref()==Some("update-banner-install") && e.focusable));
 }
