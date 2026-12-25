@@ -264,7 +264,7 @@ fn job220_d3_routines_settle_keeps_and_discards_only_the_staged_copy() {
     assert!(locust_core::routines::progress::get(&store,&kept).unwrap().unwrap().get("staged").is_none());
     let (discarded,copy) = stage("Discard fixture","never copied back");
     let answer = read(4,"discard",json!({"routineId":discarded,"decision":"discard"}));
-    assert_eq!(answer,json!({"ok":true,"message":"Discarded. Nothing from that run of "Discard fixture" reached the folder."}));
+    assert_eq!(answer,json!({"ok":true,"message":"Discarded. Nothing from that run of \"Discard fixture\" reached the folder."}));
     assert_eq!(std::fs::read_to_string(source).unwrap(),"kept words");
     assert!(!copy.exists());
     assert!(locust_core::routines::progress::get(&store,&discarded).unwrap().unwrap().get("staged").is_none());
