@@ -588,3 +588,17 @@ fn job231_a_second_engine_cannot_sweep_the_owners_skill_copies() {
     drop(_lock);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn job231_engine_skill_sweep_never_follows_a_linked_scratch_root() {
+    let root = dir();
+    let outside = root.join("made-up-personal-folder");
+    let child = outside.join(format!("{}-123", i32::MAX));
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::write(child.join("SKILL.md"), "made up skill").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("claude-skills")).unwrap();
+    start_owner_worker(&root, Named::new("owner"), |work| std::thread::Builder::new().spawn(work))
+        .unwrap().join().unwrap();
+    assert!(child.join("SKILL.md").is_file());
+    let _ = std::fs::remove_dir_all(root);
+}
