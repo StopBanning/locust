@@ -385,6 +385,14 @@ mod tests{
             std::fs::write(dir.join(format!("{id}.jsonl")),format!("{created}\n{done}\n")).unwrap();
         }
         assert_eq!(call(&s,&work,"teammates:spend",vec![]),ok(json!({"byTeammate":{"tm_first":{"usd":2.0,"premiumRequests":1.0},"tm_second":{"usd":3.0,"premiumRequests":1.0}}})));
+        #[cfg(unix)]{
+            let outside=home.join("outside-ledger");std::fs::create_dir(&outside).unwrap();
+            std::fs::create_dir_all(store.electron()).unwrap();
+            let alias=store.electron().join("mission-ledger");
+            std::os::unix::fs::symlink(&outside,&alias).unwrap();
+            assert_eq!(call(&s,&work,"teammates:spend",vec![])["ok"],false);
+            std::fs::remove_file(alias).unwrap();
+        }
         std::fs::write(dir.join("m_bad.jsonl"),"not a ledger").unwrap();
         assert_eq!(call(&s,&work,"teammates:spend",vec![])["ok"],false);
     }
