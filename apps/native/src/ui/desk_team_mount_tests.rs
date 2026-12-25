@@ -60,7 +60,7 @@ fn job220_d3_extra_team_registration_reaches_the_checked_writer(){
     let browser=pair_desk_browser(&mut rt,&relay);
     desk_frame(&relay,&browser,1,json!([{"kind":"take","id":"take-team"}]));
     pump_until(&mut rt,"cover",|s|s.elsewhere_cover.covered);
-    let create=json!({"name":"Fixture","hue":locust_core::native::HUES[0],"role":locust_core::native::ROLES[0]});
+    let create=json!({"name":"Fixture","hue":"lime","role":"Code & Migrations"});
     desk_frame(&relay,&browser,2,json!([{"kind":"call","id":"create-extra","channel":"teammates:create","args":json!([create]).to_string()}]));
     pump_until(&mut rt,"checked create answered",|_|job219_desk_answer(&relay,&browser,"create-extra").is_some());
     let answer=job219_read_value(&relay,&browser,"create-extra");
