@@ -3582,6 +3582,7 @@ fn choosing_a_theme_is_kept_after_restart() {
         rt.state.settings_panel.theme,
         crate::workspace_settings::ThemeChoice::Light
     );
+    crate::settings_panel::finish_io_test(&mut rt.state);
     drop(rt);
 
     // Simulate a restart on the same Store: startup loads appearance.json.
@@ -3619,11 +3620,13 @@ fn choosing_paper_mono_is_kept_for_the_next_start_and_geist_comes_back() {
     assert_eq!(crate::workspace_settings::load(&store).unwrap().code_font, "geist");
 
     click(&mut rt, "settings-code-font-paper");
+    crate::settings_panel::finish_io_test(&mut rt.state);
     let kept = crate::workspace_settings::load(&store).unwrap().code_font;
     assert_eq!(kept, "paper");
     assert_eq!(crate::look::families_for(&kept).1, "Paper Mono, Geist Mono");
 
     click(&mut rt, "settings-code-font-geist");
+    crate::settings_panel::finish_io_test(&mut rt.state);
     let back = crate::workspace_settings::load(&store).unwrap().code_font;
     assert_eq!(crate::look::families_for(&back).1, "Geist Mono");
 }
@@ -6762,7 +6765,9 @@ fn scout_fixes_settings_apply_and_skip_work_from_window_in_isolated_fix_root() {
         .deps
         .set_fix_root(Some(fix_root.clone()));
 
-    // 1. In Settings: toggle fixes on and select "At most 3 a day".
+    // 1. In Settings: toggle fixes on and select "At most 3 a day". What the page reads lands first: a row that grows
+    // after the scroll moves the switch from under the press.
+    crate::settings_panel::finish_io_test(&mut rt.state);
     rt.update(|_, tx| tx.scroll_key_to("scout-fixes-toggle", 0.5));
     settle(&mut rt);
     click(&mut rt, "scout-fixes-toggle");
@@ -7533,11 +7538,13 @@ fn command_o_switches_normal_and_verbose_steps_and_remembers_the_choice() {
         assert!(on_key(s, &KeyEvent::from(Key::Command('o')), tx));
     });
     assert!(rt.state.settings_panel.settings.verbose());
+    crate::settings_panel::finish_io_test(&mut rt.state);
     assert_eq!(locust_core::workspace_settings::startup_transcript_view(Some(&store)), "verbose");
     rt.update(|s, tx| {
         assert!(on_key(s, &KeyEvent::from(Key::Command('o')), tx));
     });
     assert!(!rt.state.settings_panel.settings.verbose());
+    crate::settings_panel::finish_io_test(&mut rt.state);
     assert_eq!(locust_core::workspace_settings::startup_transcript_view(Some(&store)), "normal");
 }
 

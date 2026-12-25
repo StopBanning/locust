@@ -302,7 +302,7 @@ fn reload(s: &mut State) {
 }
 
 /// ⌘O: Normal or Verbose steps, remembered (App.tsx `toggleTranscriptView`). A window whose store refuses still
-/// keeps its confirmed choice; a scripted demo changes only its presentation.
+/// switches for this moment; a scripted demo changes only its presentation.
 pub(super) fn toggle_transcript_view(s: &mut State) {
     let next = if s.settings_panel.settings.verbose() { "normal" } else { "verbose" };
     write_patch(s, serde_json::json!({"transcriptView":next}));
