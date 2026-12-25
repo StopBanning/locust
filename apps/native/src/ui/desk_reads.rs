@@ -24,6 +24,8 @@ pub(super) struct View {
     changelog: Option<Arc<DeskValue>>,
     #[cfg(test)]
     pub(super) before_read: Option<Arc<dyn Fn(&str)+Send+Sync>>,
+    #[cfg(test)]
+    pub(super) action_engine: Option<Arc<dyn locust_core::engine_api::EngineApi>>,
 }
 pub(super) type Shared = Arc<Mutex<View>>;
 
@@ -284,5 +286,25 @@ pub(super) fn register(handlers:&mut HashMap<String,DeskHandler>,store:Store,sha
             if LOCAL.contains(&channel) {return read_local(&store,workspace,made,held,channel,args);}
             locust_core::desk_reads::read(&store,workspace,channel,args)
         },channel)));
+    }
+}
+
+/// Actions are already admitted by DeskHost's active-browser and policy
+/// gate. Capture their own trusted project once, not the covered desktop's
+/// draft. No scope lock survives an engine call; the resulting receipt is
+/// returned to that call id even if a new project is shown meanwhile.
+pub(super) fn register_actions(handlers:&mut HashMap<String,DeskHandler>,store:Store,shared:Shared){
+    for &channel in locust_core::desk_actions::CHANNELS{
+        let store=store.clone();let shared=shared.clone();
+        handlers.insert(channel.to_owned(),Arc::new(move|_,args|{
+            let scope=owned(&shared.lock().unwrap_or_else(|e|e.into_inner()),&store)?;
+            #[cfg(test)]
+            let stand_in={shared.lock().unwrap_or_else(|e|e.into_inner()).action_engine.clone()};
+            #[cfg(test)]
+            if let Some(engine)=stand_in{
+                return locust_core::desk_actions::answer(&store,scope.workspace.as_deref(),engine.as_ref(),channel,args);
+            }
+            locust_core::desk_actions::answer(&store,scope.workspace.as_deref(),locust_core::engine_api::api(),channel,args)
+        }));
     }
 }

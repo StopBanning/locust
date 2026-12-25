@@ -811,6 +811,7 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         DESK_DRAWN.iter().map(|&channel| (channel.to_owned(), drawn_read(view.clone(), channel))).collect();
     if let Some(store) = s.data.clone() {
         crate::desk_reads::register(&mut handlers,store.clone(),link.desk_reads.clone());
+        crate::desk_reads::register_actions(&mut handlers,store.clone(),link.desk_reads.clone());
         handlers.insert("workspace-settings:change".to_owned(),
             desk_change_settings(store, link.desk_settings.clone(), link.waker.clone()));
     }
@@ -3854,6 +3855,8 @@ mod tests {
             .filter(|said| said["kind"] == "desk")
             .collect()
     }
+
+    include!("desk_action_mount_tests.rs");
 
     fn job219_desk_answer(relay:&FakeRelay,browser:&DeskBrowser,id:&str)->Option<serde_json::Value>{
         told_desk(relay,browser,0).into_iter().flat_map(|f|f["items"].as_array().cloned().unwrap_or_default())
