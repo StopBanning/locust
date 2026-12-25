@@ -496,6 +496,13 @@ fn took(event: &Value, p: &Value, start: Option<&i64>) -> Option<u64> {
         .or_else(|| Some((timestamp(event)? - *start?).max(0) as u64))
 }
 
+/// What the thread says for a provider's diagnostic: its JSON said as a sentence, with nothing secret in it.
+fn note_words(event: &Value) -> String {
+    let runtime = string(event, "sourceAdapter");
+    scrub(&crate::provider_error::provider_error_sentence(
+        &string(&event["payload"], "message"), Some(runtime.as_str()).filter(|r| !r.is_empty())))
+}
+
 fn string(v: &Value, key: &str) -> String {
     v.get(key)
         .and_then(Value::as_str)
@@ -1886,12 +1893,7 @@ impl Transcript {
                         || (!code.starts_with("host.") && places.get(sequence) == Some(&crate::activity_trace::NoticePlace::Thread))
                     {
                         // A provider's JSON is said as a sentence; the recorded event keeps its evidence (buildThread).
-                        let runtime = string(event, "sourceAdapter");
-                        let said = crate::provider_error::provider_error_sentence(&string(p, "message"), Some(runtime.as_str()).filter(|r| !r.is_empty()));
-                        items.push(Item::Note {
-                            level,
-                            text: scrub(&said),
-                        });
+                        items.push(Item::Note { level, text: note_words(event) });
                     }
                 }
                 "route.limit_detected" => {
@@ -2646,8 +2648,8 @@ pub struct Snapshot {
     pub interrupted: bool,
     /// The tip's record holds only its failure and the host's notes (`thread_view::runtime_never_started`).
     pub never_started: bool,
-    /// The current tip has a visible retry note whose code says the provider is turning requests away.
-    pub busy_provider: bool,
+    /// The running tip's newest note whose code says the provider is turning requests away, as the thread says it.
+    pub busy_note: Option<String>,
     /// The tip failed on its provider's side (`failure_words::offers_continue`): its card offers Continue.
     pub busy_continue: bool,
     /// The tip failed on its model's limit or on a down free model (`failure_words::offers_next_model`): its card offers the next free model.
@@ -3524,14 +3526,14 @@ impl Session {
             }
             snapshot.never_started = crate::thread_view::runtime_never_started(reader.transcript.events.values());
             // missionView.ts:3928,4524 — only an explicitly busy diagnostic, not another retry's identical words.
-            snapshot.busy_provider = snapshot.running && reader.transcript.events.values().any(|event| {
-                event["type"] == "adapter.diagnostic"
-                    && event["payload"]["code"].as_str().is_some_and(|code| code.ends_with(".provider_busy.runtime_error"))
-                    && event["payload"]["message"].as_str().is_some_and(|said| {
-                        let visible = scrub(said);
-                        reader.transcript.items.iter().any(|item| matches!(item, Item::Note { text, .. } if text == &visible))
-                    })
-            });
+            snapshot.busy_note = snapshot.running.then(|| reader.transcript.events.values().rev().find_map(|event| {
+                if event["type"] != "adapter.diagnostic"
+                    || !event["payload"]["code"].as_str().is_some_and(|code| code.ends_with(".provider_busy.runtime_error")) {
+                    return None;
+                }
+                let visible = note_words(event);
+                reader.transcript.items.iter().any(|item| matches!(item, Item::Note { text, .. } if text == &visible)).then_some(visible)
+            })).flatten();
             snapshot.busy_continue = crate::failure_words::offers_continue(reader.transcript.events.values(), snapshot.running);
             snapshot.next_model = crate::failure_words::offers_next_model(reader.transcript.events.values(), snapshot.running);
             snapshot.next_model_down = crate::failure_words::offers_next_model_down(reader.transcript.events.values(), snapshot.running);

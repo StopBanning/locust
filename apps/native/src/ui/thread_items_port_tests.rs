@@ -330,3 +330,36 @@ fn a_notice_is_13_point_words_in_its_tone_beside_the_card_rule_at_every_level() 
         near(line.rect[0] - (shield.rect[0] + shield.rect[2]), gap, "the words --lc-space-4 after the shield");
     }
 }
+
+// `.lc-diagnostic__body` and `.lc-diagnostic__action` (shell.css:10621-10642, ThreadItems.tsx:1466-1480): a busy
+// provider's note holds its press under its own words, and only the newest one does (Thread.tsx:296).
+#[test]
+fn a_busy_providers_newest_note_holds_the_switch_under_its_words() {
+    const BUSY: &str = "The model's provider answered: unavailable. OpenCode is trying again on its own.";
+    let note = || ledger::Item::Note { level: "warning".into(), text: BUSY.into() };
+    let mut rt = thread(vec![ledger::Item::User("Go.".into()), note(), note()], rune::FontSmoothing::default());
+    assert!(rt.find("busy-free-offer").is_none(), "nothing to press until the record says the provider is busy");
+    rt.update(|s, _| {
+        let model = |id: &str, name: &str| engine::Model { id: id.into(), name: name.into(), efforts: vec![] };
+        s.models.insert("tm".into(), vec![engine::Models { runtime: "opencode".into(), model: None, effort: None, teammate: None,
+            models: vec![model("opencode/glm-5.3-flash-free", "GLM 5.3 Flash Free"), model("opencode/beam-free", "Beam Free")] }]);
+        let snapshot = &mut s.ledger.as_mut().unwrap().snapshot;
+        snapshot.running = true;
+        snapshot.busy_note = Some(BUSY.into());
+        let turn = snapshot.turn_metas.last_mut().unwrap();
+        (turn.runtime, turn.model) = ("opencode".into(), "opencode/glm-5.3-flash-free".into());
+    });
+    for _ in 0..20 { rt.frame(1.0 / 60.0); }
+    let presses: Vec<_> = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("busy-free-offer")).collect();
+    let [press] = presses.as_slice() else { panic!("one press, not {}", presses.len()) };
+    let words = rt.elements().into_iter().filter(|e| e.text.as_deref() == Some(BUSY)).max_by(|a, b| a.rect[1].total_cmp(&b.rect[1])).unwrap();
+    near(press.rect[0], words.rect[0], "the press starts where the words do");
+    near(press.rect[1] - (words.rect[1] + words.rect[3]), length(&css(".lc-diagnostic__body", "gap")), "the gap under the words");
+    near(press.rect[3], length(&css(".lc-diagnostic__action", "height")), "its height");
+    let label = said(&rt, "Stop and switch to Beam Free");
+    near(label.rect[0] - press.rect[0], 1.0 + length(css(".lc-diagnostic__action", "padding").strip_prefix("0 ").unwrap()), "its inside");
+    assert_eq!(label.text_style.unwrap().size, length(&css(".lc-diagnostic", "font-size")), "`font: inherit`");
+    assert_eq!(label.text_color, Some(colour(&css(".lc-diagnostic__action", "color"))));
+    assert_eq!(press.fill, colour(&css(".lc-diagnostic__action", "background")));
+    assert_eq!(press.border, colour(css(".lc-diagnostic__action", "border").strip_prefix("1px solid ").unwrap()));
+}

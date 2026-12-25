@@ -922,6 +922,8 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     crate::desk_folder_switch::publish(s,&s.phone_anywhere_link.desk_folder_switch);
     crate::desk_routines::publish(s,&s.phone_anywhere_link.desk_routines,s.phone_anywhere_link.waker.clone());
     }
+    // The one voice typing owner of this window (main/index.ts:4792-4802): the browser records, this computer types.
+    let typing = crate::voice_panel::host(s);
     let link = &s.phone_anywhere_link;
     let view = link.desk_view.clone();
     let mut handlers: std::collections::HashMap<String, DeskHandler> =
@@ -957,7 +959,8 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
     let waker = link.waker.clone();
     let live_owner=Arc::new(Mutex::new(Weak::<DeskHost>::new()));
     let live_changed=desk_live_changed(live_owner.clone(),link.desk_reads.clone(),s.data.clone());
-    let host = Arc::new(DeskHost::new(DeskHostDeps {
+    let typed = live_owner.clone();
+    let host = DeskHost::new(DeskHostDeps {
         handlers: Arc::new(Mutex::new(handlers)),
         window: Arc::new(|| {
             let sender = DeskSender { id: 1, main_frame_id: 1, process_id: std::process::id(), destroyed: false };
@@ -989,7 +992,15 @@ fn desk_host(s: &mut State, computer: Arc<dyn Fn() -> Option<String> + Send + Sy
         }),
         waiting: Arc::new(|| locust_core::engine_api::api().waiting().iter().map(waiting_card).collect()),
         changed: Some(live_changed),
-    }));
+    });
+    let host = Arc::new(match typing {
+        // On the typing worker's own thread, once its words are in the queue.
+        Some(voice) => host.with_voice(voice, Arc::new(move || {
+            let host = typed.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+            if let Some(host) = host { host.flush(); }
+        })),
+        None => host,
+    });
     *live_owner.lock().unwrap_or_else(|e|e.into_inner())=Arc::downgrade(&host);
     let back = host.clone();
     s.elsewhere_cover.on_take_back = Some(Arc::new(move || {
@@ -1360,7 +1371,7 @@ fn make_anywhere(s: &mut State) -> Option<PhoneAnywhere> {
     s.phone_anywhere_link.rx = Some(rx);
     let relay_override = s.phone_anywhere_link.relay_url.clone();
     let connect = s.phone_anywhere_link.connector.clone().unwrap_or_else(|| default_connector(&s.phone_anywhere_link));
-    let github_user = s.phone_anywhere_link.github_user.clone();
+    let github_user = Some(s.phone_anywhere_link.github_user.clone().unwrap_or_else(|| Arc::new(locust_core::phone_anywhere::github_user)));
     let computer_override = s.phone_anywhere_link.computer_name.clone();
     let computer: Arc<dyn Fn() -> Option<String> + Send + Sync> = Arc::new(move || {
         computer_override.clone().or_else(|| {
@@ -4030,6 +4041,7 @@ mod tests {
     include!("desk_team_removal_mount_tests.rs");
     include!("desk_conversation_more_mount_tests.rs");
     include!("desk_window_calls_mount_tests.rs");
+    include!("desk_voice_mount_tests.rs");
     include!("desk_compare_mount_tests.rs");
     include!("desk_panel_mount_tests.rs");
     include!("desk_project_mount_tests.rs");
@@ -5747,6 +5759,185 @@ mod tests {
         assert!(signed_out_text.contains("Sign in with GitHub"), "{signed_out_text}");
     }
 
+
+
+    // A sealed sign-in on the real make_anywhere link, with no injected
+    // github_user callback. Only the relay socket and GitHub's local HTTP
+    // endpoint are stand-ins. The child is isolated because the endpoint
+    // is the real process environment switch.
+    #[test]
+    fn job229_a_real_window_phone_link_checks_github_and_rejects_a_late_identity(){
+        use locust_core::relay_crypto::{Direction,LinkSide,aad_of,device_id_of,link_keys,new_pc_keys,open_json,seal_json};
+        use std::{io::{Read,Write},net::TcpListener,sync::mpsc,time::{Duration,Instant}};
+        if std::env::var_os("LOCUST_JOB229_GITHUB_CHILD").is_none(){
+            let name=format!("{}::job229_a_real_window_phone_link_checks_github_and_rejects_a_late_identity",
+                module_path!().split_once("::").map_or(module_path!(),|(_,tail)|tail));
+            let mut child=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact",&name,"--nocapture","--test-threads=1"])
+                .env("LOCUST_JOB229_GITHUB_CHILD","1").spawn().unwrap();
+            let deadline=Instant::now()+Duration::from_secs(180);
+            loop{
+                if let Some(status)=child.try_wait().unwrap(){assert!(status.success(),"isolated GitHub link failed");return;}
+                if Instant::now()>=deadline{let _=child.kill();let _=child.wait();panic!("GitHub link child did not finish");}
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        let listener=TcpListener::bind("127.0.0.1:0").expect("local GitHub stand-in");
+        listener.set_nonblocking(true).unwrap();
+        // SAFETY: only in the isolated single-test child, before the app or
+        // the fake relay has started any thread.
+        unsafe{std::env::set_var("LOCUST_GITHUB_API",format!("http://{}",listener.local_addr().unwrap()));}
+        let oauth=format!("gho_{}","d".repeat(36)); // made-up token; public-guard: allow
+        let expected_token=oauth.clone();
+        let (asked,requests)=mpsc::channel();
+        let (reply,replies)=mpsc::channel::<Option<(String,String)>>();
+        let server=std::thread::spawn(move||{
+            // The first five questions answer while their real browser
+            // waits; one times out, one is held over sign-out and one
+            // over turning off From anywhere.
+            for _ in 0..8{
+                let deadline=Instant::now()+Duration::from_secs(60);
+                let mut socket=loop{
+                    match listener.accept(){
+                        Ok((socket,_))=>break socket,
+                        Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{
+                            assert!(Instant::now()<deadline,"stand-in never heard the real link");
+                            std::thread::sleep(Duration::from_millis(5));
+                        },
+                        Err(e)=>panic!("local listener failed: {e}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+                let mut header=Vec::new();
+                while !header.ends_with(b"\r\n\r\n"){
+                    let mut byte=[0];assert_eq!(socket.read(&mut byte).unwrap(),1);
+                    header.push(byte[0]);assert!(header.len()<16384);
+                }
+                let text=String::from_utf8(header).unwrap().to_ascii_lowercase();
+                assert!(text.starts_with("get /user http/1.1\r\n"));
+                assert!(text.contains(&format!("\r\nauthorization: bearer {expected_token}\r\n")),"missing bearer");
+                assert!(text.contains("\r\naccept: application/vnd.github+json\r\n"));
+                assert!(text.contains("\r\nuser-agent: locust\r\n"));
+                asked.send(()).unwrap();
+                let response=replies.recv_timeout(Duration::from_secs(30)).expect("fixture HTTP answer");
+                if let Some((status,body))=response{
+                    let _=write!(socket,"HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
+                }
+            }
+        });
+        let (_root,store)=temp_store("github-oauth-link");
+        let relay=FakeRelay::new();
+        let file=store.root().join(PHONE_ANYWHERE_FILE);
+        let mut rt=Box::new(headless_phone_window(store,&relay));
+        let opened=Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen=opened.clone();
+        rt.state.phone_anywhere_link.set_test_open_browser(Arc::new(move|u|seen.lock().unwrap().push(u.to_owned())));
+        click_key(&mut rt,"phone-switch");
+        pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.connected));
+        click_key(&mut rt,"phone-github-btn");
+        pump_until(&mut rt,"GitHub link opened",|s|!s.phone_anywhere_link.phone_busy());
+        assert_eq!(opened.lock().unwrap().len(),1);
+        relay.push_frame(serde_json::json!({"t":"github","account":{"user":42,"login":"octo"}}));
+        pump_until(&mut rt,"account tied",|s|s.phone_anywhere.as_ref().and_then(|p|p.github_login.as_deref())==Some("octo"));
+        let saved:serde_json::Value=serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let room=saved["room"].as_str().unwrap().to_owned();
+        let pc=saved["publicKey"].as_str().unwrap().to_owned();
+        let start=|n:usize, token:&str|{
+            let mine=new_pc_keys();
+            let device=device_id_of(&mine.public_key);
+            let keys=link_keys(&mine.private_key,&pc,&room,LinkSide::Device).unwrap();
+            let from=format!("pairing:github-fixture-{n}");
+            let hello=seal_json(&keys.seal,&serde_json::json!({"v":1,"kind":"signin","github":token,"name":"Fixture browser"}),
+                &aad_of(&room,&device,Direction::DeviceToPc)).unwrap();
+            relay.push_frame(serde_json::json!({"t":"msg","from":from,"n":hello.n,"c":hello.c,"k":mine.public_key}));
+            (from,device,keys)
+        };
+        let receive=|rt:&mut rune::Runtime<State>,from:&str,device:&str,keys:&locust_core::relay_crypto::LinkKeys|{
+            let mut result=None;
+            pump_until(rt,"sealed GitHub sign-in answer",|_s|{
+                result=relay.frames.lock().unwrap().iter().rev().find(|f|f["t"]=="send"&&f["to"]==from)
+                    .and_then(|f|open_json(&keys.open,f["n"].as_str()?,f["c"].as_str()?,&aad_of(&room,device,Direction::PcToDevice)).ok());
+                result.is_some()
+            });
+            result.unwrap()
+        };
+        // A stale ticket from a room with no tied account is refused
+        // before any request; the relay's word alone is never proof.
+        relay.push_frame(serde_json::json!({"t":"github","account":false}));
+        pump_until(&mut rt,"account absent",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.github_login.is_none()));
+        let (from,device,keys)=start(99,&oauth);
+        let said=receive(&mut rt,&from,&device,&keys);
+        assert_eq!(said["kind"],"refused");
+        assert_eq!(said["message"],"Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.");
+        assert!(requests.try_recv().is_err());
+        relay.push_frame(serde_json::json!({"t":"github","account":{"user":42,"login":"octo"}}));
+        pump_until(&mut rt,"account tied again",|s|s.phone_anywhere.as_ref().and_then(|p|p.github_login.as_deref())==Some("octo"));
+
+        for (index,status,body,expected) in [
+            (0,"200 OK",r#"{"id":42}"#,None),
+            (1,"200 OK",r#"{"id":7}"#,Some("Locust on your computer is signed in with a different GitHub account (octo). Sign in as that account.")),
+            (2,"401 Unauthorized",r#"{"id":42}"#,Some("Locust on your computer could not check your account with GitHub. Sign in again in a moment.")),
+            (3,"200 OK","not JSON",Some("Locust on your computer could not check your account with GitHub. Sign in again in a moment.")),
+            (4,"200 OK",r#"{"id":0}"#,Some("Locust on your computer could not check your account with GitHub. Sign in again in a moment.")),
+        ]{
+            let (from,device,keys)=start(index,&oauth);
+            requests.recv_timeout(Duration::from_secs(30)).expect("the real maker link reached GitHub");
+            reply.send(Some((status.into(),body.into()))).unwrap();
+            let answer=receive(&mut rt,&from,&device,&keys);
+            if let Some(words)=expected{
+                assert_eq!(answer["kind"],"refused");
+                assert_eq!(answer["message"],words);
+            }else{
+                assert_eq!(answer["kind"],"paired");
+                assert_eq!(answer["device"],device);
+                // The returned key is already installed when the browser
+                // starts using its full window.
+                pump_until(&mut rt,"paired browser shown",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.devices.iter().any(|d|d.id==device&&d.github&&d.desk==Some(true))));
+            }
+            assert_eq!(sent(&relay,"allow"),1,"only the account's own browser is admitted");
+        }
+        // The default real callback has a ten-second deadline. The fake
+        // server intentionally hasn't sent even a header when this refusal
+        // arrives, so the transport's timeout, not a fake answer, decided.
+        let (from,device,keys)=start(5,&oauth);
+        requests.recv_timeout(Duration::from_secs(30)).unwrap();
+        let said=receive(&mut rt,&from,&device,&keys);
+        assert_eq!(said["kind"],"refused");
+        assert_eq!(said["message"],"Locust on your computer could not check your account with GitHub. Sign in again in a moment.");
+        reply.send(None).unwrap();
+        assert_eq!(sent(&relay,"allow"),1);
+        let live=rt.state.phone_anywhere_link.live.clone().unwrap();
+        let (from,device,keys)=start(6,&oauth);
+        requests.recv_timeout(Duration::from_secs(30)).unwrap();
+        // A real Settings Sign out press finishes while the question is
+        // still held, and a later tie to the very same account is not
+        // authority for the older receipt.
+        click_key(&mut rt,"phone-github-btn");
+        pump_until(&mut rt,"sign-out completes while HTTPS is held",|s|
+            !s.phone_anywhere_link.phone_busy()&&s.phone_anywhere.as_ref().is_some_and(|p|p.github_login.is_none()));
+        relay.push_frame(serde_json::json!({"t":"github","account":{"user":42,"login":"octo"}}));
+        pump_until(&mut rt,"account tied again",|s|s.phone_anywhere.as_ref().and_then(|p|p.github_login.as_deref())==Some("octo"));
+        reply.send(Some(("200 OK".into(),r#"{"id":42}"#.into()))).unwrap();
+        let said=receive(&mut rt,&from,&device,&keys);
+        assert_eq!(said["kind"],"refused");
+        assert_eq!(said["message"],"Locust on your computer is not signed in with GitHub any more. Pair this browser with a code instead.");
+        assert_eq!(sent(&relay,"allow"),1);
+        assert!(!std::fs::read_to_string(&file).unwrap().contains(&oauth),"GitHub token must not be saved");
+        assert!(!serde_json::to_string(&*relay.frames.lock().unwrap()).unwrap().contains(&oauth),"GitHub token must not be in relay messages or errors");
+        let (_from,_device,_keys)=start(7,&oauth);
+        requests.recv_timeout(Duration::from_secs(30)).unwrap();
+        click_key(&mut rt,"phone-switch");
+        pump_until(&mut rt,"the phone link closes while HTTPS is held",|s|
+            !s.phone_anywhere_link.phone_busy()&&s.phone_anywhere.as_ref().is_some_and(|p|!p.enabled));
+        assert!(live.github_checks_for_test()>0,"turning off finished while the question was still held");
+        let sent_before=sent(&relay,"send");
+        reply.send(Some(("200 OK".into(),r#"{"id":42}"#.into()))).unwrap();
+        server.join().unwrap();
+        pump_until(&mut rt,"late HTTPS answer has returned",|_|live.github_checks_for_test()==0);
+        assert_eq!(sent(&relay,"allow"),1);
+        assert_eq!(sent(&relay,"send"),sent_before,"no stale reply to a closed room");
+    }
 
     // Job 217: the real Phone and Your account controls share the same
     // authenticated phone room. HTTPS and the key store are stand-ins.

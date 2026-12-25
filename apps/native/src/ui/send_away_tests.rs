@@ -3,6 +3,12 @@ use rune::{Env, Runtime};
 use std::sync::mpsc;
 use std::time::Duration;
 
+/// How long an event may take before its test says it never came. Far longer than it takes, so a busy machine is not
+/// called a fault (gate 25 Dec: four of these gave up after 3 s while the drive was still reading in this program).
+const ARRIVES: Duration = Duration::from_secs(20);
+/// How long a held answer stays held: always past `ARRIVES`, so what waits behind it cannot pass by its expiry.
+const HOLD: Duration = Duration::from_secs(60);
+
 const ORIGINAL: &str = "synthetic-ledger";
 const WORDS: &str = "Send this exactly once";
 const REFUSAL: &str = "The host declined before creating a turn.";
@@ -36,7 +42,7 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bo
     s.test_send = Some(Arc::new(move |target, prompt| {
         sent.send((target.clone(), prompt.clone())).unwrap();
         // The real Send job runs here; only the host boundary is replaced.
-        held.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+        held.lock().unwrap().recv_timeout(HOLD).unwrap();
         if started {
             wrote.lock().unwrap().push((target, prompt));
             Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into(), turn: None })
@@ -52,7 +58,7 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bo
     let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
 
     press(&mut rt, "send");
-    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).unwrap(), (Some(ORIGINAL.into()), WORDS.into()));
+    assert_eq!(seen.recv_timeout(ARRIVES).unwrap(), (Some(ORIGINAL.into()), WORDS.into()));
     assert!(rt.state.status.ends_with("Sending…"));
     assert_eq!(rt.state.draft.text, "");
     if queued {
@@ -73,7 +79,7 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bo
     let home_status = rt.state.status.clone();
 
     allow.send(()).unwrap();
-    receipt.recv_timeout(Duration::from_secs(3)).expect("the accepted host job still wakes the window");
+    receipt.recv_timeout(ARRIVES).expect("the accepted host job still wakes the window");
     poll(&mut rt.state, 0.0, &mut Tx::default());
     rt.frame(0.05);
     assert_eq!(rt.state.draft.text, "Untouched Home draft");
@@ -90,7 +96,7 @@ fn switching_away_while_the_host_is_paused(started: bool, queued: bool, lost: bo
                  ("second", ORIGINAL, "Second held message", Some("not sent — press Send to try again"))]);
     }
     if started || lost {
-        listing.recv_timeout(Duration::from_secs(4)).expect("late success requests a fresh conversation list");
+        listing.recv_timeout(ARRIVES).expect("late success requests a fresh conversation list");
     }
     assert!(rt.state.composer_note.as_deref().is_none_or(|n| !n.contains(REFUSAL)));
     assert!(rt.state.detached_sends.is_empty(), "poll consumed the old host receipt exactly once");
@@ -162,7 +168,7 @@ fn a_send_acknowledged_under_settings_updates_the_list_without_returning_to_the_
     s.test_send = Some(Arc::new(move |target, prompt| {
         assert_eq!(target.as_deref(), Some(ORIGINAL));
         assert_eq!(prompt, WORDS);
-        hold.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+        hold.lock().unwrap().recv_timeout(HOLD).unwrap();
         Ok(Started { conversation_id: ORIGINAL.into(), mode: "ask".into(), turn: None })
     }));
     let (land, landed) = mpsc::channel();
@@ -179,10 +185,10 @@ fn a_send_acknowledged_under_settings_updates_the_list_without_returning_to_the_
     assert!(rt.state.sending.is_pending(), "a covering page keeps the live flight until its receipt");
     assert!(rt.find("titlebar-running").is_some());
     release.send(()).unwrap();
-    landed.recv_timeout(Duration::from_secs(3)).expect("the Settings-covered send still wakes the window");
+    landed.recv_timeout(ARRIVES).expect("the Settings-covered send still wakes the window");
     rt.update_if(|s, tx| poll(s, 0.0, tx));
     rt.frame(0.05);
-    listed.recv_timeout(Duration::from_secs(4)).expect("a receipt under Settings refreshes the conversation list");
+    listed.recv_timeout(ARRIVES).expect("a receipt under Settings refreshes the conversation list");
     assert!(pages::is(&rt.state, pages::Page::Settings), "the send receipt cannot reopen its thread");
     assert!(!rt.state.sending.is_pending());
     assert!(rt.state.detached_sends.is_empty());
@@ -221,7 +227,7 @@ fn a_refused_send_keeps_newer_words_without_inventing_blank_lines() {
         let mut rt = Runtime::new(s, view, (1215.0, 800.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(rt.find("composer").is_some());
-        landed.recv_timeout(Duration::from_secs(3)).expect("the real send slot delivered a refusal");
+        landed.recv_timeout(ARRIVES).expect("the real send slot delivered a refusal");
         rt.update_if(|s, tx| poll(s, 0.0, tx));
         rt.frame(0.05);
         assert_eq!(rt.state.draft.text, expected, "the returned words precede newer ones without blank joins");
@@ -258,7 +264,7 @@ fn schedule_refusal(rt: &mut Runtime<State>, words: &str, files: &[&str]) -> (mp
     let (land, landed) = mpsc::channel();
     rt.state.sending.set_waker(Arc::new(move || { let _ = land.send(()); }));
     rt.state.sending.request(wait, |wait| {
-        wait.recv_timeout(Duration::from_secs(4)).unwrap();
+        wait.recv_timeout(HOLD).unwrap();
         Err(REFUSAL.into())
     });
     assert!(send_away::detach(&mut rt.state));
@@ -267,7 +273,7 @@ fn schedule_refusal(rt: &mut Runtime<State>, words: &str, files: &[&str]) -> (mp
 
 fn finish_refusal(rt: &mut Runtime<State>, (go, landed): (mpsc::Sender<()>, mpsc::Receiver<()>)) {
     go.send(()).unwrap();
-    landed.recv_timeout(Duration::from_secs(3)).expect("host delivered its refusal");
+    landed.recv_timeout(ARRIVES).expect("host delivered its refusal");
     rt.update_if(|s, tx| poll(s, 0.0, tx));
     rt.frame(0.05);
 }
@@ -458,7 +464,7 @@ fn job142_clicked_send_returns_the_attachment_chip_not_its_prompt_encoding() {
     let wait = std::sync::Mutex::new(wait);
     rt.state.test_send = Some(Arc::new(move |target, prompt| {
         sent.send((target, prompt)).unwrap();
-        wait.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+        wait.lock().unwrap().recv_timeout(HOLD).unwrap();
         Err(REFUSAL.into())
     }));
     let (wake, landed) = mpsc::channel();
@@ -466,7 +472,7 @@ fn job142_clicked_send_returns_the_attachment_chip_not_its_prompt_encoding() {
     press(&mut rt, "send");
     let prompt = composer::with_attachments(WORDS, &["notes.md".into()]);
     assert_ne!(prompt, WORDS);
-    assert_eq!(sent_prompt.recv_timeout(Duration::from_secs(3)).unwrap(), (Some(ORIGINAL.into()), prompt));
+    assert_eq!(sent_prompt.recv_timeout(ARRIVES).unwrap(), (Some(ORIGINAL.into()), prompt));
     assert!(rt.state.attached.is_empty(), "attachment leaves the actual box immediately");
     press(&mut rt, "sidebar-home-button");
     finish_refusal(&mut rt, (release, landed));
@@ -528,7 +534,7 @@ fn two_new_conversations_starting() -> TwoStarts {
             if prompt.contains(SECOND) { answers.1.take() } else { answers.0.take() }
         }.expect("each message is dispatched once");
         sent.send((target, prompt)).unwrap();
-        answer.recv_timeout(Duration::from_secs(8)).unwrap()
+        answer.recv_timeout(HOLD).unwrap()
     }));
     // `detach` builds the next send's slot from `send_waker`, as the window's own setup leaves it.
     let (land, landed) = mpsc::channel();
@@ -544,7 +550,7 @@ fn two_new_conversations_starting() -> TwoStarts {
         s.attached = vec!["notes.md".into()];
     });
     press(&mut rt, "send");
-    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).expect("the first new conversation is dispatched"),
+    assert_eq!(seen.recv_timeout(ARRIVES).expect("the first new conversation is dispatched"),
         (None, composer::with_attachments(WORDS, &["notes.md".into()])));
     assert!(pages::is(&rt.state, pages::Page::Conversation), "its starting row takes the screen");
 
@@ -553,7 +559,7 @@ fn two_new_conversations_starting() -> TwoStarts {
     assert_eq!(rt.state.draft.text, "");
     rt.update(|s, _| s.draft.replace_text(SECOND));
     press(&mut rt, "send");
-    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).expect("a second new conversation starts beside the first"),
+    assert_eq!(seen.recv_timeout(ARRIVES).expect("a second new conversation starts beside the first"),
         (None, SECOND.to_owned()));
     assert!(pages::is(&rt.state, pages::Page::Conversation));
     assert!(rt.state.sending.is_pending(), "the second is the start on screen");
@@ -566,7 +572,7 @@ fn host_answers(host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Rec
     // A Stop wakes the window through the same channel; its wake is not this answer's.
     while landed.try_recv().is_ok() {}
     host.send(with).unwrap();
-    landed.recv_timeout(Duration::from_secs(3)).expect("the host's answer wakes the window");
+    landed.recv_timeout(ARRIVES).expect("the host's answer wakes the window");
 }
 
 fn answer(rt: &mut Runtime<State>, host: &mpsc::Sender<Result<Started, String>>, landed: &mpsc::Receiver<()>, with: Result<Started, String>) {
@@ -723,7 +729,7 @@ fn a_starting_row_opened_again_keeps_its_stop_and_its_mode() {
     let held = std::sync::Mutex::new(held);
     rt.update(|s, _| {
         s.test_send = Some(Arc::new(move |_, _| {
-            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(8));
+            let _ = held.lock().unwrap().recv_timeout(HOLD);
             Err(REFUSAL.into())
         }));
         pick_composer_mode(s, "plan".into());
@@ -888,7 +894,7 @@ fn a_message_queued_behind_a_start_refused_while_home_is_shown_is_not_sent_from_
         }));
         composer_wiring::press_queue_send(s, tx, &fresh, &id, false);
     });
-    assert_eq!(seen.recv_timeout(Duration::from_secs(3)).expect("Send sends it"), (None, "and the footer".to_owned()));
+    assert_eq!(seen.recv_timeout(ARRIVES).expect("Send sends it"), (None, "and the footer".to_owned()));
 }
 
 // The other way there: refused on its own row, then the person goes Home.
@@ -935,9 +941,9 @@ fn a_background_start_goes_while_new_conversations_are_still_unanswered() {
     });
     assert!(send_away::pending_here(&rt.state), "both starts are still with the host");
     enter(&mut rt, "watch the build");
-    assert_eq!(asked.recv_timeout(Duration::from_secs(2)).expect("the background start is not kept waiting"), "watch the build");
+    assert_eq!(asked.recv_timeout(ARRIVES).expect("the background start is not kept waiting"), "watch the build");
     assert_eq!(rt.state.draft.text, "");
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + ARRIVES;
     while crate::background_runs::pending(&rt.state) {
         rt.update(|s, tx| { crate::background_runs::poll(s, 0.0, tx); });
         assert!(std::time::Instant::now() < deadline, "background receipt never landed");
@@ -1068,7 +1074,7 @@ fn stop_pressed_on_the_second_start(refuses: Option<&'static str>) -> StoppedSta
 
 /// The window's own poll until every Stop it sent is answered, then a few more: a second Stop would go out in those.
 fn settle_stops(rt: &mut Runtime<State>) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + ARRIVES;
     while rt.state.away_stops.iter().any(|stop| stop.unanswered()) || rt.state.stopping.is_pending() {
         assert!(std::time::Instant::now() < deadline, "a Stop was never answered");
         rt.update_if(|s, tx| poll(s, 0.0, tx));
@@ -1096,7 +1102,7 @@ fn stop_on_a_start_then_home_stops_the_turn_once_it_is_accepted() {
     assert_eq!(turns.stops(), ["second-start"]);
     assert!(pages::is(&rt.state, pages::Page::Home), "the person stays where they are");
     assert_eq!(conversation_draft_key(&rt.state), Some(fresh));
-    assert_eq!(rt.state.stopped_by_you.as_deref(), Some("second-start"), "its receipt says who stopped it");
+    assert_eq!(rt.state.stopped_by_you, ["second-start".to_owned()].into_iter().collect::<std::collections::HashSet<_>>(), "its receipt says who stopped it");
     // Opened now, while it winds down, it does not offer Stop again.
     let _turn = recorded(&rt, "second-start", None);
     open(&mut rt, "second-start");
@@ -1208,7 +1214,7 @@ fn shows_running(s: &State, turn: &str) -> bool {
 fn read_until(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     let began = std::time::Instant::now();
     while !done(&rt.state) {
-        assert!(began.elapsed() < Duration::from_secs(8), "never read: {what}");
+        assert!(began.elapsed() < ARRIVES, "never read: {what}");
         let now = began.elapsed().as_secs_f64();
         rt.update(|s, tx| {
             // Each call has a clock of its own, so what the last one put off is due.
@@ -1519,7 +1525,7 @@ fn every_shared_worker_busy() -> Vec<(Latest<()>, mpsc::Sender<()>)> {
         request.request((), move |()| { let _ = began.send(()); let _ = shut.recv(); });
         (request, open)
     }).collect();
-    for _ in 0..4 { begun.recv_timeout(Duration::from_secs(3)).expect("a shared worker takes it"); }
+    for _ in 0..4 { begun.recv_timeout(ARRIVES).expect("a shared worker takes it"); }
     let (ran, runs) = mpsc::channel();
     let next: Latest<()> = Latest::default();
     next.request((), move |()| { let _ = ran.send(()); });
@@ -1656,6 +1662,8 @@ fn stop_without_a_start_reply(detached: bool) {
     });
     settle_stops(&mut rt);
     assert_eq!(turns.stops(), ["second-start"], "the exact recorded admission receives one Stop");
+    assert_eq!(rt.state.stopped_by_you,["second-start".to_owned()].into_iter().collect::<std::collections::HashSet<_>>(),
+        "the exact recovered admission, not a generic conversation, owns the press");
     let _ = first.send(Err(REFUSAL.into()));
 }
 
@@ -1699,6 +1707,55 @@ fn two_conversations_can_stop_while_the_first_reply_is_held() {
     read_until(&mut rt, "the first run still winding down", |s| shows_running(s, "first-start"));
     assert_eq!(stop_offered(&rt), Some(false), "the first Stop remains acknowledged");
     assert_eq!(turns.stops(), ["first-start", "second-start"]);
+}
+
+
+#[test]
+fn job228_stop_and_send_on_a_starting_row_follows_its_named_receipt() {
+    if ran_in_its_own_process("job228_stop_and_send_on_a_starting_row_follows_its_named_receipt") { return; }
+    let StoppedStart { starts, turns, _hook, _folder } = starting_on_this_engine(None);
+    let TwoStarts { mut rt, first, second, landed, .. } = starts;
+    // A queued follow-up on the first screen's independent still-starting
+    // row gets its own queue address. Press its actual Stop and send now.
+    enter(&mut rt,"Send these words after Stop.");
+    let before=composer_wiring::queue_front(&rt.state).unwrap();
+    assert!(before.key.starts_with("pending-start:"));
+    press(&mut rt,"queued-stop-and-send");
+    assert_eq!(rt.state.queue_send_now,Some((before.key.clone(),before.id.clone())));
+    assert!(turns.stops().is_empty(),"the start has no exact id yet");
+    let running=recorded(&rt,"second-start",None);
+    answer(&mut rt,&second,&landed,started("second-start"));
+    settle_stops(&mut rt);
+    assert_eq!(turns.stops(),["second-start"]);
+    read_until(&mut rt,"the admitted running row",|s|shows_running(s,"second-start"));
+    assert!(drawn(&rt,"Send these words after Stop."));
+    let row=composer_wiring::queue_front(&rt.state).unwrap();
+    assert_eq!(row.key,"second-start");
+    assert_eq!(row.id,before.id);
+    assert_eq!(rt.state.queue_send_now,Some(("second-start".into(),before.id)),
+        "the person's actual press follows that exact admitted row, not its old address");
+    // The cancelled run does not automatically send an ordinary queued
+    // follow-up. The pressed Stop and send is the explicit authority.
+    answer(&mut rt,&first,&landed,Err(REFUSAL.into()));
+    let (sent,seen)=mpsc::channel();
+    let (release,held)=mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.update(|s,_|{
+        s.test_send=Some(Arc::new(move |target,prompt|{
+            sent.send((target,prompt)).unwrap();
+            let _=held.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            Err(REFUSAL.into())
+        }));
+    });
+    let mut running=running;
+    running.append("run.cancelled",serde_json::json!({}),None).unwrap();
+    drop(running);
+    turns.end("second-start");
+    read_until(&mut rt,"the cancelled turn and its forced follow-up",|s|s.queue_rows.is_empty());
+    let (target,words)=seen.recv_timeout(Duration::from_secs(30)).expect("the explicit queue press must send");
+    assert_eq!(target.as_deref(),Some("second-start"));
+    assert_eq!(words,"Send these words after Stop.");
+    assert!(seen.try_recv().is_err());
+    release.send(()).unwrap();
 }
 
 // App.tsx:6136–6140 rekeys on a receipt, never admits a later first send as the earlier one.
@@ -1790,4 +1847,255 @@ fn removing_a_teammate_whose_send_was_left_behind_says_it_stops_their_work() {
     };
     assert_eq!(asks("tm_left"), "Remove, and stop what they are running?");
     assert_eq!(asks("tm_idle"), "Remove for good?");
+}
+
+fn job229_until(rt:&mut Runtime<State>,what:&str,done:impl Fn(&State)->bool) {
+    let began=std::time::Instant::now();
+    while !done(&rt.state) {
+        assert!(began.elapsed()<Duration::from_secs(30),"never read: {what}");
+        let now=began.elapsed().as_secs_f64();
+        rt.update(|s,tx|{
+            if let Some(pane)=s.ledger.as_mut(){pane.due=pane.due.min(now);}
+            poll(s,now,tx);
+        });
+        rt.frame(0.05);
+        std::thread::yield_now();
+    }
+    for _ in 0..8 {rt.frame(0.05);}
+}
+
+fn job229_cancel(mut writer:locust_core::ledger_write::LedgerWriter) {
+    writer.append("run.cancelled",serde_json::json!({}),None).unwrap();
+}
+
+fn job229_stopped_title(rt:&mut Runtime<State>,mission:&str,person:bool){
+    job229_until(rt,"the exact cancelled ledger tip",|s|s.ledger.as_ref().is_some_and(|pane|
+        !pane.loading && pane.snapshot.tip==mission && pane.snapshot.run_end==Some(ledger::RunEnd::Cancelled)));
+    let titles=rt.elements().into_iter().filter_map(|e|(!e.exiting).then_some(e.text).flatten())
+        .filter(|text|text.starts_with("You stopped this run")||text.starts_with("This run was stopped")).collect::<Vec<_>>();
+    assert_eq!(titles.len(),1,"only the newest cancellation card: {titles:?}");
+    let words=if person {"You stopped this run"} else {"This run was stopped"};
+    assert!(titles[0].starts_with(words),"{mission}: {titles:?}");
+}
+
+fn job229_stop_window()->(Box<Runtime<State>>,Arc<Turns>,native::hooks::Guard,QueueFolder){
+    let StoppedStart{starts,turns,_hook,_folder}=starting_on_this_engine(None);
+    let TwoStarts{mut rt,first,second,landed,..}=starts;
+    answer(&mut rt,&second,&landed,Err(REFUSAL.into()));
+    answer(&mut rt,&first,&landed,Err(REFUSAL.into()));
+    turns.running.lock().unwrap().clear();
+    (rt,turns,_hook,_folder)
+}
+
+#[test]
+fn job229_two_person_stops_in_one_thread_never_claim_its_unpressed_followup_or_restart(){
+    if ran_in_its_own_process("job229_two_person_stops_in_one_thread_never_claim_its_unpressed_followup_or_restart"){return;}
+    let (mut rt,turns,_hook,_folder)=job229_stop_window();
+    let store=rt.state.data.clone().unwrap();
+    let first=recorded(&rt,"m_stop_root",None);
+    *turns.running.lock().unwrap()=vec!["m_stop_root".into()];
+    open(&mut rt,"m_stop_root");
+    job229_until(&mut rt,"first named Stop",|s|shows_running(s,"m_stop_root")&&can_stop(s));
+    press(&mut rt,"send");
+    job229_until(&mut rt,"first real Stop",|_|turns.stops()==["m_stop_root"]);
+    settle_stops(&mut rt);
+    turns.end("m_stop_root");job229_cancel(first);
+    job229_stopped_title(&mut rt,"m_stop_root",true);
+
+    // Same conversation, another admitted mission, stopped by someone else.
+    let second=recorded(&rt,"m_stop_next",Some("m_stop_root"));
+    *turns.running.lock().unwrap()=vec!["m_stop_next".into()];
+    open(&mut rt,"m_stop_root");
+    job229_until(&mut rt,"second named turn",|s|shows_running(s,"m_stop_next"));
+    assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(),Some("m_stop_root"));
+    turns.end("m_stop_next");job229_cancel(second);
+    job229_stopped_title(&mut rt,"m_stop_next",false);
+
+    // A route switch shares the person's earlier message, not its mission
+    // identity. A Stop on this carried run is a second independent press.
+    let mut third=locust_core::ledger_write::LedgerWriter::create_runtime_with(&store,"m_stop_carried","Carry on",
+        "fixture-model","fixture","claude",&[],None,&serde_json::json!({
+            "continuesFrom":{"missionId":"m_stop_next","reason":"route-switch"},
+            "startedBy":{"kind":"carry-on","from":"codex"}
+        })).unwrap();
+    third.append("run.started",serde_json::json!({}),None).unwrap();
+    *turns.running.lock().unwrap()=vec!["m_stop_carried".into()];
+    open(&mut rt,"m_stop_root");
+    job229_until(&mut rt,"carried running turn",|s|shows_running(s,"m_stop_carried")&&can_stop(s));
+    assert_eq!(rt.state.ledger.as_ref().unwrap().conversation.conversation_id.as_deref(),Some("m_stop_root"));
+    press(&mut rt,"send");
+    job229_until(&mut rt,"carried Stop",|_|turns.stops()==["m_stop_root","m_stop_carried"]);
+    settle_stops(&mut rt);
+    turns.end("m_stop_carried");job229_cancel(third);
+    job229_stopped_title(&mut rt,"m_stop_carried",true);
+    assert_eq!(rt.state.stopped_by_you,["m_stop_root".to_owned(),"m_stop_carried".to_owned()].into_iter().collect::<std::collections::HashSet<_>>());
+
+    // Like Electron's restoredLiveRun, a fresh window reads the ledger,
+    // not the departed window's live Stop-pressed flags.
+    drop(rt);
+    let mut s=State::default();crate::scenes::team_scene(&mut s);seed_picture_agents(&mut s);
+    s.data=Some(store);s.engine=Some(Kind::Native);s.demo=false;s.browser.initialized=true;
+    let mut restarted=Box::new(Runtime::new(s,view,(1215.,800.),Env::new(true,1.)));
+    open(&mut restarted,"m_stop_root");
+    job229_stopped_title(&mut restarted,"m_stop_carried",false);
+}
+
+fn job229_stop_before_followup_receipt(away:bool,legacy:bool,ended:bool){
+    let (mut rt,turns,_hook,_folder)=job229_stop_window();
+    let anchor=recorded(&rt,"m_stop_earlier",None);completed(anchor);
+    open(&mut rt,"m_stop_earlier");
+    job229_until(&mut rt,"completed anchor",|s|s.ledger.as_ref().is_some_and(|p|!p.loading&&p.snapshot.tip=="m_stop_earlier"&&p.snapshot.run_end==Some(ledger::RunEnd::Completed)));
+    let (sent,seen)=mpsc::channel();let (answer_tx,held)=mpsc::channel();let held=std::sync::Mutex::new(held);
+    rt.update(|s,_|{
+        s.test_send=Some(Arc::new(move|target,prompt|{
+            sent.send((target,prompt)).unwrap();
+            held.lock().unwrap().recv_timeout(Duration::from_secs(30)).unwrap()
+        }));
+        s.draft.replace_text("Follow up");
+    });
+    press(&mut rt,"send");
+    assert_eq!(seen.recv_timeout(Duration::from_secs(30)).unwrap(),(Some("m_stop_earlier".into()),"Follow up".into()));
+    press(&mut rt,"send");
+    assert!(rt.state.stop_when_named.is_some());
+    assert!(rt.state.stopped_by_you.is_empty(),"do not attribute a stop to the earlier mission while the new id is unknown");
+    if away{press(&mut rt,"sidebar-home-button");}
+    let child=recorded(&rt,"m_stop_followup",Some("m_stop_earlier"));
+    *turns.running.lock().unwrap()=vec![if legacy{"m_stop_earlier".into()}else{"m_stop_followup".into()}];
+    if ended{*turns.refuses.lock().unwrap()=Some(stop_press_ui::ALREADY_ENDED);}
+    answer_tx.send(Ok(Started {conversation_id:"m_stop_earlier".into(),mode:"ask".into(),
+        turn:(!legacy).then(||"m_stop_followup".into())})).unwrap();
+    let expected=if legacy{"m_stop_earlier"}else{"m_stop_followup"};
+    job229_until(&mut rt,"one named Stop",|_|turns.stops()==[expected]);
+    settle_stops(&mut rt);
+    assert_eq!(rt.state.stopped_by_you,if legacy||ended{Default::default()}else{["m_stop_followup".to_owned()].into_iter().collect::<std::collections::HashSet<_>>()});
+    turns.end(expected);job229_cancel(child);
+    if away{open(&mut rt,"m_stop_earlier");}
+    job229_stopped_title(&mut rt,"m_stop_followup",!legacy&&!ended);
+    assert_eq!(turns.stops(),[expected]);
+}
+
+#[test]
+fn job229_stop_before_followup_id_uses_the_admitted_mission(){
+    if ran_in_its_own_process("job229_stop_before_followup_id_uses_the_admitted_mission"){return;}
+    job229_stop_before_followup_receipt(false,false,false);
+}
+#[test]
+fn job229_stop_before_followup_id_while_away_uses_the_admitted_mission(){
+    if ran_in_its_own_process("job229_stop_before_followup_id_while_away_uses_the_admitted_mission"){return;}
+    job229_stop_before_followup_receipt(true,false,false);
+}
+#[test]
+fn job229_legacy_followup_receipt_without_turn_id_cannot_claim_the_anchor(){
+    if ran_in_its_own_process("job229_legacy_followup_receipt_without_turn_id_cannot_claim_the_anchor"){return;}
+    job229_stop_before_followup_receipt(true,true,false);
+}
+
+#[test]
+fn job229_stop_that_loses_the_owner_race_does_not_claim_a_cancelled_card(){
+    if ran_in_its_own_process("job229_stop_that_loses_the_owner_race_does_not_claim_a_cancelled_card"){return;}
+    let (mut rt,turns,_hook,_folder)=job229_stop_window();
+    let writer=recorded(&rt,"m_stop_race",None);
+    *turns.running.lock().unwrap()=vec!["m_stop_race".into()];
+    open(&mut rt,"m_stop_race");
+    job229_until(&mut rt,"the drawn Stop",|s|shows_running(s,"m_stop_race")&&can_stop(s));
+    // Ownership disappears after drawing, before the press's fresh read.
+    // Another owner has ended it. There is no Stop accepted by the engine.
+    turns.end("m_stop_race");
+    let (x,y)=rt.find("send").unwrap();rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.05);
+    job229_until(&mut rt,"the refused Stop receipt",|s|!s.stopping_receipt_pending&&!s.stopping.is_pending());
+    assert!(turns.stops().is_empty());
+    assert!(rt.state.stopped_by_you.is_empty(),"a definite already-ended refusal did not stop this run");
+    job229_cancel(writer);
+    job229_stopped_title(&mut rt,"m_stop_race",false);
+}
+
+#[test]
+fn job229_legacy_attached_followup_receipt_without_turn_id_cannot_claim_the_anchor(){
+    if ran_in_its_own_process("job229_legacy_attached_followup_receipt_without_turn_id_cannot_claim_the_anchor"){return;}
+    job229_stop_before_followup_receipt(false,true,false);
+}
+
+#[test]
+fn job229_away_start_receipt_that_already_ended_does_not_claim_the_card(){
+    if ran_in_its_own_process("job229_away_start_receipt_that_already_ended_does_not_claim_the_card"){return;}
+    job229_stop_before_followup_receipt(true,false,true);
+}
+
+fn job229_parked_refused_stop(answered_before_leaving:bool){
+    let (mut rt,turns,_hook,_folder)=job229_stop_window();
+    let writer=recorded(&rt,"m_stop_parked",None);
+    *turns.running.lock().unwrap()=vec!["m_stop_parked".into()];
+    *turns.refuses.lock().unwrap()=Some(stop_press_ui::ALREADY_ENDED);
+    let (release,held)=mpsc::channel();
+    *turns.held_stop.lock().unwrap()=Some(held);
+    open(&mut rt,"m_stop_parked");
+    job229_until(&mut rt,"the actual Stop button",|s|shows_running(s,"m_stop_parked")&&can_stop(s));
+    press(&mut rt,"send");
+    job229_until(&mut rt,"the held Stop",|_|turns.stops()==["m_stop_parked"]);
+    assert_eq!(rt.state.stopping_turn.as_deref(),Some("m_stop_parked"));
+    assert_eq!(rt.state.stopping_person_turn.as_deref(),Some("m_stop_parked"));
+    assert!(rt.state.stopping_receipt_pending && rt.state.stopping.is_pending());
+    assert!(rt.state.stopped_by_you.contains("m_stop_parked"));
+    assert!(rt.state.away_stops.is_empty());
+
+    // Home deliberately covers an ordinary running flight without
+    // detaching it. A real conversation-row press always swaps the reader,
+    // and therefore parks its Stop. Supply a real second local record and
+    // the list reader's corresponding published row, not a fake callback.
+    completed(recorded(&rt,"m_stop_other",None));
+    let owner=rt.state.ledger.as_ref().unwrap().header.id.clone();
+    rt.update(|s,_|{
+        s.recent.retain(|row|row.id!="m_stop_other");
+        s.recent.push(ConversationRow{id:"m_stop_other".into(),teammate:"Codec".into(),
+            title:"Another conversation".into(),started_by:"native".into(),
+            state:"completed".into(),updated:"2026-12-13T00:00:00Z".into()});
+        s.ledger_summaries.insert("m_stop_other".into(),ledger::Summary {
+            mission_id:"m_stop_other".into(),title:"Another conversation".into(),
+            words:"Another conversation".into(),runtime:"codex".into(),..Default::default()
+        });
+        s.mission_owners.insert("m_stop_other".into(),owner);
+    });
+    rt.frame(0.05);
+    assert!(rt.find("conversation-open-m_stop_other").is_some(),"another actual conversation row is drawn");
+    if answered_before_leaving{
+        release.send(()).unwrap();
+        let deadline=std::time::Instant::now()+Duration::from_secs(30);
+        while rt.state.stopping.is_pending(){
+            assert!(std::time::Instant::now()<deadline,"the refusal never arrived");std::thread::yield_now();
+        }
+        // No app poll between the answer and this real row press:
+        // park_stop consumes the settled response itself.
+        assert!(rt.state.stopping_receipt_pending);
+        assert!(rt.state.stopped_by_you.contains("m_stop_parked"));
+        press(&mut rt,"conversation-open-m_stop_other");
+        assert!(rt.state.away_stops.is_empty(),"the settled refusal is consumed at the handoff");
+    }else{
+        press(&mut rt,"conversation-open-m_stop_other");
+        assert_eq!(rt.state.away_stops.len(),1,"the original receipt moved into the parked slot");
+        assert!(rt.state.away_stops[0].unanswered(),"the held answer was not discarded");
+        assert!(rt.state.stopped_by_you.contains("m_stop_parked"));
+        release.send(()).unwrap();
+    }
+    assert!(pages::is(&rt.state,pages::Page::Conversation));
+    assert_eq!(rt.state.ledger.as_ref().and_then(|pane|pane.conversation.conversation_id.as_deref()),Some("m_stop_other"));
+    assert!(rt.state.stopping_turn.is_none()&&!rt.state.stopping_receipt_pending&&!rt.state.stopping.is_pending(),
+        "the replacement conversation has a fresh Stop slot");
+    settle_stops(&mut rt);
+    assert!(rt.state.stopped_by_you.is_empty());
+    turns.end("m_stop_parked");job229_cancel(writer);
+    open(&mut rt,"m_stop_parked");
+    job229_stopped_title(&mut rt,"m_stop_parked",false);
+    assert_eq!(turns.stops(),["m_stop_parked"]);
+}
+
+#[test]
+fn job229_home_press_parks_already_answered_refusal_without_claiming_stop(){
+    if ran_in_its_own_process("job229_home_press_parks_already_answered_refusal_without_claiming_stop"){return;}
+    job229_parked_refused_stop(true);
+}
+
+#[test]
+fn job229_home_press_parks_held_stop_then_refusal_clears_its_mark(){
+    if ran_in_its_own_process("job229_home_press_parks_held_stop_then_refusal_clears_its_mark"){return;}
+    job229_parked_refused_stop(false);
 }

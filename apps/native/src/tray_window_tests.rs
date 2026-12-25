@@ -360,3 +360,17 @@ fn dock_reopen_opens_the_first_waiting_conversation_from_a_visible_or_hidden_win
         assert_eq!(rig.rt.state.draft.text, "A reply in progress");
     }
 }
+
+#[test]
+fn job229_a_focus_only_notification_reopens_hidden_window_without_changing_conversation() {
+    let mut rig = Box::new(Rig::new(false,false,true));
+    let selected = rig.rt.state.selected;
+    assert!(!rig.seen.visible.get());
+    rig.rt.update(|s, tx| {
+        assert!(crate::open_pressed_notification(s, tx, Some(String::new())));
+    });
+    assert!(rig.seen.visible.get());
+    assert!(rig.seen.doors.borrow().ends_with(&["remove icon","show","focus"]));
+    assert_eq!(rig.rt.state.selected, selected);
+    assert!(rig.rt.state.open_when_listed.is_none());
+}

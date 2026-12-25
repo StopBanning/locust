@@ -111,7 +111,7 @@ pub(super) fn carry_on_held_back(s: &State, mission: &str) -> bool {
 pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, sentence: &str, key: &str, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     let starting = carry_on_starting(s, conversation_id);
-    let mut line = row().w_full().gap(12.0).center_y().child(col().grow(1.0).child(text(sentence.to_owned()).font(l.ty.body).color(l.c("text-muted")).wrap()));
+    let mut line = row().w_full().gap(12.0).center_y().child(crate::rerun_note::said(&l, sentence));
     if let Some((runtime, model, account)) = &s.carry_offer {
         let mut label = format!("Carry on with {}", model.clone().unwrap_or_else(|| locust_core::carry_on::display_name(runtime).to_owned()));
         if let Some(account) = account {
@@ -121,7 +121,7 @@ pub(super) fn carry_on_body(s: &State, conversation_id: &str, from: &str, senten
         let account = account.clone();
         let (id, runtime, model) = (conversation_id.to_owned(), runtime.clone(), model.clone().unwrap_or_default());
         line = line.child(
-            crate::look::controls::button(&l, if starting { "Starting…" } else { &label }, crate::look::controls::Tone::Neutral, starting)
+            crate::rerun_note::press(&l, Some(&crate::look::icons::PLAY), if starting { "Starting…" } else { &label }, starting)
                 .key("carry-on-button")
                 .on_press(move |s: &mut State| crate::carry_on_account(s, id.clone(), runtime.clone(), model.clone(), account.clone())),
         );
@@ -362,6 +362,12 @@ pub(super) fn persistence_card(s: &State, p: &Palette) -> Option<El> {
 /// `DiagnosticLine`: the notice's sentence beside the card rule, the shield before it, nothing like "error:" in
 /// front. An error is red, a warning amber, anything else quiet.
 pub(super) fn diagnostic(level: &str, said: &str, p: &Palette) -> El {
+    diagnostic_with(level, said, None, p)
+}
+
+/// `diagnostic`, with the one thing the person can do about it under its words (`.lc-diagnostic__body`,
+/// shell.css:10621-10626).
+pub(super) fn diagnostic_with(level: &str, said: &str, press: Option<El>, p: &Palette) -> El {
     let l = crate::look::controls::Look::of(p);
     // ThreadItems.tsx:1456 `lc-tone-red` / `lc-tone-amber` / `lc-tone-muted`: the tone colours the words and the shield;
     // the rule is `.lc-diagnostic`'s own `border-left: 2px solid var(--lc-border-card)` (shell.css:10609-10617) at
@@ -371,6 +377,12 @@ pub(super) fn diagnostic(level: &str, said: &str, p: &Palette) -> El {
         "warning" => l.c("amber-text"),
         _ => l.c("text-muted"),
     };
+    // `.lc-diagnostic { font-size: var(--lc-text-description) }`: 13, on the thread's prose leading.
+    let words = text(said.to_owned()).font(type_::BODY).color(ink).shrink().wrap_anywhere().selectable(true);
+    let body = match press {
+        None => words.grow(1.0),
+        Some(press) => col().grow(1.0).min_w(0.0).shrink().items_start().gap(l.t.px("space-3")).child(words).child(press),
+    };
     row()
         .w_full()
         .items_start()
@@ -379,8 +391,7 @@ pub(super) fn diagnostic(level: &str, said: &str, p: &Palette) -> El {
         .border_sides([0.0, 0.0, 0.0, DIAGNOSTIC_RULE], l.c("border-card"))
         .border_layout()
         .child(crate::look::controls::glyph(&l, &crate::look::icons::SHIELD, 12.0, Some(ink)))
-        // `.lc-diagnostic { font-size: var(--lc-text-description) }`: 13, on the thread's prose leading.
-        .child(text(said.to_owned()).font(type_::BODY).color(ink).grow(1.0).shrink().wrap_anywhere().selectable(true))
+        .child(body)
 }
 
 /// `.lc-diagnostic { border-left: 2px solid ... }` (shell.css:10615).

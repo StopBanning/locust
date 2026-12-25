@@ -58,6 +58,8 @@ mod update_banner;
 mod quit_to_install;
 #[path = "ui/failure_offers.rs"]
 mod failure_offers;
+#[path = "ui/rerun_note.rs"]
+mod rerun_note;
 #[cfg(target_os = "macos")]
 mod browser_mac;
 #[path = "ui/browser_panel.rs"]
@@ -1336,6 +1338,8 @@ fn setup(s: &mut State, waker: Waker) {
 fn setup_presentation(s: &mut State, waker: Waker, startup: bool) {
     s.window_fallback.set_waker(waker.clone());
     attention_watch::set_waker(s, waker.clone());
+    #[cfg(target_os = "macos")]
+    notify::set_waker(waker.clone());
     home_panel::set_away_waker(s, waker.clone());
     remote_control_card::set_waker(s, waker.clone());
     remote_mcp_card::set_waker(s, waker.clone());
@@ -2208,8 +2212,10 @@ fn stop(s: &mut State) {
     }
     send_away::stop_pressed_again(s);
     let stop_turn = send_away::turn_to_stop(s);
-    // A stop seen in this window: its receipt says "You stopped this run".
-    s.stopped_by_you = s.ledger.as_ref().and_then(|pane| pane.conversation.conversation_id.clone());
+    // Attribute this press to its own admitted mission, never the conversation
+    // anchor (which survives many sends) or a provisional start.
+    if let Some(turn) = &stop_turn { s.stopped_by_you.insert(turn.clone()); }
+    s.stopping_person_turn = stop_turn.clone();
     if let Some(key) = native_stop_key(s) {
         s.stopping_turn = stop_turn.or_else(|| Some(key.clone()));
         s.stopping_receipt_pending = true;
@@ -3288,6 +3294,18 @@ fn land_reply(s: &mut State, teammate_id: &str, result: Result<Reply, String>, t
 /// A pressed notification opens its conversation (main/attention.ts). Its row may not be in the list yet: the list is
 /// read again and the open waits for it, for up to ten seconds.
 fn open_pressed_notification(s: &mut State, tx: &mut Tx, clicked: Option<String>) -> bool {
+    if let Some(id) = &clicked {
+        #[cfg(any(test, target_os = "macos"))]
+        menu_bar::window::bring_forward(s);
+        // A notification without a conversation only brings the window forward.
+        if id.is_empty() { return true; }
+    }
+    open_notification_target(s, tx, clicked)
+}
+
+// A Dock reopen owns its own show/focus receipt. Share just the choice and
+// the ledger read; a notification's focus action must not consume that receipt.
+fn open_notification_target(s: &mut State, tx: &mut Tx, clicked: Option<String>) -> bool {
     if let Some(id) = clicked {
         s.open_when_listed = Some((id, std::time::Instant::now() + Duration::from_secs(10)));
         refresh_recent(s);
@@ -3620,6 +3638,7 @@ fn poll_data_in_generation(s: &mut State, now: f64, tx: &mut Tx, engine_is_back:
     changed |= edit_message::poll(s);
     changed |= commit_panel::poll(s);
     changed |= pull_request_chip::poll(s, tx);
+    attention_watch::wake_finish(s, tx);
     changed |= pet_picks::poll(s);
     changed |= pet_faces::poll(s, tx);
     changed |= terminal_panel::poll(s);
@@ -4357,6 +4376,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return look::gallery::view(s.appearance.unwrap_or_else(|| cx.system_dark()));
     }
     let p = window_glass::page_palette(s, s.appearance.unwrap_or_else(|| cx.system_dark()));
+    terminal_panel::observe_theme(s,&p);
     // SplashApp.tsx:66–79 mounts only BootScreen; shell.css:19876–19888
     // centers its own bezel on transparent ground, outside the workroom.
     if pages::is(s, pages::Page::Boot) {
@@ -4381,6 +4401,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if pages::is(s, pages::Page::Home) {
         // Electron shell.css:23992–24026: the viewport's height, not the remaining pane under the cover.
         s.home.short_window.set(cx.layout_with("app-window", |r| r[3] <= 860.0).unwrap_or(false));
+        // Usage folds at 740px, independently of the 860px Home cover rules.
+        s.home.usage_chip.set(cx.layout_with("app-window", |r| r[3] <= 740.0).unwrap_or(false));
     }
     terminal_panel::read_command_cap(s, cx);
     let sidebar = if compact { rail::rail(s, &p) } else { sidebar(s, &p) };

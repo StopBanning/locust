@@ -20,6 +20,7 @@ const SITES: &[(&str, usize, &str)] = &[
     ("core/src/github_issues.rs", 1, "Pictures on a GitHub issue"),
     ("core/src/mac_self_update.rs", 2, "Its own updates (Mac)"),
     ("core/src/pet_gallery.rs", 1, "The pet gallery"),
+    ("core/src/phone_github.rs", 1, "Signing in with GitHub, for Locust in a browser"),
     ("core/src/phone_server.rs", 1, "Your phone"),
     ("core/src/profile_sync.rs", 1, "Your account: a copy on Locust's relay"),
     ("core/src/runtime/opencode_commands.rs", 1, "OpenCode's local server"),

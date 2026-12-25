@@ -45,3 +45,27 @@ fn job224_c_diagram_does_not_guess_an_unknown_theme(){
     assert_eq!(crate::diagram::browser_picture(&args,None).to_json_lossy(),
         json!({"ok":false,"message":"Locust could not draw it","again":true}));
 }
+
+#[test]
+fn job228_paired_diagram_returns_authored_title_only_when_present(){
+    use serde_json::json;
+    let (_root,store)=temp_store("desk-diagram-title");
+    let relay=FakeRelay::new();
+    let mut rt=Box::new(headless_phone_window(store,&relay));
+    rt.update(|s,_| {s.appearance=Some(true);mirror_desk(s);});
+    click_key(&mut rt,"phone-switch");
+    pump_until(&mut rt,"connected",|s|s.phone_anywhere.as_ref().is_some_and(|p|p.enabled&&p.connected));
+    rt.update(|s,_|mirror_desk(s));let browser=pair_desk_browser(&mut rt,&relay);
+    let call=|id:&str,source:&str|json!({"kind":"call","id":id,"channel":"reply:diagram","args":json!([source]).to_string()});
+    desk_frame(&relay,&browser,1,json!([
+        call("titled","---\ntitle: A reader's diagram\n---\nflowchart TD\nA-->B"),
+        call("plain","flowchart TD\nA-->B")
+    ]));
+    pump_until(&mut rt,"diagram titles",|_|["titled","plain"].iter().all(|id|job219_desk_answer(&relay,&browser,id).is_some()));
+    let titled=job219_read_value(&relay,&browser,"titled");
+    assert_eq!(titled["ok"],true,"{titled}");
+    assert_eq!(titled["title"],"A reader's diagram");
+    let plain=job219_read_value(&relay,&browser,"plain");
+    assert_eq!(plain["ok"],true,"{plain}");
+    assert!(plain.get("title").is_none(),"no invented title");
+}

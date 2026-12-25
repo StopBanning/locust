@@ -44,6 +44,91 @@ fn account_on_route<'a>(s: &'a State, target: &ComposerTarget<'a>, runtime: &str
     None
 }
 
+struct ComposerRoute<'a> {
+    runtime: &'a str,
+    model: &'a str,
+    picked: Option<&'a TurnPick>,
+    fresh_model: Option<&'a str>,
+    account: Option<&'a str>,
+    effort: Option<&'a str>,
+    shown_effort: Option<String>,
+    family: Option<locust_core::models::ChipFamily>,
+    reading: Option<locust_core::models::ChipFamily>,
+}
+
+// App.tsx:6187–6202: Resume uses the route on the composer, including its
+// effort and account. Share the chip's resolution, not the source turn's route.
+fn composer_route<'a>(s: &'a State, target: &ComposerTarget<'a>) -> ComposerRoute<'a> {
+    let teammate = target.teammate;
+    let id = teammate.id.clone();
+    let pane = target.ledger;
+    let tip = pane.and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip));
+    let running = pane.is_some_and(|pane| pane.snapshot.running);
+    let picked = (!running).then(|| target.pick(s)).flatten();
+    let agents = s.models.get(&id);
+    // Composer.tsx names the running route, the next pick, or the opened conversation’s route.
+    let runtime = picked.and_then(|p| p.runtime.as_deref())
+        .or_else(|| tip.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty()))
+        .or(teammate.runtime.as_deref())
+        .unwrap_or_else(|| default_composer_runtime(s));
+    let current = agents.and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
+    let fresh_model = target.fresh_account_default(runtime);
+    let model = picked.map(|p| p.model.as_str())
+        .or(fresh_model)
+        .or_else(|| tip.map(|m| m.model.as_str()).filter(|m| !m.is_empty()))
+        .or_else(|| pane.map(|_| teammate.model.as_deref().unwrap_or(locust_core::models::ACCOUNT_DEFAULT)))
+        .or(teammate.model.as_deref())
+        .or_else(|| current.and_then(|a| a.model.as_deref()))
+        .filter(|m| !m.is_empty())
+        .unwrap_or(locust_core::models::ACCOUNT_DEFAULT);
+    let saved_effort = || match s.people_panel.team["teammates"].as_array().into_iter().flatten()
+        .find(|entry| entry["teammateId"] == id && entry["route"]["runtime"] == runtime)
+    {
+        Some(entry) => entry["route"]["effort"].as_str(),
+        None => current.and_then(|a| a.effort.as_deref()),
+    };
+    let recorded = tip.filter(|m| m.runtime == runtime);
+    // Electron opens from history before readTurnsOf (App.tsx:7619–7626 at 3f8b2e0b2).
+    // The summary already has this run's route; use its effort until the native reader lands too.
+    // A waiting follow-up must not borrow its parent's summary. A parked or fully read pane wins.
+    let listed_effort = pane
+        .and_then(|pane| opening_summary(s, pane))
+        .filter(|summary| summary.runtime == runtime && summary.model == model)
+        .and_then(|summary| summary.effort.as_deref());
+    let effort = match picked {
+        Some(p) => p.effort.as_deref(),
+        None if running && recorded.is_some() => recorded.and_then(|m| m.effort.as_deref()),
+        // Native follow-ups retain the effort from their record. Electron headers
+        // without that field fall back to the owner’s saved route (App.tsx followRouteOf).
+        None if fresh_model.is_some() => None,
+        None => recorded.and_then(|m| m.effort.as_deref()).or(listed_effort).or_else(saved_effort),
+    };
+    // The all-agent door listing has names only. A model-specific reply can
+    // actually list no levels; that is not the same as not having a reply.
+    let chip_row = current.and_then(|a| a.models.iter().find(|m| m.id == model));
+    let listed_levels = chip_row.map(|m| m.efforts.as_slice())
+        .filter(|levels| !levels.is_empty() || current.is_some_and(|a| a.teammate.is_some()));
+    let family = locust_core::models::chip_family_as_read(runtime, model);
+    let reading = locust_core::models::chip_levels(listed_levels, family.clone());
+    let levels = reading.as_ref().map_or(&[][..], |r| r.levels.as_slice());
+    let default = reading.as_ref().and_then(|r| r.default_effort.as_deref());
+    let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
+    let active_account = account_on_route(s, &target, runtime, picked);
+    ComposerRoute { runtime, model, picked, fresh_model, account: active_account, effort, shown_effort, family, reading }
+}
+
+pub(super) fn resume_route(s: &State, mission: String) -> Option<native::ResumeRequest> {
+    let target = composer_target(s)?;
+    let route = composer_route(s, &target);
+    let folder = target.teammate.folder.as_ref().or(s.home.folder_path.as_ref())
+        .map(std::path::PathBuf::from).unwrap_or_default();
+    Some(native::ResumeRequest {
+        mission, runtime: route.runtime.to_owned(), mode: target.mode(s, route.runtime),
+        model: (route.model != locust_core::models::ACCOUNT_DEFAULT).then(|| route.model.to_owned()),
+        effort: route.shown_effort, account: route.account.map(str::to_owned), folder,
+    })
+}
+
 // The account default is the runtime alone until a run names the model.
 fn composer_model_name(
     runtime: &str,
@@ -293,8 +378,8 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
                                 .w_full()
                                 .items_center()
                                 .child(column)
-                                .children(crate::free_offer::view(s, p))
-                                .children(crate::busy_continue::view(s, p))
+                                .children(crate::free_offer::view(s, p, width))
+                                .children(crate::busy_continue::view(s, p, width))
                                 .children(crate::failure_offers::view(s, p, width))),
                         ),
                     ),
@@ -461,64 +546,13 @@ pub(super) fn thread_view_with_layout(s: &State, p: &Palette, cx: Option<&Cx<Sta
         });
 
         let id = teammate.id.clone();
-        let pane = target.ledger;
-        let tip = pane.and_then(|pane| pane.snapshot.turn_metas.iter().find(|m| m.mission_id == pane.snapshot.tip));
-        let running = pane.is_some_and(|pane| pane.snapshot.running);
-        let picked = (!running).then(|| target.pick(s)).flatten();
-        let agents = s.models.get(&id);
-        // Composer.tsx names the running route, the next pick, or the opened conversation’s route.
-        let runtime = picked.and_then(|p| p.runtime.as_deref())
-            .or_else(|| tip.map(|m| m.runtime.as_str()).filter(|r| !r.is_empty()))
-            .or(teammate.runtime.as_deref())
-            .unwrap_or_else(|| default_composer_runtime(s));
-        let current = agents.and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
-        let fresh_model = target.fresh_account_default(runtime);
-        let model = picked.map(|p| p.model.as_str())
-            .or(fresh_model)
-            .or_else(|| tip.map(|m| m.model.as_str()).filter(|m| !m.is_empty()))
-            .or_else(|| pane.map(|_| teammate.model.as_deref().unwrap_or(locust_core::models::ACCOUNT_DEFAULT)))
-            .or(teammate.model.as_deref())
-            .or_else(|| current.and_then(|a| a.model.as_deref()))
-            .filter(|m| !m.is_empty())
-            .unwrap_or(locust_core::models::ACCOUNT_DEFAULT);
-        let saved_effort = || match s.people_panel.team["teammates"].as_array().into_iter().flatten()
-            .find(|entry| entry["teammateId"] == id && entry["route"]["runtime"] == runtime)
-        {
-            Some(entry) => entry["route"]["effort"].as_str(),
-            None => current.and_then(|a| a.effort.as_deref()),
-        };
-        let recorded = tip.filter(|m| m.runtime == runtime);
-        // Electron opens from history before readTurnsOf (App.tsx:7619–7626 at 3f8b2e0b2).
-        // The summary already has this run's route; use its effort until the native reader lands too.
-        // A waiting follow-up must not borrow its parent's summary. A parked or fully read pane wins.
-        let listed_effort = pane
-            .and_then(|pane| opening_summary(s, pane))
-            .filter(|summary| summary.runtime == runtime && summary.model == model)
-            .and_then(|summary| summary.effort.as_deref());
-        let effort = match picked {
-            Some(p) => p.effort.as_deref(),
-            None if running && recorded.is_some() => recorded.and_then(|m| m.effort.as_deref()),
-            // Native follow-ups retain the effort from their record. Electron headers
-            // without that field fall back to the owner’s saved route (App.tsx followRouteOf).
-            None if fresh_model.is_some() => None,
-            None => recorded.and_then(|m| m.effort.as_deref()).or(listed_effort).or_else(saved_effort),
-        };
+        let ComposerRoute { runtime, model, picked, fresh_model, account: active_account, effort, shown_effort, family, reading } = composer_route(s, &target);
+        let current = s.models.get(&id).and_then(|agents| agents.iter().find(|a| a.runtime == runtime));
         let resolved_id = s.resolved_model_names.get(&format!("{runtime}:{model}")).map(String::as_str);
         let default_model_name = (model == locust_core::models::ACCOUNT_DEFAULT)
             .then_some(resolved_id)
             .flatten()
             .map(|id| locust_core::teammate_tooltip::route_model_name(runtime, id));
-        // The all-agent door listing has names only. A model-specific reply can
-        // actually list no levels; that is not the same as not having a reply.
-        let chip_row = current.and_then(|a| a.models.iter().find(|m| m.id == model));
-        let listed_levels = chip_row.map(|m| m.efforts.as_slice())
-            .filter(|levels| !levels.is_empty() || current.is_some_and(|a| a.teammate.is_some()));
-        let family = locust_core::models::chip_family_as_read(runtime, model);
-        let reading = locust_core::models::chip_levels(listed_levels, family.clone());
-        let levels = reading.as_ref().map_or(&[][..], |r| r.levels.as_slice());
-        let default = reading.as_ref().and_then(|r| r.default_effort.as_deref());
-        let shown_effort = locust_core::run_effort::run_effort(runtime, model, levels, default, effort);
-        let active_account = account_on_route(s, &target, runtime, picked);
         let (model_name, chip_is_free) = composer_model_name(
             runtime, model, family.as_ref(), model_chip_name(model, current), resolved_id,
             default_model_name.as_deref(), shown_effort.as_deref(), active_account.is_some(),

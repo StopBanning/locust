@@ -268,6 +268,20 @@ impl Panel {
         self.platform
     }
 
+    /// A panel on `platform` with a stand-in service and keychain, and no audio.
+    #[cfg(test)]
+    pub(crate) fn typing_test(
+        platform: &'static str,
+        transcriber: Arc<dyn TranscriptionTransport>,
+        secrets: Arc<dyn locust_core::own_models::SecretBox>,
+    ) -> Self {
+        let mut panel = Self::default();
+        panel.platform = Some(platform);
+        panel.transcriber = Some(transcriber);
+        panel.secrets = Some(secrets);
+        panel
+    }
+
     #[cfg(any(test, feature = "tooling"))]
     pub(super) fn picture() -> Self {
         let mut panel = Self::default();

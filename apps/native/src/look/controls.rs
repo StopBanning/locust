@@ -77,6 +77,15 @@ fn focusable(l: &Look, e: El, label: &str, disabled: bool) -> El {
 
 /// `.lc-button`: 30 high, 12 across, a 1-point border on the control fill, secondary text at 13.
 pub fn button(l: &Look, label: &str, tone: Tone, disabled: bool) -> El {
+    button_led_by(l, None, label, tone, disabled)
+}
+
+/// [`button`] led by a 13-point icon in the words' own ink (`.lc-button` with an `<Icon size={13} />`).
+pub(crate) fn button_with_icon(l: &Look, icon: &'static rune::Icon, label: &str, tone: Tone, disabled: bool) -> El {
+    button_led_by(l, Some(icon), label, tone, disabled)
+}
+
+fn button_led_by(l: &Look, icon: Option<&'static rune::Icon>, label: &str, tone: Tone, disabled: bool) -> El {
     let (border, fill, ink) = match tone {
         Tone::Neutral => ("border-control", "bg-control", "text-secondary"),
         Tone::Active => ("lime-border", "lime-tint", "lime-text"),
@@ -90,6 +99,7 @@ pub fn button(l: &Look, label: &str, tone: Tone, disabled: bool) -> El {
         .radius(l.t.px("radius-control"))
         .fill(l.c(fill))
         .border(1.0, l.c(border))
+        .children(icon.map(|icon| rune::icon(icon, 13.0).color(l.c(ink))))
         .child(text(label.to_owned()).font(l.ty.body).color(l.c(ink)));
     if disabled {
         e = e.opacity(0.5);

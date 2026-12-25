@@ -152,11 +152,16 @@ fn the_owned_pty_closes_once_when_the_group_is_already_gone() {
 #[test]
 fn terminal_input_and_geometry_only_reach_the_live_pty() {
     use std::io::{self, Write};
-    use std::sync::{Arc, Mutex};
-    struct Trace(Arc<Mutex<Vec<u8>>>);
+    use std::sync::{Arc, Mutex, mpsc};
+    // A test-only fence goes down the same writer lane after the attempted
+    // post-EOF input. Its acknowledgment proves all earlier packets drained;
+    // closing the lane first could hide a wrongly admitted queued packet.
+    const FENCE: &[u8] = b"writer fence";
+    struct Trace(Arc<Mutex<Vec<u8>>>,mpsc::Sender<Vec<u8>>);
     impl Write for Trace {
         fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-            crate::invariants::lock(&self.0).extend_from_slice(data);
+            if data != FENCE {crate::invariants::lock(&self.0).extend_from_slice(data);}
+            self.1.send(data.to_vec()).unwrap();
             Ok(data.len())
         }
         fn flush(&mut self) -> io::Result<()> { Ok(()) }
@@ -164,14 +169,20 @@ fn terminal_input_and_geometry_only_reach_the_live_pty() {
     super::terminal_frames::tests::a_flood_cannot_queue_more_than_a_frame_budget_and_releases_the_producer();
     let mut terminal = Terminal::open(&std::env::temp_dir(), Path::new("/bin/sh"), &["-c", "sleep 120"]).unwrap();
     let sent = Arc::new(Mutex::new(Vec::new()));
-    terminal.writer = Box::new(Trace(sent.clone()));
+    let (landed,seen)=mpsc::channel();
+    let ceiling=std::time::Duration::from_secs(30);
+    terminal.writer.close();
+    terminal.writer=InputPipe::start(Box::new(Trace(sent.clone(),landed)));
     terminal.input(b"\x03").unwrap();
+    assert_eq!(seen.recv_timeout(ceiling).unwrap(),b"\x03","live input reaches the actual writer");
     terminal.resize(90, 30).unwrap();
     assert_eq!(crate::invariants::lock(&terminal.screen).screen().size(), (std::num::NonZero::new(30).unwrap(), std::num::NonZero::new(90).unwrap()));
     // Model the reader's real exit boundary; the fixture keeps the shell owned so Drop reaps it.
     terminal.eof.store(true, std::sync::atomic::Ordering::Release);
     terminal.input(b"after").unwrap();
     terminal.resize(80, 24).unwrap();
+    terminal.writer.input(FENCE).unwrap();
+    assert_eq!(seen.recv_timeout(ceiling).unwrap(),FENCE,"the post-EOF input did not precede the writer fence");
     assert_eq!(*crate::invariants::lock(&sent), b"\x03", "no input is forwarded after the reader ends");
     assert_eq!(crate::invariants::lock(&terminal.screen).screen().size(), (std::num::NonZero::new(30).unwrap(), std::num::NonZero::new(90).unwrap()), "no resize is forwarded after the reader ends");
 }

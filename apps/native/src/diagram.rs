@@ -185,7 +185,7 @@ pub fn take_undrawn_markers(body: &str) -> (String, HashMap<usize, String>) {
 // Rune numbers Code and Mermaid frames together. A Diff block is drawn by a
 // different renderer and never takes a frame index. Reuse the real Markdown
 // parser so indented code, tilde fences and nested code also count correctly.
-fn count_framed_blocks(text: &str) -> usize {
+pub(super) fn count_framed_blocks(text: &str) -> usize {
     use rune_kit::markdown::Block;
     fn count(blocks: &[Block]) -> usize {
         blocks.iter().map(|block| match block {

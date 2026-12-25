@@ -1513,12 +1513,14 @@ pub(super) fn shimmering(s: &State) -> bool {
 pub(super) const HEAD_TOP: f32 = 8.0;
 pub(super) const HEAD_SIDE: f32 = 16.0;
 pub(super) const HEAD_BOTTOM: f32 = 4.0;
+/// Its words sit on the page's own line height (shell.css:29,36), as a heading sets none.
+const HEAD_WORDS: rune::TextStyle = type_::SIDEBAR_HEAD.lh(type_::SIDEBAR_HEAD.size * type_::LEADING);
 
 /// A list heading as Sidebar.tsx:685-788 draws it (`lc-project__head is-plain` around `lc-project__name`): Needs you
 /// (`lc-tone-amber`), Pinned, Ungrouped, Recents.
 fn section_name(words: &str, colour: Color) -> El {
     row().w_full().pt(HEAD_TOP).px(HEAD_SIDE).pb(HEAD_BOTTOM).center_y()
-        .child(text(words.to_owned()).font(type_::SIDEBAR_HEAD).color(colour).min_w(0.0).shrink().truncate())
+        .child(text(words.to_owned()).font(HEAD_WORDS).color(colour).min_w(0.0).shrink().truncate())
 }
 
 /// Same nesting order for drawing and keyboard navigation; folded groups never enter it.
@@ -2012,6 +2014,8 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
             }
             container
         };
+        // `.lc-convlist` and `.lc-convgroup` (shell.css:19900,20383) set no gap: headings, groups and rows touch.
+        let notes = std::mem::replace(&mut recent, col().w_full());
         // NEEDS YOU, above the pins (Sidebar.tsx `lc-project__name lc-tone-amber`), whenever anything waits.
         if !waiting.is_empty() {
             recent = recent.child(section_name("Needs you", l.c("amber-text")).key("sidebar-needs-you"));
@@ -2042,6 +2046,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                             .child(
                                 name_keys(text_input(&s.rename_draft, type_::BODY)
                                     .key(format!("group-rename-input-{gid}"))
+                                    .label("Project name")
                                     .w_full()
                                     .single_line()
                                     .color(p.text)
@@ -2096,7 +2101,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                                             s.folded_groups.insert(fold_gid.clone());
                                         }
                                     })
-                                    .child(text(gname.clone()).font(type_::SIDEBAR_HEAD)
+                                    .child(text(gname.clone()).font(HEAD_WORDS)
                                         .color(l.c("text-muted")).group_color(l.c("text-secondary"))
                                         .min_w(0.0).shrink().truncate().key(format!("group-name-{gid}"))),
                             )
@@ -2238,8 +2243,6 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         let budget = s.sidebar_list_budget.max(LIST_PAGE);
         let drawn = list_window_count(entries.len(), budget, open_at);
         let not_drawn = entries.len().saturating_sub(drawn);
-        // The flat .lc-convlist has no row gap (shell.css:19900–19925). The
-        // sidebar scroller's 2px gap separates groups, not the rows inside one.
         let mut rows = col().w_full();
         for entry in &entries[..drawn] {
             rows = match entry {
@@ -2253,6 +2256,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
         if not_drawn > 0 {
             recent = recent.child(list_more_button(&l, not_drawn, budget));
         }
+        recent = notes.child(recent);
     }
 
     if let Some(id) = s.rename_id.as_ref().filter(|id| !id.starts_with("@rename-group:")) {
@@ -2274,6 +2278,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
                 .child(
                     name_keys(text_input(&s.rename_draft, type_::BODY)
                         .key("rename-draft")
+                        .label(if id.starts_with("@new-project:") { "Name this project" } else { "Name this conversation" })
                         .w_full()
                         .single_line()
                         .color(p.text)
@@ -2324,6 +2329,7 @@ pub(super) fn sidebar(s: &State, p: &Palette) -> El {
             .child(
                 text_input(&s.sidebar_query, rune::TextStyle::new(crate::look::type_::SIDEBAR_SEARCH_PX, 400.0))
                     .key("sidebar-search")
+                    .label("Search conversations")
                     .single_line()
                     .grow(1.0)
                     .color(l.c("text-primary"))

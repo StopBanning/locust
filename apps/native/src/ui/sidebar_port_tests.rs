@@ -198,6 +198,29 @@ fn the_list_headings_are_electrons_project_heads() {
     }
 }
 
+// `.lc-convlist` and `.lc-convgroup` (shell.css:19900,20383 at 3f8b2e0b2) set no gap, and a heading's words sit on the
+// body's line height: every heading and row starts where the one before it ends, however many are pinned.
+#[test]
+fn the_lists_headings_and_rows_touch() {
+    assert!(!SHELL_CSS.split(".lc-convgroup {").nth(1).unwrap().split('}').next().unwrap().contains("gap"), "as read");
+    let mut s = one("m_a", "Alpha");
+    conversation(&mut s, "m_b", "Bravo");
+    conversation(&mut s, "m_c", "Charlie");
+    conversation(&mut s, "m_w", "Waiting one").waiting_question = Some("Which folder?".into());
+    s.org.pins = vec!["m_b".into(), "m_c".into()];
+    let rt = draw(s);
+    let mut drawn: Vec<_> = ["sidebar-needs-you", "recent-m_w", "sidebar-head-pinned", "recent-m_b", "recent-m_c",
+        "sidebar-head-rest", "recent-m_a"].map(|key| (key, info(&rt, key).rect)).into();
+    drawn.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+    for pair in drawn.windows(2) {
+        close(pair[1].1[1], bottom(pair[0].1), &format!("{} after {}", pair[1].0, pair[0].0));
+    }
+    let line = length(&css(".lc-project__head", "font-size")) * crate::look::type_::LEADING;
+    for key in ["sidebar-needs-you", "sidebar-head-pinned", "sidebar-head-rest"] {
+        close(info(&rt, key).rect[3], 8.0 + line + 4.0, key);
+    }
+}
+
 // `.lc-conv { color: var(--lc-text-secondary) }` (shell.css:19913 at 3f8b2e0b2), `:hover` raises it to text-name
 // (:19933): an idle title is the quieter grey until the pointer is on its row.
 #[test]
