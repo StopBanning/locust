@@ -10,6 +10,22 @@ mod keys;
 mod press;
 mod scroll;
 
+// Debug-only wake source attribution for mounted idle audits. The release
+// path has no recorder, caller locations or other work for an ordinary wake.
+type WakeRequest = (&'static str, u32, bool, std::time::Duration);
+#[cfg(debug_assertions)]
+thread_local! {
+    static WAKE_AUDIT: std::cell::RefCell<Option<Vec<WakeRequest>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(debug_assertions)]
+fn record_wake(at: &'static std::panic::Location<'static>, paint: bool, duration: std::time::Duration) {
+    WAKE_AUDIT.with(|audit| {
+        if let Some(asks) = audit.borrow_mut().as_mut() {
+            asks.push((at.file(), at.line(), paint, duration));
+        }
+    });
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum FocusRequest {
     Key(String, Option<String>),
@@ -221,14 +237,41 @@ impl Tx {
     /// display's rate this way, until it stops asking. That needs a display link pacing the
     /// surface (macOS); hidden, covered, faded out or unpaced, a wake due sooner than a frame
     /// waits about a frame (60 Hz), so a poll that keeps asking never spins the loop.
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn wake_after(&mut self, duration: std::time::Duration) {
+        #[cfg(debug_assertions)]
+        record_wake(std::panic::Location::caller(), false, duration);
         self.wakes.push(duration);
     }
 
     /// Schedule a frame to sample attached Live paint, not to read app data.
     /// Duplicate deadlines coalesce and all paint deadlines are dropped when hidden.
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn paint_after(&mut self, duration: std::time::Duration) {
+        #[cfg(debug_assertions)]
+        record_wake(std::panic::Location::caller(), true, duration);
         self.paint_wakes.push(duration);
+    }
+
+    /// Runs a diagnostic operation, collecting each real `wake_after` and
+    /// `paint_after` request made on this thread (file, line, paint-only, delay).
+    /// Nested capture restores its outer recorder; panic also leaves it clean.
+    /// Release builds run the operation without attribution.
+    pub fn audit_wakes<T>(f: impl FnOnce() -> T) -> (T, Vec<WakeRequest>) {
+        #[cfg(debug_assertions)]
+        {
+            struct Restore(Option<Vec<WakeRequest>>);
+            impl Drop for Restore {
+                fn drop(&mut self) { WAKE_AUDIT.with(|audit| { audit.replace(self.0.take()); }); }
+            }
+            let prior = WAKE_AUDIT.with(|audit| audit.replace(Some(Vec::new())));
+            let _restore = Restore(prior);
+            let result = f();
+            let asks = WAKE_AUDIT.with(|audit| audit.replace(None).unwrap_or_default());
+            (result, asks)
+        }
+        #[cfg(not(debug_assertions))]
+        { (f(), Vec::new()) }
     }
 
     /// Whether this callback should drain app data as well as stepping paint.

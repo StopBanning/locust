@@ -280,6 +280,12 @@ impl<S: 'static> Runtime<S> {
         self.logical_wake_deadline()
     }
 
+    /// Passive attribution for the next data, paint, and declarative-loop
+    /// deadlines, all on the same unscaled clock as `wake_deadline`.
+    pub fn wake_audit_deadlines(&self) -> [Option<f64>; 3] {
+        [self.wake_deadlines.first().copied(), self.paint_deadlines.first().copied(), self.loop_wake.map(|v| v.0)]
+    }
+
     /// The native window or overlay's frame counts; `None` headless.
     pub fn surface_stats(&self) -> Option<crate::SurfaceStats> {
         self.surface_stats.as_deref().map(crate::frame::surface_stats::read)
