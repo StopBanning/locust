@@ -1107,6 +1107,7 @@ pub(super) fn issue_link_chip(link: &LinkedIssue, p: &Palette) -> El {
 }
 
 /// Renders link state chips for any GitHub pull request or issue links in a message that have loaded.
+#[cfg(test)]
 pub(super) fn link_chips_for_text(s: &State, body: &str, p: &Palette) -> Option<El> {
     let mut chips = Vec::new();
     let mut seen_pulls = HashSet::new();
@@ -1591,7 +1592,7 @@ mod tests {
     const TWO_LINKS:&str="[PR](https://github.com/acme/app/pull/42) then [issue](https://github.com/acme/app/issues/3)";
 
     #[inline(never)]
-    fn mounted_own_links(width:f32,dark:bool) -> Box<Runtime<(State,String,bool)>> {
+    fn held_link_state() -> State {
         let mut s=State::default();
         s.demo=true;s.browser.initialized=true;
         let pull=PullLinkAddress{owner:"acme".into(),repo:"app".into(),number:42};
@@ -1604,6 +1605,12 @@ mod tests {
         s.pr.issue_watch.finish_read(&addr,Some(LinkedIssue{state:IssueLinkState::ClosedNotPlanned,
             title:"A made-up very long tracker title. ".repeat(24)
         }),0,|_|false);
+        s
+    }
+
+    #[inline(never)]
+    fn mounted_own_links(width:f32,dark:bool) -> Box<Runtime<(State,String,bool)>> {
+        let s=held_link_state();
         let mut rt=Box::new(Runtime::with_text((s,TWO_LINKS.into(),dark),|(s,body,dark),_|{
             crate::messages::message_column(&[ledger::Item::User(body.clone())],"Wren",&Palette::new(*dark),s)
         },(width,440.0),Env::new(dark,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
@@ -1699,6 +1706,43 @@ mod tests {
         assert!(rt.elements().iter().all(|e|!e.key.as_deref().is_some_and(|k|k.starts_with("issue-link-chip"))),"unknown is not a made-up state");
     }
 
+
+    // ThreadItems.tsx:187–192 and 307–328: agent replies use the
+    // same OutboundLink standing within the formatted Markdown paragraph.
+    #[test]
+    fn job230_a_formatted_assistant_reply_wears_both_standings_inside_its_words() {
+        let body=format!("**Before** {TWO_LINKS} *after*");
+        let mut rt=Box::new(Runtime::with_text((held_link_state(),body,true),|(s,body,dark),_|{
+            crate::messages::message_column(&[ledger::Item::Assistant{
+                item_id:"reply-fixture".into(),text:body.clone(),r#final:true
+            }],"Wren",&Palette::new(*dark),s)
+        },(800.0,440.0),Env::new(true,1.0),rune::text::TextSystem::new(look::BASE_FONTS,look::FAMILIES)));
+        rt.set_tab_visits_controls(true);rt.window_focus(true);
+        rt.frame(0.016);rt.settle_all();rt.frame(0.016);
+        let a=own_item(&rt,PR_URL);let b=own_item(&rt,ISSUE_URL);
+        let pr=own_item(&rt,"link-status-0");let issue=own_item(&rt,"link-status-1");
+        assert!(a.path.split("#link-").next()==pr.path.split("#status-").next());
+        assert!(b.path.split("#link-").next()==issue.path.split("#status-").next());
+        assert_eq!(pr.text.as_deref(),Some("Open"));assert_eq!(issue.text.as_deref(),Some("Not planned"));
+        assert!(a.rect[0]+a.rect[2]<=pr.rect[0]+0.5 && pr.rect[0]+pr.rect[2]<=b.rect[0]+0.5);
+        assert!(!pr.focusable&&!issue.focusable);
+        assert!(rt.elements().iter().all(|e|!e.key.as_deref().is_some_and(|k|k=="pr-link-chip"||k=="issue-link-chip")),"no detached strip");
+        // The original reply link remains actionable, not the nearby standing.
+        assert!(!rt.accessibility_action("link-status-0",rune::accesskit::Action::Click,None));
+        let (x,y)=(a.rect[0]+a.rect[2]*0.5,a.rect[1]+a.rect[3]*0.5);
+        rt.pointer_down(x,y);rt.pointer_up(x,y);rt.frame(0.016);
+        assert_eq!(rt.state.0.opened_links,[PR_URL]);
+        // Actual paragraph selection excludes only the generated standing;
+        // Markdown's established rendered-word selection (incl. host note)
+        // and the separate whole-reply original-source Copy are preserved.
+        let paragraph=rt.elements().into_iter().find(|e|e.path==a.path.split("#link-").next().unwrap()).expect("paragraph");
+        let clipboard=rune::clipboard::memory();rt.use_clipboard(&clipboard);
+        rt.update(|_,tx|tx.select_all_text(paragraph.key.expect("paragraph's own key")));
+        rt.key(rune::KeyEvent{key:rune::Key::Command('c'),mods:rune::Mods{cmd:true,..Default::default()}});rt.frame(0.016);
+        let copied=clipboard.text().expect("the paragraph copied");
+        assert!(copied.contains("Before PR")&&copied.contains("issue")&&copied.ends_with("after"));
+        assert!(!copied.contains("Open")&&!copied.contains("Not planned"));
+    }
 
     // Same actual Rune primitive in the native test binary, which can
     // exercise the library even when its standalone optional Cargo graph
